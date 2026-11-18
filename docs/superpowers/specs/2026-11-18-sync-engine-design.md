@@ -32,7 +32,7 @@ Every row is a release gate. Section 7 gives the numbers.
 | Scale | Works on the owner's primary workspace: 156 GB, about 11,000 files, six files over 1 GB |
 | Scale | Cost per sync is proportional to what changed, not to workspace size or history length |
 | Latency | Ordinary local commands perform zero network calls and never wait on a sync lock |
-| Latency | A no-change sync finishes in about a second (legacy: 19.4 s) |
+| Latency | A no-change sync finishes in about a second (legacy: 7.2 s) |
 | Latency | A small edit is durable in the remote within about 1.5 s after the debounce |
 | Deployability | Backblaze B2 remains the only infrastructure |
 | Migration | Both Macs cut over automatically with a tested rollback, with no re-upload of unchanged bytes |
@@ -43,7 +43,8 @@ Every row is a release gate. Section 7 gives the numbers.
 
 `rclone bisync` for files plus a three-way CSV merge for tasks and habits. It
 compares listings and timestamps with no notion of which change followed which.
-That produces R1 to R4. A no-change sync was measured at 19.4 s. The macOS
+That produces R1 to R4. A no-change sync was last measured at 7.2 s, and a
+pull with changes at 23.8 s across nine rclone processes. The macOS
 watcher stat-walks the whole tree every second. Sync holds the task-store lock
 across network work, so task commands wait.
 
@@ -474,9 +475,9 @@ milestone that owns it.
 | Operation | Budget | Legacy |
 | --- | --- | --- |
 | Sync overhead added to a local task command | Under 20 ms, zero network calls | Waits on the sync lock |
-| No-change `brain sync`, runner warm | Under 1 s | 19.4 s |
-| No-change `brain sync`, cold start | Under 2.5 s | 19.4 s |
-| Small edit: end of debounce to durable in remote | Under 1.5 s | Several seconds, about nine processes |
+| No-change `brain sync`, runner warm | Under 1 s | 7.2 s |
+| No-change `brain sync`, cold start | Under 2.5 s | 7.2 s |
+| Small edit: end of debounce to durable in remote | Under 1.5 s | 23.8 s for a pull with changes, nine processes |
 | Idle poll | One remote call, zero downloads | Full bidirectional listing |
 | Change on Mac A visible on Mac B, both in use | Under 15 s | Up to 5 min |
 | Reconcile scan, 10,000 unchanged files | Under 100 ms, zero file reads | Not applicable |
