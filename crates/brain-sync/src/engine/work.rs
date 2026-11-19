@@ -12,14 +12,15 @@ pub enum Capture {
     Reconcile,
 }
 
-/// The work a step is asked for. `confirm_deletes` of contract 5.8 arrives
-/// with the delete guard in M2.
+/// The work a step is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Work {
     pub capture: Capture,
     pub publish: bool,
     pub discover: bool,
     pub materialize: bool,
+    /// Record the tombstones the delete guard would hold back.
+    pub confirm_deletes: bool,
 }
 
 impl Work {
@@ -31,6 +32,7 @@ impl Work {
             publish: true,
             discover: true,
             materialize: true,
+            confirm_deletes: false,
         }
     }
 }

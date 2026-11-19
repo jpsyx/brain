@@ -112,6 +112,7 @@ mod tests {
                 .map(|pattern| (*pattern).to_owned())
                 .collect(),
             max_size,
+            max_delete_percent: 50,
         })
     }
 

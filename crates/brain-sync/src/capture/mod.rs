@@ -3,13 +3,15 @@
 //! one revision per pass (cut at 1,000 mutations, C18).
 //!
 //! Paths the policy skips are never looked at. A path capture cannot read
-//! becomes a `pending` row and the pass goes on. M2.2 adds the delete guard.
+//! becomes a `pending` row and the pass goes on. A root it cannot list, or a
+//! pass that would tombstone too much, records no tombstones (M2.2).
 
 mod glob;
 mod path;
 mod policy;
 mod scan;
 mod stage;
+mod tombstone;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
@@ -22,6 +24,7 @@ use crate::register::{clamp_at, winner};
 pub(crate) use path::{Observed, observe};
 pub(crate) use policy::Policy;
 pub(crate) use stage::{Staged, Stat, hash_file, lstat, place, stage};
+pub(crate) use tombstone::DeleteGuard;
 
 /// A revision holds at most this many mutations (C18).
 const MAX_MUTATIONS: usize = 1_000;
@@ -77,12 +80,28 @@ enum Examined {
 }
 
 /// Runs one capture pass.
-pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::Result<Pass> {
+pub(crate) fn run(
+    ctx: &mut Ctx<'_>,
+    actor: &str,
+    scope: &Scope<'_>,
+    guard: DeleteGuard,
+) -> anyhow::Result<Pass> {
     let root = ctx.paths.root.clone();
+    let now = ctx.clock.now_ms();
     let mut problems = Problems::new();
+    let unlisted = match scope {
+        Scope::All(_) => None,
+        Scope::Paths(_) => tombstone::root_problem(&root),
+    };
+    if let Some(detail) = unlisted {
+        return unknown_root(ctx, &detail, now);
+    }
     let observed: BTreeMap<RelPath, Observed> = match scope {
         Scope::All(hints) => {
-            let walk = scan::walk(&root, ctx.policy)?;
+            let walk = match scan::walk(&root, ctx.policy) {
+                Ok(walk) => walk,
+                Err(detail) => return unknown_root(ctx, &detail, now),
+            };
             let mut observed: BTreeMap<RelPath, Observed> = walk
                 .files
                 .iter()
@@ -108,7 +127,7 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::
             .collect(),
     };
 
-    let now = ctx.clock.now_ms();
+    let limit = guard.limit(ctx, &observed)?;
     let mut pass = Pass::default();
     let mut found = Vec::new();
     let mut clean = Vec::new();
@@ -135,6 +154,14 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::
             Examined::Skipped => {}
         }
     }
+    let deletes = found
+        .iter()
+        .filter(|change| change.mutation.value == Value::Deleted)
+        .count();
+    let held = limit.holds(deletes).then_some(deletes);
+    if held.is_some() {
+        found.retain(|change| change.mutation.value != Value::Deleted);
+    }
     for chunk in found.chunks(MAX_MUTATIONS) {
         let mutations = chunk.iter().map(|change| change.mutation.clone()).collect();
         let revision = seal(ctx.ledger.replica(), actor, now, mutations)?;
@@ -145,8 +172,16 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::
             set_entry(ctx, &change.path, change.entry.as_ref())?;
         }
     }
+    tombstone::report(ctx, matches!(scope, Scope::All(_)), held, now)?;
     report(ctx, scope, &clean, &problems, now)?;
     Ok(pass)
+}
+
+/// The root could not be listed: nothing is known, so nothing is recorded.
+fn unknown_root(ctx: &mut Ctx<'_>, detail: &str, now: i64) -> anyhow::Result<Pass> {
+    ctx.ledger
+        .set_pending(tombstone::WHOLE, PendingKind::Unreadable, detail, now)?;
+    Ok(Pass::default())
 }
 
 /// Writes the pass's problems. A full pass replaces every capture row; a
@@ -219,7 +254,12 @@ fn examine(
         }
         // A directory, or a file where a parent directory should be, means
         // the file is gone.
-        Observed::Absent | Observed::Dir | Observed::Blocked { .. } => (Value::Deleted, None, None),
+        Observed::Absent | Observed::Dir | Observed::Blocked { .. } => {
+            if tombstone::exempt(ctx, path)? {
+                return Ok(Examined::Skipped);
+            }
+            (Value::Deleted, None, None)
+        }
         Observed::Unsupported { at, detail } => {
             return Ok(Examined::Problem {
                 path: at.to_string(),

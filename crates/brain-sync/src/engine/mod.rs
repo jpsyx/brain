@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
-use crate::capture::{self, Policy, Scope};
+use crate::capture::{self, DeleteGuard, Policy, Scope};
 use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
 use crate::discover::Discoverer;
@@ -47,6 +47,7 @@ type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
 pub struct Engine {
     workspace: WorkspaceId,
     actor: String,
+    max_delete_percent: u8,
     paths: Paths,
     policy: Policy,
     ledger: Ledger,
@@ -106,6 +107,7 @@ impl Engine {
         Ok(Self {
             workspace: config.workspace,
             actor: config.actor,
+            max_delete_percent: config.max_delete_percent,
             paths,
             policy,
             ledger,
@@ -193,7 +195,11 @@ impl Engine {
             Some(Scope::Paths(&self.hints))
         };
         if let Some(scope) = scope.filter(|_| contacted && work.capture != Capture::None) {
-            let pass = capture::run(&mut ctx, &self.actor, &scope)?;
+            let guard = DeleteGuard {
+                max_percent: self.max_delete_percent,
+                confirmed: work.confirm_deletes,
+            };
+            let pass = capture::run(&mut ctx, &self.actor, &scope, guard)?;
             report.captured = pass.recorded;
             report.hashed = pass.hashed;
             self.want_reconcile = false;

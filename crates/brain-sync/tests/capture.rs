@@ -52,6 +52,7 @@ fn capture_only(capture: Capture) -> Work {
         publish: false,
         discover: false,
         materialize: false,
+        confirm_deletes: false,
     }
 }
 

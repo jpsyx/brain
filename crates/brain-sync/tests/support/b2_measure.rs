@@ -232,12 +232,14 @@ fn two_replica_edit(run: &B2Run, mode: Mode) -> Row {
         publish: true,
         discover: false,
         materialize: false,
+        confirm_deletes: false,
     };
     let pull = Work {
         capture: Capture::None,
         publish: false,
         discover: true,
         materialize: true,
+        confirm_deletes: false,
     };
     let samples = (1..=RUNS)
         .map(|n| {

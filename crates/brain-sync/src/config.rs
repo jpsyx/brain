@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{Digest, WorkspaceId};
 
-/// One workspace on one machine. `max_delete_percent` and `large_threshold`
-/// of contract 5.8 arrive with M2.2 and M2.5.
+/// The delete guard's percentage when nothing else is configured.
+pub const DEFAULT_MAX_DELETE_PERCENT: u8 = 50;
+
+/// One workspace on one machine. `large_threshold` of contract 5.8 arrives
+/// with M2.5.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
     pub workspace: WorkspaceId,
@@ -24,6 +27,10 @@ pub struct EngineConfig {
     pub excludes: Vec<String>,
     /// Files larger than this many bytes are never captured or installed.
     pub max_size: Option<u64>,
+    /// A capture pass that would tombstone more than ten files and more than
+    /// this percentage of the files on disk records none of its tombstones
+    /// until a step confirms them ([`DEFAULT_MAX_DELETE_PERCENT`]).
+    pub max_delete_percent: u8,
 }
 
 /// The local paths of contract 5.8.

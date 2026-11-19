@@ -6,8 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Metadata};
 use std::path::Path;
 
-use anyhow::Context;
-
 use super::policy::{Policy, case_collisions};
 use crate::ledger::{PendingKind, Problems};
 use crate::model::RelPath;
@@ -39,15 +37,15 @@ impl Walk {
     }
 }
 
-/// Walks `root`. Only a root that cannot be listed is an error.
-pub(crate) fn walk(root: &Path, policy: &Policy) -> anyhow::Result<Walk> {
+/// Walks `root`. A root that cannot be listed is `Err` with the reason.
+pub(crate) fn walk(root: &Path, policy: &Policy) -> Result<Walk, String> {
     let mut out = Walk::default();
     let mut pending = vec![String::new()];
     while let Some(prefix) = pending.pop() {
         let entries = match fs::read_dir(root.join(&prefix)) {
             Ok(entries) => entries,
             Err(error) if prefix.is_empty() => {
-                return Err(error).with_context(|| format!("listing {}", root.display()));
+                return Err(format!("listing the workspace root: {error}"));
             }
             Err(error) => {
                 out.problem(
@@ -160,6 +158,7 @@ mod tests {
             actor: "member".to_owned(),
             excludes: vec!["*.tmp".to_owned()],
             max_size: None,
+            max_delete_percent: 50,
         })
     }
 

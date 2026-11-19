@@ -15,6 +15,7 @@ pub const PULL: Work = Work {
     publish: false,
     discover: true,
     materialize: true,
+    confirm_deletes: false,
 };
 
 /// How many candidates the replica's ledger holds for the file at `path`.

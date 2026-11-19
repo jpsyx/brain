@@ -294,8 +294,9 @@ Code: `crates/brain-sync/src/engine/` (the facade), `capture/`, `publish/`,
 `discover/`, `resolve.rs` and `materialize/`. An `Engine` is opened with an
 `EngineConfig`, a `Remote` and a `Clock`. Besides the workspace, root, state
 and staging directories, hardware ID and actor, the config carries `excludes`
-(rclone-style patterns) and `max_size` (bytes, or none); `max_delete_percent`
-and `large_threshold` arrive with M2.2 and M2.5. `Engine::open` creates the local
+(rclone-style patterns), `max_size` (bytes, or none) and `max_delete_percent`
+(the delete guard's percentage, `DEFAULT_MAX_DELETE_PERCENT` = 50);
+`large_threshold` arrives with M2.5. `Engine::open` creates the local
 directories below and refuses a staging directory on another device than the
 workspace root. Table adapters join the signature in M3.
 
@@ -317,7 +318,7 @@ step returns the error; the work starts again on a later step.
 
 | Stage | Reads | Writes |
 | --- | --- | --- |
-| Capture | `Hints`: the hinted paths. `Reconcile`: a walk of the root (see "Capture policy") plus every file the ledger thinks is on disk and every hint. `entries`, `disk`, candidates, `shown`. | Skipped paths: nothing. Unchanged stat: nothing, and nothing is read. Changed stat: clones the file into staging, hashes the clone while streaming, checks the read was stable, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. A directory at the path, or a file where a parent directory should be, also means the file is gone. One revision per pass, cut at 1,000 mutations, recorded with `record_local`, then the entries. A path it cannot read becomes a `pending` row and the pass goes on. `StepReport::hashed` counts the files read. |
+| Capture | `Hints`: the hinted paths. `Reconcile`: a walk of the root (see "Capture policy") plus every file the ledger thinks is on disk and every hint. `entries`, `disk`, candidates, `shown`. | Skipped paths: nothing. Unchanged stat: nothing, and nothing is read. Changed stat: clones the file into staging, hashes the clone while streaming, checks the read was stable, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. A directory at the path, or a file where a parent directory should be, also means the file is gone. One revision per pass, cut at 1,000 mutations, recorded with `record_local`, then the entries. A path it cannot read becomes a `pending` row and the pass goes on. A root it cannot list, and tombstones the delete guard holds, are recorded as below ("Tombstones and the delete guard"). `StepReport::hashed` counts the files read. |
 | Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. One `start_put_objects` job for every outbox blob the remote lacks; when done, `remote = 1`. 2. The leading revisions whose blobs are all remote (at most 5,000 mutations, cut on revision boundaries) get the next sequences: the segment is written to `outgoing/`, then `seq`, `segment` and `next_seq` are recorded in one transaction, then an `Immutable` put starts. 3. Segment done: `own_segments` gains it, the head (64 newest segments) is written and put with `Overwrite`. 4. Head done: the revisions get their stream and sequence and leave the outbox, the outgoing files are deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placed segment resumes after a restart: it is rebuilt from its rows (same sequences, bytes and name) and the local file is rewritten when missing or different. Before its first segment of a session the pump reads its own head; a head ahead of the ledger (rolled back by a power loss or a restored state directory) moves the ledger to a new stream, keeping its replica, so no sequence is reused. A blob that is not staged is staged again from its workspace file when that file's entry still has the digest; otherwise its revision and every later one wait, counted in `StepReport::deferred`, and the rest of the step runs. |
 | Discover | `list("heads")`, `cursors` | One cycle at a time. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction. When every changed head is consumed, its `(mod_time_ms, size)` is stored. A line that fails to decode, a gap, a failed job, or a head whose `last_seq` is below the cursor stops that stream for the cycle and is reported as the step's error once the others finish. |
 | Resolve | `dirty` file targets, candidates, `disk` | A target the policy skips (its path, a winner over `max_size`, or a file on disk over it) is made clean without writing. Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
@@ -392,6 +393,32 @@ Before installing, materialize lists the target's directory (once per step)
 and refuses a target whose directory holds a different name equal to it under
 `to_lowercase`.
 
+### Tombstones and the delete guard
+
+Code: `crates/brain-sync/src/capture/tombstone.rs`. Design 4.5, "Unknown is not
+empty".
+
+- **A root capture cannot list** (missing, not a directory, unreadable) emits
+  nothing: no tombstone and no other mutation. The pass records one
+  `unreadable` row for `.` and ends, and the step goes on. A reconcile finds
+  this through its walk; a hinted pass lists the root first. The row clears on
+  the next pass that lists the root.
+- **Entities.** An entity is a `File` target (and from M3 a `Row` target).
+  `live` is the number of files whose `disk` value is not `Deleted`, counted
+  before the pass, and only when the pass looks at more than ten missing
+  paths. `deletes` is the number of tombstones the pass would record.
+- **The guard.** The pass records its tombstones when `deletes <= 10`, or
+  `deletes * 100 <= live * max_delete_percent`, or `Work::confirm_deletes` is
+  set. Otherwise it records none of them, still records every other mutation,
+  and writes one `delete_guard` row for `.` whose detail is the count. The
+  held paths keep their entries and `disk` values, so the next reconcile finds
+  them again.
+- **Clearing.** A reconcile pass that holds nothing back (it recorded the
+  tombstones, or found nothing to delete) clears the row. A hinted pass sees
+  only its hints, so it can set the row but never clears it.
+- **Exempt.** A path the policy skips, and a missing file whose last known
+  `disk` value is larger than `max_size`, is never tombstoned.
+
 ### Pending rows
 
 Code: `crates/brain-sync/src/ledger/pending.rs`. `Engine::pending()` lists
@@ -404,18 +431,20 @@ that is reported again keeps its `since`.
 | `unreadable` | Capture, materialize | Listing a directory, `lstat`, opening or reading a file failed; an install failed | Capture reads the path cleanly, or materialize installs it |
 | `changing` | Capture | The file changed while it was read | The next clean capture of the path |
 | `unsupported` | Capture, materialize, open | A symbolic link or special file at the path or an ancestor, a name that is not UTF-8, a name that differs from another only by case, something in a winner's way; for `.`, refused exclude patterns | As `unreadable`; `.` when the engine opens with valid patterns |
+| `delete_guard` | Capture | For `.`: a pass held back its tombstones; the detail is how many | A reconcile pass that holds nothing back |
+
+For `.`, `unreadable` means the root could not be listed; it clears on the next
+pass that lists it.
 
 A reconcile pass replaces every capture-kind row except `.`'s with what it
 found; a hinted pass clears the rows of the paths it found clean. Problems
 never stop a step or keep `run_until_settled` from settling: a target with a
 row stays dirty and is retried cheaply on each step. The other kinds of the
 schema (`invalid_table`, `missing_object`, `no_exchange`, `protected`,
-`unreadable_revision`, `delete_guard`) arrive with the units that report them.
+`unreadable_revision`) arrive with the units that report them.
 
 **Known limits** (for later M2 units):
 
-- A root that cannot be listed is still an error for the step. M2.2 records
-  it as an `unreadable` row for `.` and emits no tombstones.
 - A foreign segment that does not decode fails its stream on every cycle, so
   first contact never completes and capture never runs. M2.6 records it as
   an unreadable revision and moves on.

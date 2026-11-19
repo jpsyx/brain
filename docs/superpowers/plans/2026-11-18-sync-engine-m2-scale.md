@@ -82,8 +82,8 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 **Kind:** ordinary. **Unit review:** no. **Design:** 4.5 ("Unknown is not empty").
 
 **Files:**
-- Create: `crates/brain-sync/src/capture/tombstone.rs`
-- Modify: `crates/brain-sync/src/capture/mod.rs`, `crates/brain-sync/src/engine.rs` (`Work::confirm_deletes`), `crates/brain-sync/tests/capture.rs`
+- Create: `crates/brain-sync/src/capture/tombstone.rs`, `crates/brain-sync/tests/delete_guard.rs` (kept apart from `tests/capture.rs`, which would pass 400 lines)
+- Modify: `crates/brain-sync/src/capture/{mod,scan}.rs`, `crates/brain-sync/src/config.rs` (`max_delete_percent`, `DEFAULT_MAX_DELETE_PERCENT` = 50), `crates/brain-sync/src/engine/{mod,work}.rs` (`Work::confirm_deletes`)
 
 **Port from:** `git show e687c22d:src/sync/capture/{batch,prepared}.rs` for the entity counting, and `batch_tests/safety.rs` for scenarios.
 
@@ -91,7 +91,7 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 - A root that is missing, not a directory, or unreadable emits no tombstones. It records one `unreadable` row for the path `.` and capture ends.
 - An **entity** is a `File` target, and from M3 a `Row` target. `live` is the number of entities in `disk` whose value is not `Deleted`, counted before the pass. `deletes` is the number of entity tombstones the pass would record.
 - The pass may record its tombstones when `deletes <= 10`, or `deletes * 100 <= live * max_delete_percent`, or `work.confirm_deletes` is set.
-- Otherwise it records none of them, records every other mutation, and writes one `pending` row of kind `delete_guard` for the path `.` whose detail is the count. The row clears when a later pass records the tombstones or finds nothing to delete.
+- Otherwise it records none of them, records every other mutation, and writes one `pending` row of kind `delete_guard` for the path `.` whose detail is the count. The row clears when a later reconcile pass records the tombstones or finds nothing to delete. A hinted pass sees only its hints, so it may set the row but never clears it.
 - A file whose prior value's size is over `max_size`, or whose path is skipped, is never tombstoned.
 
 **Tests:**
