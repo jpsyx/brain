@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.110.12"
+version = "0.110.13"
 dependencies = [
  "anyhow",
  "base64",
@@ -184,6 +184,7 @@ name = "brain-sync"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

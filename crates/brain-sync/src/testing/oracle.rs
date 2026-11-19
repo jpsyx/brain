@@ -44,7 +44,7 @@ pub fn reduce(revisions: &[Revision]) -> BTreeMap<Target, Vec<Candidate>> {
 mod tests {
     use super::*;
     use crate::model::Value;
-    use crate::testing::{edit, file, replica, revision};
+    use crate::testing::{edit, file, permutations, replica, revision};
 
     fn text(value: &str) -> Value {
         Value::Text(value.to_owned())
@@ -123,22 +123,6 @@ mod tests {
             vec![edit(file("a.md"), text("merged"), &[left.id, right.id], 30)],
         );
         vec![base, left, right, rival, merge]
-    }
-
-    fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
-        if items.len() <= 1 {
-            return vec![items.to_vec()];
-        }
-        let mut out = Vec::new();
-        for index in 0..items.len() {
-            let mut rest = items.to_vec();
-            let head = rest.remove(index);
-            for mut tail in permutations(&rest) {
-                tail.insert(0, head.clone());
-                out.push(tail);
-            }
-        }
-        out
     }
 
     #[test]

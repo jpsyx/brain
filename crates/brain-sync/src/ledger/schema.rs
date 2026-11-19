@@ -1,0 +1,110 @@
+//! The ledger's DDL as forward-only steps. Step `n` (from 1) takes the schema
+//! from version `n - 1` to `n`. Later milestones append steps and never edit
+//! an existing one.
+
+use anyhow::bail;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+
+type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
+
+const STEPS: [Step; 1] = [m1];
+
+/// The schema version this engine writes.
+const VERSION: usize = STEPS.len();
+
+/// Applies every step past the stored version, in one transaction. Refuses a
+/// ledger written by a newer engine.
+pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = stored_version(&tx)?;
+    if current > VERSION {
+        bail!(
+            "the ledger has schema version {current}, newer than this engine's {VERSION}; \
+             update brain to open it"
+        );
+    }
+    for (index, step) in STEPS.iter().enumerate().skip(current) {
+        step(&tx)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
+            [(index + 1).to_string()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn stored_version(tx: &Transaction<'_>) -> anyhow::Result<usize> {
+    let has_meta: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_meta {
+        return Ok(0);
+    }
+    let text: Option<String> = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(text.as_deref().map_or(Ok(0), str::parse)?)
+}
+
+fn m1(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
+         CREATE TABLE entries (
+           path TEXT PRIMARY KEY,
+           size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, inode INTEGER NOT NULL,
+           sha256 BLOB NOT NULL
+         ) WITHOUT ROWID;
+
+         CREATE TABLE revisions (
+           id BLOB PRIMARY KEY, replica BLOB NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL,
+           stream BLOB, seq INTEGER,
+           body TEXT NOT NULL
+         ) WITHOUT ROWID;
+         CREATE UNIQUE INDEX revisions_place ON revisions(stream, seq) WHERE stream IS NOT NULL;
+
+         CREATE TABLE mutations (
+           target TEXT NOT NULL, rev BLOB NOT NULL, doc TEXT,
+           replica BLOB NOT NULL, at INTEGER NOT NULL, value TEXT NOT NULL, mtime_ms INTEGER,
+           PRIMARY KEY (target, rev)
+         ) WITHOUT ROWID;
+         CREATE INDEX mutations_doc ON mutations(doc) WHERE doc IS NOT NULL;
+
+         CREATE TABLE candidates (
+           target TEXT NOT NULL, rev BLOB NOT NULL, doc TEXT, PRIMARY KEY (target, rev)
+         ) WITHOUT ROWID;
+         CREATE INDEX candidates_doc ON candidates(doc) WHERE doc IS NOT NULL;
+         CREATE TABLE observed (target TEXT NOT NULL, rev BLOB NOT NULL, PRIMARY KEY (target, rev)) WITHOUT ROWID;
+         CREATE TABLE shown (target TEXT NOT NULL, rev BLOB NOT NULL, PRIMARY KEY (target, rev)) WITHOUT ROWID;
+         CREATE TABLE disk (target TEXT PRIMARY KEY, doc TEXT, value TEXT NOT NULL) WITHOUT ROWID;
+         CREATE INDEX disk_doc ON disk(doc) WHERE doc IS NOT NULL;
+         CREATE TABLE dirty (target TEXT PRIMARY KEY, doc TEXT) WITHOUT ROWID;
+
+         CREATE TABLE outbox (
+           rev BLOB PRIMARY KEY, ord INTEGER NOT NULL UNIQUE,
+           seq INTEGER, segment TEXT
+         ) WITHOUT ROWID;
+
+         CREATE TABLE own_segments (
+           first INTEGER PRIMARY KEY, last INTEGER NOT NULL, name TEXT NOT NULL
+         ) WITHOUT ROWID;
+
+         CREATE TABLE cursors (
+           stream BLOB PRIMARY KEY, seq INTEGER NOT NULL,
+           head_mtime_ms INTEGER, head_size INTEGER
+         ) WITHOUT ROWID;
+
+         CREATE TABLE blobs (
+           sha256 BLOB PRIMARY KEY, len INTEGER NOT NULL,
+           staged INTEGER NOT NULL,
+           remote INTEGER NOT NULL
+         ) WITHOUT ROWID;",
+    )
+}

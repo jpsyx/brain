@@ -99,3 +99,32 @@ fn integers_must_be_plain_and_in_range() {
         Err(CodecError::Malformed(_))
     ));
 }
+
+#[test]
+fn content_round_trips_and_is_checked_against_the_id() {
+    let revision = golden_revision();
+    let content = encode_content(&revision).unwrap();
+    assert_eq!(
+        content,
+        concat!(
+            r#"{"actor":"member","at":1763500000000,"#,
+            r#""mutations":[{"at":1763499990000,"mtime_ms":1763499990000,"observed":[],"#,
+            r#""target":{"file":"notes/a.md"},"value":{"blob":{"len":6,"#,
+            r#""sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}}}],"#,
+            r#""replica":"11111111-1111-4111-8111-111111111111"}"#
+        )
+    );
+    assert_eq!(decode_content(&content, revision.id).unwrap(), revision);
+
+    let other = RevisionId(Digest([0; 32]));
+    assert!(matches!(
+        decode_content(&content, other),
+        Err(CodecError::Mismatch { .. })
+    ));
+    let mut stale = revision;
+    stale.actor = "edited after sealing".into();
+    assert!(matches!(
+        encode_content(&stale),
+        Err(CodecError::Malformed(_))
+    ));
+}

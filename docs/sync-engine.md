@@ -103,6 +103,63 @@ The blob is the bytes `hello\n`. The test
 `golden_revision_has_the_documented_id` pins all of this.
 
 ## Ledger
+
+Code: `crates/brain-sync/src/ledger/`. One SQLite database per workspace per
+machine, `<state_dir>/ledger.db`, opened with WAL, `synchronous = NORMAL` and
+`busy_timeout = 5000`. It is never synced.
+
+**Identity.** `Ledger::open(state_dir, workspace, hardware)` mints a replica
+and a stream on first open and stores them in `meta` with the workspace and
+the hardware ID.
+
+| On open | Effect |
+| --- | --- |
+| Same workspace and hardware | Nothing changes |
+| Another workspace | Refused, naming both IDs |
+| Another hardware ID (state directory copied to a cloned machine) | New replica and stream, `next_seq` back to 1, `own_segments` cleared, `seq` and `segment` cleared on every outbox row. Everything else is kept, so the unpublished outbox is placed again under the new stream. |
+| No state directory (lost) | A fresh ledger with a new replica and stream |
+| Schema newer than this engine | Refused |
+
+**Schema.** Forward-only steps in `schema.rs`, keyed by `meta.schema_version`.
+Later milestones append steps and never edit one. Version 1 (M1):
+
+| Table | Holds |
+| --- | --- |
+| `meta` | `schema_version`, `workspace`, `replica`, `stream`, `hardware`, `next_seq`, `next_ord` |
+| `entries` | Stat gate: per path, size, `mtime_ns`, inode and SHA-256 |
+| `revisions` | Every known revision: id, replica, `at`, actor, placement once known, and `body`, the canonical content its id is the digest of |
+| `mutations` | Every known mutation by `(target, rev)`, with its owning document, replica, `at`, value and `mtime_ms` |
+| `candidates` | Per target, the mutations no known mutation on it has observed |
+| `observed` | Every `(target, rev)` pair some known mutation observed |
+| `shown` | Per target, the revisions the disk content was written from |
+| `disk` | Per target, the value last known on disk |
+| `dirty` | Targets whose candidates changed, once each |
+| `outbox` | Local revisions not yet published, by `ord`, with `seq` and `segment` once placed |
+| `own_segments` | This stream's segments, for writing its head |
+| `cursors` | Per remote stream: last sequence consumed, head modification time and size |
+| `blobs` | Per digest: length, staged copy exists, known durable on the remote |
+
+Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
+target key) and values as their canonical JSON. A row, field or meta target
+also stores its owning document path, so per-document queries use an index.
+
+**Registers.** `insert_revision` applies the algorithm of plan contract 5.3 in
+one transaction: record the revision and its mutations, remember every
+observed pair and drop it from the candidates, add each mutation as a
+candidate unless its pair was already observed, and mark its targets dirty. A
+known revision changes nothing. The candidates therefore match the reference
+reducer (`testing::oracle`) for every delivery order, which the tests check
+for every permutation of four hand-built histories and for 200 random ones.
+
+`record_local` is the same insert plus, in the same transaction, the disk value
+and shown set of each target (the new value, and `{the new revision}`) and the
+next outbox row. It refuses a revision by another replica.
+
+**No transaction spans I/O.** Every write is one short transaction. No
+function in the module touches the network or reads a workspace file, and
+hashing happens before the ledger is called, so no transaction is held across
+a network call or a hash of file content.
+
 ## Remote layout
 ## Pipeline
 

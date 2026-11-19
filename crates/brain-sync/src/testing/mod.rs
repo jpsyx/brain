@@ -45,3 +45,21 @@ pub fn edit(target: Target, value: Value, observed: &[RevisionId], at: i64) -> M
 pub fn revision(replica: ReplicaId, at: i64, mutations: Vec<Mutation>) -> Revision {
     seal(replica, "member", at, mutations).expect("test revisions always seal")
 }
+
+/// Every ordering of `items`.
+#[must_use]
+pub fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut out = Vec::new();
+    for index in 0..items.len() {
+        let mut rest = items.to_vec();
+        let head = rest.remove(index);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, head.clone());
+            out.push(tail);
+        }
+    }
+    out
+}

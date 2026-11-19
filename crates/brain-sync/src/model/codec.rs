@@ -135,7 +135,31 @@ pub fn seal(
 /// One segment line: the content plus `id`, `stream` and `seq`. Refuses a
 /// revision whose `id` is not the digest of its content.
 pub fn encode_line(revision: &Revision, placed: &Placed) -> Result<String, CodecError> {
-    let mut object = content(revision)?;
+    let mut object = checked_content(revision)?;
+    object.insert("id".into(), Json::String(revision.id.to_string()));
+    object.insert("stream".into(), Json::String(placed.stream.to_string()));
+    object.insert("seq".into(), Json::from(placed.seq));
+    let bytes = canonical_bytes(&Json::Object(object))?;
+    String::from_utf8(bytes).map_err(malformed)
+}
+
+/// The canonical content of a revision without `id`, `stream` and `seq`: the
+/// bytes its id is the digest of. Refuses a revision whose id is stale.
+pub fn encode_content(revision: &Revision) -> Result<String, CodecError> {
+    let bytes = canonical_bytes(&Json::Object(checked_content(revision)?))?;
+    String::from_utf8(bytes).map_err(malformed)
+}
+
+/// Reads what [`encode_content`] wrote and verifies it against `id`.
+pub fn decode_content(text: &str, id: RevisionId) -> Result<Revision, CodecError> {
+    let Json::Object(object) = strict::parse(text).map_err(malformed)? else {
+        return Err(malformed("a revision is a JSON object"));
+    };
+    verified(object, id)
+}
+
+fn checked_content(revision: &Revision) -> Result<Map<String, Json>, CodecError> {
+    let object = content(revision)?;
     let actual = digest_of(&Json::Object(object.clone()))?;
     if actual != revision.id {
         return Err(malformed(format!(
@@ -143,11 +167,7 @@ pub fn encode_line(revision: &Revision, placed: &Placed) -> Result<String, Codec
             revision.id
         )));
     }
-    object.insert("id".into(), Json::String(revision.id.to_string()));
-    object.insert("stream".into(), Json::String(placed.stream.to_string()));
-    object.insert("seq".into(), Json::from(placed.seq));
-    let bytes = canonical_bytes(&Json::Object(object))?;
-    String::from_utf8(bytes).map_err(malformed)
+    Ok(object)
 }
 
 fn content(revision: &Revision) -> Result<Map<String, Json>, CodecError> {
@@ -229,6 +249,12 @@ pub fn decode_line(line: &str) -> Result<(Revision, Placed), CodecError> {
         .as_u64()
         .filter(|seq| *seq >= 1)
         .ok_or_else(|| malformed("seq is an integer from 1"))?;
+    Ok((verified(object, stated)?, Placed { stream, seq }))
+}
+
+/// Checks the raw content against the stated id first, so `Unsupported`
+/// always describes an authentic revision.
+fn verified(object: Map<String, Json>, stated: RevisionId) -> Result<Revision, CodecError> {
     let content = Json::Object(object);
     let actual = digest_of(&content)?;
     if actual != stated {
@@ -237,14 +263,14 @@ pub fn decode_line(line: &str) -> Result<(Revision, Placed), CodecError> {
     let Json::Object(object) = content else {
         unreachable!("built as an object above")
     };
-    let revision = decode_content(object, stated)?;
+    let revision = read_content(object, stated)?;
     if revision_id(&revision)? != stated {
         return Err(malformed("content is not in its canonical form"));
     }
-    Ok((revision, Placed { stream, seq }))
+    Ok(revision)
 }
 
-fn decode_content(mut object: Map<String, Json>, id: RevisionId) -> Result<Revision, CodecError> {
+fn read_content(mut object: Map<String, Json>, id: RevisionId) -> Result<Revision, CodecError> {
     let replica = parse_str(&take(&mut object, "replica")?, "replica")?;
     let Json::String(actor) = take(&mut object, "actor")? else {
         return Err(malformed("actor is a string"));

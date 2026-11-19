@@ -8,7 +8,10 @@ mod strict;
 pub mod target;
 pub mod value;
 
-pub use codec::{CodecError, canonical_bytes, decode_line, encode_line, revision_id, seal};
+pub use codec::{
+    CodecError, canonical_bytes, decode_content, decode_line, encode_content, encode_line,
+    revision_id, seal,
+};
 pub use ids::{Digest, IdError, ReplicaId, RevisionId, StreamId, WorkspaceId};
 pub use path::{PathError, RelPath};
 pub use revision::{Mutation, Placed, Revision};

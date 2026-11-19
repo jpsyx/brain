@@ -434,6 +434,8 @@ pub fn revision_id(revision: &Revision) -> Result<RevisionId, CodecError>;
 pub fn seal(replica: ReplicaId, actor: &str, at: i64, mutations: Vec<Mutation>) -> Result<Revision, CodecError>;
 pub fn encode_line(revision: &Revision, placed: &Placed) -> Result<String, CodecError>;
 pub fn decode_line(line: &str) -> Result<(Revision, Placed), CodecError>;   // verifies the id
+pub fn encode_content(revision: &Revision) -> Result<String, CodecError>;   // the ledger's `body`
+pub fn decode_content(text: &str, id: RevisionId) -> Result<Revision, CodecError>;   // verifies the id
 ```
 
 ### 5.3 Register rules
