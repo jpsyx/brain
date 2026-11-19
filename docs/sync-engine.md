@@ -62,6 +62,13 @@ integers only. A float anywhere is an error. The writer sorts keys itself and
 never relies on `serde_json`'s map order. A target's canonical bytes are also
 its ledger key.
 
+**Integers only** means every number is within the `i64` or `u64` range and
+written without a fraction or an exponent. `1.0`, `1e3` and
+`18446744073709551616` are all `Malformed`, wherever they appear, including
+unknown keys. A duplicate key in any object, at any depth, is also
+`Malformed`. `encode_line` refuses a revision whose `id` is not the digest of
+its content.
+
 **Decoding.** `decode_line` first checks the stated `id` against the raw
 content, so a corrupt or forged line is a `Mismatch`. It then reads the typed
 revision:
@@ -70,7 +77,7 @@ revision:
 | --- | --- |
 | `Mismatch` | The id is not the digest of the content |
 | `Unsupported` | A target or value kind the engine does not know, or an unknown key inside a known kind. The id is authentic. |
-| `Malformed` | Anything else: not JSON, a missing or mistyped field, a float, an unsafe path, unsorted `observed`, a `seq` of 0, `mtime_ms` where it does not belong, or content that is not in its canonical form |
+| `Malformed` | Anything else: not JSON, a duplicate key, a missing or mistyped field, a number that is not a plain integer, two mutations on one target, an unsafe path, unsorted `observed`, a `seq` of 0, `mtime_ms` where it does not belong, or content that is not in its canonical form |
 
 Unknown keys on the revision and on each mutation are kept in `ext` and
 written back, so a line from a newer writer re-encodes byte for byte. New

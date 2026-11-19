@@ -4,6 +4,7 @@ pub mod codec;
 pub mod ids;
 pub mod path;
 pub mod revision;
+mod strict;
 pub mod target;
 pub mod value;
 
@@ -14,5 +15,7 @@ pub use revision::{Mutation, Placed, Revision};
 pub use target::Target;
 pub use value::Value;
 
+#[cfg(test)]
+mod decode_tests;
 #[cfg(test)]
 mod tests;

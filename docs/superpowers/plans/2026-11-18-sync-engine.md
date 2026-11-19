@@ -356,6 +356,10 @@ A mutation:
 
 **Canonical bytes.** Compact JSON with object keys sorted by code point at every depth, arrays in order, strings escaped as `serde_json` escapes them, integers only. A float anywhere is an error. The canonical writer sorts keys itself and does not rely on `serde_json`'s map order.
 
+**Integers only** means every number is within the `i64` or `u64` range and written without a fraction or an exponent. Anything else, such as `1.0`, `1e3` or `18446744073709551616`, is `Malformed`, wherever it appears, including unknown keys.
+
+**Strict reading.** A duplicate key in any object, at any depth, is `Malformed`. `encode_line` refuses a revision whose `id` is not the digest of its content (`Malformed`).
+
 **Golden example.** Content:
 
 ```json

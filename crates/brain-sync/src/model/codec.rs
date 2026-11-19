@@ -8,6 +8,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::ids::{Digest, ReplicaId, RevisionId};
 use super::revision::{Mutation, Placed, Revision};
+use super::strict;
 use super::target::Target;
 use super::value::Value;
 
@@ -73,21 +74,31 @@ fn write_canonical(value: &Json, out: &mut Vec<u8>) -> Result<(), CodecError> {
             out.push(b']');
         }
         Json::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_unstable();
-            out.push(b'{');
-            for (index, key) in keys.into_iter().enumerate() {
-                if index > 0 {
-                    out.push(b',');
-                }
-                serde_json::to_writer(&mut *out, key).map_err(malformed)?;
-                out.push(b':');
-                write_canonical(&map[key], out)?;
-            }
-            out.push(b'}');
+            let entries = map.iter().map(|(key, value)| (key.as_str(), value));
+            write_object(entries.collect(), out)?;
         }
         scalar => serde_json::to_writer(&mut *out, scalar).map_err(malformed)?,
     }
+    Ok(())
+}
+
+/// Writes one object with its entries sorted by key, whatever order they
+/// arrive in.
+pub(super) fn write_object(
+    mut entries: Vec<(&str, &Json)>,
+    out: &mut Vec<u8>,
+) -> Result<(), CodecError> {
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    out.push(b'{');
+    for (index, (key, value)) in entries.into_iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut *out, key).map_err(malformed)?;
+        out.push(b':');
+        write_canonical(value, out)?;
+    }
+    out.push(b'}');
     Ok(())
 }
 
@@ -121,9 +132,17 @@ pub fn seal(
     Ok(revision)
 }
 
-/// One segment line: the content plus `id`, `stream` and `seq`.
+/// One segment line: the content plus `id`, `stream` and `seq`. Refuses a
+/// revision whose `id` is not the digest of its content.
 pub fn encode_line(revision: &Revision, placed: &Placed) -> Result<String, CodecError> {
     let mut object = content(revision)?;
+    let actual = digest_of(&Json::Object(object.clone()))?;
+    if actual != revision.id {
+        return Err(malformed(format!(
+            "stated id {} is not the digest of the content ({actual})",
+            revision.id
+        )));
+    }
     object.insert("id".into(), Json::String(revision.id.to_string()));
     object.insert("stream".into(), Json::String(placed.stream.to_string()));
     object.insert("seq".into(), Json::from(placed.seq));
@@ -200,7 +219,7 @@ fn check_mtime(mutation: &Mutation) -> Result<(), CodecError> {
 /// Parses one segment line and verifies its id. The id is checked against the
 /// raw content first, so `Unsupported` always describes an authentic revision.
 pub fn decode_line(line: &str) -> Result<(Revision, Placed), CodecError> {
-    let json: Json = serde_json::from_str(line).map_err(malformed)?;
+    let json = strict::parse(line).map_err(malformed)?;
     let Json::Object(mut object) = json else {
         return Err(malformed("a revision is a JSON object"));
     };

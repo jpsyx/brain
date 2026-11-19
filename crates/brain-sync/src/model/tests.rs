@@ -7,14 +7,16 @@ use super::*;
 /// One named change applied to a fixture.
 type Edit<T> = Box<dyn Fn(&mut T)>;
 
-const GOLDEN_ID: &str = "b8ab4e4a680bf20404d4a5cc947131bd04df8973f858b7d048efcdfab6bb0b2c";
-const GOLDEN_BLOB: &str = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
+pub(super) const GOLDEN_ID: &str =
+    "b8ab4e4a680bf20404d4a5cc947131bd04df8973f858b7d048efcdfab6bb0b2c";
+pub(super) const GOLDEN_BLOB: &str =
+    "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
 const REPLICA: &str = "11111111-1111-4111-8111-111111111111";
 /// A valid UUID in uppercase, which the wire refuses.
 const UPPER_UUID: &str = "ABCDEF01-1111-4111-8111-111111111111";
-const STREAM: &str = "22222222-2222-4222-8222-222222222222";
+pub(super) const STREAM: &str = "22222222-2222-4222-8222-222222222222";
 
-fn golden_mutation() -> Mutation {
+pub(super) fn golden_mutation() -> Mutation {
     let blob: Digest = GOLDEN_BLOB.parse().unwrap();
     Mutation {
         target: Target::File(RelPath::new("notes/a.md").unwrap()),
@@ -29,18 +31,18 @@ fn golden_mutation() -> Mutation {
     }
 }
 
-fn replica() -> ReplicaId {
+pub(super) fn replica() -> ReplicaId {
     ReplicaId(REPLICA.parse().unwrap())
 }
 
-fn placed(seq: u64) -> Placed {
+pub(super) fn placed(seq: u64) -> Placed {
     Placed {
         stream: StreamId(STREAM.parse().unwrap()),
         seq,
     }
 }
 
-fn golden_revision() -> Revision {
+pub(super) fn golden_revision() -> Revision {
     seal(
         replica(),
         "member",
@@ -51,7 +53,7 @@ fn golden_revision() -> Revision {
 }
 
 /// Recomputes the id of a hand-edited line so only the edit under test fails.
-fn reseal_line(mut object: serde_json::Value) -> String {
+pub(super) fn reseal_line(mut object: serde_json::Value) -> String {
     let map = object.as_object_mut().unwrap();
     for key in ["id", "stream", "seq"] {
         map.remove(key);
@@ -154,18 +156,16 @@ fn id_changes_when_any_content_field_changes() {
 
 #[test]
 fn canonical_bytes_sort_keys_at_every_depth() {
-    let mut inner = serde_json::Map::new();
-    for key in ["z", "m", "a"] {
-        inner.insert(key.into(), json!(1));
-    }
-    let mut outer = serde_json::Map::new();
-    outer.insert("z".into(), json!([{"y": 2, "b": 1}]));
-    outer.insert("m".into(), serde_json::Value::Object(inner));
-    outer.insert("a".into(), json!("é\"\n"));
-    let bytes = canonical_bytes(&serde_json::Value::Object(outer)).unwrap();
+    // `serde_json::Map` already iterates sorted, so hand the writer its
+    // entries in reverse order to prove it sorts them itself.
+    let nested = json!({"z": 1, "m": [{"y": 2, "b": 1}], "a": 1});
+    let text = json!("é\"\n");
+    let mut out = Vec::new();
+    codec::write_object(vec![("z", &nested), ("m", &nested), ("a", &text)], &mut out).unwrap();
+    let nested = r#"{"a":1,"m":[{"b":1,"y":2}],"z":1}"#;
     assert_eq!(
-        String::from_utf8(bytes).unwrap(),
-        r#"{"a":"é\"\n","m":{"a":1,"m":1,"z":1},"z":[{"b":1,"y":2}]}"#
+        String::from_utf8(out).unwrap(),
+        format!(r#"{{"a":"é\"\n","m":{nested},"z":{nested}}}"#)
     );
 }
 
@@ -298,7 +298,7 @@ fn decode_rejects_malformed_lines() {
 }
 
 /// Like `reseal_line`, but tolerates content the canonical writer refuses.
-fn reseal_line_lenient(object: serde_json::Value) -> String {
+pub(super) fn reseal_line_lenient(object: serde_json::Value) -> String {
     if canonical_bytes(&object).is_ok() {
         reseal_line(object)
     } else {
