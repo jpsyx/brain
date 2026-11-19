@@ -4,12 +4,11 @@
 //! a restored state directory). Publishing on would reuse sequences readers
 //! already consumed, so the ledger moves to a new stream instead.
 
-use std::collections::BTreeSet;
 use std::fs;
 
 use anyhow::Context;
 
-use super::head::{Head, LISTED};
+use super::head::Head;
 use super::remove_if_present;
 use crate::engine::Ctx;
 use crate::job::finished;
@@ -69,15 +68,82 @@ impl OwnHead {
 /// True when the remote head names a sequence the ledger has not assigned
 /// yet, or a segment the ledger does not know it published.
 fn behind(ledger: &Ledger, head: &Head) -> anyhow::Result<bool> {
-    // One more than a head lists: a segment may be durable before its head.
-    let own: BTreeSet<String> = ledger
-        .own_segments(LISTED + 1)?
-        .into_iter()
-        .map(|segment| segment.name)
-        .collect();
-    Ok(head.last_seq >= ledger.next_seq()?
-        || head
-            .segments
-            .iter()
-            .any(|segment| !own.contains(&segment.name)))
+    if head.last_seq >= ledger.next_seq()? {
+        return Ok(true);
+    }
+    // Looked up by name: every segment of a placement is durable before the
+    // head that follows it, so the ledger may know more than the head lists.
+    for segment in &head.segments {
+        if !ledger.has_own_segment(&segment.name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::{OwnSegment, Placement};
+    use crate::model::{Value, WorkspaceId, seal};
+    use crate::publish::head::SegmentRef;
+    use crate::testing::{edit, file};
+
+    /// A ledger whose stream published `count` one-revision segments.
+    fn published(dir: &std::path::Path, count: u64) -> Ledger {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(1));
+        let mut ledger = Ledger::open(dir, workspace, "hw").unwrap();
+        for seq in 1..=count {
+            let mutation = edit(file(&format!("n{seq}.md")), Value::Present, &[], 1);
+            let revision = seal(ledger.replica(), "member", 1, vec![mutation]).unwrap();
+            ledger.record_local(&revision).unwrap();
+            let name = format!("s{seq}");
+            ledger
+                .place(&[Placement {
+                    segment: name.clone(),
+                    revisions: vec![(revision.id, seq)],
+                }])
+                .unwrap();
+            ledger
+                .add_own_segment(&OwnSegment {
+                    first: seq,
+                    last: seq,
+                    name,
+                })
+                .unwrap();
+        }
+        ledger
+    }
+
+    fn head(ledger: &Ledger, segments: std::ops::RangeInclusive<u64>) -> Head {
+        Head {
+            stream: ledger.stream(),
+            replica: ledger.replica(),
+            last_seq: *segments.end(),
+            segments: segments
+                .map(|seq| SegmentRef {
+                    first: seq,
+                    last: seq,
+                    name: format!("s{seq}"),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_head_behind_a_placement_of_several_segments_is_not_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = published(dir.path(), 66);
+        assert!(!behind(&ledger, &head(&ledger, 1..=64)).unwrap());
+    }
+
+    #[test]
+    fn a_head_naming_an_unknown_segment_or_sequence_is_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = published(dir.path(), 3);
+        assert!(behind(&ledger, &head(&ledger, 1..=4)).unwrap());
+        let mut renamed = head(&ledger, 1..=2);
+        renamed.segments[0].name = "elsewhere".to_owned();
+        assert!(behind(&ledger, &renamed).unwrap());
+    }
 }

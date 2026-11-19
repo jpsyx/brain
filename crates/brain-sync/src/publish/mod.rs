@@ -1,26 +1,29 @@
-//! The publish pump (design 4.5, plan unit M1.6): blobs, then a segment,
-//! then the head. Each call harvests finished jobs, commits what they
-//! completed, and starts the next job. It never waits for one.
+//! The publish pump (design 4.5, plan units M1.6 and M2.3): blobs, then
+//! the segments of a placement in order, then one head after the last of
+//! them. Each call harvests finished jobs, commits what they completed, and
+//! starts the next job. It never waits for one.
 
 mod blobs;
 pub(crate) mod head;
 mod own_head;
+mod place;
 pub(crate) mod segment;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 
 use crate::config::Paths;
 use crate::engine::Ctx;
 use crate::job::finished;
 use crate::layout;
-use crate::ledger::{Blob, OutboxRow, OwnSegment};
+use crate::ledger::{Blob, OwnSegment};
 use crate::model::{Digest, RevisionId, Value};
 use crate::remote::{JobId, PutMode};
 use head::{Head, LISTED, SegmentRef};
 use own_head::OwnHead;
+use place::known;
 
 /// The local file a head is written to before upload.
 const HEAD_FILE: &str = "head.json";
@@ -30,8 +33,8 @@ const HEAD_FILE: &str = "head.json";
 pub(crate) struct Publisher {
     blobs: Option<(JobId, Vec<Digest>)>,
     segment: Option<(JobId, OwnSegment)>,
-    /// The head upload, with the key of the segment it completes.
-    head: Option<(JobId, String)>,
+    /// The head upload, with the last sequence it makes durable.
+    head: Option<(JobId, u64)>,
     /// Whether this session has checked its own remote head yet.
     own_head: OwnHead,
     /// Outbox blobs that are neither remote, nor staged, nor recoverable.
@@ -67,8 +70,10 @@ impl Publisher {
                 && self.head.is_none()
                 && !ctx.ledger.outbox()?.is_empty()
                 && self.own_head.poll(ctx)?
+                && !self.continue_placement(ctx)?
             {
-                self.next_segment(ctx)?;
+                self.deferred = place::place(ctx, &self.lost)?;
+                self.continue_placement(ctx)?;
             }
         }
         Ok(published)
@@ -89,7 +94,8 @@ impl Publisher {
         if let Some((job, segment)) = self.segment.take() {
             if finished(ctx.remote, job, "the segment upload")? {
                 ctx.ledger.add_own_segment(&segment)?;
-                self.start_head(ctx, &segment.name)?;
+                remove_if_present(&ctx.paths.outgoing.join(segment::file_name(&segment.name)))?;
+                self.continue_placement(ctx)?;
             } else {
                 self.segment = Some((job, segment));
             }
@@ -98,16 +104,15 @@ impl Publisher {
     }
 
     fn harvest_head(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<usize> {
-        let Some((job, key)) = self.head.take() else {
+        let Some((job, last_seq)) = self.head.take() else {
             return Ok(0);
         };
         if !finished(ctx.remote, job, "the head upload")? {
-            self.head = Some((job, key));
+            self.head = Some((job, last_seq));
             return Ok(0);
         }
-        let revs = ctx.ledger.complete_segment(&key)?;
+        let revs = ctx.ledger.complete_through(last_seq)?;
         unstage(ctx, &revs)?;
-        remove_if_present(&ctx.paths.outgoing.join(segment::file_name(&key)))?;
         remove_if_present(&ctx.paths.outgoing.join(HEAD_FILE))?;
         Ok(revs.len())
     }
@@ -138,123 +143,36 @@ impl Publisher {
         Ok(())
     }
 
-    /// Resumes a placed segment, or places the leading revisions whose blobs
-    /// are all remote in a new one.
-    fn next_segment(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
-        let rows = ctx.ledger.outbox()?;
-        if let Some(key) = rows.iter().find_map(|row| row.segment.clone()) {
-            return self.resume(ctx, &rows, &key);
+    /// Uploads the first placed segment that is not durable yet, or, once
+    /// every one is, the head. False when nothing is placed.
+    fn continue_placement(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<bool> {
+        let placed = ctx.ledger.placed_segments()?;
+        if placed.is_empty() {
+            return Ok(false);
         }
-        let mut by_rev: BTreeMap<RevisionId, Vec<Digest>> = BTreeMap::new();
-        for (rev, digest) in ctx.ledger.outbox_blobs()? {
-            by_rev.entry(rev).or_default().push(digest);
-        }
-        let mut chosen = Vec::new();
-        let mut mutations = 0;
-        self.deferred = 0;
-        for (index, row) in rows.iter().enumerate() {
-            let mut remote = true;
-            let mut lost = false;
-            for digest in by_rev.get(&row.rev).into_iter().flatten() {
-                remote &= ctx.ledger.blob(*digest)?.is_some_and(|blob| blob.remote);
-                lost |= self.lost.contains(digest);
+        for segment in placed {
+            if !ctx.ledger.has_own_segment(&segment.name)? {
+                let file = place::write(ctx, &segment)?;
+                let job = ctx
+                    .remote
+                    .start_put(&file, &segment.name, PutMode::Immutable)?;
+                self.segment = Some((job, segment));
+                return Ok(true);
             }
-            if !remote {
-                if lost {
-                    self.deferred = rows.len() - index;
-                }
-                break;
-            }
-            let revision = known(ctx, row.rev)?;
-            if !chosen.is_empty() && mutations + revision.mutations.len() > segment::MAX_MUTATIONS {
-                break;
-            }
-            mutations += revision.mutations.len();
-            chosen.push(revision);
         }
-        if chosen.is_empty() {
-            return Ok(());
-        }
-        let encoded = segment::encode(ctx.ledger.stream(), ctx.ledger.next_seq()?, &chosen)?;
-        let file = ctx.paths.outgoing.join(encoded.file_name());
-        fs::write(&file, &encoded.bytes)
-            .with_context(|| format!("writing the segment {}", file.display()))?;
-        let placed: Vec<(RevisionId, u64)> = chosen
-            .iter()
-            .map(|revision| revision.id)
-            .zip(encoded.first..)
-            .collect();
-        ctx.ledger.place(&placed, &encoded.key)?;
-        self.start_segment(ctx, encoded.first, encoded.last, encoded.key)
-    }
-
-    /// A segment placed before: upload it again, or only its head when the
-    /// segment is already durable. The segment is rebuilt from the rows (same
-    /// sequences, same bytes, same name) and the local file is rewritten when
-    /// it is missing or its bytes differ.
-    fn resume(&mut self, ctx: &Ctx<'_>, rows: &[OutboxRow], key: &str) -> anyhow::Result<()> {
-        if ctx
-            .ledger
-            .own_segments(LISTED)?
-            .iter()
-            .any(|own| own.name == key)
-        {
-            return self.start_head(ctx, key);
-        }
-        let mut placed: Vec<(u64, RevisionId)> = rows
-            .iter()
-            .filter(|row| row.segment.as_deref() == Some(key))
-            .map(|row| (row.seq.unwrap_or_default(), row.rev))
-            .collect();
-        placed.sort_unstable();
-        let first = placed.first().map_or(0, |(seq, _)| *seq);
-        let last = placed.last().map_or(0, |(seq, _)| *seq);
-        let revisions = placed
-            .iter()
-            .map(|(_, rev)| known(ctx, *rev))
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        let encoded = segment::encode(ctx.ledger.stream(), first, &revisions)?;
-        ensure!(
-            encoded.key == key,
-            "rebuilding {key} gave {} instead",
-            encoded.key
-        );
-        let file = ctx.paths.outgoing.join(segment::file_name(key));
-        if fs::read(&file).ok().as_deref() != Some(encoded.bytes.as_slice()) {
-            fs::write(&file, &encoded.bytes)
-                .with_context(|| format!("writing the segment {}", file.display()))?;
-        }
-        self.start_segment(ctx, first, last, key.to_owned())
-    }
-
-    fn start_segment(
-        &mut self,
-        ctx: &Ctx<'_>,
-        first: u64,
-        last: u64,
-        key: String,
-    ) -> anyhow::Result<()> {
-        let file = ctx.paths.outgoing.join(segment::file_name(&key));
-        let job = ctx.remote.start_put(&file, &key, PutMode::Immutable)?;
-        self.segment = Some((
-            job,
-            OwnSegment {
-                first,
-                last,
-                name: key,
-            },
-        ));
-        Ok(())
+        self.start_head(ctx)?;
+        Ok(true)
     }
 
     /// Writes the head naming this stream's newest segments and starts its
-    /// upload. `key` is the segment it completes.
-    fn start_head(&mut self, ctx: &Ctx<'_>, key: &str) -> anyhow::Result<()> {
+    /// upload.
+    fn start_head(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<()> {
         let segments = ctx.ledger.own_segments(LISTED)?;
+        let last_seq = segments.last().map_or(0, |segment| segment.last);
         let head = Head {
             stream: ctx.ledger.stream(),
             replica: ctx.ledger.replica(),
-            last_seq: segments.last().map_or(0, |segment| segment.last),
+            last_seq,
             segments: segments
                 .into_iter()
                 .map(|segment| SegmentRef {
@@ -272,15 +190,9 @@ impl Publisher {
             &layout::head(&ctx.ledger.stream()),
             PutMode::Overwrite,
         )?;
-        self.head = Some((job, key.to_owned()));
+        self.head = Some((job, last_seq));
         Ok(())
     }
-}
-
-fn known(ctx: &Ctx<'_>, rev: RevisionId) -> anyhow::Result<crate::model::Revision> {
-    ctx.ledger
-        .revision(rev)?
-        .with_context(|| format!("outbox revision {rev} is not in the ledger"))
 }
 
 /// Unlinks the staged copies of the published revisions' blobs that the

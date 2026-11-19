@@ -1,13 +1,16 @@
-//! The discover pump (design 4.5, plan unit M1.6): list `heads/`, fetch the
-//! heads that changed, fetch the segments past each cursor, and insert each
-//! segment with its cursor in one transaction, in sequence order.
+//! The discover pump (design 4.5, plan units M1.6 and M2.3): list `heads/`,
+//! fetch the heads that changed, fetch the segments past each cursor, and
+//! insert each segment with its cursor in one transaction, in sequence order,
+//! reading it line by line.
 //!
 //! A stream that fails (a line that does not decode, a gap, a failed job) is
 //! stopped for this cycle and reported when the cycle ends; the others
 //! proceed. M2.6 refines this.
 
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufReader;
+use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
 
@@ -151,23 +154,20 @@ impl StreamWork {
                 self.fetch_segments(ctx)?
             }
             Phase::Segments(fetches) => {
-                for fetch in fetches.iter_mut() {
+                // In sequence order, so a failed download stops the stream
+                // only after every segment before it is committed.
+                while let Some(fetch) = fetches.front_mut() {
                     if let Some(job) = fetch.job {
-                        if finished(ctx.remote, job, "the segment download")? {
-                            fetch.job = None;
+                        if !finished(ctx.remote, job, "the segment download")? {
+                            return Ok(());
                         }
+                        fetch.job = None;
                     }
-                }
-                while fetches.front().is_some_and(|fetch| fetch.job.is_none()) {
                     if let Some(fetch) = fetches.pop_front() {
                         *inserted += apply(ctx, self.stream, &fetch)?;
                     }
                 }
-                if fetches.is_empty() {
-                    Phase::Done
-                } else {
-                    return Ok(());
-                }
+                Phase::Done
             }
             Phase::Done | Phase::Failed(_) => return Ok(()),
         };
@@ -262,21 +262,35 @@ fn cover(
     None
 }
 
-/// Decodes a downloaded segment and inserts it with its cursor in one
-/// transaction. Returns how many revisions were new.
+/// Reads a downloaded segment line by line and inserts it with its cursor in
+/// one transaction. Returns how many revisions were new.
 fn apply(ctx: &mut Ctx<'_>, stream: StreamId, fetch: &Fetch) -> anyhow::Result<usize> {
     let file = ctx.paths.incoming.join(segment::file_name(&fetch.key));
-    let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    remove_if_present(&file)?;
     let cursor = ctx.ledger.cursor(stream)?.map_or(0, |cursor| cursor.seq);
     ensure!(
         fetch.first == cursor + 1,
         "segment {} does not follow the cursor at {cursor}",
         fetch.key
     );
-    let revisions = segment::decode(&text, stream, fetch.first, fetch.last)
-        .with_context(|| format!("segment {}", fetch.key))?;
-    ctx.ledger.apply_segment(stream, &revisions, fetch.last)
+    let inserted = insert_file(ctx, stream, fetch, &file);
+    remove_if_present(&file)?;
+    inserted.with_context(|| format!("segment {}", fetch.key))
+}
+
+fn insert_file(
+    ctx: &mut Ctx<'_>,
+    stream: StreamId,
+    fetch: &Fetch,
+    file: &Path,
+) -> anyhow::Result<usize> {
+    let input = File::open(file).with_context(|| format!("reading {}", file.display()))?;
+    let mut reader = segment::Reader::new(BufReader::new(input), stream, fetch.first, fetch.last);
+    let mut insert = ctx.ledger.insert_segment(stream)?;
+    while let Some((revision, seq)) = reader.next_revision()? {
+        insert.insert(&revision, seq)?;
+    }
+    reader.finish()?;
+    insert.commit(fetch.last)
 }
 
 fn stream_of(key: &str) -> Option<StreamId> {

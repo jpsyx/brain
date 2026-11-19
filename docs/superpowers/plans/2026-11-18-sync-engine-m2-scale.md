@@ -114,7 +114,8 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 **Kind:** ordinary. **Unit review:** no. **Design:** D4, 4.4 (segments, heads).
 
 **Files:**
-- Modify: `crates/brain-sync/src/capture/mod.rs`, `crates/brain-sync/src/publish/{mod,segment}.rs`, `crates/brain-sync/src/discover/mod.rs`, `crates/brain-sync/tests/pipeline.rs`
+- Create: `crates/brain-sync/src/publish/place.rs`, `crates/brain-sync/src/ledger/tests/placement.rs`, `crates/brain-sync/tests/segments.rs` (kept apart from `tests/pipeline.rs`, which would pass 400 lines)
+- Modify: `crates/brain-sync/src/publish/{mod,segment,own_head}.rs`, `crates/brain-sync/src/discover/mod.rs`, `crates/brain-sync/src/ledger/{discover,publish}.rs` (capture already cut revisions at 1,000 mutations in M2.1)
 
 **Rules:**
 - A capture pass splits its mutations into revisions of at most 1,000 mutations.

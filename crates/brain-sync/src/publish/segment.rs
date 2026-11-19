@@ -1,5 +1,10 @@
 //! Segment encoding and naming (plan contract 5.5): one revision per line,
 //! named by its sequence span and the start of the SHA-256 of its bytes.
+//!
+//! Segments are written and read one line at a time (design D4): neither
+//! side ever holds a whole segment.
+
+use std::io::{BufRead, Write};
 
 use anyhow::{Context, bail, ensure};
 use sha2::{Digest as _, Sha256};
@@ -11,52 +16,90 @@ use crate::model::{Digest, Placed, Revision, StreamId, decode_line, encode_line}
 /// boundaries.
 pub(crate) const MAX_MUTATIONS: usize = 5_000;
 
-/// A segment ready to upload.
-pub(crate) struct Encoded {
-    pub bytes: Vec<u8>,
+/// What a finished segment is called and which sequences it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Span {
     /// The remote key, `logs/<stream>/<first>-<last>.<hex>.jsonl`.
     pub key: String,
     pub first: u64,
     pub last: u64,
 }
 
-impl Encoded {
-    /// The key's last component, used as the local file name.
-    pub fn file_name(&self) -> &str {
-        file_name(&self.key)
-    }
-}
-
-pub(crate) fn file_name(key: &str) -> &str {
-    key.rsplit('/').next().unwrap_or(key)
-}
-
-/// Places `revisions` at sequences `first, first + 1, ...` of `stream`. The
-/// same revisions at the same sequences always give the same bytes and key.
-pub(crate) fn encode(
+/// Writes revisions as segment lines to `out` while hashing them, so the
+/// segment's name is known once the last line is written. Pass `io::sink()`
+/// to learn the name without writing anything.
+pub(crate) struct Writer<W: Write> {
+    out: W,
+    hasher: Sha256,
     stream: StreamId,
     first: u64,
-    revisions: &[Revision],
-) -> anyhow::Result<Encoded> {
-    ensure!(
-        !revisions.is_empty(),
-        "a segment holds at least one revision"
-    );
-    let mut bytes = Vec::new();
-    let mut seq = first;
-    for revision in revisions {
-        bytes.extend_from_slice(encode_line(revision, &Placed { stream, seq })?.as_bytes());
-        bytes.push(b'\n');
-        seq += 1;
+    next: u64,
+    mutations: usize,
+}
+
+impl<W: Write> Writer<W> {
+    /// A segment of `stream` whose first line gets sequence `first`.
+    pub fn new(out: W, stream: StreamId, first: u64) -> Self {
+        Self {
+            out,
+            hasher: Sha256::new(),
+            stream,
+            first,
+            next: first,
+            mutations: 0,
+        }
     }
-    let last = seq - 1;
-    let digest = Digest(Sha256::digest(&bytes).into());
-    Ok(Encoded {
-        key: layout::segment(&stream, first, last, &digest),
-        bytes,
-        first,
-        last,
-    })
+
+    pub const fn is_empty(&self) -> bool {
+        self.next == self.first
+    }
+
+    /// The mutations written so far.
+    pub const fn mutations(&self) -> usize {
+        self.mutations
+    }
+
+    /// The sequence the next line gets.
+    pub const fn next_seq(&self) -> u64 {
+        self.next
+    }
+
+    /// Writes `revision` at the next sequence and returns that sequence.
+    pub fn push(&mut self, revision: &Revision) -> anyhow::Result<u64> {
+        let seq = self.next;
+        let mut line = encode_line(
+            revision,
+            &Placed {
+                stream: self.stream,
+                seq,
+            },
+        )?;
+        line.push('\n');
+        self.out.write_all(line.as_bytes())?;
+        self.hasher.update(line.as_bytes());
+        self.next += 1;
+        self.mutations += revision.mutations.len();
+        Ok(seq)
+    }
+
+    /// The segment's span and the writer it was written to, flushed.
+    pub fn finish(mut self) -> anyhow::Result<(Span, W)> {
+        ensure!(!self.is_empty(), "a segment holds at least one revision");
+        self.out.flush()?;
+        let digest = Digest(self.hasher.finalize().into());
+        let last = self.next - 1;
+        let span = Span {
+            key: layout::segment(&self.stream, self.first, last, &digest),
+            first: self.first,
+            last,
+        };
+        Ok((span, self.out))
+    }
+}
+
+/// The key's last component, used as the local file name.
+pub(crate) fn file_name(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
 }
 
 /// The `(first, last)` span a segment key or file name states.
@@ -70,41 +113,72 @@ pub(crate) fn span(key: &str) -> Option<(u64, u64)> {
     (valid && first >= 1 && first <= last).then_some((first, last))
 }
 
-/// The revisions of a downloaded segment with their sequences. Every line
-/// must decode, belong to `stream`, and the sequences must run from `first`
-/// to `last` without a gap.
-pub(crate) fn decode(
-    text: &str,
+/// Reads a downloaded segment one line at a time. Every line must decode and
+/// belong to `stream`, and the sequences must run from `first` without a
+/// gap; [`Reader::finish`] then checks they reached `last`.
+pub(crate) struct Reader<R: BufRead> {
+    input: R,
+    line: String,
     stream: StreamId,
-    first: u64,
+    /// The sequence the next line must carry.
+    seq: u64,
     last: u64,
-) -> anyhow::Result<Vec<(Revision, u64)>> {
-    let mut out = Vec::new();
-    let mut expected = first;
-    for (index, line) in text.lines().enumerate() {
+    index: usize,
+}
+
+impl<R: BufRead> Reader<R> {
+    pub fn new(input: R, stream: StreamId, first: u64, last: u64) -> Self {
+        Self {
+            input,
+            line: String::new(),
+            stream,
+            seq: first,
+            last,
+            index: 0,
+        }
+    }
+
+    /// The next revision and its sequence, or `None` at the end.
+    pub fn next_revision(&mut self) -> anyhow::Result<Option<(Revision, u64)>> {
+        self.line.clear();
+        if self.input.read_line(&mut self.line)? == 0 {
+            return Ok(None);
+        }
+        self.index += 1;
+        let index = self.index;
+        let text = self.line.strip_suffix('\n').unwrap_or(&self.line);
+        let text = text.strip_suffix('\r').unwrap_or(text);
         let (revision, placed) =
-            decode_line(line).with_context(|| format!("line {} of the segment", index + 1))?;
-        if placed.stream != stream || placed.seq != expected {
+            decode_line(text).with_context(|| format!("line {index} of the segment"))?;
+        if placed.stream != self.stream || placed.seq != self.seq {
             bail!(
-                "line {} is {}:{}, expected {stream}:{expected}",
-                index + 1,
+                "line {index} is {}:{}, expected {}:{}",
                 placed.stream,
-                placed.seq
+                placed.seq,
+                self.stream,
+                self.seq
             );
         }
-        out.push((revision, placed.seq));
-        expected += 1;
+        self.seq += 1;
+        Ok(Some((revision, placed.seq)))
     }
-    ensure!(
-        expected == last + 1,
-        "the segment ends at {} instead of {last}",
-        expected - 1
-    );
-    Ok(out)
+
+    /// Every line was read: the segment must have ended at `last`.
+    pub fn finish(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.seq == self.last + 1,
+            "the segment ends at {} instead of {}",
+            self.seq - 1,
+            self.last
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
     use crate::model::Value;
     use crate::testing::{edit, file, replica, revision};
@@ -127,25 +201,58 @@ mod tests {
             .collect()
     }
 
+    fn encode(first: u64) -> (Span, Vec<u8>) {
+        let mut writer = Writer::new(Vec::new(), stream(), first);
+        for revision in revisions() {
+            writer.push(&revision).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    fn decode(bytes: &[u8], stream: StreamId, first: u64, last: u64) -> anyhow::Result<Vec<u64>> {
+        let mut reader = Reader::new(bytes, stream, first, last);
+        let mut seqs = Vec::new();
+        while let Some((_, seq)) = reader.next_revision()? {
+            seqs.push(seq);
+        }
+        reader.finish()?;
+        Ok(seqs)
+    }
+
     #[test]
     fn a_segment_round_trips_and_names_its_span() {
-        let encoded = encode(stream(), 4, &revisions()).unwrap();
-        assert_eq!((encoded.first, encoded.last), (4, 6));
-        assert_eq!(span(&encoded.key), Some((4, 6)));
-        let text = String::from_utf8(encoded.bytes.clone()).unwrap();
-        let decoded = decode(&text, stream(), 4, 6).unwrap();
-        let seqs: Vec<u64> = decoded.iter().map(|(_, seq)| *seq).collect();
-        assert_eq!(seqs, vec![4, 5, 6]);
-        assert_eq!(encode(stream(), 4, &revisions()).unwrap().key, encoded.key);
+        let (span, bytes) = encode(4);
+        assert_eq!((span.first, span.last), (4, 6));
+        assert_eq!(super::span(&span.key), Some((4, 6)));
+        assert_eq!(decode(&bytes, stream(), 4, 6).unwrap(), vec![4, 5, 6]);
+        assert_eq!(encode(4).0, span);
+    }
+
+    #[test]
+    fn a_sink_names_the_segment_without_writing_it() {
+        let mut writer = Writer::new(io::sink(), stream(), 4);
+        for revision in revisions() {
+            writer.push(&revision).unwrap();
+        }
+        assert_eq!(writer.mutations(), 3);
+        assert_eq!(writer.next_seq(), 7);
+        assert_eq!(writer.finish().unwrap().0, encode(4).0);
     }
 
     #[test]
     fn a_segment_with_a_gap_or_another_span_is_refused() {
-        let text = String::from_utf8(encode(stream(), 1, &revisions()).unwrap().bytes).unwrap();
-        assert!(decode(&text, stream(), 2, 4).is_err());
-        assert!(decode(&text, stream(), 1, 5).is_err());
+        let (_, bytes) = encode(1);
+        assert!(decode(&bytes, stream(), 2, 4).is_err());
+        assert!(decode(&bytes, stream(), 1, 5).is_err());
         let other = StreamId(uuid::Uuid::from_u128(9));
-        assert!(decode(&text, other, 1, 3).is_err());
+        assert!(decode(&bytes, other, 1, 3).is_err());
+    }
+
+    #[test]
+    fn an_empty_segment_is_refused() {
+        let writer = Writer::new(io::sink(), stream(), 1);
+        assert!(writer.finish().is_err());
+        assert!(decode(b"", stream(), 1, 1).is_err());
     }
 
     #[test]

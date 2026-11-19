@@ -29,10 +29,11 @@ use crate::model::{ReplicaId, StreamId, WorkspaceId};
 
 pub use blobs::Blob;
 pub use cursors::Cursor;
+pub use discover::SegmentInsert;
 pub use entries::Entry;
 pub use outbox::OutboxRow;
 pub use pending::{PendingKind, PendingRow, Problems};
-pub use publish::OwnSegment;
+pub use publish::{OwnSegment, Placement};
 
 /// The database file inside the state directory.
 pub const FILE: &str = "ledger.db";
