@@ -160,8 +160,9 @@ impl Publisher {
     }
 
     /// A segment placed before: upload it again, or only its head when the
-    /// segment is already durable. A missing local file is rebuilt from the
-    /// rows: same sequences, same bytes, same name.
+    /// segment is already durable. The segment is rebuilt from the rows (same
+    /// sequences, same bytes, same name) and the local file is rewritten when
+    /// it is missing or its bytes differ.
     fn resume(&mut self, ctx: &Ctx<'_>, rows: &[OutboxRow], key: &str) -> anyhow::Result<()> {
         if ctx
             .ledger
@@ -179,18 +180,18 @@ impl Publisher {
         placed.sort_unstable();
         let first = placed.first().map_or(0, |(seq, _)| *seq);
         let last = placed.last().map_or(0, |(seq, _)| *seq);
+        let revisions = placed
+            .iter()
+            .map(|(_, rev)| known(ctx, *rev))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let encoded = segment::encode(ctx.ledger.stream(), first, &revisions)?;
+        ensure!(
+            encoded.key == key,
+            "rebuilding {key} gave {} instead",
+            encoded.key
+        );
         let file = ctx.paths.outgoing.join(segment::file_name(key));
-        if !file.is_file() {
-            let revisions = placed
-                .iter()
-                .map(|(_, rev)| known(ctx, *rev))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            let encoded = segment::encode(ctx.ledger.stream(), first, &revisions)?;
-            ensure!(
-                encoded.key == key,
-                "rebuilding {key} gave {} instead",
-                encoded.key
-            );
+        if fs::read(&file).ok().as_deref() != Some(encoded.bytes.as_slice()) {
             fs::write(&file, &encoded.bytes)
                 .with_context(|| format!("writing the segment {}", file.display()))?;
         }

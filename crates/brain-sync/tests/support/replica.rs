@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use brain_sync::remote::{JobState, Remote};
-use brain_sync::testing::ManualClock;
+use brain_sync::testing::{ManualClock, MemoryRemote};
 use brain_sync::{Engine, EngineConfig, StepReport, Work, WorkspaceId};
 
 /// How long a sync or a wait may take before the test calls it stuck.
@@ -69,6 +69,25 @@ impl Replica {
     pub fn reopen(&mut self, remote: Box<dyn Remote>) {
         self.engine = Engine::open(self.config.clone(), remote, Box::new(self.clock.clone()))
             .expect("reopen the engine");
+    }
+
+    /// Closes the engine, runs `edit` on its state directory, then opens a
+    /// new engine on the same directories, as a restart after the state
+    /// directory changed underneath would.
+    pub fn stopped(&mut self, remote: Box<dyn Remote>, edit: impl FnOnce(&Path)) {
+        let parked = self.dir.path().join("parked");
+        let _ = fs::remove_dir_all(&parked);
+        let config = config(&parked, self.config.workspace, "parked");
+        fs::create_dir_all(&config.root).expect("create a parked root");
+        let placeholder = Engine::open(
+            config,
+            Box::new(MemoryRemote::new()),
+            Box::new(self.clock.clone()),
+        )
+        .expect("open a placeholder engine");
+        drop(std::mem::replace(&mut self.engine, placeholder));
+        edit(&self.config.state_dir);
+        self.reopen(remote);
     }
 
     #[must_use]
