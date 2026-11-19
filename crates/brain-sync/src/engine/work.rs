@@ -1,0 +1,54 @@
+//! What a step is asked to do and what it reports (plan contract 5.8).
+
+use crate::model::RelPath;
+
+/// Which paths capture looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    None,
+    /// The hinted paths only.
+    Hints,
+    /// A stat-only walk of the whole root, plus the hinted paths.
+    Reconcile,
+}
+
+/// The work a step is asked for. `confirm_deletes` of contract 5.8 arrives
+/// with the delete guard in M2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub capture: Capture,
+    pub publish: bool,
+    pub discover: bool,
+    pub materialize: bool,
+}
+
+impl Work {
+    /// Everything: a reconcile capture, publish, discover and materialize.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            capture: Capture::Reconcile,
+            publish: true,
+            discover: true,
+            materialize: true,
+        }
+    }
+}
+
+/// What one step, or one `run_until_settled`, did. `hashed` and `transfers`
+/// of contract 5.8 arrive with M2.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StepReport {
+    /// Revisions recorded by capture.
+    pub captured: usize,
+    /// Revisions made durable on the remote.
+    pub published: usize,
+    /// Remote revisions inserted into the ledger.
+    pub discovered: usize,
+    /// Paths installed or removed by materialize.
+    pub applied: Vec<RelPath>,
+    /// Transfer jobs still running.
+    pub in_flight: usize,
+    /// Nothing is left to do for the requested work.
+    pub settled: bool,
+}

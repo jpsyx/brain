@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::{fresh, local, snapshot, text};
-use crate::model::{Mutation, RelPath, Revision, RevisionId, Target, Value};
+use crate::model::{Mutation, RelPath, Revision, RevisionId, Target, Value, seal};
 use crate::testing::{Rng, edit, file, oracle, permutations, replica, revision};
 
 #[test]
@@ -204,6 +204,24 @@ fn a_local_revision_observes_the_shown_set_and_replaces_it() {
     let candidates = ledger.candidates(&target).unwrap();
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].rev, second.id);
+}
+
+#[test]
+fn a_local_revision_that_does_not_observe_the_shown_set_is_refused() {
+    let (_dir, mut ledger) = fresh();
+    let target = file("a.md");
+    let first = local(&ledger, &target, text("one"), 10);
+    assert!(ledger.record_local(&first).unwrap());
+    let blind = seal(
+        ledger.replica(),
+        "member",
+        20,
+        vec![edit(target, text("two"), &[], 20)],
+    )
+    .unwrap();
+    let before = snapshot(&ledger);
+    assert!(ledger.record_local(&blind).is_err());
+    assert_eq!(snapshot(&ledger), before);
 }
 
 #[test]

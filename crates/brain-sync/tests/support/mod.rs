@@ -1,6 +1,9 @@
-//! Fixtures shared by the engine's integration tests.
+//! Fixtures shared by the engine's integration tests. Each test file uses a
+//! different part of them.
+#![allow(dead_code)]
 
 pub mod contract;
+pub mod replica;
 
 use std::fs;
 use std::path::Path;

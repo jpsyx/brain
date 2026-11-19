@@ -1,6 +1,6 @@
 //! The stat-gated index: what capture last saw at each path.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Ledger;
 use super::sql::{signed, unsigned};
@@ -35,23 +35,30 @@ impl Ledger {
     }
 
     pub fn put_entry(&mut self, path: &RelPath, entry: &Entry) -> anyhow::Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO entries (path, size, mtime_ns, inode, sha256)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                path.as_str(),
-                signed(entry.size)?,
-                entry.mtime_ns,
-                signed(entry.inode)?,
-                entry.sha256
-            ],
-        )?;
-        Ok(())
+        put(&self.conn, path, entry)
     }
 
     pub fn remove_entry(&mut self, path: &RelPath) -> anyhow::Result<()> {
-        self.conn
-            .execute("DELETE FROM entries WHERE path = ?1", [path.as_str()])?;
-        Ok(())
+        remove(&self.conn, path)
     }
+}
+
+pub(super) fn put(conn: &Connection, path: &RelPath, entry: &Entry) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO entries (path, size, mtime_ns, inode, sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            path.as_str(),
+            signed(entry.size)?,
+            entry.mtime_ns,
+            signed(entry.inode)?,
+            entry.sha256
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn remove(conn: &Connection, path: &RelPath) -> anyhow::Result<()> {
+    conn.execute("DELETE FROM entries WHERE path = ?1", [path.as_str()])?;
+    Ok(())
 }

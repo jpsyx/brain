@@ -1,0 +1,69 @@
+//! Installing one winner: a blob is cloned from staging, given its
+//! modification time and renamed over the path. A deletion removes the file
+//! and then every parent directory that became empty, up to the root.
+
+use std::fs::{self, File};
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, bail};
+
+use crate::capture::{Stat, lstat};
+use crate::engine::Ctx;
+use crate::model::Value;
+use crate::publish::remove_if_present;
+use crate::resolve::Plan;
+
+pub(super) fn install(ctx: &mut Ctx<'_>, plan: &Plan) -> anyhow::Result<()> {
+    let full = plan.path.under(&ctx.paths.root);
+    match &plan.winner.value {
+        Value::Blob { sha256, .. } => {
+            let temp = ctx.paths.scratch_file("install");
+            let written = fs::copy(ctx.paths.staged(sha256), &temp)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| set_mtime(&temp, plan.mtime_ms.unwrap_or(plan.winner.at)))
+                .and_then(|()| {
+                    if let Some(parent) = full.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    Ok(fs::rename(&temp, &full)?)
+                });
+            if let Err(error) = written {
+                let _ = fs::remove_file(&temp);
+                return Err(error.context(format!("installing {}", plan.path)));
+            }
+            let meta = lstat(&full)?.with_context(|| format!("{} vanished", plan.path))?;
+            let entry = Stat::of(&meta).entry(*sha256);
+            ctx.ledger
+                .materialized_file(&plan.path, &plan.winner.value, Some(&entry))
+        }
+        Value::Deleted => {
+            remove_if_present(&full)?;
+            prune(&ctx.paths.root, &full);
+            ctx.ledger
+                .materialized_file(&plan.path, &Value::Deleted, None)
+        }
+        other => bail!("a file cannot hold {other:?}"),
+    }
+}
+
+fn set_mtime(path: &Path, mtime_ms: i64) -> anyhow::Result<()> {
+    let ms = u64::try_from(mtime_ms).unwrap_or(0);
+    File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))?;
+    Ok(())
+}
+
+/// Removes the parent directories of `removed` while they are empty, stopping
+/// at `root`.
+fn prune(root: &Path, removed: &Path) {
+    let mut dir = removed.parent();
+    while let Some(current) = dir {
+        if current == root || !current.starts_with(root) || fs::remove_dir(current).is_err() {
+            break;
+        }
+        dir = current.parent();
+    }
+}

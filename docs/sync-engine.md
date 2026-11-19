@@ -125,7 +125,7 @@ Later milestones append steps and never edit one. Version 1 (M1):
 
 | Table | Holds |
 | --- | --- |
-| `meta` | `schema_version`, `workspace`, `replica`, `stream`, `hardware`, `next_seq`, `next_ord` |
+| `meta` | `schema_version`, `workspace`, `replica`, `stream`, `hardware`, `next_seq`, `next_ord`, and `contacted` once the first discover cycle completed |
 | `entries` | Stat gate: per path, size, `mtime_ns`, inode and SHA-256 |
 | `revisions` | Every known revision: id, replica, `at`, actor, placement once known, and `body`, the canonical content its id is the digest of |
 | `mutations` | Every known mutation by `(target, rev)`, with its owning document, replica, `at`, value and `mtime_ms` |
@@ -153,7 +153,8 @@ for every permutation of four hand-built histories and for 200 random ones.
 
 `record_local` is the same insert plus, in the same transaction, the disk value
 and shown set of each target (the new value, and `{the new revision}`) and the
-next outbox row. It refuses a revision by another replica.
+next outbox row. It refuses a revision by another replica, and one with a
+mutation that does not observe every revision shown for its target.
 
 **No transaction spans I/O.** Every write is one short transaction. No
 function in the module touches the network or reads a workspace file, and
@@ -263,6 +264,60 @@ whose fs is a plain directory path. It returns `None` and prints the skip line
 when `rclone` is not on `PATH`.
 
 ## Pipeline
+
+Code: `crates/brain-sync/src/engine/` (the facade), `capture/`, `publish/`,
+`discover/`, `resolve.rs` and `materialize/`. An `Engine` is opened with an
+`EngineConfig`, a `Remote` and a `Clock`. `Engine::open` creates the local
+directories below and refuses a staging directory on another device than the
+workspace root. Table adapters join the signature in M3.
+
+| Path | Holds |
+| --- | --- |
+| `<state_dir>/ledger.db` | The ledger |
+| `<state_dir>/outgoing/` | `format.json`, segment and head files being uploaded |
+| `<state_dir>/incoming/` | `format.json`, head and segment files being downloaded |
+| `<staging_dir>/objects/<aa>/<hex>` | Staged blobs, mirroring the remote's `objects/` |
+| `<staging_dir>/incoming/` | Blobs being downloaded (`<hex>.part`), files being staged or installed |
+| `<staging_dir>/displaced/` | Created now, used by the guarded exchange of M2 |
+
+**One step.** `Engine::step(&Work)` runs the five stages in order and never
+waits for a transfer: every upload and download is a remote job that a pump
+starts on one step and harvests on a later one. Each pump reads the ledger
+and its own jobs, commits what finished jobs completed, then starts the next
+job. A failed job, or a poll the remote could not answer, is forgotten and the
+step returns the error; the work starts again on a later step.
+
+| Stage | Reads | Writes |
+| --- | --- | --- |
+| Capture | `Hints`: the hinted paths. `Reconcile`: an `lstat` walk of the root (regular files only, skipping the staging directory and names starting with `.brain-`) plus every file the ledger thinks is on disk. `entries`, `disk`, candidates, `shown`. | Unchanged stat: nothing. Changed stat: clones the file into staging, hashes the clone while streaming, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. One revision per pass, cut at 1,000 mutations, recorded with `record_local`, then the entries. |
+| Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. One `start_put_objects` job for every outbox blob the remote lacks; when done, `remote = 1`. 2. The leading revisions whose blobs are all remote (at most 5,000 mutations, cut on revision boundaries) get the next sequences: the segment is written to `outgoing/`, then `seq`, `segment` and `next_seq` are recorded in one transaction, then an `Immutable` put starts. 3. Segment done: `own_segments` gains it, the head (64 newest segments) is written and put with `Overwrite`. 4. Head done: the revisions get their stream and sequence and leave the outbox, the outgoing files are deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placed segment resumes after a restart; a missing segment file is rebuilt from its rows with the same bytes and name. |
+| Discover | `list("heads")`, `cursors` | One cycle at a time. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction. When every changed head is consumed, its `(mod_time_ms, size)` is stored. A line that fails to decode, a gap, or a failed job stops that stream for the cycle and is reported as the step's error once the others finish. |
+| Resolve | `dirty` file targets, candidates, `disk` | Winner's value already on disk (a file never seen counts as `Deleted`): `shown` gains every candidate with that value and the target is clean. Otherwise a plan for materialize. Other target kinds wait for M3. |
+| Materialize | The plans, `entries`, `blobs` | 1. Revalidate: a path whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded. 2. A blob that is not staged is fetched to `<hex>.part`, verified by SHA-256 (a mismatch deletes it and is an error) and staged. 3. Install: clone the staged blob to a temp file in staging, set its mtime from `mtime_ms`, create parents, rename over the path. A `Deleted` winner removes the file, then each parent directory while it is empty, stopping at the root. 4. One transaction: the entry, `disk` the winner's value, `shown` every candidate, clean. The paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
+
+**Store check.** Before the first publish or discover of a session, the
+engine stats `format.json`. Absent: it writes one with an `Immutable` put (and
+reads the other replica's when that put loses a race). Present: it fetches it
+and requires `protocol` 2, this workspace, and an empty `required` list. A
+mismatch is an error on every later step of the session: publish, discover and
+materialize stop and no local file is touched.
+
+**First contact (C16).** Until the first discover cycle of a ledger's life
+completes, capture does not run, and asking for capture asks for that cycle.
+The ledger records it as `meta.contacted`. A joining replica therefore sees the
+remote winners before it looks at its own files and adopts identical ones.
+
+**Requests are remembered.** A reconcile or discover asked for while it cannot
+run yet (the store check is still in flight, or first contact has not
+happened) runs on a later step. Hints from `Engine::hint` and from
+materialize's revalidation wait for the next step that captures.
+
+**Settled.** A step reports `settled` when, for the work it was asked for, no
+store check, reconcile, hint, outbox revision, discover cycle or download is
+left. `run_until_settled` steps until then, sleeping 5 ms between steps, and
+returns an error when the timeout passes. It passes discover and a reconcile
+capture on the first pass only and hint captures after that; its report sums
+the steps.
 
 ## Running the tests
 

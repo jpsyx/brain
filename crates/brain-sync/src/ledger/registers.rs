@@ -28,7 +28,8 @@ impl Ledger {
     /// Records a revision this replica just captured: inserts it, makes its
     /// values the disk values and itself the shown set of each target, and
     /// appends it to the outbox. Returns false, changing nothing, when it is
-    /// already known.
+    /// already known. Refuses a revision by another replica, and one with a
+    /// mutation that does not observe every revision shown for its target.
     pub fn record_local(&mut self, revision: &Revision) -> anyhow::Result<bool> {
         if revision.replica != self.replica {
             bail!(
@@ -39,6 +40,16 @@ impl Ledger {
             );
         }
         let tx = self.write()?;
+        for mutation in &revision.mutations {
+            let shown = shown_in(&tx, &mutation.target.key())?;
+            if !shown.is_subset(&mutation.observed) {
+                bail!(
+                    "revision {} does not observe everything shown for {}",
+                    revision.id,
+                    mutation.target.key()
+                );
+            }
+        }
         if !insert(&tx, revision)? {
             return Ok(false);
         }
@@ -90,11 +101,7 @@ impl Ledger {
 
     /// The revisions whose value the disk content of `target` was written from.
     pub fn shown(&self, target: &Target) -> anyhow::Result<BTreeSet<RevisionId>> {
-        let mut statement = self
-            .conn
-            .prepare_cached("SELECT rev FROM shown WHERE target = ?1")?;
-        let rows = statement.query_map([target.key()], |row| row.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        Ok(shown_in(&self.conn, &target.key())?)
     }
 
     /// The value last known on disk for `target`.
@@ -121,8 +128,14 @@ impl Ledger {
     }
 }
 
+fn shown_in(conn: &Connection, key: &str) -> rusqlite::Result<BTreeSet<RevisionId>> {
+    let mut statement = conn.prepare_cached("SELECT rev FROM shown WHERE target = ?1")?;
+    let rows = statement.query_map([key], |row| row.get(0))?;
+    rows.collect()
+}
+
 /// The algorithm of contract 5.3, inside the caller's transaction.
-fn insert(conn: &Connection, revision: &Revision) -> anyhow::Result<bool> {
+pub(super) fn insert(conn: &Connection, revision: &Revision) -> anyhow::Result<bool> {
     if !history::record(conn, revision)? {
         return Ok(false);
     }

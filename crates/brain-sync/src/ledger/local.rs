@@ -1,0 +1,160 @@
+//! The disk side of the registers (plan contract 5.3): adoption, resolve and
+//! materialize updates, and what capture reads before it decides.
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::entries::{self, Entry};
+use super::sql::{parse_target, parse_value, value_text};
+use super::{Ledger, get_meta, set_meta};
+use crate::model::{RelPath, RevisionId, Target, Value};
+
+/// The meta key recording that the first discover cycle completed (C16).
+const CONTACTED: &str = "contacted";
+
+impl Ledger {
+    /// True once the first discover cycle of this ledger's life completed.
+    pub fn contacted(&self) -> anyhow::Result<bool> {
+        Ok(get_meta(&self.conn, CONTACTED)?.is_some())
+    }
+
+    pub fn set_contacted(&mut self) -> anyhow::Result<()> {
+        set_meta(&self.conn, CONTACTED, "1")?;
+        Ok(())
+    }
+
+    /// The newest edit time among the mutations shown for `target`.
+    pub fn newest_shown_at(&self, target: &Target) -> anyhow::Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(m.at) FROM shown s
+             JOIN mutations m ON m.target = s.target AND m.rev = s.rev
+             WHERE s.target = ?1",
+            [target.key()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The modification time a file mutation carries.
+    pub fn mutation_mtime(&self, target: &Target, rev: RevisionId) -> anyhow::Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT mtime_ms FROM mutations WHERE target = ?1 AND rev = ?2",
+                params![target.key(), rev],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Every file whose last known disk value is not `Deleted`, sorted.
+    pub fn disk_files(&self) -> anyhow::Result<Vec<RelPath>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT target, value FROM disk WHERE doc IS NULL ORDER BY target")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                parse_target(&row.get::<_, String>(0)?)?,
+                parse_value(&row.get::<_, String>(1)?)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let (Target::File(path), value) = row? {
+                if value != Value::Deleted {
+                    out.push(path);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adoption: capture found the current winner's value on disk. `disk` is
+    /// the value, `shown` every candidate with it, and the path's entry is
+    /// `entry`, in one transaction.
+    pub fn adopt_file(
+        &mut self,
+        path: &RelPath,
+        value: &Value,
+        entry: Option<&Entry>,
+    ) -> anyhow::Result<()> {
+        let target = Target::File(path.clone());
+        let tx = self.write()?;
+        set_entry(&tx, path, entry)?;
+        set_disk(&tx, &target, value)?;
+        tx.execute("DELETE FROM shown WHERE target = ?1", [target.key()])?;
+        show_matching(&tx, &target, value)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Resolve found the winner's value already on disk: `shown` gains every
+    /// candidate with that value and the target is no longer dirty.
+    pub fn show(&mut self, target: &Target, value: &Value) -> anyhow::Result<()> {
+        let tx = self.write()?;
+        show_matching(&tx, target, value)?;
+        tx.execute("DELETE FROM dirty WHERE target = ?1", [target.key()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Materialize wrote the winner: the path's entry, `disk` the winner's
+    /// value, `shown` every candidate, and the target clean, in one
+    /// transaction.
+    pub fn materialized_file(
+        &mut self,
+        path: &RelPath,
+        value: &Value,
+        entry: Option<&Entry>,
+    ) -> anyhow::Result<()> {
+        let target = Target::File(path.clone());
+        let key = target.key();
+        let tx = self.write()?;
+        set_entry(&tx, path, entry)?;
+        set_disk(&tx, &target, value)?;
+        tx.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
+        tx.execute(
+            "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
+            [&key],
+        )?;
+        tx.execute("DELETE FROM dirty WHERE target = ?1", [&key])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_dirty(&mut self, target: &Target) -> anyhow::Result<()> {
+        self.conn
+            .execute("DELETE FROM dirty WHERE target = ?1", [target.key()])?;
+        Ok(())
+    }
+}
+
+fn set_entry(conn: &Connection, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {
+    entry.map_or_else(
+        || entries::remove(conn, path),
+        |entry| entries::put(conn, path, entry),
+    )
+}
+
+fn set_disk(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO disk (target, doc, value) VALUES (?1, ?2, ?3)",
+        params![
+            target.key(),
+            target.doc().map(RelPath::as_str),
+            value_text(value)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Adds every candidate of `target` whose value is `value` to its shown set.
+fn show_matching(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO shown (target, rev)
+         SELECT c.target, c.rev FROM candidates c
+         JOIN mutations m ON m.target = c.target AND m.rev = c.rev
+         WHERE c.target = ?1 AND m.value = ?2",
+        params![target.key(), value_text(value)?],
+    )?;
+    Ok(())
+}

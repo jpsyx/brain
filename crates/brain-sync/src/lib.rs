@@ -1,15 +1,25 @@
 //! Brain's sync engine. It knows files, tables and a remote object store, and
 //! nothing about tasks, the TUI, workspaces or Brain's configuration types.
 
+mod capture;
 pub mod clock;
+pub mod config;
+mod discover;
+pub mod engine;
+mod job;
 pub mod layout;
 pub mod ledger;
+mod materialize;
 pub mod model;
+mod publish;
 pub mod register;
 pub mod remote;
+mod resolve;
 pub mod testing;
 
 pub use clock::{Clock, SystemClock};
+pub use config::EngineConfig;
+pub use engine::{Capture, Engine, StepReport, Work};
 pub use ledger::Ledger;
 pub use register::{Candidate, clamp_at, conflicted, winner};
 pub use remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};

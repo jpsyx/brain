@@ -6,9 +6,12 @@
 
 mod blobs;
 mod cursors;
+mod discover;
 mod entries;
 mod history;
+mod local;
 mod outbox;
+mod publish;
 mod registers;
 mod schema;
 mod sql;
@@ -27,6 +30,7 @@ pub use blobs::Blob;
 pub use cursors::Cursor;
 pub use entries::Entry;
 pub use outbox::OutboxRow;
+pub use publish::OwnSegment;
 
 /// The database file inside the state directory.
 pub const FILE: &str = "ledger.db";

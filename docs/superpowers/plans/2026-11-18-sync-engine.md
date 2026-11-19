@@ -487,7 +487,8 @@ One database, `<state_dir>/ledger.db`, WAL mode, `synchronous = NORMAL`, `busy_t
 ```sql
 -- M1
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
--- keys: schema_version, workspace, replica, stream, hardware, next_seq, next_ord
+-- keys: schema_version, workspace, replica, stream, hardware, next_seq, next_ord,
+--       contacted (set once the first discover cycle completed, C16)
 
 CREATE TABLE entries (          -- stat gate, one row per captured path
   path TEXT PRIMARY KEY,

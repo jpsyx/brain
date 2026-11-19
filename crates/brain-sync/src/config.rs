@@ -1,0 +1,83 @@
+//! What an engine is built from (plan contract 5.8), and the local paths it
+//! derives.
+
+use std::path::{Path, PathBuf};
+
+use crate::model::{Digest, WorkspaceId};
+
+/// One workspace on one machine. The M2 fields of contract 5.8 (`excludes`,
+/// `max_size`, `max_delete_percent`, `large_threshold`) arrive with M2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineConfig {
+    pub workspace: WorkspaceId,
+    /// The workspace root. It must exist.
+    pub root: PathBuf,
+    /// `ledger.db`, `rcd.log`, `outgoing/`, `incoming/`.
+    pub state_dir: PathBuf,
+    /// `objects/`, `incoming/`, `displaced/`. Same device as `root`.
+    pub staging_dir: PathBuf,
+    /// The machine's hardware UUID.
+    pub hardware: String,
+    /// The Brain user ID written on every revision.
+    pub actor: String,
+}
+
+/// The local paths of contract 5.8.
+#[derive(Clone, Debug)]
+pub(crate) struct Paths {
+    pub root: PathBuf,
+    pub staging: PathBuf,
+    /// `<state_dir>/outgoing/`: segment and head files being uploaded.
+    pub outgoing: PathBuf,
+    /// `<state_dir>/incoming/`: head, segment and format files being downloaded.
+    pub incoming: PathBuf,
+    /// `<staging_dir>/objects/`: staged blobs, mirroring the remote's `objects/`.
+    pub objects: PathBuf,
+    /// `<staging_dir>/incoming/`: blobs being downloaded, files being staged
+    /// or installed.
+    pub scratch: PathBuf,
+    /// `<staging_dir>/displaced/`: replaced files (M2).
+    pub displaced: PathBuf,
+}
+
+impl Paths {
+    pub fn new(config: &EngineConfig) -> Self {
+        Self {
+            root: config.root.clone(),
+            staging: config.staging_dir.clone(),
+            outgoing: config.state_dir.join("outgoing"),
+            incoming: config.state_dir.join("incoming"),
+            objects: config.staging_dir.join("objects"),
+            scratch: config.staging_dir.join("incoming"),
+            displaced: config.staging_dir.join("displaced"),
+        }
+    }
+
+    pub fn dirs(&self) -> [&Path; 5] {
+        [
+            &self.outgoing,
+            &self.incoming,
+            &self.objects,
+            &self.scratch,
+            &self.displaced,
+        ]
+    }
+
+    /// `<aa>/<hex>`: a blob's name under `objects/`, locally and remotely.
+    pub fn object_name(digest: &Digest) -> String {
+        let hex = digest.to_string();
+        format!("{}/{hex}", &hex[..2])
+    }
+
+    /// Where a staged blob lives.
+    pub fn staged(&self, digest: &Digest) -> PathBuf {
+        let hex = digest.to_string();
+        self.objects.join(&hex[..2]).join(hex)
+    }
+
+    /// A fresh file name in the staging scratch directory.
+    pub fn scratch_file(&self, purpose: &str) -> PathBuf {
+        self.scratch
+            .join(format!("{purpose}-{}.tmp", uuid::Uuid::new_v4().simple()))
+    }
+}
