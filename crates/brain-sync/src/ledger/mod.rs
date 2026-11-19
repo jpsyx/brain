@@ -4,6 +4,7 @@
 //! is one short transaction. Nothing here touches the network or reads a
 //! workspace file.
 
+mod applies;
 mod blobs;
 mod cursors;
 mod discover;
@@ -27,6 +28,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::model::{ReplicaId, StreamId, WorkspaceId};
 
+pub use applies::{Apply, ApplyState};
 pub use blobs::Blob;
 pub use cursors::Cursor;
 pub use discover::SegmentInsert;

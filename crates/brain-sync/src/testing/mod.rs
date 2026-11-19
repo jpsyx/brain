@@ -6,6 +6,7 @@ pub mod oracle;
 pub mod rng;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
 
 use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Target, Value, seal};
@@ -17,6 +18,30 @@ pub use rng::Rng;
 /// A callback given a workspace path.
 pub type PathHook = Box<dyn FnMut(&Path) + Send>;
 
+/// Where a test can make a step stop as if the process died there (plan M2,
+/// "Test hooks"). Later units add their points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrashPoint {
+    /// Install: the apply journal row is committed, nothing is swapped yet.
+    AfterApplyJournal,
+    /// Install: the swap happened, the ledger does not know it yet.
+    AfterSwap,
+    /// Install: the ledger committed, the displaced file is still there.
+    AfterApplyCommit,
+}
+
+/// The error a step returns at a [`CrashPoint`], with no cleanup done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crashed(pub CrashPoint);
+
+impl fmt::Display for Crashed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "test crash at {:?}", self.0)
+    }
+}
+
+impl std::error::Error for Crashed {}
+
 /// Callbacks that let a test act in the middle of an engine step (plan M2,
 /// "Test hooks"). Later units add their points.
 #[derive(Default)]
@@ -24,6 +49,24 @@ pub struct Hooks {
     /// Runs on the workspace file after capture cloned it and before it
     /// checks that the file did not change meanwhile.
     pub after_clone: Option<PathHook>,
+    /// The step returns `Err(Crashed)` the first time it reaches this point.
+    pub crash_at: Option<CrashPoint>,
+    /// Runs on the target path between install revalidation and the swap.
+    pub after_revalidate: Option<PathHook>,
+    /// Every swap reports that the filesystem does not support it.
+    pub swap_unsupported: bool,
+}
+
+impl Hooks {
+    /// `Err(Crashed)` the first time `point` is reached, when a test asked
+    /// for a crash there.
+    pub(crate) fn crash(&mut self, point: CrashPoint) -> Result<(), Crashed> {
+        if self.crash_at == Some(point) {
+            self.crash_at = None;
+            return Err(Crashed(point));
+        }
+        Ok(())
+    }
 }
 
 /// A fixed replica id whose last byte is `n`, so replicas sort by `n`.

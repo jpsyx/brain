@@ -2929,6 +2929,16 @@ sibling so the two projects share a stack:
   Stable `std` does not expose that Unix directory stream or a cancellable
   Unix-domain `connect`; enabling the existing crate's `dir` feature avoids
   unsafe code and adds no dependency.
+- `rustix` (1.x, `fs`, `process`; `crates/brain-sync` only): the sync engine
+  installs a file by atomic exchange, which `std` cannot express.
+  `rustix::fs::renameat_with` gives safe `EXCHANGE` and `NOREPLACE` renames
+  (`renameatx_np` on macOS, `renameat2` on Linux) between directories opened
+  without following links. The same crate's safe `flock` serves the M4
+  runner election, and `process` is enabled for that runner. `nix` 0.28
+  wraps `renameat2` and its flags on Linux only. rustix 1.x was already in
+  the lock file through other crates, so it adds no new crate to the build.
+  See
+  [sync-engine.md](sync-engine.md), "Installing a file".
 - `notify` (8.x) — cross-platform filesystem observation for the **C4
   auto-sync watcher** (`src/sync/watch.rs`). Linux uses the recommended native
   backend. macOS uses notify's one-second `PollWatcher`, because FSEvents can

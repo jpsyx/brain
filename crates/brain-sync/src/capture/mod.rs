@@ -6,6 +6,7 @@
 //! becomes a `pending` row and the pass goes on. A root it cannot list, or a
 //! pass that would tombstone too much, records no tombstones (M2.2).
 
+mod displaced;
 mod glob;
 mod path;
 mod policy;
@@ -21,6 +22,7 @@ use crate::ledger::{Blob, Entry, PendingKind, Problems};
 use crate::model::{Digest, Mutation, RelPath, Target, Value, seal};
 use crate::register::{clamp_at, winner};
 
+pub(crate) use displaced::displaced;
 pub(crate) use path::{Observed, observe};
 pub(crate) use policy::Policy;
 pub(crate) use stage::{Staged, Stat, hash_file, lstat, place, stage};

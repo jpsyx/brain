@@ -21,7 +21,7 @@ use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
 use crate::discover::Discoverer;
 use crate::ledger::{Ledger, PendingKind, PendingRow};
-use crate::materialize::Materializer;
+use crate::materialize::{self, Materializer};
 use crate::model::{RelPath, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
@@ -39,6 +39,8 @@ pub(crate) struct Ctx<'a> {
     pub paths: &'a Paths,
     pub policy: &'a Policy,
     pub hooks: &'a mut Hooks,
+    /// Who local revisions are recorded as.
+    pub actor: &'a str,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -104,7 +106,7 @@ impl Engine {
             Some(why) => ledger.set_pending(".", PendingKind::Unsupported, &why, clock.now_ms())?,
             None => ledger.clear_pending(".", &[PendingKind::Unsupported])?,
         }
-        Ok(Self {
+        let mut engine = Self {
             workspace: config.workspace,
             actor: config.actor,
             max_delete_percent: config.max_delete_percent,
@@ -122,7 +124,25 @@ impl Engine {
             materializer: Materializer::default(),
             on_applied: None,
             hooks: Hooks::default(),
-        })
+        };
+        engine.recover()?;
+        Ok(engine)
+    }
+
+    /// Finishes or undoes the installs a previous process left in the apply
+    /// journal, then removes leftover staging files.
+    fn recover(&mut self) -> anyhow::Result<()> {
+        let mut ctx = Ctx {
+            ledger: &mut self.ledger,
+            remote: self.remote.as_ref(),
+            clock: self.clock.as_ref(),
+            paths: &self.paths,
+            policy: &self.policy,
+            hooks: &mut self.hooks,
+            actor: &self.actor,
+        };
+        materialize::recover(&mut ctx)?;
+        materialize::sweep(&ctx)
     }
 
     /// The ledger, for reading.
@@ -179,6 +199,7 @@ impl Engine {
             paths: &self.paths,
             policy: &self.policy,
             hooks: &mut self.hooks,
+            actor: &self.actor,
         };
         let ready = if remote_work {
             self.store.poll(&ctx, self.workspace)?

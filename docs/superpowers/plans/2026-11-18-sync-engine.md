@@ -555,6 +555,8 @@ CREATE TABLE applies (          -- journal of in-flight file replacements
   inode INTEGER NOT NULL,       -- of the install file, to tell after a crash whether the swap happened
   state TEXT NOT NULL, started INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- state: prepared (install is the install file) | removing (a deletion: install is
+--        <staging>/displaced/<uuid>, inode the target's)
 
 -- M4
 CREATE TABLE requests (
@@ -701,7 +703,7 @@ pub struct EngineConfig {
     pub workspace: WorkspaceId,
     pub root: PathBuf,
     pub state_dir: PathBuf,          // ledger.db, rcd.log, outgoing/
-    pub staging_dir: PathBuf,        // objects/, incoming/, displaced/. Same device as root.
+    pub staging_dir: PathBuf,        // objects/, incoming/, install/, displaced/. Same device as root.
     pub hardware: String,            // the machine's hardware UUID
     pub actor: String,
     pub excludes: Vec<String>,       // rclone-style patterns (M2)
@@ -770,7 +772,8 @@ From M2, transfers run in six slots: control, small and large, for uploads and f
 | `<state_dir>/runner.lock` | The election lock (M4) |
 | `<staging_dir>/objects/<aa>/<hex>` | Staged blobs, local and downloaded |
 | `<staging_dir>/incoming/<hex>.part` | A blob being downloaded |
-| `<staging_dir>/displaced/` | A replaced file, kept until the ledger commits |
+| `<staging_dir>/install/<uuid>` | A file being installed; after an exchange, the file it replaced, kept until the ledger commits (M2.4) |
+| `<staging_dir>/displaced/<uuid>` | A file a deletion moved aside, kept until the ledger commits (M2.4) |
 
 ### 5.9 Table adapter
 

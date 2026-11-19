@@ -17,7 +17,7 @@ pub struct EngineConfig {
     pub root: PathBuf,
     /// `ledger.db`, `rcd.log`, `outgoing/`, `incoming/`.
     pub state_dir: PathBuf,
-    /// `objects/`, `incoming/`, `displaced/`. Same device as `root`.
+    /// `objects/`, `incoming/`, `install/`, `displaced/`. Same device as `root`.
     pub staging_dir: PathBuf,
     /// The machine's hardware UUID.
     pub hardware: String,
@@ -46,7 +46,10 @@ pub(crate) struct Paths {
     /// `<staging_dir>/incoming/`: blobs being downloaded, files being staged
     /// or installed.
     pub scratch: PathBuf,
-    /// `<staging_dir>/displaced/`: replaced files (M2).
+    /// `<staging_dir>/install/`: files about to be installed, and after an
+    /// exchange the files they replaced (M2).
+    pub install: PathBuf,
+    /// `<staging_dir>/displaced/`: files a deletion moved aside (M2).
     pub displaced: PathBuf,
 }
 
@@ -58,16 +61,18 @@ impl Paths {
             incoming: config.state_dir.join("incoming"),
             objects: config.staging_dir.join("objects"),
             scratch: config.staging_dir.join("incoming"),
+            install: config.staging_dir.join("install"),
             displaced: config.staging_dir.join("displaced"),
         }
     }
 
-    pub fn dirs(&self) -> [&Path; 5] {
+    pub fn dirs(&self) -> [&Path; 6] {
         [
             &self.outgoing,
             &self.incoming,
             &self.objects,
             &self.scratch,
+            &self.install,
             &self.displaced,
         ]
     }

@@ -166,6 +166,7 @@ fn a_file_that_changes_during_capture_is_retried() {
                 fs::write(path, "second, longer\n").expect("rewrite during capture");
             }
         })),
+        ..Hooks::default()
     });
 
     let first = a.engine.step(&capture_only(Capture::Reconcile)).unwrap();

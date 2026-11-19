@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::sql::{parse_target, parse_value, value_text};
 use super::{Ledger, get_meta, history, set_meta};
-use crate::model::{RelPath, Revision, RevisionId, Target, Value};
+use crate::model::{RelPath, ReplicaId, Revision, RevisionId, Target, Value};
 use crate::register::Candidate;
 
 const CANDIDATES: &str = "SELECT c.target, m.rev, m.replica, m.at, m.value
@@ -31,48 +31,11 @@ impl Ledger {
     /// already known. Refuses a revision by another replica, and one with a
     /// mutation that does not observe every revision shown for its target.
     pub fn record_local(&mut self, revision: &Revision) -> anyhow::Result<bool> {
-        if revision.replica != self.replica {
-            bail!(
-                "revision {} is by replica {}, not this ledger's {}",
-                revision.id,
-                revision.replica,
-                self.replica
-            );
-        }
+        let replica = self.replica;
         let tx = self.write()?;
-        for mutation in &revision.mutations {
-            let shown = shown_in(&tx, &mutation.target.key())?;
-            if !shown.is_subset(&mutation.observed) {
-                bail!(
-                    "revision {} does not observe everything shown for {}",
-                    revision.id,
-                    mutation.target.key()
-                );
-            }
-        }
-        if !insert(&tx, revision)? {
-            return Ok(false);
-        }
-        for mutation in &revision.mutations {
-            let key = mutation.target.key();
-            tx.execute(
-                "INSERT OR REPLACE INTO disk (target, doc, value) VALUES (?1, ?2, ?3)",
-                params![key, doc(&mutation.target), value_text(&mutation.value)?],
-            )?;
-            tx.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
-            tx.execute(
-                "INSERT INTO shown (target, rev) VALUES (?1, ?2)",
-                params![key, revision.id],
-            )?;
-        }
-        let ord: u64 = get_meta(&tx, "next_ord")?.unwrap_or_default().parse()?;
-        tx.execute(
-            "INSERT INTO outbox (rev, ord) VALUES (?1, ?2)",
-            params![revision.id, super::sql::signed(ord)?],
-        )?;
-        set_meta(&tx, "next_ord", &(ord + 1).to_string())?;
+        let new = record_local_in(&tx, replica, revision)?;
         tx.commit()?;
-        Ok(true)
+        Ok(new)
     }
 
     /// The target's candidates, sorted by revision id.
@@ -173,4 +136,51 @@ fn read_candidate(row: &Row<'_>) -> rusqlite::Result<(Target, Candidate)> {
         value: parse_value(&row.get::<_, String>(4)?)?,
     };
     Ok((target, candidate))
+}
+
+/// [`Ledger::record_local`] inside the caller's transaction.
+pub(super) fn record_local_in(
+    conn: &Connection,
+    replica: ReplicaId,
+    revision: &Revision,
+) -> anyhow::Result<bool> {
+    if revision.replica != replica {
+        bail!(
+            "revision {} is by replica {}, not this ledger's {replica}",
+            revision.id,
+            revision.replica,
+        );
+    }
+    for mutation in &revision.mutations {
+        let shown = shown_in(conn, &mutation.target.key())?;
+        if !shown.is_subset(&mutation.observed) {
+            bail!(
+                "revision {} does not observe everything shown for {}",
+                revision.id,
+                mutation.target.key()
+            );
+        }
+    }
+    if !insert(conn, revision)? {
+        return Ok(false);
+    }
+    for mutation in &revision.mutations {
+        let key = mutation.target.key();
+        conn.execute(
+            "INSERT OR REPLACE INTO disk (target, doc, value) VALUES (?1, ?2, ?3)",
+            params![key, doc(&mutation.target), value_text(&mutation.value)?],
+        )?;
+        conn.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
+        conn.execute(
+            "INSERT INTO shown (target, rev) VALUES (?1, ?2)",
+            params![key, revision.id],
+        )?;
+    }
+    let ord: u64 = get_meta(conn, "next_ord")?.unwrap_or_default().parse()?;
+    conn.execute(
+        "INSERT INTO outbox (rev, ord) VALUES (?1, ?2)",
+        params![revision.id, super::sql::signed(ord)?],
+    )?;
+    set_meta(conn, "next_ord", &(ord + 1).to_string())?;
+    Ok(true)
 }

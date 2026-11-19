@@ -140,8 +140,8 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 **Kind:** ordinary. **Unit review:** yes (file replacement). **Design:** 4.5 (guarded exchange), 4.11 (crash, no atomic exchange), 4.2 (R4).
 
 **Files:**
-- Create: `crates/brain-sync/src/materialize/exchange.rs`, `crates/brain-sync/src/ledger/applies.rs`, `crates/brain-sync/tests/exchange.rs`
-- Modify: `crates/brain-sync/src/materialize/mod.rs`, `crates/brain-sync/src/testing/mod.rs`, `crates/brain-sync/Cargo.toml` (add `rustix = { version = "1", features = ["fs", "process"] }`), `docs/architecture.md` (justify rustix: safe `renameat_with` and `flock`, already in the lock file through other crates)
+- Create: `crates/brain-sync/src/materialize/{exchange,recover}.rs`, `crates/brain-sync/src/capture/displaced.rs` (step 6), `crates/brain-sync/src/ledger/applies.rs`, `crates/brain-sync/tests/exchange.rs`
+- Modify: `crates/brain-sync/src/materialize/{mod,install}.rs`, `crates/brain-sync/src/ledger/{local,registers}.rs` (step 7 records the displaced edit in its transaction), `crates/brain-sync/src/engine/mod.rs` (recovery at open), `crates/brain-sync/src/config.rs` (`install/`), `crates/brain-sync/src/testing/mod.rs`, `crates/brain-sync/Cargo.toml` (add `rustix = { version = "1", features = ["fs", "process"] }`), `docs/architecture.md` (justify rustix: safe `renameat_with` and `flock`, already in the lock file through other crates)
 
 **Port from:** `git show e687c22d:src/sync/apply/platform.rs` for the `renameat_with` calls and the set of error codes that mean "not supported" (`EXIST` aside: `NOTSUP`, `OPNOTSUPP`, `NOSYS`, `INVAL`, `XDEV`), and `apply/tests/{contention,platform,recovery}.rs` for scenarios. Not ported: the five content copies, whole files held as bytes, the binding file, the per-component directory listings, and the recovery directory inside the workspace.
 
@@ -156,17 +156,19 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
    - target absent: `NOREPLACE` from the install file to the target, after creating parent directories;
    - `Deleted` winner: `NOREPLACE` from the target to `<staging>/displaced/<uuid>`.
 
-   A "not supported" error records `no_exchange` in `pending`, removes the install file and the journal row, and stops. `EXIST` on a `NOREPLACE` means a file appeared: hint the path, clean up, stop. There is no fallback to a plain rename over the target.
-6. Check what was displaced: its `lstat` must match the fingerprint from step 2. If it does not, an editor wrote between steps 2 and 5. Stage the displaced file as a blob and record it as a local mutation that observes `shown`, with `at` from its modification time. Both versions are now candidates.
-7. `sync_all` the target's parent directory. In one transaction: update `entries`, set `disk` and `shown` per contract 5.3, clear dirty, delete the journal row. Then unlink the displaced file. Report the path as applied.
+   A "not supported" error records `no_exchange` in `pending`, removes the install file and the journal row, and stops. `EXIST` on a `NOREPLACE` means a file appeared, and `NOENT` that the target vanished: hint the path, clean up, stop. There is no fallback to a plain rename over the target.
+6. Check what was displaced: its `lstat` must match the fingerprint from step 2 (size, mtime and inode, as in `entries`; a rename changes ctime). If it does not, an editor wrote between steps 2 and 5. Stage the displaced file as a blob and build a local mutation that observes `shown`, with `at` from its modification time. Both versions are now candidates. A directory or link displaced this way is swapped back and the install abandoned.
+7. `sync_all` the target's parent directory and the staging directory. In one transaction: record the displaced edit's revision (if any), update `entries`, set `disk` and `shown` per contract 5.3 except that the displaced edit is left out of `shown`, delete the journal row, and clear dirty unless an edit was displaced (resolve then installs the newer version). Then unlink the displaced file. Report the path as applied.
 
-**Recovery at open.** For each `applies` row:
+**Recovery at open**, and before a materialize pass that finds rows a failed step left. For each `applies` row (a `removing` row swaps the roles of the two paths):
 
 | Found | Action |
 | --- | --- |
-| The install path holds the recorded inode | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
-| The target holds the recorded inode | The swap happened. Run steps 6 and 7. |
+| The install path holds the recorded inode (`removing`: the target does) | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
+| The target holds the recorded inode (`removing`: the displaced path does) | The swap happened. Run steps 6 and 7. |
 | Neither | The target changed after the swap. If a displaced file exists, treat it as in step 6 when its fingerprint differs from `entries`, otherwise remove it. Remove the row. The reconcile scan captures the target. |
+
+A row whose recovery fails stays and gets an `unreadable` row. At open, files in `install/` and `displaced/` that no row names are removed.
 
 **Tests** (`tests/exchange.rs`):
 
@@ -183,7 +185,9 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 | `a_crash_after_the_swap_finishes_on_reopen` | Crash at `AfterSwap` |
 | `a_crash_after_commit_removes_the_displaced_file` | Crash at `AfterApplyCommit` |
 | `a_filesystem_without_exchange_defers_and_never_overwrites` | `swap_unsupported`: the target keeps its bytes, one `no_exchange` row |
-| `exchange_swaps_two_files_on_this_filesystem` | A direct test of the `renameat_with` wrapper on the temp directory. It proves the dependency works on APFS. |
+| `exchange_swaps_two_files_on_this_filesystem` | A direct test of the `renameat_with` wrapper on the temp directory. It proves the dependency works on APFS. A unit test in `materialize/exchange.rs`, since the wrapper is crate-private. |
+| `a_failed_install_is_pending_and_earlier_installs_are_reported` | One target whose directory is read-only: an `unreadable` row, no leftover install file or journal row, and the other target is applied and reported. Fixes the M1 limit. |
+| `a_directory_that_takes_the_files_place_before_the_swap_is_put_back` | `after_revalidate` replaces the target with a directory: it is swapped back, nothing is left in staging |
 
 **Docs:** add "Installing a file" to `docs/sync-engine.md` with the seven steps and the recovery table.
 

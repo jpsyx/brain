@@ -97,35 +97,38 @@ impl Ledger {
         Ok(())
     }
 
-    /// Materialize wrote the winner: the path's entry, `disk` the winner's
-    /// value, `shown` every candidate, and the target clean, in one
-    /// transaction.
-    pub fn materialized_file(
-        &mut self,
-        path: &RelPath,
-        value: &Value,
-        entry: Option<&Entry>,
-    ) -> anyhow::Result<()> {
-        let target = Target::File(path.clone());
-        let key = target.key();
-        let tx = self.write()?;
-        set_entry(&tx, path, entry)?;
-        set_disk(&tx, &target, value)?;
-        tx.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
-        tx.execute(
-            "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
-            [&key],
-        )?;
-        tx.execute("DELETE FROM dirty WHERE target = ?1", [&key])?;
-        tx.commit()?;
-        Ok(())
-    }
-
     pub fn clear_dirty(&mut self, target: &Target) -> anyhow::Result<()> {
         self.conn
             .execute("DELETE FROM dirty WHERE target = ?1", [target.key()])?;
         Ok(())
     }
+}
+
+/// Materialize wrote `value` at `path` (contract 5.3): the path's entry,
+/// `disk` the value, and `shown` every candidate except `unseen`, inside the
+/// caller's transaction. The target stays dirty when `unseen` is set: that
+/// candidate was never on disk and may be the winner.
+pub(super) fn materialize_in(
+    conn: &Connection,
+    path: &RelPath,
+    value: &Value,
+    entry: Option<&Entry>,
+    unseen: Option<RevisionId>,
+) -> anyhow::Result<()> {
+    let target = Target::File(path.clone());
+    let key = target.key();
+    set_entry(conn, path, entry)?;
+    set_disk(conn, &target, value)?;
+    conn.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
+    conn.execute(
+        "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates
+         WHERE target = ?1 AND (?2 IS NULL OR rev <> ?2)",
+        params![key, unseen],
+    )?;
+    if unseen.is_none() {
+        conn.execute("DELETE FROM dirty WHERE target = ?1", [&key])?;
+    }
+    Ok(())
 }
 
 fn set_entry(conn: &Connection, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {

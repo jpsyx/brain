@@ -1,24 +1,24 @@
-//! The materialize pump (design 4.5, plan unit M1.6): fetch and verify the
-//! winner's blob, revalidate the path against the index, install, and record
-//! it in one transaction.
+//! The materialize pump (design 4.5, plan units M1.6 and M2.4): fetch and
+//! verify the winner's blob, revalidate the path against the index, and
+//! install it by guarded exchange (see `install`).
 //!
 //! A path that cannot be installed (a directory, link or special file in the
-//! way, a name that differs from another only by case, an install that
-//! fails) becomes a `pending` row; its target stays dirty and is retried on
-//! the next step, without holding the step back.
-//!
-//! Install is still a plain rename. M2.4 replaces it with the guarded
-//! exchange.
+//! way, a name that differs from another only by case, a filesystem without
+//! atomic exchange, an install that fails) becomes a `pending` row; its
+//! target stays dirty and is retried on the next step, without holding back
+//! the other paths.
 
 mod cases;
+mod exchange;
 mod install;
+mod recover;
 
 use std::collections::BTreeMap;
 use std::fs;
 
 use anyhow::bail;
 
-use crate::capture::{CAPTURE_KINDS, Observed, Stat, hash_file, observe, place};
+use crate::capture::{Observed, Stat, hash_file, observe, place};
 use crate::config::Paths;
 use crate::engine::Ctx;
 use crate::job::finished;
@@ -28,6 +28,19 @@ use crate::model::{Digest, RelPath, Value};
 use crate::publish::remove_if_present;
 use crate::remote::JobId;
 use crate::resolve::Plan;
+use crate::testing::Crashed;
+use install::Outcome;
+
+pub(crate) use recover::{recover, sweep};
+
+/// The kinds of `pending` row a successful install clears.
+const INSTALL_KINDS: [PendingKind; 5] = [
+    PendingKind::Unreadable,
+    PendingKind::Changing,
+    PendingKind::Unsupported,
+    PendingKind::NoExchange,
+    PendingKind::Protected,
+];
 
 /// The materialize pump's downloads, one per blob.
 #[derive(Default)]
@@ -62,9 +75,21 @@ impl Materializer {
         if !install {
             return Ok(done);
         }
+        if !ctx.ledger.applies()?.is_empty() {
+            recover(ctx)?;
+        }
         let now = ctx.clock.now_ms();
         let mut names = cases::Listings::default();
         for plan in plans {
+            if install::protected(&plan.path) {
+                ctx.ledger.set_pending(
+                    plan.path.as_str(),
+                    PendingKind::Protected,
+                    "an editor has this file open",
+                    now,
+                )?;
+                continue;
+            }
             let present = match check(ctx, plan, &mut names)? {
                 Check::Install { present } => present,
                 Check::Hint => {
@@ -88,18 +113,20 @@ impl Materializer {
                 }
             }
             match install::install(ctx, plan, present) {
-                Ok(()) => {
+                Ok(Outcome::Applied) => {
                     ctx.ledger
-                        .clear_pending(plan.path.as_str(), &CAPTURE_KINDS)?;
+                        .clear_pending(plan.path.as_str(), &INSTALL_KINDS)?;
                     names.added(&ctx.paths.root, &plan.path);
                     done.applied.push(plan.path.clone());
                 }
+                Ok(Outcome::Hint) => done.hints.push(plan.path.clone()),
+                Ok(Outcome::Deferred) => {}
+                Err(error) if error.is::<Crashed>() => return Err(error),
                 Err(error) => {
-                    let detail = format!("{error:#}");
                     ctx.ledger.set_pending(
                         plan.path.as_str(),
                         PendingKind::Unreadable,
-                        &detail,
+                        &format!("{error:#}"),
                         now,
                     )?;
                 }

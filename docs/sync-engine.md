@@ -309,8 +309,9 @@ workspace root. Table adapters join the signature in M3.
 | `<state_dir>/outgoing/` | `format.json`, segment and head files being uploaded |
 | `<state_dir>/incoming/` | `format.json`, head and segment files being downloaded |
 | `<staging_dir>/objects/<aa>/<hex>` | Staged blobs, mirroring the remote's `objects/` |
-| `<staging_dir>/incoming/` | Blobs being downloaded (`<hex>.part`), files being staged or installed |
-| `<staging_dir>/displaced/` | Created now, used by the guarded exchange of M2 |
+| `<staging_dir>/incoming/` | Blobs being downloaded (`<hex>.part`), files being staged |
+| `<staging_dir>/install/` | Files about to be installed, and after an exchange the file each one replaced, until the ledger commits |
+| `<staging_dir>/displaced/` | Files a deletion moved aside, until the ledger commits |
 
 **One step.** `Engine::step(&Work)` runs the five stages in order and never
 waits for a transfer: every upload and download is a remote job that a pump
@@ -325,7 +326,7 @@ step returns the error; the work starts again on a later step.
 | Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. One `start_put_objects` job for every outbox blob the remote lacks; when done, `remote = 1`. 2. Placement: the leading revisions whose blobs are all remote get the next sequences, filling segments of at most 5,000 mutations cut on revision boundaries. Each segment's name is computed by hashing its lines without writing them, then every segment's `seq` and `segment` and `next_seq` are recorded in one transaction. 3. The first placed segment not yet in `own_segments` is written line by line from its outbox rows to `outgoing/` (same sequences, bytes and name on every rebuild) and put with `Immutable`; when done, `own_segments` gains it, its file is deleted, and the next one starts. 4. Once every segment of the placement is durable, the head (64 newest segments, `last_seq` the placement's last) is written and put with `Overwrite`. 5. Head done: every placed revision up to its `last_seq` gets its stream and sequence and leaves the outbox, the head file is deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placement resumes after a restart at its first segment that is not durable. Before its first segment of a session the pump reads its own head; a head ahead of the ledger (its `last_seq` at least `next_seq`, or a segment it lists that `own_segments` lacks, looked up by name) moves the ledger to a new stream, keeping its replica, so no sequence is reused. A blob that is not staged is staged again from its workspace file when that file's entry still has the digest; otherwise its revision and every later one wait, counted in `StepReport::deferred`, and the rest of the step runs. |
 | Discover | `list("heads")`, `cursors` | One cycle at a time. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction, reading the file line by line. A segment is inserted as soon as it and every segment before it are downloaded, so a failed download leaves the earlier segments committed and the cursor at the last of them. When every changed head is consumed, its `(mod_time_ms, size)` is stored. A line that fails to decode, a gap, a failed job, or a head whose `last_seq` is below the cursor stops that stream for the cycle and is reported as the step's error once the others finish. |
 | Resolve | `dirty` file targets, candidates, `disk` | A target the policy skips (its path, a winner over `max_size`, or a file on disk over it) is made clean without writing. Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
-| Materialize | The plans, `entries`, `blobs` | 1. Revalidate, looking at each ancestor without following a link: a regular file whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded; when capture already reports that file unreadable or unsupported it is left alone, not hinted. A directory, link or special file in the way, a file where a parent directory must go, or another name in the directory that differs only by case is an `unsupported` row; for a deletion, a directory or a blocked path counts as absent. The target stays dirty and is retried on the next step. 2. A blob that is not staged is fetched to `<hex>.part`, verified by SHA-256 (a mismatch deletes it and is an error) and staged. 3. Install: clone the staged blob to a temp file in staging, set its mtime from `mtime_ms`, create parents, rename over the path. A `Deleted` winner removes the file when one is there, then each parent directory while it is empty, stopping at the root. A failed install is an `unreadable` row; the target stays dirty. 4. One transaction: the entry, `disk` the winner's value, `shown` every candidate, clean. The paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
+| Materialize | The plans, `entries`, `blobs` | 1. Revalidate, looking at each ancestor without following a link: a regular file whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded; when capture already reports that file unreadable or unsupported it is left alone, not hinted. A directory, link or special file in the way, a file where a parent directory must go, or another name in the directory that differs only by case is an `unsupported` row; for a deletion, a directory or a blocked path counts as absent. The target stays dirty and is retried on the next step. 2. A blob that is not staged is fetched to `<hex>.part`, verified by SHA-256 (a mismatch deletes it and is an error) and staged. 3. Install by guarded exchange (see "Installing a file"). A `Deleted` winner with no file there only updates the ledger. A failed install is an `unreadable` row and the other plans go on; the target stays dirty. The installed paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
 
 **Store check.** Before the first publish or discover of a session, the
 engine stats `format.json`. Absent: it writes one with an `Immutable` put (and
@@ -350,6 +351,65 @@ left. `run_until_settled` steps until then, sleeping 5 ms between steps, and
 returns an error when the timeout passes. It passes discover and a reconcile
 capture on the first pass only and hint captures after that; its report sums
 the steps. Revisions counted in `deferred` do not keep a step from settling.
+
+### Installing a file
+
+Code: `crates/brain-sync/src/materialize/{install,exchange,recover}.rs`, the
+journal in `ledger/applies.rs`, step 6 in `capture/displaced.rs`. Nothing is
+ever renamed over a file: every move is a `rustix::fs::renameat_with` with
+`EXCHANGE` or `NOREPLACE`, between directories opened without following a
+link below the root (missing parents are created on the way).
+
+For a `File` target whose winner differs from `disk`:
+
+1. **Protected.** A path an editor protects gets a `protected` row and is
+   left alone. Nothing protects a path until M5.8.
+2. **Revalidate.** The path's `lstat` must match its entry, or the path must
+   be absent when it has none (see the Materialize row above). Otherwise it is
+   hinted and capture goes first.
+3. **Prepare.** The staged blob is cloned to `<staging>/install/<uuid>`, given
+   the modification time `mtime_ms`, and flushed with `sync_all`. Its stat is
+   the entry the path gets. A deletion has no install file.
+4. **Journal.** An `applies` row is committed: the path, the revision, the
+   install path, and the install file's inode, state `prepared`. A deletion
+   records `<staging>/displaced/<uuid>` and the target's inode, state
+   `removing`.
+5. **Swap.** A present target is exchanged with the install file
+   (`EXCHANGE`). An absent one receives it with `NOREPLACE`. A deletion moves
+   the target to its displaced path with `NOREPLACE`. `NOTSUP`, `OPNOTSUPP`,
+   `NOSYS`, `INVAL` or `XDEV` mean the filesystem cannot do it: the path gets
+   a `no_exchange` row, the install file and the journal row are removed, and
+   the target keeps its bytes. `EXIST` (a file appeared) or `NOENT` (it
+   vanished) hints the path and cleans up the same way. Any other error cleans
+   up and is an `unreadable` row.
+6. **Check what was displaced.** The file the swap moved out (now at the
+   install or displaced path) is compared with the entry by size, mtime and
+   inode. When it differs, an editor wrote between steps 2 and 5: it is staged
+   as a blob and becomes a local revision observing `shown`, with `at` from
+   its modification time. Both versions are then candidates, and the newer
+   one wins. A directory or link swapped out this way is put back where it
+   was and the install is abandoned.
+7. **Commit.** The target's parent directory and the staging directory are
+   flushed. One transaction records the displaced edit (if any), the entry,
+   `disk` the winner's value, `shown` every candidate except the displaced
+   edit, deletes the journal row, and makes the target clean, or leaves it
+   dirty when an edit was displaced so resolve installs the newer version.
+   Then the displaced file is unlinked, a deletion's empty parent directories
+   are removed up to the root, and the path counts as applied.
+
+**Recovery.** When the engine opens, and before a materialize pass that finds
+rows left by a failed step, each `applies` row is resolved from where its
+inode is:
+
+| Found | Action |
+| --- | --- |
+| `prepared`: the install path holds the recorded inode. `removing`: the target does. | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
+| `prepared`: the target holds the recorded inode. `removing`: the displaced path does. | The swap happened. Run steps 6 and 7. The entry is rebuilt from the revision's size and mtime and the recorded inode. |
+| Neither | The target changed after the swap. A file at the install or displaced path is kept as a local revision when it differs from the entry, then removed. The row is removed. The reconcile scan captures the target. |
+
+A row whose recovery fails stays, and its path gets an `unreadable` row. At
+open, files in `install/` and `displaced/` that no row names are left over
+from a crash before step 4 or after step 7 and are removed.
 
 ### Capture policy
 
@@ -431,9 +491,11 @@ that is reported again keeps its `since`.
 
 | Kind | Reported by | When | Cleared |
 | --- | --- | --- | --- |
-| `unreadable` | Capture, materialize | Listing a directory, `lstat`, opening or reading a file failed; an install failed | Capture reads the path cleanly, or materialize installs it |
+| `unreadable` | Capture, materialize | Listing a directory, `lstat`, opening or reading a file failed; an install, or the recovery of an interrupted one, failed | Capture reads the path cleanly, or materialize installs it |
 | `changing` | Capture | The file changed while it was read | The next clean capture of the path |
 | `unsupported` | Capture, materialize, open | A symbolic link or special file at the path or an ancestor, a name that is not UTF-8, a name that differs from another only by case, something in a winner's way; for `.`, refused exclude patterns | As `unreadable`; `.` when the engine opens with valid patterns |
+| `no_exchange` | Materialize | The filesystem cannot swap or create without replacing atomically, so the file was not installed | Materialize installs the path |
+| `protected` | Materialize | An editor protects the path (from M5.8) | Materialize installs the path |
 | `delete_guard` | Capture | For `.`: a pass held back its tombstones; the detail is how many | A reconcile pass that holds nothing back |
 
 For `.`, `unreadable` means the root could not be listed; it clears on the next
@@ -443,8 +505,8 @@ A reconcile pass replaces every capture-kind row except `.`'s with what it
 found; a hinted pass clears the rows of the paths it found clean. Problems
 never stop a step or keep `run_until_settled` from settling: a target with a
 row stays dirty and is retried cheaply on each step. The other kinds of the
-schema (`invalid_table`, `missing_object`, `no_exchange`, `protected`,
-`unreadable_revision`) arrive with the units that report them.
+schema (`invalid_table`, `missing_object`, `unreadable_revision`) arrive with
+the units that report them.
 
 **Known limits** (for later M2 units):
 
