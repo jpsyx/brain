@@ -5,12 +5,12 @@
 mod support;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brain_sync::testing::MemoryRemote;
 use brain_sync::{StreamId, Work, layout};
 use serde_json::Value as Json;
-use support::replica::{Replica, T0, fetch, wait_until, workspace};
+use support::replica::{Replica, T0, fetch, upload, wait_until, workspace};
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
     Replica::new(Box::new(remote.clone()), workspace(1), hardware)
@@ -94,4 +94,82 @@ fn a_damaged_segment_file_is_rebuilt_before_it_is_uploaded() {
     restart_and_sync(&mut a, &remote);
     assert_published_once(&a, &remote, &key);
     assert_eq!(fetch(&remote, &key), bytes);
+}
+
+/// Copies every `ledger.db*` file from `from` to `to`, replacing what `to`
+/// held.
+fn copy_ledger(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(to).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("ledger.db")
+        {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_owned();
+        if name.to_string_lossy().starts_with("ledger.db") {
+            fs::copy(&path, to.join(name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_rolled_back_ledger_publishes_on_a_new_stream() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    let snapshot = a.dir.path().join("snapshot");
+    a.write("one.md", "one\n", T0);
+    a.sync();
+    a.stopped(Box::new(remote.clone()), |state| {
+        copy_ledger(state, &snapshot);
+    });
+    a.write("two.md", "two\n", T0 + 1);
+    a.sync();
+    b.sync();
+    let old = a.engine.ledger().stream();
+    assert_eq!(head(&remote, &old)["last_seq"], 2);
+
+    a.stopped(Box::new(remote.clone()), |state| {
+        copy_ledger(&snapshot, state);
+    });
+    assert_eq!(a.engine.ledger().stream(), old);
+    a.write("three.md", "three\n", T0 + 2);
+    a.sync();
+    assert_ne!(a.engine.ledger().stream(), old, "a new stream");
+    assert_eq!(
+        head(&remote, &old)["last_seq"],
+        2,
+        "the old head is untouched"
+    );
+    b.sync();
+    a.sync();
+    assert_eq!(b.read("three.md").as_deref(), Some("three\n"));
+    assert_eq!(a.tree(), b.tree());
+}
+
+#[test]
+fn a_head_that_goes_backwards_is_an_error() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    a.write("one.md", "one\n", T0);
+    a.sync();
+    a.write("two.md", "two\n", T0 + 1);
+    a.sync();
+    b.sync();
+    let stream = a.engine.ledger().stream();
+    let mut back = head(&remote, &stream);
+    back["last_seq"] = 1.into();
+    back["segments"].as_array_mut().unwrap().truncate(1);
+    upload(&remote, &layout::head(&stream), back.to_string().as_bytes());
+    let error = b.try_sync().expect_err("a head behind the cursor");
+    assert!(format!("{error:#}").contains("back"), "{error:#}");
 }

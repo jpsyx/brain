@@ -3,6 +3,7 @@
 //! completed, and starts the next job. It never waits for one.
 
 pub(crate) mod head;
+mod own_head;
 pub(crate) mod segment;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,7 @@ use crate::ledger::{Blob, OutboxRow, OwnSegment};
 use crate::model::{Digest, RevisionId, Value};
 use crate::remote::{JobId, PutMode};
 use head::{Head, LISTED, SegmentRef};
+use own_head::OwnHead;
 
 /// The local file a head is written to before upload.
 const HEAD_FILE: &str = "head.json";
@@ -29,6 +31,8 @@ pub(crate) struct Publisher {
     segment: Option<(JobId, OwnSegment)>,
     /// The head upload, with the key of the segment it completes.
     head: Option<(JobId, String)>,
+    /// Whether this session has checked its own remote head yet.
+    own_head: OwnHead,
 }
 
 impl Publisher {
@@ -36,6 +40,7 @@ impl Publisher {
         usize::from(self.blobs.is_some())
             + usize::from(self.segment.is_some())
             + usize::from(self.head.is_some())
+            + self.own_head.in_flight()
     }
 
     /// Harvests finished jobs, and when `start` is set starts the next ones.
@@ -48,7 +53,11 @@ impl Publisher {
             if self.blobs.is_none() {
                 self.upload_blobs(ctx)?;
             }
-            if self.segment.is_none() && self.head.is_none() {
+            if self.segment.is_none()
+                && self.head.is_none()
+                && !ctx.ledger.outbox()?.is_empty()
+                && self.own_head.poll(ctx)?
+            {
                 self.next_segment(ctx)?;
             }
         }

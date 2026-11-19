@@ -94,6 +94,19 @@ impl Ledger {
         self.stream
     }
 
+    /// Moves this ledger to a fresh stream, keeping its replica: used when the
+    /// remote shows the ledger was rolled back behind its own stream.
+    /// Placements are dropped and the outbox is published again from
+    /// sequence 1.
+    pub fn new_stream(&mut self) -> anyhow::Result<StreamId> {
+        let tx = self.write()?;
+        restream(&tx)?;
+        let stream = read_meta(&tx, "stream")?;
+        tx.commit()?;
+        self.stream = stream;
+        Ok(stream)
+    }
+
     /// A short write transaction that takes the write lock up front.
     fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
         self.conn
@@ -130,11 +143,16 @@ fn bind(
     Ok((replica, stream))
 }
 
-/// A fresh replica and stream for this machine. Placements under the old
-/// stream are dropped, so the outbox is published again from sequence 1.
+/// A fresh replica and stream for this machine.
 fn rebind(tx: &Transaction<'_>, hardware: &str) -> anyhow::Result<()> {
     set_meta(tx, "hardware", hardware)?;
     set_meta(tx, "replica", &ReplicaId(uuid::Uuid::new_v4()).to_string())?;
+    restream(tx)
+}
+
+/// A fresh stream. Placements under the old stream are dropped, so the
+/// outbox is published again from sequence 1.
+fn restream(tx: &Transaction<'_>) -> anyhow::Result<()> {
     set_meta(tx, "stream", &StreamId(uuid::Uuid::new_v4()).to_string())?;
     set_meta(tx, "next_seq", "1")?;
     tx.execute("DELETE FROM own_segments", [])?;

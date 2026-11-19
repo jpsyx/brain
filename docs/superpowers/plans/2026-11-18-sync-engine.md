@@ -606,6 +606,8 @@ pub fn segment(stream: &StreamId, first: u64, last: u64, bytes_sha256: &Digest) 
 
 A head lists its 64 most recent segments, newest last. A segment holds at most 5,000 mutations; a larger publish is split. The staging directory mirrors `objects/` exactly, so a batch upload maps one to one.
 
+**A stream never reuses a sequence.** Before it places its first segment of a session, a publisher reads its own head. When that head is ahead of the ledger (its `last_seq` is at least the ledger's `next_seq`, or it lists a segment `own_segments` lacks), the ledger was rolled back by a power loss under `synchronous = NORMAL` or a restored state directory. The ledger then moves to a new stream the way a hardware change does, keeping its replica: a new stream id, `next_seq` 1, `own_segments` cleared, `seq` and `segment` cleared on every outbox row. The old head is never written again. A placed segment is always rebuilt from its outbox rows before its upload resumes, and the local file is rewritten when its bytes differ. A reader treats a head whose `last_seq` is below its cursor as an error for that stream, reported, never skipped.
+
 ### 5.6 Remote trait
 
 ```rust

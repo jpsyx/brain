@@ -191,7 +191,12 @@ impl StreamWork {
             .ledger
             .cursor(self.stream)?
             .map_or(0, |cursor| cursor.seq);
-        if head.last_seq <= cursor {
+        ensure!(
+            head.last_seq >= cursor,
+            "the head went back from sequence {cursor} to {}",
+            head.last_seq
+        );
+        if head.last_seq == cursor {
             return Ok(Phase::Done);
         }
         let listed: Vec<(u64, u64, String)> = head
