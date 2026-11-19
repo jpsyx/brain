@@ -29,3 +29,6 @@ __pycache__/
 
 # Pigeon's Node dependencies (pigeon/ is a pnpm project; see docs/pigeon.md).
 /pigeon/node_modules/
+
+# Local credentials for opt-in sync tests against a nonproduction bucket.
+/.env

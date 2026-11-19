@@ -1216,6 +1216,15 @@ first move is a failing test that reproduces it, *then* the fix.
   regeneration, whole-operation schema refusal, retryable metadata
   publication, and task/habit counter floors through the real allocator. The
   CSV integration regression verifies an unchanged second pass performs no remote write.
+  `tests/sync_repro.rs` additionally preserves four opt-in known-bug
+  expectations: an uploaded Markdown ancestor replacing a later local edit,
+  equal-date CSV edits losing to an earlier upload, overlapping machine
+  snapshots losing independent fields, and an external editor save overwritten
+  after CSV preparation. Two CSV controls run by default; the real-rclone
+  control and the known failures run with `--include-ignored`. This is a
+  reproduction suite, not evidence that those safety properties currently hold.
+  See [the investigation](investigations/2026-11-04-sync-self-conflicts.md)
+  for the observed failures, exact scope, and commands.
   `tests/sync_trigger_workspace.rs` drives the injected detached-child and
   production lock boundaries: exact canonical argv/UUID environment,
   fail-closed compiled-binary bootstrap, concurrent different-workspace entry,
