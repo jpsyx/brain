@@ -308,9 +308,9 @@ step returns the error; the work starts again on a later step.
 | Stage | Reads | Writes |
 | --- | --- | --- |
 | Capture | `Hints`: the hinted paths. `Reconcile`: an `lstat` walk of the root (regular files only, skipping the staging directory and names starting with `.brain-`) plus every file the ledger thinks is on disk. `entries`, `disk`, candidates, `shown`. | Unchanged stat: nothing. Changed stat: clones the file into staging, hashes the clone while streaming, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. One revision per pass, cut at 1,000 mutations, recorded with `record_local`, then the entries. |
-| Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. One `start_put_objects` job for every outbox blob the remote lacks; when done, `remote = 1`. 2. The leading revisions whose blobs are all remote (at most 5,000 mutations, cut on revision boundaries) get the next sequences: the segment is written to `outgoing/`, then `seq`, `segment` and `next_seq` are recorded in one transaction, then an `Immutable` put starts. 3. Segment done: `own_segments` gains it, the head (64 newest segments) is written and put with `Overwrite`. 4. Head done: the revisions get their stream and sequence and leave the outbox, the outgoing files are deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placed segment resumes after a restart; a missing segment file is rebuilt from its rows with the same bytes and name. |
-| Discover | `list("heads")`, `cursors` | One cycle at a time. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction. When every changed head is consumed, its `(mod_time_ms, size)` is stored. A line that fails to decode, a gap, or a failed job stops that stream for the cycle and is reported as the step's error once the others finish. |
-| Resolve | `dirty` file targets, candidates, `disk` | Winner's value already on disk (a file never seen counts as `Deleted`): `shown` gains every candidate with that value and the target is clean. Otherwise a plan for materialize. Other target kinds wait for M3. |
+| Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. One `start_put_objects` job for every outbox blob the remote lacks; when done, `remote = 1`. 2. The leading revisions whose blobs are all remote (at most 5,000 mutations, cut on revision boundaries) get the next sequences: the segment is written to `outgoing/`, then `seq`, `segment` and `next_seq` are recorded in one transaction, then an `Immutable` put starts. 3. Segment done: `own_segments` gains it, the head (64 newest segments) is written and put with `Overwrite`. 4. Head done: the revisions get their stream and sequence and leave the outbox, the outgoing files are deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placed segment resumes after a restart: it is rebuilt from its rows (same sequences, bytes and name) and the local file is rewritten when missing or different. Before its first segment of a session the pump reads its own head; a head ahead of the ledger (rolled back by a power loss or a restored state directory) moves the ledger to a new stream, keeping its replica, so no sequence is reused. A blob that is not staged is staged again from its workspace file when that file's entry still has the digest; otherwise its revision and every later one wait, counted in `StepReport::deferred`, and the rest of the step runs. |
+| Discover | `list("heads")`, `cursors` | One cycle at a time. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction. When every changed head is consumed, its `(mod_time_ms, size)` is stored. A line that fails to decode, a gap, a failed job, or a head whose `last_seq` is below the cursor stops that stream for the cycle and is reported as the step's error once the others finish. |
+| Resolve | `dirty` file targets, candidates, `disk` | Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
 | Materialize | The plans, `entries`, `blobs` | 1. Revalidate: a path whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded. 2. A blob that is not staged is fetched to `<hex>.part`, verified by SHA-256 (a mismatch deletes it and is an error) and staged. 3. Install: clone the staged blob to a temp file in staging, set its mtime from `mtime_ms`, create parents, rename over the path. A `Deleted` winner removes the file, then each parent directory while it is empty, stopping at the root. 4. One transaction: the entry, `disk` the winner's value, `shown` every candidate, clean. The paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
 
 **Store check.** Before the first publish or discover of a session, the
@@ -335,7 +335,22 @@ store check, reconcile, hint, outbox revision, discover cycle or download is
 left. `run_until_settled` steps until then, sleeping 5 ms between steps, and
 returns an error when the timeout passes. It passes discover and a reconcile
 capture on the first pass only and hint captures after that; its report sums
-the steps.
+the steps. Revisions counted in `deferred` do not keep a step from settling.
+
+**Known M1 limits** (for M2):
+
+- One bad path stops the whole step: a path component that is not a
+  directory, an unreadable directory, or a directory or symbolic link where a
+  winner's file must go. A directory or link at a winner's path is hinted to
+  capture, which skips it, so the step never settles. M2 records these as
+  `pending` rows.
+- When an install fails, the paths installed earlier in the same step are
+  committed but missing from `StepReport::applied` and the callback.
+- A foreign segment that does not decode fails its stream on every cycle, so
+  first contact never completes and capture never runs. M2.6 records it as
+  an unreadable revision and moves on.
+- Publishing is in order: a revision whose blob is lost holds back every
+  later revision, even of other files, until M2 publishes out of order.
 
 ## Running the tests
 

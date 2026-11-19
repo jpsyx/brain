@@ -472,9 +472,10 @@ pub fn clamp_at(edit_ms: i64, newest_observed_at: Option<i64>, now_ms: i64) -> i
 | Event | Effect |
 | --- | --- |
 | Capture finds a new local value | New mutation observing `shown(t)`. Then `disk(t)` is the value and `shown(t)` is `{that revision}`. |
-| Capture finds a value equal to the current winner's, and the winner is not shown | Adoption. No mutation. `disk(t)` is the value. `shown(t)` is every candidate with that value. |
+| Capture finds the value `disk(t)` already holds | No mutation. Only the stat entry is refreshed. |
+| Capture finds a value that differs from `disk(t)` and equals the current winner's | Adoption. No mutation. `disk(t)` is the value. `shown(t)` is every candidate with that value. |
 | Materialize writes the winner | `disk(t)` is the winner's value. `shown(t)` is every candidate at that moment. |
-| Resolve finds the winner's value already on disk | `shown(t)` gains every candidate with that value. Nothing is written. |
+| Resolve finds the winner's value already on disk | `shown(t)` gains every candidate with that value. Nothing is written. A target with no `disk(t)` holds `Deleted` only while its path is absent: a file found there is a local edit capture has not recorded, never a copy that saw the winner. |
 
 **Rows.** A row is visible when its `Row` winner is `Present`, or when its `Row` winner is `Deleted` and some `Field` of that row has a winner whose `at` is later than the delete's. A hidden row's fields are not written.
 
@@ -699,9 +700,9 @@ pub struct EngineConfig {
     pub hardware: String,            // the machine's hardware UUID
     pub actor: String,
     pub excludes: Vec<String>,       // rclone-style patterns (M2)
-    pub max_size: Option<u64>,
-    pub max_delete_percent: u8,
-    pub large_threshold: u64,        // 8 * 1024 * 1024
+    pub max_size: Option<u64>,       // M2
+    pub max_delete_percent: u8,      // M2
+    pub large_threshold: u64,        // 8 * 1024 * 1024 (M2)
 }
 
 // clock.rs
@@ -728,6 +729,7 @@ pub struct StepReport {
 }
 pub struct Engine { /* ledger, remote, adapters, jobs */ }
 impl Engine {
+    // M3 adds `adapters`. M1 and M2 code is `open(config, remote, clock)`.
     pub fn open(config: EngineConfig, remote: Box<dyn Remote>, adapters: Vec<Box<dyn TableAdapter>>,
                 clock: Box<dyn Clock>) -> Result<Self>;
     pub fn hint(&mut self, paths: &[RelPath]) -> Result<()>;
