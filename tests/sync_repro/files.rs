@@ -14,15 +14,15 @@ struct Pair {
 }
 
 impl Pair {
-    fn new() -> Self {
-        assert!(
-            Command::new("rclone")
-                .arg("version")
-                .output()
-                .expect("install rclone to run this opt-in reproduction")
-                .status
-                .success()
-        );
+    fn new() -> Option<Self> {
+        if !Command::new("rclone")
+            .arg("version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            eprintln!("skipping: rclone not on PATH");
+            return None;
+        }
         let temp = tempfile::tempdir().unwrap();
         let local = temp.path().join("local");
         let remote = temp.path().join("remote");
@@ -44,7 +44,7 @@ impl Pair {
         };
         pair.edit("A: original\n", 0);
         pair.run(Direction::Resync);
-        pair
+        Some(pair)
     }
 
     fn edit(&self, text: &str, generation: u64) {
@@ -103,7 +103,9 @@ fn write_generation(path: &Path, text: &str, generation: u64) {
 #[test]
 #[ignore = "known bug; requires rclone: a pull reinstalls an earlier local upload"]
 fn markdown_later_edit_survives_its_own_earlier_upload() {
-    let pair = Pair::new();
+    let Some(pair) = Pair::new() else {
+        return;
+    };
     pair.edit("B: saved draft\n", 1);
     pair.run(Direction::Push);
     assert_eq!(read(&pair.remote.join("note.md")), "B: saved draft\n");
@@ -133,7 +135,9 @@ fn markdown_later_edit_survives_its_own_earlier_upload() {
 #[test]
 #[ignore = "transport control; requires local rclone"]
 fn markdown_later_edit_without_intermediate_upload_survives_pull() {
-    let pair = Pair::new();
+    let Some(pair) = Pair::new() else {
+        return;
+    };
     pair.edit("B: saved draft\n", 1);
     pair.edit("C: final text written after the draft\n", 2);
     pair.run(Direction::Pull);

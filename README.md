@@ -53,8 +53,8 @@ the coordinator's exact current version are supported. See
 
 **C. Run through `run.sh`** (auto-rebuilds whenever the sources change):
 
-`run.sh` builds the binary on first run (and whenever the `src/` is newer than
-the binary), then `exec`s it and forwards your arguments — so it always runs the
+`run.sh` builds the binary on first run (and whenever any `Cargo.toml` or any
+`.rs` file under `src/` or `crates/` is newer than the binary), then `exec`s it and forwards your arguments — so it always runs the
 current code, no manual rebuild after a `git pull`:
 
 ```sh

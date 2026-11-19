@@ -45,6 +45,11 @@ The code is the source-of-truth for *how*. They must agree on *what*.
    choices: `/dev/tty` rendering, kitty flags, slug normalization, the
    registry-driven agent facade, and the central-dispatch framing.
 
+**[sync-engine.md](sync-engine.md)** describes the offline-first sync engine
+in `crates/brain-sync`, a second crate in the Cargo workspace: its crate
+boundary, wire format, ledger, and test commands. It is **under construction**
+and legacy `src/sync/` still ships.
+
 **[pigeon.md](pigeon.md)** describes Pigeon, brain's own agent harness on pi.
 It is a **work in progress** in `pigeon/` and is not part of the binary yet.
 
@@ -56,6 +61,9 @@ reasoning behind a fix, but trust the numbered docs for current behavior.
 ## Source layout (quick map)
 
 ```
+Cargo.toml       : the brain package plus the Cargo workspace (default members: both crates)
+crates/
+  brain-sync/    : the offline-first sync engine (under construction; see sync-engine.md)
 src/
   main.rs        : entry point, workspace bootstrap, and command dispatch
   lib.rs         — public re-exports for integration tests
@@ -87,7 +95,7 @@ scripts/
 tests/
   entry_collect.rs   — entry::collect against real temp dir trees
   root_resolution.rs — config parse + tilde expansion composition
-run.sh           — builds when sources change, then execs the binary
+run.sh           — builds when any Cargo.toml or src/ or crates/ .rs is newer, then execs the binary
 config.example.json — sample config; the real store is <brain-root>/.config/ (see config.md)
 docs/            — this directory
 AGENTS.md        — agent contract (root)

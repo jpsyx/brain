@@ -159,6 +159,29 @@ fn fresh_install_reconciles_the_target_version() {
 }
 
 #[test]
+fn workspace_manifest_with_brain_package_installs() {
+    let fixture = Fixture::new(None, "0.71.0");
+    std::fs::write(
+        fixture.root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/x\"]\n\n[package]\nname = \"brain\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("workspace manifest");
+
+    let output = fixture.run();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.bin.join("brain").is_file());
+    assert_eq!(
+        fixture.migration_log(),
+        "target __migrate --from-version 0.71.0 --to-version 0.71.0\n"
+    );
+}
+
+#[test]
 fn installer_declares_the_python_runtime_prerequisite() {
     let installer =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))

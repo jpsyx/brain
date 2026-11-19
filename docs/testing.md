@@ -1699,14 +1699,16 @@ the `#[cfg(test)]` block (unit) or inside the integration test file.
 
 ## Commands
 
-The repository is a Cargo workspace. `cargo test -p brain-sync` is the sync
-engine's fast loop: it builds and tests only `crates/brain-sync`. The full
-suite across both crates is `cargo test --release --workspace`; plain
-`cargo test --release` at the root runs only the `brain` package. See
+The repository is a Cargo workspace whose `default-members` are both the
+root `brain` package and `crates/brain-sync`, so plain `cargo test --release`
+and `cargo clippy --release --all-targets` at the root cover both crates, the
+same as adding `--workspace`. `cargo test -p brain-sync` is the sync engine's
+fast loop: it builds and tests only `crates/brain-sync`. See
 [sync-engine.md](sync-engine.md) for the engine's test commands.
 
 ```sh
-# everything, including process and installer integrations (several minutes)
+# everything in both crates, including process and installer integrations
+# (several minutes)
 ( cd path/to/brain && cargo test --release )
 
 # one module's unit tests
@@ -1724,7 +1726,7 @@ cargo test --release --test receiver_setup_workspace
 # workspace documentation contract
 cargo test --release --test workspace_docs
 
-# strict lint (pedantic + nursery are on)
+# strict lint for both crates (pedantic + nursery are on)
 cargo clippy --release --all-targets -- -D warnings
 
 # skill-script gate

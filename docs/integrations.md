@@ -10,9 +10,11 @@ server, and workspace-scoped sync boundary.
 
 ## How brain is run (`run.sh`)
 
-`run.sh` is the entry point. It rebuilds `target/release/brain` when
-`Cargo.toml` or any `src/**/*.rs` is newer than the binary (build chatter to
-stderr), then `exec`s the binary, forwarding every argument. It does **not**
+`run.sh` is the entry point. It rebuilds `target/release/brain` when any
+`Cargo.toml` or any `.rs` file under `src/` or `crates/` is newer than the
+binary (build chatter to stderr), refreshes the binary's mtime so a change
+cargo does not relink for cannot rebuild on every launch, then `exec`s the
+binary, forwarding every argument. It does **not**
 capture stdout, parse a plan, or apply any parent-shell effect — the binary
 handles its own effects.
 
@@ -2685,8 +2687,10 @@ outside-world touchpoints:
 
 ## The auto-rebuild
 
-`run.sh` rebuilds `target/release/brain` whenever `Cargo.toml` or any
-`src/**/*.rs` is newer than the binary, then `exec`s it. This is the only
+`run.sh` rebuilds `target/release/brain` whenever any `Cargo.toml` or any
+`.rs` file under `src/` or `crates/` is newer than the binary, then refreshes
+the binary's mtime so a change cargo does not relink for (a workspace crate
+`brain` does not depend on) cannot rebuild on every launch, then `exec`s it. This is the only
 reason an agent's source edit "takes effect" without a manual
 `cargo build` — but you should still build/test explicitly while
 developing (see [testing.md](testing.md)).

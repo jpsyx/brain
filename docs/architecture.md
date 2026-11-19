@@ -52,10 +52,10 @@ branded pi harness for brain work, built on `@avandar/aiviary-core`. Nothing in
 ```
 user types `brain …`
   └─→ run.sh
-       ├─ rebuilds the binary if any src/*.rs or crates/**/*.rs (or any
-       │    Cargo.toml) is newer (cargo build --release; build chatter →
-       │    stderr), then refreshes the binary's mtime
-       │    so a change cargo ignores does not rebuild on every launch
+       ├─ rebuilds the binary if any Cargo.toml or any .rs file under src/
+       │    or crates/ is newer (cargo build --release; build chatter →
+       │    stderr), then refreshes the binary's mtime so a change cargo
+       │    does not relink for cannot rebuild on every launch
        └─ exec target/release/brain "$@"   (forwards every argument)
 
 the binary:
@@ -467,7 +467,9 @@ all fail before frontend or transport work.
 
 ### Cargo workspace and `crates/brain-sync`
 The root `Cargo.toml` is both the `brain` package and a Cargo workspace with
-one member, `crates/brain-sync`. Lints live in `[workspace.lints]` so both
+one member, `crates/brain-sync`. Its `default-members` are both crates, so
+plain `cargo test` and `cargo clippy` at the root cover the engine too, while
+`install.sh` builds only `--bin brain`. Lints live in `[workspace.lints]` so both
 crates share `unsafe_code = "forbid"` and the clippy `pedantic` + `nursery`
 set. The root manifest is the single version source; the engine crate stays at
 `0.0.0` with `publish = false`. `brain-sync` is the offline-first sync engine
@@ -2813,8 +2815,10 @@ surface instead of privately declaring every module a second time.
 
 ## Build / run loop
 
-`run.sh` rebuilds `target/release/brain` whenever `Cargo.toml` or any
-`src/**/*.rs` is newer than the binary, then `exec`s it (build chatter goes
+`run.sh` rebuilds `target/release/brain` whenever any `Cargo.toml` or any
+`.rs` file under `src/` or `crates/` is newer than the binary, then refreshes
+the binary's mtime so a change cargo does not relink for (a workspace crate
+`brain` does not depend on) cannot rebuild on every launch, then `exec`s it (build chatter goes
 to stderr so stdout stays clean). The user never types `cargo run`. Manual
 rebuild:
 
