@@ -258,10 +258,26 @@ observable:
   the millisecond.
 - Every rc call, including `rc/noop` and `job/status`, gets a job id and is
   kept for the expiry duration.
+- A crypt remote has no hashes (`operations/fsinfo` lists none), so
+  `CheckSum` falls back to comparing sizes: different bytes of the same size
+  at an immutable key end `Done` with nothing transferred. The daemon asks
+  `operations/fsinfo` once. On a remote without hashes, an `Immutable`
+  `start_put` whose job ends with zero `transfers` in its `core/stats` group
+  is not done yet: the daemon downloads the stored object into the state
+  directory, compares it with the source byte for byte, and only then
+  reports `Done`, or `Immutable` on a difference. `job()` reports `Running`
+  meanwhile and keeps the verdict for later polls. Found on B2 in M1.8 and
+  pinned by `remote_contract::daemon_on_a_local_crypt_directory`.
+  `start_put_objects` needs no such check: an object's key is its content's
+  SHA-256.
+- Server-side bytes count in a job's `bytes` as well as in
+  `serverSideCopyBytes`. A copy moved nothing through the daemon when the
+  two are equal.
 
 `tests/support/mod.rs` provides `local_daemon(remote_dir, state_dir)`, a daemon
-whose fs is a plain directory path. It returns `None` and prints the skip line
-when `rclone` is not on `PATH`.
+whose fs is a plain directory path, and `local_crypt_daemon`, the same behind a
+crypt remote. Both return `None` and print the skip line when `rclone` is not on
+`PATH`.
 
 ## Pipeline
 
@@ -328,6 +344,7 @@ the steps.
 | One Brain test file | `cargo test --test <file>` |
 | Brain unit tests of one module | `cargo test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
+| Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
 | Full suite | `cargo test --release --workspace` |
 | Lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |
 
@@ -350,3 +367,50 @@ Tip: when piping `git diff` into `git apply`, use
 produces text `git apply` cannot read.
 
 ## Measured performance
+
+### Real B2 (M1.8)
+
+Measured on 2026-11-19 with rclone v1.76.0 on macOS (arm64), by
+`cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1`
+against the nonproduction bucket. Each figure is the median of five runs of one
+operation through a warm daemon, from starting the call to the job reported
+`Done` (jobs polled with a 10 ms to 50 ms backoff, engine steps 20 ms apart).
+These are background transfer times: nothing in Brain waits for them.
+
+The measure test ran four times. The table is the last run, the full-suite run;
+the ranges are the four runs' medians.
+
+| Operation | Plain (ms) | Plain range | Crypt (ms) | Crypt range |
+| --- | ---: | ---: | ---: | ---: |
+| Daemon start to first call | 472 | 472 to 501 | 531 | 513 to 562 |
+| `list("heads")` with two heads | 20 | 14 to 41 | 24 | 19 to 143 |
+| Segment put (1 KB) | 298 | 143 to 324 | 210 | 210 to 949 |
+| Head put | 258 | 203 to 324 | 200 | 191 to 1,177 |
+| `start_put_objects`, 1 blob | 307 | 307 to 1,816 | 202 | 198 to 961 |
+| `start_put_objects`, 10 blobs | 1,229 | 822 to 1,640 | 1,059 | 1,059 to 1,301 |
+| Get (1 KB) | 77 | 38 to 83 | 82 | 78 to 140 |
+| Two-replica small edit, capture to materialized | 1,268 | 997 to 1,372 | 978 | 828 to 9,112 |
+
+The two-replica row runs A's capture and publish, then B's discover and
+materialize, one after the other: about six B2 round trips.
+
+**Decision rule of M1.8.** P is the plain median of a one-blob
+`start_put_objects` plus a segment put plus a head put: the publish path of one
+small edit. P was 864 ms in the recorded run, under the 1.5 s budget, so the
+daemon transport stays. Across the four runs P was 2,278, 994, 1,010 and 864 ms.
+The first run's one-blob median was 1,816 ms; a probe with rclone at DEBUG
+showed the rclone job itself taking about 0.8 s for one 1 KB upload while the
+next took 0.1 s, so the spread is B2 upload latency, not the daemon or the
+polling.
+
+**Hashes.** The legacy listing carries a SHA-1 on plain B2 and none under
+crypt, so M6's server-side copy can match legacy objects by SHA-1 only on a
+plain remote.
+
+**Other B2 behavior.** A server-side copy of 16 MB from the legacy root reports
+one `serverSideCopies` and moves nothing through the daemon, in both modes.
+Re-putting an identical object transfers 0 bytes in both modes. A head
+overwrite moves the listed modification time to the source file's, to the
+millisecond, in both modes. Crypt adds 48 bytes to a 4 KB object.
+One crypt run's two-replica median was 9,112 ms against 828 to 2,045 ms in the
+other three. It did not recur and its cause is unknown.

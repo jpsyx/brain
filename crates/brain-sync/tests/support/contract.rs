@@ -18,7 +18,10 @@ use sha2::{Digest as _, Sha256};
 
 /// How long a single job may run before the check calls the remote stuck.
 const LIVENESS: Duration = Duration::from_secs(60);
-const POLL: Duration = Duration::from_millis(25);
+/// The first poll comes soon; later ones back off, so a slow real remote is
+/// not polled in a tight loop.
+const FIRST_POLL: Duration = Duration::from_millis(10);
+const MAX_POLL: Duration = Duration::from_millis(100);
 /// A fixed modification time, so check 6 can move it by exactly one second.
 const MTIME_MS: i64 = 1_763_500_000_000;
 
@@ -220,6 +223,7 @@ fn finish(
 ) -> Result<JobState, RemoteError> {
     let id = started?;
     let deadline = Instant::now() + LIVENESS;
+    let mut pause = FIRST_POLL;
     loop {
         match remote.job(id)? {
             JobState::Running { .. } => {
@@ -227,7 +231,8 @@ fn finish(
                     Instant::now() < deadline,
                     "job {id:?} still running after {LIVENESS:?}"
                 );
-                thread::sleep(POLL);
+                thread::sleep(pause);
+                pause = (pause * 2).min(MAX_POLL);
             }
             JobState::Failed(text) => return Ok(JobState::Failed(text)),
             JobState::Done => return Ok(JobState::Done),

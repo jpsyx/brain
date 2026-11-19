@@ -7,6 +7,7 @@
 mod http;
 mod jobs;
 mod rc;
+mod verify;
 
 use std::fs;
 use std::io;
@@ -14,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -56,6 +58,9 @@ pub struct RcloneDaemon {
     fs: String,
     state_dir: PathBuf,
     lists: AtomicU64,
+    /// Whether the v2 root has no hashes (crypt), asked once.
+    hashless: OnceLock<bool>,
+    verifier: verify::Verifier,
 }
 
 /// The first `rclone` on `PATH`.
@@ -91,6 +96,8 @@ impl RcloneDaemon {
             fs: spec.fs,
             state_dir,
             lists: AtomicU64::new(0),
+            hashless: OnceLock::new(),
+            verifier: verify::Verifier::default(),
         };
         daemon.wait_ready()?;
         Ok(daemon)
@@ -136,6 +143,32 @@ impl RcloneDaemon {
             .and_then(Value::as_u64)
             .map(JobId)
             .ok_or_else(|| RemoteError::Other(format!("{command}: no jobid in {reply}")))
+    }
+
+    /// Starts copying `key` to the local file `dest`.
+    fn start_get_into(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError> {
+        let (dir, name) = split(dest)?;
+        self.start_job(
+            "operations/copyfile",
+            json!({"srcFs": self.fs, "srcRemote": key, "dstFs": dir, "dstRemote": name, "_config": rc::always()}),
+        )
+    }
+
+    /// rclone's own view of a job.
+    fn rclone_job(&self, id: JobId) -> Result<JobState, RemoteError> {
+        let status = match self.call("job/status", &json!({"jobid": id.0})) {
+            Ok(status) => status,
+            Err(failure) if jobs::unknown(&failure) => {
+                return Ok(JobState::Failed("unknown job".to_owned()));
+            }
+            Err(failure) => return Err(rc::classify(failure)),
+        };
+        let progress = if jobs::finished(&status) {
+            None
+        } else {
+            Some(self.rc_raw("core/stats", &json!({"group": format!("job/{}", id.0)}))?)
+        };
+        jobs::state(&status, progress.as_ref())
     }
 
     fn sub_fs(&self, sub: &str) -> String {
@@ -205,19 +238,6 @@ fn command(spec: &DaemonSpec, socket: &Path, state_dir: &Path) -> Command {
     command
 }
 
-/// `Immutable` refuses different bytes at an existing key and accepts the same
-/// bytes. `CheckSum` compares by hash, `NoUpdateModTime` leaves a matching
-/// object untouched.
-fn immutable() -> Value {
-    json!({"Immutable": true, "CheckSum": true, "NoUpdateModTime": true})
-}
-
-/// Without `IgnoreTimes` a copy skips a destination of the same size and time,
-/// even when its bytes differ.
-fn always() -> Value {
-    json!({"IgnoreTimes": true})
-}
-
 fn split(path: &Path) -> Result<(String, String), RemoteError> {
     let text = |part: Option<&std::ffi::OsStr>| {
         part.and_then(std::ffi::OsStr::to_str)
@@ -271,14 +291,18 @@ impl Remote for RcloneDaemon {
 
     fn start_put(&self, src: &Path, key: &str, mode: PutMode) -> Result<JobId, RemoteError> {
         let (dir, name) = split(src)?;
-        let config = match mode {
-            PutMode::Immutable => immutable(),
-            PutMode::Overwrite => always(),
+        let (config, verify) = match mode {
+            PutMode::Immutable => (rc::immutable(), self.hashless()?),
+            PutMode::Overwrite => (rc::always(), false),
         };
-        self.start_job(
+        let job = self.start_job(
             "operations/copyfile",
             json!({"srcFs": dir, "srcRemote": name, "dstFs": self.fs, "dstRemote": key, "_config": config}),
-        )
+        )?;
+        if verify {
+            self.verifier.watch(job, src, key);
+        }
+        Ok(job)
     }
 
     fn start_put_objects(
@@ -307,7 +331,7 @@ impl Remote for RcloneDaemon {
                 "srcFs": src,
                 "dstFs": self.sub_fs("objects"),
                 "_filter": {"FilesFromRaw": [list]},
-                "_config": immutable(),
+                "_config": rc::immutable(),
             }),
         );
         let _ = fs::remove_file(&list);
@@ -315,30 +339,15 @@ impl Remote for RcloneDaemon {
     }
 
     fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError> {
-        let (dir, name) = split(dest)?;
-        self.start_job(
-            "operations/copyfile",
-            json!({"srcFs": self.fs, "srcRemote": key, "dstFs": dir, "dstRemote": name, "_config": always()}),
-        )
+        self.start_get_into(key, dest)
     }
 
     fn job(&self, id: JobId) -> Result<JobState, RemoteError> {
-        let status = match self.call("job/status", &json!({"jobid": id.0})) {
-            Ok(status) => status,
-            Err(failure) if jobs::unknown(&failure) => {
-                return Ok(JobState::Failed("unknown job".to_owned()));
-            }
-            Err(failure) => return Err(rc::classify(failure)),
-        };
-        let progress = if jobs::finished(&status) {
-            None
-        } else {
-            Some(self.rc_raw("core/stats", &json!({"group": format!("job/{}", id.0)}))?)
-        };
-        jobs::state(&status, progress.as_ref())
+        self.verified_job(id)
     }
 
     fn cancel(&self, id: JobId) -> Result<(), RemoteError> {
+        self.cancel_verification(id);
         match self.call("job/stop", &json!({"jobid": id.0})) {
             Ok(_) => Ok(()),
             Err(failure) if jobs::unknown(&failure) => {

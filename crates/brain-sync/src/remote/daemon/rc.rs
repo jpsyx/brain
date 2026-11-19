@@ -1,5 +1,5 @@
-//! What rc replies mean for the `Remote` trait: errors, listed entries and
-//! their timestamps.
+//! What rc replies mean for the `Remote` trait (errors, listed entries and
+//! their timestamps), and the per-call `_config` values sent with copies.
 
 use serde_json::Value;
 
@@ -18,6 +18,19 @@ pub fn classify(failure: Failure) -> RemoteError {
         Failure::Status { status: 404, error } => RemoteError::NotFound(error),
         Failure::Status { status, error } => RemoteError::Other(format!("HTTP {status}: {error}")),
     }
+}
+
+/// `Immutable` refuses different bytes at an existing key and accepts the same
+/// bytes. `CheckSum` compares by hash, `NoUpdateModTime` leaves a matching
+/// object untouched.
+pub fn immutable() -> Value {
+    serde_json::json!({"Immutable": true, "CheckSum": true, "NoUpdateModTime": true})
+}
+
+/// Without `IgnoreTimes` a copy skips a destination of the same size and time,
+/// even when its bytes differ.
+pub fn always() -> Value {
+    serde_json::json!({"IgnoreTimes": true})
 }
 
 /// The `opt` of `operations/list` and `operations/stat`.
