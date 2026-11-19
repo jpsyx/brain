@@ -126,3 +126,43 @@ fn a_socket_directory_with_another_mode_is_refused() {
     fs::remove_dir_all(socket_dir).expect("clean up");
     assert!(matches!(refused, Err(RemoteError::Other(_))), "{refused:?}");
 }
+
+/// True while `pid` runs. A zombie, which a leaked child becomes once it
+/// exits, has stopped.
+fn running(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        })
+}
+
+#[test]
+fn starting_over_a_live_socket_quits_the_old_daemon() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let Some(spec) = spec(dir.path(), Vec::new()) else {
+        return;
+    };
+    let old = RcloneDaemon::start(spec.clone()).expect("start the old daemon");
+    let old_pid = old.child.id();
+    // A crashed owner never drops its daemon.
+    std::mem::forget(old);
+
+    let new = RcloneDaemon::start(spec).expect("start over the old socket");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while running(old_pid) && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
+    let orphaned = running(old_pid);
+    if orphaned {
+        let _ = Command::new("kill").arg(old_pid.to_string()).status();
+    }
+    assert!(!orphaned, "the old daemon was left running");
+    assert_eq!(
+        new.rc_raw("rc/noop", &serde_json::json!({})),
+        Ok(serde_json::json!({}))
+    );
+}

@@ -214,8 +214,10 @@ the socket directory.
 The socket is `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, the hex being the start
 of the SHA-256 of the absolute state directory, or the same under `/tmp` when
 that path would pass 100 bytes (macOS allows 104). The directory is created
-with mode 0700. An existing one with another owner or mode is refused, and a
-stale socket in it is removed.
+with mode 0700. An existing one with another owner or mode is refused. A
+leftover socket in it is first sent `core/quit` (best effort), so a daemon
+whose owner crashed is not orphaned; once that daemon has removed its socket,
+or after 3 s, the socket is removed.
 
 The client speaks HTTP/1.0 over `std::os::unix::net::UnixStream`: one
 `POST /<command>` with a JSON body per connection, then read to end of stream,

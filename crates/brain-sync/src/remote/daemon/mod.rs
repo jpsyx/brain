@@ -195,7 +195,8 @@ fn socket_path(temp: &Path, state_dir: &Path) -> PathBuf {
 }
 
 /// Creates the socket's private directory, or accepts an existing one with mode
-/// 0700 and the expected owner and removes a stale socket from it.
+/// 0700 and the expected owner, asks a daemon still listening on a leftover
+/// socket to quit, and removes the socket.
 fn prepare_socket_dir(socket: &Path, owner: u32) -> Result<(), RemoteError> {
     let dir = socket.parent().unwrap_or(socket);
     let refuse =
@@ -212,6 +213,15 @@ fn prepare_socket_dir(socket: &Path, owner: u32) -> Result<(), RemoteError> {
             meta.uid(),
             meta.mode() & 0o7777
         )));
+    }
+    // A daemon whose owner crashed may still listen here: ask it to quit
+    // (best effort) so unlinking its socket does not orphan it. It removes
+    // its socket as it exits, so wait for that rather than race a new one.
+    if fs::symlink_metadata(socket).is_ok() && http::post(socket, "core/quit", &json!({})).is_ok() {
+        let deadline = Instant::now() + QUIT;
+        while fs::symlink_metadata(socket).is_ok() && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
     }
     match fs::remove_file(socket) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(refuse(error.to_string())),
