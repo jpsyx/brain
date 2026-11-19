@@ -19,21 +19,28 @@ pub(super) fn install(ctx: &mut Ctx<'_>, plan: &Plan) -> anyhow::Result<()> {
     match &plan.winner.value {
         Value::Blob { sha256, .. } => {
             let temp = ctx.paths.scratch_file("install");
+            // The entry is the temp file's stat, taken before the rename moves
+            // it into place: a stat of the path afterwards could describe an
+            // editor's save made in between, which capture must still see.
             let written = fs::copy(ctx.paths.staged(sha256), &temp)
                 .map_err(anyhow::Error::from)
                 .and_then(|_| set_mtime(&temp, plan.mtime_ms.unwrap_or(plan.winner.at)))
                 .and_then(|()| {
+                    let meta = lstat(&temp)?.context("the install file vanished")?;
                     if let Some(parent) = full.parent() {
                         fs::create_dir_all(parent)?;
                     }
-                    Ok(fs::rename(&temp, &full)?)
+                    fs::rename(&temp, &full)?;
+                    Ok(Stat::of(&meta))
                 });
-            if let Err(error) = written {
-                let _ = fs::remove_file(&temp);
-                return Err(error.context(format!("installing {}", plan.path)));
-            }
-            let meta = lstat(&full)?.with_context(|| format!("{} vanished", plan.path))?;
-            let entry = Stat::of(&meta).entry(*sha256);
+            let stat = match written {
+                Ok(stat) => stat,
+                Err(error) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(error.context(format!("installing {}", plan.path)));
+                }
+            };
+            let entry = stat.entry(*sha256);
             ctx.ledger
                 .materialized_file(&plan.path, &plan.winner.value, Some(&entry))
         }
