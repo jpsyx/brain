@@ -17,7 +17,7 @@ against a real workspace or a real remote, and its data path does not scale.
 
 This design finishes the job. The owner's priorities, in order:
 
-1. **Latency.** Local commands never wait on sync. Changes reach the other Mac in seconds.
+1. **Latency.** Nothing in Brain waits on sync. Changes reach the other Mac in seconds.
 2. **Accuracy.** Sync is predictable. A machine never conflicts with its own edits. No edit is lost.
 3. **Predictable deployability.** No new infrastructure to run, bill, or monitor.
 
@@ -31,6 +31,8 @@ Every row is a release gate. Section 7 gives the numbers.
 | Correctness | A randomized multi-replica simulation always converges and never loses a saved edit |
 | Scale | Works on the owner's primary workspace: 156 GB, about 11,000 files, six files over 1 GB |
 | Scale | Cost per sync is proportional to what changed, not to workspace size or history length |
+| Availability | Nothing waits for a running sync or is refused because of one: opening Brain, starting an agent session or daily triage, receiver messages, task commands (section 4.12) |
+| Availability | A multi-gigabyte transfer does not delay small changes in either direction |
 | Latency | Ordinary local commands perform zero network calls and never wait on a sync lock |
 | Latency | A no-change sync finishes in about a second (legacy: 7.2 s) |
 | Latency | A small edit is durable in the remote within about 1.5 s after the debounce |
@@ -47,6 +49,16 @@ That produces R1 to R4. A no-change sync was last measured at 7.2 s, and a
 pull with changes at 23.8 s across nine rclone processes. The macOS
 watcher stat-walks the whole tree every second. Sync holds the task-store lock
 across network work, so task commands wait.
+
+A sync also holds one workspace lock for its whole run, transfer included, and
+starting any agent session needs that same lock
+(`skills::generation::prepare_launch`). While a sync runs, the brain panel and
+manual sessions are refused, daily triage is queued, and receiver messages wait
+and are answered with "re-syncing all documents first". Syncs start at launch,
+every five minutes, after every change and at exit, and the exit sync outlives
+the TUI, so quitting and reopening Brain hits the lock too. An interrupted pull
+blocks agent sessions until a manual pull or repair. This is the owner's most
+frequent complaint.
 
 ### First rebuild (branch `test/sync-repro`, stopped)
 
@@ -68,6 +80,7 @@ Five read-only audits of that branch found:
 | Watcher | Not fit | Still the one-second full-tree poll. |
 | Conflict handling | Does not converge | Each Mac keeps its own version until resolved by typing JSON targets and revision IDs. |
 | Activation | Missing | No selector, no transport built from config, no remote creation, no join mode. |
+| Blocking on sync | Not addressed | Agent launch and skill installs still took the workspace sync lock at eight call sites. |
 | Migration (Tasks 12 to 13) | Discard | 40,000 lines serving mixed-version isolation that a single owner does not need. Never registered to run. |
 
 None of this was visible because the plan kept the engine inactive until its
@@ -87,12 +100,15 @@ last task and every fixture was tiny. That is the main lesson for this design:
 | D7 | Tasks and habits stay CSV in this project, behind a table adapter. | Moving them to SQLite touches every task reader and writer. The adapter makes it a contained follow-up. |
 | D8 | Single-owner cut-over: automatic, with rollback. No mixed-version live isolation. | Owner's choice. Removes the 40,000-line migration. |
 | D9 | Legacy sync code is deleted only after both Macs have run v2 cleanly. | Keeps rollback real until it is no longer needed. |
+| D10 | Sync never needs a quiet workspace. No code outside the engine takes, tests or waits on a sync lock. | Removes every case where a running sync refuses or delays the owner. See 4.12. |
+| D11 | Every transfer is a background job on the daemon. Small and large files use separate slots. | A multi-gigabyte upload must not delay a note or a task edit. Verified locally in a spike. |
 
 ### D1: why no server
 
 | | B2 only (chosen) | B2 plus a notify relay | Metadata server on Fly.io |
 | --- | --- | --- | --- |
-| Cross-device propagation | 5 to 15 s while in use (adaptive polling) | About 1 s | About 1 s |
+| Cross-device propagation, in the background | 5 to 15 s while in use (adaptive polling) | About 1 s | About 1 s |
+| Anything in Brain waits meanwhile | No | No | No |
 | Correctness depends on | Immutable objects and the causal log | Same. The relay is only a hint. | Server availability, backups, auth, client and server version lockstep |
 | New things to run, bill, monitor | None | One small service | One service, one volume, one database, one public endpoint |
 | Sync while that service is down | Not applicable | Falls back to polling | Stops |
@@ -140,7 +156,9 @@ existing receiver server could play that role with no new infrastructure.
 
 The engine depends only on `std`, `rusqlite`, `serde`, `serde_json`, `sha2`,
 `sha1`, `uuid`, `anyhow`, and `rustix` (new, for exchange without `unsafe`).
-It receives plain paths, IDs and two traits: `Remote` and `TableAdapter`.
+It receives plain paths, IDs and two traits: `Remote` and `TableAdapter`. It
+reports the paths it installed to a callback, so Brain can react without the
+engine knowing why.
 
 ### 4.2 Data model
 
@@ -163,7 +181,10 @@ Mutation { target, value, observed: [revision id] }
 Value    = Blob { sha256, len } | Text(string) | Present | Deleted
 ```
 
-- `id` is the SHA-256 of the canonical encoding.
+- `id` is the SHA-256 of the canonical encoding of the revision's content:
+  every field except `stream` and `seq`. Those two are assigned when the
+  revision is published, so a revision waiting on a long upload holds no place
+  in the stream.
 - `at` is the edit time in milliseconds: the file's modification time, clamped
   to be later than what it observed and no later than now. A deletion uses the
   time it was detected.
@@ -271,6 +292,15 @@ Each stage is incremental and restartable.
 | Resolve | Targets dirtied by discover or capture | Pick winners. Record losers. | Dirty targets only |
 | Materialize | Targets whose winner differs from disk | Download the winner's blob to a staging file on the workspace volume, verify its digest while streaming, then guarded exchange | Changed files only |
 
+- **No stage waits for a transfer.** Every upload and download is a job on the
+  rclone daemon. The runner starts it and checks on it between other work.
+  Files over 8 MB use their own job slot in each direction, so a
+  multi-gigabyte transfer never delays a note or a task edit. A spike confirmed
+  that the daemon serves small copies, lists and stats while a large job runs,
+  reports the job's progress, and stops it cleanly on request.
+- A file over that threshold is recorded as its own revision. A revision is
+  published once its blobs are durable. One that is still uploading holds back
+  only later revisions of the same target.
 - A reconcile scan runs at runner start, on explicit `brain sync`, after a
   watcher overflow, and periodically. It is stat-only: about 11,000 `lstat`
   calls take tens of milliseconds.
@@ -282,8 +312,9 @@ Each stage is incremental and restartable.
 - **Unknown is not empty.** A missing or unreadable root, or a scan that would
   tombstone more than `max_delete_percent` of the index, emits no tombstones
   without an explicit override.
-- Excludes are the legacy list plus the user's `exclude` and `max_size`,
-  without the two conflict-copy patterns. A file that becomes excluded is not
+- Excludes are the legacy list, including the generated skill directories,
+  plus the user's `exclude` and `max_size`, without the two conflict-copy
+  patterns. A file that becomes excluded is not
   a deletion.
 
 ### 4.6 Tables
@@ -319,6 +350,11 @@ socket and no control protocol.
 - The runner owns the `rclone rcd` child and stops it on exit. The lock file
   records the runner's process ID, so the installer can ask runners to stop
   before it takes its exclusive guard.
+- The runner is one loop that never blocks on a transfer (4.5). Polls, small
+  publishes and installs continue during a long upload or download.
+- The election lock only decides which process is the runner. A runner is
+  alive whenever a TUI is open, so holding the lock says nothing about whether
+  other work may proceed, and no other code asks (4.12).
 
 **Scheduler** (ported, pure, tested on a virtual clock).
 
@@ -384,7 +420,8 @@ resolved against whatever arrived.
 | `brain sync repair` | Full reconcile scan plus a full remote listing check |
 | `brain check` | Dry run: what would publish, what would apply |
 | TUI | Footer sync state and conflict count. Palette: Sync brain now, Show sync status, Review sync conflicts, Protect file, Unprotect file. |
-| Receiver | Freshness is a bounded wait on a discover request. Completion enqueues a publish. |
+| Receiver | Requests a discover, waits at most 3 s, then starts on local state. Never replies that it is syncing. Completion enqueues a publish. |
+| Agent sessions, daily triage, skill installs | Take no sync lock and are never refused or queued because of sync (4.12) |
 | `brain share` | Keeps its own upload path in the bucket. Independent of the v2 layout. |
 
 No keep-both conflict files are created. Appendix B maps every legacy
@@ -402,6 +439,59 @@ contract.
 | State directory lost | A new stream is minted. Local files are reconciled against the remote as in a join (section 5). |
 | Machine cloned | The replica is bound to the hardware UUID. A mismatch mints a new replica and stream. |
 | Filesystem without atomic exchange | Incoming replacement is deferred and reported. Never a blind overwrite. |
+
+### 4.12 Nothing waits for sync
+
+**Rule.** Sync never needs a quiet workspace. Capture skips a file that is
+still changing and returns to it. Install re-checks a file before swapping it
+in. So nothing has to be kept out while sync works, and no code outside the
+engine takes, tests or waits on a sync lock. Sync is a background service, not
+a mode the app enters.
+
+The legacy engine needs the opposite: `rclone bisync` compares two listings and
+breaks if the tree moves underneath it. Every case below follows from that.
+
+| Today | Cause | Under v2 |
+| --- | --- | --- |
+| Starting an agent session is refused while a sync runs: the brain panel, manual sessions, receiver work | Every launch reconciles the skill package under the workspace sync lock | The launch takes only the skills install lock. There is no sync lock to take. |
+| Daily triage "is waiting for workspace sync" | Same lock. The start is queued until the lock is free. | Starts at once. The queue is removed. |
+| Reopening Brain right after quitting cannot start its agent | The exit sync outlives the TUI and still holds the lock | Same fix. A runner that outlives the TUI blocks nothing. |
+| A receiver message waits and gets "re-syncing all documents first" | The message waits for any running sync, and for a pull when the last one is over 2 h old | The runner keeps local state seconds fresh. The receiver requests a discover, waits at most 3 s, then starts on local state. The reply never mentions sync. |
+| After an interrupted pull, agent sessions are refused until a manual pull or repair | A "receiving" marker in the sync journal | No such state. Each file is installed atomically and the apply journal resumes in the runner. |
+| Startup can wait up to 30 s when skills need a refresh | Same lock | No wait |
+| Task commands wait | Sync holds the task-store lock for the whole run | Held only for the local read and write (4.6) |
+| A large upload makes all of the above last minutes | The lock is held for the whole transfer | Transfers are background jobs (4.5) |
+| `brain sync setup` and `brain workspace migrate` fail with "another sync owns this workspace" | Same lock | They ask the runner to stop, then proceed |
+| `brain share` is refused with "a sync or share is already running" | Same lock | Takes no sync lock |
+
+**Skill sources from the other Mac.** Extension and plugin sources still sync.
+When an install touches them, the applied-paths callback re-renders the skill
+package under the skills install lock, as the post-pull step does today. A
+launch that lands while such files are still arriving uses the package already
+on disk for that one session. It is never refused.
+
+All of this applies to a workspace bound to v2. A workspace still on the
+legacy protocol behaves as it does today, and the legacy lock code is deleted
+at retirement.
+
+**What still waits, on purpose.**
+
+| Action | Wait |
+| --- | --- |
+| `brain sync` typed in a terminal | Shows progress until the requested work is done. Ctrl-C stops watching, not the sync. |
+| Installing a new Brain version | The installer stops runners first. Seconds. |
+| The one-time cut-over | None for the owner. It runs in the runner while the app stays usable. |
+
+**Enforcement.**
+
+- A guard test fails the build when code outside `brain::sync` refers to the
+  runner's lock.
+- System tests hold a transfer in flight on a fake remote and then, through
+  the real binary: open the TUI, start an agent session, start daily triage,
+  deliver a receiver message, run a task command, quit and reopen. Each must
+  complete before the transfer is released.
+- A system test kills the runner in the middle of an install. The next agent
+  session starts with no manual sync.
 
 ## 5. Migration and cut-over
 
@@ -457,7 +547,7 @@ separate explicit command.
 | Pure model tests | Register rules for every delivery order. Incremental registers equal the ported reference reducer. | Every change, milliseconds |
 | Simulation | Random edits, deletes, syncs, crashes and clock skew across 2 to 4 replicas on `MemoryRemote`. Invariants: all replicas converge, every saved edit is current or restorable, nothing is resurrected. Seeded and replayable. | Every change, seconds |
 | Engine integration | The pipeline against real files and a local-directory rclone remote through the daemon | Every task |
-| System tests | The real `brain` binary, two home directories, one local remote. R1 to R4 and the three controls as black-box flows. Crash recovery by killing the runner. | Every milestone |
+| System tests | The real `brain` binary, two home directories, one local remote. R1 to R4 and the three controls as black-box flows. The flows of 4.12 with a transfer held in flight. Crash recovery by killing the runner. | Every milestone |
 | Scale and performance | Synthetic 10,000 and 100,000-file workspaces and a sparse 4 GB file. Section 7 budgets. | Opt-in, every milestone from M2 |
 | Real B2 | The same harness against the nonproduction bucket, plain and crypt | Opt-in, M1 and M7 |
 | Rehearsal | A copy-on-write clone of the real workspace migrated against a local remote seeded like the legacy bucket. Byte-for-byte tree comparison. Then a second clone joins with zero conflicts and zero downloads. | M6 |
@@ -474,6 +564,9 @@ milestone that owns it.
 
 | Operation | Budget | Legacy |
 | --- | --- | --- |
+| Opening Brain, starting an agent session or daily triage while a sync runs | No wait on sync. Zero sync locks taken. | Refused or queued until the sync ends |
+| Receiver message while a sync runs | Work starts within 3 s. No "syncing" reply. | Waits for the whole sync |
+| Small edit while a 4 GB transfer is in flight | Durable in the remote within 3 s after the debounce | Queued behind the transfer |
 | Sync overhead added to a local task command | Under 20 ms, zero network calls | Waits on the sync lock |
 | No-change `brain sync`, runner warm | Under 1 s | 7.2 s |
 | No-change `brain sync`, cold start | Under 2.5 s | 7.2 s |
@@ -498,15 +591,15 @@ agent work, not promises.
 | --- | --- | --- | --- |
 | M0 | Foundation | Cargo workspace with `crates/brain-sync`. Fast test loop. Old branch archived as a tag. | 3 h |
 | M1 | Walking skeleton | Two replicas converge on whole small files through the real rclone daemon on a local remote. R1 passes at engine level. Daemon latency measured on real B2. | 9 h |
-| M2 | Scale and durability | Streaming blobs, stat-gated capture, guarded exchange, lazy fetch, per-path pending. The 4 GB and 100,000-file tests pass in budget. Crash recovery proven. | 11 h |
+| M2 | Scale and durability | Streaming blobs, stat-gated capture, guarded exchange, lazy fetch, per-path pending. Transfers as daemon jobs with separate small and large slots: a small edit publishes while a 4 GB upload is in flight. The 4 GB and 100,000-file tests pass in budget. Crash recovery proven. | 14 h |
 | M3 | Tables and conflicts | CSV adapter with order preserved. Newest-wins, losers, restore. The simulation suite passes, including R2 to R4. | 11 h |
 | M4 | Runner and scheduling | Runner, durable requests, scheduler, FSEvents watcher, adaptive polling, status model | 7 h |
-| M5 | Brain integration | Selector, command and TUI wiring, task hints, receiver, editor leases, setup. R1 to R4 pass as system tests through the binary. | 11 h |
+| M5 | Brain integration | Selector, command and TUI wiring, task hints, receiver, editor leases, setup. Agent launch, skill installs and the receiver freed from the sync lock. R1 to R4 and the flows of 4.12 pass as system tests through the binary. | 13 h |
 | M6 | Migration | `up` and `down`, genesis with server-side reuse, join, conflict-copy cleanup. Rehearsal passes on a clone of the real workspace. | 9 h |
 | M7 | Proof and performance | Every budget in section 7 met on real B2. Docs rewritten. Final branch review. | 7 h |
 | M8 | Cut-over and retirement | Both Macs on v2. After a clean period, legacy sync code deleted. | 6 h |
 
-About 74 hours of agent work in total, with the first end-to-end proof after
+About 79 hours of agent work in total, with the first end-to-end proof after
 about 12. M2 and M3 can overlap once M1 fixes the crate's interfaces.
 
 ### Process rules
@@ -547,6 +640,7 @@ These exist because the first rebuild spent most of its effort on ritual.
 | File permission bits and empty directories | Not preserved by the legacy engine either |
 | A native B2 client without rclone | The `Remote` trait allows it later |
 | General version history browsing beyond conflicts | History is retained. Only the commands are deferred. |
+| Cancelling a large upload that a newer save has superseded | The newer version uploads after it. Wasteful only when a very large file is saved repeatedly. |
 
 ## Appendix A: reuse map
 
@@ -586,9 +680,14 @@ process layer and request lanes, and everything in `src/sync/upgrade/`.
 | `--push` never deletes remotely | Retired. Deletes are tombstones under the max-delete guard. |
 | `--pull` makes the remote win | Retired. No direction ever overrides causality. |
 | Startup pull, 5-minute pull, change push after `debounce_ms` | Runner start discover, adaptive polling, change publish after `debounce_ms` |
-| Receiver freshness pull after 2 h, completion push | Bounded discover wait, completion enqueue |
+| Receiver freshness pull after 2 h, completion push | Discover request with a wait of at most 3 s, completion enqueue |
+| Receiver "re-syncing all documents first" reply | Retired |
 | Detached `--if-idle` children | Detached runner. Requests are durable and coalesce. |
-| Per-workspace sync lock | The runner's election lock |
+| Per-workspace sync lock, held for the whole run | Retired. The runner's election lock is a separate file that only elects the runner (4.12). |
+| Agent launch and skill installs under the sync lock, queued skill-session starts | Retired. Skills install lock only. |
+| Receive phase: an interrupted pull blocks agent launches | Retired. Installs are per file and resume from the apply journal. |
+| Package reconciliation after a pull | Applied-paths callback. No gate. |
+| Task-store lock held across both lanes | Held only for the local read and write |
 | `sync` block fields | All kept. `protocol` and `v2_path` added. |
 | `--max-delete` guard | Applied to tombstone batches |
 | `RCLONE_TEST` access markers, `--resync`, auto-resume | Retired with bisync |
@@ -613,4 +712,6 @@ process layer and request lanes, and everything in `src/sync/upgrade/`.
 | Join produces conflicts on identical trees | M1 | It is the walking skeleton's first two-replica test. |
 | FSEvents misses changes | M4 | Periodic reconcile scan. Test with events deliberately dropped. |
 | Cherry-picking the task-effects commits onto `main` does not apply | M5 | Port by hand. They are small. |
+| A code path outside the engine still waits on sync | M5 | The guard test and the held-transfer system tests of 4.12. |
+| Publishing out of capture order or job handling complicates crash recovery | M2 | Kill the runner during a held large upload. The simulation delivers revisions in every order. |
 | Preserving CSV row and column order breaks a domain rule | M3 | Golden-file tests from real task files with personal data removed. |
