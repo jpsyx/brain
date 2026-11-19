@@ -5,7 +5,7 @@ mod support;
 
 use brain_sync::remote::Remote;
 use brain_sync::testing::MemoryRemote;
-use support::replica::{Replica, T0, workspace};
+use support::replica::{NOW_MS, Replica, T0, workspace};
 use support::scenarios::{self, candidates, join_tree};
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
@@ -136,4 +136,41 @@ fn three_replicas_converge_after_interleaved_edits() {
     assert_eq!(paths, ["w.md", "x.md"]);
     assert_eq!(a.read("x.md").as_deref(), Some("x from b\n"));
     assert!(!c.root().join("dir").exists());
+}
+
+/// A creates `f.md` and deletes it (detected at `NOW_MS`). B then joins
+/// holding its own copy of `f.md`, written at `mtime_ms`.
+fn join_against_a_deletion(b_now: i64, content: &str, mtime_ms: i64) -> (Replica, Replica) {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.write("f.md", "v1\n", T0);
+    a.sync();
+    a.delete("f.md");
+    a.sync();
+
+    let mut b = replica(&remote, "hw-b");
+    b.clock.set(b_now);
+    b.write("f.md", content, mtime_ms);
+    b.sync();
+    a.sync();
+    b.sync();
+    (a, b)
+}
+
+#[test]
+fn joining_with_an_older_copy_of_a_deleted_file_does_not_resurrect_it() {
+    let (a, b) = join_against_a_deletion(NOW_MS, "old copy\n", T0 + 500);
+    for replica in [&a, &b] {
+        assert_eq!(replica.read("f.md"), None, "the newer deletion wins");
+        assert_eq!(candidates(replica, "f.md"), 2, "the old copy is kept");
+    }
+}
+
+#[test]
+fn joining_with_a_newer_copy_of_a_deleted_file_keeps_it() {
+    let (a, b) = join_against_a_deletion(NOW_MS + 60_000, "new copy\n", NOW_MS + 30_000);
+    for replica in [&a, &b] {
+        assert_eq!(replica.read("f.md").as_deref(), Some("new copy\n"));
+        assert_eq!(candidates(replica, "f.md"), 2, "the deletion is kept");
+    }
 }

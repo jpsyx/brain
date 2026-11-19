@@ -186,7 +186,7 @@ impl Engine {
             }
         }
 
-        let plans = resolve::plans(ctx.ledger)?;
+        let plans = resolve::plans(ctx.ledger, &ctx.paths.root)?;
         if ready {
             let done = self.materializer.pump(&mut ctx, &plans, work.materialize)?;
             report.applied = done.applied;

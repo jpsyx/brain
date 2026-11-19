@@ -3,6 +3,8 @@
 //! candidate with that value and the target is clean. Otherwise it becomes a
 //! plan for materialize.
 
+use std::path::Path;
+
 use crate::ledger::Ledger;
 use crate::model::{RelPath, Target, Value};
 use crate::register::{Candidate, winner};
@@ -18,7 +20,7 @@ pub(crate) struct Plan {
 
 /// Resolves every dirty file target. Other target kinds stay dirty for the
 /// table adapters of M3.
-pub(crate) fn plans(ledger: &mut Ledger) -> anyhow::Result<Vec<Plan>> {
+pub(crate) fn plans(ledger: &mut Ledger, root: &Path) -> anyhow::Result<Vec<Plan>> {
     let mut out = Vec::new();
     for target in ledger.dirty()? {
         let Target::File(path) = &target else {
@@ -29,8 +31,7 @@ pub(crate) fn plans(ledger: &mut Ledger) -> anyhow::Result<Vec<Plan>> {
             ledger.clear_dirty(&target)?;
             continue;
         };
-        // A file the ledger never saw on disk is as good as deleted.
-        if ledger.disk(&target)?.unwrap_or(Value::Deleted) == best.value {
+        if already_on_disk(ledger.disk(&target)?, &best.value, &path.under(root)) {
             ledger.show(&target, &best.value)?;
             continue;
         }
@@ -41,4 +42,15 @@ pub(crate) fn plans(ledger: &mut Ledger) -> anyhow::Result<Vec<Plan>> {
         });
     }
     Ok(out)
+}
+
+/// True when `winner` is what the disk holds. A path the ledger has no disk
+/// value for holds a deletion only while nothing is there: a file found
+/// there is a local edit capture has not recorded yet, never a copy that
+/// saw the deletion.
+fn already_on_disk(disk: Option<Value>, winner: &Value, full: &Path) -> bool {
+    disk.map_or_else(
+        || *winner == Value::Deleted && full.symlink_metadata().is_err(),
+        |disk| disk == *winner,
+    )
 }
