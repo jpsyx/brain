@@ -27,6 +27,74 @@ reports the paths it installed to a callback, so Brain can react without the
 engine knowing why.
 
 ## Wire format
+
+Code: `crates/brain-sync/src/model/`. A revision is one JSON object. In a
+segment file each revision is one line.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | 64 lowercase hex | SHA-256 of the canonical bytes of the object without `id`, `stream` and `seq` |
+| `stream` | UUID string | Assigned at publish |
+| `seq` | integer, from 1 | Assigned at publish, contiguous per stream |
+| `replica` | UUID string | The writing ledger's replica |
+| `actor` | string | Brain user ID |
+| `at` | integer | Capture time, ms since the epoch. Informational. |
+| `mutations` | array | At most one per target, in the order the writer gave |
+| any other key | any JSON | Preserved, included in the id |
+
+A mutation:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `target` | object | `{"file":"<path>"}`, `{"row":{"table":"<path>","row":"<key>"}}`, `{"field":{"table":"<path>","row":"<key>","field":"<name>"}}`, `{"meta":{"path":"<path>","key":"<key>"}}` |
+| `value` | string or object | `"present"`, `"deleted"`, `{"text":"<string>"}`, `{"blob":{"sha256":"<hex>","len":<n>}}` |
+| `observed` | array of revision ids | Sorted ascending, no duplicates, always present |
+| `at` | integer | Edit time, ms. Breaks ties between edits that never saw each other. |
+| `mtime_ms` | integer | Only on file mutations with a blob value. Omitted otherwise. |
+| any other key | any JSON | Preserved |
+
+UUIDs are lowercase and hyphenated. Paths are workspace-relative with `/`
+separators and no empty, `.` or `..` component.
+
+**Canonical bytes.** Compact JSON with object keys sorted by code point at
+every depth, arrays in order, strings escaped as `serde_json` escapes them,
+integers only. A float anywhere is an error. The writer sorts keys itself and
+never relies on `serde_json`'s map order. A target's canonical bytes are also
+its ledger key.
+
+**Decoding.** `decode_line` first checks the stated `id` against the raw
+content, so a corrupt or forged line is a `Mismatch`. It then reads the typed
+revision:
+
+| Error | When |
+| --- | --- |
+| `Mismatch` | The id is not the digest of the content |
+| `Unsupported` | A target or value kind the engine does not know, or an unknown key inside a known kind. The id is authentic. |
+| `Malformed` | Anything else: not JSON, a missing or mistyped field, a float, an unsafe path, unsorted `observed`, a `seq` of 0, `mtime_ms` where it does not belong, or content that is not in its canonical form |
+
+Unknown keys on the revision and on each mutation are kept in `ext` and
+written back, so a line from a newer writer re-encodes byte for byte. New
+required behavior is announced in the store's `format.json`, never by breaking
+parsing.
+
+**Golden example.** Content:
+
+```json
+{"actor":"member","at":1763500000000,"mutations":[{"at":1763499990000,"mtime_ms":1763499990000,"observed":[],"target":{"file":"notes/a.md"},"value":{"blob":{"len":6,"sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}}}],"replica":"11111111-1111-4111-8111-111111111111"}
+```
+
+Its id is `b8ab4e4a680bf20404d4a5cc947131bd04df8973f858b7d048efcdfab6bb0b2c`.
+Placed in stream `22222222-2222-4222-8222-222222222222` at sequence 1, its
+segment line is the same object with `id`, `seq` and `stream` added in sorted
+position:
+
+```json
+{"actor":"member","at":1763500000000,"id":"b8ab4e4a680bf20404d4a5cc947131bd04df8973f858b7d048efcdfab6bb0b2c","mutations":[{"at":1763499990000,"mtime_ms":1763499990000,"observed":[],"target":{"file":"notes/a.md"},"value":{"blob":{"len":6,"sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}}}],"replica":"11111111-1111-4111-8111-111111111111","seq":1,"stream":"22222222-2222-4222-8222-222222222222"}
+```
+
+The blob is the bytes `hello\n`. The test
+`golden_revision_has_the_documented_id` pins all of this.
+
 ## Ledger
 ## Remote layout
 ## Pipeline

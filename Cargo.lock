@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.110.9"
+version = "0.110.10"
 dependencies = [
  "anyhow",
  "base64",
@@ -183,7 +183,12 @@ dependencies = [
 name = "brain-sync"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -1516,6 +1521,7 @@ checksum = "bf80a72845275afea99e7f2b434723d3bc7e38470fcd1c7ed39a599c73319a53"
 dependencies = [
  "getrandom",
  "js-sys",
+ "serde_core",
  "sha1_smol",
  "wasm-bindgen",
 ]
