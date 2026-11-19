@@ -1,6 +1,7 @@
 //! Test support shared by the crate's unit tests and its integration tests.
 
 pub mod clock;
+pub mod memory;
 pub mod oracle;
 pub mod rng;
 
@@ -9,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Target, Value, seal};
 
 pub use clock::ManualClock;
+pub use memory::{Counts, MemoryRemote};
 pub use rng::Rng;
 
 /// A fixed replica id whose last byte is `n`, so replicas sort by `n`.

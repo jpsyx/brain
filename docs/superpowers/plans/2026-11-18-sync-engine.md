@@ -640,7 +640,7 @@ pub trait Remote: Send {
 }
 ```
 
-`start_put_objects` uploads `<staging_objects>/<name>` to `objects/<name>` for each name, immutably. A put with `PutMode::Immutable` succeeds when the key already holds identical bytes and fails when it holds different bytes. `RemoteError` distinguishes `Unavailable` (retry later), `Immutable` (different bytes at an immutable key), `NotFound` and `Other`.
+`start_put_objects` uploads `<staging_objects>/<name>` to `objects/<name>` for each name, immutably. A put with `PutMode::Immutable` succeeds when the key already holds identical bytes and fails when it holds different bytes. `RemoteError` distinguishes `Unavailable` (retry later), `Immutable` (different bytes at an immutable key), `NotFound` and `Other`. A job that ends on an immutable violation is reported by `job()` as `Err(RemoteError::Immutable)`, on every poll after it ends. Any other failed job is `Ok(JobState::Failed(text))`.
 
 ### 5.7 rclone daemon mapping
 
