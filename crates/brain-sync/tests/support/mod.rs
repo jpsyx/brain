@@ -3,7 +3,9 @@
 #![allow(dead_code)]
 
 pub mod contract;
+pub mod recording;
 pub mod replica;
+pub mod scenarios;
 
 use std::fs;
 use std::path::Path;
