@@ -1,0 +1,852 @@
+# Sync Engine Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan, one milestone per session, with the overrides in section 2. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Replace Brain's `rclone bisync` sync with a causal, incremental engine that never blocks the app, never conflicts with the owner's own edits, and uses only Backblaze B2.
+
+**Architecture:** A new crate, `crates/brain-sync`, holds the engine: a model of targets and revisions, a SQLite ledger, and a five-stage pipeline (capture, publish, discover, resolve, materialize) driven by one non-blocking `step()` function. Its transport drives one long-lived `rclone rcd` process over a unix socket. A thin layer in `src/sync/v2/` builds the engine from workspace config, supplies adapters for the task CSVs and project metadata, and wires commands, the TUI and the receiver. A startup migration binds each workspace to the new protocol, and the first runner migrates the data.
+
+**Tech Stack:** Rust 2024 (MSRV 1.85), rusqlite (bundled SQLite, WAL), serde, serde_json, sha2, sha1, uuid, rustix (flock, atomic exchange), the rclone `rcd` remote control API, notify (FSEvents), clap, ratatui.
+
+**Design:** [`docs/superpowers/specs/2026-11-18-sync-engine-design.md`](../specs/2026-11-18-sync-engine-design.md), approved 2026-11-18. "Design 4.5" below means section 4.5 of that file.
+
+---
+
+## 1. How this plan is organized
+
+| File | Holds |
+| --- | --- |
+| `2026-11-18-sync-engine.md` (this file) | Execution rules, clarifications, file map, contracts, milestone index |
+| `2026-11-18-sync-engine-m0-foundation.md` | M0: workspace, crate, archive of the stopped branch |
+| `2026-11-18-sync-engine-m1-skeleton.md` | M1: walking skeleton through the real rclone daemon |
+| `2026-11-18-sync-engine-m2-scale.md` | M2: scale, durability, transfer jobs |
+| `2026-11-18-sync-engine-m3-tables.md` | M3: tables, conflicts, simulation |
+| `2026-11-18-sync-engine-m4-runner.md` | M4: runner, scheduler, watcher, status |
+| `2026-11-18-sync-engine-m5-integration.md` | M5: Brain integration, nothing waits for sync |
+| `2026-11-18-sync-engine-m6-migration.md` | M6: migration and rehearsal |
+| `2026-11-18-sync-engine-m7-proof.md` | M7: budgets on real B2, docs, final review |
+| `2026-11-18-sync-engine-m8-cutover.md` | M8: cut-over and retirement |
+| `2026-11-18-sync-engine-progress.md` | Created in M0. One short entry per milestone, plus the backlog. |
+
+**Terms.** A **milestone** is one plan task. Every milestone is high-risk because it touches sync. A **unit** (M2.4, for example) is one implementer dispatch inside a milestone.
+
+**What is binding.** The contracts in section 5, each unit's rules, each unit's tests, and each milestone's gate. Function bodies and private helpers are the implementer's to write. Where a unit shows code, that code is the contract. A unit never carries code for bodies that an implementer can derive from its rules and tests.
+
+**When the plan and the code disagree.** If a contract cannot be met as written, the implementer changes the contract in this file in the same commit and says so in the commit message. If a unit's rule conflicts with the design's intent, the design wins and the unit is corrected the same way.
+
+## 2. Execution rules
+
+These restate the design's process rules (design 8) in the terms of the owner's agent routing rules. They override the defaults of the superpowers skills.
+
+### 2.1 Sessions
+
+One fresh controller session per milestone, started in the `feat/sync-engine` worktree. The kickoff prompt:
+
+```text
+Execute milestone M<N> of docs/superpowers/plans/2026-11-18-sync-engine.md.
+Read sections 2 to 5 of that file, then the milestone file, then the last entry
+of docs/superpowers/plans/2026-11-18-sync-engine-progress.md. Use
+superpowers:subagent-driven-development with the overrides in section 2 of the
+plan. Stop when the milestone gate passes or the budget tripwire fires.
+```
+
+The controller does not carry context from one milestone to the next. The progress file is the only handoff.
+
+### 2.2 Models
+
+| Role | Model | Effort |
+| --- | --- | --- |
+| Controller | `sonnet` | medium |
+| Implementer, ordinary unit | `opus` | high |
+| Implementer, mechanical unit | `haiku` | high |
+| Support: docs from finished behavior | `haiku` | high |
+| Unit review | `opus` | high |
+| Milestone review and final branch review | `opus` | xhigh |
+| Blocked implementer, escalation | `opus` xhigh, then `fable` high | |
+
+Each unit names its kind. Almost all are ordinary: the plan gives contracts, rules and tests, and the implementer designs the code. If the controller's own model or effort differs from this table when the session starts, it tells the owner before the first dispatch.
+
+### 2.3 The unit loop
+
+1. The controller dispatches one fresh implementer with: the unit's text, the path of this file with "read sections 2.7 to 2.10, 3 and 5", and the design sections the unit names.
+2. The implementer writes the failing tests, runs them and sees them fail, implements, runs them and sees them pass, updates `docs/sync-engine.md` when the unit says so, bumps the version, and commits.
+3. The implementer reports: commit hash, tests run with their result, and any contract change.
+4. If the unit is marked **Unit review: yes**, the controller dispatches one reviewer for that commit. Findings go back to the same implementer for one fix round.
+5. The controller appends one line to the progress file and moves on.
+
+The controller reads commit summaries, test results and reviewer verdicts. It does not re-run tests the implementer ran, hash files, or keep evidence.
+
+### 2.4 Reviews
+
+| Review | When | Scope |
+| --- | --- | --- |
+| Unit review | Only units marked **Unit review: yes**: ledger schema, wire format, file replacement, migration `up` and `down` | That unit's commits |
+| Milestone review | After the milestone gate passes | Every commit of the milestone, with the `requesting-code-review` template |
+| Final branch review | M7 | The whole branch against `main` |
+
+Reviewers report product defects only: lost data, wrong results, races, contract violations, missing tests for a stated rule. One fix round per review. A review is repeated only after a Critical finding.
+
+### 2.5 Budget tripwire
+
+Each milestone has a budget in hours of agent work. The controller records the start time in the progress file. At each unit boundary it compares elapsed time with the budget. At 1.5 times the budget it stops, writes what is done and what is left, and gives the owner two or three options. It does not split units further on its own.
+
+### 2.6 Progress file
+
+`docs/superpowers/plans/2026-11-18-sync-engine-progress.md`, at most 80 lines per milestone:
+
+```markdown
+## M<N> <name>
+Started: <date time>  Finished: <date time>  Budget: <h>  Spent: <h>
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M<N>.1 | abc1234 | one line |
+Gate: <command> passed. Measured: <numbers against the design's budgets>.
+Contract changes: <list or "none">.
+For the next milestone: <at most 10 lines>.
+
+## Backlog
+- <new requirement that was not in the plan> (found in M<N>)
+```
+
+New requirements go to the backlog. The owner decides which become work.
+
+### 2.7 Commands
+
+| Purpose | Command |
+| --- | --- |
+| Engine tests during a unit | `cargo test -p brain-sync` |
+| One engine test file | `cargo test -p brain-sync --test <file>` |
+| One Brain test file during a unit | `cargo test --test <file>` |
+| Brain unit tests of one module | `cargo test --lib <module path>::` |
+| Opt-in tests | add `-- --ignored`, with the environment the unit names |
+| Milestone gate, full suite | `cargo test --release --workspace` |
+| Milestone gate, lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |
+
+Never run two builds or test runs at the same time in the worktree. Tests that need `rclone` skip with `eprintln!("skipping: rclone not on PATH")` when it is missing, as `tests/sync_local.rs` does.
+
+### 2.8 Commits
+
+- Every commit bumps `version` in the root `Cargo.toml`, then runs `cargo metadata --format-version 1 > /dev/null` so `Cargo.lock` follows. Patch bump for internal work. Minor bump for the first commit of M5 and for M6.1.
+- `crates/brain-sync/Cargo.toml` keeps `version = "0.0.0"` and `publish = false`. The root manifest stays the single version source.
+- Subject style: `feat(sync): ...`, `test(sync): ...`, `docs(sync): ...`, `refactor(sync): ...`.
+- Every message ends with `Co-Authored-By: Claude <noreply@anthropic.com>`.
+- No session links or chat links in commits.
+- No push, merge or pull request without the owner's explicit request.
+
+### 2.9 Safety
+
+- **Never run the built binary against the real home directory.** Every manual run and every test sets `HOME` and `XDG_CONFIG_HOME` to a scratch directory. From M6 on, the binary migrates every sync-configured workspace it can see.
+- The worktree's `.env` holds nonproduction B2 credentials. Read it only inside opt-in tests. Never print, log or commit its values.
+- Real-B2 tests write only under a per-run prefix `sync-engine-tests/<uuid>/` in the bucket named by `BRAIN_DEV_B2_BUCKET`, and purge that prefix when they finish.
+- The owner's real workspace is read only by the M6 rehearsal, through a copy-on-write clone, and never uploaded.
+- No personal data in the repository: fixtures use invented names and content.
+
+### 2.10 Repository rules that bite here
+
+- No `unsafe`. Clippy `pedantic` and `nursery` stay clean in both crates.
+- A file past about 400 lines of production code is split along a real seam.
+- `tests/workspace_suggestion_selector.rs` fails when a backticked `` `brain sync ...` `` string in `src/` lacks `-w` or `--workspace`. Write user-facing command hints accordingly.
+- `tests/workspace_docs.rs` requires the root `Cargo.toml` to keep its exact `description` line.
+- `tests/module_structure.rs` rejects files named `part_<digits>.rs`.
+- Every shortcut and every toggleable TUI state has a palette command (see `AGENTS.md`).
+- CLI output goes through `Theme` tokens. Long work narrates its phases.
+- A new dependency is justified in `docs/architecture.md`.
+
+### 2.11 Standing permissions
+
+Implementers may fix test fixtures, and may delete or rewrite any test that asserts on elapsed wall-clock time. No test added by this plan asserts on elapsed time outside the opt-in performance harness. Tests wait for a condition with a liveness timeout of at least 30 s.
+
+## 3. Clarifications of the design
+
+Decisions made while planning. Each is consistent with the design's intent. The design file is amended in the same commit as this plan where its text differed.
+
+| # | Clarification | Reason |
+| --- | --- | --- |
+| C1 | `at` lives on each mutation. The revision's own `at` is its capture time and is informational. The winner order is `(mutation.at, replica, revision id)`. | One revision batches many files. Each needs its own edit time. |
+| C2 | `Meta(path, key)` has no separate presence target. A `.METADATA.json` exists when at least one of its keys has a winner that is not `Deleted`. | Same outcome as the design's row rule, with one target kind fewer. |
+| C3 | `.METADATA.json` is handled by an adapter, like the task CSVs. Every top-level key is a `Meta` target except `tasks`, which each Mac regenerates from the task tables. | Matches the stopped branch's tested split and Brain's own project model. |
+| C4 | The ID counters (`tasks/.tasks_next_id`, `tasks/.habits_next_id`) and `tasks/SCHEMA.json` are not synced. After a table write, the adapter raises the local counter to one past the highest display ID ever seen in the table's history. | Equivalent to the legacy max-merge, with no extra remote object. |
+| C5 | Every object upload and download is a daemon job. `list`, `stat` and `delete` are direct calls with a 30 s timeout. | Design D11. Direct calls are bounded and small. |
+| C6 | Task commands do not port the stopped branch's mutation-effects machinery (about 5,400 lines). After a task command, Brain enqueues one durable request with the two task table paths as hints. Everything else is found by the watcher and the stat-only reconcile. | The new capture makes an exact effect list unnecessary. |
+| C7 | The legacy engine does not sync at exit. Reopening Brain is blocked by the startup pull that begins as Brain opens and by any detached sync still running. | Found while planning. The remedy in design 4.12 is unchanged. |
+| C8 | v2 excludes are the legacy `EXCLUDES` without `*(conflict *)*`, `*.__brainconflict__*`, `tasks/tasks.csv` and `tasks/habits.csv`, plus the four generated skill directories, plus the user's `exclude` and `max_size`. The two CSVs are claimed by adapters before excludes apply. | Design 4.5, made exact. |
+| C9 | The installer does not stop other Brain processes today. It refuses to run while any holds the shared invocation lock. `__migrate` therefore asks every v2 runner to stop before it takes the exclusive guard. | A runner outlives the TUI by 60 s and would otherwise block every install. |
+| C10 | `brain sync setup` rewrites the whole `sync` block today, which would drop `protocol` and `v2_path`. Under v2 it merges into the existing block. | Found while planning. |
+| C11 | Unknown JSON fields are preserved. A revision with an unknown target kind or value kind is recorded as an unreadable revision in `pending`, the cursor still advances, and other revisions proceed. New required behavior is announced in `format.json`. | Design 4.2, made exact. |
+| C12 | Staged blobs and incoming downloads live in one staging directory on the workspace's volume. Brain uses `<cache>/sync-v2/staging` when that is on the same device as the workspace root, and `<root>/.brain-sync-staging` otherwise. The engine refuses to open when the two are on different devices. | Clones are free and exchanges atomic only within one volume. |
+| C13 | The daemon's unix socket lives in a private directory under the system temp directory, not under the workspace cache. | A unix socket path is limited to about 100 bytes and the cache path alone is that long. |
+| C14 | The stopped branch kept a row as the local Mac displayed it when a delete raced a field edit. That rule does not converge and is not ported. The design's rule applies: the row survives if any field edit is newer than the delete. | Design 4.2. |
+| C15 | `brain sync` never becomes the runner. It starts a detached runner when none is alive and follows it. | Interrupting the command must stop the watching, not the sync. |
+| C16 | First contact: until the first discover cycle of a ledger's life has completed, capture does not run. | A joining Mac must see the remote winners before it looks at its own files, or it would publish every file again. |
+| C17 | The delete guard never blocks a pass that deletes ten entities or fewer. Held deletions are released with `brain sync --confirm-deletes`. | A percentage alone blocks ordinary deletions in a small workspace. |
+| C18 | A capture pass writes revisions of at most 1,000 mutations. A segment holds at most 5,000 mutations and is cut on revision boundaries. | A revision is atomic, so its size must be bounded for segments to be. |
+| C19 | A task table that is absent is invalid, never empty. It produces no tombstones. | A missing `tasks.csv` must not delete every task everywhere. |
+| C20 | When the skills install lock is busy, an agent launch on a v2 workspace waits for it with the existing bounded wait. That lock is held for local work only. | A launch is never refused, and never waits on a transfer. |
+| C21 | Binding a workspace also adds `/<v2_path>/**` to its `sync.exclude` list, and `down` leaves it there. Genesis raises the legacy manifest's minimum version before it writes anything under the store's prefix. | The store sits inside the legacy sync root. Without the exclude, a legacy sync after a rollback would download the whole store into the workspace as files. |
+
+## 4. File map
+
+### Engine crate
+
+```text
+crates/brain-sync/
+  Cargo.toml
+  src/
+    lib.rs                 public re-exports only
+    config.rs              EngineConfig
+    clock.rs               Clock, SystemClock
+    model/
+      mod.rs
+      ids.rs               Digest, RevisionId, ReplicaId, StreamId, WorkspaceId
+      path.rs              RelPath
+      target.rs            Target
+      value.rs             Value
+      revision.rs          Mutation, Revision, Placed
+      codec.rs             canonical bytes, revision id, tolerant decode
+    register.rs            Candidate, winner, conflicted, clamp_at (pure)
+    ledger/
+      mod.rs               Ledger::open, transactions, identity
+      schema.rs            DDL and forward-only schema steps
+      entries.rs           stat-gated index
+      registers.rs         insert_revision, candidates, shown, disk, dirty
+      history.rs           revisions, mutations, per-document queries
+      outbox.rs
+      cursors.rs
+      blobs.rs
+      pending.rs           (M2)
+      applies.rs           (M2)
+      requests.rs          (M4)
+      status.rs            (M4)
+      leases.rs            (M5)
+    layout.rs              remote key names
+    remote/
+      mod.rs               Remote trait, RemoteEntry, JobId, JobState, PutMode
+      daemon/
+        mod.rs             RcloneDaemon: spawn, socket, stop
+        http.rs            HTTP/1.0 over UnixStream
+        rc.rs              typed rc calls
+        jobs.rs            async job start, status, stop, progress
+    capture/
+      mod.rs               driver: hints or reconcile scan
+      scan.rs              lstat walk
+      stage.rs             clone, hash, stable-read check
+      policy.rs            excludes, max_size (M2, ported)
+      glob.rs              rclone-style pattern matching (M2, ported)
+      path.rs              path safety (M2, ported)
+      tombstone.rs         delete rules, max-delete guard (M2, ported)
+      document.rs          capture through a TableAdapter (M3)
+    publish/
+      mod.rs               pump: blobs, segment, head
+      segment.rs           segment encoding and naming
+      head.rs              head document
+    discover/
+      mod.rs               pump: list heads, fetch segments, insert
+    resolve.rs             dirty targets to apply plans
+    materialize/
+      mod.rs               pump: fetch, verify, install
+      exchange.rs          guarded exchange (M2, ported)
+      document.rs          guarded table write (M3)
+    transfer.rs            job slots (M2)
+    table.rs               TableAdapter, Cells, TableHistory (M3)
+    conflicts.rs           list, restore, dismiss (M3)
+    scheduler.rs           pure scheduler (M4, ported)
+    runner/
+      mod.rs               the loop (M4)
+      election.rs          flock and lock file (M4)
+    client.rs              enqueue, ensure_runner, wait, stop, hold_open, status (M4)
+    lease.rs               editor protection (M5)
+    repair.rs              remote consistency check (M5)
+    genesis.rs             first-runner migration work (M6)
+    engine.rs              Engine facade and step()
+    testing/
+      mod.rs
+      memory.rs            MemoryRemote with holds and faults
+      clock.rs             ManualClock
+      rng.rs               seeded xorshift
+      oracle.rs            reference reducer
+      line_table.rs        a trivial TableAdapter for engine tests (M3)
+      sim.rs               multi-replica simulation driver (M3)
+  examples/
+    engine.rs              run one engine against a local rclone remote (M2)
+  tests/
+    support/mod.rs         fixtures shared by the files below
+    support/contract.rs    what every Remote must do (M1)
+    remote_contract.rs     M1
+    pipeline.rs            M1
+    converge.rs            M1
+    daemon_local.rs        M1
+    b2.rs                  M1, opt-in
+    capture.rs             M2
+    exchange.rs            M2
+    transfers.rs           M2
+    recovery.rs            M2
+    scale.rs               M2, opt-in
+    tables.rs              M3
+    conflicts.rs           M3
+    simulation.rs          M3
+    scheduler.rs           M4
+    runner.rs              M4
+    genesis.rs             M6
+```
+
+### Brain
+
+```text
+src/sync/v2/
+  mod.rs                   Protocol selector, re-exports
+  config.rs                EngineConfig from WorkspaceContext and SyncConfig
+  remote.rs                DaemonSpec from sync::remote::build_remote
+  client.rs                submit, ensure runner, follow, stop
+  runner.rs                the hidden `brain sync __runner` entry
+  watch.rs                 FSEvents watcher feeding hints (M4)
+  frontend.rs              TUI lease heartbeat
+  hooks.rs                 applied paths to skills re-render
+  quiet.rs                 the single seam the old lock users ask
+  status.rs                status for CLI and TUI
+  lease.rs                 editor leases and the launch wrapper
+  table/
+    mod.rs                 adapters()
+    csv.rs                 tasks.csv and habits.csv (M3)
+    rules.rs               domain rules after a write (M3)
+    metadata.rs            .METADATA.json (M3)
+  command/
+    mod.rs  sync.rs  status.rs  conflicts.rs  repair.rs  check.rs  protect.rs  setup.rs
+    retire_legacy.rs                                     (M8)
+  migrate/
+    mod.rs  genesis.rs  legacy_copies.rs  report.rs      (M6)
+src/command/tasks/sync_hint.rs                           hint after task commands (M5)
+src/tui/sync_conflicts/                                  conflict review overlay (M5)
+src/startup_migration/sync_engine.rs                     (M6)
+tests/sync_engine.rs + tests/sync_engine/                system tests (M5, M6, M7)
+tests/sync_never_blocks.rs                               guard test (M5)
+tests/startup_migration/sync_engine.rs                   (M6)
+docs/sync-engine.md                                      engine document, updated every milestone
+docs/sync-engine-cutover.md                              runbook for the owner (M7)
+```
+
+Legacy `src/sync/*` is untouched until M8, apart from the call sites M5 names.
+
+## 5. Contracts
+
+### 5.1 Wire format
+
+A revision is one JSON object. In a segment file each revision is one line.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | 64 lowercase hex | SHA-256 of the canonical bytes of the object without `id`, `stream` and `seq` |
+| `stream` | UUID string | Assigned at publish |
+| `seq` | integer, from 1 | Assigned at publish, contiguous per stream |
+| `replica` | UUID string | The writing ledger's replica |
+| `actor` | string | Brain user ID |
+| `at` | integer | Capture time, ms since the epoch |
+| `mutations` | array | At most one per target |
+| any other key | any JSON | Preserved, included in the id |
+
+A mutation:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `target` | object | `{"file":"<path>"}`, `{"row":{"table":"<path>","row":"<key>"}}`, `{"field":{"table":"<path>","row":"<key>","field":"<name>"}}`, `{"meta":{"path":"<path>","key":"<key>"}}` |
+| `value` | string or object | `"present"`, `"deleted"`, `{"text":"<string>"}`, `{"blob":{"sha256":"<hex>","len":<n>}}` |
+| `observed` | array of revision ids | Sorted ascending, no duplicates, always present |
+| `at` | integer | Edit time, ms. See 5.3. |
+| `mtime_ms` | integer | Only on file mutations with a blob value. Omitted otherwise. |
+| any other key | any JSON | Preserved |
+
+**Canonical bytes.** Compact JSON with object keys sorted by code point at every depth, arrays in order, strings escaped as `serde_json` escapes them, integers only. A float anywhere is an error. The canonical writer sorts keys itself and does not rely on `serde_json`'s map order.
+
+**Golden example.** Content:
+
+```json
+{"actor":"member","at":1763500000000,"mutations":[{"at":1763499990000,"mtime_ms":1763499990000,"observed":[],"target":{"file":"notes/a.md"},"value":{"blob":{"len":6,"sha256":"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}}}],"replica":"11111111-1111-4111-8111-111111111111"}
+```
+
+Its id is `b8ab4e4a680bf20404d4a5cc947131bd04df8973f858b7d048efcdfab6bb0b2c`. Placed in stream `22222222-2222-4222-8222-222222222222` at sequence 1, its segment line is the same object with `id`, `seq` and `stream` added in sorted position. The blob is the bytes `hello\n`.
+
+### 5.2 Model types
+
+```rust
+// model/ids.rs
+pub struct Digest(pub [u8; 32]);          // Display and FromStr are lowercase hex
+pub struct RevisionId(pub Digest);
+pub struct ReplicaId(pub uuid::Uuid);
+pub struct StreamId(pub uuid::Uuid);
+pub struct WorkspaceId(pub uuid::Uuid);
+
+// model/path.rs: a workspace-relative path. `/` separators, no empty, `.` or
+// `..` component, not absolute, valid UTF-8.
+pub struct RelPath(String);
+impl RelPath {
+    pub fn new(path: &str) -> Result<Self, PathError>;
+    pub fn as_str(&self) -> &str;
+    pub fn under(&self, root: &Path) -> PathBuf;
+}
+
+// model/target.rs
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    File(RelPath),
+    Row { table: RelPath, row: String },
+    Field { table: RelPath, row: String, field: String },
+    Meta { path: RelPath, key: String },
+}
+impl Target {
+    pub fn key(&self) -> String;            // canonical bytes of the target, as the ledger key
+    pub fn doc(&self) -> Option<&RelPath>;  // the owning document: table or metadata path. None for File.
+}
+
+// model/value.rs
+#[serde(rename_all = "snake_case")]
+pub enum Value {
+    Present,
+    Deleted,
+    Text(String),
+    Blob { sha256: Digest, len: u64 },
+}
+
+// model/revision.rs
+pub struct Mutation {
+    pub target: Target,
+    pub value: Value,
+    pub observed: BTreeSet<RevisionId>,
+    pub at: i64,
+    pub mtime_ms: Option<i64>,
+    pub ext: BTreeMap<String, serde_json::Value>,   // flattened unknown keys
+}
+pub struct Revision {
+    pub id: RevisionId,
+    pub replica: ReplicaId,
+    pub actor: String,
+    pub at: i64,
+    pub mutations: Vec<Mutation>,
+    pub ext: BTreeMap<String, serde_json::Value>,
+}
+pub struct Placed { pub stream: StreamId, pub seq: u64 }
+
+// model/codec.rs
+pub fn canonical_bytes(value: &serde_json::Value) -> Result<Vec<u8>, CodecError>;
+pub fn revision_id(revision: &Revision) -> Result<RevisionId, CodecError>;
+pub fn seal(replica: ReplicaId, actor: &str, at: i64, mutations: Vec<Mutation>) -> Result<Revision, CodecError>;
+pub fn encode_line(revision: &Revision, placed: &Placed) -> Result<String, CodecError>;
+pub fn decode_line(line: &str) -> Result<(Revision, Placed), CodecError>;   // verifies the id
+```
+
+### 5.3 Register rules
+
+Per target the ledger keeps the **candidates**: mutations no other known mutation on that target has observed.
+
+```text
+insert(revision):
+  if the revision id is already known: stop
+  record the revision
+  for each mutation m on target t:
+    record the mutation
+    for each id o in m.observed:
+      remember (t, o) as observed
+      remove candidate (t, o) if present
+    if (t, revision.id) was never observed: add candidate (t, revision.id)
+    mark t dirty
+```
+
+The result does not depend on delivery order.
+
+```rust
+// register.rs
+pub struct Candidate { pub rev: RevisionId, pub replica: ReplicaId, pub at: i64, pub value: Value }
+pub fn winner(candidates: &[Candidate]) -> Option<&Candidate>;   // greatest (at, replica, rev)
+pub fn conflicted(candidates: &[Candidate]) -> bool;             // two or more distinct values
+pub fn clamp_at(edit_ms: i64, newest_observed_at: Option<i64>, now_ms: i64) -> i64;
+```
+
+`clamp_at` returns `min(edit_ms, now_ms)`, raised to `newest_observed_at + 1` when it is not already later. The lower bound wins when the two bounds cross. `edit_ms` is the file's modification time for a file or a document cell, and the detection time for a deletion.
+
+**Disk value and shown set.** For each target the ledger stores the value last known on disk (`disk`) and the revisions whose value the disk content was written from (`shown`).
+
+| Event | Effect |
+| --- | --- |
+| Capture finds a new local value | New mutation observing `shown(t)`. Then `disk(t)` is the value and `shown(t)` is `{that revision}`. |
+| Capture finds a value equal to the current winner's, and the winner is not shown | Adoption. No mutation. `disk(t)` is the value. `shown(t)` is every candidate with that value. |
+| Materialize writes the winner | `disk(t)` is the winner's value. `shown(t)` is every candidate at that moment. |
+| Resolve finds the winner's value already on disk | `shown(t)` gains every candidate with that value. Nothing is written. |
+
+**Rows.** A row is visible when its `Row` winner is `Present`, or when its `Row` winner is `Deleted` and some `Field` of that row has a winner whose `at` is later than the delete's. A hidden row's fields are not written.
+
+**Conflicts.** A target has an open conflict while `conflicted(candidates)` is true. Restoring a loser writes a mutation with the loser's value that observes every candidate. Dismissing writes a mutation with the winner's value that observes every candidate.
+
+### 5.4 Ledger schema
+
+One database, `<state_dir>/ledger.db`, WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`. Never synced. Tables arrive with the milestone that first needs them. `meta.schema_version` records the step.
+
+```sql
+-- M1
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+-- keys: schema_version, workspace, replica, stream, hardware, next_seq, next_ord
+
+CREATE TABLE entries (          -- stat gate, one row per captured path
+  path TEXT PRIMARY KEY,
+  size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, inode INTEGER NOT NULL,
+  sha256 BLOB NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE revisions (
+  id BLOB PRIMARY KEY, replica BLOB NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL,
+  stream BLOB, seq INTEGER,     -- NULL until placed
+  body TEXT NOT NULL            -- canonical JSON without id, stream, seq
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX revisions_place ON revisions(stream, seq) WHERE stream IS NOT NULL;
+
+CREATE TABLE mutations (
+  target TEXT NOT NULL, rev BLOB NOT NULL, doc TEXT,
+  replica BLOB NOT NULL, at INTEGER NOT NULL, value TEXT NOT NULL, mtime_ms INTEGER,
+  PRIMARY KEY (target, rev)
+) WITHOUT ROWID;
+CREATE INDEX mutations_doc ON mutations(doc) WHERE doc IS NOT NULL;
+
+CREATE TABLE candidates (target TEXT NOT NULL, rev BLOB NOT NULL, doc TEXT, PRIMARY KEY (target, rev)) WITHOUT ROWID;
+CREATE INDEX candidates_doc ON candidates(doc) WHERE doc IS NOT NULL;
+CREATE TABLE observed   (target TEXT NOT NULL, rev BLOB NOT NULL, PRIMARY KEY (target, rev)) WITHOUT ROWID;
+CREATE TABLE shown      (target TEXT NOT NULL, rev BLOB NOT NULL, PRIMARY KEY (target, rev)) WITHOUT ROWID;
+CREATE TABLE disk       (target TEXT PRIMARY KEY, doc TEXT, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE INDEX disk_doc ON disk(doc) WHERE doc IS NOT NULL;
+CREATE TABLE dirty      (target TEXT PRIMARY KEY, doc TEXT) WITHOUT ROWID;
+
+CREATE TABLE outbox (           -- local revisions not yet published
+  rev BLOB PRIMARY KEY, ord INTEGER NOT NULL UNIQUE,
+  seq INTEGER, segment TEXT     -- set together when the revision is placed in a segment
+) WITHOUT ROWID;
+
+CREATE TABLE own_segments (     -- this stream's segments, for writing the head
+  first INTEGER PRIMARY KEY, last INTEGER NOT NULL, name TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE cursors (          -- per remote stream
+  stream BLOB PRIMARY KEY, seq INTEGER NOT NULL,
+  head_mtime_ms INTEGER, head_size INTEGER
+) WITHOUT ROWID;
+
+CREATE TABLE blobs (
+  sha256 BLOB PRIMARY KEY, len INTEGER NOT NULL,
+  staged INTEGER NOT NULL,      -- 1: a copy exists at <staging>/objects/<aa>/<hex>
+  remote INTEGER NOT NULL       -- 1: known durable at objects/<aa>/<hex>
+) WITHOUT ROWID;
+
+-- M2
+CREATE TABLE pending (
+  path TEXT PRIMARY KEY, kind TEXT NOT NULL, detail TEXT NOT NULL, since INTEGER NOT NULL
+) WITHOUT ROWID;
+-- kind: unreadable | changing | unsupported | invalid_table | missing_object |
+--       no_exchange | protected | unreadable_revision | delete_guard
+CREATE TABLE applies (          -- journal of in-flight file replacements
+  path TEXT PRIMARY KEY, rev BLOB NOT NULL, install TEXT NOT NULL,
+  inode INTEGER NOT NULL,       -- of the install file, to tell after a crash whether the swap happened
+  state TEXT NOT NULL, started INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- M4
+CREATE TABLE requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+  args TEXT NOT NULL,           -- JSON: {"paths":[...],"confirm_deletes":false,"target":null,"revision":null}
+  created INTEGER NOT NULL, done INTEGER, outcome TEXT
+);
+CREATE TABLE attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started INTEGER NOT NULL, finished INTEGER,
+  phase TEXT NOT NULL, outcome TEXT, detail TEXT
+);
+CREATE TABLE status (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE transfers (
+  job INTEGER PRIMARY KEY, direction TEXT NOT NULL, label TEXT NOT NULL,
+  bytes INTEGER NOT NULL, total INTEGER, updated INTEGER NOT NULL
+);
+CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
+
+-- M5
+CREATE TABLE leases (
+  path TEXT NOT NULL, owner TEXT NOT NULL,   -- "manual" or "pid:<pid>:<start>"
+  created INTEGER NOT NULL, PRIMARY KEY (path, owner)
+) WITHOUT ROWID;
+
+-- M6, dropped again when genesis is done
+ALTER TABLE blobs ADD COLUMN sha1 BLOB;
+CREATE TABLE legacy_objects (
+  path TEXT PRIMARY KEY, size INTEGER NOT NULL, sha1 TEXT, mod_time_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+```
+
+Every write is one short transaction. No transaction stays open across a network call or a hash of file content. The engine never waits on the network while an adapter holds its store lock.
+
+### 5.5 Remote layout
+
+Keys are relative to the v2 root, `<legacy remote>/brain-sync-v2`.
+
+```rust
+// layout.rs
+pub const FORMAT: &str = "format.json";
+pub fn object(digest: &Digest) -> String;   // "objects/<first two hex>/<64 hex>"
+pub fn head(stream: &StreamId) -> String;   // "heads/<uuid>.json"
+pub fn segment(stream: &StreamId, first: u64, last: u64, bytes_sha256: &Digest) -> String;
+// "logs/<uuid>/<first:016>-<last:016>.<first 16 hex of the segment's SHA-256>.jsonl"
+```
+
+```json
+// format.json, written once, never overwritten
+{"protocol":2,"workspace":"<uuid>","required":[],"created_by":"<replica uuid>","created_at":1763500000000}
+
+// heads/<stream>.json, overwritten by its owner only
+{"stream":"<uuid>","replica":"<uuid>","last_seq":42,
+ "segments":[{"first":40,"last":42,"name":"logs/<uuid>/...jsonl"}]}
+```
+
+A head lists its 64 most recent segments, newest last. A segment holds at most 5,000 mutations; a larger publish is split. The staging directory mirrors `objects/` exactly, so a batch upload maps one to one.
+
+### 5.6 Remote trait
+
+```rust
+// remote/mod.rs
+pub struct RemoteEntry { pub key: String, pub size: u64, pub mod_time_ms: i64, pub sha1: Option<String> }
+pub struct JobId(pub u64);
+pub enum JobState { Running { bytes: u64, total: Option<u64> }, Done, Failed(String) }
+pub enum PutMode { Immutable, Overwrite }
+
+pub trait Remote: Send {
+    // Direct calls, bounded by a 30 s timeout.
+    fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, RemoteError>;   // one level; a missing prefix is empty
+    fn stat(&self, key: &str) -> Result<Option<RemoteEntry>, RemoteError>;
+    fn delete(&self, key: &str) -> Result<(), RemoteError>;
+
+    // Jobs. Starting never waits for the transfer.
+    fn start_put(&self, src: &Path, key: &str, mode: PutMode) -> Result<JobId, RemoteError>;
+    fn start_put_objects(&self, staging_objects: &Path, names: &[String]) -> Result<JobId, RemoteError>;
+    fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError>;
+    fn job(&self, id: JobId) -> Result<JobState, RemoteError>;
+    fn cancel(&self, id: JobId) -> Result<(), RemoteError>;
+
+    /// Changes when the transport lost its jobs, for example after a daemon restart.
+    fn generation(&self) -> Result<String, RemoteError>;
+
+    // M6: the legacy tree beside the v2 root.
+    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError>;          // recursive, with SHA-1 where the backend has it
+    fn start_copy_from_legacy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError>;
+    fn start_get_legacy(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError>;
+    fn start_put_legacy(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError>;
+    // M8: delete the legacy tree except the named prefixes.
+    fn start_delete_legacy(&self, keep: &[String]) -> Result<JobId, RemoteError>;
+}
+```
+
+`start_put_objects` uploads `<staging_objects>/<name>` to `objects/<name>` for each name, immutably. A put with `PutMode::Immutable` succeeds when the key already holds identical bytes and fails when it holds different bytes. `RemoteError` distinguishes `Unavailable` (retry later), `Immutable` (different bytes at an immutable key), `NotFound` and `Other`.
+
+### 5.7 rclone daemon mapping
+
+Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-duration 10m --log-file <state_dir>/rcd.log --log-level NOTICE`, with the remote's `RCLONE_CONFIG_*` variables in its environment and nowhere else. The client speaks HTTP/1.0 over `std::os::unix::net::UnixStream`: one `POST /<command>` with a JSON body per connection, then read to end of stream. The daemon answers HTTP/1.0 with a `Content-Length` and closes, so no chunked decoding is needed. Verified locally on rclone 1.76.
+
+| Method | rc call | Parameters beyond `fs` and `remote` |
+| --- | --- | --- |
+| `list` | `operations/list` | `opt: {filesOnly: true, showHash: true, hashTypes: ["sha1"]}`. HTTP 404 "directory not found" is an empty list. |
+| `stat` | `operations/stat` | Same `opt`. `{"item": null}` is `None`. |
+| `delete` | `operations/deletefile` | |
+| `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. Immutable adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. |
+| `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the same immutable `_config` |
+| `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true` |
+| `start_copy_from_legacy` | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, immutable `_config` |
+| `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes` |
+| `cancel` | `job/stop` | |
+| `generation` | `job/list` | `executeId` |
+
+An immutable violation is HTTP 500 with an error containing `immutable file modified`.
+
+**Socket.** `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, where the hex is the start of the SHA-256 of the absolute state directory. The directory is created with mode 0700 and refused when it exists with another owner or mode. If the path is longer than 100 bytes, `/tmp` replaces the temp directory.
+
+```rust
+// remote/daemon/mod.rs
+pub struct DaemonSpec {
+    pub rclone: PathBuf,                 // the `rclone` executable
+    pub env: Vec<(String, String)>,      // RCLONE_CONFIG_* for the child only
+    pub fs: String,                      // the v2 root, for example "BRAIN:bucket/path/brain-sync-v2"
+    pub legacy_fs: Option<String>,       // the legacy root, for M6
+    pub state_dir: PathBuf,
+}
+pub struct RcloneDaemon { /* child, socket */ }
+impl RcloneDaemon { pub fn start(spec: DaemonSpec) -> Result<Self, RemoteError>; }
+impl Remote for RcloneDaemon { /* 5.6 */ }
+impl Drop for RcloneDaemon { /* core/quit, then kill after 3 s */ }
+```
+
+### 5.8 Engine
+
+```rust
+// config.rs
+pub struct EngineConfig {
+    pub workspace: WorkspaceId,
+    pub root: PathBuf,
+    pub state_dir: PathBuf,          // ledger.db, rcd.log, outgoing/
+    pub staging_dir: PathBuf,        // objects/, incoming/, displaced/. Same device as root.
+    pub hardware: String,            // the machine's hardware UUID
+    pub actor: String,
+    pub excludes: Vec<String>,       // rclone-style patterns (M2)
+    pub max_size: Option<u64>,
+    pub max_delete_percent: u8,
+    pub large_threshold: u64,        // 8 * 1024 * 1024
+}
+
+// clock.rs
+pub trait Clock: Send { fn now_ms(&self) -> i64; }
+
+// engine.rs
+pub struct TransferProgress { pub upload: bool, pub label: String, pub bytes: u64, pub total: Option<u64> }
+pub enum Capture { None, Hints, Reconcile }
+pub struct Work {
+    pub capture: Capture, pub publish: bool, pub discover: bool, pub materialize: bool,
+    pub confirm_deletes: bool,       // M2: release tombstones the delete guard held back
+}
+pub struct StepReport {
+    pub captured: usize,             // revisions recorded in this step
+    pub hashed: usize,               // M2: files whose content was read in this step
+    pub published: usize,            // revisions made durable in this step
+    pub discovered: usize,           // remote revisions inserted in this step
+    pub applied: Vec<RelPath>,       // paths installed in this step
+    pub in_flight: usize,            // transfer jobs still running
+    pub transfers: Vec<TransferProgress>,   // M2: one entry per running job
+    pub settled: bool,               // nothing left to do for the requested work
+}
+pub struct Engine { /* ledger, remote, adapters, jobs */ }
+impl Engine {
+    pub fn open(config: EngineConfig, remote: Box<dyn Remote>, adapters: Vec<Box<dyn TableAdapter>>,
+                clock: Box<dyn Clock>) -> Result<Self>;
+    pub fn hint(&mut self, paths: &[RelPath]) -> Result<()>;
+    /// One pass. Starts and polls transfer jobs. Never waits for one.
+    pub fn step(&mut self, work: &Work) -> Result<StepReport>;
+    /// Calls `step` until settled. Passes `discover` and a reconcile capture on the
+    /// first pass only. For tests, the example binary and foreground commands.
+    pub fn run_until_settled(&mut self, work: &Work, timeout: Duration) -> Result<StepReport>;
+    pub fn on_applied(&mut self, callback: Box<dyn FnMut(&[RelPath]) + Send>);
+    pub fn pending(&self) -> Result<Vec<PendingRow>>;                         // M2
+    pub fn shutdown(&mut self);                                               // M2: cancel running jobs
+    pub fn conflicts(&self) -> Result<Vec<Conflict>>;                         // M3
+    pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> Result<()>;   // M3
+    pub fn dismiss(&mut self, target: &Target) -> Result<()>;                 // M3
+}
+```
+
+`step` runs the stages in order: capture, publish pump, discover pump, resolve, materialize pump. Each pump is idempotent: it reads the ledger and the job table, harvests finished jobs, commits what they completed, and starts the next jobs when a slot is free.
+
+From M2, transfers run in six slots: control, small and large, for uploads and for downloads, one job each. Control carries heads, segments and `format.json`. Small carries blobs up to `large_threshold`, uploaded in batches. Large carries one bigger blob at a time.
+
+**Local paths.**
+
+| Path | Holds |
+| --- | --- |
+| `<state_dir>/ledger.db` | The ledger |
+| `<state_dir>/outgoing/` | Segment and head files being uploaded |
+| `<state_dir>/incoming/` | Head and segment files being downloaded |
+| `<state_dir>/runner.lock` | The election lock (M4) |
+| `<staging_dir>/objects/<aa>/<hex>` | Staged blobs, local and downloaded |
+| `<staging_dir>/incoming/<hex>.part` | A blob being downloaded |
+| `<staging_dir>/displaced/` | A replaced file, kept until the ledger commits |
+
+### 5.9 Table adapter
+
+```rust
+// table.rs
+pub type Cells = BTreeMap<Target, Value>;
+pub trait TableHistory {
+    /// Every text value ever known for this field name in the document, across all replicas.
+    fn texts(&self, field: &str) -> Vec<String>;
+}
+pub enum TableError { Invalid(String), Busy, Io(std::io::Error) }
+pub trait TableAdapter: Send {
+    fn claims(&self, path: &RelPath) -> bool;
+    /// `None` when the file does not exist.
+    fn read(&self, root: &Path, path: &RelPath) -> Result<Option<Cells>, TableError>;
+    /// Under the store's own lock: read the current cells, call `decide` with them,
+    /// write what it returns, apply the store's domain rules, and return the cells
+    /// as finally written. Writing an empty map removes the file.
+    fn write(&self, root: &Path, path: &RelPath, history: &dyn TableHistory,
+             decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>) -> Result<Cells, TableError>;
+}
+```
+
+A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON. The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`.
+
+### 5.10 Runner and client
+
+```rust
+// runner/election.rs
+pub struct RunnerLock { /* open file */ }
+pub struct RunnerInfo { pub pid: u32, pub started_ms: i64, pub version: String }
+pub fn try_lock(state_dir: &Path, version: &str) -> Result<Option<RunnerLock>>;   // flock, non-blocking
+pub fn owner(state_dir: &Path) -> Result<Option<RunnerInfo>>;                     // None when no process holds it
+
+// runner/mod.rs
+pub struct RunOptions {
+    pub debounce: Duration, pub idle_exit: Duration, pub tick: Duration,
+    pub reconcile_every: Duration,                           // 60 min in production
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by a signal handler
+}
+pub enum ExitReason { Idle, Stopped, Signal }
+pub fn run(engine: Engine, lock: RunnerLock, hints: std::sync::mpsc::Receiver<Vec<RelPath>>,
+           options: &RunOptions) -> Result<ExitReason>;
+
+// client.rs
+pub enum RequestKind { Sync, Publish, Discover, Reconcile, Repair, Restore, Dismiss, Stop }
+#[derive(Default)]
+pub struct RequestArgs {
+    pub paths: Vec<RelPath>,
+    pub confirm_deletes: bool,
+    pub target: Option<Target>,          // Restore, Dismiss
+    pub revision: Option<RevisionId>,    // Restore
+}
+pub struct RequestId(pub i64);
+pub enum RequestOutcome { Done, Failed(String), TimedOut }
+pub fn enqueue(state_dir: &Path, kind: RequestKind, args: &RequestArgs) -> Result<RequestId>;
+pub fn ensure_runner(state_dir: &Path, spawn: &mut dyn FnMut() -> std::io::Result<()>) -> Result<bool>;
+pub fn wait(state_dir: &Path, id: RequestId, timeout: Duration,
+            progress: &mut dyn FnMut(&Status)) -> Result<RequestOutcome>;
+pub fn stop_runner(state_dir: &Path, timeout: Duration) -> Result<()>;
+pub fn hold_open(state_dir: &Path) -> Result<FrontendLease>;   // heartbeat every 10 s; drop removes it
+pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; never starts a runner
+```
+
+Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.
+
+## 6. Milestones
+
+| # | Milestone | Budget | Units with a unit review | Gate |
+| --- | --- | --- | --- | --- |
+| M0 | Foundation | 3 h | none | Workspace builds, crate tests run, old branch archived as a tag, old worktree removed |
+| M1 | Walking skeleton | 9 h | M1.1, M1.3 | Two replicas converge through the real daemon on a local remote. R1 at engine level. B2 latency recorded. |
+| M2 | Scale and durability | 14 h | M2.4, M2.5 | 4 GB and 100,000-file tests in budget. A small edit publishes during a held 4 GB upload. Crash recovery proven. |
+| M3 | Tables and conflicts | 11 h | M3.2, M3.3, M3.4 | Simulation suite passes, including R2 to R4. CSV order preserved on golden files. |
+| M4 | Runner and scheduling | 7 h | M4.2 | Runner survives kill and restart, coalesces requests, exits when idle. Watcher feeds hints. |
+| M5 | Brain integration | 13 h | M5.6 | R1 to R4 and the flows of design 4.12 pass through the real binary |
+| M6 | Migration | 9 h | M6.1, M6.2 | `up`, `down`, genesis and join pass system tests. Rehearsal passes on a clone of the real workspace. |
+| M7 | Proof and performance | 7 h | none | Every budget in design 7 met on real B2. Docs rewritten. Final branch review done. |
+| M8 | Cut-over and retirement | 6 h | M8.3, M8.4 | Both Macs on v2. Legacy sync code deleted after the owner confirms. |
+
+Milestones run in order. About 79 hours in total. M8 has two parts separated by the owner's clean period.
+
+## 7. Design coverage
+
+| Design section | Where |
+| --- | --- |
+| 1 Success criteria | Gates of M1, M2, M3, M5, M6, M7 |
+| 3 D1 to D11 | Section 3 and 5 here; M1 (D5, D6), M2 (D4, D11), M3 (D2, D7), M5 (D10), M6 (D8), M8 (D9) |
+| 4.1 Boundaries | Section 4 here; M0.2; guard test in M5.6 |
+| 4.2 Data model | 5.1 to 5.3; M1.1, M1.2, M3.1 |
+| 4.3 Local ledger | 5.4; M1.3 and later schema steps |
+| 4.4 Remote layout | 5.5; M1.6 |
+| 4.5 Pipeline | M1.6, M2.1 to M2.6 |
+| 4.6 Tables | 5.9; M3.2 to M3.4 |
+| 4.7 Runner, scheduling, watcher | 5.10; M4.1 to M4.4 |
+| 4.8 Transport | 5.6, 5.7; M1.4, M1.5, M1.8 |
+| 4.9 Editor protection | M5.8 |
+| 4.10 Commands and surfaces | M5.2 to M5.4, M5.7, M5.9 |
+| 4.11 Failure handling | M2.1, M2.6, M2.7, M1.3 (identity), M2.4 (no exchange) |
+| 4.12 Nothing waits for sync | M5.6, M5.7, M5.10 |
+| 5 Migration and cut-over | M6.1 to M6.6, M7.3, M8 |
+| 6 Verification | Tests in every unit; M2.8, M3.5, M5.10, M6.6, M7.1 |
+| 7 Performance budgets | M2.8, M4 gate, M7.1 |
+| 8 Process rules | Section 2 here |
+| Appendix A reuse map | Each unit's **Port from** line. Not ported: the task mutation-effects commits (C6) and the TUI sync thread (M5.4). |
+| Appendix B legacy contracts | M5 units, M8.2, M8.3 |
+| Appendix C risks | Daemon on B2: M1.8. Server-side copy: M6.2, M6.6. Join on identical trees: M1.7, M6.3. FSEvents: M4.2, M4.4. Task-effects port: replaced by C6. A path that still waits: M5.6, M5.10. Out-of-order publishing: M2.5, M2.7. CSV order: M3.3. |

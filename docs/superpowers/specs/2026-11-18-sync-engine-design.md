@@ -1,10 +1,12 @@
 # Sync engine: design
 
-**Status:** Design for review. No implementation is authorized by this document.
+**Status:** Approved by the owner on 2026-11-18.
 **Date:** 2026-11-18
 **Supersedes:** [Workspace sync with causal history](2026-11-04-sync-provenance-design.md)
 and its [plan](../plans/2026-11-04-sync-provenance.md), stopped during Task 13.
-**Companion plan:** written after this design is approved.
+**Companion plan:** [Sync engine implementation plan](../plans/2026-11-18-sync-engine.md).
+Its section 3 lists the clarifications made while planning. This file already
+includes them.
 
 ## 1. Purpose
 
@@ -54,11 +56,12 @@ A sync also holds one workspace lock for its whole run, transfer included, and
 starting any agent session needs that same lock
 (`skills::generation::prepare_launch`). While a sync runs, the brain panel and
 manual sessions are refused, daily triage is queued, and receiver messages wait
-and are answered with "re-syncing all documents first". Syncs start at launch,
-every five minutes, after every change and at exit, and the exit sync outlives
-the TUI, so quitting and reopening Brain hits the lock too. An interrupted pull
-blocks agent sessions until a manual pull or repair. This is the owner's most
-frequent complaint.
+and are answered with "re-syncing all documents first". Syncs start as Brain
+opens, every five minutes and after every change, as detached processes that
+outlive the TUI. Quitting and reopening Brain therefore hits the lock too: the
+startup pull takes it as Brain opens, and a sync from the previous session may
+still hold it. An interrupted pull blocks agent sessions until a manual pull or
+repair. This is the owner's most frequent complaint.
 
 ### First rebuild (branch `test/sync-repro`, stopped)
 
@@ -177,7 +180,7 @@ the ones whose value was on disk when the edit was made.
 
 ```text
 Revision { id, stream, seq, replica, actor, at, mutations, ext }
-Mutation { target, value, observed: [revision id] }
+Mutation { target, value, observed: [revision id], at }
 Value    = Blob { sha256, len } | Text(string) | Present | Deleted
 ```
 
@@ -185,9 +188,13 @@ Value    = Blob { sha256, len } | Text(string) | Present | Deleted
   every field except `stream` and `seq`. Those two are assigned when the
   revision is published, so a revision waiting on a long upload holds no place
   in the stream.
-- `at` is the edit time in milliseconds: the file's modification time, clamped
-  to be later than what it observed and no later than now. A deletion uses the
-  time it was detected.
+- A mutation's `at` is its edit time in milliseconds: the file's modification
+  time, clamped to be later than what it observed and no later than now. A
+  deletion uses the time it was detected. One revision batches many targets,
+  so each mutation carries its own. The revision's `at` is its capture time
+  and decides nothing.
+- A `.METADATA.json` has no presence target of its own. It exists while at
+  least one of its keys has a winner that is not `Deleted`.
 - A file mutation also carries the modification time so it can be restored on
   other replicas. It is not part of value equality.
 - `ext` and unknown fields are preserved, never rejected. New required
@@ -311,7 +318,10 @@ Each stage is incremental and restartable.
   If the file changed in the meantime, capture it first and resolve again.
 - **Unknown is not empty.** A missing or unreadable root, or a scan that would
   tombstone more than `max_delete_percent` of the index, emits no tombstones
-  without an explicit override.
+  without an explicit override. A pass that deletes ten items or fewer is
+  never held back.
+- **First contact.** A ledger discovers before it first captures, so a joining
+  Mac sees the remote versions before it looks at its own files.
 - Excludes are the legacy list, including the generated skill directories,
   plus the user's `exclude` and `max_size`, without the two conflict-copy
   patterns. A file that becomes excluded is not
@@ -324,12 +334,18 @@ a `TableAdapter` for `tasks/tasks.csv` and `tasks/habits.csv`:
 
 | Adapter duty | Detail |
 | --- | --- |
-| Read | Parse the CSV into `(row key, field, value)`. Invalid CSV becomes a `pending` row. It is left on disk untouched and is not overwritten. |
+| Read | Parse the CSV into `(row key, field, value)`. Invalid CSV becomes a `pending` row. It is left on disk untouched and is not overwritten. A missing table file is invalid, never empty. |
 | Diff | Emit mutations only for fields that differ from the shown value |
 | Write | Under the task-store lock, write winners back. Keep the schema's column order and the file's existing row order. Append new rows. |
 | Domain rules | After writing: habit dedup, display-ID reconcile, relationship rewrite, regenerate derived metadata and counters |
 
 The task-store lock is held only for the local read and the local write.
+
+`.METADATA.json` files go through an adapter of the same kind. Every top-level
+key is a `Meta` target except `tasks`, which each Mac regenerates from the task
+tables. The ID counter files and `tasks/SCHEMA.json` are not synced: after a
+table write the adapter raises the local counter past the highest ID ever seen
+in the table's history.
 
 A later project can move tasks and habits into SQLite by replacing this
 adapter. The engine does not change.
@@ -345,8 +361,9 @@ socket and no control protocol.
 - A runner exits when it has no requests, no pending work, and no live TUI
   lease for 60 s. A request that arrives during exit is picked up by the
   client's lock retry.
-- `brain sync` in a terminal becomes the runner itself when the lock is free,
-  with live progress. Otherwise it follows the running one.
+- `brain sync` in a terminal starts a detached runner when none is alive and
+  follows it with live progress. It never becomes the runner, so interrupting
+  it stops the watching and not the sync.
 - The runner owns the `rclone rcd` child and stops it on exit. The lock file
   records the runner's process ID, so the installer can ask runners to stop
   before it takes its exclusive guard.
@@ -372,8 +389,9 @@ tree walk is removed.
 
 ### 4.8 Transport
 
-A `Remote` trait with a small surface: `list`, `stat`, `get_to_file`,
-`put_file`, `put_many`, `copy_within`, `delete`. Two implementations:
+A `Remote` trait with a small surface. `list`, `stat` and `delete` are direct
+calls with a timeout. Every upload, download and server-side copy is a job that
+is started and then polled. Two implementations:
 
 | Implementation | Use |
 | --- | --- |
@@ -455,7 +473,7 @@ breaks if the tree moves underneath it. Every case below follows from that.
 | --- | --- | --- |
 | Starting an agent session is refused while a sync runs: the brain panel, manual sessions, receiver work | Every launch reconciles the skill package under the workspace sync lock | The launch takes only the skills install lock. There is no sync lock to take. |
 | Daily triage "is waiting for workspace sync" | Same lock. The start is queued until the lock is free. | Starts at once. The queue is removed. |
-| Reopening Brain right after quitting cannot start its agent | The exit sync outlives the TUI and still holds the lock | Same fix. A runner that outlives the TUI blocks nothing. |
+| Reopening Brain right after quitting cannot start its agent | The startup pull takes the lock as Brain opens, and a detached sync from the previous session may still hold it | Same fix. A runner that outlives the TUI blocks nothing. |
 | A receiver message waits and gets "re-syncing all documents first" | The message waits for any running sync, and for a pull when the last one is over 2 h old | The runner keeps local state seconds fresh. The receiver requests a discover, waits at most 3 s, then starts on local state. The reply never mentions sync. |
 | After an interrupted pull, agent sessions are refused until a manual pull or repair | A "receiving" marker in the sync journal | No such state. Each file is installed atomically and the apply journal resumes in the runner. |
 | Startup can wait up to 30 s when skills need a refresh | Same lock | No wait |
@@ -467,8 +485,9 @@ breaks if the tree moves underneath it. Every case below follows from that.
 **Skill sources from the other Mac.** Extension and plugin sources still sync.
 When an install touches them, the applied-paths callback re-renders the skill
 package under the skills install lock, as the post-pull step does today. A
-launch that lands while such files are still arriving uses the package already
-on disk for that one session. It is never refused.
+launch that lands while such files are still arriving uses the package
+published at that moment. If a local re-render is in progress it waits for
+that, never for a transfer. It is never refused.
 
 All of this applies to a workspace bound to v2. A workspace still on the
 legacy protocol behaves as it does today, and the legacy lock code is deleted
@@ -501,13 +520,18 @@ Follows the house rule: automatic at startup, with `up` and `down`.
 (absent means legacy) and `v2_path`. Older binaries ignore unknown keys there.
 
 **`up`** is cheap, offline and idempotent. For each workspace with sync
-configured it sets `protocol = 2`. The heavy work happens in the runner as
-ordinary sync work with progress.
+configured it sets `protocol = 2`. It also adds the store's prefix to the
+workspace's `exclude` list. The store sits inside the legacy sync root, and
+the exclude keeps a legacy sync, by any version, from ever treating it as
+files. The heavy work happens in the runner as ordinary sync work with
+progress.
 
 **First runner on the first Mac (genesis):**
 
-1. Raise the legacy manifest's minimum Brain version. A Mac still on the old
-   version then refuses to sync instead of mixing engines.
+1. Raise the legacy manifest's minimum Brain version, before anything is
+   written under the store's prefix. A Mac still on the old version then
+   refuses to sync instead of mixing engines. The original manifest is saved
+   in the store for rollback.
 2. Create `format.json`.
 3. Capture the whole tree, hashing each file once. Estimated at a few minutes
    for 156 GB. The rehearsal measures it.
@@ -659,8 +683,6 @@ unless a later commit is named.
 | Scheduler and virtual-clock tests | `src/sync/worker/scheduler.rs`, `tests/sync_v2/scheduler*.rs` | New polling tiers |
 | Status model and read-only reader | `src/sync/status/` | New ledger tables |
 | `Integration` routing and its six call sites | `src/sync/integration/`, `src/command/{sync,tasks,backlog}.rs`, `src/tui/` | Client becomes the new engine's |
-| Task mutation effects as path hints | Commits `55e2bdf7`, `7d81a894`, `a6e3fe78`, `9ad0259b`, `b91e4241` | Cherry-pick if clean, else port |
-| TUI background sync thread and mailboxes | `src/tui/app_sync/prepared*` | Unchanged in shape |
 | Lease gate, atomic release, protect commands, palette rows | `src/sync/edit/application.rs`, `src/sync/ledger/edit.rs`, `src/command/sync/protection*.rs`, `src/tui/protection/` | Rewrite launch supervision. One owner kind: process ID plus start time. |
 | Manifest minimum-version setter | Commit `ec0489f7`, `src/workspace/manifest.rs` | As is |
 
@@ -670,7 +692,11 @@ counters, and the startup migration framework.
 
 Not ported: the ledger's whole-history APIs, the capture batch pipeline, the
 rclone adapter, publish and discover, grouped task application, the worker
-process layer and request lanes, and everything in `src/sync/upgrade/`.
+process layer and request lanes, and everything in `src/sync/upgrade/`. Also
+not ported: the task mutation-effects commits (about 5,400 lines), because a
+task command now hints the two table paths and the stat-only reconcile finds
+the rest, and the TUI's background sync thread, because a status read and a
+request are cheap enough for the UI thread.
 
 ## Appendix B: legacy contract mapping
 
@@ -711,7 +737,7 @@ process layer and request lanes, and everything in `src/sync/upgrade/`.
 | Server-side copy cannot match legacy objects, for example missing SHA-1 on large files | M6 | Fall back to upload per file. Measure how many files fall back in the rehearsal. |
 | Join produces conflicts on identical trees | M1 | It is the walking skeleton's first two-replica test. |
 | FSEvents misses changes | M4 | Periodic reconcile scan. Test with events deliberately dropped. |
-| Cherry-picking the task-effects commits onto `main` does not apply | M5 | Port by hand. They are small. |
+| A task command writes a file its fixed hints do not name | M5 | The watcher and the stat-only reconcile find it. |
 | A code path outside the engine still waits on sync | M5 | The guard test and the held-transfer system tests of 4.12. |
 | Publishing out of capture order or job handling complicates crash recovery | M2 | Kill the runner during a held large upload. The simulation delivers revisions in every order. |
 | Preserving CSV row and column order breaks a domain rule | M3 | Golden-file tests from real task files with personal data removed. |
