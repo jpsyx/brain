@@ -161,6 +161,107 @@ hashing happens before the ledger is called, so no transaction is held across
 a network call or a hash of file content.
 
 ## Remote layout
+
+Code: `crates/brain-sync/src/layout.rs`. Every key is relative to the v2 root,
+`<legacy remote>/brain-sync-v2`, inside the workspace's existing bucket.
+
+| Key | Holds | Written |
+| --- | --- | --- |
+| `format.json` | `protocol`, `workspace`, `required` features, `created_by`, `created_at` | Once, immutably. Never overwritten. |
+| `objects/<first two hex>/<64 hex>` | File content, named by its SHA-256 | Immutably |
+| `logs/<stream>/<first:016>-<last:016>.<16 hex>.jsonl` | A segment: one revision per line, sequences `first` to `last`. The hex is the start of the SHA-256 of the segment's bytes. | Immutably |
+| `heads/<stream>.json` | The stream's last sequence and its 64 most recent segments, newest last | Overwritten, by the stream's owner only |
+
+```json
+// format.json
+{"protocol":2,"workspace":"<uuid>","required":[],"created_by":"<replica uuid>","created_at":1763500000000}
+
+// heads/<stream>.json
+{"stream":"<uuid>","replica":"<uuid>","last_seq":42,
+ "segments":[{"first":40,"last":42,"name":"logs/<uuid>/...jsonl"}]}
+```
+
+A stream belongs to one ledger for its whole life. A segment holds at most
+5,000 mutations; a larger publish is split on revision boundaries. Publish order
+is blobs, then segment, then head, so a crash between steps leaves nothing
+visible that is incomplete. The local staging directory mirrors `objects/`
+exactly, so a batch upload maps one to one.
+
+### Transport
+
+Code: `crates/brain-sync/src/remote/`. The `Remote` trait has two
+implementations that pass one shared contract,
+`crates/brain-sync/tests/support/contract.rs`: `testing::MemoryRemote` and
+`remote::daemon::RcloneDaemon`. `list`, `stat` and `delete` are direct calls.
+Every upload and download is a job: starting it never waits for the transfer,
+and `job()` polls it. A job that ends on an immutable violation is reported as
+`Err(RemoteError::Immutable)` on every poll after it ends.
+
+**The daemon.** `RcloneDaemon::start` runs
+
+```sh
+rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-duration 10m \
+  --log-file <state_dir>/rcd.log --log-level NOTICE
+```
+
+with the remote's `RCLONE_CONFIG_*` variables added to its environment and
+nowhere else: never in arguments, never in files. Its stdout and stderr go to
+null. `start` waits up to 10 s for a successful `rc/noop`. Dropping the daemon
+sends `core/quit`, waits up to 3 s, then kills and reaps the child and removes
+the socket directory.
+
+The socket is `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, the hex being the start
+of the SHA-256 of the absolute state directory, or the same under `/tmp` when
+that path would pass 100 bytes (macOS allows 104). The directory is created
+with mode 0700. An existing one with another owner or mode is refused, and a
+stale socket in it is removed.
+
+The client speaks HTTP/1.0 over `std::os::unix::net::UnixStream`: one
+`POST /<command>` with a JSON body per connection, then read to end of stream,
+with 30 s read and write timeouts. The daemon answers with a `Content-Length`
+and closes, so no chunked decoding is needed.
+
+| Method | rc call | Parameters and replies |
+| --- | --- | --- |
+| `list` | `operations/list` | `fs`, `remote` the prefix, `opt: {filesOnly: true, showHash: true, hashTypes: ["sha1"]}`. One level. HTTP 404 `directory not found` is an empty list. Entries are sorted by key. |
+| `stat` | `operations/stat` | Same `opt`. `{"item": null}` is `None`. |
+| `delete` | `operations/deletefile` | HTTP 404 `object not found` is success |
+| `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. `Immutable` adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. `Overwrite` adds `_config: {IgnoreTimes: true}`. |
+| `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the immutable `_config`. With no names, an async `rc/noop` instead. |
+| `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination's directory (created by rclone), `_async: true`, `_config: {IgnoreTimes: true}` |
+| `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while it runs | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 `job not found` is `Failed("unknown job")`. |
+| `cancel` | `job/stop` | HTTP 500 `job not found` is `NotFound` |
+| `generation` | `job/list` | `executeId`, which changes when the daemon restarts |
+
+Errors: a connection failure or timeout is `Unavailable`. Any rc error text
+containing `immutable file modified` is `Immutable`. Another HTTP 404 is
+`NotFound`, anything else `Other`. `RcloneDaemon::rc_raw` makes any rc call,
+for tests and diagnostics.
+
+Behavior of rclone 1.76 that the mapping relies on, each verified against a
+real daemon on a local directory and pinned by the shared contract where it is
+observable:
+
+- `_config` applies to one call. `Immutable` with `CheckSum` and
+  `NoUpdateModTime` accepts the same bytes again and refuses different bytes,
+  whether the size differs or not, and leaves the stored bytes unchanged.
+- An async job reports an immutable violation through `job/status` (HTTP 200,
+  `success: false`, `error: "immutable file modified"`), not through an HTTP
+  error.
+- Without `IgnoreTimes`, a copy skips a destination of the same size and
+  modification time even when its bytes differ. Overwrites and gets set it.
+- rclone reads a `FilesFromRaw` list file when it accepts the call, so the
+  list file is removed as soon as the start returns. An empty `FilesFromRaw`
+  array is no filter at all and would copy every staged file; it is never sent.
+- `ModTime` is RFC 3339 with nanoseconds and the local offset. It is read to
+  the millisecond.
+- Every rc call, including `rc/noop` and `job/status`, gets a job id and is
+  kept for the expiry duration.
+
+`tests/support/mod.rs` provides `local_daemon(remote_dir, state_dir)`, a daemon
+whose fs is a plain directory path. It returns `None` and prints the skip line
+when `rclone` is not on `PATH`.
+
 ## Pipeline
 
 ## Running the tests

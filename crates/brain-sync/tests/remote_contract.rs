@@ -9,3 +9,15 @@ fn memory_remote() {
     let scratch = tempfile::tempdir().expect("a scratch directory");
     support::contract::check(&MemoryRemote::new(), scratch.path());
 }
+
+#[test]
+fn daemon_on_a_local_directory() {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let Some(daemon) = support::local_daemon(&dir.path().join("remote"), &dir.path().join("state"))
+    else {
+        return;
+    };
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).expect("create the scratch directory");
+    support::contract::check(&daemon, &scratch);
+}

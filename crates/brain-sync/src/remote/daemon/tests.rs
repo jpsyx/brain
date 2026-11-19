@@ -1,0 +1,128 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::process::Stdio;
+
+use super::*;
+
+fn spec(state_dir: &Path, env: Vec<(String, String)>) -> Option<DaemonSpec> {
+    let Some(rclone) = find_rclone() else {
+        eprintln!("skipping: rclone not on PATH");
+        return None;
+    };
+    Some(DaemonSpec {
+        rclone,
+        env,
+        fs: state_dir.join("remote").to_str()?.to_owned(),
+        legacy_fs: None,
+        state_dir: state_dir.join("state"),
+    })
+}
+
+fn alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn the_socket_path_stays_under_the_limit() {
+    let state_dir = PathBuf::from(format!("/{}", "s".repeat(199)));
+    let short = socket_path(Path::new("/var/folders/ab/cd/T"), &state_dir);
+    let text = short.to_str().expect("UTF-8");
+    assert!(text.len() <= 100, "{text}");
+    assert!(
+        text.starts_with("/var/folders/ab/cd/T/brain-rcd-"),
+        "{text}"
+    );
+    assert!(text.ends_with("/rcd.sock"), "{text}");
+
+    let long_temp = PathBuf::from(format!("/{}", "t".repeat(120)));
+    let fallback = socket_path(&long_temp, &state_dir);
+    let text = fallback.to_str().expect("UTF-8");
+    assert!(text.len() <= 100, "{text}");
+    assert!(text.starts_with("/tmp/brain-rcd-"), "{text}");
+
+    let other = socket_path(Path::new("/var/folders/ab/cd/T"), Path::new("/other"));
+    assert_ne!(short, other, "each state directory has its own socket");
+}
+
+#[test]
+fn credentials_are_not_in_the_child_arguments() {
+    let secret = "s3cr3t-application-key";
+    let spec = DaemonSpec {
+        rclone: PathBuf::from("rclone"),
+        env: vec![
+            ("RCLONE_CONFIG_BRAIN_TYPE".to_owned(), "b2".to_owned()),
+            ("RCLONE_CONFIG_BRAIN_KEY".to_owned(), secret.to_owned()),
+        ],
+        fs: "BRAIN:bucket/brain-sync-v2".to_owned(),
+        legacy_fs: None,
+        state_dir: PathBuf::from("/state"),
+    };
+    let command = command(
+        &spec,
+        Path::new("/tmp/brain-rcd-x/rcd.sock"),
+        &spec.state_dir,
+    );
+    let args: Vec<&OsStr> = command.get_args().collect();
+    assert_eq!(args.first().copied(), Some(OsStr::new("rcd")));
+    for (_, value) in &spec.env {
+        assert!(
+            args.iter()
+                .all(|arg| !arg.to_string_lossy().contains(value.as_str())),
+            "{value} leaked into {args:?}"
+        );
+    }
+    assert!(command.get_envs().any(|pair| pair
+        == (
+            OsStr::new("RCLONE_CONFIG_BRAIN_KEY"),
+            Some(OsStr::new(secret))
+        )));
+}
+
+#[test]
+fn dropping_it_stops_the_child() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let Some(spec) = spec(dir.path(), Vec::new()) else {
+        return;
+    };
+    let daemon = RcloneDaemon::start(spec).expect("start");
+    let pid = daemon.child.id();
+    let socket_dir = daemon
+        .socket
+        .parent()
+        .expect("a socket directory")
+        .to_path_buf();
+    assert!(alive(pid), "the child runs while the daemon lives");
+    assert_eq!(
+        daemon.rc_raw("rc/noop", &serde_json::json!({})),
+        Ok(serde_json::json!({}))
+    );
+    drop(daemon);
+    assert!(!alive(pid), "the child has exited");
+    assert!(!socket_dir.exists(), "the socket directory is gone");
+}
+
+#[test]
+fn a_socket_directory_with_another_mode_is_refused() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let Some(spec) = spec(dir.path(), Vec::new()) else {
+        return;
+    };
+    fs::create_dir_all(&spec.state_dir).expect("state");
+    let state_dir = std::path::absolute(&spec.state_dir).expect("absolute");
+    let socket = socket_path(&std::env::temp_dir(), &state_dir);
+    let socket_dir = socket.parent().expect("parent");
+    let _ = fs::remove_dir_all(socket_dir);
+    fs::DirBuilder::new()
+        .mode(0o755)
+        .create(socket_dir)
+        .expect("a wide socket directory");
+    fs::set_permissions(socket_dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let refused = RcloneDaemon::start(spec);
+    fs::remove_dir_all(socket_dir).expect("clean up");
+    assert!(matches!(refused, Err(RemoteError::Other(_))), "{refused:?}");
+}

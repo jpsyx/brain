@@ -1,6 +1,8 @@
 //! The transport (design 4.8, plan contract 5.6). Listing, stat and delete are
 //! direct calls. Every upload and download is a job: started, then polled.
 
+pub mod daemon;
+
 use std::fmt;
 use std::path::Path;
 

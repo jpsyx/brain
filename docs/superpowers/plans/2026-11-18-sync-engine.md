@@ -648,18 +648,18 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 
 | Method | rc call | Parameters beyond `fs` and `remote` |
 | --- | --- | --- |
-| `list` | `operations/list` | `opt: {filesOnly: true, showHash: true, hashTypes: ["sha1"]}`. HTTP 404 "directory not found" is an empty list. |
+| `list` | `operations/list` | `opt: {filesOnly: true, showHash: true, hashTypes: ["sha1"]}`. HTTP 404 "directory not found" is an empty list. Entries sorted by key. |
 | `stat` | `operations/stat` | Same `opt`. `{"item": null}` is `None`. |
-| `delete` | `operations/deletefile` | |
-| `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. Immutable adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. |
-| `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the same immutable `_config` |
-| `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true` |
+| `delete` | `operations/deletefile` | HTTP 404 "object not found" is success. |
+| `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. Immutable adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. Overwrite adds `_config: {IgnoreTimes: true}`. |
+| `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the same immutable `_config`. The list file sits in the state directory and is removed once the call returns. With no names, an async `rc/noop` instead. |
+| `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `start_copy_from_legacy` | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, immutable `_config` |
-| `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes` |
-| `cancel` | `job/stop` | |
+| `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
+| `cancel` | `job/stop` | HTTP 500 "job not found" is `NotFound`. |
 | `generation` | `job/list` | `executeId` |
 
-An immutable violation is HTTP 500 with an error containing `immutable file modified`.
+An immutable violation of an async job surfaces in `job/status` as HTTP 200 with `success: false` and an `error` containing `immutable file modified`; a synchronous call returns it as HTTP 500 with the same text. Either maps to `RemoteError::Immutable`. Verified on rclone 1.76 against a local directory: `_config` applies to one call, and the immutable `_config` accepts the same bytes again and refuses different bytes of the same or another size. Without `IgnoreTimes`, a copy skips a destination of the same size and modification time even when the bytes differ, hence its use for overwrites and gets. rclone reads a `FilesFromRaw` list file when it accepts the call; an empty `FilesFromRaw` array is no filter at all and is never sent. `ModTime` is RFC 3339 with nanoseconds and an offset. Every rc call, `job/status` included, gets a job id.
 
 **Socket.** `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, where the hex is the start of the SHA-256 of the absolute state directory. The directory is created with mode 0700 and refused when it exists with another owner or mode. If the path is longer than 100 bytes, `/tmp` replaces the temp directory.
 
@@ -673,7 +673,11 @@ pub struct DaemonSpec {
     pub state_dir: PathBuf,
 }
 pub struct RcloneDaemon { /* child, socket */ }
-impl RcloneDaemon { pub fn start(spec: DaemonSpec) -> Result<Self, RemoteError>; }
+impl RcloneDaemon {
+    pub fn start(spec: DaemonSpec) -> Result<Self, RemoteError>;
+    pub fn rc_raw(&self, command: &str, body: &serde_json::Value) -> Result<serde_json::Value, RemoteError>;
+}
+pub fn find_rclone() -> Option<PathBuf>;   // the first `rclone` on PATH
 impl Remote for RcloneDaemon { /* 5.6 */ }
 impl Drop for RcloneDaemon { /* core/quit, then kill after 3 s */ }
 ```

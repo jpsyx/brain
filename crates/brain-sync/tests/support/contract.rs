@@ -108,8 +108,9 @@ fn immutable_put_refuses_different_bytes(remote: &dyn Remote, files: &Scratch) {
     );
 }
 
-/// 5. `start_put_objects` with two of three staged files uploads exactly those
-///    two to `objects/<name>`. Running it again succeeds.
+/// 5. `start_put_objects` with no names uploads nothing. With two of three
+///    staged files it uploads exactly those two to `objects/<name>`. Running it
+///    again succeeds.
 fn put_objects_uploads_exactly_the_named_files(remote: &dyn Remote, files: &Scratch) {
     let staging = files.dir("staging-objects");
     let mut names = Vec::new();
@@ -123,6 +124,15 @@ fn put_objects_uploads_exactly_the_named_files(remote: &dyn Remote, files: &Scra
         names.push(name);
     }
     let chosen = &names[..2];
+
+    finish(remote, remote.start_put_objects(&staging, &[])).expect("check 5: no names");
+    for name in &names {
+        let key = format!("objects/{name}");
+        assert!(
+            remote.stat(&key).expect("check 5: stat").is_none(),
+            "check 5: an empty name list uploads nothing, but {key} exists"
+        );
+    }
 
     finish(remote, remote.start_put_objects(&staging, chosen)).expect("check 5: put objects");
     for name in chosen {
@@ -142,7 +152,8 @@ fn put_objects_uploads_exactly_the_named_files(remote: &dyn Remote, files: &Scra
 }
 
 /// 6. Overwriting a head with a file whose modification time is one second
-///    later changes the entry's `mod_time_ms`.
+///    later changes the entry's `mod_time_ms`. Overwriting it again with
+///    different bytes of the same size and time replaces the bytes.
 fn overwrite_moves_the_modification_time(remote: &dyn Remote, files: &Scratch, head: &str) {
     let before = remote
         .stat(head)
@@ -159,6 +170,18 @@ fn overwrite_moves_the_modification_time(remote: &dyn Remote, files: &Scratch, h
     assert!(
         after > before,
         "check 6: mod_time_ms {before} must move later, got {after}"
+    );
+
+    let same_stat = files.write("head-3.json", b"{\"last_seq\":3}\n", MTIME_MS + 1_000);
+    finish(
+        remote,
+        remote.start_put(&same_stat, head, PutMode::Overwrite),
+    )
+    .expect("check 6: put with the same size and time");
+    assert_eq!(
+        get(remote, files, head),
+        b"{\"last_seq\":3}\n",
+        "check 6: an overwrite replaces bytes even when size and time match"
     );
 }
 

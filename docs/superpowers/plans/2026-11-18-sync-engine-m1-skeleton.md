@@ -197,8 +197,8 @@ fn golden_revision_has_the_documented_id() {
 | 2 | An `Overwrite` put, then `stat`, returns the size. A get returns identical bytes. |
 | 3 | `list("heads")` returns the key just written under `heads/` and nothing from other prefixes |
 | 4 | An `Immutable` put of a new key succeeds. The same bytes again succeed. Different bytes end as `RemoteError::Immutable` and the stored bytes are unchanged. |
-| 5 | `start_put_objects` with two of three staged files uploads exactly those two to `objects/<name>`. Running it again succeeds. |
-| 6 | Overwriting a head with a file whose modification time is one second later changes the entry's `mod_time_ms` |
+| 5 | `start_put_objects` with no names uploads nothing. With two of three staged files it uploads exactly those two to `objects/<name>`. Running it again succeeds. |
+| 6 | Overwriting a head with a file whose modification time is one second later changes the entry's `mod_time_ms`. Overwriting it again with different bytes of the same size and time replaces the bytes. |
 | 7 | `delete`, then `stat`, returns `None`. Deleting again succeeds. |
 | 8 | A get of a missing key ends `Failed` |
 | 9 | `generation()` returns the same value twice |
