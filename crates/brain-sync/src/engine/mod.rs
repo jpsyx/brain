@@ -204,8 +204,9 @@ impl Engine {
             + self.materializer.in_flight();
         let capture_done =
             work.capture == Capture::None || (!self.want_reconcile && self.hints.is_empty());
-        let publish_done =
-            !work.publish || (self.publisher.in_flight() == 0 && self.ledger.outbox()?.is_empty());
+        report.deferred = self.publisher.deferred();
+        let publish_done = !work.publish
+            || (self.publisher.in_flight() == 0 && self.ledger.outbox()?.len() == report.deferred);
         let discover_done = !self.want_discover && !self.discoverer.busy();
         let materialize_done = !work.materialize || self.materializer.in_flight() == 0;
         report.settled = (ready || !remote_work)
@@ -234,6 +235,7 @@ impl Engine {
             total.published += report.published;
             total.discovered += report.discovered;
             total.applied.extend(report.applied);
+            total.deferred = report.deferred;
             total.in_flight = report.in_flight;
             total.settled = report.settled;
             if total.settled {

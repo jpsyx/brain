@@ -16,7 +16,7 @@ use crate::ledger::{Blob, Entry};
 use crate::model::{Mutation, RelPath, Target, Value, seal};
 use crate::register::{clamp_at, winner};
 
-pub(crate) use stage::{Stat, hash_file, lstat, place};
+pub(crate) use stage::{Stat, hash_file, lstat, place, stage};
 
 /// A revision holds at most this many mutations (C18).
 const MAX_MUTATIONS: usize = 1_000;
@@ -84,7 +84,7 @@ fn examine(ctx: &mut Ctx<'_>, path: &RelPath, now: i64) -> anyhow::Result<Option
             if known.is_some_and(|entry| stat.matches(&entry)) {
                 return Ok(None);
             }
-            let Some((sha256, len)) = stage::stage(ctx.paths, &full)? else {
+            let Some((sha256, len)) = stage(ctx.paths, &full)? else {
                 return Ok(None);
             };
             let remote = ctx.ledger.blob(sha256)?.is_some_and(|blob| blob.remote);

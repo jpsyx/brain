@@ -718,6 +718,8 @@ pub struct StepReport {
     pub captured: usize,             // revisions recorded in this step
     pub hashed: usize,               // M2: files whose content was read in this step
     pub published: usize,            // revisions made durable in this step
+    pub deferred: usize,             // outbox revisions held back: a blob one needs is neither
+                                     // remote, staged, nor still in its workspace file (M1)
     pub discovered: usize,           // remote revisions inserted in this step
     pub applied: Vec<RelPath>,       // paths installed in this step
     pub in_flight: usize,            // transfer jobs still running

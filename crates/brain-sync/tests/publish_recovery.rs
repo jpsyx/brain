@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use brain_sync::testing::MemoryRemote;
 use brain_sync::{StreamId, Work, layout};
 use serde_json::Value as Json;
-use support::replica::{Replica, T0, fetch, upload, wait_until, workspace};
+use support::replica::{LIVENESS, Replica, T0, fetch, upload, wait_until, workspace};
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
     Replica::new(Box::new(remote.clone()), workspace(1), hardware)
@@ -172,4 +172,46 @@ fn a_head_that_goes_backwards_is_an_error() {
     upload(&remote, &layout::head(&stream), back.to_string().as_bytes());
     let error = b.try_sync().expect_err("a head behind the cursor");
     assert!(format!("{error:#}").contains("back"), "{error:#}");
+}
+
+/// Captures without publishing, then deletes every staged blob.
+fn capture_then_lose_staged_blobs(a: &mut Replica) {
+    let work = Work {
+        publish: false,
+        ..Work::all()
+    };
+    a.engine.run_until_settled(&work, LIVENESS).unwrap();
+    let objects = a.dir.path().join("staging/objects");
+    fs::remove_dir_all(&objects).unwrap();
+    fs::create_dir_all(&objects).unwrap();
+}
+
+#[test]
+fn a_lost_staged_blob_is_staged_again_from_the_workspace_file() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.write("a.md", "hello\n", T0);
+    capture_then_lose_staged_blobs(&mut a);
+    let report = a.sync();
+    assert_eq!(report.published, 1);
+    assert_eq!(report.deferred, 0);
+    assert_eq!(keys_under(&remote, "objects/").len(), 1);
+}
+
+#[test]
+fn a_revision_whose_blob_is_lost_waits_while_the_rest_runs() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    a.write("a.md", "one\n", T0);
+    capture_then_lose_staged_blobs(&mut a);
+    a.write("a.md", "two\n", T0 + 5);
+    b.write("b.md", "from b\n", T0);
+    b.sync();
+
+    let report = a.sync();
+    assert_eq!(report.published, 0);
+    assert_eq!(report.deferred, 2, "the lost revision and the one after it");
+    assert_eq!(a.read("b.md").as_deref(), Some("from b\n"));
+    assert_eq!(keys_under(&remote, "logs/").len(), 1, "only B's segment");
 }

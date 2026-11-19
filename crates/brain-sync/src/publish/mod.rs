@@ -2,6 +2,7 @@
 //! then the head. Each call harvests finished jobs, commits what they
 //! completed, and starts the next job. It never waits for one.
 
+mod blobs;
 pub(crate) mod head;
 mod own_head;
 pub(crate) mod segment;
@@ -33,6 +34,10 @@ pub(crate) struct Publisher {
     head: Option<(JobId, String)>,
     /// Whether this session has checked its own remote head yet.
     own_head: OwnHead,
+    /// Outbox blobs that are neither remote, nor staged, nor recoverable.
+    lost: BTreeSet<Digest>,
+    /// Outbox revisions held back by a lost blob, as of the last placement.
+    deferred: usize,
 }
 
 impl Publisher {
@@ -41,6 +46,11 @@ impl Publisher {
             + usize::from(self.segment.is_some())
             + usize::from(self.head.is_some())
             + self.own_head.in_flight()
+    }
+
+    /// Outbox revisions held back because a blob they need is lost.
+    pub const fn deferred(&self) -> usize {
+        self.deferred
     }
 
     /// Harvests finished jobs, and when `start` is set starts the next ones.
@@ -103,18 +113,22 @@ impl Publisher {
     }
 
     /// One batch upload of every outbox blob the remote does not hold yet.
-    fn upload_blobs(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<()> {
+    /// A blob that is neither staged nor recoverable is recorded as lost:
+    /// its revision waits and the rest of the step runs.
+    fn upload_blobs(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
         let mut needed: BTreeSet<Digest> = BTreeSet::new();
+        let mut lost: BTreeSet<Digest> = BTreeSet::new();
         for (_, digest) in ctx.ledger.outbox_blobs()? {
-            let blob = ctx.ledger.blob(digest)?;
-            if !blob.is_some_and(|blob| blob.remote) {
-                ensure!(
-                    blob.is_some_and(|blob| blob.staged) && ctx.paths.staged(&digest).is_file(),
-                    "blob {digest} is neither on the remote nor staged"
-                );
+            if ctx.ledger.blob(digest)?.is_some_and(|blob| blob.remote) {
+                continue;
+            }
+            if blobs::available(ctx, digest)? {
                 needed.insert(digest);
+            } else {
+                lost.insert(digest);
             }
         }
+        self.lost = lost;
         if needed.is_empty() {
             return Ok(());
         }
@@ -137,12 +151,18 @@ impl Publisher {
         }
         let mut chosen = Vec::new();
         let mut mutations = 0;
-        for row in &rows {
+        self.deferred = 0;
+        for (index, row) in rows.iter().enumerate() {
             let mut remote = true;
+            let mut lost = false;
             for digest in by_rev.get(&row.rev).into_iter().flatten() {
                 remote &= ctx.ledger.blob(*digest)?.is_some_and(|blob| blob.remote);
+                lost |= self.lost.contains(digest);
             }
             if !remote {
+                if lost {
+                    self.deferred = rows.len() - index;
+                }
                 break;
             }
             let revision = known(ctx, row.rev)?;

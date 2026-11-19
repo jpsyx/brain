@@ -34,6 +34,30 @@ impl Ledger {
             .optional()?)
     }
 
+    /// Every path whose entry has this digest.
+    pub fn entries_with(&self, sha256: Digest) -> anyhow::Result<Vec<(RelPath, Entry)>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT path, size, mtime_ns, inode FROM entries WHERE sha256 = ?1 ORDER BY path",
+        )?;
+        let rows = statement.query_map([sha256], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Entry {
+                    size: unsigned(row.get(1)?)?,
+                    mtime_ns: row.get(2)?,
+                    inode: unsigned(row.get(3)?)?,
+                    sha256,
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (path, entry) = row?;
+            out.push((RelPath::new(&path)?, entry));
+        }
+        Ok(out)
+    }
+
     pub fn put_entry(&mut self, path: &RelPath, entry: &Entry) -> anyhow::Result<()> {
         put(&self.conn, path, entry)
     }
