@@ -540,11 +540,14 @@ CREATE TABLE blobs (
 ) WITHOUT ROWID;
 
 -- M2
-CREATE TABLE pending (
-  path TEXT PRIMARY KEY, kind TEXT NOT NULL, detail TEXT NOT NULL, since INTEGER NOT NULL
+CREATE TABLE pending (          -- keyed by path and kind: `.` carries several kinds at once
+  path TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, since INTEGER NOT NULL,
+  PRIMARY KEY (path, kind)
 ) WITHOUT ROWID;
 -- kind: unreadable | changing | unsupported | invalid_table | missing_object |
 --       no_exchange | protected | unreadable_revision | delete_guard
+-- path: workspace-relative, `.` for the workspace, `<stream>:<seq>` for a revision.
+-- A row reported again keeps its `since`.
 CREATE TABLE applies (          -- journal of in-flight file replacements
   path TEXT PRIMARY KEY, rev BLOB NOT NULL, install TEXT NOT NULL,
   inode INTEGER NOT NULL,       -- of the install file, to tell after a crash whether the swap happened
@@ -727,6 +730,10 @@ pub struct StepReport {
     pub transfers: Vec<TransferProgress>,   // M2: one entry per running job
     pub settled: bool,               // nothing left to do for the requested work
 }
+// ledger/pending.rs (M2), re-exported from `ledger`
+pub enum PendingKind { Unreadable, Changing, Unsupported, InvalidTable, MissingObject,
+                       NoExchange, Protected, UnreadableRevision, DeleteGuard }
+pub struct PendingRow { pub path: String, pub kind: PendingKind, pub detail: String, pub since: i64 }
 pub struct Engine { /* ledger, remote, adapters, jobs */ }
 impl Engine {
     // M3 adds `adapters`. M1 and M2 code is `open(config, remote, clock)`.

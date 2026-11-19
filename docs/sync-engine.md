@@ -139,6 +139,13 @@ Later milestones append steps and never edit one. Version 1 (M1):
 | `cursors` | Per remote stream: last sequence consumed, head modification time and size |
 | `blobs` | Per digest: length, staged copy exists, known durable on the remote |
 
+Version 2 (M2.1) adds:
+
+| Table | Holds |
+| --- | --- |
+| `pending` | Problems the engine reports instead of failing, keyed by `(path, kind)` with a detail and `since`, the time the problem was first reported. See "Pending rows". |
+| `applies` | The journal of in-flight file replacements, used by the guarded exchange of M2.4 |
+
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
 also stores its owning document path, so per-document queries use an index.
@@ -285,7 +292,10 @@ crypt remote. Both return `None` and print the skip line when `rclone` is not on
 
 Code: `crates/brain-sync/src/engine/` (the facade), `capture/`, `publish/`,
 `discover/`, `resolve.rs` and `materialize/`. An `Engine` is opened with an
-`EngineConfig`, a `Remote` and a `Clock`. `Engine::open` creates the local
+`EngineConfig`, a `Remote` and a `Clock`. Besides the workspace, root, state
+and staging directories, hardware ID and actor, the config carries `excludes`
+(rclone-style patterns) and `max_size` (bytes, or none); `max_delete_percent`
+and `large_threshold` arrive with M2.2 and M2.5. `Engine::open` creates the local
 directories below and refuses a staging directory on another device than the
 workspace root. Table adapters join the signature in M3.
 
@@ -307,11 +317,11 @@ step returns the error; the work starts again on a later step.
 
 | Stage | Reads | Writes |
 | --- | --- | --- |
-| Capture | `Hints`: the hinted paths. `Reconcile`: an `lstat` walk of the root (regular files only, skipping the staging directory and names starting with `.brain-`) plus every file the ledger thinks is on disk. `entries`, `disk`, candidates, `shown`. | Unchanged stat: nothing. Changed stat: clones the file into staging, hashes the clone while streaming, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. One revision per pass, cut at 1,000 mutations, recorded with `record_local`, then the entries. |
+| Capture | `Hints`: the hinted paths. `Reconcile`: a walk of the root (see "Capture policy") plus every file the ledger thinks is on disk and every hint. `entries`, `disk`, candidates, `shown`. | Skipped paths: nothing. Unchanged stat: nothing, and nothing is read. Changed stat: clones the file into staging, hashes the clone while streaming, checks the read was stable, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. A directory at the path, or a file where a parent directory should be, also means the file is gone. One revision per pass, cut at 1,000 mutations, recorded with `record_local`, then the entries. A path it cannot read becomes a `pending` row and the pass goes on. `StepReport::hashed` counts the files read. |
 | Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. One `start_put_objects` job for every outbox blob the remote lacks; when done, `remote = 1`. 2. The leading revisions whose blobs are all remote (at most 5,000 mutations, cut on revision boundaries) get the next sequences: the segment is written to `outgoing/`, then `seq`, `segment` and `next_seq` are recorded in one transaction, then an `Immutable` put starts. 3. Segment done: `own_segments` gains it, the head (64 newest segments) is written and put with `Overwrite`. 4. Head done: the revisions get their stream and sequence and leave the outbox, the outgoing files are deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placed segment resumes after a restart: it is rebuilt from its rows (same sequences, bytes and name) and the local file is rewritten when missing or different. Before its first segment of a session the pump reads its own head; a head ahead of the ledger (rolled back by a power loss or a restored state directory) moves the ledger to a new stream, keeping its replica, so no sequence is reused. A blob that is not staged is staged again from its workspace file when that file's entry still has the digest; otherwise its revision and every later one wait, counted in `StepReport::deferred`, and the rest of the step runs. |
 | Discover | `list("heads")`, `cursors` | One cycle at a time. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction. When every changed head is consumed, its `(mod_time_ms, size)` is stored. A line that fails to decode, a gap, a failed job, or a head whose `last_seq` is below the cursor stops that stream for the cycle and is reported as the step's error once the others finish. |
-| Resolve | `dirty` file targets, candidates, `disk` | Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
-| Materialize | The plans, `entries`, `blobs` | 1. Revalidate: a path whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded. 2. A blob that is not staged is fetched to `<hex>.part`, verified by SHA-256 (a mismatch deletes it and is an error) and staged. 3. Install: clone the staged blob to a temp file in staging, set its mtime from `mtime_ms`, create parents, rename over the path. A `Deleted` winner removes the file, then each parent directory while it is empty, stopping at the root. 4. One transaction: the entry, `disk` the winner's value, `shown` every candidate, clean. The paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
+| Resolve | `dirty` file targets, candidates, `disk` | A target the policy skips (its path, a winner over `max_size`, or a file on disk over it) is made clean without writing. Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
+| Materialize | The plans, `entries`, `blobs` | 1. Revalidate, looking at each ancestor without following a link: a regular file whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded; when capture already reports that file unreadable or unsupported it is left alone, not hinted. A directory, link or special file in the way, a file where a parent directory must go, or another name in the directory that differs only by case is an `unsupported` row; for a deletion, a directory or a blocked path counts as absent. The target stays dirty and is retried on the next step. 2. A blob that is not staged is fetched to `<hex>.part`, verified by SHA-256 (a mismatch deletes it and is an error) and staged. 3. Install: clone the staged blob to a temp file in staging, set its mtime from `mtime_ms`, create parents, rename over the path. A `Deleted` winner removes the file when one is there, then each parent directory while it is empty, stopping at the root. A failed install is an `unreadable` row; the target stays dirty. 4. One transaction: the entry, `disk` the winner's value, `shown` every candidate, clean. The paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
 
 **Store check.** Before the first publish or discover of a session, the
 engine stats `format.json`. Absent: it writes one with an `Immutable` put (and
@@ -337,15 +347,75 @@ returns an error when the timeout passes. It passes discover and a reconcile
 capture on the first pass only and hint captures after that; its report sums
 the steps. Revisions counted in `deferred` do not keep a step from settling.
 
-**Known M1 limits** (for M2):
+### Capture policy
 
-- One bad path stops the whole step: a path component that is not a
-  directory, an unreadable directory, or a directory or symbolic link where a
-  winner's file must go. A directory or link at a winner's path is hinted to
-  capture, which skips it, so the step never settles. M2 records these as
-  `pending` rows.
-- When an install fails, the paths installed earlier in the same step are
-  committed but missing from `StepReport::applied` and the callback.
+Code: `crates/brain-sync/src/capture/{policy,glob,path,scan,stage}.rs`.
+
+**The walk** uses `read_dir` and `DirEntry::file_type`, never follows a
+symbolic link and never leaves the root. A hinted path, or a file the ledger
+thinks is on disk that the walk did not find, is looked at by `lstat`ing each
+ancestor first, so a link in the middle of a path is never followed either.
+
+**Skipped paths**, in this order: the staging directory and anything in it, or
+a component starting with `.brain-`; a path an exclude matches; a file larger
+than `max_size`. A skipped path is never captured, never tombstoned and never
+installed over. A file the ledger knows that becomes skipped stays in `disk`
+and produces no mutation, so excluding a file is not a deletion.
+
+**Exclude patterns** (rclone style, matched by hand in `glob.rs`):
+
+| Syntax | Matches |
+| --- | --- |
+| leading `/` | Anchored at the root. Without it the pattern matches at any depth. |
+| trailing `/` or `/**` | A directory and everything in it |
+| `**/` | Zero or more directories |
+| `**` | Any characters |
+| `*` | Any characters except `/` |
+| `?` | One character except `/` |
+| `{a,b}` | Either alternative. Not nested. |
+| `[...]` | One character of the class; `!` or `^` first negates, `a-z` is a range |
+
+A pattern that matches an ancestor directory matches everything below it. A
+pattern that does not compile (an unclosed `{` or `[`, a `\` escape, a `/`
+inside `[]`) excludes nothing and is reported once, as an `unsupported` row for
+the path `.`, when the engine opens.
+
+**Stable read.** The `lstat` taken before the clone and the one taken after
+the hash must agree on device, inode, size, modification time and change
+time, and the clone must hold the whole size. Otherwise the clone is
+discarded, the path is reported `changing` and hinted again, so the next step
+reads it once more.
+
+**Case collisions.** Two names in one directory that are equal under
+`to_lowercase` are both `unsupported` and nothing at or below them is captured.
+Before installing, materialize lists the target's directory (once per step)
+and refuses a target whose directory holds a different name equal to it under
+`to_lowercase`.
+
+### Pending rows
+
+Code: `crates/brain-sync/src/ledger/pending.rs`. `Engine::pending()` lists
+every row, by path and kind, for status. A path is workspace-relative, `.` for
+the workspace as a whole, or `<stream>:<seq>` for a revision (M2.6). A row
+that is reported again keeps its `since`.
+
+| Kind | Reported by | When | Cleared |
+| --- | --- | --- | --- |
+| `unreadable` | Capture, materialize | Listing a directory, `lstat`, opening or reading a file failed; an install failed | Capture reads the path cleanly, or materialize installs it |
+| `changing` | Capture | The file changed while it was read | The next clean capture of the path |
+| `unsupported` | Capture, materialize, open | A symbolic link or special file at the path or an ancestor, a name that is not UTF-8, a name that differs from another only by case, something in a winner's way; for `.`, refused exclude patterns | As `unreadable`; `.` when the engine opens with valid patterns |
+
+A reconcile pass replaces every capture-kind row except `.`'s with what it
+found; a hinted pass clears the rows of the paths it found clean. Problems
+never stop a step or keep `run_until_settled` from settling: a target with a
+row stays dirty and is retried cheaply on each step. The other kinds of the
+schema (`invalid_table`, `missing_object`, `no_exchange`, `protected`,
+`unreadable_revision`, `delete_guard`) arrive with the units that report them.
+
+**Known limits** (for later M2 units):
+
+- A root that cannot be listed is still an error for the step. M2.2 records
+  it as an `unreadable` row for `.` and emits no tombstones.
 - A foreign segment that does not decode fails its stream on every cycle, so
   first contact never completes and capture never runs. M2.6 records it as
   an unreadable revision and moves on.

@@ -1,7 +1,7 @@
 //! Whether a blob the outbox needs can still be uploaded: a staged copy
 //! exists, or the workspace file it was captured from still holds it.
 
-use crate::capture::{Stat, lstat, stage};
+use crate::capture::{Staged, Stat, lstat, stage};
 use crate::engine::Ctx;
 use crate::ledger::Blob;
 use crate::model::Digest;
@@ -16,13 +16,13 @@ pub(super) fn available(ctx: &mut Ctx<'_>, digest: Digest) -> anyhow::Result<boo
     }
     for (path, entry) in ctx.ledger.entries_with(digest)? {
         let full = path.under(&ctx.paths.root);
-        let Some(meta) = lstat(&full)? else {
+        let Ok(Some(meta)) = lstat(&full) else {
             continue;
         };
         if !meta.is_file() || !Stat::of(&meta).matches(&entry) {
             continue;
         }
-        if let Some((staged, len)) = stage(ctx.paths, &full)? {
+        if let Staged::Done(staged, len) = stage(ctx.paths, &full, &meta, None)? {
             if staged == digest {
                 ctx.ledger.put_blob(
                     digest,

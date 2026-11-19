@@ -3,7 +3,9 @@
 use serde_json::json;
 
 use super::{fresh, text};
-use crate::ledger::{Blob, Cursor, Entry};
+use std::collections::BTreeMap;
+
+use crate::ledger::{Blob, Cursor, Entry, PendingKind, PendingRow};
 use crate::model::{Digest, RelPath, StreamId, revision_id};
 use crate::testing::{edit, file, replica, revision};
 
@@ -54,4 +56,91 @@ fn entries_cursors_and_blobs_round_trip() {
     assert_eq!(ledger.blob(digest).unwrap(), None);
     ledger.put_blob(digest, &blob).unwrap();
     assert_eq!(ledger.blob(digest).unwrap(), Some(blob));
+}
+
+#[test]
+fn pending_rows_keep_their_start_and_clear_by_kind() {
+    let (_dir, mut ledger) = fresh();
+    ledger
+        .set_pending("a.md", PendingKind::Unreadable, "denied", 10)
+        .unwrap();
+    ledger
+        .set_pending("a.md", PendingKind::Unreadable, "still denied", 20)
+        .unwrap();
+    ledger
+        .set_pending(".", PendingKind::Unsupported, "bad pattern", 30)
+        .unwrap();
+    assert_eq!(
+        ledger.pending().unwrap(),
+        vec![
+            PendingRow {
+                path: ".".into(),
+                kind: PendingKind::Unsupported,
+                detail: "bad pattern".into(),
+                since: 30,
+            },
+            PendingRow {
+                path: "a.md".into(),
+                kind: PendingKind::Unreadable,
+                detail: "still denied".into(),
+                since: 10,
+            },
+        ]
+    );
+    ledger
+        .clear_pending("a.md", &[PendingKind::Changing])
+        .unwrap();
+    assert_eq!(ledger.pending().unwrap().len(), 2);
+    ledger
+        .clear_pending("a.md", &[PendingKind::Unreadable])
+        .unwrap();
+    assert_eq!(ledger.pending().unwrap().len(), 1);
+}
+
+#[test]
+fn replacing_pending_rows_keeps_the_root_and_other_kinds() {
+    let (_dir, mut ledger) = fresh();
+    ledger
+        .set_pending(".", PendingKind::Unsupported, "bad pattern", 1)
+        .unwrap();
+    ledger
+        .set_pending("old.md", PendingKind::Unreadable, "denied", 1)
+        .unwrap();
+    ledger
+        .set_pending("kept.md", PendingKind::Changing, "changed", 1)
+        .unwrap();
+    ledger
+        .set_pending("gone", PendingKind::MissingObject, "absent", 1)
+        .unwrap();
+    let found = BTreeMap::from([
+        (
+            ("kept.md".to_owned(), PendingKind::Changing),
+            "changed again".to_owned(),
+        ),
+        (
+            ("new.md".to_owned(), PendingKind::Unsupported),
+            "a symbolic link".to_owned(),
+        ),
+    ]);
+    let kinds = [
+        PendingKind::Unreadable,
+        PendingKind::Changing,
+        PendingKind::Unsupported,
+    ];
+    ledger.replace_pending(&kinds, &found, 5).unwrap();
+    let rows: Vec<(String, PendingKind, i64)> = ledger
+        .pending()
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.path, row.kind, row.since))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (".".into(), PendingKind::Unsupported, 1),
+            ("gone".into(), PendingKind::MissingObject, 1),
+            ("kept.md".into(), PendingKind::Changing, 1),
+            ("new.md".into(), PendingKind::Unsupported, 5),
+        ]
+    );
 }

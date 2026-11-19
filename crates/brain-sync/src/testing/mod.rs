@@ -6,12 +6,25 @@ pub mod oracle;
 pub mod rng;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Target, Value, seal};
 
 pub use clock::ManualClock;
 pub use memory::{Counts, MemoryRemote};
 pub use rng::Rng;
+
+/// A callback given a workspace path.
+pub type PathHook = Box<dyn FnMut(&Path) + Send>;
+
+/// Callbacks that let a test act in the middle of an engine step (plan M2,
+/// "Test hooks"). Later units add their points.
+#[derive(Default)]
+pub struct Hooks {
+    /// Runs on the workspace file after capture cloned it and before it
+    /// checks that the file did not change meanwhile.
+    pub after_clone: Option<PathHook>,
+}
 
 /// A fixed replica id whose last byte is `n`, so replicas sort by `n`.
 #[must_use]

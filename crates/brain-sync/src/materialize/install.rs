@@ -1,6 +1,7 @@
 //! Installing one winner: a blob is cloned from staging, given its
-//! modification time and renamed over the path. A deletion removes the file
-//! and then every parent directory that became empty, up to the root.
+//! modification time and renamed over the path. A deletion removes the file,
+//! when one is there, and then every parent directory that became empty, up
+//! to the root.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -14,7 +15,8 @@ use crate::model::Value;
 use crate::publish::remove_if_present;
 use crate::resolve::Plan;
 
-pub(super) fn install(ctx: &mut Ctx<'_>, plan: &Plan) -> anyhow::Result<()> {
+/// Installs the plan's winner. `present` when a regular file is at the path.
+pub(super) fn install(ctx: &mut Ctx<'_>, plan: &Plan, present: bool) -> anyhow::Result<()> {
     let full = plan.path.under(&ctx.paths.root);
     match &plan.winner.value {
         Value::Blob { sha256, .. } => {
@@ -45,8 +47,10 @@ pub(super) fn install(ctx: &mut Ctx<'_>, plan: &Plan) -> anyhow::Result<()> {
                 .materialized_file(&plan.path, &plan.winner.value, Some(&entry))
         }
         Value::Deleted => {
-            remove_if_present(&full)?;
-            prune(&ctx.paths.root, &full);
+            if present {
+                remove_if_present(&full)?;
+                prune(&ctx.paths.root, &full);
+            }
             ctx.ledger
                 .materialized_file(&plan.path, &Value::Deleted, None)
         }

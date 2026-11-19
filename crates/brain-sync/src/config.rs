@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{Digest, WorkspaceId};
 
-/// One workspace on one machine. The M2 fields of contract 5.8 (`excludes`,
-/// `max_size`, `max_delete_percent`, `large_threshold`) arrive with M2.
+/// One workspace on one machine. `max_delete_percent` and `large_threshold`
+/// of contract 5.8 arrive with M2.2 and M2.5.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
     pub workspace: WorkspaceId,
@@ -20,13 +20,16 @@ pub struct EngineConfig {
     pub hardware: String,
     /// The Brain user ID written on every revision.
     pub actor: String,
+    /// rclone-style patterns of paths never captured or installed.
+    pub excludes: Vec<String>,
+    /// Files larger than this many bytes are never captured or installed.
+    pub max_size: Option<u64>,
 }
 
 /// The local paths of contract 5.8.
 #[derive(Clone, Debug)]
 pub(crate) struct Paths {
     pub root: PathBuf,
-    pub staging: PathBuf,
     /// `<state_dir>/outgoing/`: segment and head files being uploaded.
     pub outgoing: PathBuf,
     /// `<state_dir>/incoming/`: head, segment and format files being downloaded.
@@ -44,7 +47,6 @@ impl Paths {
     pub fn new(config: &EngineConfig) -> Self {
         Self {
             root: config.root.clone(),
-            staging: config.staging_dir.clone(),
             outgoing: config.state_dir.join("outgoing"),
             incoming: config.state_dir.join("incoming"),
             objects: config.staging_dir.join("objects"),

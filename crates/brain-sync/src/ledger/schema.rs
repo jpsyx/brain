@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 1] = [m1];
+const STEPS: [Step; 2] = [m1, m2];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -105,6 +105,23 @@ fn m1(tx: &Transaction<'_>) -> rusqlite::Result<()> {
            sha256 BLOB PRIMARY KEY, len INTEGER NOT NULL,
            staged INTEGER NOT NULL,
            remote INTEGER NOT NULL
+         ) WITHOUT ROWID;",
+    )
+}
+
+/// M2: per-path problems (keyed by path and kind, so the workspace row `.`
+/// can carry several kinds at once) and the journal of file replacements.
+fn m2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE pending (
+           path TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, since INTEGER NOT NULL,
+           PRIMARY KEY (path, kind)
+         ) WITHOUT ROWID;
+
+         CREATE TABLE applies (
+           path TEXT PRIMARY KEY, rev BLOB NOT NULL, install TEXT NOT NULL,
+           inode INTEGER NOT NULL,
+           state TEXT NOT NULL, started INTEGER NOT NULL
          ) WITHOUT ROWID;",
     )
 }

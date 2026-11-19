@@ -11,6 +11,7 @@ mod entries;
 mod history;
 mod local;
 mod outbox;
+mod pending;
 mod publish;
 mod registers;
 mod schema;
@@ -30,6 +31,7 @@ pub use blobs::Blob;
 pub use cursors::Cursor;
 pub use entries::Entry;
 pub use outbox::OutboxRow;
+pub use pending::{PendingKind, PendingRow, Problems};
 pub use publish::OwnSegment;
 
 /// The database file inside the state directory.

@@ -35,12 +35,14 @@ impl Work {
     }
 }
 
-/// What one step, or one `run_until_settled`, did. `hashed` and `transfers`
-/// of contract 5.8 arrive with M2.
+/// What one step, or one `run_until_settled`, did. `transfers` of contract
+/// 5.8 arrives with M2.5.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StepReport {
     /// Revisions recorded by capture.
     pub captured: usize,
+    /// Workspace files whose content capture read.
+    pub hashed: usize,
     /// Revisions made durable on the remote.
     pub published: usize,
     /// Remote revisions inserted into the ledger.

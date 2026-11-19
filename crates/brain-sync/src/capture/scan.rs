@@ -1,77 +1,176 @@
-//! The reconcile walk: every regular file under the root, by `lstat`.
+//! The reconcile walk: every regular file under the root, by `read_dir` and
+//! `DirEntry::file_type`. It never follows a symbolic link, never leaves the
+//! root, and turns each bad entry into a problem instead of failing.
 
-use std::collections::BTreeSet;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, Metadata};
 use std::path::Path;
 
 use anyhow::Context;
 
+use super::policy::{Policy, case_collisions};
+use crate::ledger::{PendingKind, Problems};
 use crate::model::RelPath;
 
-/// Names starting with this are Brain's own and never captured.
-const OWN_PREFIX: &str = ".brain-";
-
-/// Every regular file under `root`. Skips `staging` and any file or
-/// directory whose name starts with `.brain-`. Symbolic links are not
-/// followed, and paths that are not valid UTF-8 are skipped.
-pub(crate) fn scan(root: &Path, staging: &Path) -> anyhow::Result<BTreeSet<RelPath>> {
-    let mut out = BTreeSet::new();
-    walk(root, root, staging, &mut out)?;
-    Ok(out)
+/// What one walk found.
+#[derive(Debug, Default)]
+pub(crate) struct Walk {
+    /// Regular files that are not skipped, with their `lstat`.
+    pub files: BTreeMap<RelPath, Metadata>,
+    pub problems: Problems,
+    /// Paths reported as problems: nothing at or below them is captured or
+    /// tombstoned by this pass.
+    blocked: BTreeSet<String>,
 }
 
-fn walk(
-    root: &Path,
-    dir: &Path,
-    staging: &Path,
-    out: &mut BTreeSet<RelPath>,
-) -> anyhow::Result<()> {
-    let entries = fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| format!("listing {}", dir.display()))?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_none_or(|name| name.starts_with(OWN_PREFIX))
-        {
-            continue;
+impl Walk {
+    /// True when `path` or one of its ancestors was reported as a problem.
+    pub fn blocks(&self, path: &RelPath) -> bool {
+        let text = path.as_str();
+        self.blocked.contains(text)
+            || text
+                .match_indices('/')
+                .any(|(index, _)| self.blocked.contains(&text[..index]))
+    }
+
+    fn problem(&mut self, path: String, kind: PendingKind, detail: String) {
+        self.blocked.insert(path.clone());
+        self.problems.insert((path, kind), detail);
+    }
+}
+
+/// Walks `root`. Only a root that cannot be listed is an error.
+pub(crate) fn walk(root: &Path, policy: &Policy) -> anyhow::Result<Walk> {
+    let mut out = Walk::default();
+    let mut pending = vec![String::new()];
+    while let Some(prefix) = pending.pop() {
+        let entries = match fs::read_dir(root.join(&prefix)) {
+            Ok(entries) => entries,
+            Err(error) if prefix.is_empty() => {
+                return Err(error).with_context(|| format!("listing {}", root.display()));
+            }
+            Err(error) => {
+                out.problem(
+                    dir_key(&prefix),
+                    PendingKind::Unreadable,
+                    format!("listing: {error}"),
+                );
+                continue;
+            }
+        };
+        let mut listed = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => listed.push(entry),
+                Err(error) => {
+                    out.problem(
+                        dir_key(&prefix),
+                        PendingKind::Unreadable,
+                        format!("listing: {error}"),
+                    );
+                    break;
+                }
+            }
         }
-        let path = entry.path();
-        if path == staging {
-            continue;
-        }
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            walk(root, &path, staging, out)?;
-        } else if kind.is_file() {
-            let relative = path.strip_prefix(root)?.to_str().map(RelPath::new);
-            if let Some(Ok(relative)) = relative {
-                out.insert(relative);
+        let names: Vec<Option<String>> = listed
+            .iter()
+            .map(|entry| entry.file_name().to_str().map(str::to_owned))
+            .collect();
+        let colliding = case_collisions(names.iter().flatten().map(String::as_str));
+        for (entry, name) in listed.into_iter().zip(names) {
+            let Some(name) = name else {
+                let lossy = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                out.problem(
+                    lossy,
+                    PendingKind::Unsupported,
+                    "a name that is not UTF-8".to_owned(),
+                );
+                continue;
+            };
+            let text = format!("{prefix}{name}");
+            let Ok(path) = RelPath::new(&text) else {
+                out.problem(
+                    text,
+                    PendingKind::Unsupported,
+                    "a name that is not a valid path".to_owned(),
+                );
+                continue;
+            };
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    out.problem(text, PendingKind::Unreadable, format!("stat: {error}"));
+                    continue;
+                }
+            };
+            if policy.skips(&path, kind.is_dir()) {
+                continue;
+            }
+            if colliding.contains(&name) {
+                out.problem(
+                    text,
+                    PendingKind::Unsupported,
+                    "another name in its directory differs only by case".to_owned(),
+                );
+            } else if kind.is_dir() {
+                pending.push(format!("{text}/"));
+            } else if kind.is_file() {
+                match entry.metadata() {
+                    Ok(meta) if policy.too_large(meta.len()) => {}
+                    Ok(meta) => {
+                        out.files.insert(path, meta);
+                    }
+                    Err(error) => {
+                        out.problem(text, PendingKind::Unreadable, format!("stat: {error}"));
+                    }
+                }
+            } else if kind.is_symlink() {
+                out.problem(text, PendingKind::Unsupported, "a symbolic link".to_owned());
+            } else {
+                out.problem(text, PendingKind::Unsupported, "a special file".to_owned());
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
-/// True when capture never looks at `path`.
-pub(crate) fn ignored(path: &RelPath, root: &Path, staging: &Path) -> bool {
-    path.as_str()
-        .split('/')
-        .any(|component| component.starts_with(OWN_PREFIX))
-        || path.under(root).starts_with(staging)
+/// The pending path of the directory whose entries start with `prefix`.
+fn dir_key(prefix: &str) -> String {
+    prefix
+        .strip_suffix('/')
+        .map_or_else(|| ".".to_owned(), str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::config::EngineConfig;
+    use crate::model::WorkspaceId;
+
+    fn policy(root: &Path) -> Policy {
+        Policy::new(&EngineConfig {
+            workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
+            root: root.to_path_buf(),
+            state_dir: PathBuf::from("/state"),
+            staging_dir: root.join("stage"),
+            hardware: "hw".to_owned(),
+            actor: "member".to_owned(),
+            excludes: vec!["*.tmp".to_owned()],
+            max_size: None,
+        })
+    }
 
     #[test]
-    fn the_walk_skips_staging_and_brain_names() {
+    fn the_walk_skips_staging_brain_names_and_excludes_and_reports_links() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for path in [
             "a.md",
             "deep/b.md",
+            "deep/c.tmp",
             ".brain-sync-staging/x",
             "deep/.brain-tmp",
             "stage/blob",
@@ -80,27 +179,16 @@ mod tests {
             fs::create_dir_all(full.parent().unwrap()).unwrap();
             fs::write(full, "x").unwrap();
         }
-        let found: Vec<String> = scan(root, &root.join("stage"))
-            .unwrap()
-            .into_iter()
-            .map(String::from)
-            .collect();
+        symlink(root.join("deep"), root.join("link")).unwrap();
+        let walk = walk(root, &policy(root)).unwrap();
+        let found: Vec<&str> = walk.files.keys().map(RelPath::as_str).collect();
         assert_eq!(found, vec!["a.md", "deep/b.md"]);
-        let staging = root.join("stage");
-        assert!(ignored(
-            &RelPath::new("stage/blob").unwrap(),
-            root,
-            &staging
-        ));
-        assert!(ignored(
-            &RelPath::new("deep/.brain-tmp").unwrap(),
-            root,
-            &staging
-        ));
-        assert!(!ignored(
-            &RelPath::new("deep/b.md").unwrap(),
-            root,
-            &staging
-        ));
+        let problems: Vec<&(String, PendingKind)> = walk.problems.keys().collect();
+        assert_eq!(
+            problems,
+            vec![&("link".to_owned(), PendingKind::Unsupported)]
+        );
+        assert!(walk.blocks(&RelPath::new("link/b.md").unwrap()));
+        assert!(!walk.blocks(&RelPath::new("linked.md").unwrap()));
     }
 }

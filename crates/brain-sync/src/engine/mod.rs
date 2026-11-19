@@ -16,16 +16,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
-use crate::capture::{self, Scope};
+use crate::capture::{self, Policy, Scope};
 use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
 use crate::discover::Discoverer;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, PendingKind, PendingRow};
 use crate::materialize::Materializer;
 use crate::model::{RelPath, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
 use crate::resolve;
+use crate::testing::Hooks;
 use store::StoreCheck;
 
 pub use work::{Capture, StepReport, Work};
@@ -36,6 +37,8 @@ pub(crate) struct Ctx<'a> {
     pub remote: &'a dyn Remote,
     pub clock: &'a dyn Clock,
     pub paths: &'a Paths,
+    pub policy: &'a Policy,
+    pub hooks: &'a mut Hooks,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -45,6 +48,7 @@ pub struct Engine {
     workspace: WorkspaceId,
     actor: String,
     paths: Paths,
+    policy: Policy,
     ledger: Ledger,
     remote: Box<dyn Remote>,
     clock: Box<dyn Clock>,
@@ -58,6 +62,7 @@ pub struct Engine {
     discoverer: Discoverer,
     materializer: Materializer,
     on_applied: Option<AppliedCallback>,
+    hooks: Hooks,
 }
 
 impl Engine {
@@ -91,11 +96,18 @@ impl Engine {
                 config.root.display()
             );
         }
-        let ledger = Ledger::open(&config.state_dir, config.workspace, &config.hardware)?;
+        let mut ledger = Ledger::open(&config.state_dir, config.workspace, &config.hardware)?;
+        let policy = Policy::new(&config);
+        // A refused exclude pattern is one row for the whole workspace.
+        match policy.invalid() {
+            Some(why) => ledger.set_pending(".", PendingKind::Unsupported, &why, clock.now_ms())?,
+            None => ledger.clear_pending(".", &[PendingKind::Unsupported])?,
+        }
         Ok(Self {
             workspace: config.workspace,
             actor: config.actor,
             paths,
+            policy,
             ledger,
             remote,
             clock,
@@ -107,6 +119,7 @@ impl Engine {
             discoverer: Discoverer::default(),
             materializer: Materializer::default(),
             on_applied: None,
+            hooks: Hooks::default(),
         })
     }
 
@@ -120,6 +133,16 @@ impl Engine {
     pub fn hint(&mut self, paths: &[RelPath]) -> anyhow::Result<()> {
         self.hints.extend(paths.iter().cloned());
         Ok(())
+    }
+
+    /// Every problem the engine reports per path, for status.
+    pub fn pending(&self) -> anyhow::Result<Vec<PendingRow>> {
+        self.ledger.pending()
+    }
+
+    #[doc(hidden)]
+    pub fn set_test_hooks(&mut self, hooks: Hooks) {
+        self.hooks = hooks;
     }
 
     /// Called once per step with every path that step installed or removed.
@@ -152,6 +175,8 @@ impl Engine {
             remote: self.remote.as_ref(),
             clock: self.clock.as_ref(),
             paths: &self.paths,
+            policy: &self.policy,
+            hooks: &mut self.hooks,
         };
         let ready = if remote_work {
             self.store.poll(&ctx, self.workspace)?
@@ -168,9 +193,12 @@ impl Engine {
             Some(Scope::Paths(&self.hints))
         };
         if let Some(scope) = scope.filter(|_| contacted && work.capture != Capture::None) {
-            report.captured = capture::run(&mut ctx, &self.actor, &scope)?;
+            let pass = capture::run(&mut ctx, &self.actor, &scope)?;
+            report.captured = pass.recorded;
+            report.hashed = pass.hashed;
             self.want_reconcile = false;
             self.hints.clear();
+            self.hints.extend(pass.retry);
         }
 
         if ready {
@@ -186,7 +214,7 @@ impl Engine {
             }
         }
 
-        let plans = resolve::plans(ctx.ledger, &ctx.paths.root)?;
+        let plans = resolve::plans(ctx.ledger, &ctx.paths.root, ctx.policy)?;
         if ready {
             let done = self.materializer.pump(&mut ctx, &plans, work.materialize)?;
             report.applied = done.applied;
@@ -232,6 +260,7 @@ impl Engine {
         loop {
             let report = self.step(&pass)?;
             total.captured += report.captured;
+            total.hashed += report.hashed;
             total.published += report.published;
             total.discovered += report.discovered;
             total.applied.extend(report.applied);

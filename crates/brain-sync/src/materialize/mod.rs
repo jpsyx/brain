@@ -2,9 +2,15 @@
 //! winner's blob, revalidate the path against the index, install, and record
 //! it in one transaction.
 //!
-//! This is M1's version: install is a plain rename. M2 replaces it with the
-//! guarded exchange.
+//! A path that cannot be installed (a directory, link or special file in the
+//! way, a name that differs from another only by case, an install that
+//! fails) becomes a `pending` row; its target stays dirty and is retried on
+//! the next step, without holding the step back.
+//!
+//! Install is still a plain rename. M2.4 replaces it with the guarded
+//! exchange.
 
+mod cases;
 mod install;
 
 use std::collections::BTreeMap;
@@ -12,12 +18,12 @@ use std::fs;
 
 use anyhow::bail;
 
-use crate::capture::{Stat, hash_file, lstat, place};
+use crate::capture::{CAPTURE_KINDS, Observed, Stat, hash_file, observe, place};
 use crate::config::Paths;
 use crate::engine::Ctx;
 use crate::job::finished;
 use crate::layout;
-use crate::ledger::Blob;
+use crate::ledger::{Blob, PendingKind};
 use crate::model::{Digest, RelPath, Value};
 use crate::publish::remove_if_present;
 use crate::remote::JobId;
@@ -56,11 +62,21 @@ impl Materializer {
         if !install {
             return Ok(done);
         }
+        let now = ctx.clock.now_ms();
+        let mut names = cases::Listings::default();
         for plan in plans {
-            if !unchanged(ctx, &plan.path)? {
-                done.hints.push(plan.path.clone());
-                continue;
-            }
+            let present = match check(ctx, plan, &mut names)? {
+                Check::Install { present } => present,
+                Check::Hint => {
+                    done.hints.push(plan.path.clone());
+                    continue;
+                }
+                Check::Wait => continue,
+                Check::Problem { path, kind, detail } => {
+                    ctx.ledger.set_pending(&path, kind, &detail, now)?;
+                    continue;
+                }
+            };
             if let Value::Blob { sha256, .. } = &plan.winner.value {
                 if !staged(ctx, sha256)? {
                     if !self.downloads.contains_key(sha256) {
@@ -71,8 +87,23 @@ impl Materializer {
                     continue;
                 }
             }
-            install::install(ctx, plan)?;
-            done.applied.push(plan.path.clone());
+            match install::install(ctx, plan, present) {
+                Ok(()) => {
+                    ctx.ledger
+                        .clear_pending(plan.path.as_str(), &CAPTURE_KINDS)?;
+                    names.added(&ctx.paths.root, &plan.path);
+                    done.applied.push(plan.path.clone());
+                }
+                Err(error) => {
+                    let detail = format!("{error:#}");
+                    ctx.ledger.set_pending(
+                        plan.path.as_str(),
+                        PendingKind::Unreadable,
+                        &detail,
+                        now,
+                    )?;
+                }
+            }
         }
         Ok(done)
     }
@@ -128,13 +159,84 @@ fn staged(ctx: &Ctx<'_>, digest: &Digest) -> anyhow::Result<bool> {
         && fs::metadata(ctx.paths.staged(digest)).is_ok_and(|meta| meta.is_file()))
 }
 
-/// True when the path is as capture last saw it: absent with no entry, or a
-/// regular file whose stat fields match its entry.
-fn unchanged(ctx: &Ctx<'_>, path: &RelPath) -> anyhow::Result<bool> {
+/// What to do with one plan before its blob is fetched.
+enum Check {
+    /// The path is as capture last saw it. `present` when a file is there.
+    Install { present: bool },
+    /// The path changed since capture last saw it: capture it first.
+    Hint,
+    /// The path changed, but capture already reports it cannot read it.
+    Wait,
+    Problem {
+        path: String,
+        kind: PendingKind,
+        detail: String,
+    },
+}
+
+/// Revalidates the plan's path against the index, without following a
+/// link: absent with no entry, or a regular file whose stat matches its
+/// entry. For a deletion, a directory or a blocked path counts as absent.
+fn check(ctx: &Ctx<'_>, plan: &Plan, names: &mut cases::Listings) -> anyhow::Result<Check> {
+    let root = &ctx.paths.root;
+    let path = &plan.path;
+    let problem = |at: &str, kind, detail: String| {
+        Ok(Check::Problem {
+            path: at.to_owned(),
+            kind,
+            detail,
+        })
+    };
+    let deleting = plan.winner.value == Value::Deleted;
+    let seen = observe(root, path);
+    let present = match seen {
+        Observed::File(meta) => Some(meta),
+        Observed::Absent => None,
+        Observed::Dir | Observed::Blocked { .. } if deleting => None,
+        Observed::Dir => {
+            return problem(
+                path.as_str(),
+                PendingKind::Unsupported,
+                "a directory is where this file goes".to_owned(),
+            );
+        }
+        Observed::Blocked { at } => {
+            return problem(
+                path.as_str(),
+                PendingKind::Unsupported,
+                format!("{at} is a file, not a directory"),
+            );
+        }
+        Observed::Unsupported { at, detail } => {
+            return problem(at.as_str(), PendingKind::Unsupported, detail);
+        }
+        Observed::Unreadable(detail) => {
+            return problem(path.as_str(), PendingKind::Unreadable, detail);
+        }
+    };
+    if let Some(other) = names.alias(root, path) {
+        return problem(
+            path.as_str(),
+            PendingKind::Unsupported,
+            format!("{other} in the same directory differs from it only by case"),
+        );
+    }
     let entry = ctx.ledger.entry(path)?;
-    Ok(match (lstat(&path.under(&ctx.paths.root))?, entry) {
-        (None, None) => true,
-        (Some(meta), Some(entry)) => meta.is_file() && Stat::of(&meta).matches(&entry),
-        _ => false,
+    Ok(match (present, entry) {
+        (None, None) => Check::Install { present: false },
+        (Some(meta), Some(entry)) if Stat::of(&meta).matches(&entry) => {
+            Check::Install { present: true }
+        }
+        (Some(_), _) if unreadable(ctx, path)? => Check::Wait,
+        _ => Check::Hint,
     })
+}
+
+/// True when capture reports the path as unreadable or unsupported.
+fn unreadable(ctx: &Ctx<'_>, path: &RelPath) -> anyhow::Result<bool> {
+    Ok(ctx
+        .ledger
+        .pending_at(path.as_str())?
+        .iter()
+        .any(|kind| matches!(kind, PendingKind::Unreadable | PendingKind::Unsupported)))
 }

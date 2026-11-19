@@ -45,13 +45,26 @@ pub fn config(dir: &Path, workspace: WorkspaceId, hardware: &str) -> EngineConfi
         staging_dir: dir.join("staging"),
         hardware: hardware.to_owned(),
         actor: "member".to_owned(),
+        excludes: Vec::new(),
+        max_size: None,
     }
 }
 
 impl Replica {
     pub fn new(remote: Box<dyn Remote>, workspace: WorkspaceId, hardware: &str) -> Self {
+        Self::with_config(remote, workspace, hardware, |_| {})
+    }
+
+    /// A replica whose configuration `edit` adjusts before the engine opens.
+    pub fn with_config(
+        remote: Box<dyn Remote>,
+        workspace: WorkspaceId,
+        hardware: &str,
+        edit: impl FnOnce(&mut EngineConfig),
+    ) -> Self {
         let dir = tempfile::tempdir().expect("a replica directory");
-        let config = config(dir.path(), workspace, hardware);
+        let mut config = config(dir.path(), workspace, hardware);
+        edit(&mut config);
         fs::create_dir_all(&config.root).expect("create the workspace root");
         let clock = ManualClock::new(NOW_MS);
         let engine =
@@ -69,6 +82,13 @@ impl Replica {
     pub fn reopen(&mut self, remote: Box<dyn Remote>) {
         self.engine = Engine::open(self.config.clone(), remote, Box::new(self.clock.clone()))
             .expect("reopen the engine");
+    }
+
+    /// Reopens the engine with its configuration adjusted by `edit`, as a
+    /// restart after a settings change would.
+    pub fn reopen_with(&mut self, remote: Box<dyn Remote>, edit: impl FnOnce(&mut EngineConfig)) {
+        edit(&mut self.config);
+        self.reopen(remote);
     }
 
     /// Closes the engine, runs `edit` on its state directory, then opens a

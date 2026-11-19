@@ -1,5 +1,6 @@
 //! Staging a file's content as a blob: clone it into the staging directory,
-//! hash the clone while streaming, move it to `objects/<aa>/<hex>`.
+//! hash the clone while streaming, check the file did not change meanwhile,
+//! move the clone to `objects/<aa>/<hex>`.
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
@@ -25,10 +26,7 @@ impl Stat {
     pub fn of(meta: &Metadata) -> Self {
         Self {
             size: meta.len(),
-            mtime_ns: meta
-                .mtime()
-                .saturating_mul(1_000_000_000)
-                .saturating_add(meta.mtime_nsec()),
+            mtime_ns: nanos(meta.mtime(), meta.mtime_nsec()),
             inode: meta.ino(),
         }
     }
@@ -91,19 +89,135 @@ pub(crate) fn place(paths: &Paths, file: &Path, digest: &Digest) -> anyhow::Resu
     fs::rename(file, &dest).with_context(|| format!("staging {}", dest.display()))
 }
 
-/// Stages the content of `src`. `None` when the file vanished first.
-pub(crate) fn stage(paths: &Paths, src: &Path) -> anyhow::Result<Option<(Digest, u64)>> {
+/// What staging one workspace file came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Staged {
+    Done(Digest, u64),
+    /// The file was gone before it could be cloned.
+    Vanished,
+    /// The file changed between the `lstat` before the clone and the one
+    /// after the hash. The clone was discarded.
+    Changing,
+    /// Opening or reading the file failed.
+    Unreadable(String),
+}
+
+/// The fields a stable read compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fingerprint {
+    pub dev: u64,
+    pub inode: u64,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+}
+
+impl Fingerprint {
+    pub fn of(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            inode: meta.ino(),
+            size: meta.len(),
+            mtime_ns: nanos(meta.mtime(), meta.mtime_nsec()),
+            ctime_ns: nanos(meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+const fn nanos(seconds: i64, nanos: i64) -> i64 {
+    seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
+}
+
+/// True when a file read between `before` and `after` was read whole and
+/// unchanged: device, inode, size, modification and change times agree, and
+/// the bytes read are the size.
+pub(crate) fn stable(before: &Fingerprint, after: &Fingerprint, read: u64) -> bool {
+    before == after && read == before.size
+}
+
+/// A callback run on the source after it was cloned (`testing::Hooks`).
+pub(crate) type AfterClone<'a> = Option<&'a mut (dyn FnMut(&Path) + Send + 'static)>;
+
+/// Stages the content of `src`, whose `lstat` before reading is `before`.
+/// Only a failure in the staging directory itself is an error.
+pub(crate) fn stage(
+    paths: &Paths,
+    src: &Path,
+    before: &Metadata,
+    after_clone: AfterClone<'_>,
+) -> anyhow::Result<Staged> {
     let clone = paths.scratch_file("capture");
     match fs::copy(src, &clone) {
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("copying {}", src.display())),
+        Err(error) => {
+            let _ = fs::remove_file(&clone);
+            return Ok(if error.kind() == io::ErrorKind::NotFound {
+                Staged::Vanished
+            } else {
+                Staged::Unreadable(format!("reading: {error}"))
+            });
+        }
     }
-    let staged = hash_file(&clone)
-        .with_context(|| format!("hashing {}", clone.display()))
-        .and_then(|(digest, len)| place(paths, &clone, &digest).map(|()| (digest, len)));
-    if staged.is_err() {
+    if let Some(hook) = after_clone {
+        hook(src);
+    }
+    let hashed = hash_file(&clone).with_context(|| format!("hashing {}", clone.display()));
+    let (digest, len) = match hashed {
+        Ok(hashed) => hashed,
+        Err(error) => {
+            let _ = fs::remove_file(&clone);
+            return Err(error);
+        }
+    };
+    let unchanged = fs::symlink_metadata(src)
+        .is_ok_and(|after| stable(&Fingerprint::of(before), &Fingerprint::of(&after), len));
+    if !unchanged {
+        fs::remove_file(&clone)?;
+        return Ok(Staged::Changing);
+    }
+    if let Err(error) = place(paths, &clone, &digest) {
         let _ = fs::remove_file(&clone);
+        return Err(error);
     }
-    staged.map(Some)
+    Ok(Staged::Done(digest, len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn print() -> Fingerprint {
+        Fingerprint {
+            dev: 1,
+            inode: 2,
+            size: 3,
+            mtime_ns: 4,
+            ctime_ns: 5,
+        }
+    }
+
+    #[test]
+    fn a_stable_read_needs_every_field_and_the_whole_size() {
+        let before = print();
+        assert!(stable(&before, &print(), 3));
+        assert!(!stable(&before, &print(), 2));
+        for changed in [
+            Fingerprint { dev: 9, ..print() },
+            Fingerprint {
+                inode: 9,
+                ..print()
+            },
+            Fingerprint { size: 9, ..print() },
+            Fingerprint {
+                mtime_ns: 9,
+                ..print()
+            },
+            Fingerprint {
+                ctime_ns: 9,
+                ..print()
+            },
+        ] {
+            assert!(!stable(&before, &changed, 3), "{changed:?}");
+        }
+    }
 }

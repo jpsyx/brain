@@ -23,6 +23,7 @@ pub enum CrashPoint {
 }
 #[derive(Default)]
 pub struct Hooks {
+    pub after_clone: Option<PathHook>,                         // M2.1: runs on the source after capture cloned it
     pub crash_at: Option<CrashPoint>,                          // step() returns Err(Crashed) there, with no cleanup
     pub after_revalidate: Option<Box<dyn FnMut(&Path) + Send>>, // runs between install revalidation and the swap
     pub swap_unsupported: bool,                                // the exchange reports "not supported"
@@ -30,7 +31,7 @@ pub struct Hooks {
 impl Engine { #[doc(hidden)] pub fn set_test_hooks(&mut self, hooks: Hooks); }
 ```
 
-M2.4 adds the type and the points it needs. M2.5 and M2.7 add theirs.
+M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Path) + Send>`), for the stable-read test. M2.4 adds `CrashPoint` and the points it needs. M2.5 and M2.7 add theirs.
 
 ---
 
