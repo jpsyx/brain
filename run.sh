@@ -13,11 +13,12 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BIN="$SCRIPT_DIR/target/release/brain"
 MANIFEST="$SCRIPT_DIR/Cargo.toml"
 SRC_DIR="$SCRIPT_DIR/src"
+CRATES_DIR="$SCRIPT_DIR/crates"
 
 needs_build=0
 if [[ ! -x "$BIN" || "$MANIFEST" -nt "$BIN" ]]; then
   needs_build=1
-elif [[ -n "$(find "$SRC_DIR" -name '*.rs' -newer "$BIN" -print -quit 2>/dev/null)" ]]; then
+elif [[ -n "$(find "$SRC_DIR" "$CRATES_DIR" \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$BIN" -print -quit 2>/dev/null)" ]]; then
   needs_build=1
 fi
 
@@ -25,6 +26,10 @@ if (( needs_build )); then
   # Diagnostics go to stderr so stdout stays the plan and nothing else.
   echo "Building brain CLI…" >&2
   ( cd "$SCRIPT_DIR" && cargo build --release ) >&2
+  # Cargo leaves the binary untouched when a change does not affect it (a
+  # workspace crate brain does not depend on yet), so refresh the stamp or
+  # every launch would rebuild.
+  touch "$BIN"
 fi
 
 exec "$BIN" "$@"

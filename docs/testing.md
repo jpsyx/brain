@@ -1699,6 +1699,12 @@ the `#[cfg(test)]` block (unit) or inside the integration test file.
 
 ## Commands
 
+The repository is a Cargo workspace. `cargo test -p brain-sync` is the sync
+engine's fast loop: it builds and tests only `crates/brain-sync`. The full
+suite across both crates is `cargo test --release --workspace`; plain
+`cargo test --release` at the root runs only the `brain` package. See
+[sync-engine.md](sync-engine.md) for the engine's test commands.
+
 ```sh
 # everything, including process and installer integrations (several minutes)
 ( cd path/to/brain && cargo test --release )

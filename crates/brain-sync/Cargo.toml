@@ -1,0 +1,16 @@
+[package]
+name = "brain-sync"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Brain's offline-first sync engine."
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

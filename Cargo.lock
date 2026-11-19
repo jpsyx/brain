@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.110.6"
+version = "0.110.7"
 dependencies = [
  "anyhow",
  "base64",
@@ -177,6 +177,13 @@ dependencies = [
  "vt100",
  "walkdir",
  "zip",
+]
+
+[[package]]
+name = "brain-sync"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

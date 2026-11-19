@@ -52,8 +52,10 @@ branded pi harness for brain work, built on `@avandar/aiviary-core`. Nothing in
 ```
 user types `brain …`
   └─→ run.sh
-       ├─ rebuilds the binary if any src/*.rs (or Cargo.toml) is newer
-       │    (cargo build --release; build chatter → stderr)
+       ├─ rebuilds the binary if any src/*.rs or crates/**/*.rs (or any
+       │    Cargo.toml) is newer (cargo build --release; build chatter →
+       │    stderr), then refreshes the binary's mtime
+       │    so a change cargo ignores does not rebuild on every launch
        └─ exec target/release/brain "$@"   (forwards every argument)
 
 the binary:
@@ -462,6 +464,17 @@ any plan, workspace-only without a plan, and mismatched workspace-only plans
 all fail before frontend or transport work.
 
 ## Modules
+
+### Cargo workspace and `crates/brain-sync`
+The root `Cargo.toml` is both the `brain` package and a Cargo workspace with
+one member, `crates/brain-sync`. Lints live in `[workspace.lints]` so both
+crates share `unsafe_code = "forbid"` and the clippy `pedantic` + `nursery`
+set. The root manifest is the single version source; the engine crate stays at
+`0.0.0` with `publish = false`. `brain-sync` is the offline-first sync engine
+under construction: it knows files, tables and a remote object store, and
+nothing about tasks, the TUI, workspaces or Brain's configuration types. It
+exports only `PROTOCOL` today, and `brain` does not depend on it yet. See
+[sync-engine.md](sync-engine.md) for its boundary and test commands.
 
 ### `main.rs`
 The binary entry point is intentionally thin: parse, context-free help/version

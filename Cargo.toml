@@ -1,6 +1,10 @@
+[workspace]
+members = ["crates/brain-sync"]
+resolver = "3"
+
 [package]
 name = "brain"
-version = "0.110.6"
+version = "0.110.7"
 edition = "2024"
 rust-version = "1.85"
 description = "Multi-workspace terminal dispatch for notes, tasks, sync, and agent sessions."
@@ -87,10 +91,13 @@ zip = { version = "6", default-features = false, features = ["deflate-flate2-zli
 syn = { version = "2", features = ["full", "visit"] }
 tempfile = "3"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 # Help/long_about strings would render literal backticks in the terminal.
