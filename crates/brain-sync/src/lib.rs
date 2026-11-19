@@ -1,7 +1,13 @@
 //! Brain's sync engine. It knows files, tables and a remote object store, and
 //! nothing about tasks, the TUI, workspaces or Brain's configuration types.
 
+pub mod clock;
 pub mod model;
+pub mod register;
+pub mod testing;
+
+pub use clock::{Clock, SystemClock};
+pub use register::{Candidate, clamp_at, conflicted, winner};
 
 pub use model::{
     CodecError, Digest, Mutation, PathError, Placed, RelPath, ReplicaId, Revision, RevisionId,

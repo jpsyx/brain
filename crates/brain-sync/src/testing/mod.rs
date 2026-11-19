@@ -1,0 +1,47 @@
+//! Test support shared by the crate's unit tests and its integration tests.
+
+pub mod clock;
+pub mod oracle;
+pub mod rng;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Target, Value, seal};
+
+pub use clock::ManualClock;
+pub use rng::Rng;
+
+/// A fixed replica id whose last byte is `n`, so replicas sort by `n`.
+#[must_use]
+pub fn replica(n: u8) -> ReplicaId {
+    let mut bytes = [0x11_u8; 16];
+    bytes[6] = 0x41;
+    bytes[8] = 0x81;
+    bytes[15] = n;
+    ReplicaId(uuid::Uuid::from_bytes(bytes))
+}
+
+/// A file target. Panics on an invalid path.
+#[must_use]
+pub fn file(path: &str) -> Target {
+    Target::File(RelPath::new(path).expect("a valid test path"))
+}
+
+/// A mutation with no extra keys and no modification time.
+#[must_use]
+pub fn edit(target: Target, value: Value, observed: &[RevisionId], at: i64) -> Mutation {
+    Mutation {
+        target,
+        value,
+        observed: observed.iter().copied().collect::<BTreeSet<_>>(),
+        at,
+        mtime_ms: None,
+        ext: BTreeMap::new(),
+    }
+}
+
+/// A sealed revision by actor `member`, captured at `at`.
+#[must_use]
+pub fn revision(replica: ReplicaId, at: i64, mutations: Vec<Mutation>) -> Revision {
+    seal(replica, "member", at, mutations).expect("test revisions always seal")
+}
