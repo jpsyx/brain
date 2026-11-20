@@ -33,6 +33,18 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Removes `path`, after sweeping its directory as [`replace`] does. An
+/// absent file is already removed.
+pub(super) fn remove(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        sweep(parent);
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 /// Removes the temporary files dead writes left in `dir`. Best effort: one
 /// that cannot be removed is tried again by the next write.
 fn sweep(dir: &Path) {

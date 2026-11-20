@@ -842,7 +842,9 @@ pub trait TableAdapter: Send {
     /// Under the store's own lock: read the current cells, call `decide` with them,
     /// write what it returns, apply the store's domain rules, and return the cells
     /// as finally written. Writing an empty map removes the file, except a table
-    /// whose absence `read` calls invalid, which keeps a file with no rows (M3.3).
+    /// whose absence `read` calls invalid, which keeps a file with no rows (M3.3),
+    /// and a metadata document whose derived `tasks` list is not empty, which
+    /// keeps that list alone (M3.4).
     /// The write is atomic: on an error the file is as it was. When `decide`
     /// returns the current cells, the file is not touched.
     fn write(&self, root: &Path, path: &RelPath, history: &dyn TableHistory,
@@ -850,7 +852,7 @@ pub trait TableAdapter: Send {
 }
 ```
 
-A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON. The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`. Inside `decide` it records local revisions and commits a `documents` journal row (5.4), each one short transaction; the domain rules' edits and the write's ledger changes commit in one transaction after `write` returns. A `decide` that must not write returns an error to the adapter, which must return that error without writing: `Busy` when its changes hold row tombstones the delete guard holds or the path is no longer safe to write (a link, a file where a directory should be, a case alias), and `Invalid` when the file is absent, the ledger knows cells of the document, and `read` says the absent file is invalid (a missing required table, C19).
+A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON; a value with none (a fractional number, an integer past 64 bits) makes the document `Invalid`, and so does a cell text that is not canonical JSON on write (M3.4). The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`. Inside `decide` it records local revisions and commits a `documents` journal row (5.4), each one short transaction; the domain rules' edits and the write's ledger changes commit in one transaction after `write` returns. A `decide` that must not write returns an error to the adapter, which must return that error without writing: `Busy` when its changes hold row tombstones the delete guard holds or the path is no longer safe to write (a link, a file where a directory should be, a case alias), and `Invalid` when the file is absent, the ledger knows cells of the document, and `read` says the absent file is invalid (a missing required table, C19).
 
 `write` returns `Invalid` wherever `read` would, with one exception: an absent file is passed to `decide` as no cells, and the engine's `decide` refuses it as above unless the ledger knows no cells of the document (a joining Mac, which needs the file created). A table file with a `Field` whose `Row` has no line or cell is `Invalid`. A `Field` that `decide` left out and the adapter wrote as empty text is not a domain-rule edit (M3.3 review): an adapter whose rows all carry the same columns fills them, and publishing the empty text would override a value the replica has not seen. Its `disk` value is the empty text and no mutation is recorded. The engine never calls `write` for a path a link, a non-directory ancestor or a case alias makes unsafe, or while capture reports the path or an ancestor `unsupported` or `unreadable`.
 

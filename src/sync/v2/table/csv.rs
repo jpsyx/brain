@@ -13,9 +13,9 @@ use brain_sync::RelPath;
 use brain_sync::table::{Cells, TableAdapter, TableError, TableHistory};
 
 use super::layout::{self, Layout};
-use super::{atomic, projects, rules};
+use super::{atomic, owner, projects, rules};
 use crate::sync::counters::COUNTERS;
-use crate::tasks::store_lock::{BOUNDED_TIMEOUT, TaskStoreOwner, is_contention};
+use crate::tasks::store_lock::BOUNDED_TIMEOUT;
 use crate::workspace::WorkspaceContext;
 
 /// Which task-store table an adapter claims.
@@ -100,17 +100,6 @@ impl CsvTable {
         self.lock_timeout = timeout;
         self
     }
-
-    /// Owns the task store. Another owner past the timeout is `Busy`.
-    fn own(&self) -> Result<TaskStoreOwner, TableError> {
-        TaskStoreOwner::acquire_within(&self.workspace, self.lock_timeout).map_err(|error| {
-            if is_contention(&error) {
-                TableError::Busy
-            } else {
-                TableError::Io(std::io::Error::other(format!("{error:#}")))
-            }
-        })
-    }
 }
 
 impl TableAdapter for CsvTable {
@@ -142,7 +131,7 @@ impl TableAdapter for CsvTable {
         decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>,
     ) -> Result<Cells, TableError> {
         debug_assert!(self.claims(path));
-        let _owner = self.own()?;
+        let _owner = owner::own(&self.workspace, self.lock_timeout)?;
         let manifest = layout::schema(root)?;
         let base = layout::load_with(root, self.kind, &manifest)?.unwrap_or_else(Layout::empty);
         let current = layout::cells(&self.path, &base.table);

@@ -3,6 +3,9 @@
 
 mod engine;
 mod golden;
+mod mac;
+mod metadata;
+mod metadata_engine;
 mod order;
 mod projects;
 mod read;

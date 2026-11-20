@@ -2,122 +2,12 @@
 //! regressions the design names R2 and R3, on real task files.
 
 use std::fs;
-use std::time::Duration;
 
-use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
-use brain_sync::table::{Cells, TableAdapter};
-use brain_sync::testing::{ManualClock, MemoryRemote};
-use brain_sync::{Engine, EngineConfig, StepReport, Target, Value, Work};
+use brain_sync::Value;
+use brain_sync::testing::MemoryRemote;
 
-use super::{TASKS, TASKS_PLAIN, Workspace, cell, field, read, uuid};
-
-/// Where every replica's clock starts: later than any test file's mtime.
-const NOW_MS: i64 = 1_800_000_000_000;
-/// How long a sync may take before the test calls it stuck.
-const LIVENESS: Duration = Duration::from_secs(30);
-
-/// One Mac: a workspace and an engine with both table adapters.
-struct Mac {
-    workspace: Workspace,
-    engine: Engine,
-}
-
-impl Mac {
-    fn new(remote: &MemoryRemote, hardware: &str) -> Self {
-        let workspace = Workspace::new();
-        let state = workspace.root().with_file_name(format!("state-{hardware}"));
-        let staging = workspace
-            .root()
-            .with_file_name(format!("staging-{hardware}"));
-        let config = EngineConfig {
-            workspace: brain_sync::WorkspaceId(uuid::Uuid::from_u128(0x5a0f_3c2e)),
-            root: workspace.root(),
-            state_dir: state,
-            staging_dir: staging,
-            hardware: hardware.to_owned(),
-            actor: "member".to_owned(),
-            // Clarification C4: the schema and the counters are not synced.
-            excludes: vec![
-                "/tasks/SCHEMA.json".to_owned(),
-                "/tasks/.tasks_next_id".to_owned(),
-                "/tasks/.habits_next_id".to_owned(),
-            ],
-            max_size: None,
-            max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
-            large_threshold: DEFAULT_LARGE_THRESHOLD,
-        };
-        let adapters: Vec<Box<dyn TableAdapter>> =
-            vec![Box::new(workspace.tasks()), Box::new(workspace.habits())];
-        let engine = Engine::open(
-            config,
-            Box::new(remote.clone()),
-            adapters,
-            Box::new(ManualClock::new(NOW_MS)),
-        )
-        .expect("open the engine");
-        Self { workspace, engine }
-    }
-
-    fn sync(&mut self) -> StepReport {
-        let report = self
-            .engine
-            .run_until_settled(&Work::all(), LIVENESS)
-            .expect("the sync settles");
-        assert!(report.settled);
-        assert!(
-            self.engine.pending().expect("pending rows").is_empty(),
-            "{:?}",
-            self.engine.pending()
-        );
-        report
-    }
-
-    fn cells(&self) -> Cells {
-        read(&self.workspace.tasks(), &self.workspace.root(), TASKS)
-    }
-
-    /// Replaces `before` with `after` in the task table, once.
-    fn edit(&self, before: &str, after: &str) {
-        let text = self.workspace.read(TASKS).expect("the task table");
-        assert_eq!(text.matches(before).count(), 1, "{before:?}");
-        self.workspace
-            .write(TASKS, &text.replacen(before, after, 1));
-    }
-
-    /// Appends a task row.
-    fn append(&self, line: &str) {
-        let text = self.workspace.read(TASKS).expect("the task table");
-        self.workspace.write(TASKS, &format!("{text}{line}\n"));
-    }
-
-    fn candidates(&self, target: &Target) -> usize {
-        self.engine
-            .ledger()
-            .candidates(target)
-            .expect("the candidates")
-            .len()
-    }
-}
-
-/// Two Macs with the same task table: `a` has it first, `b` joins without
-/// one and has it created.
-fn pair() -> (Mac, Mac) {
-    let remote = MemoryRemote::new();
-    let mut a = Mac::new(&remote, "mac-a");
-    a.workspace.write(TASKS, TASKS_PLAIN);
-    a.sync();
-    let mut b = Mac::new(&remote, "mac-b");
-    b.sync();
-    assert_eq!(b.cells(), a.cells());
-    (a, b)
-}
-
-fn settle(a: &mut Mac, b: &mut Mac) {
-    for _ in 0..3 {
-        a.sync();
-        b.sync();
-    }
-}
+use super::mac::{Mac, pair, settle};
+use super::{TASKS, TASKS_PLAIN, cell, field, uuid};
 
 #[test]
 fn r2_and_r3_on_real_task_files() {

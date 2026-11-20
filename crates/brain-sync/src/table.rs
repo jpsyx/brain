@@ -57,8 +57,9 @@ pub trait TableAdapter: Send {
     /// them, write what it returns, apply the store's domain rules, and
     /// return the cells as finally written. Writing an empty map removes the
     /// file, except a table whose absence `read` calls invalid, which keeps a
-    /// file with no rows. The write is atomic: on an error the file is as it
-    /// was.
+    /// file with no rows, and a document that also holds derived content no
+    /// cell carries, which keeps that content alone. The write is atomic: on
+    /// an error the file is as it was.
     fn write(
         &self,
         root: &Path,

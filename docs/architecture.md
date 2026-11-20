@@ -1768,23 +1768,31 @@ Nothing calls it yet: the legacy `sync/` above stays the shipping path until
 the cut-over.
 
 - `table/` holds the table adapters the engine opens with
-  (`brain_sync::table::TableAdapter`). `CsvTable::tasks(workspace)` claims
+  (`brain_sync::table::TableAdapter`); `adapters(workspace)` returns all
+  three. `CsvTable::tasks(workspace)` claims
   `tasks/tasks.csv` and `CsvTable::habits(workspace)` claims
   `tasks/habits.csv`. `layout.rs` reads a table into cells (a `Row` per
   `task_uuid`, a `Field` per other column) beside the file's own row order and
   bytes, and lays desired cells back out on that order; `csv.rs` is the
   adapter itself; `rules.rs` applies the domain rules after a write;
-  `projects.rs` regenerates each project's derived task list;
+  `MetadataTable::new(workspace)` (`metadata.rs`, plan unit M3.4) claims every
+  `.METADATA.json` and reads each top-level key except `tasks` as a `Meta`
+  cell holding the value's canonical JSON;
+  `projects.rs` regenerates each project's derived task list, after a table
+  write and in every project document the metadata adapter writes;
   `ordered_json.rs` reads a JSON object as ordered top-level pairs, each value
-  kept byte for byte, and writes it back; `atomic.rs` replaces a file through
-  a sibling temporary file and a rename.
+  kept byte for byte, and writes it back; `atomic.rs` replaces or removes a
+  file through a sibling temporary file and a rename, sweeping the ones a
+  dead write left; `owner.rs` takes the task-store lock every write runs
+  under.
   The adapter reuses the legacy merge's rules by calling them, never by
   copying them: `csv_merge::parse` and `validate_for_merge` for reading, the
   habit duplicate rule, display-ID `reconcile`, the relationship rewrite,
   `counters::reconcile_counter_value` and `project_task_lists`. It
   holds no ledger handle, makes no network call, and takes the task-store lock
   (`TaskStoreOwner`) only inside `write`. See
-  [sync-engine.md](sync-engine.md), "Brain's task tables".
+  [sync-engine.md](sync-engine.md), "Brain's task tables" and "Brain's
+  metadata documents".
 
 ### `migration/`
 
