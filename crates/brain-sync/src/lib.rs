@@ -15,6 +15,7 @@ mod publish;
 pub mod register;
 pub mod remote;
 mod resolve;
+pub mod scheduler;
 mod staging;
 pub mod table;
 pub mod testing;
