@@ -32,11 +32,12 @@ pub const LOCK_FILE: &str = "runner.lock";
 const TRIES: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(10);
 
-/// The held election lock. Dropping it releases the lock.
+/// The held election lock. Dropping it empties the file, then releases
+/// the lock, so `owner` never reads a gone runner's process ID.
 #[derive(Debug)]
 pub struct RunnerLock {
     /// Holds the `flock` for as long as it is open.
-    _file: File,
+    file: File,
     state_dir: PathBuf,
     info: RunnerInfo,
 }
@@ -90,6 +91,10 @@ pub fn try_lock(state_dir: &Path, version: &str) -> anyhow::Result<Option<Runner
             }
         }
     }
+    // Empty at once: a probe that finds the lock held must not read the
+    // previous holder's process ID.
+    file.set_len(0)
+        .with_context(|| format!("emptying {}", path.display()))?;
     let info = RunnerInfo {
         pid: std::process::id(),
         started_ms: SystemClock.now_ms(),
@@ -100,10 +105,16 @@ pub fn try_lock(state_dir: &Path, version: &str) -> anyhow::Result<Option<Runner
         .and_then(|()| file.set_len(bytes.len() as u64))
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(Some(RunnerLock {
-        _file: file,
+        file,
         state_dir: state_dir.to_path_buf(),
         info,
     }))
+}
+
+impl Drop for RunnerLock {
+    fn drop(&mut self) {
+        let _ = self.file.set_len(0);
+    }
 }
 
 /// The process holding the election lock, or `None` when no process holds
@@ -117,15 +128,17 @@ pub fn owner(state_dir: &Path) -> anyhow::Result<Option<RunnerInfo>> {
             return Err(error).with_context(|| format!("opening {}", path.display()));
         }
     };
-    match flock(&file, FlockOperation::NonBlockingLockShared) {
-        Ok(()) => return Ok(None),
-        Err(Errno::WOULDBLOCK) => {}
-        Err(errno) => {
-            return Err(io::Error::from(errno))
-                .with_context(|| format!("probing {}", path.display()));
-        }
-    }
+    // A holder empties the file just after it locks and just before it
+    // lets go, so an empty file is read again after probing once more.
     for _ in 0..TRIES {
+        match flock(&file, FlockOperation::NonBlockingLockShared) {
+            Ok(()) => return Ok(None),
+            Err(Errno::WOULDBLOCK) => {}
+            Err(errno) => {
+                return Err(io::Error::from(errno))
+                    .with_context(|| format!("probing {}", path.display()));
+            }
+        }
         let mut text = String::new();
         file.rewind()?;
         file.read_to_string(&mut text)

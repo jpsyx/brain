@@ -17,7 +17,8 @@
 //! once when another process holds it, then opens the engine and serves
 //! durable requests through `runner::run` until a `Stop` request, or 60 s
 //! idle with no frontend. It has no watcher: changes reach it through
-//! requests and the periodic reconcile.
+//! requests and the periodic reconcile. Opening the engine is tried up to
+//! five times, a second apart.
 //!
 //! Otherwise it loops `step` with all work and prints one line per step
 //! that did something. With `--once` it exits when settled. Without it, it keeps
@@ -49,6 +50,8 @@ const IDLE_FIRST: Duration = Duration::from_millis(100);
 const IDLE_MAX: Duration = Duration::from_secs(1);
 /// How long `--once` may take.
 const ONCE_LIMIT: Duration = Duration::from_secs(120);
+/// How many times `--runner` tries to open the engine.
+const OPEN_TRIES: u32 = 5;
 /// The runner's debounce in `--runner` mode.
 const DEBOUNCE: Duration = Duration::from_secs(1);
 
@@ -196,6 +199,24 @@ fn run(args: &Args) -> anyhow::Result<()> {
     }
 }
 
+/// Opens the engine, trying again a few times: a runner killed while its
+/// rclone daemon started leaves a daemon that holds the socket before it
+/// answers, and the next start fails until it does (an M2 known issue).
+fn open_retrying(args: &Args) -> anyhow::Result<Engine> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match open(args) {
+            Ok(engine) => return Ok(engine),
+            Err(error) if tries < OPEN_TRIES => {
+                eprintln!("engine: opening failed, trying again: {error:#}");
+                thread::sleep(IDLE_MAX);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// `--runner`: one runner for the state directory, or none when another
 /// process is it.
 fn serve(args: &Args) -> anyhow::Result<()> {
@@ -203,7 +224,7 @@ fn serve(args: &Args) -> anyhow::Result<()> {
         println!("another runner holds the lock");
         return Ok(());
     };
-    let engine = open(args)?;
+    let engine = open_retrying(args)?;
     // The sender lives as long as the runner: no watcher sends hints.
     let (_hints, receiver) = mpsc::channel();
     let options = RunOptions::new(DEBOUNCE, Arc::new(AtomicBool::new(false)));

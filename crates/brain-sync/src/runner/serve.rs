@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use super::pass::{Asks, Pass, between_passes};
 use super::report::{Activity, Phase, Reporter, phase_of};
 use super::{ExitReason, RunOptions};
-use crate::client::EXITING;
+use crate::client::{EXITING, exiting_mark};
 use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, StepReport};
 use crate::ledger::Board;
@@ -56,6 +56,8 @@ pub(super) struct Loop<'a> {
     pub(super) failing: bool,
     pub(super) reporter: Reporter,
     pub(super) rng: u64,
+    /// The `done` stamp of the last pass, so a later pass's is later.
+    pub(super) last_done: i64,
 }
 
 impl<'a> Loop<'a> {
@@ -78,6 +80,7 @@ impl<'a> Loop<'a> {
             failing: false,
             reporter: Reporter::new(),
             rng: u64::from(std::process::id()) ^ started_ms.unsigned_abs() | 1,
+            last_done: 0,
         }
     }
 
@@ -113,7 +116,10 @@ impl<'a> Loop<'a> {
             });
             let signalled = self.options.stop.load(Ordering::SeqCst);
             if !stops.is_empty() || signalled {
-                self.board.finish_requests(&stops, wall, DONE)?;
+                self.mark_exiting(true)?;
+                engine.shutdown();
+                self.board
+                    .finish_requests(&stops, SystemClock.now_ms(), DONE)?;
                 return Ok(if stops.is_empty() {
                     ExitReason::Signal
                 } else {
@@ -121,11 +127,12 @@ impl<'a> Loop<'a> {
                 });
             }
             self.start_due(engine)?;
-            if self.pass.is_some() || self.polling || self.busy {
+            if self.may_step() {
                 self.step(engine)?;
             }
             self.show()?;
             if self.idle() && self.schedule.exit_due(self.now()) && self.leave()? {
+                engine.shutdown();
                 return Ok(ExitReason::Idle);
             }
             thread::sleep(self.pause());
@@ -137,21 +144,27 @@ impl<'a> Loop<'a> {
     }
 
     /// Starts a pass when a capture or a reconcile is due, and a poll when
-    /// one is due.
+    /// one is due. While a pass runs, the due work joins it, so a long
+    /// transfer never holds up a new edit; the requests it serves stay those
+    /// of its start.
     fn start_due(&mut self, engine: &mut Engine) -> anyhow::Result<()> {
         let now = self.now();
         let reconcile = self.schedule.reconcile_due(now);
-        if self.pass.is_none() && (reconcile || self.schedule.capture_due(now)) {
-            let asks = self
-                .open
-                .values()
-                .fold(Asks::default(), |all, asks| all.merge(*asks));
+        if reconcile || self.schedule.capture_due(now) {
             let hinted: Vec<RelPath> = std::mem::take(&mut self.buffered).into_iter().collect();
             engine.hint(&hinted)?;
             self.feed(ScheduleEvent::PassStarted { now, reconcile });
-            self.polling |= asks.discover;
-            let covers = self.open.keys().copied().collect();
-            self.pass = Some(Pass::start(reconcile, asks, covers, SystemClock.now_ms()));
+            if let Some(pass) = self.pass.as_mut() {
+                pass.join(reconcile);
+            } else {
+                let asks = self
+                    .open
+                    .values()
+                    .fold(Asks::default(), |all, asks| all.merge(*asks));
+                self.polling |= asks.discover;
+                let covers = self.open.keys().copied().collect();
+                self.pass = Some(Pass::start(reconcile, asks, covers, SystemClock.now_ms()));
+            }
         }
         if !self.polling && self.schedule.poll_due(now) {
             self.polling = true;
@@ -211,7 +224,9 @@ impl<'a> Loop<'a> {
         }
         self.polling = false;
         if let Some(pass) = self.pass.take() {
-            self.board.finish_requests(&pass.covers, wall, DONE)?;
+            let at = wall.max(self.last_done + 1);
+            self.last_done = at;
+            self.board.finish_requests(&pass.covers, at, DONE)?;
             for id in &pass.covers {
                 self.open.remove(id);
             }
@@ -220,6 +235,12 @@ impl<'a> Loop<'a> {
             self.board.prune_requests(wall - KEEP_DONE_MS)?;
         }
         self.feed(ScheduleEvent::PassFinished { now });
+        // Requests read during the pass joined its capture but are served
+        // only by a pass that starts after them: the next one.
+        if !self.open.is_empty() {
+            let reconcile = self.open.values().any(|asks| asks.reconcile);
+            self.feed(ScheduleEvent::Requested { now, reconcile });
+        }
         Ok(())
     }
 
@@ -242,8 +263,8 @@ impl<'a> Loop<'a> {
         self.polling = false;
         self.start_poll = false;
         self.discovered = 0;
-        self.busy = false;
-        self.in_flight = 0;
+        // Transfers may still run: stepping resumes at the retry time.
+        self.busy = true;
         self.failing = true;
         let until = self.schedule.retry_at().map(|at| {
             let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
@@ -274,8 +295,26 @@ impl<'a> Loop<'a> {
             .flush(&mut self.board, Instant::now(), SystemClock.now_ms())
     }
 
+    /// A pass or a poll runs, or the last step did not settle and no
+    /// backoff is pending.
+    fn may_step(&self) -> bool {
+        let retry_passed = self.schedule.retry_at().is_none_or(|at| self.now() >= at);
+        self.pass.is_some() || self.polling || (self.busy && retry_passed)
+    }
+
     fn idle(&self) -> bool {
-        self.pass.is_none() && !self.polling && !self.busy && self.open.is_empty()
+        self.pass.is_none()
+            && !self.polling
+            && !self.busy
+            && self.in_flight == 0
+            && self.open.is_empty()
+    }
+
+    /// Sets `status.exiting` to this runner's mark, or clears it.
+    fn mark_exiting(&mut self, exiting: bool) -> anyhow::Result<()> {
+        let mark = exiting.then(|| exiting_mark(std::process::id(), self.started_ms));
+        self.board
+            .report(&[(EXITING, mark)], None, SystemClock.now_ms())
     }
 
     /// Decides to exit: marks the runner as exiting, then looks once more
@@ -283,11 +322,9 @@ impl<'a> Loop<'a> {
     /// served; one that made it after sees `exiting` and waits for the lock
     /// to be free before it starts a new runner.
     fn leave(&mut self) -> anyhow::Result<bool> {
-        let wall = SystemClock.now_ms();
-        self.board
-            .report(&[(EXITING, Some("1".to_owned()))], None, wall)?;
+        self.mark_exiting(true)?;
         if self.board.has_open_requests(self.seen)? {
-            self.board.report(&[(EXITING, None)], None, wall)?;
+            self.mark_exiting(false)?;
             return Ok(false);
         }
         Ok(true)

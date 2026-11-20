@@ -86,9 +86,9 @@ pub enum ExitReason {
 
 /// Runs `engine` until it is asked to stop or has been idle long enough.
 ///
-/// Then it shuts the engine down (cancelling its transfers), drops it, and
-/// only then releases `lock`, so a new runner never meets this one's
-/// transport. `hints` carries watcher paths; a closed channel is no hints.
+/// It marks itself exiting and shuts the engine down (cancelling its
+/// transfers), then drops the engine, and only then releases `lock`, so a
+/// new runner never meets this one's transport. `hints` carries watcher paths; a closed channel is no hints.
 ///
 /// A step error is recorded and retried with backoff. An error of the
 /// ledger, or a test `Crashed`, ends the run with that error, as if the
@@ -103,9 +103,6 @@ pub fn run(
     let mut runner = Loop::new(board, options, lock.info().started_ms);
     let result = runner.drive(&mut engine, &hints);
     drop(hints);
-    if result.is_ok() {
-        engine.shutdown();
-    }
     drop(engine);
     if result.is_ok() {
         runner.reporter.set_phase(Phase::Stopped);

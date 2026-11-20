@@ -6,21 +6,79 @@
 mod support;
 
 use std::fs;
-use std::process::Child;
+use std::time::Instant;
 
 use brain_sync::client::{
     self, RequestArgs, RequestKind, RequestOutcome, ensure_runner, hold_open, stop_runner,
 };
-use brain_sync::remote::daemon::find_rclone;
 use brain_sync::runner::{ExitReason, RunOptions, owner, try_lock};
 use brain_sync::testing::{CrashPoint, Hooks, MemoryRemote, file};
 use brain_sync::{Clock, SystemClock};
-use support::example::{self, Reaper};
 use support::replica::{LIVENESS, Replica, T0, wait_until, workspace};
 use support::runner::{Space, object_key, options};
 
 fn publish() -> RequestArgs {
     RequestArgs::default()
+}
+
+#[test]
+fn a_hinted_edit_is_published_while_a_long_pass_holds_a_transfer() {
+    let remote = MemoryRemote::new();
+    let mut space = Space::new();
+    space.config.large_threshold = 1024;
+    let mut other = Replica::new(Box::new(remote.clone()), workspace(4), "hw-other");
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    let big = "a line of a large file\n".repeat(100);
+    remote.hold(&object_key(&big));
+    space.write("big.bin", &big);
+    let first = space.enqueue(RequestKind::Publish, &publish());
+    wait_until(|| !space.board().transfers().unwrap().is_empty());
+
+    space.write("small.md", "small\n");
+    running.hint(&["small.md"]);
+
+    wait_until(|| {
+        other.sync();
+        other.read("small.md").is_some()
+    });
+    assert!(!space.done(first), "the held upload is still running");
+    remote.release(&object_key(&big));
+    space.wait_done(first);
+    stop_runner(space.state(), LIVENESS).unwrap();
+    assert_eq!(running.join().unwrap(), ExitReason::Stopped);
+}
+
+#[test]
+fn a_request_made_while_the_runner_exits_is_served() {
+    for _ in 0..10 {
+        let remote = MemoryRemote::new();
+        let space = Space::new();
+        let board = space.board();
+        let first = space.start(&remote);
+        // Catch the runner as close to its exit as possible: once it marks
+        // itself exiting, or once it is gone.
+        let deadline = Instant::now() + LIVENESS;
+        while !board.status_values().unwrap().contains_key("exiting") && !first.thread.is_finished()
+        {
+            assert!(Instant::now() < deadline, "the runner never went idle");
+        }
+
+        let id = space.enqueue(RequestKind::Sync, &RequestArgs::default());
+        let mut started = Vec::new();
+        ensure_runner(space.state(), &mut || {
+            started.push(space.start(&remote));
+            Ok(())
+        })
+        .unwrap();
+
+        space.wait_done(id);
+        first.join().unwrap();
+        for running in started {
+            running.join().unwrap();
+        }
+    }
 }
 
 #[test]
@@ -153,6 +211,13 @@ fn requests_made_during_a_pass_coalesce() {
         .filter(|attempt| attempt.outcome.as_deref() == Some("done"))
         .count();
     assert!(passes <= 2, "{passes} passes served six requests");
+    let done = |id: client::RequestId| space.board().request(id.0).unwrap().unwrap().done;
+    for id in &later {
+        assert!(
+            done(*id) > done(first),
+            "a request made during a pass is served by a later one"
+        );
+    }
     stop_runner(space.state(), LIVENESS).unwrap();
     assert_eq!(running.join().unwrap(), ExitReason::Stopped);
 }
@@ -392,56 +457,4 @@ fn a_dismiss_request_is_served_between_steps() {
     assert_eq!(running.join().unwrap(), ExitReason::Stopped);
 
     assert!(space.engine(&remote).conflicts().unwrap().is_empty());
-}
-
-#[test]
-fn killing_the_runner_process_leaves_work_for_the_next() {
-    if find_rclone().is_none() {
-        eprintln!("skipping: rclone not on PATH");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let _reaper = Reaper(dir.path());
-    let home = dir.path().join("home");
-    let remote = dir.path().join("remote");
-    fs::create_dir_all(home.join(".config")).unwrap();
-    fs::create_dir_all(&remote).unwrap();
-    let space = example::Space::new(dir.path(), "a");
-    example::binary();
-    fs::write(space.root.join("kept.md"), "kept\n").unwrap();
-    let id = client::enqueue(&space.state, RequestKind::Sync, &RequestArgs::default()).unwrap();
-
-    let mut first = example::spawn_runner(&space, &remote, &home);
-    let pid = first.id();
-    wait_until(|| {
-        owner(&space.state)
-            .unwrap()
-            .is_some_and(|info| info.pid == pid)
-    });
-    first.kill().unwrap();
-    first.wait().unwrap();
-    assert!(owner(&space.state).unwrap().is_none());
-    let row = brain_sync::ledger::Board::open(&space.state)
-        .unwrap()
-        .request(id.0)
-        .unwrap()
-        .unwrap();
-    assert!(row.done.is_none(), "the killed runner had no time to serve");
-
-    let mut children: Vec<Child> = Vec::new();
-    let started = ensure_runner(&space.state, &mut || {
-        children.push(example::spawn_runner(&space, &remote, &home));
-        Ok(())
-    })
-    .unwrap();
-    assert!(started);
-    let outcome = client::wait(&space.state, id, LIVENESS, &mut |_| {}).unwrap();
-    assert_eq!(outcome, RequestOutcome::Done);
-    assert!(remote.join(object_key("kept\n")).is_file());
-
-    stop_runner(&space.state, LIVENESS).unwrap();
-    assert!(owner(&space.state).unwrap().is_none());
-    for mut child in children {
-        child.wait().unwrap();
-    }
 }

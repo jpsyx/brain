@@ -16,8 +16,8 @@ use crate::scheduler::ScheduleEvent;
 impl Loop<'_> {
     /// Reads the request rows newer than the last one seen. Serves
     /// `Restore` and `Dismiss` at once, and returns the `Stop` rows meant
-    /// for this runner. A `Stop` made before this runner took the lock was
-    /// meant for an earlier one and is marked done.
+    /// for this runner. A `Stop` that names another runner's start time was
+    /// meant for that one and is marked done.
     pub(super) fn read_requests(&mut self, engine: &mut Engine) -> anyhow::Result<Vec<i64>> {
         let mut stops = Vec::new();
         for row in self.board.open_requests(self.seen)? {
@@ -31,7 +31,7 @@ impl Loop<'_> {
                 }
             };
             match kind {
-                RequestKind::Stop if row.created < self.started_ms => {
+                RequestKind::Stop if args.runner.is_some_and(|ms| ms != self.started_ms) => {
                     self.board.finish_requests(&[row.id], wall, DONE)?;
                 }
                 RequestKind::Stop => stops.push(row.id),

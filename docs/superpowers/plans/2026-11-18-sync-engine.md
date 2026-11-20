@@ -619,6 +619,7 @@ CREATE TABLE transfers (
   bytes INTEGER NOT NULL, total INTEGER, updated INTEGER NOT NULL
 );
 CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
+-- requests.args (M4.2 review) also carries "runner": the started_ms a Stop is meant for.
 -- M4.2: requests.outcome is 'done' once served, else the error of the last failed pass
 -- that covered it (done stays NULL), or, with done set, why it cannot be served.
 -- attempts.phase is 'pass' or 'poll'; attempts.outcome 'done' or 'failed'.
@@ -904,6 +905,7 @@ pub struct RequestArgs {
     pub confirm_deletes: bool,
     pub target: Option<Target>,          // Restore, Dismiss
     pub revision: Option<RevisionId>,    // Restore
+    pub runner: Option<i64>,             // M4.2 review: Stop, the target runner's started_ms
 }
 pub struct RequestId(pub i64);
 pub enum RequestOutcome { Done, Failed(String), TimedOut }
@@ -917,7 +919,14 @@ pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; nev
 // M4.2: until M4.3, `Status` is { runner: Option<RunnerInfo>, phase: String, error: Option<String>,
 // transfers: Vec<TransferProgress> }, and `wait` reads it through the ledger::Board connection.
 // M4.2: `wait` returns Failed when the row has an outcome other than "done", with or without `done`.
-// M4.2: `ensure_runner` waits out a runner whose `status.exiting` is set before it spawns.
+// M4.2: `ensure_runner` waits out a runner whose `status.exiting` mark ("<pid>:<started_ms>")
+// names the lock's holder before it spawns; its 5 s deadline restarts at the spawn.
+// M4.2 review: `wait` returns Failed when no runner has held the lock for 5 s while the row waits.
+// M4.2 review: `stop_runner` names the owner's started_ms in its Stop, signals only while the lock
+// file still names that runner, and returns once that runner is gone.
+// M4.2 review: leases of one process on one state directory share a row and are counted.
+// M4.2 review: `try_lock` empties the file right after locking and `RunnerLock` empties it on drop.
+// M4.2 review: work due while a pass runs joins it; `covers` stays the requests read before it began.
 ```
 
 Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.

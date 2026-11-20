@@ -92,4 +92,5 @@ For the next milestone:
 - Delete guard no longer covers .METADATA.json removals: count a document whose keys all become Deleted as one entity (found in M3 review, F7)
 - File installs ignore adapter claims: a File revision at a claimed path (from an engine without adapters) would replace the document without the lock or merge (F8)
 - Simulation strength: invariant 4 accepts a matching value from any replica and the workload has 3 values; restore, dismiss, domain-rule adapters, metadata documents and saves during a write are not exercised; replica ids are random so replay is not exact (F9)
+- Daemon start race: a runner killed while its rclone daemon starts leaves a daemon that later binds the shared socket path; the next runner's daemon can lose its socket and the runner never restarts its transport, so every pass fails until it exits. The example's --runner retries opening, which covers a failed start but not a lost socket (found in M4.2 review)
 - Legacy dedupe_habit_occurrences copies the duplicate's task_uuid into the surviving row (found in M3.3, legacy path left alone)

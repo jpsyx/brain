@@ -57,6 +57,8 @@ pub(super) struct Pass {
     pub started_ms: i64,
     work: Work,
     first: bool,
+    /// Work that joined the running pass: the next step's capture.
+    joined: Option<Capture>,
 }
 
 impl Pass {
@@ -76,7 +78,20 @@ impl Pass {
                 confirm_deletes: asks.confirm_deletes,
             },
             first: true,
+            joined: None,
         }
+    }
+
+    /// New edits join the running pass, so a long transfer never holds them
+    /// up: the next step captures the hints, or reconciles when `reconcile`.
+    /// The requests it serves stay those of its start.
+    pub fn join(&mut self, reconcile: bool) {
+        let reconcile = reconcile || self.joined == Some(Capture::Reconcile);
+        self.joined = Some(if reconcile {
+            Capture::Reconcile
+        } else {
+            Capture::Hints
+        });
     }
 
     /// True until the pass's first step ran: its capture.
@@ -92,7 +107,7 @@ impl Pass {
             return self.work;
         }
         Work {
-            capture: Capture::Hints,
+            capture: self.joined.take().unwrap_or(Capture::Hints),
             discover: false,
             ..self.work
         }
@@ -176,5 +191,17 @@ mod tests {
         let hinted = Pass::start(false, Asks::default(), Vec::new(), 0).next_work();
         assert_eq!(hinted.capture, Capture::Hints);
         assert!(!hinted.discover);
+    }
+
+    #[test]
+    fn a_reconcile_that_joins_a_pass_runs_on_its_next_step_once() {
+        let mut pass = Pass::start(false, Asks::default(), vec![7], 0);
+        pass.next_work();
+        pass.join(false);
+        pass.join(true);
+        pass.join(false);
+        assert_eq!(pass.next_work().capture, Capture::Reconcile);
+        assert_eq!(pass.next_work().capture, Capture::Hints);
+        assert_eq!(pass.covers, vec![7]);
     }
 }

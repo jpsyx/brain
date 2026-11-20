@@ -9,13 +9,17 @@
 //! Client functions open the ledger with its schema applied but bind no
 //! identity. They never start an engine and never touch the remote.
 
+mod lease;
+mod stop;
+
+pub use lease::{FrontendLease, hold_open};
+pub use stop::stop_runner;
+
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use rustix::process::{Pid, Signal, kill_process};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Clock, SystemClock};
@@ -25,18 +29,22 @@ use crate::ledger::requests::DONE;
 use crate::model::{RelPath, RevisionId, Target};
 use crate::runner::{RunnerInfo, owner};
 
-/// How long `ensure_runner` waits for a spawned runner to take the lock.
+/// How long `ensure_runner` waits for an exiting runner to leave, and then
+/// for a spawned runner to take the lock; and how long `wait` follows a
+/// request no runner is alive to serve.
 const START_WAIT: Duration = Duration::from_secs(5);
 /// How often `ensure_runner` and `stop_runner` look at the lock.
 const LOCK_POLL: Duration = Duration::from_millis(20);
 /// How often `wait` reads the request row and the status.
 const WAIT_POLL: Duration = Duration::from_millis(100);
-/// How long `stop_runner` gives a signal to work.
-const SIGNAL_WAIT: Duration = Duration::from_secs(2);
-/// How often a frontend lease refreshes its heartbeat.
-const HEARTBEAT: Duration = Duration::from_secs(10);
-/// The status key a runner sets while it decides to exit.
+/// The status key a runner sets, to its [`exiting_mark`], while it exits.
 pub(crate) const EXITING: &str = "exiting";
+
+/// What a runner writes into `status.exiting`: its process ID and start
+/// time, so a client honours it only for the runner holding the lock.
+pub(crate) fn exiting_mark(pid: u32, started_ms: i64) -> String {
+    format!("{pid}:{started_ms}")
+}
 
 /// What a request asks the runner to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +113,10 @@ pub struct RequestArgs {
     pub target: Option<Target>,
     /// `Restore`.
     pub revision: Option<RevisionId>,
+    /// `Stop`: the start time (`RunnerInfo::started_ms`) of the runner it is
+    /// meant for. Another runner marks it done and keeps going. `None`
+    /// stops whichever runner reads it.
+    pub runner: Option<i64>,
 }
 
 /// A request row's id.
@@ -135,12 +147,6 @@ pub struct Status {
     pub transfers: Vec<TransferProgress>,
 }
 
-/// Keeps the runner alive while it lives. See [`hold_open`].
-pub struct FrontendLease {
-    stop: Option<Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-}
-
 /// Inserts one request row.
 pub fn enqueue(
     state_dir: &Path,
@@ -159,23 +165,26 @@ pub fn enqueue(
 /// Makes sure a runner is alive. True when this call spawned it.
 ///
 /// When no process holds the election lock, calls `spawn` and waits up to
-/// 5 s for one to take it. A runner that is deciding to exit is waited out,
-/// so a request made just before it exits is not left behind.
+/// 5 s for one to take it. A runner that marked itself exiting is waited
+/// out first (up to 5 s), so a request made just before it exits is not
+/// left behind.
 pub fn ensure_runner(
     state_dir: &Path,
     spawn: &mut dyn FnMut() -> std::io::Result<()>,
 ) -> anyhow::Result<bool> {
     let board = Board::open(state_dir)?;
-    let deadline = Instant::now() + START_WAIT;
+    let mut deadline = Instant::now() + START_WAIT;
     let mut spawned = false;
     loop {
-        let alive = owner(state_dir)?.is_some();
-        if alive && (spawned || !exiting(&board)?) {
-            return Ok(spawned);
-        }
-        if !alive && !spawned {
-            spawn().context("starting the sync runner")?;
-            spawned = true;
+        match owner(state_dir)? {
+            Some(info) if spawned || !exiting(&board, &info)? => return Ok(spawned),
+            None if !spawned => {
+                spawn().context("starting the sync runner")?;
+                spawned = true;
+                deadline = Instant::now() + START_WAIT;
+                continue;
+            }
+            _ => {}
         }
         if Instant::now() >= deadline {
             bail!("no sync runner took the lock within {START_WAIT:?}");
@@ -184,9 +193,11 @@ pub fn ensure_runner(
     }
 }
 
-/// Follows request `id` until it is done, it failed, or `timeout` passed,
-/// reading it and the status every 100 ms and calling `progress` when the
-/// status changed.
+/// Follows request `id` until it is done, it failed, or `timeout` passed.
+///
+/// Reads it and the status every 100 ms and calls `progress` when the
+/// status changed. When no runner holds the lock for 5 s while the request
+/// waits, it fails: nobody would serve it.
 pub fn wait(
     state_dir: &Path,
     id: RequestId,
@@ -196,6 +207,7 @@ pub fn wait(
     let board = Board::open(state_dir)?;
     let started = Instant::now();
     let mut last = None;
+    let mut orphaned: Option<Instant> = None;
     loop {
         let row = board
             .request(id.0)?
@@ -207,6 +219,14 @@ pub fn wait(
             (None, None) => {}
         }
         let status = read_status(&board, state_dir)?;
+        if status.runner.is_some() {
+            orphaned = None;
+        } else if orphaned.get_or_insert_with(Instant::now).elapsed() >= START_WAIT {
+            return Ok(RequestOutcome::Failed(format!(
+                "no sync runner is alive to serve request {}",
+                id.0
+            )));
+        }
         if last.as_ref() != Some(&status) {
             progress(&status);
             last = Some(status);
@@ -219,109 +239,10 @@ pub fn wait(
     }
 }
 
-/// Stops the runner: asks with a `Stop` request and waits up to `timeout`
-/// for the lock to be free, then sends `SIGTERM`, then `SIGKILL`. Returns
-/// at once when no runner is alive.
-pub fn stop_runner(state_dir: &Path, timeout: Duration) -> anyhow::Result<()> {
-    if owner(state_dir)?.is_none() {
-        return Ok(());
-    }
-    enqueue(state_dir, RequestKind::Stop, &RequestArgs::default())?;
-    for (signal, wait) in [
-        (None, timeout),
-        (Some(Signal::TERM), SIGNAL_WAIT),
-        (Some(Signal::KILL), SIGNAL_WAIT),
-    ] {
-        if let Some(signal) = signal {
-            send(state_dir, signal)?;
-        }
-        if lock_freed(state_dir, wait)? {
-            return Ok(());
-        }
-    }
-    bail!("the sync runner of {} did not stop", state_dir.display())
-}
-
-/// Keeps the runner alive while the lease lives.
-///
-/// A `frontends` row for this process, refreshed every 10 s from a thread
-/// and deleted when the lease drops. A row older than 30 s counts as dead.
-/// One lease per process: the row is keyed by the process ID.
-pub fn hold_open(state_dir: &Path) -> anyhow::Result<FrontendLease> {
-    let pid = std::process::id();
-    Board::open(state_dir)?.heartbeat(pid, SystemClock.now_ms())?;
-    let (stop, stopped) = mpsc::channel();
-    let dir = state_dir.to_path_buf();
-    let thread = thread::Builder::new()
-        .name("brain-sync-lease".to_owned())
-        .spawn(move || refresh(&dir, pid, &stopped))
-        .context("starting the frontend heartbeat")?;
-    Ok(FrontendLease {
-        stop: Some(stop),
-        thread: Some(thread),
-    })
-}
-
-impl Drop for FrontendLease {
-    fn drop(&mut self) {
-        drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-/// The lease thread. A heartbeat that fails is tried again at the next
-/// beat; the runner may exit meanwhile, and the next request starts one.
-fn refresh(dir: &Path, pid: u32, stopped: &Receiver<()>) {
-    let Ok(board) = Board::open(dir) else {
-        return;
-    };
-    while stopped.recv_timeout(HEARTBEAT) == Err(RecvTimeoutError::Timeout) {
-        let _ = board.heartbeat(pid, SystemClock.now_ms());
-    }
-    let _ = board.remove_frontend(pid);
-}
-
-fn exiting(board: &Board) -> anyhow::Result<bool> {
-    Ok(board.status_values()?.contains_key(EXITING))
-}
-
-/// Polls the lock until it is free or `wait` passed. True when free.
-fn lock_freed(state_dir: &Path, wait: Duration) -> anyhow::Result<bool> {
-    let deadline = Instant::now() + wait;
-    loop {
-        if owner(state_dir)?.is_none() {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        thread::sleep(LOCK_POLL);
-    }
-}
-
-/// Sends `signal` to the process holding the lock, read again just now.
-/// Refuses to signal the calling process.
-fn send(state_dir: &Path, signal: Signal) -> anyhow::Result<()> {
-    let Some(info) = owner(state_dir)? else {
-        return Ok(());
-    };
-    if info.pid == std::process::id() {
-        bail!(
-            "the sync runner of {} runs in this process and did not stop",
-            state_dir.display()
-        );
-    }
-    let pid = i32::try_from(info.pid)
-        .ok()
-        .and_then(Pid::from_raw)
-        .with_context(|| format!("the runner lock names an invalid process {}", info.pid))?;
-    match kill_process(pid, signal) {
-        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-        Err(errno) => Err(std::io::Error::from(errno))
-            .with_context(|| format!("signalling the sync runner {}", info.pid)),
-    }
+/// True when the runner `info` names marked itself exiting.
+fn exiting(board: &Board, info: &RunnerInfo) -> anyhow::Result<bool> {
+    let mark = exiting_mark(info.pid, info.started_ms);
+    Ok(board.status_values()?.get(EXITING) == Some(&mark))
 }
 
 /// The runner's status as a client sees it.

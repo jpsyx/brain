@@ -1116,25 +1116,28 @@ of it reading the document's 37,500 candidates. No test asserts the time.
 ## Runner
 
 Code: `crates/brain-sync/src/runner/` (`election`, `serve`, `requests`,
-`pass`, `report`), `client.rs`, `ledger/requests.rs`, `ledger/activity.rs`,
+`pass`, `report`), `client/` (`mod`, `lease`, `stop`), `ledger/requests.rs`, `ledger/activity.rs`,
 `scheduler.rs`. Plan units M4.1 and M4.2, design 4.7 and 4.12. One runner
 per workspace keeps local and remote state fresh on its own. There is no
 socket and no control protocol: clients write rows and the runner reads
 them.
 
 **The lock file.** `runner::try_lock(state_dir, version)` takes a
-non-blocking exclusive `flock` on `<state_dir>/runner.lock` and writes
-`{"pid", "started_ms", "version"}` into it. A second runner fails it (after
-ten tries 10 ms apart, so an `owner` probe's instant of shared hold never
-turns a starting runner away) and exits at once. `runner::owner(state_dir)`
-takes the lock shared for an instant: `None` when it can, otherwise what the
-file says. It never creates a file. The kernel drops the lock when its
+non-blocking exclusive `flock` on `<state_dir>/runner.lock`, empties the file
+at once, and writes `{"pid", "started_ms", "version"}` into it. Dropping the
+lock empties the file before it lets go. A second runner fails the lock
+(after ten tries 10 ms apart, so an `owner` probe's instant of shared hold
+never turns a starting runner away) and exits at once.
+`runner::owner(state_dir)` takes the lock shared for an instant: `None` when
+it can, otherwise what the file says. An empty file is read again, probing
+the lock each time, so `owner` never reports a gone runner's process. It
+never creates a file. The kernel drops the lock when its
 holder dies, so a held lock always names a live process. Rust opens files
 close-on-exec, so the rclone daemon never inherits it. The lock only decides
 which process is the runner; nothing else asks about it (design 4.12).
 
 **Request rows.** `client::enqueue(state_dir, kind, args)` inserts one row
-into `requests`; `args` is JSON, `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null}`.
+into `requests`; `args` is JSON, `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null,"runner":null}`.
 Client functions open the ledger with every schema step applied and bind no
 identity, so they work before any engine has opened it, and they never start
 an engine or touch the remote.
@@ -1147,7 +1150,7 @@ an engine or touch the remote.
 | `Reconcile` | Reconcile capture and publish |
 | `Repair` | As `Sync`; M5.2 adds its remote check |
 | `Restore`, `Dismiss` | Served between steps by `Engine::restore` / `Engine::dismiss`; a pass then publishes the revision |
-| `Stop` | Ends the runner |
+| `Stop` | Ends the runner. `runner` names the start time (`RunnerInfo::started_ms`) of the runner it is meant for; another runner marks it done and goes on. Without it, it stops whichever runner reads it. |
 
 A row is done when `done` is set; `outcome` is then `done`, or the error of
 a request that cannot be served (an unknown kind, unreadable arguments, a
@@ -1155,8 +1158,8 @@ restore of a revision that is no longer a candidate). While a row waits,
 `outcome` holds the error of the last pass that covered it and failed. Done
 rows are deleted after 24 h. `attempts` records each finished pass and each
 failed step (`pass` or `poll`, `done` or `failed`, the error) and keeps its
-newest 200 rows. A `Stop` row made before the runner took the lock was meant
-for an earlier runner and is marked done unread.
+newest 200 rows. A pass's `done` stamp is later than the previous pass's,
+even within one millisecond.
 
 **The loop.** `runner::run(engine, lock, hints, options)` is one thread.
 Each tick:
@@ -1165,58 +1168,70 @@ Each tick:
    channel (a closed channel is no hints). Requested and hinted paths wait in
    the runner until a pass starts, so the debounce holds. Feed the scheduler.
 2. Count the `frontends` rows with a heartbeat in the last 30 s.
-3. A `Stop` row or the `stop` flag ends the loop: `Stopped` or `Signal`.
-4. When a capture or a reconcile is due and no pass runs, start a pass: hand
-   the waiting paths to `Engine::hint` and take the work every open request
-   asks for. When a poll is due, ask for a discover cycle. Publish and
+3. A `Stop` row or the `stop` flag ends the loop: the runner marks itself
+   exiting, shuts the engine down, marks the `Stop` rows done, and returns
+   `Stopped` or `Signal`.
+4. When a capture or a reconcile is due, hand the waiting paths to
+   `Engine::hint`. With no pass running, start one with the work every open
+   request asks for. With one running, the new work joins it: its next step
+   captures the hints, or reconciles, so a long transfer never holds up a new
+   edit. When a poll is due, ask for a discover cycle. Publish and
    materialize are always on.
-5. Step the engine while a pass or a poll runs or the last step did not
-   settle. A pass is the span from the step that started it to the step that
-   reports settled. It serves the requests read before it started; a request
-   read during a pass waits for the next one, so any number made during one
-   pass are served by the next. A step error records a failed attempt, puts
-   the error on the pass's requests, and backs off (5 s doubling to 300 s,
-   `RunOptions::retry` in tests). The pass's work is asked again after the
-   backoff.
+5. Step the engine while a pass or a poll runs, or while the last step did
+   not settle and no backoff is pending. A pass is the span from the step
+   that started it to the step that reports settled. It serves only the
+   requests read before it started, even when their work joined it; the
+   requests read during a pass are asked for again when it settles, so any
+   number made during one pass are served by the next. A step error records
+   a failed attempt, puts the error on the pass's requests, and backs off
+   (5 s doubling to 300 s, `RunOptions::retry` in tests). Stepping, and the
+   pass's work, resume at the retry time; transfers still running are then
+   polled again.
 6. Write `status` and `transfers` when the phase changes, and at most once a
    second otherwise (keys: `phase`, `error`, `backoff_until`, `started`,
    `last_check`, `last_publish`, `last_apply`, `exiting`).
 7. When the scheduler says exit is due (no request, change, pass or frontend
-   for `idle_exit`), return `Idle`.
+   for `idle_exit`) and no transfer is in flight, mark the runner exiting,
+   look for requests once more, shut the engine down and return `Idle`.
 8. Sleep until the next deadline, at most `tick` (250 ms in production), or
    50 ms while a transfer is in flight.
 
-`run` then shuts the engine down (cancelling its transfers), drops it so the
-rclone daemon quits, and only then releases the lock, so a new runner never
-meets this one's daemon. A test `Crashed` error ends the run at once with no
+`run` then drops the engine so the rclone daemon quits, and only then
+releases the lock, so a new runner never meets this one's daemon. A test `Crashed` error ends the run at once with no
 cleanup, as the process would have died there.
 
 **What keeps it alive and what stops it.**
 
 | Client call | Effect |
 | --- | --- |
-| `ensure_runner(state_dir, spawn)` | No owner: calls `spawn` and waits up to 5 s for an owner (true). Owner alive: false. Two clients may both spawn; the second runner fails the lock and exits. |
-| `wait(state_dir, id, timeout, progress)` | Reads the row and the status every 100 ms and calls `progress` when the status changed. `Done`, `Failed(error)` as soon as a pass covering the request failed (the runner keeps retrying), or `TimedOut`. |
-| `hold_open(state_dir)` | A `frontends` row for this process, refreshed every 10 s from a thread, deleted when the lease drops. A row older than 30 s is dead. One lease per process. |
-| `stop_runner(state_dir, timeout)` | No owner: returns. Otherwise a `Stop` row, then waits for the lock to be free; at the timeout `SIGTERM` to the recorded process, 2 s later `SIGKILL`. It refuses to signal the calling process. |
+| `ensure_runner(state_dir, spawn)` | No owner: calls `spawn` and waits up to 5 s (counted from the spawn) for an owner (true). Owner alive and not exiting: false. Two clients may both spawn; the second runner fails the lock and exits. |
+| `wait(state_dir, id, timeout, progress)` | Reads the row and the status every 100 ms and calls `progress` when the status changed. `Done`; `Failed(error)` as soon as a pass covering the request failed (the runner keeps retrying), or when no runner has held the lock for 5 s while the row waits; or `TimedOut`. |
+| `hold_open(state_dir)` | A `frontends` row for this process, refreshed every 10 s from a thread. A row older than 30 s is dead. Leases of one process on one state directory share the row, counted, and the last to drop deletes it. |
+| `stop_runner(state_dir, timeout)` | No owner: returns. Otherwise a `Stop` row naming the owner's start time, then waits until that runner no longer holds the lock; at the timeout `SIGTERM`, 2 s later `SIGKILL`, each sent only while the lock file still names the same process and start time. It returns once the runner it asked is gone, even if a newer one took the lock. It refuses to signal the calling process. |
 
-**Exit races.** Before it exits idle, the runner sets `status.exiting` and
-reads the requests once more. A request made before that read is served. A
-client that made one after sees `exiting` in `ensure_runner`, waits for the
-lock to be free, and starts a new runner.
+**Exit races.** Before it exits, the runner sets `status.exiting` to
+`<pid>:<started_ms>`; an idle exit then reads the requests once more. A
+request made before that read is served. A client that made one after sees
+the mark in `ensure_runner`, waits (up to 5 s) for the lock to be free, and
+starts a new runner. A client honours the mark only when it names the
+process holding the lock; a new runner clears it when it starts.
 
 **Durability.** Requests, the outbox and the journals are rows, so a runner
 that dies at any point leaves its work to the next one, which reads every
 open row when it starts. `tests/runner.rs` crashes a runner at a
-`CrashPoint` and kills the `engine` example in `--runner` mode, and a new
-runner serves the same request.
+`CrashPoint`, and `tests/runner_process.rs` kills the `engine` example in
+`--runner` mode while its passes fail; a new runner serves the same request.
+`tests/runner_process.rs` also stops a lock holder that ignores `Stop` (and
+one that ignores `SIGTERM`) with `stop_runner`; it needs `python3`.
 
 **The `engine` example as a runner.** `engine <root> <state_dir>
 <staging_dir> <remote_dir> --runner` takes the lock (or prints that another
 process holds it and exits), starts the daemon, and runs the loop with
-production pacing and a 1 s debounce. It has no watcher and no signal
-handler: `SIGTERM` ends it the default way, and the next daemon start
-replaces the daemon it leaves.
+production pacing and a 1 s debounce. Opening the engine is tried up to five
+times, a second apart: a runner killed while its daemon started leaves a
+daemon that holds the socket before it answers (see the plan's Backlog). It
+has no watcher and no signal handler: `SIGTERM` ends it the default way, and
+the next daemon start replaces the daemon it leaves.
 
 ## Simulation
 
@@ -1306,7 +1321,8 @@ SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture
 | Brain unit tests of one module | `cargo test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
 | Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
-| Runner, requests and client, with the runner kill test (needs `rclone`) | `cargo test -p brain-sync --test runner` |
+| Runner, requests and client | `cargo test -p brain-sync --test runner --test runner_rows` |
+| The runner as a process: kill and stop escalation (needs `rclone`, `python3`) | `cargo test -p brain-sync --test runner_process` |
 | Simulation soak, seeds 1 to 5,000 | `cargo test -p brain-sync --release --test simulation soak -- --ignored` |
 | Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
 | Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
