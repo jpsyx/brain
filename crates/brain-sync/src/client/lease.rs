@@ -70,13 +70,25 @@ impl Drop for FrontendLease {
 /// The lease thread. A heartbeat that fails is tried again at the next
 /// beat; the runner may exit meanwhile, and the next request starts one.
 fn refresh(dir: &Path, pid: u32, stopped: &Receiver<()>) {
-    let board = Board::open(dir).ok();
+    let mut board = Board::open(dir).ok();
     while stopped.recv_timeout(HEARTBEAT) == Err(RecvTimeoutError::Timeout) {
-        if let Some(board) = &board {
-            let _ = board.heartbeat(pid, SystemClock.now_ms());
-        }
+        beat(&mut board, dir, pid);
     }
     release(dir, pid);
+}
+
+/// One heartbeat. Opens the ledger when it is not open, and drops a
+/// connection whose heartbeat failed, so the next beat opens it again.
+fn beat(board: &mut Option<Board>, dir: &Path, pid: u32) {
+    if board.is_none() {
+        *board = Board::open(dir).ok();
+    }
+    if board
+        .as_ref()
+        .is_some_and(|open| open.heartbeat(pid, SystemClock.now_ms()).is_err())
+    {
+        *board = None;
+    }
 }
 
 /// One lease of this process on `dir` ended: the last one removes the row.
@@ -98,4 +110,25 @@ fn release(dir: &Path, pid: u32) {
 /// The lease count's key: the state directory, canonical when it can be.
 fn key(state_dir: &Path) -> PathBuf {
     std::fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_beat_opens_the_ledger_it_could_not_open_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::write(&state, "a file where the state directory goes").unwrap();
+        let mut board = None;
+
+        beat(&mut board, &state, 7);
+        assert!(board.is_none());
+
+        std::fs::remove_file(&state).unwrap();
+        beat(&mut board, &state, 7);
+        assert!(board.is_some());
+        assert_eq!(Board::open(&state).unwrap().live_frontends(0).unwrap(), 1);
+    }
 }

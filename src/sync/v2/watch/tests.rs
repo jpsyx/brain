@@ -44,8 +44,10 @@ impl Harness {
         let (tx, hints) = mpsc::channel();
         let overflowed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&overflowed);
-        let handle = spawn(&root, skipped, tx, move || flag.store(true, Ordering::SeqCst))
-            .expect("the watcher starts");
+        let handle = spawn(&root, skipped, tx, move || {
+            flag.store(true, Ordering::SeqCst);
+        })
+        .expect("the watcher starts");
         let mut harness = Self {
             _dir: dir,
             root,
@@ -213,7 +215,9 @@ fn dropping_the_handle_stops_the_thread() {
         drop(handle);
         let _ = dropped_tx.send(());
     });
-    dropped.recv_timeout(LIMIT).expect("dropping the handle returns");
+    dropped
+        .recv_timeout(LIMIT)
+        .expect("dropping the handle returns");
 
     // The thread owned the hints sender, so once it has ended the channel
     // is closed. Batches still queued are drained first.
@@ -226,5 +230,32 @@ fn dropping_the_handle_stops_the_thread() {
                 assert!(Instant::now() < deadline, "the hints channel stayed open");
             }
         }
+    }
+}
+
+#[test]
+fn only_events_that_can_change_a_file_are_hinted() {
+    use notify::EventKind;
+    use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind};
+
+    use super::changes_content;
+
+    for kind in [
+        EventKind::Create(CreateKind::File),
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Remove(RemoveKind::Any),
+        EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        EventKind::Any,
+        EventKind::Other,
+    ] {
+        assert!(changes_content(kind), "{kind:?} is hinted");
+    }
+    for kind in [
+        EventKind::Access(AccessKind::Open(AccessMode::Any)),
+        EventKind::Access(AccessKind::Read),
+        EventKind::Access(AccessKind::Close(AccessMode::Read)),
+        EventKind::Access(AccessKind::Any),
+    ] {
+        assert!(!changes_content(kind), "{kind:?} is a read");
     }
 }

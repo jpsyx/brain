@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use brain_sync::RelPath;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// How long the thread keeps collecting after the first event of a batch.
 const BATCH: Duration = Duration::from_millis(50);
@@ -109,6 +110,13 @@ fn relative_to(root: &Path, path: &Path) -> Option<RelPath> {
     RelPath::new(&parts.join("/")).ok()
 }
 
+/// False for an access that cannot change a file: an open, a read, or a
+/// close after reading. inotify reports those, and every read would become
+/// a hint. A close after writing, and every other kind, is hinted. Pure.
+fn changes_content(kind: EventKind) -> bool {
+    !matches!(kind, EventKind::Access(access) if access != AccessKind::Close(AccessMode::Write))
+}
+
 /// One batch being collected: the paths so far, and whether it overflowed.
 #[derive(Default)]
 struct Batch {
@@ -127,8 +135,10 @@ impl Batch {
                 if event.need_rescan() {
                     self.overflow = true;
                 }
-                self.paths
-                    .extend(event.paths.iter().filter_map(|path| filter.relative(path)));
+                if changes_content(event.kind) {
+                    self.paths
+                        .extend(event.paths.iter().filter_map(|path| filter.relative(path)));
+                }
             }
             Err(_) => self.overflow = true,
         }

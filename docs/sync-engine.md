@@ -1224,7 +1224,7 @@ cleanup, as the process would have died there.
 | --- | --- |
 | `ensure_runner(state_dir, spawn)` | No owner: calls `spawn` and waits up to 5 s (counted from the spawn) for an owner (true). Owner alive and not exiting: false. Two clients may both spawn; the second runner fails the lock and exits. |
 | `wait(state_dir, id, timeout, progress)` | Reads the row and the status every 100 ms and calls `progress` when the status changed. `Done`; `Failed(error)` as soon as a pass covering the request failed (the runner keeps retrying), or when no runner has held the lock for 5 s while the row waits; or `TimedOut`. |
-| `hold_open(state_dir)` | A `frontends` row for this process, refreshed every 10 s from a thread. A row older than 30 s is dead. Leases of one process on one state directory share the row, counted, and the last to drop deletes it. |
+| `hold_open(state_dir)` | A `frontends` row for this process, refreshed every 10 s from a thread; a beat that cannot open the ledger, or whose heartbeat fails, opens it again at the next beat. A row older than 30 s is dead. Leases of one process on one state directory share the row, counted, and the last to drop deletes it. |
 | `stop_runner(state_dir, timeout)` | No owner: returns. Otherwise a `Stop` row naming the owner's start time, then waits until that runner no longer holds the lock; at the timeout `SIGTERM`, 2 s later `SIGKILL`, each sent only while the lock file still names the same process and start time. It returns once the runner it asked is gone, even if a newer one took the lock. It refuses to signal the calling process. |
 
 **Exit races.** Before it exits, the runner sets `status.exiting` to
@@ -1284,6 +1284,7 @@ Linux. One thread turns events into hints:
 
 | Step | Rule |
 | --- | --- |
+| Kind | An access that cannot change a file (an open, a read, a close after reading: inotify reports them) sends no path; a close after writing and every other kind do (M4 review). |
 | Relative path | Each event path is made relative to the canonical root. The root itself, paths outside it, and paths that are not a valid `RelPath` are dropped. |
 | Skip | Paths `skipped` accepts (the exclude set) are dropped. |
 | Batch | After the first event the thread collects for 50 ms, removes duplicates and sends one `Vec<RelPath>`. Nothing is sent for a batch that is empty after filtering. |
