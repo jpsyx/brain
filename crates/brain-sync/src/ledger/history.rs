@@ -52,6 +52,13 @@ impl Ledger {
         Ok(body.map(|body| decode_content(&body, id)).transpose()?)
     }
 
+    /// The id of every known revision, local or discovered, sorted.
+    pub fn revision_ids(&self) -> anyhow::Result<Vec<RevisionId>> {
+        let mut statement = self.conn.prepare("SELECT id FROM revisions ORDER BY id")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Every candidate of every target of the document at `doc`, by target.
     pub fn doc_candidates(
         &self,

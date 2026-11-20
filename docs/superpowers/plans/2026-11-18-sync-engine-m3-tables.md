@@ -220,7 +220,8 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
 **Kind:** ordinary. **Unit review:** no. **Design:** 6 (simulation row), 1 (correctness criteria).
 
 **Files:**
-- Create: `crates/brain-sync/src/testing/sim.rs`, `crates/brain-sync/tests/simulation.rs`
+- Create: `crates/brain-sync/src/testing/sim/` (`mod`, `world`, `ops`, `user`, `workspace`, `edits`, `quiesce`, `invariants`), `crates/brain-sync/tests/simulation.rs`
+- Modify: `Hooks::unpaced_polls` (every step polls every running job, so a seed does not depend on wall-clock time), `Ledger::revision_ids`, `MemoryRemote::object`
 
 **Rules:**
 - A world has 2 to 4 replicas on one `MemoryRemote`. Each has its own temp directories, a `ManualClock` with a fixed skew of up to ten minutes either way, and a `LineTable` on `data/table.txt`. The large threshold is 64 bytes so both slots are exercised.
@@ -237,9 +238,9 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
 | Crash a replica | Set a random `CrashPoint`, step until it fires, reopen |
 | Advance the clocks | |
 
-- After 200 operations the world quiesces: release every hold, clear faults and hooks, then run every replica to settled, repeating until a whole round does nothing, at most 20 rounds.
+- After 200 operations the world quiesces: release every hold, clear faults and hooks, advance the clocks two minutes so every object waiting after a failed transfer is due (unit amendment), then run every replica to settled, repeating until a whole round does nothing, at most 20 rounds.
 - **Invariants** at quiescence:
-  1. Every replica's workspace tree is byte-identical.
+  1. Every replica's workspace tree is byte-identical, except that a document compares by its cells: an adapter keeps each replica's line order (contract 5.9), so two replicas' table files can list the same cells in a different order (unit amendment). The tree shows the winners.
   2. Every replica's candidates are identical for every target, and equal the oracle over all revisions in the remote.
   3. Every revision recorded on any replica is in the remote exactly once. Every stream's sequences are contiguous from 1.
   4. No saved edit is lost. Each write the simulation made is logged with its digest. Unless a later operation on the same replica replaced that path before that replica next ran capture, the history holds a mutation with that digest.

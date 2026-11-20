@@ -268,7 +268,7 @@ crates/brain-sync/
       rng.rs               seeded xorshift
       oracle.rs            reference reducer
       line_table.rs        a trivial TableAdapter for engine tests (M3)
-      sim.rs               multi-replica simulation driver (M3)
+      sim/                 multi-replica simulation driver (M3)
   examples/
     engine.rs              run one engine against a local rclone remote (M2)
   tests/

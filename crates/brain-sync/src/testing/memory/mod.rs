@@ -78,6 +78,16 @@ impl MemoryRemote {
         self.lock().objects.keys().cloned().collect()
     }
 
+    /// A stored object's bytes, read directly. Counts no call and consumes
+    /// no injected failure.
+    #[must_use]
+    pub fn object(&self, key: &str) -> Option<Vec<u8>> {
+        self.lock()
+            .objects
+            .get(key)
+            .map(|object| object.bytes.clone())
+    }
+
     #[must_use]
     pub fn counts(&self) -> Counts {
         self.lock().counts

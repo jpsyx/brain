@@ -89,6 +89,9 @@ pub(crate) struct Transfers {
     wanted: BTreeSet<Slot>,
     /// The remote's generation, when it was read during this step.
     generation: Option<String>,
+    /// Test hook: every poll asks the remote, so a run does not depend on
+    /// how much wall-clock time passed between steps.
+    unpaced: bool,
 }
 
 impl Transfers {
@@ -99,7 +102,13 @@ impl Transfers {
             retries: BTreeMap::new(),
             wanted: BTreeSet::new(),
             generation: None,
+            unpaced: false,
         }
+    }
+
+    /// Polls every running job on every step, for deterministic tests.
+    pub const fn set_unpaced(&mut self, unpaced: bool) {
+        self.unpaced = unpaced;
     }
 
     /// True for a blob that travels in the large slots.
@@ -185,7 +194,7 @@ impl Transfers {
             return Poll::Lost;
         };
         let now = Instant::now();
-        if now < running.next_poll {
+        if !self.unpaced && now < running.next_poll {
             return Poll::Running;
         }
         let state = remote.job(job);
@@ -219,7 +228,7 @@ impl Transfers {
     /// remote than the current one. Asks the remote only when a poll is due.
     pub fn check_generation(&mut self, remote: &dyn Remote) -> anyhow::Result<()> {
         let now = Instant::now();
-        if self.running.values().all(|running| now < running.next_poll) {
+        if !self.unpaced && self.running.values().all(|running| now < running.next_poll) {
             return Ok(());
         }
         let current = self.generation(remote)?;
@@ -411,6 +420,18 @@ mod tests {
             .expect("a new generation");
         assert!(matches!(transfers.poll(&remote, old), Poll::Lost));
         assert!(matches!(transfers.poll(&remote, new), Poll::Running));
+    }
+
+    #[test]
+    fn an_unpaced_slot_polls_its_job_every_time() {
+        let remote = MemoryRemote::new();
+        remote.hold("heads/");
+        let mut transfers = Transfers::new(1024);
+        transfers.set_unpaced(true);
+        let job = put(&mut transfers, &remote, Slot::ControlUp).expect("a free slot");
+        assert!(matches!(transfers.poll(&remote, job), Poll::Running));
+        remote.release("heads/");
+        assert!(matches!(transfers.poll(&remote, job), Poll::Done));
     }
 
     #[test]

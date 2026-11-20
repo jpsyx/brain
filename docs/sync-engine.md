@@ -432,6 +432,8 @@ double from 50 ms to 1 s, since every poll of the daemon leaves a job entry
 behind for ten minutes. `StepReport::transfers` lists each running job with
 its direction, label (the workspace path, `<n> files` for a batch, or the
 store key of a control object), bytes and total; `in_flight` counts them.
+The test hook `Hooks::unpaced_polls` (M3.5) polls every running job on every
+step instead, so a seeded simulation does not depend on wall-clock time.
 
 **Generation.** Each job records the remote's generation when it starts, read
 at most once per step. When a poll is due, the engine reads it again and
@@ -1044,6 +1046,84 @@ deleted and the conflict closes everywhere. An edit later than the deletion
 keeps the row visible by the row rule and is no conflict. These rows are
 found from the documents with a `Deleted` row candidate.
 
+## Simulation
+
+Code: `crates/brain-sync/src/testing/sim/`, `tests/simulation.rs`. Plan unit
+M3.5, design 6 (simulation row) and 1 (correctness criteria).
+
+A seeded world of 2 to 4 replicas shares one `MemoryRemote`. Each replica has
+its own directories, a `ManualClock` with a fixed skew of up to ten minutes
+either way, and a `LineTable` on `data/table.txt`. The large threshold is 64
+bytes, so both the small and the large slots carry blobs. The delete guard
+keeps its default: with 6 files and 4 rows no pass deletes more than ten
+entities.
+
+**Operations.** 200 per run, each chosen by weight from the seed's
+generator alone, never from the world's state, so one seed always makes the
+same operations. An edit whose subject is missing does nothing.
+
+| Operation | Weight | Detail |
+| --- | --- | --- |
+| Save a file | 18 | One of 6 paths, content one of 3 tokens repeated 1, 2 or 16 times (equal content happens; the longest are large blobs), saved in place or through a rename. The modification time is the replica's clock plus a sub-millisecond part no install has. The path is hinted, as the watcher would. |
+| Delete a file | 6 | |
+| Set a cell | 12 | 4 rows, 3 fields, 3 values, of a row the replica's table has |
+| Add a row | 6 | The row line and its first field |
+| Delete a row | 4 | The row line and its field lines. A table left with no lines is removed, as the adapter does. |
+| Step a replica | 36 | One `step` with a random capture (none, hints or reconcile) and a random subset of publish, discover and materialize |
+| Hold or release a key prefix | 4 | `objects/`, `logs/`, `heads/` or `format.json` |
+| Fail the next 1 to 3 remote calls | 3 | `MemoryRemote::fail_next` |
+| Crash a replica | 3 | A random `CrashPoint` (all of `ALL` and `AfterTableWrite`), steps with all work until it fires (at most 40), then a new engine on the same directories. A point not reached is a plain restart. |
+| Advance the clocks | 8 | 1 ms to 2 minutes |
+
+Every engine runs with the `unpaced_polls` test hook: each step polls every
+running job, so a run does not depend on wall-clock time between steps.
+Replica and stream ids are still random, so a tie between two edits with the
+same `at` can break either way when a seed is replayed.
+
+A step error the run did not inject (a test crash or `injected failure`) fails
+the run.
+
+**Quiescence.** After the 200th operation: release every hold, clear the
+injected failures and the hooks, advance the clocks two minutes so every
+object waiting after a failed transfer is due, then run each replica to
+settled (all work, a reconcile first), round after round, until a whole
+round captures, publishes, discovers and applies nothing. More than 20 rounds
+fails the run.
+
+**Invariants** at quiescence:
+
+1. Every replica's tree is identical: each file byte for byte, the table by
+   its cells (an adapter keeps each replica's line order, contract 5.9). The
+   tree shows the winners: each file holds its winner's blob, no file sits
+   where a winner is `Deleted` or no candidate exists, and the table holds
+   the row rule's desired cells.
+2. Every replica's candidates are identical for every target and equal the
+   oracle (`testing::oracle::reduce`) over every revision in the remote.
+3. Every revision any replica recorded is in the remote's segments exactly
+   once, and every stream's sequences run from 1 without a gap.
+4. No saved edit is lost. Every save the run made is logged with its target
+   and value (a file's digest, a cell's text, a row's `Present`). Unless a
+   later operation on the same replica replaced that target before that
+   replica next ran capture, some mutation in the remote has that target and
+   value. "Ran capture" means a step that returned `Ok`, had made first
+   contact, and asked for capture: a reconcile (or one still owed) sees every
+   edit, a hinted capture sees the edits hinted since the engine opened. A
+   table edit replaces the cells it changed, and deleting a row replaces the
+   row and its fields.
+5. Nothing is resurrected. No replica has a file whose winner is `Deleted`,
+   and no candidate is observed by a known mutation on its target.
+
+**Running and replaying.** `seeds_1_to_100` runs in the default suite and
+`soak` (ignored) runs seeds 1 to 5,000; both spread the seeds over every core.
+Measured in release on an Apple M4 Max: 100 seeds in about 20 s, the soak in
+about 15 minutes (5.6 seeds per second), bound by the installs' drive flushes
+rather than by CPU. A failure names its seed. Replay one seed, printing every operation, what each
+step reported and each quiescence round:
+
+```sh
+SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture
+```
+
 ## Running the tests
 
 | Purpose | Command |
@@ -1054,6 +1134,8 @@ found from the documents with a `Deleted` row candidate.
 | Brain unit tests of one module | `cargo test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
 | Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
+| Simulation soak, seeds 1 to 5,000 | `cargo test -p brain-sync --release --test simulation soak -- --ignored` |
+| Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
 | Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
 | Scale and performance budgets (needs `rclone`; the 4 GB tests need 8 GB free) | `cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1` |
 | Full suite | `cargo test --release --workspace` |

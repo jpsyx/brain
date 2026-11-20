@@ -215,6 +215,7 @@ impl Engine {
 
     #[doc(hidden)]
     pub fn set_test_hooks(&mut self, hooks: Hooks) {
+        self.transfers.set_unpaced(hooks.unpaced_polls);
         self.hooks = hooks;
     }
 
