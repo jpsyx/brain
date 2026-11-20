@@ -96,6 +96,8 @@ pub struct Hooks {
     pub swap_unsupported: bool,
     /// Counts the outbox blobs the upload scan examines.
     pub blobs_examined: Option<Arc<AtomicUsize>>,
+    /// Counts the dirty targets resolve looks at.
+    pub targets_resolved: Option<Arc<AtomicUsize>>,
 }
 
 impl Hooks {

@@ -17,6 +17,7 @@ use brain_sync::testing::MemoryRemote;
 use brain_sync::{Capture, RelPath, Work};
 use serde_json::json;
 use support::example::{self, Reaper, Space};
+use support::join;
 use support::measure::{median, ms, time};
 use support::replica::{Replica, T0, workspace};
 use support::scale::{
@@ -121,6 +122,36 @@ fn first_capture_of_100k_files() {
         ms(took),
         took.as_micros() / n as u128
     );
+}
+
+#[test]
+#[ignore = "opt-in scale harness"]
+fn join_5k_files() {
+    let (one, five) = (join::on_memory(1_000), join::on_memory(5_000));
+    println!(
+        "scale: join on a memory remote: 1,000 files {} ms, 5,000 files {} ms ({:.1}x)",
+        ms(one),
+        ms(five),
+        five.as_secs_f64() / one.as_secs_f64()
+    );
+}
+
+#[test]
+#[ignore = "opt-in scale harness"]
+fn join_11k_files() {
+    let took = join::on_memory(11_000);
+    println!("scale: join 11,000 files on a memory remote: {} ms", ms(took));
+    assert!(took < Duration::from_secs(300), "joining took {took:?}");
+}
+
+#[test]
+#[ignore = "opt-in scale harness"]
+fn join_11k_files_through_the_daemon() {
+    let Some(took) = join::through_a_daemon(11_000) else {
+        return;
+    };
+    println!("scale: join 11,000 files through a local daemon: {} ms", ms(took));
+    assert!(took < Duration::from_secs(300), "joining took {took:?}");
 }
 
 /// Times `SAMPLES` one-file edits of `path` on `replica`: a hinted capture

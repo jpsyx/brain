@@ -26,7 +26,6 @@ use crate::materialize::{self, Materializer};
 use crate::model::{RelPath, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
-use crate::resolve;
 use crate::testing::Hooks;
 use crate::transfer::Transfers;
 use store::StoreCheck;
@@ -266,13 +265,13 @@ impl Engine {
             }
         }
 
-        let plans = resolve::plans(ctx.ledger, &ctx.paths.root, ctx.policy)?;
+        self.materializer.refresh(&mut ctx)?;
         if ready {
             // Lazy fetch: a running discover cycle may supersede a winner.
             let fetch = !self.discoverer.busy();
             let done = self
                 .materializer
-                .pump(&mut ctx, &plans, work.materialize, fetch)?;
+                .pump(&mut ctx, work.materialize, fetch)?;
             report.applied = done.applied;
             self.hints.extend(done.hints);
         }

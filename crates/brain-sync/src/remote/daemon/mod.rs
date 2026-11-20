@@ -215,6 +215,42 @@ fn split(path: &Path) -> Result<(String, String), RemoteError> {
     ))
 }
 
+impl RcloneDaemon {
+    /// Starts a `sync/copy` of the listed names from `src` to `dst`. The list
+    /// file sits in the state directory; rclone reads it when it accepts the
+    /// call, so it is removed at once.
+    fn copy_listed(
+        &self,
+        src: &str,
+        dst: &str,
+        names: &[String],
+        config: &Value,
+    ) -> Result<JobId, RemoteError> {
+        let n = self.lists.fetch_add(1, Ordering::Relaxed);
+        let list = self
+            .state_dir
+            .join(format!("objects-{}-{n}.txt", std::process::id()));
+        fs::write(&list, names.join("\n") + "\n")
+            .map_err(|error| RemoteError::Other(format!("{}: {error}", list.display())))?;
+        let started = self.start_job(
+            "sync/copy",
+            json!({
+                "srcFs": src,
+                "dstFs": dst,
+                "_filter": {"FilesFromRaw": [list]},
+                "_config": config,
+            }),
+        );
+        let _ = fs::remove_file(&list);
+        started
+    }
+}
+
+fn utf8(path: &Path) -> Result<&str, RemoteError> {
+    path.to_str()
+        .ok_or_else(|| RemoteError::Other(format!("not UTF-8: {}", path.display())))
+}
+
 impl Remote for RcloneDaemon {
     fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, RemoteError> {
         let body =
@@ -279,31 +315,20 @@ impl Remote for RcloneDaemon {
         if names.is_empty() {
             return self.start_job("rc/noop", json!({}));
         }
-        let src = staging_objects.to_str().ok_or_else(|| {
-            RemoteError::Other(format!("not UTF-8: {}", staging_objects.display()))
-        })?;
-        let n = self.lists.fetch_add(1, Ordering::Relaxed);
-        let list = self
-            .state_dir
-            .join(format!("put-objects-{}-{n}.txt", std::process::id()));
-        fs::write(&list, names.join("\n") + "\n")
-            .map_err(|error| RemoteError::Other(format!("{}: {error}", list.display())))?;
-        // rclone reads the list when it accepts the call, so it can go at once.
-        let started = self.start_job(
-            "sync/copy",
-            json!({
-                "srcFs": src,
-                "dstFs": self.sub_fs("objects"),
-                "_filter": {"FilesFromRaw": [list]},
-                "_config": rc::immutable(),
-            }),
-        );
-        let _ = fs::remove_file(&list);
-        started
+        let src = utf8(staging_objects)?;
+        self.copy_listed(src, &self.sub_fs("objects"), names, &rc::immutable())
     }
 
     fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError> {
         self.start_get_into(key, dest)
+    }
+
+    fn start_get_objects(&self, dest: &Path, names: &[String]) -> Result<JobId, RemoteError> {
+        if names.is_empty() {
+            return self.start_job("rc/noop", json!({}));
+        }
+        let into = utf8(dest)?;
+        self.copy_listed(&self.sub_fs("objects"), into, names, &json!({}))
     }
 
     fn job(&self, id: JobId) -> Result<JobState, RemoteError> {

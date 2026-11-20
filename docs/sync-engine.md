@@ -151,6 +151,9 @@ for re-staging a lost blob from a workspace file with that content, and
 `own_segments_name` on `own_segments(name)`, for the publish pump's check of
 which placed segments are durable.
 
+Version 5 (M2 review) adds `dirty.mark`, indexed, and `meta.mark`, the newest
+mark given: see the Resolve stage under "Pipeline".
+
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
 also stores its owning document path, so per-document queries use an index.
@@ -249,6 +252,7 @@ and closes, so no chunked decoding is needed.
 | `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. `Immutable` adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. `Overwrite` adds `_config: {IgnoreTimes: true}`. |
 | `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the immutable `_config`. With no names, an async `rc/noop` instead. |
 | `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination's directory (created by rclone), `_async: true`, `_config: {IgnoreTimes: true}` |
+| `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, the same list file as `start_put_objects`, `_async: true`. A listed name the remote lacks is skipped and the job still ends `Done` (checked on a local directory and a local crypt remote, rclone 1.76). With no names, an async `rc/noop` instead. (M2 review) |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while it runs | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 `job not found` is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 `job not found` is `NotFound` |
 | `generation` | `job/list` | `executeId`, which changes when the daemon restarts |
@@ -346,8 +350,8 @@ then are tried again.
 | Capture | `Hints`: the hinted paths. `Reconcile`: a walk of the root (see "Capture policy") plus every file the ledger thinks is on disk and every hint. `entries`, `disk`, candidates, `shown`. | Skipped paths: nothing. Unchanged stat: nothing, and nothing is read. Changed stat: clones the file into staging, hashes the clone while streaming, checks the read was stable, moves it to `objects/<aa>/<hex>` and records the blob. Same digest as the entry: the entry only. A value equal to `disk`: the entry only. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. A directory at the path, or a file where a parent directory should be, also means the file is gone. One revision per pass, cut at 1,000 mutations, plus one revision for each changed file over `large_threshold`, recorded with `record_local`, then the entries. A path it cannot read becomes a `pending` row and the pass goes on. A root it cannot list, and tombstones the delete guard holds, are recorded as below ("Tombstones and the delete guard"). `StepReport::hashed` counts the files read. |
 | Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. Outbox blobs the remote lacks, in `ord` order: small ones in `start_put_objects` batches in the small upload slot, large ones one `start_put` at a time in the large upload slot; when a job is done, `remote = 1`. 2. Placement: every revision that is ready and not held (see "Transfers") gets the next sequence, in `ord` order, filling segments of at most 5,000 mutations cut on revision boundaries. Each segment's name is computed by hashing its lines without writing them, then every segment's `seq` and `segment` and `next_seq` are recorded in one transaction. 3. The first placed segment not yet in `own_segments` is written line by line from its outbox rows to `outgoing/` (same sequences, bytes and name on every rebuild) and put with `Immutable`; when done, `own_segments` gains it, its file is deleted, and the next one starts. 4. Once every segment of the placement is durable, the head (64 newest segments, `last_seq` the placement's last) is written to a temporary file, renamed over `outgoing/head.json` (never rewritten in place, so an upload still reading the previous file sends whole bytes), and put with `Overwrite`. 5. Head done: every placed revision up to its `last_seq` gets its stream and sequence and leaves the outbox, the head file is deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placement resumes after a restart at its first segment that is not durable. Before its first segment of a session the pump reads its own head; a head ahead of the ledger (its `last_seq` at least `next_seq`, or a segment it lists that `own_segments` lacks, looked up by name) moves the ledger to a new stream, keeping its replica, so no sequence is reused. A blob that is not staged is staged again from its workspace file when that file's entry still has the digest; otherwise its revision waits, and so does every later revision sharing a target with one that waits, counted in `StepReport::deferred`; the rest of the step runs. |
 | Discover | `list("heads")`, `cursors` | One cycle at a time, one fetch at a time in the control download slot, stream after stream. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction, reading the file line by line. A segment is inserted as soon as it and every segment before it are downloaded, so a failed download leaves the earlier segments committed and the cursor at the last of them. When every changed head is consumed, its `(mod_time_ms, size)` is stored and the stream's `unreadable_revision` row is cleared. A line of a target or value kind this engine does not know (`Unsupported`, an authentic revision) is an `unreadable_revision` row at `<stream>:<seq>` in the segment's transaction, and the cursor moves past it (C11). A line that is `Malformed` or `Mismatch`, a gap or a short segment, a head that does not parse, names another stream or has a `last_seq` below the cursor, or segments that do not cover the gap stop that stream for the cycle: the segment's transaction keeps nothing, the stream gets an `unreadable_revision` row at `<stream>`, its head is not marked consumed, so the next cycle reads it again, and the other streams proceed. Such a stream does not keep the cycle from completing, so first contact never waits on it. A failed job stops its stream too and is the step's error once the others finish. |
-| Resolve | `dirty` file targets, candidates, `disk` | A target the policy skips (its path, a winner over `max_size`, or a file on disk over it) is made clean without writing. Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
-| Materialize | The plans, `entries`, `blobs` | 1. Revalidate, looking at each ancestor without following a link: a regular file whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded; when capture already reports that file unreadable or unsupported it is left alone, not hinted. A directory, link or special file in the way, a file where a parent directory must go, or another name in the directory that differs only by case is an `unsupported` row; for a deletion, a directory or a blocked path counts as absent. The target stays dirty and is retried on the next step. 2. A blob that is not staged is fetched lazily: only for a winner that must be written, and no download starts while a discover cycle runs, since the cycle may supersede the winner, so a joining replica never downloads a superseded version. It goes to `<hex>.part` in the small or large download slot, one blob per slot at a time, is verified by SHA-256 and staged. A download that does not match is deleted and waits like a failed one (1 s, doubling to 60 s, per object) before it is tried again; meanwhile the other plans proceed. A blob spoiled three times in a row, or a failed download whose object `stat` says is absent, is parked: every plan that needs it gets a `missing_object` row and does not count as waiting, until the next discover cycle starts and tries it again. 3. Install by guarded exchange (see "Installing a file"). A `Deleted` winner with no file there only updates the ledger. A failed install is an `unreadable` row and the other plans go on; the target stays dirty. The installed paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
+| Resolve | `dirty` file targets marked since resolve last looked, candidates, `disk` | Each insertion that makes a target dirty gives it a newer mark (`dirty.mark`, from `meta.mark`), and each step resolves only the targets marked since the last, so its cost follows what changed (M2 review); a plan is resolved again right before it is fetched or installed. A target the policy skips (its path, a winner over `max_size`, or a file on disk over it) is made clean without writing. Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
+| Materialize | The plans, `entries`, `blobs` | A step looks only at plans that can move: those whose download arrived, those that fit a free download slot, and at most 1,000 others (new, hinted back to capture, or blocked by a `pending` row), round-robin; the plans it installs go in one group (see "Installing a file"). 1. Revalidate, looking at each ancestor without following a link: a regular file whose `lstat` no longer matches its entry (or that exists with no entry) is hinted for capture and skipped, so nothing local is overwritten and an identical local file is adopted, not downloaded; when capture already reports that file unreadable or unsupported it is left alone, not hinted. A directory, link or special file in the way, a file where a parent directory must go, or another name in the directory that differs only by case is an `unsupported` row; for a deletion, a directory or a blocked path counts as absent. The target stays dirty and is retried within the step's budget. 2. A blob that is not staged is fetched lazily: only for a winner that must be written, and no download starts while a discover cycle runs, since the cycle may supersede the winner, so a joining replica never downloads a superseded version. A small blob goes in a `start_get_objects` batch of at most 500 blobs or 16 MiB to `<staging>/incoming/objects/` in the small download slot, a large one to `<hex>.part` in the large slot, one at a time; each is verified by SHA-256 and staged. A blob a batch did not deliver is parked when `stat` says the remote lacks it, and otherwise waits like a failed download. A download that does not match is deleted and waits like a failed one (1 s, doubling to 60 s, per object) before it is tried again; meanwhile the other plans proceed. A blob spoiled three times in a row, or a failed download whose object `stat` says is absent, is parked: every plan that needs it gets a `missing_object` row and does not count as waiting, until the next discover cycle starts and tries it again. 3. Install by guarded exchange (see "Installing a file"). A `Deleted` winner with no file there only updates the ledger. A failed install is an `unreadable` row and the other plans go on; the target stays dirty. The installed paths go to `StepReport::applied` and to the `on_applied` callback, once per step. |
 
 **Store check.** Before the first publish or discover of a session, the
 engine stats `format.json`. Absent: it writes one with an `Immutable` put (and
@@ -383,7 +387,7 @@ uploads and for downloads.
 | Slot | Carries |
 | --- | --- |
 | Control | `format.json`, heads and segments |
-| Small | Blobs of at most `large_threshold` bytes. Uploads are batched with `start_put_objects`, at most 500 blobs or 16 MiB per batch (a single bigger blob goes alone). Downloads are one `start_get` each. |
+| Small | Blobs of at most `large_threshold` bytes, in batches of at most 500 blobs or 16 MiB (a single bigger blob goes alone): uploads with `start_put_objects`, downloads with `start_get_objects` (M2 review; before, each download was one `start_get`). |
 | Large | Blobs over `large_threshold`, one `start_put` or `start_get` each |
 
 A multi-gigabyte transfer therefore never delays a note: small blobs, heads
@@ -445,7 +449,7 @@ later step starts what is still needed again.
 
 ### Installing a file
 
-Code: `crates/brain-sync/src/materialize/{install,exchange,recover}.rs`, the
+Code: `crates/brain-sync/src/materialize/{install,settle,exchange,recover}.rs`, the
 journal in `ledger/applies.rs`, step 6 in `capture/displaced.rs`. Nothing is
 ever renamed over a file: every move is a `rustix::fs::renameat_with` with
 `EXCHANGE` or `NOREPLACE`, between directories opened without following a
@@ -459,8 +463,9 @@ For a `File` target whose winner differs from `disk`:
    be absent when it has none (see the Materialize row above). Otherwise it is
    hinted and capture goes first.
 3. **Prepare.** The staged blob is cloned to `<staging>/install/<uuid>`, given
-   the modification time `mtime_ms`, and flushed with `sync_all`. Its stat is
-   the entry the path gets. A deletion has no install file.
+   the modification time `mtime_ms`, and made durable (below). Missing parent
+   directories of an absent target are created now, and made durable with it.
+   Its stat is the entry the path gets. A deletion has no install file.
 4. **Journal.** An `applies` row is committed: the path, the revision, the
    install path, the install file's inode, state `prepared`, and the path's
    entry as step 2 found it (its fingerprint; none when the path was absent).
@@ -483,12 +488,29 @@ For a `File` target whose winner differs from `disk`:
    one wins. A directory or link swapped out this way is put back where it
    was and the install is abandoned.
 7. **Commit.** The target's parent directory and the staging directory are
-   flushed. One transaction records the displaced edit (if any), the entry,
+   made durable (below). One transaction records the displaced edit (if any), the entry,
    `disk` the winner's value, `shown` every candidate except the displaced
    edit, deletes the journal row, and makes the target clean, or leaves it
    dirty when an edit was displaced so resolve installs the newer version.
    Then the displaced file is unlinked, a deletion's empty parent directories
    are removed up to the root, and the path counts as applied.
+
+**Durability, per group** (M2 review). A pump installs the plans it found
+ready as one group, step by step: every install file is prepared, then every
+row journaled, then every swap made, then every displaced file checked, then
+every row committed. On macOS `sync_all` is `F_FULLFSYNC`: `fsync` and then a
+flush of the drive's whole write cache, about 7 ms each on an M4 Max, and an
+install used three. Now each install file, each new directory's parent, each
+swapped target's parent and each staging directory is sent to the drive with
+a plain `fsync`, and the drive is flushed once (`F_FULLFSYNC` through
+`rustix::fs::fcntl_fullfsync`) after step 3 for the whole group, before any
+journal row or swap, and once before the first commit of step 7. Each
+install therefore sees the same order of durable writes as before: its data
+and directories are durable before its swap, and its swap is durable before
+its ledger commit. Only the number of drive flushes changes, from three per
+file to two per group. Recovery settles one row at a time the same way. On
+other systems `fsync` is already durable and the drive flush is one more
+`fsync`.
 
 **Recovery.** When the engine opens, and at the start of a step that finds
 rows a failed step left (before capture looks at their paths), each
@@ -779,6 +801,33 @@ It runs in the background runner; no command waits for it (design 4.12).
 The throttled test runs the daemon at `core/bwlimit` 2M, which the small
 upload shares with the large one. Without the throttle the same path (blob
 batch, segment, head) takes 42 ms.
+
+### Joining a workspace (M2 review)
+
+Measured on 2026-11-19 on the same machine, by
+`cargo test -p brain-sync --release --test scale join -- --ignored --nocapture --test-threads 1`.
+One replica publishes generated files of 200 to 4,000 bytes; the time is a
+second replica's `run_until_settled` from opening to settled: discovering
+every revision, downloading every blob and installing every file. Recorded,
+with the review's target of roughly linear and 11,000 files well under five
+minutes (the 11,000-file tests assert under 300 s).
+
+| Files | Before (memory remote) | After (memory remote) | After (local daemon) |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 39 s | 0.74 s | |
+| 2,000 | 89 s | | |
+| 4,000 | 226 s | | |
+| 5,000 | | 3.6 s (4.9x the 1,000-file time) | |
+| 11,000 | | 8.0 s | 11.1 s |
+
+The "before" figures are the review's. Three things made joining quadratic,
+each fixed: one small download per step, every step resolving and
+revalidating every dirty target again, and three `F_FULLFSYNC`s per install
+(about 21 ms). Downloads now go in batches of up to 500, resolve looks only at
+targets marked since it last looked and materialize at plans that can move,
+and installs flush the drive twice per group (see "Installing a file").
+`tests/join.rs` pins the first two without timing: joining 1,200 files takes
+at most three download jobs and at most four resolves per file.
 
 ### Real B2 (M1.8)
 

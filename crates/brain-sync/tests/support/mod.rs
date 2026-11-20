@@ -8,6 +8,7 @@ pub mod contract;
 pub mod example;
 pub mod forge;
 pub mod history;
+pub mod join;
 pub mod measure;
 pub mod recording;
 pub mod replica;

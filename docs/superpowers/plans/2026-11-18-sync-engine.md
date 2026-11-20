@@ -570,6 +570,12 @@ ALTER TABLE applies ADD COLUMN prior_sha256 BLOB;
 -- M2 schema step 4 (milestone review): indexes for the lookups by digest and by segment name.
 CREATE INDEX entries_sha256 ON entries(sha256);
 CREATE INDEX own_segments_name ON own_segments(name);
+-- M2 schema step 5 (milestone review): when each target last became dirty. Every insertion
+-- that makes a target dirty gives it the next mark from meta.mark, so resolve reads only
+-- the targets marked since it last looked.
+ALTER TABLE dirty ADD COLUMN mark INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX dirty_mark ON dirty(mark);
+INSERT OR IGNORE INTO meta (key, value) VALUES ('mark', '0');
 
 -- M4
 CREATE TABLE requests (
@@ -648,6 +654,9 @@ pub trait Remote: Send {
     fn start_put(&self, src: &Path, key: &str, mode: PutMode) -> Result<JobId, RemoteError>;
     fn start_put_objects(&self, staging_objects: &Path, names: &[String]) -> Result<JobId, RemoteError>;
     fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError>;
+    // M2 review: downloads objects/<name> to <dest>/<name> for each name. A name the
+    // remote lacks is skipped and the job still ends Done.
+    fn start_get_objects(&self, dest: &Path, names: &[String]) -> Result<JobId, RemoteError>;
     fn job(&self, id: JobId) -> Result<JobState, RemoteError>;
     fn cancel(&self, id: JobId) -> Result<(), RemoteError>;
 
@@ -678,6 +687,7 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 | `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. Immutable adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. Overwrite adds `_config: {IgnoreTimes: true}`. |
 | `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the same immutable `_config`. The list file sits in the state directory and is removed once the call returns. With no names, an async `rc/noop` instead. |
 | `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true`, `_config: {IgnoreTimes: true}` |
+| `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`. With no names, an async `rc/noop` instead. A listed name the source lacks is skipped and the job ends `Done` (verified on rclone 1.76, local and crypt). |
 | `start_copy_from_legacy` | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, immutable `_config` |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 "job not found" is `NotFound`. |
@@ -775,7 +785,7 @@ impl Engine {
 
 `step` runs the stages in order: capture, publish pump, discover pump, resolve, materialize pump. Each pump is idempotent: it reads the ledger and the job table, harvests finished jobs, commits what they completed, and starts the next jobs when a slot is free.
 
-From M2, transfers run in six slots: control, small and large, for uploads and for downloads, one job each. Control carries heads, segments and `format.json`. Small carries blobs up to `large_threshold`, uploaded in batches. Large carries one bigger blob at a time. A running job is polled at the next step, then at intervals doubling from 50 ms to 1 s. A failed blob job is not the step's error: each of its objects is retried after 1 s, doubling to at most 60 s, on the engine's `Clock`, while other objects proceed. A failed control job stays the step's error, as in M1, and its work starts again on a later step (a discover cycle on the next cycle).
+From M2, transfers run in six slots: control, small and large, for uploads and for downloads, one job each. Control carries heads, segments and `format.json`. Small carries blobs up to `large_threshold`, uploaded in batches and (from the M2 review) downloaded in batches with `start_get_objects`. Large carries one bigger blob at a time. A running job is polled at the next step, then at intervals doubling from 50 ms to 1 s. A failed blob job is not the step's error: each of its objects is retried after 1 s, doubling to at most 60 s, on the engine's `Clock`, while other objects proceed. A failed control job stays the step's error, as in M1, and its work starts again on a later step (a discover cycle on the next cycle).
 
 **Local paths.**
 

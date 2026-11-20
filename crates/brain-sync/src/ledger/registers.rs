@@ -12,6 +12,9 @@ use super::{Ledger, get_meta, history, set_meta};
 use crate::model::{RelPath, ReplicaId, Revision, RevisionId, Target, Value};
 use crate::register::Candidate;
 
+/// The meta key holding the newest dirty mark given.
+const MARK: &str = "mark";
+
 const CANDIDATES: &str = "SELECT c.target, m.rev, m.replica, m.at, m.value
      FROM candidates c JOIN mutations m ON m.target = c.target AND m.rev = c.rev";
 
@@ -89,6 +92,26 @@ impl Ledger {
         let rows = statement.query_map([], |row| parse_target(&row.get::<_, String>(0)?))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+
+    /// The dirty targets marked after `mark`, with the newest mark among
+    /// them (`mark` itself when there are none). Each insertion that makes a
+    /// target dirty, again or for the first time, gives it a newer mark.
+    pub fn dirty_since(&self, mark: i64) -> anyhow::Result<(Vec<Target>, i64)> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT target, mark FROM dirty WHERE mark > ?1 ORDER BY mark")?;
+        let rows = statement.query_map([mark], |row| {
+            Ok((parse_target(&row.get::<_, String>(0)?)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut targets = Vec::new();
+        let mut newest = mark;
+        for row in rows {
+            let (target, at) = row?;
+            targets.push(target);
+            newest = newest.max(at);
+        }
+        Ok((targets, newest))
+    }
 }
 
 fn shown_in(conn: &Connection, key: &str) -> rusqlite::Result<BTreeSet<RevisionId>> {
@@ -102,6 +125,7 @@ pub(super) fn insert(conn: &Connection, revision: &Revision) -> anyhow::Result<b
     if !history::record(conn, revision)? {
         return Ok(false);
     }
+    let mark = next_mark(conn)?;
     for mutation in &revision.mutations {
         let key = mutation.target.key();
         let doc = doc(&mutation.target);
@@ -117,10 +141,21 @@ pub(super) fn insert(conn: &Connection, revision: &Revision) -> anyhow::Result<b
              WHERE NOT EXISTS (SELECT 1 FROM observed WHERE target = ?1 AND rev = ?2)",
         )?
         .execute(params![key, revision.id, doc])?;
-        conn.prepare_cached("INSERT OR IGNORE INTO dirty (target, doc) VALUES (?1, ?2)")?
-            .execute(params![key, doc])?;
+        conn.prepare_cached(
+            "INSERT INTO dirty (target, doc, mark) VALUES (?1, ?2, ?3)
+             ON CONFLICT (target) DO UPDATE SET mark = excluded.mark",
+        )?
+        .execute(params![key, doc, mark])?;
     }
     Ok(true)
+}
+
+/// A mark newer than every mark given so far, inside the caller's
+/// transaction.
+pub(super) fn next_mark(conn: &Connection) -> anyhow::Result<i64> {
+    let mark = get_meta(conn, MARK)?.unwrap_or_default().parse::<i64>().unwrap_or(0) + 1;
+    set_meta(conn, MARK, &mark.to_string())?;
+    Ok(mark)
 }
 
 fn doc(target: &Target) -> Option<&str> {

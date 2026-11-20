@@ -87,7 +87,7 @@ pub(super) fn open_parent(
         }
         if create {
             match rustix::fs::mkdirat(&dir, part, Mode::from_raw_mode(0o755)) {
-                Ok(()) => sync_dir(&dir)?,
+                Ok(()) => fsync_dir(&dir)?,
                 Err(Errno::EXIST) => {}
                 Err(errno) => {
                     return Err(anyhow::Error::from(errno).context(format!("creating {part}")));
@@ -110,10 +110,29 @@ pub(super) fn open_parent(
     bail!("the path {path} has no name")
 }
 
-/// Flushes a directory's entries to disk.
-pub(super) fn sync_dir(dir: &OwnedFd) -> anyhow::Result<()> {
-    let file = File::from(dir.try_clone()?);
-    file.sync_all().context("flushing a directory")
+/// Sends a directory's entries to the drive (`fsync`). Durable once the
+/// drive is flushed too (see [`flush_drive`]).
+pub(super) fn fsync_dir(dir: &OwnedFd) -> anyhow::Result<()> {
+    rustix::fs::fsync(dir).context("flushing a directory")
+}
+
+/// Sends a file's data and attributes to the drive (`fsync`). Durable once
+/// the drive is flushed too (see [`flush_drive`]).
+pub(super) fn fsync_file(file: &File) -> anyhow::Result<()> {
+    rustix::fs::fsync(file).context("flushing a file")
+}
+
+/// Makes everything sent to the drive so far durable: on macOS
+/// `F_FULLFSYNC`, which is `fsync` of `fd` and then a flush of the drive's
+/// whole write cache, so one call after many `fsync`s does what one
+/// `F_FULLFSYNC` each would (M2 review). Elsewhere `fsync` is already
+/// durable and this is one more.
+pub(super) fn flush_drive(fd: &impl std::os::fd::AsFd) -> anyhow::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    let flushed = rustix::fs::fcntl_fullfsync(fd);
+    #[cfg(not(target_vendor = "apple"))]
+    let flushed = rustix::fs::fsync(fd);
+    flushed.context("flushing the drive")
 }
 
 #[cfg(test)]

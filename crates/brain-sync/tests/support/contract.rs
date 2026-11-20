@@ -35,7 +35,8 @@ pub fn check(remote: &dyn Remote, scratch: &Path) {
     overwrite_put_stats_and_reads_back(remote, &files, &head);
     list_is_one_level_of_one_prefix(remote, &files, &head);
     immutable_put_refuses_different_bytes(remote, &files);
-    put_objects_uploads_exactly_the_named_files(remote, &files);
+    let names = put_objects_uploads_exactly_the_named_files(remote, &files);
+    get_objects_downloads_the_named_objects_it_holds(remote, &files, &names);
     overwrite_moves_the_modification_time(remote, &files, &head);
     delete_is_idempotent(remote, &head);
     get_of_a_missing_key_fails(remote, &files);
@@ -114,7 +115,10 @@ fn immutable_put_refuses_different_bytes(remote: &dyn Remote, files: &Scratch) {
 /// 5. `start_put_objects` with no names uploads nothing. With two of three
 ///    staged files it uploads exactly those two to `objects/<name>`. Running it
 ///    again succeeds.
-fn put_objects_uploads_exactly_the_named_files(remote: &dyn Remote, files: &Scratch) {
+fn put_objects_uploads_exactly_the_named_files(
+    remote: &dyn Remote,
+    files: &Scratch,
+) -> Vec<String> {
     let staging = files.dir("staging-objects");
     let mut names = Vec::new();
     for content in [&b"object one\n"[..], b"object two\n", b"object three\n"] {
@@ -152,6 +156,42 @@ fn put_objects_uploads_exactly_the_named_files(remote: &dyn Remote, files: &Scra
     );
 
     finish(remote, remote.start_put_objects(&staging, chosen)).expect("check 5: again");
+    names
+}
+
+/// 10. `start_get_objects` with no names downloads nothing. With the three
+///     names of check 5, two of which the remote holds, it delivers exactly
+///     those two to `<dest>/<name>` with their bytes, skips the third, and
+///     ends `Done`.
+fn get_objects_downloads_the_named_objects_it_holds(
+    remote: &dyn Remote,
+    files: &Scratch,
+    names: &[String],
+) {
+    let dest = files.dir("got-objects");
+    let ended = finish(remote, remote.start_get_objects(&dest, &[]));
+    assert_eq!(ended, Ok(JobState::Done), "check 10: no names");
+    assert!(
+        fs::read_dir(&dest)
+            .expect("check 10: list")
+            .next()
+            .is_none(),
+        "check 10: an empty name list downloads nothing"
+    );
+
+    let ended = finish(remote, remote.start_get_objects(&dest, names));
+    assert_eq!(ended, Ok(JobState::Done), "check 10: get objects");
+    for (name, content) in names.iter().zip([&b"object one\n"[..], b"object two\n"]) {
+        assert_eq!(
+            fs::read(dest.join(name)).expect("check 10: a delivered object"),
+            content,
+            "check 10: {name} holds its bytes"
+        );
+    }
+    assert!(
+        !dest.join(&names[2]).exists(),
+        "check 10: a missing object is not created"
+    );
 }
 
 /// 6. Overwriting a head with a file whose modification time is one second

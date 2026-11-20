@@ -263,3 +263,25 @@ fn every_insert_marks_its_targets_dirty() {
     assert_eq!(dirty, BTreeSet::from([file("a.md"), file("b.md"), field]));
     assert_eq!(ledger.dirty().unwrap().len(), 3);
 }
+
+#[test]
+fn dirty_since_lists_the_targets_made_dirty_after_a_mark() {
+    let (_dir, mut ledger) = fresh();
+    let a = revision(replica(1), 10, vec![edit(file("a.md"), text("1"), &[], 10)]);
+    ledger.insert_revision(&a).unwrap();
+    let (first, m1) = ledger.dirty_since(-1).unwrap();
+    assert_eq!(first, vec![file("a.md")]);
+
+    let b = revision(replica(2), 20, vec![edit(file("b.md"), text("2"), &[], 20)]);
+    ledger.insert_revision(&b).unwrap();
+    let again = revision(
+        replica(1),
+        30,
+        vec![edit(file("a.md"), text("3"), &[a.id], 30)],
+    );
+    ledger.insert_revision(&again).unwrap();
+    let (changed, m2) = ledger.dirty_since(m1).unwrap();
+    assert_eq!(changed, vec![file("b.md"), file("a.md")], "by mark");
+    assert!(m2 > m1);
+    assert_eq!(ledger.dirty_since(m2).unwrap(), (Vec::new(), m2));
+}

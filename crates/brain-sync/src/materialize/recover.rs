@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
-use super::install::{abandon, settle};
+use super::settle::{abandon, settle};
 use crate::capture::lstat;
 use crate::engine::Ctx;
 use crate::ledger::{Apply, ApplyState, Entry, PendingKind};

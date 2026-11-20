@@ -81,6 +81,10 @@ pub trait Remote: Send {
     ) -> Result<JobId, RemoteError>;
     /// Starts downloading `key` to the file `dest`.
     fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError>;
+    /// Starts downloading `objects/<name>` to `<dest>/<name>` for each name.
+    /// A name the remote lacks is skipped: its file is not created and the
+    /// job still ends `Done` (M2 review).
+    fn start_get_objects(&self, dest: &Path, names: &[String]) -> Result<JobId, RemoteError>;
     fn job(&self, id: JobId) -> Result<JobState, RemoteError>;
     fn cancel(&self, id: JobId) -> Result<(), RemoteError>;
 

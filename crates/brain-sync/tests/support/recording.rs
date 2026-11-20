@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use brain_sync::remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
 
-/// The keys of the gets a `Recording` remote started. Clones share one log.
+/// The keys of the gets a `Recording` remote started, and the keys of each
+/// get job. Clones share one log.
 #[derive(Clone, Debug, Default)]
-pub struct GetLog(Arc<Mutex<Vec<String>>>);
+pub struct GetLog(Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<Vec<String>>>>);
 
 impl GetLog {
     /// How many gets started for keys under `prefix`.
@@ -31,11 +32,26 @@ impl GetLog {
             .clone()
     }
 
-    fn push(&self, key: &str) {
+    /// How many get jobs started for keys under `prefix`.
+    #[must_use]
+    pub fn jobs_under(&self, prefix: &str) -> usize {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|keys| keys.iter().any(|key| key.starts_with(prefix)))
+            .count()
+    }
+
+    fn push(&self, keys: &[String]) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(key.to_owned());
+            .extend(keys.iter().cloned());
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(keys.to_vec());
     }
 }
 
@@ -84,8 +100,14 @@ impl Remote for Recording {
     }
 
     fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError> {
-        self.gets.push(key);
+        self.gets.push(&[key.to_owned()]);
         self.inner.start_get(key, dest)
+    }
+
+    fn start_get_objects(&self, dest: &Path, names: &[String]) -> Result<JobId, RemoteError> {
+        let keys: Vec<String> = names.iter().map(|name| format!("objects/{name}")).collect();
+        self.gets.push(&keys);
+        self.inner.start_get_objects(dest, names)
     }
 
     fn job(&self, id: JobId) -> Result<JobState, RemoteError> {

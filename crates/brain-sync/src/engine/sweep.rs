@@ -15,6 +15,7 @@ use anyhow::Context;
 
 use crate::config::Paths;
 use crate::ledger::{Blob, Ledger};
+use crate::materialize;
 use crate::model::{Digest, Value};
 use crate::publish::remove_if_present;
 use crate::register::winner;
@@ -26,6 +27,7 @@ pub(super) fn sweep(ledger: &mut Ledger, paths: &Paths) -> anyhow::Result<()> {
             remove_if_present(&file)?;
         }
     }
+    materialize::clear_batch(paths)?;
     let (install, upload) = needed(ledger)?;
     for shard in fs::read_dir(&paths.objects)
         .with_context(|| format!("listing {}", paths.objects.display()))?

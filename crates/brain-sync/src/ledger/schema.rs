@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 4] = [m1, m2, m3, m4];
+const STEPS: [Step; 5] = [m1, m2, m3, m4, m5];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -144,5 +144,15 @@ fn m4(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE INDEX entries_sha256 ON entries(sha256);
          CREATE INDEX own_segments_name ON own_segments(name);",
+    )
+}
+
+/// M2 review: when each target last became dirty, so resolve looks only at
+/// what changed since it last looked. `meta.mark` is the newest mark given.
+fn m5(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE dirty ADD COLUMN mark INTEGER NOT NULL DEFAULT 0;
+         CREATE INDEX dirty_mark ON dirty(mark);
+         INSERT OR IGNORE INTO meta (key, value) VALUES ('mark', '0');",
     )
 }

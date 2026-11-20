@@ -1,5 +1,6 @@
-//! Resolve (design 4.5, plan unit M1.6): for each dirty file, pick the
-//! winner. When its value is already on disk, the shown set gains every
+//! Resolve (design 4.5, plan unit M1.6): for a dirty file, pick the
+//! winner. Materialize decides which dirty files to resolve and when (see
+//! its `queue`). When its value is already on disk, the shown set gains every
 //! candidate with that value and the target is clean. Otherwise it becomes a
 //! plan for materialize. A target the capture policy skips (its path, its
 //! winner's size, or the size of the file on disk) is cleared without
@@ -30,44 +31,41 @@ pub(crate) struct Plan {
     pub mtime_ms: Option<i64>,
 }
 
-/// Resolves every dirty file target. Other target kinds stay dirty for the
-/// table adapters of M3.
-pub(crate) fn plans(
+/// Resolves one file target. `None` when it needs no install: it has no
+/// winner, its winner is already on disk, or the policy skips it; each of
+/// these clears its dirty mark. Other target kinds stay dirty for the table
+/// adapters of M3.
+pub(crate) fn one(
     ledger: &mut Ledger,
     root: &Path,
     policy: &Policy,
-) -> anyhow::Result<Vec<Plan>> {
-    let mut out = Vec::new();
-    for target in ledger.dirty()? {
-        let Target::File(path) = &target else {
-            continue;
-        };
-        let candidates = ledger.candidates(&target)?;
-        let Some(best) = winner(&candidates).cloned() else {
-            ledger.clear_dirty(&target)?;
-            ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
-            continue;
-        };
-        if skipped(policy, root, path, &best.value) {
-            ledger.clear_dirty(&target)?;
-            // Capture never looks at a skipped path again, so none of its
-            // rows would clear either.
-            ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
-            ledger.clear_pending(path.as_str(), &CAPTURE_KINDS)?;
-            continue;
-        }
-        if already_on_disk(ledger.disk(&target)?, &best.value, root, path) {
-            ledger.show(&target, &best.value)?;
-            ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
-            continue;
-        }
-        out.push(Plan {
-            path: path.clone(),
-            mtime_ms: ledger.mutation_mtime(&target, best.rev)?,
-            winner: best,
-        });
+    path: &RelPath,
+) -> anyhow::Result<Option<Plan>> {
+    let target = Target::File(path.clone());
+    let candidates = ledger.candidates(&target)?;
+    let Some(best) = winner(&candidates).cloned() else {
+        ledger.clear_dirty(&target)?;
+        ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
+        return Ok(None);
+    };
+    if skipped(policy, root, path, &best.value) {
+        ledger.clear_dirty(&target)?;
+        // Capture never looks at a skipped path again, so none of its rows
+        // would clear either.
+        ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
+        ledger.clear_pending(path.as_str(), &CAPTURE_KINDS)?;
+        return Ok(None);
     }
-    Ok(out)
+    if already_on_disk(ledger.disk(&target)?, &best.value, root, path) {
+        ledger.show(&target, &best.value)?;
+        ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
+        return Ok(None);
+    }
+    Ok(Some(Plan {
+        path: path.clone(),
+        mtime_ms: ledger.mutation_mtime(&target, best.rev)?,
+        winner: best,
+    }))
 }
 
 /// True when `winner` is what the disk holds. A path the ledger has no disk

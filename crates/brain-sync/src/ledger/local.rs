@@ -108,9 +108,12 @@ impl Ledger {
         if get_meta(&tx, POLICY)?.as_deref() == Some(fingerprint) {
             return Ok(false);
         }
+        let mark = super::registers::next_mark(&tx)?;
         tx.execute(
-            "INSERT OR IGNORE INTO dirty (target, doc) SELECT DISTINCT target, doc FROM candidates",
-            [],
+            "INSERT INTO dirty (target, doc, mark)
+             SELECT DISTINCT target, doc, ?1 FROM candidates WHERE true
+             ON CONFLICT (target) DO UPDATE SET mark = excluded.mark",
+            [mark],
         )?;
         set_meta(&tx, POLICY, fingerprint)?;
         tx.commit()?;
