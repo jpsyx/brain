@@ -252,6 +252,7 @@ impl Engine {
             report.published = self.publisher.pump(&mut ctx, work.publish)?;
             if self.want_discover && !self.discoverer.busy() {
                 self.discoverer.start(&ctx)?;
+                self.materializer.unpark();
                 self.want_discover = false;
             }
             let found = self.discoverer.pump(&mut ctx)?;
@@ -263,7 +264,11 @@ impl Engine {
 
         let plans = resolve::plans(ctx.ledger, &ctx.paths.root, ctx.policy)?;
         if ready {
-            let done = self.materializer.pump(&mut ctx, &plans, work.materialize)?;
+            // Lazy fetch: a running discover cycle may supersede a winner.
+            let fetch = !self.discoverer.busy();
+            let done = self
+                .materializer
+                .pump(&mut ctx, &plans, work.materialize, fetch)?;
             report.applied = done.applied;
             self.hints.extend(done.hints);
         }

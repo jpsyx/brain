@@ -4,21 +4,27 @@
 //! sequence order, reading it line by line. Every fetch is a job in the
 //! control download slot, one at a time, stream after stream.
 //!
-//! A stream that fails (a line that does not decode, a gap, a failed job) is
-//! stopped for this cycle and reported when the cycle ends; the others
-//! proceed. M2.6 refines this.
+//! A line of an unknown kind is recorded as an `unreadable_revision` row at
+//! `<stream>:<seq>` and the cursor moves past it (C11). A stream that cannot
+//! be read (a line that does not decode, a gap, a head that does not parse or
+//! went back) is stopped for this cycle with an `unreadable_revision` row at
+//! `<stream>`, and read again on the next cycle; it does not keep the cycle
+//! from completing, so first contact never waits on it. A failed job stops
+//! its stream too and is the step's error once the cycle ends.
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 
 use crate::engine::Ctx;
+use crate::ledger::PendingKind;
 use crate::model::StreamId;
 use crate::publish::head::Head;
-use crate::publish::{remove_if_present, segment};
+use crate::publish::remove_if_present;
+use crate::publish::segment::{self, Line, Unreadable, unreadable};
 use crate::remote::JobId;
 use crate::transfer::{Poll, Slot};
 
@@ -57,12 +63,25 @@ enum Phase {
     /// The segments to fetch and insert, in sequence order.
     Segments(VecDeque<Fetch>),
     Done,
+    /// A transfer failed: the step's error once the cycle ends.
     Failed(String),
+    /// The stream's content cannot be read: a pending row.
+    Unreadable(String),
 }
 
 impl Phase {
     const fn open(&self) -> bool {
         matches!(self, Self::Head | Self::Segments(_))
+    }
+
+    /// The phase a stream stops in after `error`.
+    fn stopped(error: &anyhow::Error) -> Self {
+        let why = format!("{error:#}");
+        if error.chain().any(<dyn std::error::Error>::is::<Unreadable>) {
+            Self::Unreadable(why)
+        } else {
+            Self::Failed(why)
+        }
     }
 }
 
@@ -120,7 +139,7 @@ impl Discoverer {
                 Poll::Running => cycle.job = Some((job, index)),
                 Poll::Done => {
                     if let Err(error) = work.fetched(ctx, &mut found.inserted) {
-                        work.phase = Phase::Failed(format!("{error:#}"));
+                        work.phase = Phase::stopped(&error);
                     }
                 }
                 Poll::Failed(error) => work.phase = Phase::Failed(format!("{error:#}")),
@@ -146,6 +165,7 @@ impl Discoverer {
         if cycle.job.is_some() || cycle.streams.iter().any(|work| work.phase.open()) {
             return Ok(found);
         }
+        let now = ctx.clock.now_ms();
         let mut failures = Vec::new();
         for work in self
             .cycle
@@ -153,11 +173,19 @@ impl Discoverer {
             .into_iter()
             .flat_map(|cycle| cycle.streams)
         {
+            let name = work.stream.to_string();
             match work.phase {
-                Phase::Failed(why) => failures.push(format!("stream {}: {why}", work.stream)),
-                _ => ctx
-                    .ledger
-                    .set_head_seen(work.stream, work.seen.0, work.seen.1)?,
+                Phase::Failed(why) => failures.push(format!("stream {name}: {why}")),
+                Phase::Unreadable(why) => {
+                    ctx.ledger
+                        .set_pending(&name, PendingKind::UnreadableRevision, &why, now)?;
+                }
+                _ => {
+                    ctx.ledger
+                        .set_head_seen(work.stream, work.seen.0, work.seen.1)?;
+                    ctx.ledger
+                        .clear_pending(&name, &[PendingKind::UnreadableRevision])?;
+                }
             }
         }
         if !failures.is_empty() {
@@ -187,7 +215,7 @@ impl StreamWork {
                 };
                 (fetch.key.clone(), segment_file(ctx, &fetch.key))
             }
-            Phase::Done | Phase::Failed(_) => return Ok(None),
+            Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => return Ok(None),
         };
         ctx.transfers
             .start(ctx.remote, Slot::ControlDown, key.clone(), None, |remote| {
@@ -209,7 +237,7 @@ impl StreamWork {
                     return Ok(());
                 }
             }
-            Phase::Done | Phase::Failed(_) => return Ok(()),
+            Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => return Ok(()),
         };
         self.phase = next;
         Ok(())
@@ -221,21 +249,21 @@ impl StreamWork {
         let file = head_file(ctx, self.stream);
         let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
         remove_if_present(&file)?;
-        let head = Head::parse(&bytes).context("reading the head")?;
-        ensure!(
-            head.stream == self.stream,
-            "the head names stream {}",
-            head.stream
-        );
+        let head = Head::parse(&bytes)
+            .map_err(|error| unreadable(format!("reading the head: {error}")))?;
+        if head.stream != self.stream {
+            return Err(unreadable(format!("the head names stream {}", head.stream)));
+        }
         let cursor = ctx
             .ledger
             .cursor(self.stream)?
             .map_or(0, |cursor| cursor.seq);
-        ensure!(
-            head.last_seq >= cursor,
-            "the head went back from sequence {cursor} to {}",
-            head.last_seq
-        );
+        if head.last_seq < cursor {
+            return Err(unreadable(format!(
+                "the head went back from sequence {cursor} to {}",
+                head.last_seq
+            )));
+        }
         if head.last_seq == cursor {
             return Ok(Phase::Done);
         }
@@ -253,12 +281,12 @@ impl StreamWork {
                 .into_iter()
                 .filter_map(|entry| segment::span(&entry.key).map(|(f, l)| (f, l, entry.key)))
                 .collect();
-            cover(named, cursor, head.last_seq).with_context(|| {
-                format!(
+            cover(named, cursor, head.last_seq).ok_or_else(|| {
+                unreadable(format!(
                     "no segments cover sequences {} to {}",
                     cursor + 1,
                     head.last_seq
-                )
+                ))
             })?
         };
         Ok(Phase::Segments(
@@ -301,11 +329,12 @@ fn cover(
 fn apply(ctx: &mut Ctx<'_>, stream: StreamId, fetch: &Fetch) -> anyhow::Result<usize> {
     let file = segment_file(ctx, &fetch.key);
     let cursor = ctx.ledger.cursor(stream)?.map_or(0, |cursor| cursor.seq);
-    ensure!(
-        fetch.first == cursor + 1,
-        "segment {} does not follow the cursor at {cursor}",
-        fetch.key
-    );
+    if fetch.first != cursor + 1 {
+        return Err(unreadable(format!(
+            "segment {} does not follow the cursor at {cursor}",
+            fetch.key
+        )));
+    }
     let inserted = insert_file(ctx, stream, fetch, &file);
     remove_if_present(&file)?;
     inserted.with_context(|| format!("segment {}", fetch.key))
@@ -319,9 +348,13 @@ fn insert_file(
 ) -> anyhow::Result<usize> {
     let input = File::open(file).with_context(|| format!("reading {}", file.display()))?;
     let mut reader = segment::Reader::new(BufReader::new(input), stream, fetch.first, fetch.last);
+    let now = ctx.clock.now_ms();
     let mut insert = ctx.ledger.insert_segment(stream)?;
-    while let Some((revision, seq)) = reader.next_revision()? {
-        insert.insert(&revision, seq)?;
+    while let Some((line, seq)) = reader.next_line()? {
+        match line {
+            Line::Revision(revision) => insert.insert(&revision, seq)?,
+            Line::Unsupported(why) => insert.unreadable(seq, &why, now)?,
+        }
     }
     reader.finish()?;
     insert.commit(fetch.last)

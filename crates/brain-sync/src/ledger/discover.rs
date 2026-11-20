@@ -3,9 +3,10 @@
 
 use rusqlite::{Transaction, params};
 
+use super::pending::upsert;
 use super::registers::insert;
 use super::sql::signed;
-use super::{Cursor, Ledger};
+use super::{Cursor, Ledger, PendingKind};
 use crate::model::{Revision, StreamId};
 
 /// One remote segment being inserted, one revision at a time, in one
@@ -27,6 +28,19 @@ impl SegmentInsert<'_> {
             params![self.stream, signed(seq)?, revision.id],
         )?;
         Ok(())
+    }
+
+    /// Records the revision at `seq`, which this engine cannot read (C11),
+    /// as an `unreadable_revision` row at `<stream>:<seq>`. The cursor still
+    /// moves past it.
+    pub fn unreadable(&mut self, seq: u64, detail: &str, now: i64) -> anyhow::Result<()> {
+        upsert(
+            &self.tx,
+            &format!("{}:{seq}", self.stream),
+            PendingKind::UnreadableRevision,
+            detail,
+            now,
+        )
     }
 
     /// Moves the stream's cursor to `last` and commits. Returns how many

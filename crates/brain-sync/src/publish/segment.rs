@@ -4,13 +4,14 @@
 //! Segments are written and read one line at a time (design D4): neither
 //! side ever holds a whole segment.
 
-use std::io::{BufRead, Write};
+use std::fmt;
+use std::io::{self, BufRead, Write};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::ensure;
 use sha2::{Digest as _, Sha256};
 
 use crate::layout;
-use crate::model::{Digest, Placed, Revision, StreamId, decode_line, encode_line};
+use crate::model::{CodecError, Digest, Placed, Revision, StreamId, decode_line, encode_line};
 
 /// A segment holds at most this many mutations (C18). It is cut on revision
 /// boundaries.
@@ -113,9 +114,37 @@ pub(crate) fn span(key: &str) -> Option<(u64, u64)> {
     (valid && first >= 1 && first <= last).then_some((first, last))
 }
 
-/// Reads a downloaded segment one line at a time. Every line must decode and
-/// belong to `stream`, and the sequences must run from `first` without a
-/// gap; [`Reader::finish`] then checks they reached `last`.
+/// Why a segment, or its stream's head, cannot be read: the stream stops for
+/// the cycle and is reported, never the step's error (plan unit M2.6).
+#[derive(Debug)]
+pub(crate) struct Unreadable(pub String);
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// An [`Unreadable`] error.
+pub(crate) fn unreadable(why: impl fmt::Display) -> anyhow::Error {
+    anyhow::Error::new(Unreadable(why.to_string()))
+}
+
+/// One line of a segment.
+pub(crate) enum Line {
+    Revision(Revision),
+    /// An authentic revision with a target or value kind this engine does
+    /// not know (C11), and why.
+    Unsupported(String),
+}
+
+/// Reads a downloaded segment one line at a time. Every line must belong to
+/// `stream`, and the sequences must run from `first` without a gap;
+/// [`Reader::finish`] then checks they reached `last`. A line that does not
+/// decode, a gap or a short segment is [`Unreadable`]; a line of an unknown
+/// kind is [`Line::Unsupported`] and keeps its place.
 pub(crate) struct Reader<R: BufRead> {
     input: R,
     line: String,
@@ -138,47 +167,71 @@ impl<R: BufRead> Reader<R> {
         }
     }
 
-    /// The next revision and its sequence, or `None` at the end.
-    pub fn next_revision(&mut self) -> anyhow::Result<Option<(Revision, u64)>> {
+    /// The next line and its sequence, or `None` at the end.
+    pub fn next_line(&mut self) -> anyhow::Result<Option<(Line, u64)>> {
         self.line.clear();
-        if self.input.read_line(&mut self.line)? == 0 {
-            return Ok(None);
+        match self.input.read_line(&mut self.line) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                return Err(unreadable(format!(
+                    "line {} of the segment is not UTF-8",
+                    self.index + 1
+                )));
+            }
+            Err(error) => return Err(error.into()),
         }
         self.index += 1;
         let index = self.index;
         let text = self.line.strip_suffix('\n').unwrap_or(&self.line);
         let text = text.strip_suffix('\r').unwrap_or(text);
-        let (revision, placed) =
-            decode_line(text).with_context(|| format!("line {index} of the segment"))?;
+        let (line, placed) = match decode_line(text) {
+            Ok((revision, placed)) => (Line::Revision(revision), placed),
+            Err(CodecError::Unsupported(why)) => {
+                let placed = placement(text).ok_or_else(|| {
+                    unreadable(format!("line {index} of the segment has no placement"))
+                })?;
+                (Line::Unsupported(why), placed)
+            }
+            Err(error) => {
+                return Err(unreadable(format!("line {index} of the segment: {error}")));
+            }
+        };
         if placed.stream != self.stream || placed.seq != self.seq {
-            bail!(
+            return Err(unreadable(format!(
                 "line {index} is {}:{}, expected {}:{}",
-                placed.stream,
-                placed.seq,
-                self.stream,
-                self.seq
-            );
+                placed.stream, placed.seq, self.stream, self.seq
+            )));
         }
         self.seq += 1;
-        Ok(Some((revision, placed.seq)))
+        Ok(Some((line, placed.seq)))
     }
 
     /// Every line was read: the segment must have ended at `last`.
     pub fn finish(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.seq == self.last + 1,
+        if self.seq == self.last + 1 {
+            return Ok(());
+        }
+        Err(unreadable(format!(
             "the segment ends at {} instead of {}",
             self.seq - 1,
             self.last
-        );
-        Ok(())
+        )))
     }
+}
+
+/// The stream and sequence of a line [`decode_line`] reported as
+/// `Unsupported`, which it parsed and verified before it looked at kinds.
+fn placement(text: &str) -> Option<Placed> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(Placed {
+        stream: json.get("stream")?.as_str()?.parse().ok()?,
+        seq: json.get("seq")?.as_u64()?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use super::*;
     use crate::model::Value;
     use crate::testing::{edit, file, replica, revision};
@@ -212,7 +265,7 @@ mod tests {
     fn decode(bytes: &[u8], stream: StreamId, first: u64, last: u64) -> anyhow::Result<Vec<u64>> {
         let mut reader = Reader::new(bytes, stream, first, last);
         let mut seqs = Vec::new();
-        while let Some((_, seq)) = reader.next_revision()? {
+        while let Some((_, seq)) = reader.next_line()? {
             seqs.push(seq);
         }
         reader.finish()?;

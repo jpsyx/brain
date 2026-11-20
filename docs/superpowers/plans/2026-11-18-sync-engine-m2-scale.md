@@ -245,7 +245,8 @@ A row whose recovery fails stays and gets an `unreadable` row. At open, files in
 **Kind:** ordinary. **Unit review:** no. **Design:** 4.5 (lazy fetch), 4.11 (missing or corrupt object), clarification C11.
 
 **Files:**
-- Modify: `crates/brain-sync/src/materialize/mod.rs`, `crates/brain-sync/src/discover/mod.rs`, `crates/brain-sync/src/testing/memory.rs` (`corrupt_next_get`, `remove`), `crates/brain-sync/tests/pipeline.rs`
+- Create: `crates/brain-sync/tests/deferred.rs` (the tests below; `pipeline.rs` would pass 400 lines), `crates/brain-sync/tests/support/forge.rs`
+- Modify: `crates/brain-sync/src/materialize/mod.rs`, `crates/brain-sync/src/discover/mod.rs`, `crates/brain-sync/src/testing/memory.rs` (`corrupt_next_get`, `remove`)
 
 **Rules:**
 - A blob is downloaded only for a winner that must be written. Superseded versions are never fetched.

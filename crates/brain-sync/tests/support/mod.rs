@@ -5,6 +5,7 @@
 pub mod b2;
 pub mod b2_measure;
 pub mod contract;
+pub mod forge;
 pub mod measure;
 pub mod recording;
 pub mod replica;

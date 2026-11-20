@@ -34,6 +34,8 @@ struct Store {
     failures: u32,
     /// Key prefixes whose next jobs fail, with how many are left.
     failing: Vec<(String, u32)>,
+    /// Key prefixes whose next get delivers spoiled bytes, one per entry.
+    corrupting: Vec<String>,
     counts: Counts,
     generation: u64,
 }
@@ -98,6 +100,19 @@ impl MemoryRemote {
     /// they would finish, writing nothing.
     pub fn fail_jobs(&self, prefix: &str, n: u32) {
         self.lock().failing.push((prefix.to_owned(), n));
+    }
+
+    /// The next get of a key starting with `prefix` delivers bytes of the
+    /// same length that differ from the stored ones. Each call spoils one
+    /// more get.
+    pub fn corrupt_next_get(&self, prefix: &str) {
+        self.lock().corrupting.push(prefix.to_owned());
+    }
+
+    /// Drops a stored object, as a damaged store would. Counts no call and
+    /// consumes no injected failure.
+    pub fn remove(&self, key: &str) {
+        self.lock().objects.remove(key);
     }
 
     /// Every stored key, sorted.
@@ -176,13 +191,33 @@ impl Store {
         true
     }
 
+    /// Consumes one injected corruption covering `key`.
+    fn corrupts(&mut self, key: &str) -> bool {
+        let Some(index) = self
+            .corrupting
+            .iter()
+            .position(|prefix| key.starts_with(prefix.as_str()))
+        else {
+            return false;
+        };
+        self.corrupting.remove(index);
+        true
+    }
+
     fn run(&mut self, work: &Work) -> Result<JobState, RemoteError> {
         match work {
             Work::Broken(text) => Ok(JobState::Failed(text.clone())),
-            Work::Get { key, dest } => Ok(self.objects.get(key).map_or_else(
-                || JobState::Failed(format!("{key}: object not found")),
-                |object| download(object, dest),
-            )),
+            Work::Get { key, dest } => {
+                let Some(mut object) = self.objects.get(key).cloned() else {
+                    return Ok(JobState::Failed(format!("{key}: object not found")));
+                };
+                if self.corrupts(key) {
+                    for byte in &mut object.bytes {
+                        *byte ^= 0x55;
+                    }
+                }
+                Ok(download(&object, dest))
+            }
             Work::Put { writes, mode } => {
                 if *mode == PutMode::Immutable {
                     for (key, object) in writes {
@@ -530,6 +565,46 @@ mod tests {
             remote.keys(),
             vec!["objects/aa/x".to_owned(), "objects/bb/x".to_owned()]
         );
+    }
+
+    #[test]
+    fn corrupt_next_get_spoils_one_matching_download_per_call() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let remote = MemoryRemote::new();
+        let src = staged(scratch.path(), "intact");
+        for key in ["objects/aa/x", "heads/h.json"] {
+            let id = remote
+                .start_put(&src, key, PutMode::Overwrite)
+                .expect("put");
+            assert_eq!(remote.job(id), Ok(JobState::Done));
+        }
+        remote.corrupt_next_get("objects/");
+        let get = |key: &str| {
+            let dest = scratch.path().join("out");
+            let id = remote.start_get(key, &dest).expect("get");
+            assert_eq!(remote.job(id), Ok(JobState::Done));
+            fs::read(&dest).expect("read")
+        };
+        assert_eq!(get("heads/h.json"), b"intact");
+        let spoiled = get("objects/aa/x");
+        assert_ne!(spoiled, b"intact");
+        assert_eq!(spoiled.len(), b"intact".len());
+        assert_eq!(get("objects/aa/x"), b"intact");
+    }
+
+    #[test]
+    fn remove_drops_an_object_without_counting_a_call() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let remote = MemoryRemote::new();
+        let src = staged(scratch.path(), "gone");
+        let id = remote
+            .start_put(&src, "objects/aa/x", PutMode::Immutable)
+            .expect("put");
+        assert_eq!(remote.job(id), Ok(JobState::Done));
+        remote.fail_next(1);
+        remote.remove("objects/aa/x");
+        assert!(remote.keys().is_empty());
+        assert!(remote.list("objects/aa").is_err(), "the failure is kept");
     }
 
     #[test]

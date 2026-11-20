@@ -7,6 +7,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use brain_sync::ledger::PendingKind;
 use brain_sync::testing::MemoryRemote;
 use brain_sync::{StreamId, Work, layout};
 use serde_json::Value as Json;
@@ -156,7 +157,7 @@ fn a_rolled_back_ledger_publishes_on_a_new_stream() {
 }
 
 #[test]
-fn a_head_that_goes_backwards_is_an_error() {
+fn a_head_that_goes_backwards_stops_its_stream() {
     let remote = MemoryRemote::new();
     let mut a = replica(&remote, "hw-a");
     let mut b = replica(&remote, "hw-b");
@@ -170,8 +171,13 @@ fn a_head_that_goes_backwards_is_an_error() {
     back["last_seq"] = 1.into();
     back["segments"].as_array_mut().unwrap().truncate(1);
     upload(&remote, &layout::head(&stream), back.to_string().as_bytes());
-    let error = b.try_sync().expect_err("a head behind the cursor");
-    assert!(format!("{error:#}").contains("back"), "{error:#}");
+    b.sync();
+    let rows = b.engine.pending().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, stream.to_string());
+    assert_eq!(rows[0].kind, PendingKind::UnreadableRevision);
+    assert!(rows[0].detail.contains("back"), "{}", rows[0].detail);
+    assert_eq!(b.engine.ledger().cursor(stream).unwrap().unwrap().seq, 2);
 }
 
 /// Captures without publishing, then deletes every staged blob.

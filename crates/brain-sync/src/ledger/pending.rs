@@ -182,7 +182,7 @@ impl Ledger {
     }
 }
 
-fn upsert(
+pub(super) fn upsert(
     conn: &Connection,
     path: &str,
     kind: PendingKind,

@@ -3,6 +3,13 @@
 //! revalidate the path against the index, and install it by guarded
 //! exchange (see `install`).
 //!
+//! Blobs are fetched lazily (design 4.5): only for a winner that must be
+//! written, and never while a discover cycle runs, since the cycle may
+//! supersede it. A download that does not match its digest is deleted and
+//! tried again after the transfer backoff. A blob the remote lacks, or one
+//! spoiled three times in a row, is parked: its paths get a `missing_object`
+//! row and wait for the next discover cycle, while the other plans proceed.
+//!
 //! A path that cannot be installed (a directory, link or special file in the
 //! way, a name that differs from another only by case, a filesystem without
 //! atomic exchange, an install that fails) becomes a `pending` row; its
@@ -14,9 +21,8 @@ mod exchange;
 mod install;
 mod recover;
 
+use std::collections::BTreeMap;
 use std::fs;
-
-use anyhow::bail;
 
 use crate::capture::{Observed, Stat, hash_file, observe, place};
 use crate::config::Paths;
@@ -34,8 +40,9 @@ use install::Outcome;
 pub(crate) use recover::{recover, sweep};
 
 /// The kinds of `pending` row a successful install clears.
-const INSTALL_KINDS: [PendingKind; 5] = [
+const INSTALL_KINDS: [PendingKind; 6] = [
     PendingKind::Unreadable,
+    PendingKind::MissingObject,
     PendingKind::Changing,
     PendingKind::Unsupported,
     PendingKind::NoExchange,
@@ -48,9 +55,17 @@ pub(crate) struct Materializer {
     small: Option<(JobId, Digest)>,
     large: Option<(JobId, Digest)>,
     /// Plans of the last pump whose download could not start: its slot was
-    /// busy, or the blob waits after a failed download.
+    /// busy, the blob waits after a failed download, or a discover cycle
+    /// runs.
     waiting: usize,
+    /// Blobs that will not download in this discover cycle, and why.
+    parked: BTreeMap<Digest, String>,
+    /// Spoiled downloads of each blob in a row.
+    mismatches: BTreeMap<Digest, u32>,
 }
+
+/// A blob spoiled this many times in a row is parked.
+const MAX_MISMATCHES: u32 = 3;
 
 /// What one pump call did.
 #[derive(Default)]
@@ -67,13 +82,20 @@ impl Materializer {
         self.small.is_none() && self.large.is_none() && self.waiting == 0
     }
 
+    /// A discover cycle starts: parked blobs are tried again.
+    pub fn unpark(&mut self) {
+        self.parked.clear();
+    }
+
     /// Harvests finished downloads, and when `install` is set installs every
     /// plan whose blob is staged and whose path still matches the index.
+    /// Downloads start only when `fetch` is set.
     pub fn pump(
         &mut self,
         ctx: &mut Ctx<'_>,
         plans: &[Plan],
         install: bool,
+        fetch: bool,
     ) -> anyhow::Result<Applied> {
         self.harvest(ctx)?;
         self.waiting = 0;
@@ -107,7 +129,18 @@ impl Materializer {
             };
             if let Value::Blob { sha256, len } = &plan.winner.value {
                 if !staged(ctx, sha256)? {
-                    self.fetch(ctx, *sha256, *len, &plan.path)?;
+                    if let Some(why) = self.parked.get(sha256) {
+                        ctx.ledger.set_pending(
+                            plan.path.as_str(),
+                            PendingKind::MissingObject,
+                            why,
+                            now,
+                        )?;
+                    } else if fetch {
+                        self.fetch(ctx, *sha256, *len, &plan.path)?;
+                    } else {
+                        self.waiting += 1;
+                    }
                     continue;
                 }
             }
@@ -171,9 +204,10 @@ impl Materializer {
         Ok(())
     }
 
-    /// Verifies and stages every finished download. A digest mismatch deletes
-    /// the file and is an error once the other download is harvested. A
-    /// failed download waits before it is tried again.
+    /// Verifies and stages every finished download. A download that does
+    /// not match its digest is deleted and waits before it is tried again,
+    /// and so does a failed one; a blob spoiled [`MAX_MISMATCHES`] times in a
+    /// row, or absent from the remote, is parked.
     fn harvest(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
         let now = ctx.clock.now_ms();
         let mut first_error = None;
@@ -184,15 +218,38 @@ impl Materializer {
             let key = layout::object(&digest);
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => *lane = Some((job, digest)),
-                Poll::Done => {
-                    ctx.transfers.succeeded([key.as_str()]);
-                    if let Err(error) = stage_download(ctx, &digest) {
+                Poll::Done => match stage_download(ctx, &digest) {
+                    Ok(true) => {
+                        ctx.transfers.succeeded([key.as_str()]);
+                        self.mismatches.remove(&digest);
+                    }
+                    Ok(false) => {
+                        let spoiled = self.mismatches.entry(digest).or_default();
+                        *spoiled += 1;
+                        if *spoiled >= MAX_MISMATCHES {
+                            self.mismatches.remove(&digest);
+                            self.parked.insert(
+                                digest,
+                                format!(
+                                    "{MAX_MISMATCHES} downloads of blob {digest} in a row did not match its digest"
+                                ),
+                            );
+                        } else {
+                            ctx.transfers.failed([key.as_str()], now);
+                        }
+                    }
+                    Err(error) => {
                         first_error.get_or_insert(error);
                     }
-                }
+                },
                 Poll::Failed(_) => {
                     remove_if_present(&part_file(ctx.paths, &digest))?;
-                    ctx.transfers.failed([key.as_str()], now);
+                    if matches!(ctx.remote.stat(&key), Ok(None)) {
+                        self.parked
+                            .insert(digest, format!("blob {digest} is missing from the remote"));
+                    } else {
+                        ctx.transfers.failed([key.as_str()], now);
+                    }
                 }
                 Poll::Lost => {}
             }
@@ -205,12 +262,14 @@ fn part_file(paths: &Paths, digest: &Digest) -> std::path::PathBuf {
     paths.scratch.join(format!("{digest}.part"))
 }
 
-fn stage_download(ctx: &mut Ctx<'_>, digest: &Digest) -> anyhow::Result<()> {
+/// Verifies a finished download and stages it. False when its bytes do not
+/// match the digest: the file is deleted.
+fn stage_download(ctx: &mut Ctx<'_>, digest: &Digest) -> anyhow::Result<bool> {
     let part = part_file(ctx.paths, digest);
     let (actual, len) = hash_file(&part)?;
     if actual != *digest {
         remove_if_present(&part)?;
-        bail!("the download of blob {digest} has digest {actual}");
+        return Ok(false);
     }
     place(ctx.paths, &part, digest)?;
     ctx.ledger.put_blob(
@@ -220,7 +279,8 @@ fn stage_download(ctx: &mut Ctx<'_>, digest: &Digest) -> anyhow::Result<()> {
             staged: true,
             remote: true,
         },
-    )
+    )?;
+    Ok(true)
 }
 
 /// True when a staged copy of the blob exists.
