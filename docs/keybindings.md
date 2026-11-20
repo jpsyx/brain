@@ -279,7 +279,17 @@ Shared across the app; a captive modal consumes all input.
   transcript, re-read every frame. Says "No sync is running right now." when
   there is none; an earlier run's log is not shown. `j`/`k` scroll, `g` jumps to
   the start, `G` returns to following the tail, `PgUp`/`PgDn` page, `q`/`Esc`
-  close. Captive over every modal except help.
+  close. Captive over every modal except help. On a protocol 2 workspace it
+  shows the `brain sync status` report, re-read every frame, with the same
+  keys.
+- **Sync conflicts** (palette: **Review sync conflicts**, protocol 2) — lists
+  each open sync conflict. `j`/`k` (or arrows) move, `Enter` shows the
+  selected conflict's versions, `r` restores another version (at once when
+  there is only one, otherwise from the version list), `d` keeps the current
+  version, `q`/`Esc` close. In the version list `j`/`k` move, `Enter`/`r`
+  restore the highlighted version, `d` keeps the current one, `q`/`Esc` go
+  back. Closes itself when no conflict is left. Captive while open. On a
+  legacy workspace the row shows a pointer to `brain sync resolve` instead.
 - **New capture note** (palette: **Create a new capture note**) — one line to
   name a note for the `capture/` in-basket, with a dim hint naming the
   timestamp title an empty submission gets. `Enter` creates the file and opens
@@ -292,7 +302,8 @@ Shared across the app; a captive modal consumes all input.
   It is the **parent set of every command**: task commands, brain-directory
   commands, view switches, session commands, the workspace toggles
   (**Enable/Disable receiver**, **Disable/Enable daily triage alert**),
-  **Sync brain now**, **Show sync status**, **Show keyboard shortcuts**, and
+  **Sync brain now**, **Show sync status**, **Review sync conflicts**, **Show
+  keyboard shortcuts**, and
   **Quit brain** are all listed no matter which view is showing. The set never
   changes with app state — only each row's wording does:
   - A command whose target is already highlighted names it: *Mark T123 as

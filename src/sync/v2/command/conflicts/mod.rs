@@ -10,11 +10,11 @@
 //! terminal and named in the error without one.
 
 mod guide;
-mod select;
-mod view;
+pub mod select;
+pub mod view;
 
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 
 use anyhow::{Result, bail};
 use brain_sync::client::{ConflictList, RequestArgs, RequestKind, RequestOutcome};

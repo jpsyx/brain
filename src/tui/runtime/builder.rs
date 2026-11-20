@@ -289,6 +289,14 @@ impl RuntimeBuilder {
     ) -> Result<(Option<WatcherHandle>, Option<PeriodicPullHandle>)> {
         let workspace = app.context.command().workspace.clone();
         let sync_config = crate::sync::config::SyncConfig::load(app.context.command());
+        if crate::sync::v2::Protocol::of(&sync_config) == crate::sync::v2::Protocol::V2 {
+            // The runner owns the watcher, the polling and the startup check.
+            app.start_sync_engine();
+            app.seed_triage_day(chrono::Local::now().naive_local());
+            self.lifecycle
+                .record_acquired(AcquisitionStage::BackgroundServices)?;
+            return Ok((None, None));
+        }
         let sync_configured = sync_config.is_configured();
         let plan = startup_sync_plan(sync_configured, app.status.daily_triage_check_disabled());
         let seen = plan.arm_refresh.then(|| {

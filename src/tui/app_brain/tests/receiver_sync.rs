@@ -34,13 +34,13 @@ impl TestReceiverSyncRuntime {
         }
     }
 
-    fn advance(&self, duration: std::time::Duration) {
+    pub(super) fn advance(&self, duration: std::time::Duration) {
         let mut state = self.state.lock().unwrap();
         state.monotonic += duration;
         state.utc += chrono::TimeDelta::from_std(duration).unwrap();
     }
 
-    fn unix_ms(&self) -> u64 {
+    pub(super) fn unix_ms(&self) -> u64 {
         u64::try_from(self.state.lock().unwrap().utc.timestamp_millis()).unwrap()
     }
 

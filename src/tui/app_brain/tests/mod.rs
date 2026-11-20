@@ -122,6 +122,7 @@ mod receiver_sync;
 mod receiver_tab;
 mod share;
 mod skill_session;
+mod sync_engine;
 mod triage_overlay;
 
 use fixtures::*;

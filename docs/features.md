@@ -392,7 +392,8 @@ The "ask which one" step is a picker of its own:
   (the label names the direction it would move), *Focus the brain panel* `[⌥L]`,
   *Focus the main view* `[⌥H]`, *Next / Previous brain tab* `[⌥]` / `[⌥[`].
 - **Workspace.** *Open today's agenda* `[^A]`, *Open habits in browser*,
-  *Sync brain now*, *Show sync status*, *Enable / Disable receiver*, *Show
+  *Sync brain now*, *Show sync status*, *Review sync conflicts*, *Enable /
+  Disable receiver*, *Show
   receiver server status*, *Show receiver logs*, *Disable / Enable daily triage
   alert*, *Show keyboard shortcuts* `[⌥S]`, and *Quit brain* `[^Q]`.
 
@@ -1216,7 +1217,10 @@ modal — and only if triage is still not done for today. If another machine
 already handled it, no modal ever appears. If Help, a palette, or another
 captive overlay is open when the sync finishes, Brain keeps the refreshed
 decision pending and shows the triage modal as soon as that overlay closes.
-With sync unconfigured, the check runs immediately at open as before.
+With sync unconfigured, the check runs immediately at open as before. Under
+protocol 2 the wait is bounded: the nudge is evaluated once a remote check that
+finished after the shell opened has nothing left to apply, or after five
+seconds, whichever comes first (see "Under protocol 2" above).
 
 **The nudge never waits for the sync.** It is evaluated as soon as the shell
 opens, so on a sync-configured workspace it appears immediately rather than after
@@ -1373,6 +1377,29 @@ and follows the request.
     process writes revisions. The command then follows a sync, so it returns
     once the chosen version is on disk here and published, and reports the
     conflicts left.
+- **In the TUI.** The shell holds the runner open for as long as it runs
+  and asks for one remote check as it opens; it starts no legacy watcher,
+  periodic pull or startup pull, because the runner owns those jobs. Quitting
+  drops that hold and starts nothing; the runner exits on its own once idle.
+  The footer reads the runner's status at most every 500 ms: `↻ syncing:
+  <phase>` (with a file count and size when known) while a pass runs, and a
+  standing warning for a retrying pass (`⚠ sync retrying: <error>`), open
+  conflicts (`⚠ 2 sync conflicts`) and paths that are not syncing (`⚠ 1 file
+  not syncing`; paths protected while open in an editor are not counted).
+  Idle with nothing to report shows nothing. The task tables reload whenever
+  the runner installed something (its apply generation rose), which can
+  happen during a long upload. **Sync brain now** records a `Sync` request
+  and returns; **Show sync status** shows the `brain sync status` report,
+  re-read every frame. **Review sync conflicts** opens a captive overlay
+  listing each conflict: `j`/`k` move, `Enter` shows its versions, `r`
+  restores another version (at once when there is only one), `d` keeps the
+  current version, `Esc` closes (or goes back from the versions). A choice
+  records the same `Restore` or `Dismiss` request as `brain sync restore` and
+  `brain sync conflicts --dismiss`, then a `Sync`, and returns without
+  waiting; the overlay closes when no conflict is left. On a legacy workspace
+  the row points at `brain sync resolve`. The daily-triage nudge waits for a
+  remote check that finished after the shell opened with nothing left to
+  apply, or five seconds, whichever comes first.
 - `setup` is not served under protocol 2 yet (plan unit M5.9).
 
 ### `brain check`
@@ -2671,8 +2698,10 @@ list.
   transcript — the same lines `brain sync` prints to your terminal — and says
   "No sync is running right now." when there is none (an earlier run's log is
   deliberately not offered, since it looks like an answer to "what is happening
-  now?"). `j`/`k` scroll, `G` returns to following the tail, `Esc` closes. It
-  also includes a
+  now?"). `j`/`k` scroll, `G` returns to following the tail, `Esc` closes.
+  Under protocol 2 the modal shows the `brain sync status` report instead, and
+  **Review sync conflicts** opens the conflict review overlay. It also
+  includes a
   **Disable daily triage alert** / **Enable daily triage alert** toggle (the
   label swaps to name the action it will take) — the runtime counterpart to the
   portable `enable_daily_triage_check` config variable, which it **writes** as

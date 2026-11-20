@@ -1,5 +1,8 @@
 //! The live sync-log modal (palette: "Show sync status").
 //!
+//! On a v2 workspace the body is the `brain sync status` report, re-read
+//! every frame (plan unit M5.4); otherwise it is the legacy transcript below.
+//!
 //! Re-reads the running sync's transcript every frame, so the modal tails a
 //! sync in progress rather than showing a snapshot taken when it opened. With no
 //! sync running it says so and offers nothing else: an earlier run's transcript
@@ -46,8 +49,7 @@ pub(crate) fn tail_scroll(total: usize, visible: u16, requested: u16) -> u16 {
     requested.min(max)
 }
 
-pub(crate) fn draw_sync_log(f: &mut Frame, state: &SyncLogState, live: Option<&str>, area: Rect) {
-    let body = sync_log_body(live);
+pub(crate) fn draw_sync_log(f: &mut Frame, state: &SyncLogState, body: Vec<String>, area: Rect) {
     let width = 90.min(area.width);
     let height = area.height.saturating_sub(4).max(6);
     let modal = centered_rect(width, height, area);

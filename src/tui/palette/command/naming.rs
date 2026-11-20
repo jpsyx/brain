@@ -113,6 +113,7 @@ fn static_global_label(action: GlobalAction) -> &'static str {
         GlobalAction::OpenHabits => "Open habits in browser",
         GlobalAction::SyncBrainNow => "Sync brain now",
         GlobalAction::ShowSyncStatus => "Show sync status",
+        GlobalAction::ReviewSyncConflicts => "Review sync conflicts",
         GlobalAction::OpenAgenda => "Open today's agenda",
         GlobalAction::RunSkillSession(_) => "Run skill session",
         GlobalAction::AddTask => "Add task",

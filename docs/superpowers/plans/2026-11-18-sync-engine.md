@@ -331,6 +331,7 @@ src/sync/v2/
     mod.rs  genesis.rs  legacy_copies.rs  report.rs      (M6)
 src/command/tasks/sync_hint.rs                           hint after task commands (M5)
 src/tui/sync_conflicts/                                  conflict review overlay (M5)
+src/tui/sync_engine/                                     TUI service seam, v2 actions, pure footer/gate (M5.4)
 src/startup_migration/sync_engine.rs                     (M6)
 tests/sync_engine.rs + tests/sync_engine/                system tests (M5, M6, M7)
 tests/sync_never_blocks.rs                               guard test (M5)

@@ -215,6 +215,8 @@ exec "$REAL_RCLONE" "$@"
 | `the_conflict_overlay_lists_and_resolves` | Model test: keys move, restore and dismiss produce the right request |
 | Existing palette guard tests | The catalog, naming and shortcut-parity tests pass with the new row |
 
+- As built: the engine seam is `src/tui/sync_engine/` (`SyncEngine` trait and `SystemSyncEngine` in `mod.rs`, the app's v2 actions in `app.rs`, the pure `footer`, `reload_due` and `triage_gate_open` in `view.rs`), held by `AppServices` (`src/tui/state/services/sync_engine.rs`) and swapped for a fake in `src/tui/app_brain/tests/sync_engine.rs`. The sync-log modal is `src/tui/draw_sync_log.rs`. Backoff, conflicts and pending paths share the standing-warning slot (`⚠ … · …`), shown before the receiver's phone warning; paths protected in an editor are not counted as not syncing. The triage gate gained a basis (`TriageGateBasis::Journal` for legacy, `Engine` for v2) and reuses the legacy post-sync refresh. The new shutdown stage is `ReleaseSyncLease`. A conflict choice submits the M5.3 `Choice::request` and then a `Sync`, and does not wait; the overlay closes when no conflict is left, and on a legacy workspace the row flashes a pointer to `brain sync resolve`. The new command has no shortcut, so the shortcut table gained no row. The overlay is tested at the model and `App` level, not in a PTY. `command::conflicts`, its `select` and `view` became public for the overlay.
+
 **Commit:** `feat(sync): show and drive the new engine from the TUI`
 
 ---

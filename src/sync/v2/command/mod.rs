@@ -7,7 +7,7 @@
 //! restore or dismiss. Setup arrives in M5.9.
 
 mod check;
-mod conflicts;
+pub mod conflicts;
 mod narrate;
 mod repair;
 mod status;

@@ -22,16 +22,18 @@ pub(super) enum ShutdownStage {
     ShutdownAgentControllers,
     StopPeriodicPuller,
     StopWatcher,
+    ReleaseSyncLease,
     ReleaseSessionLocks,
     RestoreTerminal,
 }
 
-const SHUTDOWN_ORDER: [ShutdownStage; 7] = [
+const SHUTDOWN_ORDER: [ShutdownStage; 8] = [
     ShutdownStage::StopServerLease,
     ShutdownStage::ShutdownReceiverRuntime,
     ShutdownStage::ShutdownAgentControllers,
     ShutdownStage::StopPeriodicPuller,
     ShutdownStage::StopWatcher,
+    ShutdownStage::ReleaseSyncLease,
     ShutdownStage::ReleaseSessionLocks,
     ShutdownStage::RestoreTerminal,
 ];
@@ -199,6 +201,7 @@ mod tests {
                 ShutdownStage::ShutdownAgentControllers,
                 ShutdownStage::StopPeriodicPuller,
                 ShutdownStage::StopWatcher,
+                ShutdownStage::ReleaseSyncLease,
                 ShutdownStage::ReleaseSessionLocks,
                 ShutdownStage::RestoreTerminal,
             ]

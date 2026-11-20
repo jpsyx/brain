@@ -1,7 +1,8 @@
-//! Which conflict and which version a conflict command means (plan unit
-//! M5.3). Pure: the values come from flags or from the guided picker, and
-//! a value that is missing without a terminal becomes an error that names
-//! the flag supplying it.
+//! Which conflict and which version a conflict command means.
+//!
+//! Plan unit M5.3. Pure: the values come from flags or from the guided
+//! picker, and a value that is missing without a terminal becomes an error
+//! that names the flag supplying it.
 
 use anyhow::{Error, Result, anyhow, bail};
 use brain_sync::client::{RequestArgs, RequestKind};

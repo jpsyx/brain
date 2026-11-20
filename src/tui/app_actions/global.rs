@@ -60,6 +60,7 @@ impl App {
                     Overlay::SyncLog(SyncLogState { scroll: u16::MAX }),
                 );
             }
+            GlobalAction::ReviewSyncConflicts => self.open_sync_conflicts(),
             GlobalAction::OpenAgenda => self.run_open_agenda(),
             GlobalAction::ToggleDailyTriageAlert => self.toggle_daily_triage_alert(),
             GlobalAction::RunSkillSession(key) => self.run_skill_session(key),
@@ -122,6 +123,10 @@ impl App {
     }
 
     fn run_sync_now(&mut self) {
+        if self.services.sync_engine_bound() {
+            self.sync_engine_now();
+            return;
+        }
         if crate::sync::trigger::spawn_detached_sync(
             self.context.workspace(),
             crate::sync::args::Direction::Both,

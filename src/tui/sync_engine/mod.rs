@@ -1,0 +1,67 @@
+//! The TUI's side of the v2 sync engine (plan unit M5.4, design 4.10 TUI
+//! row): the injectable service the app calls, and the app's v2 actions.
+//!
+//! The runner owns every sync job. The TUI holds a frontend lease so the
+//! runner stays up, submits durable requests, and reads the read-only status
+//! and conflict list. Each of those returns at once, so the UI thread calls
+//! them directly and nothing in the shell waits for a sync.
+
+mod app;
+pub(crate) mod view;
+
+use anyhow::Result;
+use brain_sync::client::{ConflictList, RequestArgs, RequestKind, Status};
+
+use crate::workspace::WorkspaceContext;
+
+/// How often the footer reads a v2 status.
+pub(crate) const STATUS_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A held frontend lease; dropping it ends the hold.
+pub(crate) trait SyncHold: Send {}
+
+impl SyncHold for crate::sync::v2::frontend::Lease {}
+
+/// What the TUI asks of a v2 workspace's runner. Every call returns without
+/// waiting for a runner or a transfer.
+pub(crate) trait SyncEngine: Send {
+    /// Holds the runner open while the returned value lives.
+    fn hold(&self, workspace: &WorkspaceContext) -> Result<Box<dyn SyncHold>>;
+    /// Records a request and starts a runner when none is alive.
+    fn submit(
+        &self,
+        workspace: &WorkspaceContext,
+        kind: RequestKind,
+        args: &RequestArgs,
+    ) -> Result<()>;
+    /// The read-only status.
+    fn status(&self, workspace: &WorkspaceContext) -> Result<Status>;
+    /// The read-only conflict list.
+    fn conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList>;
+}
+
+/// The engine through `crate::sync::v2`.
+pub(crate) struct SystemSyncEngine;
+
+impl SyncEngine for SystemSyncEngine {
+    fn hold(&self, workspace: &WorkspaceContext) -> Result<Box<dyn SyncHold>> {
+        Ok(Box::new(crate::sync::v2::frontend::Lease::hold(workspace)?))
+    }
+
+    fn submit(
+        &self,
+        workspace: &WorkspaceContext,
+        kind: RequestKind,
+        args: &RequestArgs,
+    ) -> Result<()> {
+        crate::sync::v2::client::submit(workspace, kind, args).map(|_| ())
+    }
+
+    fn status(&self, workspace: &WorkspaceContext) -> Result<Status> {
+        crate::sync::v2::client::status(workspace)
+    }
+
+    fn conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList> {
+        crate::sync::v2::client::conflicts(workspace)
+    }
+}

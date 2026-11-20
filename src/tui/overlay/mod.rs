@@ -32,6 +32,8 @@ pub(crate) enum Overlay {
     AssigneeFilter(AssigneeFilterState),
     Help(HelpState),
     SyncLog(SyncLogState),
+    /// The v2 conflict review (palette: "Review sync conflicts").
+    SyncConflicts(crate::tui::sync_conflicts::ConflictReview),
 }
 
 impl Overlay {
@@ -71,6 +73,7 @@ pub(crate) enum ModalInput {
     AssigneeFilter,
     Help,
     SyncLog,
+    SyncConflicts,
     Panels,
 }
 
@@ -92,6 +95,7 @@ pub(crate) const fn modal_input_target(active: Option<&Overlay>) -> ModalInput {
         Some(Overlay::AssigneeFilter(_)) => ModalInput::AssigneeFilter,
         Some(Overlay::Help(_)) => ModalInput::Help,
         Some(Overlay::SyncLog(_)) => ModalInput::SyncLog,
+        Some(Overlay::SyncConflicts(_)) => ModalInput::SyncConflicts,
         None => ModalInput::Panels,
     }
 }
@@ -256,6 +260,16 @@ mod tests {
             (
                 Overlay::SyncLog(SyncLogState { scroll: 0 }),
                 ModalInput::SyncLog,
+            ),
+            (
+                Overlay::SyncConflicts(crate::tui::sync_conflicts::ConflictReview::new(
+                    "family".to_owned(),
+                    brain_sync::client::ConflictList {
+                        replica: None,
+                        conflicts: Vec::new(),
+                    },
+                )),
+                ModalInput::SyncConflicts,
             ),
         ];
 

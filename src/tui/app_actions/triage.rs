@@ -6,6 +6,7 @@ use crate::tasks::task::Task;
 use crate::tui::App;
 use crate::tui::modal_state::{ConfirmKind, ConfirmState, FlashKind};
 use crate::tui::overlay::{Overlay, close_overlay, open_overlay};
+use crate::tui::state::TriageGateBasis;
 
 struct StartupTriageRefresh {
     config: crate::config::Config,
@@ -191,18 +192,17 @@ impl App {
     /// One event-loop tick of the deferred triage gate.
     ///
     /// No-op unless a gate is armed. Once the background sync has landed (a
-    /// newer journal row), it reloads the CSVs (so the nudge sees the synced
-    /// completion state) and runs the normal
+    /// newer journal row on the legacy engine; on v2 a fresh remote check with
+    /// nothing left to apply, or five seconds), it reloads the CSVs (so the
+    /// nudge sees the synced completion state) and runs the normal
     /// `check_daily_triage` exactly once — which shows the modal only if triage
-    /// is *still* incomplete for today. Journal polling is throttled off the
-    /// 50ms loop via `next_poll`.
+    /// is *still* incomplete for today. Polling is throttled off the 50ms loop
+    /// via `next_poll`.
     pub(crate) fn tick_triage_gate(&mut self) {
-        let Some((seen_journal_id, next_poll, refresh_complete)) =
-            self.status.triage_gate_observation()
-        else {
+        let Some(gate) = self.status.triage_gate_observation() else {
             return;
         };
-        if refresh_complete {
+        if gate.refresh_complete {
             let pending = should_check_daily_triage(
                 TriageAlertEvent::RefreshSucceeded,
                 false,
@@ -213,16 +213,38 @@ impl App {
             }
             return;
         }
-        let now = std::time::Instant::now();
-        if now < next_poll {
-            return;
-        }
-        let latest =
-            crate::sync::journal::Journal::open(&self.context.workspace().paths().sync_journal())
+        let (now, resolved) = match gate.basis {
+            TriageGateBasis::Journal(seen_journal_id) => {
+                let now = std::time::Instant::now();
+                if now < gate.next_poll {
+                    return;
+                }
+                let latest = crate::sync::journal::Journal::open(
+                    &self.context.workspace().paths().sync_journal(),
+                )
                 .ok()
                 .and_then(|j| j.latest_successful_downstream_id().ok())
                 .flatten();
-        if triage_gate_resolved(seen_journal_id, latest) {
+                (now, triage_gate_resolved(seen_journal_id, latest))
+            }
+            TriageGateBasis::Engine { armed_ms, armed_at } => {
+                let now = self.services.monotonic_now();
+                if now < gate.next_poll {
+                    return;
+                }
+                let status = self
+                    .services
+                    .sync_engine_status(self.context.workspace())
+                    .ok();
+                let open = crate::tui::sync_engine::view::triage_gate_open(
+                    now.saturating_duration_since(armed_at),
+                    armed_ms,
+                    status.as_ref(),
+                );
+                (now, open)
+            }
+        };
+        if resolved {
             match refresh_after_successful_startup_sync(self.context.workspace()) {
                 Ok(refreshed) => {
                     self.context = self.context.replacing_config(refreshed.config);

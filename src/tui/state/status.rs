@@ -18,15 +18,36 @@ pub(crate) struct StatusState {
     skip_daily_triage_check: bool,
     flash: Option<FlashKind>,
     error: Option<String>,
+    receiver_warning: Option<String>,
+    sync_warning: Option<String>,
     persistent_warning: Option<String>,
     alert: Option<String>,
     sync_status: Option<String>,
     sync_status_next_poll: Instant,
     last_seen_downstream_id: Option<i64>,
+    last_seen_apply_generation: Option<u64>,
 }
 
 struct TriageGate {
-    pub(crate) seen_journal_id: Option<i64>,
+    basis: TriageGateBasis,
+    next_poll: Instant,
+    refresh_complete: bool,
+}
+
+/// What the deferred daily-triage nudge waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriageGateBasis {
+    /// Legacy: a sync-journal row newer than this one.
+    Journal(Option<i64>),
+    /// v2: a remote check finished at or after `armed_ms` (epoch ms), or five
+    /// seconds after `armed_at`.
+    Engine { armed_ms: i64, armed_at: Instant },
+}
+
+/// One look at an armed triage gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TriageGateObservation {
+    pub(crate) basis: TriageGateBasis,
     pub(crate) next_poll: Instant,
     pub(crate) refresh_complete: bool,
 }
@@ -39,11 +60,14 @@ impl StatusState {
             skip_daily_triage_check: init.skip_daily_triage_check,
             flash: None,
             error: None,
+            receiver_warning: init.persistent_warning.clone(),
+            sync_warning: None,
             persistent_warning: init.persistent_warning,
             alert: None,
             sync_status: None,
             sync_status_next_poll: init.sync_status_next_poll,
             last_seen_downstream_id: init.last_seen_downstream_id,
+            last_seen_apply_generation: None,
         }
     }
 
@@ -57,26 +81,33 @@ impl StatusState {
     }
 
     pub(crate) fn arm_triage_gate(&mut self, seen_journal_id: Option<i64>, now: Instant) {
+        self.arm_triage_gate_on(TriageGateBasis::Journal(seen_journal_id), now);
+    }
+
+    pub(crate) fn arm_triage_gate_on(&mut self, basis: TriageGateBasis, now: Instant) {
         self.triage_gate = Some(TriageGate {
-            seen_journal_id,
+            basis,
             next_poll: now,
             refresh_complete: false,
         });
     }
 
     #[must_use]
-    pub(crate) fn triage_gate_observation(&self) -> Option<(Option<i64>, Instant, bool)> {
-        self.triage_gate
-            .as_ref()
-            .map(|gate| (gate.seen_journal_id, gate.next_poll, gate.refresh_complete))
+    pub(crate) fn triage_gate_observation(&self) -> Option<TriageGateObservation> {
+        self.triage_gate.as_ref().map(|gate| TriageGateObservation {
+            basis: gate.basis,
+            next_poll: gate.next_poll,
+            refresh_complete: gate.refresh_complete,
+        })
     }
 
     #[must_use]
     #[cfg(test)]
     pub(crate) fn triage_seen_journal_id(&self) -> Option<i64> {
-        self.triage_gate
-            .as_ref()
-            .and_then(|gate| gate.seen_journal_id)
+        match self.triage_gate.as_ref().map(|gate| gate.basis) {
+            Some(TriageGateBasis::Journal(seen)) => seen,
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -155,6 +186,22 @@ impl StatusState {
         self.persistent_warning.as_deref()
     }
 
+    /// The v2 sync's standing warning, shown before the receiver's.
+    pub(crate) fn set_sync_warning(&mut self, warning: Option<String>) {
+        if self.sync_warning == warning {
+            return;
+        }
+        self.sync_warning = warning;
+        let parts: Vec<&str> = [
+            self.sync_warning.as_deref(),
+            self.receiver_warning.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.persistent_warning = (!parts.is_empty()).then(|| parts.join("  "));
+    }
+
     #[must_use]
     pub(crate) fn alert(&self) -> Option<&str> {
         self.alert.as_deref()
@@ -183,7 +230,15 @@ impl StatusState {
     }
 
     pub(crate) fn schedule_next_sync_poll(&mut self, now: Instant) {
-        self.sync_status_next_poll = now + crate::sync::freshness::STATUS_POLL_INTERVAL;
+        self.schedule_next_sync_poll_in(now, crate::sync::freshness::STATUS_POLL_INTERVAL);
+    }
+
+    pub(crate) fn schedule_next_sync_poll_in(
+        &mut self,
+        now: Instant,
+        interval: std::time::Duration,
+    ) {
+        self.sync_status_next_poll = now + interval;
     }
 
     #[cfg(test)]
@@ -198,6 +253,15 @@ impl StatusState {
 
     pub(crate) fn record_downstream_id(&mut self, id: Option<i64>) {
         self.last_seen_downstream_id = id;
+    }
+
+    #[must_use]
+    pub(crate) const fn last_seen_apply_generation(&self) -> Option<u64> {
+        self.last_seen_apply_generation
+    }
+
+    pub(crate) const fn record_apply_generation(&mut self, generation: u64) {
+        self.last_seen_apply_generation = Some(generation);
     }
 }
 
@@ -236,6 +300,22 @@ mod tests {
             Some("receiver phone is incomplete")
         );
         assert_eq!(status.sync_status(), Some("pulling workspace"));
+    }
+
+    #[test]
+    fn the_sync_warning_comes_before_the_receiver_warning_and_clears() {
+        let mut status = status();
+        status.set_sync_warning(Some("⚠ 2 sync conflicts".to_owned()));
+        assert_eq!(
+            status.persistent_warning(),
+            Some("⚠ 2 sync conflicts  receiver phone is incomplete")
+        );
+
+        status.set_sync_warning(None);
+        assert_eq!(
+            status.persistent_warning(),
+            Some("receiver phone is incomplete")
+        );
     }
 
     #[test]

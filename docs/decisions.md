@@ -2349,6 +2349,14 @@ after a successful refresh, Brain consults the live field against refreshed
 config and task state. Disabling it again before completion therefore remains
 suppressed, while enabling it cannot create a modal from stale pre-sync data.
 Refresh failures still surface as errors and never evaluate the alert.
+
+Under protocol 2 (plan unit M5.4) the gate is bounded. The runner keeps local
+state seconds fresh and there is no journal row to wait for, so the gate opens
+when a remote check that finished after the shell opened has nothing left to
+apply (no install running, no download in flight), or after five seconds,
+whichever comes first. An offline or failing remote therefore delays the nudge
+by five seconds at most instead of hiding it for the session; the refresh and
+reconciliation that follow are the same.
 If another captive overlay owns the shell's exclusive modal slot when refresh
 finishes, the gate keeps the refreshed alert decision pending. It does not
 repeat the sync refresh; after the user dismisses that overlay, the next event
@@ -4417,6 +4425,10 @@ transcript that looks live is worse than no transcript. With nothing running the
 modal says so in one line. The status line stays a one-liner; the modal is the
 place for detail.
 
+Under protocol 2 there is no transcript: the runner records a status, not a
+log, and that status is current by construction. So the modal shows the
+`brain sync status` report, re-read every frame.
+
 ## Brain's own children must name their workspace
 
 A two-workspace machine makes a missing `-w` dangerous rather than merely
@@ -4558,6 +4570,12 @@ answer a question that has already been answered — and answering "yes" re-runs
 triage pass that already ran on another machine. The dismissal only fires for a
 `ConfirmKind::RunTriage` modal, so an unrelated confirmation the user opened in
 the meantime is never closed under them.
+
+Under protocol 2 the reconciliation is the same, and so is the arming: the
+shell defers the nudge until a fresh remote check has nothing left to apply,
+or for five seconds at most (see "Why the daily-triage nudge waits for the
+startup sync"). The wait is short because the runner, not the shell, does the
+pull, so the shell never waits on a transfer.
 
 ## Why inbound email identities are parsed as mailboxes, not addresses
 

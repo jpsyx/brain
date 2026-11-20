@@ -86,6 +86,7 @@ const COMMANDS: &[Command] = &[
     Global(GlobalAction::OpenHabits),
     Global(GlobalAction::SyncBrainNow),
     Global(GlobalAction::ShowSyncStatus),
+    Global(GlobalAction::ReviewSyncConflicts),
     Global(GlobalAction::ToggleReceiver),
     Global(GlobalAction::ShowReceiverServerStatus),
     Global(GlobalAction::ShowReceiverServerLogs),

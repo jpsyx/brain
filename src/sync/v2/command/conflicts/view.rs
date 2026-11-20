@@ -1,5 +1,7 @@
-//! The conflict listing as text and as JSON (plan unit M5.3). Pure: every
-//! function takes the list, a time zone and a theme.
+//! The conflict listing as text and as JSON.
+//!
+//! Plan unit M5.3. Pure: every function takes the list, a time zone and a
+//! theme.
 
 use std::fmt::{Display, Write as _};
 

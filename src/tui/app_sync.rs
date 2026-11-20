@@ -79,6 +79,10 @@ impl ReceiverSyncRuntime for SystemReceiverSyncRuntime {
 
 impl App {
     pub(crate) fn tick_sync_status(&mut self) {
+        if self.services.sync_engine_bound() {
+            self.tick_sync_engine_status();
+            return;
+        }
         let now = self.services.monotonic_now();
         if !self.status.sync_poll_due(now) {
             return;

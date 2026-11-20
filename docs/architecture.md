@@ -1804,6 +1804,8 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   Brain's log and never to stdout.
 - `frontend.rs`: `Lease::hold(workspace)` wraps the engine's
   `client::hold_open`, so the runner stays alive while a frontend holds it.
+  The TUI holds one for its lifetime (plan unit M5.4, see "Startup and
+  shutdown").
 - `command/` is `brain sync` for a protocol 2 workspace.
   `command::sync::run` routes there for a v2 workspace; the hidden runner
   subcommand on a legacy workspace returns at once, with nothing to serve.
@@ -2428,8 +2430,26 @@ reconciliation errors are logged and shown in the TUI rather than discarded,
 so the modal reflects post-sync completion state (pure `triage_gate_resolved`
 decides resolution). `enable_daily_triage_check=false` disables only the final alert;
 the same gate still performs the strict config, managed-policy, and task-table
-refresh. With no startup sync, the check runs immediately as before. The
-brain panel is permanent. Main's exited controller relaunches in place;
+refresh. With no startup sync, the check runs immediately as before.
+
+On a protocol 2 workspace (plan unit M5.4) the sync-services stage instead
+calls `App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
+`v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
+(`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production), submits one
+`Discover`, and arms the triage gate on `TriageGateBasis::Engine`. No legacy
+watcher, periodic puller or detached pull starts; the runner owns them. The
+`ReleaseSyncLease` shutdown stage drops the lease and starts nothing. Because
+`submit`, `status` and `conflicts` return at once, the UI thread calls them
+directly: `tick_sync_status` reads the status at most every 500 ms and feeds
+the pure `tui/sync_engine/view.rs` (`footer` for the activity and warning
+slots, `reload_due` from two apply generations, `triage_gate_open` from the
+elapsed time, the arm time and a `Status`), and "Sync brain now" submits
+`Sync`. The "Show sync status" modal renders `v2::status::render` as plain
+text. "Review sync conflicts" opens `Overlay::SyncConflicts`
+(`tui/sync_conflicts/`: a pure `model.rs` whose keys name an M5.3
+`select::Choice`, and `draw.rs`); `App::choose_sync_conflict` submits the
+choice's `Restore` or `Dismiss` request, then a `Sync`. The brain panel is
+permanent. Main's exited controller relaunches in place;
 `open_or_focus_brain` (`Ctrl+M`) selects Main and launches it if unavailable. The
 brain-directory view keeps its own `scope`/`rescope`/`search_refresh` for
 bucket rescoping (`Ctrl+R` / palette search rows). Unlike the pre-merge shell

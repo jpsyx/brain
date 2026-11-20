@@ -17,6 +17,7 @@ pub(crate) fn route_modal_key(app: &mut App, k: &crossterm::event::KeyEvent, ctr
     match modal_input_target(app.overlay.as_ref()) {
         ModalInput::Help => handle_help_key(app, k, ctrl),
         ModalInput::SyncLog => handle_sync_log_key(app, k),
+        ModalInput::SyncConflicts => crate::tui::sync_conflicts::handle_key(app, k),
         ModalInput::CommandPalette => handle_palette_key(app, k, ctrl),
         ModalInput::TaskTargetPicker => handle_task_target_picker_key(app, k),
         ModalInput::EntryTargetPicker => handle_entry_target_picker_key(app, k),

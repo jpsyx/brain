@@ -47,6 +47,8 @@ pub(crate) enum GlobalAction {
     OpenHabits,
     SyncBrainNow,
     ShowSyncStatus,
+    /// Open the v2 conflict review overlay.
+    ReviewSyncConflicts,
     OpenAgenda,
     ToggleDailyTriageAlert,
     RunSkillSession(SkillSessionKey),
@@ -115,6 +117,7 @@ impl GlobalAction {
             | Self::OpenHabits
             | Self::SyncBrainNow
             | Self::ShowSyncStatus
+            | Self::ReviewSyncConflicts
             | Self::ToggleDailyTriageAlert
             | Self::ShowMainBrainSession
             | Self::RunSkillSession(_)

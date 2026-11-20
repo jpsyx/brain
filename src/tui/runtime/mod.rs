@@ -78,6 +78,7 @@ impl TuiRuntime {
                 }
                 ShutdownStage::StopPeriodicPuller => drop(self.periodic_puller.take()),
                 ShutdownStage::StopWatcher => drop(self.watcher.take()),
+                ShutdownStage::ReleaseSyncLease => self.app.release_sync_lease(),
                 ShutdownStage::ReleaseSessionLocks => {
                     if let Err(error) = self.app.release_manual_session_locks() {
                         crate::logging::log(format!("session lock release failed: {error:#}"));

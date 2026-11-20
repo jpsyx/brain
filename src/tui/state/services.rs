@@ -16,6 +16,7 @@ mod receiver_delivery;
 mod receiver_recovery;
 mod receiver_start_notice;
 mod removal;
+mod sync_engine;
 
 pub(crate) struct AppServicesInit {
     pub(crate) agenda_runner: Box<dyn ShellRunner>,
@@ -37,6 +38,9 @@ pub(crate) struct AppServices {
     receiver_start_execution: Box<dyn crate::server::delivery::ReceiverDeliveryExecution>,
     receiver_start_active: bool,
     receiver_delivery_active: Option<crate::state::ReceiverDeliveryClaim>,
+    sync_engine: Box<dyn crate::tui::sync_engine::SyncEngine>,
+    sync_engine_bound: bool,
+    sync_lease: Option<Box<dyn crate::tui::sync_engine::SyncHold>>,
     #[cfg(test)]
     receiver_recovery_commit_visible_error: std::cell::Cell<bool>,
 }
@@ -57,6 +61,9 @@ impl AppServices {
             receiver_start_execution,
             receiver_start_active: false,
             receiver_delivery_active: None,
+            sync_engine: Box::new(crate::tui::sync_engine::SystemSyncEngine),
+            sync_engine_bound: false,
+            sync_lease: None,
             #[cfg(test)]
             receiver_recovery_commit_visible_error: std::cell::Cell::new(false),
         }

@@ -58,6 +58,8 @@ mod shell;
 pub mod singleton;
 pub(crate) mod state;
 mod status_warning;
+mod sync_conflicts;
+mod sync_engine;
 mod task_removal;
 mod tree_view;
 
