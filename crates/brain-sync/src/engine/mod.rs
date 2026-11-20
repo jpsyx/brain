@@ -106,6 +106,7 @@ impl Engine {
         }
         let mut ledger = Ledger::open(&config.state_dir, config.workspace, &config.hardware)?;
         let policy = Policy::new(&config);
+        ledger.set_policy(policy.fingerprint())?;
         // A refused exclude pattern is one row for the whole workspace.
         match policy.invalid() {
             Some(why) => ledger.set_pending(".", PendingKind::Unsupported, &why, clock.now_ms())?,

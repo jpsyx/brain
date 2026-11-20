@@ -125,7 +125,7 @@ Later milestones append steps and never edit one. Version 1 (M1):
 
 | Table | Holds |
 | --- | --- |
-| `meta` | `schema_version`, `workspace`, `replica`, `stream`, `hardware`, `next_seq`, `next_ord`, and `contacted` once the first discover cycle completed |
+| `meta` | `schema_version`, `workspace`, `replica`, `stream`, `hardware`, `next_seq`, `next_ord`, `contacted` once the first discover cycle completed, and `policy`, the capture policy's fingerprint (M2 review) |
 | `entries` | Stat gate: per path, size, `mtime_ns`, inode and SHA-256 |
 | `revisions` | Every known revision: id, replica, `at`, actor, placement once known, and `body`, the canonical content its id is the digest of |
 | `mutations` | Every known mutation by `(target, rev)`, with its owning document, replica, `at`, value and `mtime_ms` |
@@ -501,7 +501,12 @@ ancestor first, so a link in the middle of a path is never followed either.
 a component starting with `.brain-`; a path an exclude matches; a file larger
 than `max_size`. A skipped path is never captured, never tombstoned and never
 installed over. A file the ledger knows that becomes skipped stays in `disk`
-and produces no mutation, so excluding a file is not a deletion.
+and produces no mutation, so excluding a file is not a deletion. Resolve
+clears a skipped target's dirty mark without writing. The ledger keeps a
+fingerprint of the policy (`excludes`, `max_size`, the staging directory) in
+`meta.policy`; when the engine opens with a different one, every target with a
+candidate is dirty again in one transaction, so a file that stops being
+skipped is installed (M2 review).
 
 **Exclude patterns** (rclone style, matched by hand in `glob.rs`):
 
@@ -580,14 +585,21 @@ that is reported again keeps its `since`.
 | `unreadable` | Capture, materialize | Listing a directory, `lstat`, opening or reading a file failed; an install, or the recovery of an interrupted one, failed | Capture reads the path cleanly, or materialize installs it |
 | `changing` | Capture | The file changed while it was read | The next clean capture of the path |
 | `unsupported` | Capture, materialize, open | A symbolic link or special file at the path or an ancestor, a name that is not UTF-8, a name that differs from another only by case, something in a winner's way; for `.`, refused exclude patterns | As `unreadable`; `.` when the engine opens with valid patterns |
-| `missing_object` | Materialize | The winner's blob is absent from the remote, or three downloads in a row did not match its digest; tried again on each discover cycle | Materialize installs the path |
+| `missing_object` | Materialize | The winner's blob is absent from the remote, or three downloads in a row did not match its digest; tried again on each discover cycle | Materialize installs the path, or resolve settles it without an install |
 | `unreadable_revision` | Discover | At `<stream>:<seq>`: a revision of a target or value kind this engine does not know; the cursor moved past it. At `<stream>`: a segment line that is `Malformed` or `Mismatch`, a gap, or a head that does not parse or went back; the stream stops for the cycle | `<stream>`: a cycle that consumes the stream. `<stream>:<seq>`: never, today |
-| `no_exchange` | Materialize | The filesystem cannot swap or create without replacing atomically, so the file was not installed | Materialize installs the path |
-| `protected` | Materialize | An editor protects the path (from M5.8) | Materialize installs the path |
+| `no_exchange` | Materialize | The filesystem cannot swap or create without replacing atomically, so the file was not installed | As `missing_object` |
+| `protected` | Materialize | An editor protects the path (from M5.8) | As `missing_object` |
 | `delete_guard` | Capture | For `.`: a pass held back its tombstones; the detail is how many | A reconcile pass that holds nothing back |
 
 For `.`, `unreadable` means the root could not be listed; it clears on the next
 pass that lists it.
+
+**Settled without an install** (M2 review): when resolve finds the winner
+already on disk, or no winner, it clears the path's `missing_object`,
+`no_exchange` and `protected` rows, which only an install would otherwise
+clear. When the path is now skipped it clears its capture rows too, since
+capture never looks at it again. An `unreadable` row an install wrote is a
+capture kind, so the next reconcile settles it.
 
 A reconcile pass replaces every capture-kind row except `.`'s with what it
 found; a hinted pass clears the rows of the paths it found clean. Problems

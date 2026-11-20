@@ -339,3 +339,25 @@ fn a_symlink_at_a_winner_path_is_pending_and_the_rest_installs() {
     );
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn a_path_that_stops_being_skipped_is_installed() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.write("drafts/x.md", "x\n", T0);
+    a.write("big.bin", &"x".repeat(200), T0);
+    a.sync();
+    let mut b = configured(&remote, "hw-b", |config| {
+        excludes(config);
+        config.max_size = Some(100);
+    });
+    b.sync();
+    assert_eq!(names(&b), Vec::<String>::new());
+
+    b.reopen_with(Box::new(remote), |config| {
+        config.excludes.clear();
+        config.max_size = None;
+    });
+    b.sync();
+    assert_eq!(b.tree(), a.tree());
+}

@@ -10,6 +10,8 @@ use crate::model::{RelPath, RevisionId, Target, Value};
 
 /// The meta key recording that the first discover cycle completed (C16).
 const CONTACTED: &str = "contacted";
+/// The meta key holding the fingerprint of the capture policy last opened.
+const POLICY: &str = "policy";
 
 impl Ledger {
     /// True once the first discover cycle of this ledger's life completed.
@@ -95,6 +97,24 @@ impl Ledger {
         tx.execute("DELETE FROM dirty WHERE target = ?1", [target.key()])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Records the capture policy's fingerprint. When it differs from the
+    /// stored one, every target with a candidate is dirty again, in the same
+    /// transaction: resolve cleared the ones the old policy skipped without
+    /// writing them. Returns true when it differed.
+    pub fn set_policy(&mut self, fingerprint: &str) -> anyhow::Result<bool> {
+        let tx = self.write()?;
+        if get_meta(&tx, POLICY)?.as_deref() == Some(fingerprint) {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO dirty (target, doc) SELECT DISTINCT target, doc FROM candidates",
+            [],
+        )?;
+        set_meta(&tx, POLICY, fingerprint)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn clear_dirty(&mut self, target: &Target) -> anyhow::Result<()> {

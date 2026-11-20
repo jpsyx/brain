@@ -174,3 +174,41 @@ fn a_corrupt_segment_stops_only_its_stream() {
     assert_eq!(b.read("d.md").as_deref(), Some("d\n"));
     assert_eq!(rows(&b), Vec::new());
 }
+
+/// `b` has a `missing_object` row for `b.md`, whose object `a` lost.
+fn missing_on_b(remote: &MemoryRemote) -> (Replica, Replica) {
+    let mut a = replica(remote, "hw-a");
+    a.write("a.md", "a\n", T0);
+    a.write("b.md", "b\n", T0);
+    a.sync();
+    remote.remove(&object_key("b\n"));
+    let mut b = replica(remote, "hw-b");
+    b.sync();
+    assert_eq!(
+        rows(&b),
+        vec![("b.md".to_owned(), PendingKind::MissingObject)]
+    );
+    (a, b)
+}
+
+#[test]
+fn a_missing_object_row_clears_when_the_winner_needs_no_install() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = missing_on_b(&remote);
+    a.delete("b.md");
+    a.sync();
+    b.sync();
+    assert_eq!(b.tree(), a.tree());
+    assert_eq!(rows(&b), Vec::new());
+}
+
+#[test]
+fn a_missing_object_row_clears_when_its_path_becomes_skipped() {
+    let remote = MemoryRemote::new();
+    let (_a, mut b) = missing_on_b(&remote);
+    b.reopen_with(Box::new(remote), |config| {
+        config.excludes = vec!["b.md".to_owned()];
+    });
+    b.sync();
+    assert_eq!(rows(&b), Vec::new());
+}

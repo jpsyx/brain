@@ -22,6 +22,8 @@ pub(crate) struct Policy {
     /// Why each refused pattern was refused. A refused pattern excludes
     /// nothing.
     invalid: Vec<String>,
+    /// The configuration the rules come from, as one line.
+    fingerprint: String,
 }
 
 impl Policy {
@@ -34,13 +36,26 @@ impl Policy {
                 Err(why) => invalid.push(why),
             }
         }
+        let fingerprint = serde_json::json!({
+            "excludes": config.excludes,
+            "max_size": config.max_size,
+            "staging": config.staging_dir.to_string_lossy(),
+        })
+        .to_string();
         Self {
             root: config.root.clone(),
             staging: config.staging_dir.clone(),
             excludes,
             max_size: config.max_size,
             invalid,
+            fingerprint,
         }
+    }
+
+    /// The configuration the rules come from. When it changes, a target
+    /// resolve skipped may need writing.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     /// True when `path` is never captured, tombstoned or installed over:

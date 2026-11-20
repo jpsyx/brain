@@ -49,7 +49,7 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 - The walk uses `read_dir` and `DirEntry::file_type`, never follows a symlink, and never leaves the root.
 - Pattern syntax, from the archived `glob.rs`: a leading `/` anchors at the root; without it the pattern matches at any depth. A trailing `/` or `/**` matches a directory's contents. `**/` matches zero or more directories, `**` any characters, `*` any characters except `/`, `?` one character except `/`. `{a,b}` and `[...]` are supported. A pattern that matches an ancestor directory matches everything below it. An invalid pattern excludes nothing and is reported once as a `pending` row for the path `.`.
 - A path is skipped, in this order, when: it is the staging directory or a name starting with `.brain-`; it matches `config.excludes`; it is larger than `config.max_size`.
-- A skipped path is never captured, never tombstoned and never installed over. A path in `disk` that is now skipped stays in `disk` and produces no mutation. Resolve clears a dirty target whose path is skipped without writing.
+- A skipped path is never captured, never tombstoned and never installed over. A path in `disk` that is now skipped stays in `disk` and produces no mutation. Resolve clears a dirty target whose path is skipped without writing. (Amended in the M2 review: when the policy's fingerprint in `meta.policy` changes at open, every target with a candidate is dirty again, so a target that stops being skipped is written.)
 - Problems become `pending` rows and the pass continues: `unreadable` (open or read failed), `unsupported` (symlink, special file, name that is not UTF-8), `changing` (below). A path that later captures cleanly loses its row.
 - **Stable read:** `lstat` before the clone and after the hash must agree on device, inode, size, mtime and ctime. If not, the staged clone is discarded, the path becomes `changing`, and it is hinted again for the next pass.
 - **Case collisions:** if one directory lists two names equal under `to_lowercase`, both become `unsupported`. Before installing, if the directory holds a different name that is equal under `to_lowercase`, the target becomes `unsupported` and is not written.
@@ -252,7 +252,7 @@ A row whose recovery fails stays and gets an `unreadable` row. At open, files in
 **Rules:**
 - A blob is downloaded only for a winner that must be written. Superseded versions are never fetched.
 - A download whose SHA-256 does not match is deleted and retried with the backoff of M2.5. After three mismatches the path gets a `missing_object` row and the target waits for the next discover cycle.
-- A get that fails because the object is absent records `missing_object` for the path. Other targets proceed. The row clears when the object is installed.
+- A get that fails because the object is absent records `missing_object` for the path. Other targets proceed. The row clears when the object is installed, or (amended in the M2 review) when resolve settles the target without an install: winner already on disk, no winner, or path now skipped. The same holds for `no_exchange` and `protected`.
 - A segment line that decodes as `Unsupported` records one `unreadable_revision` row whose path is `<stream>:<seq>`. The cursor advances past it.
 - A segment line that is `Malformed` or `Mismatch`, or a gap in sequences, stops that stream for the cycle and records `unreadable_revision` for `<stream>`. Other streams proceed. The stream is retried each cycle.
 

@@ -3,14 +3,23 @@
 //! candidate with that value and the target is clean. Otherwise it becomes a
 //! plan for materialize. A target the capture policy skips (its path, its
 //! winner's size, or the size of the file on disk) is cleared without
-//! writing.
+//! writing. A target resolved without an install drops the rows only an
+//! install would have cleared; capture's own rows are settled by its next
+//! pass.
 
 use std::path::Path;
 
-use crate::capture::{Observed, Policy, observe};
-use crate::ledger::Ledger;
+use crate::capture::{CAPTURE_KINDS, Observed, Policy, observe};
+use crate::ledger::{Ledger, PendingKind};
 use crate::model::{RelPath, Target, Value};
 use crate::register::{Candidate, winner};
+
+/// The rows only materialize writes and only an install clears.
+const INSTALL_ONLY: [PendingKind; 3] = [
+    PendingKind::MissingObject,
+    PendingKind::NoExchange,
+    PendingKind::Protected,
+];
 
 /// A file whose winner differs from what is on disk.
 #[derive(Clone, Debug)]
@@ -36,14 +45,20 @@ pub(crate) fn plans(
         let candidates = ledger.candidates(&target)?;
         let Some(best) = winner(&candidates).cloned() else {
             ledger.clear_dirty(&target)?;
+            ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
             continue;
         };
         if skipped(policy, root, path, &best.value) {
             ledger.clear_dirty(&target)?;
+            // Capture never looks at a skipped path again, so none of its
+            // rows would clear either.
+            ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
+            ledger.clear_pending(path.as_str(), &CAPTURE_KINDS)?;
             continue;
         }
         if already_on_disk(ledger.disk(&target)?, &best.value, root, path) {
             ledger.show(&target, &best.value)?;
+            ledger.clear_pending(path.as_str(), &INSTALL_ONLY)?;
             continue;
         }
         out.push(Plan {
