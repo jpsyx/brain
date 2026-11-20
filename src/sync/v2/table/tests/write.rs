@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use brain_sync::table::{Cells, TableError};
 
-use super::{Ids, TASKS, TASKS_PLAIN, Workspace, field, read, text, with, write};
+use super::{Ids, TASKS, TASKS_PLAIN, Workspace, field, read, text, uuid, with, write};
 use crate::tasks::store_lock::TaskStoreOwner;
 
 #[test]
@@ -112,4 +112,51 @@ fn an_absent_table_is_created_with_the_columns_its_cells_have() {
         .filter(|column| *column != "linear_issue")
         .collect();
     assert_eq!(header, expected.join(","));
+}
+
+#[test]
+fn a_write_read_would_call_invalid_is_refused_unwritten() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    let adapter = workspace.tasks();
+    // A row key from another Mac that is not a canonical UUID.
+    let upper = uuid(1).to_uppercase();
+    let result = write(
+        &adapter,
+        &workspace.root(),
+        TASKS,
+        &Ids(vec![]),
+        |current| {
+            let mut wanted = current.clone();
+            wanted.insert(
+                brain_sync::Target::Row {
+                    table: super::rel(TASKS),
+                    row: upper.clone(),
+                },
+                brain_sync::Value::Present,
+            );
+            wanted
+        },
+    );
+    assert!(matches!(result, Err(TableError::Invalid(_))));
+    assert_eq!(workspace.read(TASKS).as_deref(), Some(TASKS_PLAIN));
+
+    // A column the schema does not know, while it keeps no unknown columns.
+    let schema = workspace.read("tasks/SCHEMA.json").expect("the schema");
+    let strict = schema.replacen(
+        "\"forward_compatible_columns\": true",
+        "\"forward_compatible_columns\": false",
+        1,
+    );
+    assert_ne!(schema, strict);
+    workspace.write("tasks/SCHEMA.json", &strict);
+    let result = write(
+        &adapter,
+        &workspace.root(),
+        TASKS,
+        &Ids(vec![]),
+        |current| with(current, &[(field(TASKS, 1, "mood"), text("sunny"))]),
+    );
+    assert!(matches!(result, Err(TableError::Invalid(_))));
+    assert_eq!(workspace.read(TASKS).as_deref(), Some(TASKS_PLAIN));
 }

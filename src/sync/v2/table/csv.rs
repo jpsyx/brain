@@ -131,7 +131,8 @@ impl TableAdapter for CsvTable {
     ) -> Result<Cells, TableError> {
         debug_assert!(self.claims(path));
         let _owner = self.own()?;
-        let base = layout::load(root, self.kind)?.unwrap_or_else(Layout::empty);
+        let manifest = layout::schema(root)?;
+        let base = layout::load_with(root, self.kind, &manifest)?.unwrap_or_else(Layout::empty);
         let current = layout::cells(&self.path, &base.table);
         let wanted = decide(&current)?;
         if wanted == current {
@@ -148,6 +149,8 @@ impl TableAdapter for CsvTable {
             .into_iter()
             .filter(|row| table.rows.contains_key(row))
             .collect();
+        // Cells from another Mac can lay out a file `read` would refuse.
+        layout::check(&table, &manifest)?;
         let bytes = layout::serialize(&table, &order)?;
         if base.bytes.as_deref() != Some(bytes.as_slice()) {
             atomic::replace(&self.path.under(root), &bytes).map_err(TableError::Io)?;

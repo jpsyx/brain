@@ -48,25 +48,53 @@ fn invalid(why: impl Into<String>) -> TableError {
 
 /// Reads `kind`'s table under `root`. `None` when the file is absent.
 /// Invalid while the task schema is not current, and when the file does not
-/// parse, has no `task_uuid` column, repeats a `task_uuid`, holds one that is
-/// not a canonical UUID, or names a column Brain cannot write as a field.
+/// parse or [`check`] refuses it.
 pub(super) fn load(root: &Path, kind: TableKind) -> Result<Option<Layout>, TableError> {
+    load_with(root, kind, &schema(root)?)
+}
+
+/// The workspace's `tasks/SCHEMA.json`, which must declare the current
+/// schema.
+pub(super) fn schema(root: &Path) -> Result<String, TableError> {
     let manifest = optional(fs::read_to_string(root.join(TASK_SCHEMA)))?;
     match csv_merge::schema_status(manifest.as_deref()) {
-        Ok(SchemaStatus::Current) => {}
-        Ok(SchemaStatus::Legacy) => return Err(invalid("the task schema is not current")),
-        Err(error) => return Err(invalid(format!("{error:#}"))),
+        Ok(SchemaStatus::Current) => Ok(manifest.unwrap_or_default()),
+        Ok(SchemaStatus::Legacy) => Err(invalid("the task schema is not current")),
+        Err(error) => Err(invalid(format!("{error:#}"))),
     }
+}
+
+/// [`load`], with the schema already read.
+pub(super) fn load_with(
+    root: &Path,
+    kind: TableKind,
+    manifest: &str,
+) -> Result<Option<Layout>, TableError> {
     let Some(bytes) = optional(fs::read(root.join(kind.file())))? else {
         return Ok(None);
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid("the table is not UTF-8"))?;
     let table = csv_merge::parse(text, SchemaStatus::Current)
         .map_err(|error| invalid(error.to_string()))?;
-    let Some(key) = table.column(KEY) else {
+    check(&table, manifest)?;
+    let key = table.column(KEY).expect("check found the key column");
+    let order = file_order(text, key)?;
+    Ok(Some(Layout {
+        table,
+        order,
+        bytes: Some(bytes),
+    }))
+}
+
+/// What a valid table holds: a `task_uuid` column, every row keyed by a
+/// canonical non-nil UUID, column names Brain can write as fields, and what
+/// `csv_merge::validate_for_merge` asks of the schema in `manifest`. A read
+/// refuses a file that fails it, and a write refuses to write one.
+pub(super) fn check(table: &Table, manifest: &str) -> Result<(), TableError> {
+    if table.column(KEY).is_none() {
         return Err(invalid("the table has no task_uuid column"));
-    };
-    csv_merge::validate_for_merge(manifest.as_deref(), &[&table])
+    }
+    csv_merge::validate_for_merge(Some(manifest), &[table])
         .map_err(|error| invalid(format!("{error:#}")))?;
     if let Some(column) = table.header.iter().find(|column| !is_column_name(column)) {
         return Err(invalid(format!(
@@ -78,12 +106,7 @@ pub(super) fn load(root: &Path, kind: TableKind) -> Result<Option<Layout>, Table
             "the task_uuid {row} is not a canonical, non-nil UUID"
         )));
     }
-    let order = file_order(text, key)?;
-    Ok(Some(Layout {
-        table,
-        order,
-        bytes: Some(bytes),
-    }))
+    Ok(())
 }
 
 fn optional<T>(result: io::Result<T>) -> Result<Option<T>, TableError> {

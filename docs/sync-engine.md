@@ -919,13 +919,20 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
    IDs, and any other reference against the IDs that arrived with the write,
    so a reference follows the row it was written beside when two rows share a
    display ID.
-5. Write the CSV with the settings every task writer uses, through a
+5. Check the laid-out table as `read` checks a file: cells from another Mac
+   can hold a row key that is not a canonical UUID, or a column a schema
+   without `forward_compatible_columns` refuses. Such a table is `Invalid`
+   and nothing is written.
+6. Write the CSV with the settings every task writer uses, through a
    `.brain-sync-<uuid>.tmp` sibling and a rename, only when the bytes differ.
-6. Raise the table's counter (`tasks/.tasks_next_id`, `tasks/.habits_next_id`,
+   A write first removes every `.brain-sync-*.tmp` file in the directory,
+   which only a write that died before its rename leaves; every such write
+   holds the task-store lock, so none is in flight.
+7. Raise the table's counter (`tasks/.tasks_next_id`, `tasks/.habits_next_id`,
    never synced: C4) to at least one past the highest display number seen.
-7. Regenerate the `tasks` list of each project's `.METADATA.json` under
+8. Regenerate the `tasks` list of each project's `.METADATA.json` under
    `projects/` and `archive/projects/` from both tables (habits name projects
-   too), skipped while the other table is invalid. Steps 6 and 7 are derived
+   too), skipped while the other table is invalid. Steps 7 and 8 are derived
    local state: a failure is logged and never reported as a failed write.
 
 The lock is released when `write` returns. Golden tests on invented fixtures
