@@ -63,8 +63,33 @@ For the next milestone:
 - A hinted pass records no tombstones while a delete_guard row is open; only a full reconcile clears the row.
 - testing/memory.rs is at the 400-line limit; split before growing it.
 
+## M3 Tables and conflicts
+Started: 2026-11-19 22:50 EST  Finished: 2026-11-20 04:15 EST  Budget: 11 h (tripwire 16.5 h)  Spent: about 4.5 h of agent work (wall clock 5.4 h)
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M3.1 | 006cac16 | list, restore, dismiss conflicts on files |
+| M3.2 | e565fbe7, 360adae7 | documents and adapters; unit review: revived row deletable, journal recovery, path safety, missing required table, shown rule |
+| M3.3 | 34867994, e275a19a, 7209d23b, a6b7982a | task and habit CSV adapter; review: project list rule, key order kept, filled cells not published, write refuses what read rejects, temp sweep |
+| M3.4 | 210cb19e, a68dfe43 | metadata adapter; review: no ghost file after archive, numbers kept verbatim, list rule |
+| M3.5 | 48c93978, 5c6d967f | simulation suite; soak found one defect (stale index entry hid a save of the same bytes after a crash) |
+| review | cf23a141, 73564aad, ee0cf8f9, 3193f867 | conflicts follow the row rule and are linear, guarded replace so a save during a document write is kept, filled cells recovered, failed writes retried, one busy store per step |
+Gate: cargo test --release --workspace (4,902 passed, 0 failed), clippy -D warnings, soak seeds 1 to 5,000 (1,305 s) all passed after the review fixes; R1 to R4 tests present (converge::r1_, tables::r2_, r3_, r4_, exchange::r4_). Milestone review: no Critical, 3 Important and 3 Minor fixed.
+Measured: simulation 5.6 to 5.7 seeds per second in release (disk flushes dominate); seeds_1_to_100 about 20 s; conflicts() on 1,500 rows x 24 fields with 500 deleted rows 844 ms before, 266 ms after (debug build). Nothing here waits on the network.
+Contract changes: 5.3 (row tombstones observe their fields, row conflicts by the row rule, adoption by the row rule, shown rule), 5.4 (schema steps 6 and 7: documents journal, written cells and fingerprint), 5.8 (Engine::open takes adapters), 5.9 (Invalid wherever read would be, absent file refused when the ledger knows cells, header-only file for required tables, fills are not edits, verbatim metadata numbers, guarded replace answers Busy, one Busy ends the pump's document writes).
+For the next milestone:
+- Engine::open takes adapters now; Brain builds them with sync::v2::table::adapters(workspace).
+- Capture skips .brain-* files; adapters sweep stale .brain-sync-*.tmp under the task-store lock.
+- conflicts() still reads every candidate of documents with deleted rows; do not poll it per step in M4 status.
+- A hinted pass and a failed document write are retried on later pumps; one Busy store ends that step's document writes.
+- testing/memory.rs is at the 400 line limit; split before growing.
+- The soak takes about 22 min in release; run it once per milestone.
+
 ## Backlog
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
 - Plain-B2 upload latency varies 80 ms to over 1 s per 1 KB put; one crypt run had a 9 s two-replica median. Revisit if M7 budgets miss (found in M1)
 - Batch download via start_get_objects untested on real B2 (found in M2)
 - Failed cancel at shutdown can let an old head upload overwrite a newer head (found in M2)
+- Delete guard no longer covers .METADATA.json removals: count a document whose keys all become Deleted as one entity (found in M3 review, F7)
+- File installs ignore adapter claims: a File revision at a claimed path (from an engine without adapters) would replace the document without the lock or merge (F8)
+- Simulation strength: invariant 4 accepts a matching value from any replica and the workload has 3 values; restore, dismiss, domain-rule adapters, metadata documents and saves during a write are not exercised; replica ids are random so replay is not exact (F9)
+- Legacy dedupe_habit_occurrences copies the duplicate's task_uuid into the surviving row (found in M3.3, legacy path left alone)
