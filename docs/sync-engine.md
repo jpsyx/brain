@@ -877,6 +877,55 @@ uppercases that field on write, standing in for a domain rule.
 replicas with it on `data/table.txt`; `table_safety.rs` wraps it to answer
 `Busy`, to die after `decide`, and to record what `decide` returned.
 
+### Brain's task tables
+
+Code: `src/sync/v2/table/` in the `brain` crate. Plan unit M3.3, design 4.6
+and D7, clarifications C4 and C19.
+
+`CsvTable::tasks(workspace)` claims `tasks/tasks.csv` and
+`CsvTable::habits(workspace)` claims `tasks/habits.csv`. A row is keyed by its
+`task_uuid` cell (`Row: Present`); every other column is a `Field` with the
+cell's text.
+
+**Read.** Invalid when the file is absent (C19: a missing table is never
+empty), `tasks/SCHEMA.json` does not declare the current schema, the CSV does
+not parse, the header has no `task_uuid`, a `task_uuid` repeats or is not a
+canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
+`-`, or `csv_merge::validate_for_merge` refuses the table.
+
+**Write**, under `TaskStoreOwner` (a lock held past 30 s is `Busy`):
+
+1. Read the file as `read` does; an invalid file is `Invalid` and nothing is
+   written. An absent file is passed to `decide` as no cells, with the header
+   Brain seeds a new workspace with; the engine refuses it unless the ledger
+   knows no rows of the table, so only a joining Mac has it created.
+2. When `decide` returns the current cells, return without touching the file.
+3. Lay the cells out on the file: its columns in their order, then new ones
+   appended in the schema's order; its rows in their order, rows no longer
+   desired removed, new rows appended sorted by `task_uuid`. A missing cell is
+   empty. Writing no rows keeps the header, since an absent table is invalid.
+4. The domain rules, each the legacy merge's own function: the habit
+   duplicate rule (habits only; the surviving row keeps its own `task_uuid`),
+   display-ID reconciliation with a floor of the highest display number in
+   the table or in `history.texts("task_id")`, then the relationship rewrite.
+   A reference cell the file already held is resolved against the file's own
+   IDs, and any other reference against the IDs that arrived with the write,
+   so a reference follows the row it was written beside when two rows share a
+   display ID.
+5. Write the CSV with the settings every task writer uses, through a
+   `.brain-sync-<uuid>.tmp` sibling and a rename, only when the bytes differ.
+6. Raise the table's counter (`tasks/.tasks_next_id`, `tasks/.habits_next_id`,
+   never synced: C4) to at least one past the highest display number seen.
+7. Regenerate the `tasks` list of each project's `.METADATA.json` under
+   `projects/` and `archive/projects/` from both tables (habits name projects
+   too), skipped while the other table is invalid. Steps 6 and 7 are derived
+   local state: a failure is logged and never reported as a failed write.
+
+The lock is released when `write` returns. Golden tests on invented fixtures
+(`tests/fixtures/sync_engine/`) check that an unchanged table is never
+rewritten and that a one-cell change rewrites only that cell, quoted commas,
+embedded newlines and non-ASCII text included.
+
 ## Conflicts
 
 A target is in conflict while its candidates hold two or more distinct values

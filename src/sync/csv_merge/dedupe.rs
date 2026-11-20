@@ -32,7 +32,7 @@ use super::merge::{Cols, field_merge};
 /// Collapse habit rows that share `(task_name, due_date)` into one. Returns
 /// the count of rows removed and any soft-conflict notes worth surfacing in
 /// the sync journal.
-pub(super) fn dedupe_habit_occurrences(table: &mut Table) -> (usize, Vec<String>) {
+pub(crate) fn dedupe_habit_occurrences(table: &mut Table) -> (usize, Vec<String>) {
     if !table.is_uuid_keyed() || table.column("recur_interval").is_none() {
         // Not a current-schema, habit-shaped table (e.g. tasks.csv) —
         // nothing to dedupe.

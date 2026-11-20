@@ -1,0 +1,4 @@
+task_uuid,task_id,task_name,task_type,status,waiting_since,priority,due_date,hard_deadline,start_date,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,blocked_by,defer_count,created_date,completed_date,last_touched,linear_issue,system_key
+0b8c3f1e-5d2a-4c6e-9a41-000000000003,T3,Repot the basil,,not_started,,p2,2026-03-14,false,,member,,,kitchen-garden,low,home,20m,,0,2026-03-01,,2026-03-01,,
+0b8c3f1e-5d2a-4c6e-9a41-000000000001,T1,Order seed catalogue,,done,,p3,,false,,member,,,kitchen-garden,,desk,,,1,2026-02-20,2026-02-25,2026-02-25,,
+0b8c3f1e-5d2a-4c6e-9a41-000000000002,T2,Sketch the trellis,,in_progress,,p1,2026-03-20,true,,member,T3,,kitchen-garden,high,,1h,T1,0,2026-02-22,,2026-03-02,,

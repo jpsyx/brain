@@ -316,7 +316,9 @@ src/sync/v2/
   table/
     mod.rs                 adapters()
     csv.rs                 tasks.csv and habits.csv (M3)
+    layout.rs              a table file as cells, row order and bytes (M3)
     rules.rs               domain rules after a write (M3)
+    atomic.rs              temporary sibling and rename (M3)
     metadata.rs            .METADATA.json (M3)
   command/
     mod.rs  sync.rs  status.rs  conflicts.rs  repair.rs  check.rs  protect.rs  setup.rs
@@ -837,9 +839,10 @@ pub trait TableAdapter: Send {
     fn read(&self, root: &Path, path: &RelPath) -> Result<Option<Cells>, TableError>;
     /// Under the store's own lock: read the current cells, call `decide` with them,
     /// write what it returns, apply the store's domain rules, and return the cells
-    /// as finally written. Writing an empty map removes the file. The write is
-    /// atomic: on an error the file is as it was. When `decide` returns the
-    /// current cells, the file is not touched.
+    /// as finally written. Writing an empty map removes the file, except a table
+    /// whose absence `read` calls invalid, which keeps a file with no rows (M3.3).
+    /// The write is atomic: on an error the file is as it was. When `decide`
+    /// returns the current cells, the file is not touched.
     fn write(&self, root: &Path, path: &RelPath, history: &dyn TableHistory,
              decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>) -> Result<Cells, TableError>;
 }

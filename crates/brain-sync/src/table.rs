@@ -56,7 +56,9 @@ pub trait TableAdapter: Send {
     /// Under the store's own lock: read the current cells, call `decide` with
     /// them, write what it returns, apply the store's domain rules, and
     /// return the cells as finally written. Writing an empty map removes the
-    /// file. The write is atomic: on an error the file is as it was.
+    /// file, except a table whose absence `read` calls invalid, which keeps a
+    /// file with no rows. The write is atomic: on an error the file is as it
+    /// was.
     fn write(
         &self,
         root: &Path,

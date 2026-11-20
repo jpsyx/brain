@@ -4,12 +4,29 @@ use anyhow::{Context, Result};
 
 use crate::sync::csv_merge::{Table, project_task_lists, rewrite_project_metadata};
 
-pub(super) struct MetadataUpdate {
+pub(crate) struct MetadataUpdate {
     path: PathBuf,
     relative: String,
     before: Vec<u8>,
     after: Vec<u8>,
     locally_changed: bool,
+}
+
+impl MetadataUpdate {
+    /// The project's `.METADATA.json`.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file's bytes with the regenerated `tasks` array.
+    pub(crate) fn after(&self) -> &[u8] {
+        &self.after
+    }
+
+    /// True when `after` differs from the bytes on disk.
+    pub(crate) const fn changed(&self) -> bool {
+        self.locally_changed
+    }
 }
 
 #[derive(Debug)]
@@ -18,7 +35,7 @@ pub(super) enum MetadataPublishError {
     Remote(String),
 }
 
-pub(super) fn prepare_project_metadata(
+pub(crate) fn prepare_project_metadata(
     root: &Path,
     tables: &[Table],
 ) -> Result<Vec<MetadataUpdate>> {

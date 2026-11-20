@@ -7,30 +7,47 @@ use super::Table;
 const UUID_MARKER: &str = "uuid:";
 const DISPLAY_FALLBACK_MARKER: &str = ";display:";
 
+/// The columns whose values name other rows by display ID.
+pub(crate) const REFERENCE_COLUMNS: [&str; 2] = ["blocked_by", "see_also"];
+
 pub(crate) fn resolve_side_references(table: &Table) -> Table {
-    if !table.is_uuid_keyed() {
-        return table.clone();
-    }
+    resolve_references_with(table, &display_identities(table))
+}
+
+/// Each display ID of `table` and the task UUID that holds it. When two rows
+/// hold one display ID, the later UUID wins.
+pub(crate) fn display_identities(table: &Table) -> BTreeMap<String, String> {
     let Some(display_index) = table.column("task_id") else {
-        return table.clone();
+        return BTreeMap::new();
     };
-    let display_to_uuid = table
+    table
         .rows
         .iter()
         .filter_map(|(uuid, row)| {
             let display = row.get(display_index)?.trim();
             (!display.is_empty()).then(|| (display.to_owned(), uuid.clone()))
         })
-        .collect::<BTreeMap<_, _>>();
+        .collect()
+}
+
+/// Encodes every display reference of `table` that `display_to_uuid` knows
+/// as a UUID reference, for [`emit_final_references`] to turn back into the
+/// display ID that UUID holds then.
+pub(crate) fn resolve_references_with(
+    table: &Table,
+    display_to_uuid: &BTreeMap<String, String>,
+) -> Table {
+    if !table.is_uuid_keyed() || table.column("task_id").is_none() {
+        return table.clone();
+    }
     let replacement = |token: &str| {
         display_to_uuid
             .get(token)
             .map(|uuid| format!("{UUID_MARKER}{uuid}{DISPLAY_FALLBACK_MARKER}{token}"))
     };
-    let rewritten = rewrite_column(table, "blocked_by", |value| {
-        rewrite_list(value, &replacement)
-    });
-    rewrite_column(&rewritten, "see_also", |value| {
+    let [blocked_by, see_also] = REFERENCE_COLUMNS;
+    let rewritten = rewrite_column(table, blocked_by, |value| rewrite_list(value, &replacement));
+    rewrite_column(&rewritten, see_also, |value| {
         rewrite_see_also(value, &replacement)
     })
 }
@@ -57,10 +74,9 @@ pub(crate) fn emit_final_references(table: &Table) -> Table {
                 .unwrap_or_else(|| fallback.to_owned()),
         )
     };
-    let rewritten = rewrite_column(table, "blocked_by", |value| {
-        rewrite_list(value, &replacement)
-    });
-    rewrite_column(&rewritten, "see_also", |value| {
+    let [blocked_by, see_also] = REFERENCE_COLUMNS;
+    let rewritten = rewrite_column(table, blocked_by, |value| rewrite_list(value, &replacement));
+    rewrite_column(&rewritten, see_also, |value| {
         rewrite_see_also(value, &replacement)
     })
 }

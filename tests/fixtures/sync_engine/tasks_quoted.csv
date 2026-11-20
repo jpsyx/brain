@@ -1,0 +1,6 @@
+task_uuid,task_id,task_name,task_type,status,waiting_since,priority,due_date,hard_deadline,start_date,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,blocked_by,defer_count,created_date,completed_date,last_touched,linear_issue,system_key
+0b8c3f1e-5d2a-4c6e-9a41-000000000011,T11,"Buy twine, stakes, and clips",,not_started,,p2,,false,,member,,"Hardware shop on Elm, not the ""big"" one",,,,,,0,2026-04-01,,2026-04-01,,
+0b8c3f1e-5d2a-4c6e-9a41-000000000012,T12,Draft the planting plan,,waiting,2026-04-03,p1,,false,,member,,"Line one
+Line two, with a comma
+Line three",kitchen-garden,,,,,2,2026-04-02,,2026-04-03,,
+0b8c3f1e-5d2a-4c6e-9a41-000000000013,T13,Écrire à la pépinière,mit|errand,not_started,,p0,,true,,member,"T11 and https://example.invalid/plan,v2",Ask about Zürich tomatoes 🍅 · and crème fraîche,,,,,T11|T12,0,2026-04-04,,2026-04-04,,

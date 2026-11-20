@@ -140,14 +140,14 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
 - **Cells.** The row key is the `task_uuid` cell. Each row is `Row: Present`. Every other column is a `Field` with the cell's text.
 - **Read.** Invalid when: the file is absent, the header lacks `task_uuid`, the schema is not current, a `task_uuid` repeats, or the CSV does not parse.
 - **Write**, in this order:
-  1. Acquire `TaskStoreOwner::acquire(workspace)`. A timeout is `TableError::Busy`.
+  1. Acquire the task-store lock with `TaskStoreOwner::acquire`'s 30 s bound (`acquire_within`, so a test can shorten it). A timeout is `TableError::Busy`.
   2. Read the current file. A file `read` would call `Invalid` is `Invalid` here too, written nothing. An absent required table is `Invalid` on write as on read, with one exception: a joining Mac that never had the file must get it created. The adapter cannot see the ledger, so an absent file is passed to `decide` as an empty table with the schema's header, and the engine's `decide` returns `Invalid` (recording nothing) whenever the ledger holds rows of the table; the adapter returns that error without writing. An absent file is therefore an empty table only when the ledger holds no rows of it (M3.2 review, contract 5.9).
   3. Call `decide(current)`. If the result equals `current`, return it without touching the file.
-  4. Render. Columns: the current header's order, then new columns appended. Rows: the current file's order for rows that stay, rows that are not desired removed, new rows appended sorted by `task_uuid`. A missing cell is an empty string.
-  5. Apply the domain rules to the rendered table: the habit duplicate rule (habits only), display-ID reconciliation with a floor of the highest display number in the table or in `history.texts("task_id")`, then the relationship rewrite for any renumbered ID.
+  4. Render. Columns: the current header's order, then new columns appended. Rows: the current file's order for rows that stay, rows that are not desired removed, new rows appended sorted by `task_uuid`. A missing cell is an empty string. No rows keeps the header: an absent table is invalid (contract 5.9, amended in M3.3).
+  5. Apply the domain rules to the rendered table: the habit duplicate rule (habits only; the surviving row keeps its own `task_uuid`, which the rule's field fold would otherwise overwrite), display-ID reconciliation with a floor of the highest display number in the table or in `history.texts("task_id")`, then the relationship rewrite for any renumbered ID. A reference cell the current file already held resolves against the current file's IDs; any other against the IDs that arrived with the write (M3.3).
   6. Write atomically: a sibling temp file named `.brain-sync-<uuid>.tmp`, then rename. Use the same `csv` writer settings as `tasks::complete::complete_ops::write_csv`.
   7. Raise the table's counter file to at least the floor plus one.
-  8. For the tasks table, regenerate the derived `tasks` array of each project's `.METADATA.json` from the written table.
+  8. Regenerate the derived `tasks` array of each project's `.METADATA.json` from the written table and the store's other table, for either table (M3.3: habits name projects too, as in the legacy merge; skipped while the other table is invalid). Steps 7 and 8 are logged on failure, never reported as a failed write, since the table is already written.
   9. Release the lock and return the written cells.
 - The adapter makes no network call and holds no ledger handle.
 - New user-facing strings follow section 2.10 of the master plan.

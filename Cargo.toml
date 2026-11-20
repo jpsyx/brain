@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "brain"
-version = "0.110.46"
+version = "0.110.47"
 edition = "2024"
 rust-version = "1.85"
 description = "Multi-workspace terminal dispatch for notes, tasks, sync, and agent sessions."
@@ -18,6 +18,9 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+# The offline-first sync engine in this workspace (plan 2026-11-18-sync-engine).
+# Brain supplies its table adapters; see docs/architecture.md.
+brain-sync = { path = "crates/brain-sync" }
 # Embeds the repo's skills/ dir (SKILL.md + scripts) into the binary so a public
 # cloner needs no repo checkout — `brain skills sync` writes them out. Multi-file
 # skill assets rule out include_str!; see docs/architecture.md.

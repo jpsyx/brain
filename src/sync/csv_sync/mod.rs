@@ -18,6 +18,7 @@ use crate::sync::csv_merge::{merge, parse, schema_status, serialize, validate_fo
 use crate::sync::run::run_rclone_capture;
 pub use operation::sync_csvs_with_transport;
 
+pub(crate) use metadata::prepare_project_metadata;
 #[cfg(test)]
 use metadata::reconcile_project_metadata;
 

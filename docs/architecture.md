@@ -474,9 +474,11 @@ crates share `unsafe_code = "forbid"` and the clippy `pedantic` + `nursery`
 set. The root manifest is the single version source; the engine crate stays at
 `0.0.0` with `publish = false`. `brain-sync` is the offline-first sync engine
 under construction: it knows files, tables and a remote object store, and
-nothing about tasks, the TUI, workspaces or Brain's configuration types. It
-exports only `PROTOCOL` today, and `brain` does not depend on it yet. See
-[sync-engine.md](sync-engine.md) for its boundary and test commands.
+nothing about tasks, the TUI, workspaces or Brain's configuration types.
+`brain` depends on it by path (see "Dependencies") and teaches it Brain's own
+stores through `src/sync/v2/` (see "`sync/v2/`"). Nothing in Brain runs the
+engine yet. See [sync-engine.md](sync-engine.md) for its boundary and test
+commands.
 
 ### `main.rs`
 The binary entry point is intentionally thin: parse, context-free help/version
@@ -1760,6 +1762,27 @@ Together these back the `/brain-sync resolve-conflicts` skill: it reads
 copies via `resolve`, then runs one ordinary `brain sync`. See
 [integrations.md](integrations.md) for that contract in full.
 
+### `sync/v2/`
+Brain's side of the v2 sync engine (`crates/brain-sync`, plan unit M3.3 on).
+Nothing calls it yet: the legacy `sync/` above stays the shipping path until
+the cut-over.
+
+- `table/` holds the table adapters the engine opens with
+  (`brain_sync::table::TableAdapter`). `CsvTable::tasks(workspace)` claims
+  `tasks/tasks.csv` and `CsvTable::habits(workspace)` claims
+  `tasks/habits.csv`. `layout.rs` reads a table into cells (a `Row` per
+  `task_uuid`, a `Field` per other column) beside the file's own row order and
+  bytes, and lays desired cells back out on that order; `csv.rs` is the
+  adapter itself; `rules.rs` applies the domain rules after a write;
+  `atomic.rs` replaces a file through a sibling temporary file and a rename.
+  The adapter reuses the legacy merge's rules by calling them, never by
+  copying them: `csv_merge::parse` and `validate_for_merge` for reading, the
+  habit duplicate rule, display-ID `reconcile`, the relationship rewrite,
+  `counters::reconcile_counter_value` and the project metadata rewrite. It
+  holds no ledger handle, makes no network call, and takes the task-store lock
+  (`TaskStoreOwner`) only inside `write`. See
+  [sync-engine.md](sync-engine.md), "Brain's task tables".
+
 ### `migration/`
 
 The explicit `brain workspace migrate` coordinator separates pure planning,
@@ -2929,6 +2952,11 @@ sibling so the two projects share a stack:
   Stable `std` does not expose that Unix directory stream or a cancellable
   Unix-domain `connect`; enabling the existing crate's `dir` feature avoids
   unsafe code and adds no dependency.
+- `brain-sync` (path dependency, `crates/brain-sync`): the offline-first sync
+  engine in this repository's Cargo workspace. Brain depends on it to give the
+  engine its table adapters (`src/sync/v2/table/`). It adds no crate from
+  outside the workspace: its own dependencies are already Brain's, except
+  `rustix`, below.
 - `rustix` (1.x, `fs`, `process`; `crates/brain-sync` only): the sync engine
   installs a file by atomic exchange, which `std` cannot express.
   `rustix::fs::renameat_with` gives safe `EXCHANGE` and `NOREPLACE` renames

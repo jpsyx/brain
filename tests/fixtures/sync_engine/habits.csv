@@ -1,0 +1,3 @@
+task_uuid,task_id,task_name,status,priority,due_date,hard_deadline,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,ideal_time,recur_interval,recur_unit,created_date,completed_date,last_touched,system_key
+0b8c3f1e-5d2a-4c6e-9a41-000000000021,H1,Water the seedlings,not_started,p2,2026-04-10,false,member,,,kitchen-garden,low,home,5m,08:00,1,days,2026-04-01,,2026-04-09,
+0b8c3f1e-5d2a-4c6e-9a41-000000000022,H2,Turn the compost,not_started,p3,2026-04-12,false,member,,"Wear gloves, the old pair",,,,,,1,weeks,2026-03-29,,2026-04-05,

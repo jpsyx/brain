@@ -7,7 +7,12 @@ mod relationships;
 mod remote_csvs;
 mod table;
 
+pub(crate) use dedupe::dedupe_habit_occurrences;
 pub use merge::{Report, merge};
+pub(crate) use reconcile::{display_number, maximum_display_number, reconcile};
+pub(crate) use relationships::{
+    REFERENCE_COLUMNS, display_identities, emit_final_references, resolve_references_with,
+};
 pub use relationships::{project_task_lists, rewrite_project_metadata};
 pub use remote_csvs::{RemoteCsvState, classify_remote_csvs};
 pub use table::{

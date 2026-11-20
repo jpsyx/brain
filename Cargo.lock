@@ -144,10 +144,11 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.110.46"
+version = "0.110.47"
 dependencies = [
  "anyhow",
  "base64",
+ "brain-sync",
  "chrono",
  "clap",
  "crossterm",
