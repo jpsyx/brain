@@ -16,9 +16,10 @@ use anyhow::Context;
 
 use crate::engine::Ctx;
 use crate::layout;
-use crate::ledger::{Blob, OwnSegment};
+use crate::ledger::OwnSegment;
 use crate::model::{RevisionId, Value};
 use crate::remote::{JobId, PutMode};
+use crate::staging;
 use crate::testing::CrashPoint;
 use crate::transfer::{Poll, Slot};
 use blobs::Uploads;
@@ -189,17 +190,12 @@ fn unstage(ctx: &mut Ctx<'_>, revs: &[RevisionId]) -> anyhow::Result<()> {
             let Value::Blob { sha256, .. } = mutation.value else {
                 continue;
             };
-            if let Some(blob) = ctx.ledger.blob(sha256)? {
-                if blob.remote && blob.staged {
-                    remove_if_present(&ctx.paths.staged(&sha256))?;
-                    ctx.ledger.put_blob(
-                        sha256,
-                        &Blob {
-                            staged: false,
-                            ..blob
-                        },
-                    )?;
-                }
+            if ctx
+                .ledger
+                .blob(sha256)?
+                .is_some_and(|blob| blob.remote && blob.staged)
+            {
+                staging::unstage(ctx.ledger, ctx.paths, sha256)?;
             }
         }
     }

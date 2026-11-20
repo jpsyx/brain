@@ -33,6 +33,7 @@ use crate::model::{Digest, RelPath, Value};
 use crate::publish::remove_if_present;
 use crate::remote::JobId;
 use crate::resolve::Plan;
+use crate::staging;
 use crate::testing::{CrashPoint, Crashed};
 use crate::transfer::{Poll, Slot};
 use install::Outcome;
@@ -105,6 +106,7 @@ impl Materializer {
         }
         let now = ctx.clock.now_ms();
         let held = holding(ctx.ledger)?;
+        let mut needs = needs(plans);
         let mut names = cases::Listings::default();
         for plan in plans {
             if install::protected(&plan.path) {
@@ -149,6 +151,7 @@ impl Materializer {
                 Ok(Outcome::Applied) => {
                     ctx.ledger
                         .clear_pending(plan.path.as_str(), &INSTALL_KINDS)?;
+                    release(ctx, &plan.winner.value, &mut needs)?;
                     names.added(&ctx.paths.root, &plan.path);
                     done.applied.push(plan.path.clone());
                 }
@@ -258,6 +261,37 @@ impl Materializer {
         }
         first_error.map_or(Ok(()), Err)
     }
+}
+
+/// How many of `plans` write each blob.
+fn needs(plans: &[Plan]) -> BTreeMap<Digest, usize> {
+    let mut out = BTreeMap::new();
+    for plan in plans {
+        if let Value::Blob { sha256, .. } = plan.winner.value {
+            *out.entry(sha256).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// An installed blob's staged copy is dropped once no other plan of this
+/// pump writes it and the remote holds it, so it can be fetched again.
+fn release(
+    ctx: &mut Ctx<'_>,
+    value: &Value,
+    needs: &mut BTreeMap<Digest, usize>,
+) -> anyhow::Result<()> {
+    let Value::Blob { sha256, .. } = value else {
+        return Ok(());
+    };
+    let left = needs.get_mut(sha256).map_or(0, |left| {
+        *left = left.saturating_sub(1);
+        *left
+    });
+    if left == 0 && ctx.ledger.blob(*sha256)?.is_some_and(|blob| blob.remote) {
+        staging::unstage(ctx.ledger, ctx.paths, *sha256)?;
+    }
+    Ok(())
 }
 
 fn part_file(paths: &Paths, digest: &Digest) -> std::path::PathBuf {

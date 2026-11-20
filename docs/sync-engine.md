@@ -317,10 +317,19 @@ workspace root. Table adapters join the signature in M3.
 | `<state_dir>/ledger.db` | The ledger |
 | `<state_dir>/outgoing/` | `format.json`, segment and head files being uploaded |
 | `<state_dir>/incoming/` | `format.json`, head and segment files being downloaded |
-| `<staging_dir>/objects/<aa>/<hex>` | Staged blobs, mirroring the remote's `objects/` |
+| `<staging_dir>/objects/<aa>/<hex>` | Staged blobs, mirroring the remote's `objects/`. Kept only while needed (below) |
 | `<staging_dir>/incoming/` | Blobs being downloaded (`<hex>.part`), files being staged |
 | `<staging_dir>/install/` | Files about to be installed, and after an exchange the file each one replaced, until the ledger commits |
 | `<staging_dir>/displaced/` | Files a deletion moved aside, until the ledger commits |
+
+**What staging keeps** (`src/staging.rs`, M2 review). A staged blob is a copy
+kept only while an upload of a blob the remote lacks, or the install of a
+winner, still needs it. Capture drops a copy it staged first for a file that
+turned out unchanged (same digest as its entry, or the value `disk` holds) or
+adopted. Materialize drops a downloaded copy once it installed it and no other
+plan of the pump writes it. The publish pump drops the copies of the blobs a
+head made durable. The engine drops the rest when it opens (see "Crash
+recovery"). A copy dropped too early is only fetched or staged again.
 
 **One step.** `Engine::step(&Work)` runs the five stages in order and never
 waits for a transfer: every upload and download is a remote job that a pump
@@ -621,10 +630,13 @@ file"), then clears what a dead process left (`src/engine/sweep.rs`):
   starts again.
 - Files in `<staging>/install/` and `<staging>/displaced/` that no `applies`
   row names.
-- A staged blob in `<staging>/objects/` with no `blobs` row. A `blobs` row
-  with `staged = 1` whose file is gone is set to `staged = 0`; capture, or the
-  publish pump from the workspace file, stages it again when a revision
-  still needs it.
+- A staged blob in `<staging>/objects/` that nothing needs (M2 review): it
+  has no `blobs` row, or the winner of no dirty target writes it and no
+  outbox revision both refers to it and lacks it on the remote. Its row is
+  set to `staged = 0`. A needed copy is kept, and marked `staged = 1` if a
+  crash came before its row was written. A `blobs` row with `staged = 1`
+  whose file is gone is set to `staged = 0`; capture, or the publish pump
+  from the workspace file, stages it again when a revision still needs it.
 
 A killed runner leaves its rclone daemon running. The next `RcloneDaemon::start`
 on the same state directory finds it answering on the socket and quits it

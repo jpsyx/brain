@@ -22,6 +22,7 @@ use crate::engine::Ctx;
 use crate::ledger::{Blob, Entry, PendingKind, Problems};
 use crate::model::{Digest, Mutation, RelPath, Target, Value, seal};
 use crate::register::{clamp_at, winner};
+use crate::staging;
 use crate::testing::CrashPoint;
 
 pub(crate) use displaced::displaced;
@@ -235,6 +236,7 @@ fn examine(
     hashed: &mut usize,
 ) -> anyhow::Result<Examined> {
     let known = ctx.ledger.entry(path)?;
+    let mut fresh_copy = None;
     let (value, entry, mtime_ms) = match seen {
         Observed::File(meta) => {
             if ctx.policy.too_large(meta.len()) {
@@ -245,7 +247,7 @@ fn examine(
                 return Ok(Examined::Clean);
             }
             *hashed += 1;
-            let (sha256, len) = match read(ctx, path, &meta)? {
+            let (sha256, len, fresh) = match read(ctx, path, &meta)? {
                 Ok(staged) => staged,
                 Err((kind, detail)) => {
                     return Ok(Examined::Problem {
@@ -256,9 +258,11 @@ fn examine(
                 }
             };
             let entry = stat.entry(sha256);
+            // A copy this read staged is dropped unless it is recorded.
+            fresh_copy = fresh.then_some(sha256);
             if known.is_some_and(|known| known.sha256 == sha256) {
                 ctx.ledger.put_entry(path, &entry)?;
-                return Ok(Examined::Clean);
+                return discard(ctx, fresh_copy);
             }
             (
                 Value::Blob { sha256, len },
@@ -293,12 +297,12 @@ fn examine(
     let target = Target::File(path.clone());
     if ctx.ledger.disk(&target)?.unwrap_or(Value::Deleted) == value {
         set_entry(ctx, path, entry.as_ref())?;
-        return Ok(Examined::Clean);
+        return discard(ctx, fresh_copy);
     }
     let candidates = ctx.ledger.candidates(&target)?;
     if winner(&candidates).is_some_and(|winner| winner.value == value) {
         ctx.ledger.adopt_file(path, &value, entry.as_ref())?;
-        return Ok(Examined::Clean);
+        return discard(ctx, fresh_copy);
     }
     let at = clamp_at(
         mtime_ms.unwrap_or(now),
@@ -319,12 +323,25 @@ fn examine(
     })))
 }
 
+/// A staged file's digest and length, and whether the copy is fresh.
+type Read = (Digest, u64, bool);
+
+/// A path found clean: the copy its read staged, if it was the first, is
+/// not kept, since no revision refers to it.
+fn discard(ctx: &mut Ctx<'_>, fresh_copy: Option<Digest>) -> anyhow::Result<Examined> {
+    if let Some(digest) = fresh_copy {
+        staging::unstage(ctx.ledger, ctx.paths, digest)?;
+    }
+    Ok(Examined::Clean)
+}
+
 /// Stages the file at `path` and records its blob, or says what stopped it.
+/// Also says whether the copy is fresh: no staged copy was recorded before.
 fn read(
     ctx: &mut Ctx<'_>,
     path: &RelPath,
     meta: &Metadata,
-) -> anyhow::Result<Result<(Digest, u64), (PendingKind, String)>> {
+) -> anyhow::Result<Result<Read, (PendingKind, String)>> {
     let full = path.under(&ctx.paths.root);
     let after_clone = ctx.hooks.after_clone.as_deref_mut();
     let (sha256, len) = match stage(ctx.paths, &full, meta, after_clone)? {
@@ -338,16 +355,16 @@ fn read(
         Staged::Unreadable(detail) => return Ok(Err((PendingKind::Unreadable, detail))),
     };
     ctx.hooks.crash(CrashPoint::AfterStage)?;
-    let remote = ctx.ledger.blob(sha256)?.is_some_and(|blob| blob.remote);
+    let before = ctx.ledger.blob(sha256)?;
     ctx.ledger.put_blob(
         sha256,
         &Blob {
             len,
             staged: true,
-            remote,
+            remote: before.is_some_and(|blob| blob.remote),
         },
     )?;
-    Ok(Ok((sha256, len)))
+    Ok(Ok((sha256, len, !before.is_some_and(|blob| blob.staged))))
 }
 
 fn set_entry(ctx: &mut Ctx<'_>, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {

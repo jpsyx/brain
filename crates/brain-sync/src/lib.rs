@@ -14,6 +14,7 @@ mod publish;
 pub mod register;
 pub mod remote;
 mod resolve;
+mod staging;
 pub mod testing;
 mod transfer;
 
