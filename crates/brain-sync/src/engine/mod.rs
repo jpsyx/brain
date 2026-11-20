@@ -298,6 +298,7 @@ impl Engine {
             }
             let found = self.discoverer.pump(&mut ctx)?;
             report.discovered = found.inserted;
+            report.checked = found.completed;
             if found.completed && !contacted {
                 ctx.ledger.set_contacted()?;
             }
@@ -354,6 +355,7 @@ impl Engine {
             total.hashed += report.hashed;
             total.published += report.published;
             total.discovered += report.discovered;
+            total.checked |= report.checked;
             total.applied.extend(report.applied);
             total.deferred = report.deferred;
             total.in_flight = report.in_flight;

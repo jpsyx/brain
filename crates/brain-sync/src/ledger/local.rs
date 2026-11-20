@@ -70,6 +70,40 @@ impl Ledger {
         Ok(out)
     }
 
+    /// Every file and document below the directory `dir` whose last known
+    /// disk value is not `Deleted`, sorted (M4.2: a hinted directory, or a
+    /// hinted path that is gone).
+    pub fn disk_below(&self, dir: &RelPath) -> anyhow::Result<Vec<RelPath>> {
+        let deleted = value_text(&Value::Deleted)?;
+        // JSON escapes each character on its own, so the key of every file
+        // below `dir/` starts with the key of `dir/x` cut before `x"}`.
+        let probe = Target::File(RelPath::new(&format!("{dir}/x"))?).key();
+        let low = &probe[..probe.len() - 3];
+        let high = format!("{}0", &low[..low.len() - 1]);
+        let mut out = std::collections::BTreeSet::new();
+        let mut files = self.conn.prepare_cached(
+            "SELECT target FROM disk
+             WHERE doc IS NULL AND target >= ?1 AND target < ?2 AND value <> ?3",
+        )?;
+        for target in files.query_map(params![low, high, deleted], |row| {
+            parse_target(&row.get::<_, String>(0)?)
+        })? {
+            if let Target::File(path) = target? {
+                out.insert(path);
+            }
+        }
+        let mut docs = self.conn.prepare_cached(
+            "SELECT DISTINCT doc FROM disk WHERE doc >= ?1 AND doc < ?2 AND value <> ?3",
+        )?;
+        for doc in docs.query_map(
+            params![format!("{dir}/"), format!("{dir}0"), deleted],
+            |row| row.get::<_, String>(0),
+        )? {
+            out.insert(RelPath::new(&doc?)?);
+        }
+        Ok(out.into_iter().collect())
+    }
+
     /// Adoption: capture found the current winner's value on disk. `disk` is
     /// the value, `shown` every candidate with it, and the path's entry is
     /// `entry`, in one transaction.

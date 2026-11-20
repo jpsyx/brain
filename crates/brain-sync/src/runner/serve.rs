@@ -1,0 +1,314 @@
+//! The runner's loop (plan unit M4.2): each tick reads requests and hints,
+//! counts frontends, starts what the scheduler says is due, steps the
+//! engine, reports, and decides whether to exit.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::pass::{Asks, Pass, between_passes};
+use super::report::{Activity, Phase, Reporter, phase_of};
+use super::{ExitReason, RunOptions};
+use crate::client::EXITING;
+use crate::clock::{Clock, SystemClock};
+use crate::engine::{Engine, StepReport};
+use crate::ledger::Board;
+use crate::ledger::requests::{DONE, FAILED};
+use crate::model::RelPath;
+use crate::scheduler::{ScheduleEvent, ScheduleState, schedule};
+use crate::testing::Crashed;
+
+/// Done requests are deleted after a day.
+pub(super) const KEEP_DONE_MS: i64 = 24 * 60 * 60 * 1_000;
+/// A frontend whose heartbeat is older than this is dead.
+const FRONTEND_TTL_MS: i64 = 30_000;
+/// The longest sleep while a transfer is in flight.
+const IN_FLIGHT_TICK: Duration = Duration::from_millis(50);
+/// The largest jitter drawn; the scheduler caps it at a tenth of the interval.
+const JITTER_MS: u64 = 30_000;
+
+pub(super) struct Loop<'a> {
+    pub(super) board: Board,
+    pub(super) options: &'a RunOptions,
+    pub(super) began: Instant,
+    /// When this runner took the lock, ms since the epoch.
+    pub(super) started_ms: i64,
+    pub(super) schedule: ScheduleState,
+    /// The newest request row read.
+    pub(super) seen: i64,
+    /// Requests read and not yet done, with what each asks.
+    pub(super) open: BTreeMap<i64, Asks>,
+    /// Hinted and requested paths waiting for the next pass.
+    pub(super) buffered: BTreeSet<RelPath>,
+    pub(super) pass: Option<Pass>,
+    /// A discover cycle was asked for and has not completed.
+    pub(super) polling: bool,
+    /// Ask the engine for a discover cycle in the next step.
+    pub(super) start_poll: bool,
+    /// Revisions inserted since the last completed discover cycle.
+    pub(super) discovered: usize,
+    /// The last step did not settle.
+    pub(super) busy: bool,
+    pub(super) in_flight: usize,
+    /// A step failed and none succeeded since.
+    pub(super) failing: bool,
+    pub(super) reporter: Reporter,
+    pub(super) rng: u64,
+}
+
+impl<'a> Loop<'a> {
+    pub(super) fn new(board: Board, options: &'a RunOptions, started_ms: i64) -> Self {
+        Self {
+            board,
+            options,
+            began: Instant::now(),
+            started_ms,
+            schedule: ScheduleState::new(options.timing()),
+            seen: 0,
+            open: BTreeMap::new(),
+            buffered: BTreeSet::new(),
+            pass: None,
+            polling: false,
+            start_poll: false,
+            discovered: 0,
+            busy: false,
+            in_flight: 0,
+            failing: false,
+            reporter: Reporter::new(),
+            rng: u64::from(std::process::id()) ^ started_ms.unsigned_abs() | 1,
+        }
+    }
+
+    /// Time since the runner started, the scheduler's clock.
+    pub(super) fn now(&self) -> Duration {
+        self.began.elapsed()
+    }
+
+    pub(super) fn drive(
+        &mut self,
+        engine: &mut Engine,
+        hints: &Receiver<Vec<RelPath>>,
+    ) -> anyhow::Result<ExitReason> {
+        let wall = SystemClock.now_ms();
+        self.board.report(
+            &[
+                (EXITING, None),
+                ("started", Some(self.started_ms.to_string())),
+            ],
+            Some(&[]),
+            wall,
+        )?;
+        self.board.prune_requests(wall - KEEP_DONE_MS)?;
+        self.feed(ScheduleEvent::RunnerStarted { now: self.now() });
+        loop {
+            let stops = self.read_requests(engine)?;
+            self.read_hints(hints);
+            let wall = SystemClock.now_ms();
+            let count = self.board.live_frontends(wall - FRONTEND_TTL_MS)?;
+            self.feed(ScheduleEvent::Frontends {
+                now: self.now(),
+                count,
+            });
+            let signalled = self.options.stop.load(Ordering::SeqCst);
+            if !stops.is_empty() || signalled {
+                self.board.finish_requests(&stops, wall, DONE)?;
+                return Ok(if stops.is_empty() {
+                    ExitReason::Signal
+                } else {
+                    ExitReason::Stopped
+                });
+            }
+            self.start_due(engine)?;
+            if self.pass.is_some() || self.polling || self.busy {
+                self.step(engine)?;
+            }
+            self.show()?;
+            if self.idle() && self.schedule.exit_due(self.now()) && self.leave()? {
+                return Ok(ExitReason::Idle);
+            }
+            thread::sleep(self.pause());
+        }
+    }
+
+    pub(super) fn feed(&mut self, event: ScheduleEvent) {
+        self.schedule = schedule(&self.schedule, event);
+    }
+
+    /// Starts a pass when a capture or a reconcile is due, and a poll when
+    /// one is due.
+    fn start_due(&mut self, engine: &mut Engine) -> anyhow::Result<()> {
+        let now = self.now();
+        let reconcile = self.schedule.reconcile_due(now);
+        if self.pass.is_none() && (reconcile || self.schedule.capture_due(now)) {
+            let asks = self
+                .open
+                .values()
+                .fold(Asks::default(), |all, asks| all.merge(*asks));
+            let hinted: Vec<RelPath> = std::mem::take(&mut self.buffered).into_iter().collect();
+            engine.hint(&hinted)?;
+            self.feed(ScheduleEvent::PassStarted { now, reconcile });
+            self.polling |= asks.discover;
+            let covers = self.open.keys().copied().collect();
+            self.pass = Some(Pass::start(reconcile, asks, covers, SystemClock.now_ms()));
+        }
+        if !self.polling && self.schedule.poll_due(now) {
+            self.polling = true;
+            self.start_poll = true;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, engine: &mut Engine) -> anyhow::Result<()> {
+        let mut work = match self.pass.as_mut() {
+            Some(pass) => {
+                if pass.capturing() {
+                    self.reporter.set_phase(Phase::Capturing);
+                    self.reporter
+                        .flush(&mut self.board, Instant::now(), SystemClock.now_ms())?;
+                }
+                pass.next_work()
+            }
+            None => between_passes(false),
+        };
+        work.discover |= std::mem::take(&mut self.start_poll);
+        match engine.step(&work) {
+            Ok(report) => self.stepped(report),
+            Err(error) if error.chain().any(<dyn std::error::Error>::is::<Crashed>) => Err(error),
+            Err(error) => self.failed(&format!("{error:#}")),
+        }
+    }
+
+    fn stepped(&mut self, report: StepReport) -> anyhow::Result<()> {
+        let now = self.now();
+        let wall = SystemClock.now_ms();
+        self.failing = false;
+        self.reporter.recovered();
+        self.in_flight = report.in_flight;
+        self.reporter.transfers(report.transfers);
+        self.discovered += report.discovered;
+        if report.checked {
+            let remote_changes = std::mem::take(&mut self.discovered) > 0;
+            let jitter = self.jitter();
+            self.feed(ScheduleEvent::Polled {
+                now,
+                remote_changes,
+                jitter,
+            });
+            self.polling = false;
+            self.reporter.checked(wall);
+        }
+        if report.published > 0 {
+            self.reporter.published(wall);
+        }
+        if !report.applied.is_empty() {
+            self.reporter.applied(wall);
+        }
+        self.busy = !report.settled;
+        if !report.settled {
+            return Ok(());
+        }
+        self.polling = false;
+        if let Some(pass) = self.pass.take() {
+            self.board.finish_requests(&pass.covers, wall, DONE)?;
+            for id in &pass.covers {
+                self.open.remove(id);
+            }
+            self.board
+                .record_attempt(pass.started_ms, wall, "pass", DONE, None)?;
+            self.board.prune_requests(wall - KEEP_DONE_MS)?;
+        }
+        self.feed(ScheduleEvent::PassFinished { now });
+        Ok(())
+    }
+
+    /// A step failed: its requests keep `done` empty and get the error,
+    /// and the scheduler backs off.
+    fn failed(&mut self, error: &str) -> anyhow::Result<()> {
+        let now = self.now();
+        let wall = SystemClock.now_ms();
+        let jitter = self.jitter();
+        self.feed(ScheduleEvent::PassFailed { now, jitter });
+        let (started, phase) = match self.pass.take() {
+            Some(pass) => {
+                self.board.fail_requests(&pass.covers, error)?;
+                (pass.started_ms, "pass")
+            }
+            None => (wall, "poll"),
+        };
+        self.board
+            .record_attempt(started, wall, phase, FAILED, Some(error))?;
+        self.polling = false;
+        self.start_poll = false;
+        self.discovered = 0;
+        self.busy = false;
+        self.in_flight = 0;
+        self.failing = true;
+        let until = self.schedule.retry_at().map(|at| {
+            let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
+            wall.saturating_add(wait)
+        });
+        self.reporter.failed(error.to_owned(), until);
+        Ok(())
+    }
+
+    /// What the phase is derived from, apart from the transfers.
+    fn activity(&self) -> Activity<'static> {
+        Activity {
+            backoff: self.failing,
+            capturing: self.pass.as_ref().is_some_and(Pass::capturing),
+            discovering: self.polling,
+            busy: self.busy || self.pass.is_some(),
+            transfers: &[],
+        }
+    }
+
+    fn show(&mut self) -> anyhow::Result<()> {
+        let phase = phase_of(&Activity {
+            transfers: self.reporter.current_transfers(),
+            ..self.activity()
+        });
+        self.reporter.set_phase(phase);
+        self.reporter
+            .flush(&mut self.board, Instant::now(), SystemClock.now_ms())
+    }
+
+    fn idle(&self) -> bool {
+        self.pass.is_none() && !self.polling && !self.busy && self.open.is_empty()
+    }
+
+    /// Decides to exit: marks the runner as exiting, then looks once more
+    /// for a request. A client that made one before this look sees it
+    /// served; one that made it after sees `exiting` and waits for the lock
+    /// to be free before it starts a new runner.
+    fn leave(&mut self) -> anyhow::Result<bool> {
+        let wall = SystemClock.now_ms();
+        self.board
+            .report(&[(EXITING, Some("1".to_owned()))], None, wall)?;
+        if self.board.has_open_requests(self.seen)? {
+            self.board.report(&[(EXITING, None)], None, wall)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn pause(&self) -> Duration {
+        let limit = if self.in_flight > 0 {
+            IN_FLIGHT_TICK
+        } else if self.pass.is_some() || self.polling || self.busy {
+            self.options.tick
+        } else {
+            self.schedule.next_wake(self.now())
+        };
+        limit.min(self.options.tick)
+    }
+
+    /// A random jitter, from a xorshift seeded by the process and the time.
+    fn jitter(&mut self) -> Duration {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        Duration::from_millis(self.rng % JITTER_MS)
+    }
+}

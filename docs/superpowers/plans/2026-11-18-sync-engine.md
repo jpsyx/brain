@@ -603,7 +603,7 @@ ALTER TABLE documents ADD COLUMN after_size INTEGER;
 ALTER TABLE documents ADD COLUMN after_mtime_ns INTEGER;
 ALTER TABLE documents ADD COLUMN after_inode INTEGER;
 
--- M4
+-- M4 (schema step 8, M4.2)
 CREATE TABLE requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
   args TEXT NOT NULL,           -- JSON: {"paths":[...],"confirm_deletes":false,"target":null,"revision":null}
@@ -619,6 +619,12 @@ CREATE TABLE transfers (
   bytes INTEGER NOT NULL, total INTEGER, updated INTEGER NOT NULL
 );
 CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
+-- M4.2: requests.outcome is 'done' once served, else the error of the last failed pass
+-- that covered it (done stays NULL), or, with done set, why it cannot be served.
+-- attempts.phase is 'pass' or 'poll'; attempts.outcome 'done' or 'failed'.
+-- status keys: phase, error, backoff_until, started, last_check, last_publish,
+-- last_apply, exiting. transfers.direction is 'up' or 'down'. The runner and clients
+-- open these tables through ledger::Board, which applies the schema and binds no identity.
 
 -- M5
 CREATE TABLE leases (
@@ -780,6 +786,7 @@ pub struct StepReport {
                                      // remote, staged, nor still in its workspace file, and from
                                      // M2.5 every later one sharing a target with one that waits
     pub discovered: usize,           // remote revisions inserted in this step
+    pub checked: bool,               // M4.2: a discover cycle completed in this step
     pub applied: Vec<RelPath>,       // paths installed in this step
     pub in_flight: usize,            // transfer jobs still running
     pub transfers: Vec<TransferProgress>,   // M2: one entry per running job
@@ -794,6 +801,8 @@ impl Engine {
     // M3.2 added `adapters`; paths one of them claims are documents.
     pub fn open(config: EngineConfig, remote: Box<dyn Remote>, adapters: Vec<Box<dyn TableAdapter>>,
                 clock: Box<dyn Clock>) -> Result<Self>;
+    /// M4.2: a hinted directory is walked; a hinted directory or missing path is
+    /// checked together with every path `disk` knows below it.
     pub fn hint(&mut self, paths: &[RelPath]) -> Result<()>;
     /// One pass. Starts and polls transfer jobs. Never waits for one.
     pub fn step(&mut self, work: &Work) -> Result<StepReport>;
@@ -864,25 +873,32 @@ A table's cells are `Row` targets with `Value::Present` and `Field` targets with
 ### 5.10 Runner and client
 
 ```rust
-// runner/election.rs
+// runner/election.rs, re-exported from `runner`
+pub const LOCK_FILE: &str = "runner.lock";
 pub struct RunnerLock { /* open file */ }
+impl RunnerLock { pub fn state_dir(&self) -> &Path; pub fn info(&self) -> &RunnerInfo; }  // M4.2
 pub struct RunnerInfo { pub pid: u32, pub started_ms: i64, pub version: String }
 pub fn try_lock(state_dir: &Path, version: &str) -> Result<Option<RunnerLock>>;   // flock, non-blocking
+                                                    // (M4.2: ten tries 10 ms apart, see owner)
 pub fn owner(state_dir: &Path) -> Result<Option<RunnerInfo>>;                     // None when no process holds it
+                                                    // (M4.2: probes with a shared flock; creates nothing)
 
 // runner/mod.rs
 pub struct RunOptions {
     pub debounce: Duration, pub idle_exit: Duration, pub tick: Duration,
     pub reconcile_every: Duration,                           // 60 min in production
+    pub retry: Duration,                                     // M4.2: first retry, 5 s in production
     pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by a signal handler
 }
+impl RunOptions { pub fn new(debounce: Duration, stop: Arc<AtomicBool>) -> Self; }  // production pacing
 pub enum ExitReason { Idle, Stopped, Signal }
 pub fn run(engine: Engine, lock: RunnerLock, hints: std::sync::mpsc::Receiver<Vec<RelPath>>,
            options: &RunOptions) -> Result<ExitReason>;
 
 // client.rs
 pub enum RequestKind { Sync, Publish, Discover, Reconcile, Repair, Restore, Dismiss, Stop }
-#[derive(Default)]
+impl RequestKind { pub const fn as_str(self) -> &'static str; pub fn parse(text: &str) -> Option<Self>; }
+#[derive(Default, Serialize, Deserialize)]   // serde(default)
 pub struct RequestArgs {
     pub paths: Vec<RelPath>,
     pub confirm_deletes: bool,
@@ -897,7 +913,11 @@ pub fn wait(state_dir: &Path, id: RequestId, timeout: Duration,
             progress: &mut dyn FnMut(&Status)) -> Result<RequestOutcome>;
 pub fn stop_runner(state_dir: &Path, timeout: Duration) -> Result<()>;
 pub fn hold_open(state_dir: &Path) -> Result<FrontendLease>;   // heartbeat every 10 s; drop removes it
-pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; never starts a runner
+pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; never starts a runner (M4.3)
+// M4.2: until M4.3, `Status` is { runner: Option<RunnerInfo>, phase: String, error: Option<String>,
+// transfers: Vec<TransferProgress> }, and `wait` reads it through the ledger::Board connection.
+// M4.2: `wait` returns Failed when the row has an outcome other than "done", with or without `done`.
+// M4.2: `ensure_runner` waits out a runner whose `status.exiting` is set before it spawns.
 ```
 
 Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.

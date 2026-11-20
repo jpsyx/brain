@@ -59,6 +59,8 @@ pub struct StepReport {
     pub published: usize,
     /// Remote revisions inserted into the ledger.
     pub discovered: usize,
+    /// A discover cycle completed: every remote stream was consumed (M4.2).
+    pub checked: bool,
     /// Outbox revisions held back because a blob one of them needs is
     /// neither on the remote, nor staged, nor still in its workspace file:
     /// such a revision, and every later one sharing a target with a

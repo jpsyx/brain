@@ -45,8 +45,20 @@ pub(crate) fn walk(
     policy: &Policy,
     claims: &dyn Fn(&RelPath) -> bool,
 ) -> Result<Walk, String> {
+    walk_under(root, None, policy, claims)
+}
+
+/// Walks the directory `dir` under `root`, or the whole root when `None`
+/// (M4.2: a hinted directory). A directory below the root that cannot be
+/// listed is a problem, as it is in a full walk.
+pub(crate) fn walk_under(
+    root: &Path,
+    dir: Option<&RelPath>,
+    policy: &Policy,
+    claims: &dyn Fn(&RelPath) -> bool,
+) -> Result<Walk, String> {
     let mut out = Walk::default();
-    let mut pending = vec![String::new()];
+    let mut pending = vec![dir.map_or_else(String::new, |dir| format!("{dir}/"))];
     while let Some(prefix) = pending.pop() {
         let entries = match fs::read_dir(root.join(&prefix)) {
             Ok(entries) => entries,

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 7] = [m1, m2, m3, m4, m5, m6, m7];
+const STEPS: [Step; 8] = [m1, m2, m3, m4, m5, m6, m7, m8];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -183,5 +183,29 @@ fn m7(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          ALTER TABLE documents ADD COLUMN after_size INTEGER;
          ALTER TABLE documents ADD COLUMN after_mtime_ns INTEGER;
          ALTER TABLE documents ADD COLUMN after_inode INTEGER;",
+    )
+}
+
+/// M4.2: the runner's tables. Clients insert `requests` rows and the runner
+/// serves them; `attempts` records each pass and each failed step;
+/// `status` and `transfers` are what the runner last reported; `frontends`
+/// holds one heartbeat per process that keeps the runner alive.
+fn m8(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE requests (
+           id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+           args TEXT NOT NULL,
+           created INTEGER NOT NULL, done INTEGER, outcome TEXT
+         );
+         CREATE TABLE attempts (
+           id INTEGER PRIMARY KEY AUTOINCREMENT, started INTEGER NOT NULL, finished INTEGER,
+           phase TEXT NOT NULL, outcome TEXT, detail TEXT
+         );
+         CREATE TABLE status (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TABLE transfers (
+           job INTEGER PRIMARY KEY, direction TEXT NOT NULL, label TEXT NOT NULL,
+           bytes INTEGER NOT NULL, total INTEGER, updated INTEGER NOT NULL
+         );
+         CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);",
     )
 }

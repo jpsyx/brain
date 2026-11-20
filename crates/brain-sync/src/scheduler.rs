@@ -30,16 +30,21 @@ pub struct Timing {
     pub idle_exit: Duration,
     /// How often to reconcile while a frontend is alive.
     pub reconcile_every: Duration,
+    /// The wait after a first failed pass. It doubles with each further
+    /// failure, to at most 300 s (M4.2: shorter in tests).
+    pub retry: Duration,
 }
 
 impl Timing {
-    /// Production timing: exit after 60 s idle, reconcile every 60 min.
+    /// Production timing: exit after 60 s idle, reconcile every 60 min, and
+    /// retry 5 s after a first failure.
     #[must_use]
     pub const fn new(debounce: Duration) -> Self {
         Self {
             debounce,
             idle_exit: Duration::from_secs(60),
             reconcile_every: Duration::from_secs(3_600),
+            retry: FIRST_RETRY,
         }
     }
 }
@@ -166,6 +171,13 @@ impl ScheduleState {
         self.exit_at().is_some_and(|at| now >= at)
     }
 
+    /// When work may start again after a failed pass. `None` once a pass
+    /// succeeds.
+    #[must_use]
+    pub const fn retry_at(&self) -> Option<Duration> {
+        self.retry_at
+    }
+
     /// The time from `now` until the earliest deadline. Zero when one is due.
     #[must_use]
     pub fn next_wake(&self, now: Duration) -> Duration {
@@ -232,7 +244,10 @@ impl ScheduleState {
 
     fn retry_delay(&self) -> Duration {
         let doublings = self.failures.saturating_sub(1).min(16);
-        FIRST_RETRY.saturating_mul(1 << doublings).min(LAST_RETRY)
+        self.timing
+            .retry
+            .saturating_mul(1 << doublings)
+            .min(LAST_RETRY)
     }
 }
 

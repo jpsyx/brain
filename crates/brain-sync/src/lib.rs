@@ -2,6 +2,7 @@
 //! nothing about tasks, the TUI, workspaces or Brain's configuration types.
 
 mod capture;
+pub mod client;
 pub mod clock;
 pub mod config;
 pub mod conflicts;
@@ -15,6 +16,7 @@ mod publish;
 pub mod register;
 pub mod remote;
 mod resolve;
+pub mod runner;
 pub mod scheduler;
 mod staging;
 pub mod table;

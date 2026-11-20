@@ -32,6 +32,7 @@ fn open_creates_the_schema_and_a_stable_identity() {
     let tables: BTreeSet<String> = snapshot(&ledger).into_keys().collect();
     let expected = [
         "applies",
+        "attempts",
         "blobs",
         "candidates",
         "cursors",
@@ -39,20 +40,25 @@ fn open_creates_the_schema_and_a_stable_identity() {
         "disk",
         "documents",
         "entries",
+        "frontends",
         "meta",
         "mutations",
         "observed",
         "outbox",
         "own_segments",
         "pending",
+        "requests",
         "revisions",
         "shown",
+        "sqlite_sequence",
+        "status",
+        "transfers",
     ];
     assert_eq!(
         tables,
         expected.iter().map(|&name| name.to_owned()).collect()
     );
-    assert_eq!(meta(&ledger, "schema_version").as_deref(), Some("7"));
+    assert_eq!(meta(&ledger, "schema_version").as_deref(), Some("8"));
     assert_eq!(meta(&ledger, "next_seq").as_deref(), Some("1"));
     assert_eq!(meta(&ledger, "next_ord").as_deref(), Some("1"));
     assert_eq!(meta(&ledger, "hardware").as_deref(), Some(HARDWARE));

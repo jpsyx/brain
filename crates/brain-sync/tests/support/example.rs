@@ -90,6 +90,17 @@ pub fn spawn(space: &Space, remote: &Path, home: &Path) -> Child {
         .expect("start the engine example")
 }
 
+/// Starts the example in `--runner` mode on `space` (plan unit M4.2), its
+/// output discarded.
+pub fn spawn_runner(space: &Space, remote: &Path, home: &Path) -> Child {
+    command(space, remote, home, false)
+        .arg("--runner")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the engine example as a runner")
+}
+
 /// Starts the example with `--once`, its output written to `log`.
 pub fn spawn_once(space: &Space, remote: &Path, home: &Path, log: &Path) -> Child {
     let out = fs::File::create(log).expect("create the example's log");

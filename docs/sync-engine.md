@@ -155,6 +155,9 @@ which placed segments are durable.
 Version 5 (M2 review) adds `dirty.mark`, indexed, and `meta.mark`, the newest
 mark given: see the Resolve stage under "Pipeline".
 
+Version 8 (M4.2) adds the runner's tables: `requests`, `attempts`, `status`,
+`transfers` and `frontends`. See "Runner".
+
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
 also stores its owning document path, so per-document queries use an index.
@@ -348,7 +351,7 @@ then are tried again.
 
 | Stage | Reads | Writes |
 | --- | --- | --- |
-| Capture | `Hints`: the hinted paths. `Reconcile`: a walk of the root (see "Capture policy") plus every file the ledger thinks is on disk and every hint. `entries`, `disk`, candidates, `shown`. | Skipped paths: nothing. Unchanged stat: nothing, and nothing is read. Changed stat: clones the file into staging, hashes the clone while streaming, checks the read was stable, moves it to `objects/<aa>/<hex>` and records the blob. A value equal to `disk`: the entry only. A digest equal to the entry's is not enough (M3.5): a crash after a local revision and before its entries leaves the entry behind `disk`, so saving the entry's old bytes again is an edit. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. A directory at the path, or a file where a parent directory should be, also means the file is gone. One revision per pass, cut at 1,000 mutations, plus one revision for each changed file over `large_threshold`, recorded with `record_local`, then the entries. A path it cannot read becomes a `pending` row and the pass goes on. A root it cannot list, and tombstones the delete guard holds, are recorded as below ("Tombstones and the delete guard"). `StepReport::hashed` counts the files read. |
+| Capture | `Hints`: the hinted paths; a hinted directory is walked like the root, and a hinted directory or missing path also checks every file and document `disk` knows below it, so a removed or renamed directory's files are found deleted (M4.2). `Reconcile`: a walk of the root (see "Capture policy") plus every file the ledger thinks is on disk and every hint. `entries`, `disk`, candidates, `shown`. | Skipped paths: nothing. Unchanged stat: nothing, and nothing is read. Changed stat: clones the file into staging, hashes the clone while streaming, checks the read was stable, moves it to `objects/<aa>/<hex>` and records the blob. A value equal to `disk`: the entry only. A digest equal to the entry's is not enough (M3.5): a crash after a local revision and before its entries leaves the entry behind `disk`, so saving the entry's old bytes again is an edit. A value equal to the winner's: adoption (`disk`, `shown`, entry). Otherwise a mutation observing `shown`, with `at = clamp_at(mtime, newest shown at, now)`; a missing file is `Deleted` with `at = clamp_at(now, ...)`. A directory at the path, or a file where a parent directory should be, also means the file is gone. One revision per pass, cut at 1,000 mutations, plus one revision for each changed file over `large_threshold`, recorded with `record_local`, then the entries. A path it cannot read becomes a `pending` row and the pass goes on. A root it cannot list, and tombstones the delete guard holds, are recorded as below ("Tombstones and the delete guard"). `StepReport::hashed` counts the files read. |
 | Publish | The outbox in `ord` order, `blobs`, `own_segments` | 1. Outbox blobs the remote lacks, in `ord` order: small ones in `start_put_objects` batches in the small upload slot, large ones one `start_put` at a time in the large upload slot; when a job is done, `remote = 1`. 2. Placement: every revision that is ready and not held (see "Transfers") gets the next sequence, in `ord` order, filling segments of at most 5,000 mutations cut on revision boundaries. Each segment's name is computed by hashing its lines without writing them, then every segment's `seq` and `segment` and `next_seq` are recorded in one transaction. 3. The first placed segment not yet in `own_segments` is written line by line from its outbox rows to `outgoing/` (same sequences, bytes and name on every rebuild) and put with `Immutable`; when done, `own_segments` gains it, its file is deleted, and the next one starts. 4. Once every segment of the placement is durable, the head (64 newest segments, `last_seq` the placement's last) is written to a temporary file, renamed over `outgoing/head.json` (never rewritten in place, so an upload still reading the previous file sends whole bytes), and put with `Overwrite`. 5. Head done: every placed revision up to its `last_seq` gets its stream and sequence and leaves the outbox, the head file is deleted, and their staged blobs that the remote holds are unlinked (`staged = 0`). A placement resumes after a restart at its first segment that is not durable. Before its first segment of a session the pump reads its own head; a head ahead of the ledger (its `last_seq` at least `next_seq`, or a segment it lists that `own_segments` lacks, looked up by name) moves the ledger to a new stream, keeping its replica, so no sequence is reused. A blob that is not staged is staged again from its workspace file when that file's entry still has the digest; otherwise its revision waits, and so does every later revision sharing a target with one that waits, counted in `StepReport::deferred`; the rest of the step runs. |
 | Discover | `list("heads")`, `cursors` | One cycle at a time, one fetch at a time in the control download slot, stream after stream. Each other stream whose head `(mod_time_ms, size)` changed: get the head, pick the segments past the cursor from its list (or, when the list does not reach back, from `list("logs/<stream>")` by name), get them, and insert each in sequence order with its cursor in one transaction, reading the file line by line. A segment is inserted as soon as it and every segment before it are downloaded, so a failed download leaves the earlier segments committed and the cursor at the last of them. When every changed head is consumed, its `(mod_time_ms, size)` is stored and the stream's `unreadable_revision` row is cleared. A line of a target or value kind this engine does not know (`Unsupported`, an authentic revision) is an `unreadable_revision` row at `<stream>:<seq>` in the segment's transaction, and the cursor moves past it (C11). A line that is `Malformed` or `Mismatch`, a gap or a short segment, a head that does not parse, names another stream or has a `last_seq` below the cursor, or segments that do not cover the gap stop that stream for the cycle: the segment's transaction keeps nothing, the stream gets an `unreadable_revision` row at `<stream>`, its head is not marked consumed, so the next cycle reads it again, and the other streams proceed. Such a stream does not keep the cycle from completing, so first contact never waits on it. A failed job stops its stream too and is the step's error once the others finish. |
 | Resolve | `dirty` file targets marked since resolve last looked, candidates, `disk` | Each insertion that makes a target dirty gives it a newer mark (`dirty.mark`, from `meta.mark`), and each step resolves only the targets marked since the last, so its cost follows what changed (M2 review); a plan is resolved again right before it is fetched or installed. A target the policy skips (its path, a winner over `max_size`, or a file on disk over it) is made clean without writing. Winner's value already on disk: `shown` gains every candidate with that value and the target is clean. A path with no disk value holds `Deleted` only while nothing is there; a file found there is left for capture to record as a concurrent edit, so a joiner's copy of a remotely deleted file never claims to have seen the deletion. Otherwise a plan for materialize. Other target kinds wait for M3. |
@@ -370,6 +373,9 @@ remote winners before it looks at its own files and adopts identical ones.
 run yet (the store check is still in flight, or first contact has not
 happened) runs on a later step. Hints from `Engine::hint` and from
 materialize's revalidation wait for the next step that captures.
+
+**Checked.** `StepReport::checked` is true in the step a discover cycle
+completed (M4.2): the runner times its polls by it and records `last_check`.
 
 **Settled.** A step reports `settled` when, for the work it was asked for, no
 store check, reconcile, hint, outbox revision, discover cycle or download is
@@ -445,7 +451,9 @@ with the same bytes, a lost blob is uploaded or downloaded again.
 on the engine's clock, then 2 s, doubling to at most 60 s after each further
 failure, and the other objects proceed meanwhile. A blob that moves clears its
 count. While a blob waits, its revision is not published and the step is not
-settled.
+settled. A transfer that cannot even start (the remote call fails) is the
+step's error, and the upload scan looks at that blob again on the next step
+(M4.2: before, it moved past it and rested until the next local edit).
 
 **Shutdown.** `Engine::shutdown` cancels every running job, best effort. A
 later step starts what is still needed again.
@@ -1105,6 +1113,111 @@ one cached query. Measured on the review's case (1,500 rows of 24 fields,
 500 rows deleted, debug build, M3 review): 844 ms before, 266 ms after, most
 of it reading the document's 37,500 candidates. No test asserts the time.
 
+## Runner
+
+Code: `crates/brain-sync/src/runner/` (`election`, `serve`, `requests`,
+`pass`, `report`), `client.rs`, `ledger/requests.rs`, `ledger/activity.rs`,
+`scheduler.rs`. Plan units M4.1 and M4.2, design 4.7 and 4.12. One runner
+per workspace keeps local and remote state fresh on its own. There is no
+socket and no control protocol: clients write rows and the runner reads
+them.
+
+**The lock file.** `runner::try_lock(state_dir, version)` takes a
+non-blocking exclusive `flock` on `<state_dir>/runner.lock` and writes
+`{"pid", "started_ms", "version"}` into it. A second runner fails it (after
+ten tries 10 ms apart, so an `owner` probe's instant of shared hold never
+turns a starting runner away) and exits at once. `runner::owner(state_dir)`
+takes the lock shared for an instant: `None` when it can, otherwise what the
+file says. It never creates a file. The kernel drops the lock when its
+holder dies, so a held lock always names a live process. Rust opens files
+close-on-exec, so the rclone daemon never inherits it. The lock only decides
+which process is the runner; nothing else asks about it (design 4.12).
+
+**Request rows.** `client::enqueue(state_dir, kind, args)` inserts one row
+into `requests`; `args` is JSON, `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null}`.
+Client functions open the ledger with every schema step applied and bind no
+identity, so they work before any engine has opened it, and they never start
+an engine or touch the remote.
+
+| Request | Work of the pass that serves it |
+| --- | --- |
+| `Sync` | Reconcile capture, publish, discover, materialize |
+| `Publish` | Capture of the given paths, or a reconcile when none are given, and publish |
+| `Discover` | Discover and materialize |
+| `Reconcile` | Reconcile capture and publish |
+| `Repair` | As `Sync`; M5.2 adds its remote check |
+| `Restore`, `Dismiss` | Served between steps by `Engine::restore` / `Engine::dismiss`; a pass then publishes the revision |
+| `Stop` | Ends the runner |
+
+A row is done when `done` is set; `outcome` is then `done`, or the error of
+a request that cannot be served (an unknown kind, unreadable arguments, a
+restore of a revision that is no longer a candidate). While a row waits,
+`outcome` holds the error of the last pass that covered it and failed. Done
+rows are deleted after 24 h. `attempts` records each finished pass and each
+failed step (`pass` or `poll`, `done` or `failed`, the error) and keeps its
+newest 200 rows. A `Stop` row made before the runner took the lock was meant
+for an earlier runner and is marked done unread.
+
+**The loop.** `runner::run(engine, lock, hints, options)` is one thread.
+Each tick:
+
+1. Read the request rows newer than the last one seen, and drain the hints
+   channel (a closed channel is no hints). Requested and hinted paths wait in
+   the runner until a pass starts, so the debounce holds. Feed the scheduler.
+2. Count the `frontends` rows with a heartbeat in the last 30 s.
+3. A `Stop` row or the `stop` flag ends the loop: `Stopped` or `Signal`.
+4. When a capture or a reconcile is due and no pass runs, start a pass: hand
+   the waiting paths to `Engine::hint` and take the work every open request
+   asks for. When a poll is due, ask for a discover cycle. Publish and
+   materialize are always on.
+5. Step the engine while a pass or a poll runs or the last step did not
+   settle. A pass is the span from the step that started it to the step that
+   reports settled. It serves the requests read before it started; a request
+   read during a pass waits for the next one, so any number made during one
+   pass are served by the next. A step error records a failed attempt, puts
+   the error on the pass's requests, and backs off (5 s doubling to 300 s,
+   `RunOptions::retry` in tests). The pass's work is asked again after the
+   backoff.
+6. Write `status` and `transfers` when the phase changes, and at most once a
+   second otherwise (keys: `phase`, `error`, `backoff_until`, `started`,
+   `last_check`, `last_publish`, `last_apply`, `exiting`).
+7. When the scheduler says exit is due (no request, change, pass or frontend
+   for `idle_exit`), return `Idle`.
+8. Sleep until the next deadline, at most `tick` (250 ms in production), or
+   50 ms while a transfer is in flight.
+
+`run` then shuts the engine down (cancelling its transfers), drops it so the
+rclone daemon quits, and only then releases the lock, so a new runner never
+meets this one's daemon. A test `Crashed` error ends the run at once with no
+cleanup, as the process would have died there.
+
+**What keeps it alive and what stops it.**
+
+| Client call | Effect |
+| --- | --- |
+| `ensure_runner(state_dir, spawn)` | No owner: calls `spawn` and waits up to 5 s for an owner (true). Owner alive: false. Two clients may both spawn; the second runner fails the lock and exits. |
+| `wait(state_dir, id, timeout, progress)` | Reads the row and the status every 100 ms and calls `progress` when the status changed. `Done`, `Failed(error)` as soon as a pass covering the request failed (the runner keeps retrying), or `TimedOut`. |
+| `hold_open(state_dir)` | A `frontends` row for this process, refreshed every 10 s from a thread, deleted when the lease drops. A row older than 30 s is dead. One lease per process. |
+| `stop_runner(state_dir, timeout)` | No owner: returns. Otherwise a `Stop` row, then waits for the lock to be free; at the timeout `SIGTERM` to the recorded process, 2 s later `SIGKILL`. It refuses to signal the calling process. |
+
+**Exit races.** Before it exits idle, the runner sets `status.exiting` and
+reads the requests once more. A request made before that read is served. A
+client that made one after sees `exiting` in `ensure_runner`, waits for the
+lock to be free, and starts a new runner.
+
+**Durability.** Requests, the outbox and the journals are rows, so a runner
+that dies at any point leaves its work to the next one, which reads every
+open row when it starts. `tests/runner.rs` crashes a runner at a
+`CrashPoint` and kills the `engine` example in `--runner` mode, and a new
+runner serves the same request.
+
+**The `engine` example as a runner.** `engine <root> <state_dir>
+<staging_dir> <remote_dir> --runner` takes the lock (or prints that another
+process holds it and exits), starts the daemon, and runs the loop with
+production pacing and a 1 s debounce. It has no watcher and no signal
+handler: `SIGTERM` ends it the default way, and the next daemon start
+replaces the daemon it leaves.
+
 ## Simulation
 
 Code: `crates/brain-sync/src/testing/sim/`, `tests/simulation.rs`. Plan unit
@@ -1193,6 +1306,7 @@ SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture
 | Brain unit tests of one module | `cargo test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
 | Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
+| Runner, requests and client, with the runner kill test (needs `rclone`) | `cargo test -p brain-sync --test runner` |
 | Simulation soak, seeds 1 to 5,000 | `cargo test -p brain-sync --release --test simulation soak -- --ignored` |
 | Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
 | Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |

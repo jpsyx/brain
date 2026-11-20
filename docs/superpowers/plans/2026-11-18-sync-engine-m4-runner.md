@@ -34,7 +34,7 @@ Every unit follows the five steps stated at the top of the M1 plan.
 | Reconcile due | At runner start, on an explicit sync or repair, after a watcher overflow, and every 60 min while at least one frontend is alive |
 | Exit due | No queued request, no unprocessed change, no pass running, and no frontend alive, all for 60 s |
 
-Queries on the state: `capture_due(now)`, `poll_due(now)`, `reconcile_due(now)`, `exit_due(now)`, and `next_wake(now) -> Duration`, the time until the earliest of them.
+Queries on the state: `capture_due(now)`, `poll_due(now)`, `reconcile_due(now)`, `exit_due(now)`, and `next_wake(now) -> Duration`, the time until the earliest of them. M4.2 added `retry_at() -> Option<Duration>` (for the backoff phase) and `Timing::retry`, the first retry delay (5 s from `Timing::new`; the runner tests use 10 ms).
 
 **Tests** (`tests/scheduler.rs`, all on plain `Duration` values, no sleeping): port the archived cases that still apply, and add:
 

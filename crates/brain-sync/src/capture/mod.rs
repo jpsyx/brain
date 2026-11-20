@@ -14,6 +14,7 @@ mod displaced;
 pub(crate) mod document;
 mod file;
 mod glob;
+mod hints;
 mod path;
 mod policy;
 mod scan;
@@ -50,7 +51,8 @@ pub(crate) enum Scope<'a> {
     /// Every file under the root, every file and document the ledger thinks
     /// is on disk, and these hints.
     All(&'a BTreeSet<RelPath>),
-    /// These hints only.
+    /// These hints: a hinted directory is walked, and a hinted directory or
+    /// missing path is checked with every known path below it (M4.2).
     Paths(&'a BTreeSet<RelPath>),
 }
 
@@ -139,10 +141,11 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::
             problems.extend(walk.problems);
             observed
         }
-        Scope::Paths(hints) => hints
-            .iter()
-            .map(|path| (path.clone(), observe(&root, path)))
-            .collect(),
+        Scope::Paths(hints) => {
+            let hinted = hints::expand(ctx, &root, hints)?;
+            problems.extend(hinted.problems);
+            hinted.observed
+        }
     };
 
     // A hinted pass sees too little to judge a mass deletion: while the

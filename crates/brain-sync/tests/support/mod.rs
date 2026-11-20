@@ -12,6 +12,7 @@ pub mod join;
 pub mod measure;
 pub mod recording;
 pub mod replica;
+pub mod runner;
 pub mod scale;
 pub mod scenarios;
 pub mod slots;

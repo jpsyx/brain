@@ -247,6 +247,40 @@ fn failures_back_off_from_5_to_300_seconds_and_success_resets() {
 }
 
 #[test]
+fn a_configured_first_retry_doubles_to_the_same_ceiling() {
+    let timing = Timing {
+        retry: ms(10),
+        ..Timing::new(sec(3))
+    };
+    let mut state = apply(
+        ScheduleState::new(timing),
+        &[change(sec(0)), started(sec(3)), failed(sec(3))],
+    );
+    let mut now = sec(3);
+    for delay in [ms(10), ms(20), ms(40)] {
+        assert!(!state.capture_due(before(now + delay)), "{delay:?}");
+        assert!(state.capture_due(now + delay), "{delay:?}");
+        now += delay;
+        state = apply(state, &[started(now), failed(now)]);
+    }
+    for _ in 0..20 {
+        state = apply(state, &[started(now), failed(now)]);
+    }
+    assert!(!state.capture_due(before(now + sec(300))));
+    assert!(state.capture_due(now + sec(300)), "the ceiling stays 300 s");
+}
+
+#[test]
+fn retry_at_names_the_pending_retry_until_a_pass_succeeds() {
+    let state = apply(state(), &[change(sec(0)), started(sec(3))]);
+    assert_eq!(state.retry_at(), None);
+    let state = apply(state, &[failed(sec(4))]);
+    assert_eq!(state.retry_at(), Some(sec(9)));
+    let state = apply(state, &[started(sec(9)), finished(sec(10))]);
+    assert_eq!(state.retry_at(), None);
+}
+
+#[test]
 fn a_failed_pass_keeps_its_changes_and_the_ones_made_during_it() {
     let state = apply(
         state(),

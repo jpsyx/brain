@@ -4,6 +4,7 @@
 //! is one short transaction. Nothing here touches the network or reads a
 //! workspace file.
 
+mod activity;
 mod applies;
 mod blobs;
 mod choices;
@@ -17,6 +18,7 @@ mod outbox;
 mod pending;
 mod publish;
 mod registers;
+pub(crate) mod requests;
 mod schema;
 mod sql;
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub use entries::Entry;
 pub use outbox::OutboxRow;
 pub use pending::{PendingKind, PendingRow, Problems};
 pub use publish::{OwnSegment, Placement};
+pub use requests::{AttemptRow, Board, RequestRow};
 
 /// The database file inside the state directory.
 pub const FILE: &str = "ledger.db";
@@ -60,22 +63,7 @@ impl Ledger {
     /// cloned to another machine: a new replica and stream are minted and the
     /// unpublished outbox is kept to be placed again under the new stream.
     pub fn open(state_dir: &Path, workspace: WorkspaceId, hardware: &str) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(state_dir)
-            .with_context(|| format!("creating the ledger directory {}", state_dir.display()))?;
-        let path = state_dir.join(FILE);
-        let mut conn = Connection::open(&path)
-            .with_context(|| format!("opening the ledger {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        let mode: String =
-            conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            bail!(
-                "the ledger {} cannot use WAL mode (got {mode})",
-                path.display()
-            );
-        }
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        schema::migrate(&mut conn)?;
+        let mut conn = connect(state_dir)?;
         let (replica, stream) = bind(&mut conn, workspace, hardware)?;
         Ok(Self {
             conn,
@@ -120,6 +108,28 @@ impl Ledger {
         self.conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
     }
+}
+
+/// Opens or creates `<state_dir>/ledger.db` with its pragmas and every schema
+/// step applied, and binds no identity.
+fn connect(state_dir: &Path) -> anyhow::Result<Connection> {
+    std::fs::create_dir_all(state_dir)
+        .with_context(|| format!("creating the ledger directory {}", state_dir.display()))?;
+    let path = state_dir.join(FILE);
+    let mut conn = Connection::open(&path)
+        .with_context(|| format!("opening the ledger {}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let mode: String =
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        bail!(
+            "the ledger {} cannot use WAL mode (got {mode})",
+            path.display()
+        );
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    schema::migrate(&mut conn)?;
+    Ok(conn)
 }
 
 /// Checks the stored identity against `workspace` and `hardware`, minting or

@@ -200,6 +200,58 @@ fn a_failed_upload_is_retried_while_other_work_continues() {
     );
 }
 
+/// M4.2: a remote call that fails at any point of a publish is the step's
+/// error, and later steps finish the publish. The runner retries a failed
+/// step; a blob whose upload could not even start must not be skipped.
+#[test]
+fn a_failed_remote_call_anywhere_in_a_publish_is_retried_to_completion() {
+    for failures in 1..=12 {
+        let remote = MemoryRemote::new();
+        let mut a = replica(&remote, "hw-a");
+        a.sync();
+        a.write("small.md", "small\n", T0);
+        a.write("big.bin", &large("big"), T0);
+        remote.fail_next(failures);
+        wait_until(|| {
+            a.clock.advance(1_000);
+            a.engine
+                .step(&Work::all())
+                .is_ok_and(|report| report.settled)
+        });
+        assert!(
+            remote.object(&object_key("small\n")).is_some(),
+            "{failures} failures"
+        );
+        assert!(
+            remote.object(&object_key(&large("big"))).is_some(),
+            "{failures} failures"
+        );
+    }
+}
+
+/// M4.2: the same for discover and the downloads of materialize.
+#[test]
+fn a_failed_remote_call_anywhere_in_a_fetch_is_retried_to_completion() {
+    for failures in 1..=12 {
+        let remote = MemoryRemote::new();
+        let mut a = replica(&remote, "hw-a");
+        let mut b = replica(&remote, "hw-b");
+        b.sync();
+        a.write("small.md", "small\n", T0);
+        a.write("big.bin", &large("big"), T0);
+        a.sync();
+        remote.fail_next(failures);
+        wait_until(|| {
+            b.clock.advance(1_000);
+            b.engine
+                .step(&Work::all())
+                .is_ok_and(|report| report.settled)
+                && b.tree().len() == 2
+        });
+        assert_eq!(b.read("small.md").as_deref(), Some("small\n"), "{failures}");
+    }
+}
+
 #[test]
 fn transfer_progress_is_reported() {
     let remote = MemoryRemote::new();

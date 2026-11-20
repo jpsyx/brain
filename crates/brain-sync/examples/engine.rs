@@ -9,8 +9,18 @@
 //! `:local,no_clone=true:/abs/dir`, which the scale harness (M2.8) uses so
 //! a local copy really moves bytes.
 //!
-//! It loops `step` with all work and prints one line per step that did
-//! something. With `--once` it exits when settled. Without it, it keeps
+//! ```text
+//! engine <root> <state_dir> <staging_dir> <remote_dir> --runner
+//! ```
+//!
+//! With `--runner` (plan unit M4.2) it takes the election lock, or exits at
+//! once when another process holds it, then opens the engine and serves
+//! durable requests through `runner::run` until a `Stop` request, or 60 s
+//! idle with no frontend. It has no watcher: changes reach it through
+//! requests and the periodic reconcile.
+//!
+//! Otherwise it loops `step` with all work and prints one line per step
+//! that did something. With `--once` it exits when settled. Without it, it keeps
 //! going: once settled it waits, 100 ms doubling to 1 s, then reconciles
 //! and discovers again. A step that fails is reported and retried after the
 //! same backoff. `--once` gives up after two minutes without settling.
@@ -18,12 +28,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
 use brain_sync::remote::daemon::{DaemonSpec, RcloneDaemon, find_rclone};
+use brain_sync::runner::{self, RunOptions, try_lock};
 use brain_sync::{Capture, Engine, EngineConfig, StepReport, SystemClock, Work, WorkspaceId};
 
 /// Every workspace this example syncs is the same one.
@@ -35,6 +49,8 @@ const IDLE_FIRST: Duration = Duration::from_millis(100);
 const IDLE_MAX: Duration = Duration::from_secs(1);
 /// How long `--once` may take.
 const ONCE_LIMIT: Duration = Duration::from_secs(120);
+/// The runner's debounce in `--runner` mode.
+const DEBOUNCE: Duration = Duration::from_secs(1);
 
 struct Args {
     root: PathBuf,
@@ -42,21 +58,27 @@ struct Args {
     staging_dir: PathBuf,
     remote_dir: PathBuf,
     once: bool,
+    runner: bool,
 }
 
 fn parse() -> anyhow::Result<Args> {
     let mut once = false;
+    let mut runner = false;
     let mut positional = Vec::new();
     for arg in std::env::args_os().skip(1) {
         if arg == "--once" {
             once = true;
+        } else if arg == "--runner" {
+            runner = true;
         } else {
             positional.push(PathBuf::from(arg));
         }
     }
     let [root, state_dir, staging_dir, remote_dir] =
         <[PathBuf; 4]>::try_from(positional).map_err(|_| {
-            anyhow::anyhow!("usage: engine <root> <state_dir> <staging_dir> <remote_dir> [--once]")
+            anyhow::anyhow!(
+                "usage: engine <root> <state_dir> <staging_dir> <remote_dir> [--once | --runner]"
+            )
         })?;
     Ok(Args {
         root,
@@ -64,6 +86,7 @@ fn parse() -> anyhow::Result<Args> {
         staging_dir,
         remote_dir,
         once,
+        runner,
     })
 }
 
@@ -173,8 +196,31 @@ fn run(args: &Args) -> anyhow::Result<()> {
     }
 }
 
+/// `--runner`: one runner for the state directory, or none when another
+/// process is it.
+fn serve(args: &Args) -> anyhow::Result<()> {
+    let Some(lock) = try_lock(&args.state_dir, env!("CARGO_PKG_VERSION"))? else {
+        println!("another runner holds the lock");
+        return Ok(());
+    };
+    let engine = open(args)?;
+    // The sender lives as long as the runner: no watcher sends hints.
+    let (_hints, receiver) = mpsc::channel();
+    let options = RunOptions::new(DEBOUNCE, Arc::new(AtomicBool::new(false)));
+    let reason = runner::run(engine, lock, receiver, &options)?;
+    println!("runner exited: {reason:?}");
+    Ok(())
+}
+
 fn main() -> ExitCode {
-    match parse().and_then(|args| run(&args)) {
+    let result = parse().and_then(|args| {
+        if args.runner {
+            serve(&args)
+        } else {
+            run(&args)
+        }
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("engine: {error:#}");

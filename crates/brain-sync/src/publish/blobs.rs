@@ -180,12 +180,15 @@ impl Uploads {
             }
             self.cursor = (row.ord + 1, 0);
         }
-        let started_small = self.start_small(ctx, &small)?;
-        let started_large = self.start_large(ctx, large)?;
-        if started_small || started_large {
+        // The scan has moved past what it picked. A start that fails is the
+        // step's error, and the next round must see those blobs again (M4.2).
+        let started = self
+            .start_small(ctx, &small)
+            .and_then(|small| Ok(self.start_large(ctx, large)? || small));
+        if !matches!(started, Ok(false)) {
             self.wake();
         }
-        Ok(())
+        started.map(drop)
     }
 
     fn start_small(&mut self, ctx: &mut Ctx<'_>, batch: &[Pending]) -> anyhow::Result<bool> {
