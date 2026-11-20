@@ -127,7 +127,7 @@ fn regenerate_one(path: &Path, sources: &Sources) -> Result<(), String> {
     if !update(&mut pairs, path, sources) {
         return Ok(());
     }
-    atomic::replace(path, &render_object(&pairs)).map_err(|error| error.to_string())
+    atomic::replace(path, Some(&bytes), &render_object(&pairs)).map_err(|error| error.to_string())
 }
 
 /// Sets the `tasks` value of `pairs`, the document at `path`, to the list

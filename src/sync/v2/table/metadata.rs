@@ -82,7 +82,7 @@ impl TableAdapter for MetadataTable {
         // Clarification C2: a document exists only while a key has a `Text`
         // winner; `tasks` is derived, never one.
         if desired.is_empty() {
-            atomic::remove(&file).map_err(TableError::Io)?;
+            atomic::remove(&file, base.bytes.as_deref())?;
             return Ok(Cells::new());
         }
         let mut pairs = render(&base, path, &desired)?;
@@ -96,7 +96,7 @@ impl TableAdapter for MetadataTable {
             &parse_object(&bytes).map_err(|error| not_an_object(&error))?,
         )?;
         if base.bytes.as_deref() != Some(bytes.as_slice()) {
-            atomic::replace(&file, &bytes).map_err(TableError::Io)?;
+            atomic::replace(&file, base.bytes.as_deref(), &bytes)?;
         }
         Ok(written)
     }

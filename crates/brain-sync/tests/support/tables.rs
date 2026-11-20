@@ -294,6 +294,9 @@ pub struct Switches {
     pub die_after_decide: AtomicBool,
     /// What every `decide` call returned that was an error.
     pub decide_errors: Mutex<Vec<String>>,
+    /// The next write saves this text to the file after `decide` returns
+    /// and before the adapter renames, as an editor saving then would.
+    pub save_after_decide: Mutex<Option<String>>,
 }
 
 /// A `LineTable` on [`TABLE`] with [`Switches`].
@@ -357,6 +360,14 @@ impl TableAdapter for Wrapped {
                 !switches.die_after_decide.swap(false, Ordering::SeqCst),
                 "the process dies before the adapter renames"
             );
+            let save = switches
+                .save_after_decide
+                .lock()
+                .expect("the switch lock")
+                .take();
+            if let Some(text) = save {
+                fs::write(path.under(root), text).expect("save during the write");
+            }
             Ok(decided)
         })
     }

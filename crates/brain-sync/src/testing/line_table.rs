@@ -11,7 +11,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::model::{RelPath, Target, Value};
-use crate::table::{Cells, TableAdapter, TableError, TableHistory};
+use crate::table::{
+    Cells, TableAdapter, TableError, TableHistory, remove_if_unchanged, replace_if_unchanged,
+};
 
 /// One claimed table file of tab-separated lines.
 #[derive(Debug)]
@@ -93,13 +95,18 @@ impl LineTable {
             .collect()
     }
 
-    /// The file's lines, or `None` when it is absent.
-    fn lines(&self, root: &Path) -> Result<Option<Vec<Line>>, TableError> {
+    /// The file's text and lines, or `None` when it is absent.
+    fn load(&self, root: &Path) -> Result<Option<(String, Vec<Line>)>, TableError> {
         let text = match fs::read_to_string(self.path.under(root)) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(TableError::Io(error)),
         };
+        let lines = Self::parse(&text)?;
+        Ok(Some((text, lines)))
+    }
+
+    fn parse(text: &str) -> Result<Vec<Line>, TableError> {
         let mut out: Vec<Line> = Vec::new();
         for line in text.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
@@ -122,7 +129,7 @@ impl LineTable {
                 "a cell of row {row:?} has no row line: {field:?}"
             )));
         }
-        Ok(Some(out))
+        Ok(out)
     }
 
     /// The line `wanted` has for `(row, field)`, if it has one.
@@ -143,29 +150,21 @@ impl LineTable {
         }
     }
 
-    /// Writes `lines` through a sibling temporary file and a rename, or
-    /// removes the file when there are none.
-    fn store(&self, root: &Path, lines: &[Line]) -> io::Result<()> {
+    /// Writes `lines` through a sibling temporary file swapped in, or
+    /// removes the file when there are none, only while the file holds
+    /// `read` (`None`: absent).
+    fn store(&self, root: &Path, read: Option<&str>, lines: &[Line]) -> Result<(), TableError> {
         let full = self.path.under(root);
         if lines.is_empty() {
-            return match fs::remove_file(&full) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            };
+            return read.map_or(Ok(()), |read| remove_if_unchanged(&full, read.as_bytes()));
         }
-        let parent = full.parent().ok_or_else(|| io::Error::other("no parent"))?;
-        fs::create_dir_all(parent)?;
-        let temp = parent.join(format!(".brain-sync-{}.tmp", uuid::Uuid::new_v4().simple()));
         let mut body = String::new();
         for (row, field, value) in lines {
             for part in [row.as_str(), "\t", field, "\t", value, "\n"] {
                 body.push_str(part);
             }
         }
-        fs::write(&temp, body)?;
-        fs::rename(&temp, &full).inspect_err(|_| {
-            let _ = fs::remove_file(&temp);
-        })
+        replace_if_unchanged(&full, read.map(str::as_bytes), body.as_bytes())
     }
 }
 
@@ -176,8 +175,8 @@ impl TableAdapter for LineTable {
 
     fn read(&self, root: &Path, path: &RelPath) -> Result<Option<Cells>, TableError> {
         debug_assert_eq!(*path, self.path);
-        match self.lines(root)? {
-            Some(lines) => Ok(Some(self.cells(&lines))),
+        match self.load(root)? {
+            Some((_, lines)) => Ok(Some(self.cells(&lines))),
             None if self.required => Err(TableError::Invalid("the table is missing".to_owned())),
             None => Ok(None),
         }
@@ -192,7 +191,10 @@ impl TableAdapter for LineTable {
     ) -> Result<Cells, TableError> {
         debug_assert_eq!(*path, self.path);
         let _guard = self.lock.lock().map_err(|_| TableError::Busy)?;
-        let lines = self.lines(root)?.unwrap_or_default();
+        let (read, lines) = match self.load(root)? {
+            Some((text, lines)) => (Some(text), lines),
+            None => (None, Vec::new()),
+        };
         let current = self.cells(&lines);
         let wanted = decide(&current)?;
         if wanted == current {
@@ -226,7 +228,7 @@ impl TableAdapter for LineTable {
         }
         added.sort();
         out.extend(added);
-        self.store(root, &out).map_err(TableError::Io)?;
+        self.store(root, read.as_deref(), &out)?;
         Ok(self.cells(&out))
     }
 }

@@ -126,16 +126,18 @@ fn incoming_identities(table: &Table, current: &Table) -> BTreeMap<String, Strin
 /// value.
 pub(super) fn raise_counter(root: &Path, kind: TableKind, top: u32) {
     let path = root.join(kind.counter());
-    let local = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| parse_counter(&text));
+    let read = fs::read(&path).ok();
+    let local = read
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(parse_counter);
     let Some(value) = reconcile_counter_value(local, None, top.saturating_add(1)) else {
         return;
     };
     if local == Some(value) {
         return;
     }
-    if let Err(error) = atomic::replace(&path, format!("{value}\n").as_bytes()) {
+    if let Err(error) = atomic::replace(&path, read.as_deref(), format!("{value}\n").as_bytes()) {
         log(format!(
             "sync: raising the ID counter {} failed: {error}",
             kind.counter()

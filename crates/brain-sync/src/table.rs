@@ -16,6 +16,10 @@ use std::path::Path;
 use crate::model::{RelPath, Target, Value};
 use crate::register::{Candidate, winner};
 
+mod replace;
+
+pub use replace::{remove_if_unchanged, replace_if_unchanged};
+
 /// A document's content: one value per target.
 pub type Cells = BTreeMap<Target, Value>;
 
@@ -48,6 +52,12 @@ impl fmt::Display for TableError {
 
 impl std::error::Error for TableError {}
 
+impl From<std::io::Error> for TableError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 /// Reads and writes one kind of document.
 pub trait TableAdapter: Send {
     fn claims(&self, path: &RelPath) -> bool;
@@ -58,7 +68,8 @@ pub trait TableAdapter: Send {
     /// return the cells as finally written. Writing an empty map removes the
     /// file, except a table whose absence `read` calls invalid, which keeps a
     /// file with no rows. The write is atomic: on an error the file is as it
-    /// was.
+    /// was. A file that no longer holds what was read is never replaced:
+    /// the write answers `Busy` ([`replace_if_unchanged`]).
     fn write(
         &self,
         root: &Path,

@@ -844,10 +844,16 @@ pub trait TableAdapter: Send {
     /// as finally written. Writing an empty map removes the file, except a table
     /// whose absence `read` calls invalid, which keeps a file with no rows (M3.3).
     /// The write is atomic: on an error the file is as it was. When `decide`
-    /// returns the current cells, the file is not touched.
+    /// returns the current cells, the file is not touched. A file that no
+    /// longer holds what was read is never replaced: `Busy` (M3 review, R4;
+    /// `replace_if_unchanged` / `remove_if_unchanged` below).
     fn write(&self, root: &Path, path: &RelPath, history: &dyn TableHistory,
              decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>) -> Result<Cells, TableError>;
 }
+// M3 review: swap the new file in and compare what it displaced with `read`
+// (`None`: absent); a difference is put back and answered `Busy`.
+pub fn replace_if_unchanged(path: &Path, read: Option<&[u8]>, bytes: &[u8]) -> Result<(), TableError>;
+pub fn remove_if_unchanged(path: &Path, read: &[u8]) -> Result<(), TableError>;
 ```
 
 A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding the value's canonical JSON, or, for a value canonical JSON cannot hold (a fractional number, an integer past 64 bits), the value's own bytes, so nothing is rounded; a key repeated at any depth makes the document `Invalid`, and a write refuses any other text (M3.4 review). The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`. Inside `decide` it records local revisions and commits a `documents` journal row (5.4), each one short transaction; the domain rules' edits and the write's ledger changes commit in one transaction after `write` returns. A `decide` that must not write returns an error to the adapter, which must return that error without writing: `Busy` when its changes hold row tombstones the delete guard holds or the path is no longer safe to write (a link, a file where a directory should be, a case alias), and `Invalid` when the file is absent, the ledger knows cells of the document, and `read` says the absent file is invalid (a missing required table, C19).

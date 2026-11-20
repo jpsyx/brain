@@ -284,3 +284,31 @@ fn saving_the_bytes_a_stale_entry_names_after_a_crash_is_an_edit() {
     assert_eq!(value(&a, "r1", "name").as_deref(), Some("alpha"));
     assert_eq!(value(&b, "r1", "name").as_deref(), Some("alpha"));
 }
+
+/// R4 inside the write: an editor saves after the adapter read the file and
+/// before its rename. The rename must not replace the save; the next write's
+/// `decide` captures it.
+#[test]
+fn a_save_between_the_adapter_read_and_its_rename_is_kept() {
+    let remote = MemoryRemote::new();
+    let switches = Arc::new(Switches::default());
+    let (mut a, mut b) = with_switches(&remote, &switches);
+    let saved = table(&[
+        ("r1", "", ""),
+        ("r1", "code", "x"),
+        ("r1", "name", "alpha"),
+        ("r2", "", ""),
+        ("r2", "name", "saved by the user"),
+    ]);
+    *switches.save_after_decide.lock().unwrap() = Some(saved);
+    sync_both(&mut a, &mut b);
+    for replica in [&a, &b] {
+        assert_eq!(
+            value(replica, "r2", "name").as_deref(),
+            Some("saved by the user"),
+            "{:?}",
+            replica.read(TABLE)
+        );
+        assert_eq!(value(replica, "r1", "name").as_deref(), Some("from a"));
+    }
+}

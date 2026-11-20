@@ -827,8 +827,21 @@ Under the adapter's own store lock:
    fingerprint, and returns them.
 2. The adapter writes atomically, applies its domain rules and returns the
    cells as written. Writing an empty map removes the file, except a table
-   whose absence is invalid, which keeps its header. The engine then
-   journals the written cells and the file's new fingerprint.
+   whose absence is invalid, which keeps its header. A file that no longer
+   holds what the adapter read is never replaced (design R4, M3 review):
+   `table::replace_if_unchanged(path, read, bytes)` writes a synced
+   `.brain-sync-<uuid>.tmp` sibling, swaps it in with `renameat_with`
+   `EXCHANGE` (`NOREPLACE` when the file was absent), and compares the file
+   it displaced with the bytes read; when they differ (an editor saved after
+   the read), it swaps the save back, unless the path was replaced again
+   since, and the write answers `Busy`. `remove_if_unchanged` moves the file
+   aside, compares, and moves a save back the same way. The engine then
+   writes the document on a later pump, and that write's `decide` captures
+   the save first. Where the filesystem cannot exchange, the bytes are
+   compared just before a plain rename. A crash between the swap and the
+   swap back leaves the save in the temporary file, which the next write's
+   sweep (Brain's adapters) removes: that window is a few system calls. The
+   engine then journals the written cells and the file's new fingerprint.
 3. Each written cell that differs from what `decide` returned is an edit of
    the domain rules: a local mutation that observes every candidate of its
    target, with `at = clamp_at(now, newest candidate at, now)`. A `Field`
@@ -878,15 +891,16 @@ wins.
 has one cell per line, `row<TAB>field<TAB>value`, and `row<TAB><TAB>` for the
 row itself; any other line, an empty row name, a repeated cell or a field
 whose row has no line makes it invalid, on read and on write. Writing keeps the order of existing lines and appends new cells
-sorted by row and field, through a `.brain-sync-<uuid>.tmp` sibling and a
-rename, and returns without touching the file when `decide` returns the
-current cells. `required()` makes an absent file invalid; `uppercase(field)`
+sorted by row and field, through `replace_if_unchanged` (a removal through
+`remove_if_unchanged`), and returns without touching the file when `decide`
+returns the current cells. `required()` makes an absent file invalid; `uppercase(field)`
 uppercases that field on write, standing in for a domain rule; `fill(field)`
 gives every row that field on write, empty where `decide` left it out,
 standing in for a table with fixed columns (`tests/table_columns.rs`).
 `tests/tables.rs`, `tests/table_rows.rs` and `tests/table_safety.rs` run two
 replicas with it on `data/table.txt`; `table_safety.rs` wraps it to answer
-`Busy`, to die after `decide`, and to record what `decide` returned.
+`Busy`, to die after `decide`, to save the file between `decide` and the
+rename, and to record what `decide` returned.
 
 ### Brain's task tables
 
@@ -928,8 +942,9 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
    can hold a row key that is not a canonical UUID, or a column a schema
    without `forward_compatible_columns` refuses. Such a table is `Invalid`
    and nothing is written.
-6. Write the CSV with the settings every task writer uses, through a
-   `.brain-sync-<uuid>.tmp` sibling and a rename, only when the bytes differ.
+6. Write the CSV with the settings every task writer uses, through
+   `replace_if_unchanged` with the bytes step 1 read, only when the bytes
+   differ: a save since that read is kept and the write is `Busy`.
    A write first removes every `.brain-sync-*.tmp` file in the directory,
    which only a write that died before its rename leaves; every such write
    holds the task-store lock, so none is in flight.
@@ -997,8 +1012,11 @@ Such a document is reported and never overwritten, like an invalid table.
    `archive/projects/<name>/.METADATA.json`), regenerate `tasks` as a table
    write does (step 8 above): from each valid table, keeping a listed ID
    only while some table is absent or invalid and no valid table owns it.
-6. Write pretty JSON with a trailing newline through a
-   `.brain-sync-<uuid>.tmp` sibling and a rename, only when the bytes differ.
+6. Write pretty JSON with a trailing newline through
+   `replace_if_unchanged` with the bytes step 1 read (a removal through
+   `remove_if_unchanged`), only when the bytes differ: a save since that
+   read is kept and the write is `Busy`. Regenerating another project's
+   `tasks` list compares the same way, and a counter raise too.
    A write or a removal first sweeps the `.brain-sync-*.tmp` files a dead
    write left in the directory, as the table adapter does.
 

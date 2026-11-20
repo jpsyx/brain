@@ -154,7 +154,7 @@ impl TableAdapter for CsvTable {
         layout::check(&table, &manifest)?;
         let bytes = layout::serialize(&table, &order)?;
         if base.bytes.as_deref() != Some(bytes.as_slice()) {
-            atomic::replace(&self.path.under(root), &bytes).map_err(TableError::Io)?;
+            atomic::replace(&self.path.under(root), base.bytes.as_deref(), &bytes)?;
         }
         // Derived local state. The table is written, so a failure here is
         // logged, never reported as a failed write; the next write retries.

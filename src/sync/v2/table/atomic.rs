@@ -1,48 +1,40 @@
 //! Atomic replacement of a workspace file.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::Path;
+
+use brain_sync::table::{TableError, remove_if_unchanged, replace_if_unchanged};
 
 const PREFIX: &str = ".brain-sync-";
 const SUFFIX: &str = ".tmp";
 
 /// Replaces `path` with `bytes` through a sibling `.brain-sync-<uuid>.tmp`
-/// file and a rename, so a reader sees the old file or the new one, never
-/// part of either. Creates missing parent directories.
+/// file swapped in, so a reader sees the old file or the new one, never
+/// part of either, and only while `path` holds `read` (`None`: absent):
+/// a save made since the read is kept and the write is `Busy` (design R4).
+/// Creates missing parent directories.
 ///
 /// First removes every `.brain-sync-*.tmp` file in the directory: one is
-/// left only by a write that died before its rename. Every caller holds the
+/// left only by a write that died before it finished. Every caller holds the
 /// task-store lock, so no other write of ours is in flight there.
-pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn replace(path: &Path, read: Option<&[u8]>, bytes: &[u8]) -> Result<(), TableError> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other(format!("{} has no parent", path.display())))?;
     fs::create_dir_all(parent)?;
     sweep(parent);
-    let temp = parent.join(format!("{PREFIX}{}{SUFFIX}", uuid::Uuid::new_v4().simple()));
-    let result = File::create(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    replace_if_unchanged(path, read, bytes)
 }
 
-/// Removes `path`, after sweeping its directory as [`replace`] does. An
-/// absent file is already removed.
-pub(super) fn remove(path: &Path) -> io::Result<()> {
+/// Removes `path`, which held `read`, after sweeping its directory as
+/// [`replace`] does. An absent file is already removed; a file that no
+/// longer holds `read` is kept and the removal is `Busy`.
+pub(super) fn remove(path: &Path, read: Option<&[u8]>) -> Result<(), TableError> {
     if let Some(parent) = path.parent() {
         sweep(parent);
     }
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
+    read.map_or(Ok(()), |read| remove_if_unchanged(path, read))
 }
 
 /// Removes the temporary files dead writes left in `dir`. Best effort: one
@@ -74,7 +66,7 @@ mod tests {
         let unrelated = dir.path().join(".brain-sync-notes.md");
         fs::write(&stale, "half a table").expect("a stale temporary file");
         fs::write(&unrelated, "kept").expect("an unrelated file");
-        replace(&target, b"task_uuid\n").expect("the replace succeeds");
+        replace(&target, None, b"task_uuid\n").expect("the replace succeeds");
         assert_eq!(fs::read(&target).expect("the target"), b"task_uuid\n");
         assert!(!stale.exists(), "the stale temporary file was kept");
         assert!(unrelated.exists());

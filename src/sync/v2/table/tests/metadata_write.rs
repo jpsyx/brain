@@ -105,3 +105,27 @@ fn a_busy_store_is_busy_and_writes_nothing() {
     assert!(!asked.get());
     assert_eq!(workspace.read(AREA).as_deref(), Some(DOCUMENT));
 }
+
+/// R4 inside the write: an editor saves after the adapter read the document
+/// and before its rename or removal. The save stays and the write is `Busy`.
+#[test]
+fn a_save_between_the_read_and_the_rename_or_removal_is_kept() {
+    let saved = "{\"status\": \"saved by the user\"}\n";
+    for remove in [false, true] {
+        let workspace = Workspace::new();
+        workspace.write(AREA, DOCUMENT);
+        let result = write(&workspace, AREA, |current| {
+            workspace.write(AREA, saved);
+            if remove {
+                Cells::new()
+            } else {
+                edit(current, AREA, &[("status", Some("\"done\""))])
+            }
+        });
+        assert!(
+            matches!(result, Err(TableError::Busy)),
+            "{remove}: {result:?}"
+        );
+        assert_eq!(workspace.read(AREA).as_deref(), Some(saved), "{remove}");
+    }
+}

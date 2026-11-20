@@ -160,3 +160,39 @@ fn a_write_read_would_call_invalid_is_refused_unwritten() {
     assert!(matches!(result, Err(TableError::Invalid(_))));
     assert_eq!(workspace.read(TASKS).as_deref(), Some(TASKS_PLAIN));
 }
+
+/// R4 inside the write: an editor saves after the adapter read the table
+/// and before its rename. The save stays and the write is `Busy`.
+#[test]
+fn a_save_between_the_read_and_the_rename_is_kept() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    let saved = TASKS_PLAIN.replacen('\n', "\n\n", 1);
+    let adapter = workspace.tasks();
+    let result = write(
+        &adapter,
+        &workspace.root(),
+        TASKS,
+        &Ids(vec![]),
+        |current| {
+            workspace.write(TASKS, &saved);
+            with(
+                current,
+                &[(field(TASKS, 1, "notes"), text("from the engine"))],
+            )
+        },
+    );
+    assert!(matches!(result, Err(TableError::Busy)), "{result:?}");
+    assert_eq!(workspace.read(TASKS).as_deref(), Some(saved.as_str()));
+    let left: Vec<_> = std::fs::read_dir(workspace.root().join("tasks"))
+        .expect("list")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".brain-sync-")
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
