@@ -35,7 +35,7 @@ pub use discover::SegmentInsert;
 pub use entries::Entry;
 pub use outbox::OutboxRow;
 pub use pending::{PendingKind, PendingRow, Problems};
-pub use publish::{OutboxBlob, OwnSegment, Placement};
+pub use publish::{OwnSegment, Placement};
 
 /// The database file inside the state directory.
 pub const FILE: &str = "ledger.db";

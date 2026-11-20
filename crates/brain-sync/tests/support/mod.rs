@@ -9,6 +9,7 @@ pub mod measure;
 pub mod recording;
 pub mod replica;
 pub mod scenarios;
+pub mod slots;
 
 use std::fs;
 use std::path::Path;

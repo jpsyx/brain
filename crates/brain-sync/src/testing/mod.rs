@@ -8,6 +8,8 @@ pub mod rng;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Target, Value, seal};
 
@@ -55,6 +57,8 @@ pub struct Hooks {
     pub after_revalidate: Option<PathHook>,
     /// Every swap reports that the filesystem does not support it.
     pub swap_unsupported: bool,
+    /// Counts the outbox blobs the upload scan examines.
+    pub blobs_examined: Option<Arc<AtomicUsize>>,
 }
 
 impl Hooks {

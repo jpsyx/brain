@@ -67,6 +67,8 @@ struct Running {
     total: Option<u64>,
     next_poll: Instant,
     interval: Duration,
+    /// The remote's generation when the job started.
+    generation: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,10 +83,11 @@ pub(crate) struct Transfers {
     large_threshold: u64,
     running: BTreeMap<Slot, Running>,
     retries: BTreeMap<String, Retry>,
-    /// Busy slots a pump is waiting for. A pump that would keep the slot
-    /// busy (discover, fetch after fetch) yields it once its job ends.
+    /// Busy slots a pump is waiting for in this step. A pump that would
+    /// keep the slot busy (discover, fetch after fetch) yields it once its
+    /// job ends.
     wanted: BTreeSet<Slot>,
-    /// The remote's generation when the tracked jobs started.
+    /// The remote's generation, when it was read during this step.
     generation: Option<String>,
 }
 
@@ -110,6 +113,14 @@ impl Transfers {
 
     pub fn free(&self, slot: Slot) -> bool {
         !self.running.contains_key(&slot)
+    }
+
+    /// Starts a step: wants from the last step are dropped (a pump that
+    /// still waits asks again), and the generation is read again before the
+    /// next job starts.
+    pub fn begin_step(&mut self) {
+        self.wanted.clear();
+        self.generation = None;
     }
 
     /// Asks for `slot`, busy now, to be left free for this pump next.
@@ -147,13 +158,7 @@ impl Transfers {
         if !self.free(slot) {
             return Ok(None);
         }
-        if self.generation.is_none() {
-            self.generation = Some(
-                remote
-                    .generation()
-                    .context("reading the remote's generation")?,
-            );
-        }
+        let generation = self.generation(remote)?;
         let job = start(remote).with_context(|| format!("starting the transfer of {label}"))?;
         self.wanted.remove(&slot);
         self.running.insert(
@@ -165,6 +170,7 @@ impl Transfers {
                 total,
                 next_poll: Instant::now(),
                 interval: Duration::ZERO,
+                generation,
             },
         );
         Ok(Some(job))
@@ -209,31 +215,29 @@ impl Transfers {
         }
     }
 
-    /// Forgets every tracked job when the remote's generation changed since
-    /// they started. Asks the remote only when a poll is due.
+    /// Forgets every tracked job started under another generation of the
+    /// remote than the current one. Asks the remote only when a poll is due.
     pub fn check_generation(&mut self, remote: &dyn Remote) -> anyhow::Result<()> {
-        if self.running.is_empty() {
-            self.generation = None;
-            return Ok(());
-        }
         let now = Instant::now();
         if self.running.values().all(|running| now < running.next_poll) {
             return Ok(());
         }
+        let current = self.generation(remote)?;
+        self.running
+            .retain(|_, running| running.generation == current);
+        Ok(())
+    }
+
+    /// The remote's generation, read at most once per step.
+    fn generation(&mut self, remote: &dyn Remote) -> anyhow::Result<String> {
+        if let Some(known) = &self.generation {
+            return Ok(known.clone());
+        }
         let current = remote
             .generation()
             .context("reading the remote's generation")?;
-        if self
-            .generation
-            .as_ref()
-            .is_some_and(|known| *known != current)
-        {
-            self.running.clear();
-            self.generation = None;
-        } else {
-            self.generation = Some(current);
-        }
-        Ok(())
+        self.generation = Some(current.clone());
+        Ok(current)
     }
 
     /// Cancels every running job, best effort, and forgets them.
@@ -242,6 +246,11 @@ impl Transfers {
             let _ = remote.cancel(running.job);
         }
         self.generation = None;
+    }
+
+    /// When `object`, waiting after a failed transfer, may be tried again.
+    pub fn retry_at(&self, object: &str) -> Option<i64> {
+        self.retries.get(object).map(|retry| retry.at_ms)
     }
 
     /// False while `object` waits after a failed transfer.
@@ -295,19 +304,11 @@ fn retry_delay_ms(failures: u32) -> i64 {
     (FIRST_RETRY_MS << doublings).min(MAX_RETRY_MS)
 }
 
-/// How many of `sizes` (blob lengths, in order) the next small upload batch
-/// takes: at most [`BATCH_BLOBS`] and [`BATCH_BYTES`], and always the first.
-pub(crate) fn batch_len(sizes: &[u64]) -> usize {
-    let mut bytes = 0_u64;
-    let mut taken = 0;
-    for &size in sizes.iter().take(BATCH_BLOBS) {
-        bytes = bytes.saturating_add(size);
-        if taken > 0 && bytes > BATCH_BYTES {
-            break;
-        }
-        taken += 1;
-    }
-    taken
+/// True when a small upload batch of `taken` blobs and `bytes` bytes may
+/// take one more of `len` bytes: at most [`BATCH_BLOBS`] blobs and
+/// [`BATCH_BYTES`] bytes, and always a first one.
+pub(crate) const fn fits_batch(taken: usize, bytes: u64, len: u64) -> bool {
+    taken == 0 || (taken < BATCH_BLOBS && bytes.saturating_add(len) <= BATCH_BYTES)
 }
 
 #[cfg(test)]
@@ -332,12 +333,11 @@ mod tests {
 
     #[test]
     fn a_batch_stops_at_500_blobs_or_16_mib() {
-        assert_eq!(batch_len(&[1; 600]), 500);
-        assert_eq!(batch_len(&[1, 1]), 2);
-        assert_eq!(batch_len(&[10 * MIB, 6 * MIB, 1]), 2);
-        assert_eq!(batch_len(&[10 * MIB, 7 * MIB]), 1);
-        assert_eq!(batch_len(&[20 * MIB, 1]), 1, "always the first");
-        assert_eq!(batch_len(&[]), 0);
+        assert!(fits_batch(0, 0, 20 * MIB), "always the first");
+        assert!(fits_batch(499, 499, 1));
+        assert!(!fits_batch(500, 500, 1));
+        assert!(fits_batch(1, 10 * MIB, 6 * MIB));
+        assert!(!fits_batch(1, 10 * MIB, 6 * MIB + 1));
     }
 
     #[test]
@@ -396,6 +396,33 @@ mod tests {
     }
 
     #[test]
+    fn a_job_started_after_a_restart_survives_the_generation_check() {
+        let remote = MemoryRemote::new();
+        remote.hold("heads/");
+        let mut transfers = Transfers::new(1024);
+        transfers.begin_step();
+        let old = put(&mut transfers, &remote, Slot::ControlUp).expect("a free slot");
+        transfers.begin_step();
+        remote.bump_generation();
+        let new = put(&mut transfers, &remote, Slot::SmallUp).expect("a free slot");
+        transfers.begin_step();
+        transfers
+            .check_generation(&remote)
+            .expect("a new generation");
+        assert!(matches!(transfers.poll(&remote, old), Poll::Lost));
+        assert!(matches!(transfers.poll(&remote, new), Poll::Running));
+    }
+
+    #[test]
+    fn a_want_lasts_one_step() {
+        let mut transfers = Transfers::new(1024);
+        transfers.want(Slot::ControlDown);
+        assert!(transfers.wanted(Slot::ControlDown));
+        transfers.begin_step();
+        assert!(!transfers.wanted(Slot::ControlDown));
+    }
+
+    #[test]
     fn a_new_generation_or_a_shutdown_loses_the_jobs() {
         let remote = MemoryRemote::new();
         remote.hold("heads/");
@@ -411,6 +438,7 @@ mod tests {
             .get_mut(&Slot::ControlUp)
             .expect("running")
             .next_poll = Instant::now();
+        transfers.begin_step();
         transfers
             .check_generation(&remote)
             .expect("a new generation");

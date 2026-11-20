@@ -160,9 +160,13 @@ impl Publisher {
                 })
                 .collect(),
         };
+        // Replaced by rename, never rewritten in place: an upload of the
+        // previous head that is still reading its file keeps whole bytes.
         let file = ctx.paths.outgoing.join(HEAD_FILE);
-        fs::write(&file, head.encode()?)
-            .with_context(|| format!("writing the head {}", file.display()))?;
+        let part = ctx.paths.outgoing.join(format!("{HEAD_FILE}.part"));
+        fs::write(&part, head.encode()?)
+            .with_context(|| format!("writing the head {}", part.display()))?;
+        fs::rename(&part, &file).with_context(|| format!("writing the head {}", file.display()))?;
         let key = layout::head(&ctx.ledger.stream());
         let started =
             ctx.transfers

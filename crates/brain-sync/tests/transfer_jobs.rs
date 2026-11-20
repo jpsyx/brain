@@ -1,0 +1,227 @@
+//! How transfer jobs are run (plan unit M2.5): the control slot shared by
+//! publish and discover, a remote that lost its jobs, retries, progress, the
+//! head file, and the cost of finding blobs to upload. On the in-memory
+//! remote. Tests wait for conditions, never for time.
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use brain_sync::testing::{Hooks, MemoryRemote};
+use brain_sync::{StepReport, TransferProgress, Work, layout};
+use support::recording::Recording;
+use support::replica::{T0, wait_until};
+use support::slots::{
+    captured, large, last_seq, object_key, paths, published, replica, step, stream,
+};
+
+#[test]
+fn a_publish_does_not_wait_for_a_discover_cycle_to_finish() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    b.write("b0.md", "b0\n", T0);
+    b.sync();
+    for name in ["a1.md", "a2.md", "a3.md"] {
+        a.write(name, "a\n", T0);
+        a.sync();
+    }
+    let (recording, gets) = Recording::new(Box::new(remote));
+    b.reopen(Box::new(recording));
+    wait_until(|| {
+        step(&mut b);
+        gets.under("heads/") == 1
+    });
+    // Capture runs while discover fetches A's stream, so the publisher must
+    // read its own head through the same control slot.
+    b.write("b1.md", "b1\n", T0 + 1);
+    b.sync();
+    let keys = gets.keys();
+    let own = layout::head(&stream(&b));
+    let own_at = keys
+        .iter()
+        .position(|key| *key == own)
+        .expect("own head read");
+    let last_segment = keys
+        .iter()
+        .rposition(|key| key.starts_with(&format!("logs/{}/", stream(&a))))
+        .expect("A's segments read");
+    assert!(own_at < last_segment, "{keys:#?}");
+    a.sync();
+    assert_eq!(b.tree(), a.tree());
+}
+
+#[test]
+fn an_own_head_check_without_a_head_never_holds_the_control_slot() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    a.write("a0.md", "a0\n", T0);
+    a.sync();
+    // Contacted, with no head of its own.
+    b.sync();
+    a.write("a1.md", "a1\n", T0 + 1);
+    a.sync();
+    let a_head = layout::head(&stream(&a));
+    remote.hold(&a_head);
+    // Discover holds the control download slot on A's head.
+    for _ in 0..5 {
+        step(&mut b);
+    }
+    b.write("b1.md", "b1\n", T0 + 2);
+    for _ in 0..5 {
+        step(&mut b);
+    }
+    remote.release(&a_head);
+    b.sync();
+    a.sync();
+    assert_eq!(b.tree(), a.tree());
+    assert_eq!(b.read("b1.md").as_deref(), Some("b1\n"));
+}
+
+#[test]
+fn a_head_file_is_replaced_never_rewritten_in_place() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.sync();
+    let file = a.dir.path().join("state/outgoing/head.json");
+    remote.hold("heads/");
+    a.write("a.md", "a\n", T0);
+    wait_until(|| {
+        step(&mut a);
+        file.exists()
+    });
+    let first = fs::metadata(&file).expect("the head file").ino();
+    let puts = remote.counts().puts;
+    // The restarted daemon lost the head upload: it is written and put again.
+    remote.bump_generation();
+    wait_until(|| {
+        step(&mut a);
+        remote.counts().puts > puts
+    });
+    let second = fs::metadata(&file).expect("the head file").ino();
+    assert_ne!(
+        first, second,
+        "an upload still reading the old file keeps whole bytes"
+    );
+    remote.release("heads/");
+    a.sync();
+    assert_eq!(last_seq(&remote, stream(&a)), 1);
+}
+
+#[test]
+fn waiting_uploads_do_not_rescan_the_outbox_every_step() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.sync();
+    let examined = Arc::new(AtomicUsize::new(0));
+    a.engine.set_test_hooks(Hooks {
+        blobs_examined: Some(Arc::clone(&examined)),
+        ..Hooks::default()
+    });
+    remote.hold("objects/");
+    for n in 0..3_000 {
+        a.write(&format!("d{:02}/f{n}.md", n / 100), &format!("{n}\n"), T0);
+    }
+    captured(&mut a, 3);
+    // The small slot is busy with its first batch; the large slot is free
+    // but there is nothing large to start.
+    for _ in 0..20 {
+        a.engine
+            .step(&Work {
+                capture: brain_sync::Capture::None,
+                ..Work::all()
+            })
+            .expect("a step");
+    }
+    let seen = examined.load(Ordering::SeqCst);
+    assert!(seen <= 2 * 3_000, "{seen} blobs examined");
+    remote.release("objects/");
+    a.sync();
+    assert_eq!(last_seq(&remote, stream(&a)), 3);
+}
+
+#[test]
+fn a_changed_generation_restarts_transfers() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.sync();
+    let puts = remote.counts().puts;
+    let big = large("big");
+    remote.hold(&object_key(&big));
+    a.write("big.bin", &big, T0);
+    wait_until(|| {
+        step(&mut a);
+        remote.counts().puts == puts + 1
+    });
+    remote.bump_generation();
+    wait_until(|| {
+        step(&mut a);
+        remote.counts().puts == puts + 2
+    });
+    remote.release(&object_key(&big));
+    a.sync();
+    assert_eq!(
+        published(&remote, stream(&a)),
+        vec![(1, paths(&["big.bin"]))]
+    );
+}
+
+#[test]
+fn a_failed_upload_is_retried_while_other_work_continues() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.sync();
+    let big = large("big");
+    remote.fail_jobs(&object_key(&big), 1);
+    a.write("big.bin", &big, T0);
+    a.write("small.md", "small\n", T0);
+    let s = stream(&a);
+    wait_until(|| {
+        step(&mut a);
+        last_seq(&remote, s) == 1
+    });
+    assert_eq!(published(&remote, s), vec![(1, paths(&["small.md"]))]);
+
+    // The retry waits one second on the engine's clock.
+    let puts = remote.counts().puts;
+    for _ in 0..5 {
+        step(&mut a);
+    }
+    assert_eq!(remote.counts().puts, puts, "not retried yet");
+    a.clock.advance(1_000);
+    a.sync();
+    assert_eq!(
+        published(&remote, s),
+        vec![(1, paths(&["small.md"])), (2, paths(&["big.bin"]))]
+    );
+}
+
+#[test]
+fn transfer_progress_is_reported() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let big = large("big");
+    remote.hold(&object_key(&big));
+    a.write("big.bin", &big, T0);
+    let mut report = StepReport::default();
+    wait_until(|| {
+        report = step(&mut a);
+        report
+            .transfers
+            .iter()
+            .any(|transfer| transfer.label == "big.bin")
+    });
+    assert_eq!(
+        report.transfers,
+        vec![TransferProgress {
+            upload: true,
+            label: "big.bin".to_owned(),
+            bytes: 0,
+            total: Some(big.len() as u64),
+        }]
+    );
+}

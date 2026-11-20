@@ -2,26 +2,55 @@
 //! the small slot, each large blob alone in the large slot, so one never
 //! waits for the other. A blob that is neither staged nor recoverable from
 //! its workspace file is lost: its revision waits and the rest proceed.
+//!
+//! The scan for blobs to upload resumes where the last one stopped and
+//! examines at most [`SCAN_LIMIT`] blobs per step, so its cost follows what
+//! it starts, not the size of the outbox. Once it has gone all the way round
+//! without starting anything, it rests until a job ends, a local revision is
+//! recorded, or a blob's retry time comes.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 
+use super::place::known;
 use crate::capture::{Staged, Stat, lstat, stage};
 use crate::config::Paths;
 use crate::engine::Ctx;
 use crate::layout;
-use crate::ledger::{Blob, OutboxBlob};
-use crate::model::{Digest, Target};
+use crate::ledger::Blob;
+use crate::model::{Digest, Target, Value};
 use crate::remote::{JobId, PutMode};
-use crate::transfer::{Poll, Slot, batch_len};
+use crate::transfer::{Poll, Slot, fits_batch};
 
-/// The publish pump's blob jobs.
+/// The scan examines at most this many outbox blobs per step.
+const SCAN_LIMIT: usize = 1_000;
+
+/// The publish pump's blob jobs and where its scan of the outbox stands.
 #[derive(Default)]
 pub(super) struct Uploads {
     small: Option<(JobId, Vec<Digest>)>,
     large: Option<(JobId, Digest)>,
     /// Outbox blobs that are neither remote, nor staged, nor recoverable,
-    /// as of the last look.
+    /// as the scan last found them.
     lost: BTreeSet<Digest>,
+    /// The next blob to examine: an outbox `ord`, and how many of that
+    /// revision's blobs were examined already.
+    cursor: (u64, usize),
+    /// Where the current round without a start began, and whether the
+    /// cursor has wrapped past the outbox's end since.
+    since: u64,
+    wrapped: bool,
+    /// The earliest retry time of a blob this round skipped.
+    retry_at: Option<i64>,
+    /// A full round started nothing: the `next_ord` and retry time it saw.
+    rest: Option<(u64, Option<i64>)>,
+}
+
+/// One blob a revision in the outbox refers to.
+struct Pending {
+    target: Target,
+    digest: Digest,
+    len: u64,
 }
 
 impl Uploads {
@@ -48,6 +77,9 @@ impl Uploads {
                 Poll::Failed(_) => ctx.transfers.failed(keys.iter().map(String::as_str), now),
                 Poll::Lost => {}
             }
+            if self.small.is_none() {
+                self.wake();
+            }
         }
         if let Some((job, digest)) = self.large.take() {
             let key = layout::object(&digest);
@@ -60,85 +92,157 @@ impl Uploads {
                 Poll::Failed(_) => ctx.transfers.failed([key.as_str()], now),
                 Poll::Lost => {}
             }
+            if self.large.is_none() {
+                self.wake();
+            }
         }
         Ok(())
     }
 
-    /// Starts the next small batch and the next large blob, in `ord` order,
+    /// Starts the next small batch and the next large blob the scan finds,
     /// when their slots are free.
     pub fn start(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
-        if self.small.is_some() && self.large.is_some() {
+        let mut want_small = self.small.is_none();
+        let mut want_large = self.large.is_none();
+        if !want_small && !want_large {
             return Ok(());
         }
         let now = ctx.clock.now_ms();
-        let mut seen = BTreeSet::new();
-        let mut small: Vec<OutboxBlob> = Vec::new();
-        let mut large: Option<OutboxBlob> = None;
-        let mut lost = BTreeSet::new();
-        for blob in ctx.ledger.outbox_blobs()? {
-            let digest = blob.sha256;
-            if !seen.insert(digest) || self.running(digest) {
-                continue;
+        let next_ord = ctx.ledger.next_ord()?;
+        if let Some((rested_ord, until)) = self.rest {
+            if rested_ord == next_ord && until.is_none_or(|until| now < until) {
+                return Ok(());
             }
-            if ctx.ledger.blob(digest)?.is_some_and(|known| known.remote) {
-                continue;
-            }
-            if !available(ctx, digest)? {
-                lost.insert(digest);
-                continue;
-            }
-            if !ctx.transfers.may_start(&layout::object(&digest), now) {
-                continue;
-            }
-            if ctx.transfers.is_large(blob.len) {
-                large.get_or_insert(blob);
-            } else {
-                small.push(blob);
-            }
+            self.wake();
         }
-        self.lost = lost;
-        let paths = ctx.paths;
-        if self.small.is_none() && !small.is_empty() {
-            let sizes: Vec<u64> = small.iter().map(|blob| blob.len).collect();
-            small.truncate(batch_len(&sizes));
-            let label = match small.as_slice() {
-                [one] => label(&one.target),
-                many => format!("{} files", many.len()),
+        let mut small: Vec<Pending> = Vec::new();
+        let mut small_bytes = 0_u64;
+        let mut large: Option<Pending> = None;
+        let mut examined = 0;
+        'scan: while examined < SCAN_LIMIT && (want_small || want_large) {
+            let (ord, skip) = self.cursor;
+            let row = match ctx.ledger.outbox_from(ord)? {
+                Some(row) if !(self.wrapped && row.ord >= self.since) => row,
+                None if !self.wrapped => {
+                    self.cursor = (0, 0);
+                    self.wrapped = true;
+                    continue;
+                }
+                // All the way round without a start.
+                _ => {
+                    self.rest = Some((next_ord, self.retry_at));
+                    break;
+                }
             };
-            let total = small.iter().map(|blob| blob.len).sum();
-            let names: Vec<String> = small
-                .iter()
-                .map(|blob| Paths::object_name(&blob.sha256))
-                .collect();
-            let started =
-                ctx.transfers
-                    .start(ctx.remote, Slot::SmallUp, label, Some(total), |remote| {
-                        remote.start_put_objects(&paths.objects, &names)
-                    })?;
-            if let Some(job) = started {
-                self.small = Some((job, small.iter().map(|blob| blob.sha256).collect()));
+            let skip = if row.ord == ord { skip } else { 0 };
+            let blobs = pending(&known(ctx, row.rev)?.mutations);
+            for (index, blob) in blobs.into_iter().enumerate().skip(skip) {
+                if examined >= SCAN_LIMIT || !(want_small || want_large) {
+                    self.cursor = (row.ord, index);
+                    break 'scan;
+                }
+                examined += 1;
+                if let Some(count) = &ctx.hooks.blobs_examined {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+                let digest = blob.digest;
+                if self.running(digest) || ctx.ledger.blob(digest)?.is_some_and(|b| b.remote) {
+                    continue;
+                }
+                if !available(ctx, digest)? {
+                    self.lost.insert(digest);
+                    continue;
+                }
+                self.lost.remove(&digest);
+                let key = layout::object(&digest);
+                if !ctx.transfers.may_start(&key, now) {
+                    if let Some(at) = ctx.transfers.retry_at(&key) {
+                        self.retry_at = Some(self.retry_at.map_or(at, |known| known.min(at)));
+                    }
+                    continue;
+                }
+                if ctx.transfers.is_large(blob.len) {
+                    if want_large && large.is_none() {
+                        large = Some(blob);
+                        want_large = false;
+                    }
+                } else if want_small {
+                    if fits_batch(small.len(), small_bytes, blob.len) {
+                        small_bytes += blob.len;
+                        small.push(blob);
+                    } else {
+                        want_small = false;
+                    }
+                }
             }
+            self.cursor = (row.ord + 1, 0);
         }
-        if let Some(blob) = large.filter(|_| self.large.is_none()) {
-            let digest = blob.sha256;
-            let started = ctx.transfers.start(
-                ctx.remote,
-                Slot::LargeUp,
-                label(&blob.target),
-                Some(blob.len),
-                |remote| {
-                    remote.start_put(
-                        &paths.staged(&digest),
-                        &layout::object(&digest),
-                        PutMode::Immutable,
-                    )
-                },
-            )?;
-            if let Some(job) = started {
-                self.large = Some((job, digest));
-            }
+        let started_small = self.start_small(ctx, &small)?;
+        let started_large = self.start_large(ctx, large)?;
+        if started_small || started_large {
+            self.wake();
         }
         Ok(())
+    }
+
+    fn start_small(&mut self, ctx: &mut Ctx<'_>, batch: &[Pending]) -> anyhow::Result<bool> {
+        if self.small.is_some() || batch.is_empty() {
+            return Ok(false);
+        }
+        let paths = ctx.paths;
+        let label = match batch {
+            [one] => label(&one.target),
+            many => format!("{} files", many.len()),
+        };
+        let total = batch.iter().map(|blob| blob.len).sum();
+        let names: Vec<String> = batch
+            .iter()
+            .map(|blob| Paths::object_name(&blob.digest))
+            .collect();
+        let started =
+            ctx.transfers
+                .start(ctx.remote, Slot::SmallUp, label, Some(total), |remote| {
+                    remote.start_put_objects(&paths.objects, &names)
+                })?;
+        if let Some(job) = started {
+            self.small = Some((job, batch.iter().map(|blob| blob.digest).collect()));
+        }
+        Ok(started.is_some())
+    }
+
+    fn start_large(&mut self, ctx: &mut Ctx<'_>, blob: Option<Pending>) -> anyhow::Result<bool> {
+        let Some(blob) = blob.filter(|_| self.large.is_none()) else {
+            return Ok(false);
+        };
+        let paths = ctx.paths;
+        let digest = blob.digest;
+        let started = ctx.transfers.start(
+            ctx.remote,
+            Slot::LargeUp,
+            label(&blob.target),
+            Some(blob.len),
+            |remote| {
+                remote.start_put(
+                    &paths.staged(&digest),
+                    &layout::object(&digest),
+                    PutMode::Immutable,
+                )
+            },
+        )?;
+        if let Some(job) = started {
+            self.large = Some((job, digest));
+        }
+        Ok(started.is_some())
+    }
+
+    /// Something changed: the scan runs again, and a new round begins at
+    /// the start of the current revision, so a round sees every blob.
+    fn wake(&mut self) {
+        self.rest = None;
+        self.cursor.1 = 0;
+        self.since = self.cursor.0;
+        self.wrapped = false;
+        self.retry_at = None;
     }
 
     fn running(&self, digest: Digest) -> bool {
@@ -148,6 +252,21 @@ impl Uploads {
                 .as_ref()
                 .is_some_and(|(_, batch)| batch.contains(&digest))
     }
+}
+
+/// The blobs of a revision's mutations, in order.
+fn pending(mutations: &[crate::model::Mutation]) -> Vec<Pending> {
+    mutations
+        .iter()
+        .filter_map(|mutation| match mutation.value {
+            Value::Blob { sha256, len } => Some(Pending {
+                target: mutation.target.clone(),
+                digest: sha256,
+                len,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a transfer of a target's content is called in progress reports.

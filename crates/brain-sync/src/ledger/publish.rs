@@ -3,18 +3,9 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::sql::{parse_target, parse_value, signed, unsigned};
+use super::sql::{signed, unsigned};
 use super::{Ledger, read_meta, set_meta};
-use crate::model::{Digest, RevisionId, Target, Value};
-
-/// One blob an outbox revision refers to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutboxBlob {
-    pub rev: RevisionId,
-    pub target: Target,
-    pub sha256: Digest,
-    pub len: u64,
-}
+use crate::model::{Digest, RevisionId};
 
 /// One segment of this ledger's stream, as its head lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,33 +25,6 @@ pub struct Placement {
 }
 
 impl Ledger {
-    /// Every blob an outbox revision refers to, in `ord` order.
-    pub fn outbox_blobs(&self) -> anyhow::Result<Vec<OutboxBlob>> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT o.rev, m.target, m.value FROM outbox o JOIN mutations m ON m.rev = o.rev
-             ORDER BY o.ord, m.target",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                parse_target(&row.get::<_, String>(1)?)?,
-                parse_value(&row.get::<_, String>(2)?)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            if let (rev, target, Value::Blob { sha256, len }) = row? {
-                out.push(OutboxBlob {
-                    rev,
-                    target,
-                    sha256,
-                    len,
-                });
-            }
-        }
-        Ok(out)
-    }
-
     /// The sequence the next placed revision gets.
     pub fn next_seq(&self) -> anyhow::Result<u64> {
         read_meta(&self.conn, "next_seq")

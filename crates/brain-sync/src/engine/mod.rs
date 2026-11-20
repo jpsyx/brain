@@ -214,6 +214,7 @@ impl Engine {
             transfers: &mut self.transfers,
         };
         // A remote that lost its jobs: every pump starts its work again.
+        ctx.transfers.begin_step();
         ctx.transfers.check_generation(ctx.remote)?;
         // Installs a failed step left half done are settled before capture
         // looks at their paths.
