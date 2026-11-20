@@ -205,8 +205,15 @@ fn restore_refuses_a_revision_that_is_not_a_candidate() {
         .first()
         .expect("the loser observed the common version");
     assert!(a.engine.restore(&conflict.target, &observed).is_err());
-    assert!(a.engine.restore(&file("other.md"), &conflict.losers[0].rev).is_err());
-    assert_eq!(a.engine.ledger().outbox().expect("the outbox").len(), outbox);
+    assert!(
+        a.engine
+            .restore(&file("other.md"), &conflict.losers[0].rev)
+            .is_err()
+    );
+    assert_eq!(
+        a.engine.ledger().outbox().expect("the outbox").len(),
+        outbox
+    );
     assert_eq!(conflicts(&a), [conflict]);
 }
 
@@ -303,7 +310,31 @@ fn dismissing_or_restoring_without_a_conflict_records_nothing() {
     a.sync();
     let only = candidates(&a, "a.md")[0].rev;
     a.engine.dismiss(&file("a.md")).expect("dismiss nothing");
-    a.engine.restore(&file("a.md"), &only).expect("restore the only one");
+    a.engine
+        .restore(&file("a.md"), &only)
+        .expect("restore the only one");
     assert!(a.engine.ledger().outbox().expect("the outbox").is_empty());
     assert_eq!(candidates(&a, "a.md")[0].rev, only);
+}
+
+#[test]
+fn a_client_lists_the_conflicts_read_only_without_an_engine() {
+    let remote = MemoryRemote::new();
+    let (_a, b) = concurrent(&remote);
+
+    let listed = brain_sync::client::conflicts(&b.dir.path().join("state")).expect("listed");
+
+    assert_eq!(listed.replica, Some(b.engine.ledger().replica()));
+    assert_eq!(listed.conflicts, conflicts(&b));
+    let empty = tempfile::tempdir().expect("a directory");
+    let none = brain_sync::client::conflicts(empty.path()).expect("listed");
+    assert!(none.conflicts.is_empty());
+    assert_eq!(none.replica, None);
+    assert_eq!(
+        std::fs::read_dir(empty.path())
+            .expect("the directory")
+            .count(),
+        0,
+        "listing created a file"
+    );
 }

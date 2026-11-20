@@ -971,6 +971,10 @@ pub fn runner_exiting(state_dir: &Path) -> Result<bool>;   // M5.1: a live runne
 // that asked for a discover get the error as outcome and are marked done after a later completed
 // discover cycle and a settled step; the others are done when the pass settles. The runner does
 // not exit idle while such a request waits.
+// M5.3: the read-only listing for the conflict commands and the TUI. Creates nothing,
+// binds nothing, starts no runner; replica is None and the list empty before a bind.
+pub struct ConflictList { pub replica: Option<ReplicaId>, pub conflicts: Vec<Conflict> }
+pub fn conflicts(state_dir: &Path) -> Result<ConflictList>;
 // M5.1: Brain's `submit` never calls `ensure_runner` (it would wait up to 5 s). It enqueues and spawns
 // a runner when there is no owner or `runner_exiting`; `brain sync __runner` then waits up to 5 s,
 // only while the holder is exiting, before it gives up silently.

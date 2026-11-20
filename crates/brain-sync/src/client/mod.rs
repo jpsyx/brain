@@ -24,9 +24,10 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Clock, SystemClock};
+use crate::conflicts::Conflict;
 use crate::ledger::requests::DONE;
 use crate::ledger::{self, Board};
-use crate::model::{RelPath, RevisionId, Target};
+use crate::model::{RelPath, ReplicaId, RevisionId, Target};
 use crate::runner::{RunnerInfo, owner};
 
 /// How long `ensure_runner` waits for an exiting runner to leave, and then
@@ -252,6 +253,31 @@ fn exiting(board: &Board, info: &RunnerInfo) -> anyhow::Result<bool> {
 pub fn status(state_dir: &Path) -> anyhow::Result<Status> {
     let runner = owner(state_dir)?;
     ledger::status::read_only(state_dir, runner)
+}
+
+/// The open conflicts, as `Engine::conflicts` lists them, and the replica
+/// that reads them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConflictList {
+    /// This ledger's replica, to tell this Mac's versions from others'.
+    /// `None` when no engine has bound the ledger yet.
+    pub replica: Option<ReplicaId>,
+    pub conflicts: Vec<Conflict>,
+}
+
+/// The workspace's open conflicts (plan unit M5.3).
+///
+/// Reads the ledger read-only, like [`status`]: it creates nothing, binds
+/// nothing and starts no runner. Restoring and dismissing are requests the
+/// runner serves, so only one process writes revisions.
+pub fn conflicts(state_dir: &Path) -> anyhow::Result<ConflictList> {
+    let Some(ledger) = ledger::Ledger::open_read_only(state_dir)? else {
+        return Ok(ConflictList::default());
+    };
+    Ok(ConflictList {
+        replica: Some(ledger.replica()),
+        conflicts: crate::conflicts::list(&ledger)?,
+    })
 }
 
 #[cfg(test)]

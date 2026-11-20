@@ -171,6 +171,8 @@ exec "$REAL_RCLONE" "$@"
 | `a_task_field_conflict_is_listed_with_row_and_field` | |
 | `tests/bundled_skill_commands.rs` and `tests/skill_command_examples.rs` | Still pass with the new commands in the skill text |
 
+- As built: `RequestKind::Restore` and `Dismiss` and their `args` already existed (M4.2), so the engine gained only the read-only `client::conflicts`, which returns a `ConflictList` with the reading ledger's replica (`crates/brain-sync/tests/conflicts.rs`). The command is a directory, `src/sync/v2/command/conflicts/{mod,select,view,guide}.rs`, with pure selection and rendering. The binary tests live in `tests/sync_engine/conflicts.rs`, since `commands.rs` was near the file budget. A path alone means every conflict of the path; `--row`, `--row --field` and `--key` name one cell. `--revision` takes a unique prefix, and the listing shows 12 digits. `restore` with no path fails without a terminal even when only one conflict is open. After the requests are served, each command follows one `Sync`, so it returns with the chosen version on disk and published, then prints the conflicts left. `resolve <path>…` dismisses every conflict of each path and refuses a path with none before recording anything. A legacy workspace refuses `restore` and the new `conflicts` options with a pointer to `brain sync resolve`.
+
 **Commit:** `feat(sync): review, restore and dismiss conflicts from the CLI`
 
 ---

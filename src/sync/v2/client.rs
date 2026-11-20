@@ -115,6 +115,15 @@ pub fn status(workspace: &WorkspaceContext) -> Result<Status> {
     client::status(&state_dir(workspace))
 }
 
+/// `workspace`'s open conflicts. Read-only, like [`status`].
+///
+/// # Errors
+///
+/// When the ledger exists and cannot be read.
+pub fn conflicts(workspace: &WorkspaceContext) -> Result<client::ConflictList> {
+    client::conflicts(&state_dir(workspace))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;

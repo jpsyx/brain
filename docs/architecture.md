@@ -1814,8 +1814,13 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   `brain check` (`check.rs`, the engine's `preview` over the read-only
   ledger). `narrate.rs` turns the statuses a followed request reads into
   phase lines and the summary; `src/sync/v2/status.rs` renders a `Status` as
-  text for `brain sync status`. Setup, conflicts and resolve are refused
-  until M5.3 and M5.9.
+  text for `brain sync status`. Since M5.3 `conflicts/` serves `brain sync
+  conflicts [--json]`, `restore`, `conflicts --dismiss` and `resolve`: it
+  lists from the engine's read-only `client::conflicts`, picks the conflict
+  and version in pure `select.rs` (a missing value without a terminal is an
+  error naming its flag), renders in pure `view.rs`, asks on `/dev/tty` in
+  the thin `guide.rs`, and records each choice as a `Restore` or `Dismiss`
+  request followed by one `Sync`. Setup is refused until M5.9.
 - A v2 workspace's one-time startup sync (`command::sync::run_startup_sync`,
   reached from workspace initialization) submits a `Sync` request and
   returns at once, so the command that set the workspace up starts the

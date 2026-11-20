@@ -24,7 +24,7 @@ in the selected workspace's `AGENTS.md`, loaded by the installed skill prelude.
 | `/second-brain find`, "get/fetch/find items" | [organize retrieval](../organize/SKILL.md#retrieval) |
 | `/second-brain reindex`, "rebuild the lookups" | [organize reindex](../organize/SKILL.md#reindex) |
 | `/second-brain cloud-sync`, "sync", "do a sync", "sync my brain" | [brain-sync cloud sync](../brain-sync/SKILL.md#cloud-sync) |
-| `/second-brain resolve-conflicts`, "resolve sync conflicts" | [brain-sync conflict resolution](../brain-sync/SKILL.md#resolve-conflicts) |
+| `/second-brain resolve-conflicts`, "resolve sync conflicts", "restore or dismiss a sync conflict" | [brain-sync conflict resolution](../brain-sync/SKILL.md#resolve-conflicts) |
 | Contact lookup or maintenance | [contacts](../contacts/SKILL.md) |
 
 Bare sync means cloud synchronization. Local reindex is a separate explicit

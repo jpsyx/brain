@@ -16,7 +16,7 @@ use crate::theme::Theme;
 use crate::workspace::WorkspaceContext;
 
 /// How long a terminal follows a request: until it is done, in practice.
-const FOLLOW_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const FOLLOW_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The request a `brain sync` invocation makes.
 #[derive(Clone, Debug, PartialEq, Eq)]

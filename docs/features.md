@@ -472,7 +472,7 @@ management and reporting commands stay outside the persistent shell.
 | *(any ordinary command)* | Before running, Brain makes the selected workspace usable: it **creates the root directory** when this machine has never had it (`env.json` rides between machines, so registering a workspace on one registers it on all), writes the portable manifest from the UUID the registry already holds, pulls from the configured sync, and seeds PARA + the task/habit CSVs + ID counters when there is nothing to pull. See [Workspace setup on first use](#workspace-setup-on-first-use). |
 | `brain workspace list` | List every attached workspace in canonical-name order, including default, root, aliases, local-user readiness, receiver state, and portable access mode when present, **followed by each workspace's required/optional feature health**. Add `-w <name>` to report health for that one workspace only. A workspace that still needs setup renders a one-line note naming its repair command instead of failing the listing. |
 | `brain workspace {create\|attach\|rename\|alias add\|alias remove\|default\|remove\|repair\|migrate}` | Manage the schema-v2 registry, portable manifest, and coordinated legacy rollout. Omitted human values prompt on `/dev/tty`; every value also has a noninteractive flag or positional form. |
-| `brain sync [--push\|--pull] {setup [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|resolve}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. |
+| `brain sync [--push\|--pull] {setup [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. Under protocol 2, `restore` and `conflicts --dismiss` choose a conflict's version instead (see [Under protocol 2](#under-protocol-2-the-v2-engine)). |
 | `brain share [<path>] [--expires <duration>] [--json]` | Create a temporary private-bucket download link. Relative paths use cwd; directories become filtered ZIPs. See [Temporary download links](#temporary-download-links). |
 | `brain check` | Read-only report of pending sync changes (what a `brain sync` would push/pull), via dry-run `rclone bisync` plus task/habit CSV baseline diffs (see below). |
 | `brain reindex [--projects\|--resources\|--tasks]` | Rebuild the derived lookup CSVs (`projects-lookup.csv`, `zotero-lookup.csv`) from the canonical `.METADATA.json` + `notes.md`, and re-apply the task/habit automation rules. Bare `brain reindex` does all three; the flags narrow it. This is the `/organize reindex` and `/todo reindex` operation (see below). |
@@ -1345,8 +1345,35 @@ and follows the request.
   again when it is), and every current file's object exists. A missing object
   whose bytes are on this Mac is uploaded again; any other is reported with
   the hint to run repair on a Mac that still has the file.
-- `setup`, `conflicts` and `resolve` are not served under protocol 2 yet
-  (plan units M5.3 and M5.9).
+- **Conflicts.** When two Macs change the same file, task field, row or
+  metadata key without seeing each other's change, the newest version is
+  current on every Mac and the others stay restorable. No conflict files are
+  written. Every value below has a flag; a missing one is asked for in a
+  guided picker on a terminal, and without a terminal the command fails and
+  names the flag.
+  - `brain sync conflicts [<path>] [--row <key> [--field <name>] | --key
+    <name>]` lists each conflict: its path, and for a cell its row and field
+    or key; the current version with its time and Mac; each restorable
+    version with a 12-digit revision id. It reads the ledger read-only.
+  - `brain sync conflicts --json` prints `{"version":2,"conflicts":[…]}` (see
+    [data-model.md](data-model.md)); the legacy output is a bare array, so a
+    reader branches on `version`.
+  - `brain sync restore <path> [--revision <id>] [--row <key> --field <name>]
+    [--key <name>]` makes a losing version current again on every Mac. The
+    revision is a full id or a unique prefix, and may be omitted when the
+    conflict has one restorable version. With values missing on a terminal it
+    lets you choose the conflict and the version, then confirm.
+  - `brain sync conflicts --dismiss <path>` (with the same cell flags) keeps
+    the current versions and closes the conflicts on every Mac; `--dismiss
+    --all` closes every one; `--dismiss` alone picks one on a terminal.
+  - `brain sync resolve` walks each conflict on a terminal, offering restore
+    or dismiss, then asks to apply the choices. `brain sync resolve <path>…`
+    dismisses those paths' conflicts.
+  - Restoring and dismissing are requests the runner serves, so only one
+    process writes revisions. The command then follows a sync, so it returns
+    once the chosen version is on disk here and published, and reports the
+    conflicts left.
+- `setup` is not served under protocol 2 yet (plan unit M5.9).
 
 ### `brain check`
 

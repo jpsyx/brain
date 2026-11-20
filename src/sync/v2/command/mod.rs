@@ -2,10 +2,12 @@
 //!
 //! Plan units M5.1 to M5.3. `brain sync`, `status`, `repair` and
 //! `brain check` (M5.2) ask the workspace's runner through durable requests
-//! and read its status; none of them becomes the runner (C15). Setup and
-//! the conflict commands arrive in M5.3 and M5.9.
+//! and read its status; none of them becomes the runner (C15). The conflict
+//! commands (M5.3) list from the read-only ledger and ask the runner to
+//! restore or dismiss. Setup arrives in M5.9.
 
 mod check;
+mod conflicts;
 mod narrate;
 mod repair;
 mod status;
@@ -43,9 +45,27 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
             );
             repair::run(workspace, args)
         }
-        Some(
-            SyncAction::Setup { .. } | SyncAction::Conflicts { .. } | SyncAction::Resolve { .. },
-        ) => {
+        Some(SyncAction::Conflicts {
+            json,
+            dismiss: false,
+            path,
+            cell,
+            ..
+        }) => conflicts::list(workspace, *json, path.as_deref(), cell),
+        Some(SyncAction::Conflicts {
+            dismiss: true,
+            all,
+            path,
+            cell,
+            ..
+        }) => conflicts::dismiss(workspace, path.as_deref(), *all, cell),
+        Some(SyncAction::Restore {
+            path,
+            revision,
+            cell,
+        }) => conflicts::restore(workspace, path.as_deref(), revision.as_deref(), cell),
+        Some(SyncAction::Resolve { originals }) => conflicts::resolve(workspace, originals),
+        Some(SyncAction::Setup { .. }) => {
             bail!(
                 "{} syncs with the new engine (protocol 2), which does not serve this sync command yet",
                 workspace.name().as_str()

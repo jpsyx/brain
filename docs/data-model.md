@@ -2727,6 +2727,30 @@ No groups at all serializes as `[]`. This is the shape the `/brain-sync
 resolve-conflicts` skill parses; see [integrations.md](integrations.md) for
 the resolve side of the contract.
 
+### Under protocol 2 (`src/sync/v2/command/conflicts/`)
+
+A v2 workspace has no conflict copies. A conflict is a target (a file, a task
+row or field, or a metadata key) whose candidates hold two or more values;
+the engine's `Conflict { target, winner, losers }` lists it (contract 5.3),
+and `brain_sync::client::conflicts(state_dir)` reads the list from the ledger
+read-only, with the reading Mac's replica so the listing can say "this Mac".
+`brain sync conflicts --json` prints:
+
+```json
+{"version":2,"conflicts":[{"path":"notes/a.md","target":{"file":"notes/a.md"},
+  "winner":{"revision":"<64 hex>","replica":"<uuid>","at":1763500000000,"deleted":false},
+  "losers":[{"revision":"<64 hex>","replica":"<uuid>","at":1763499990000,"deleted":false}]}]}
+```
+
+`path` is the file, or the document holding the cell. `target` is the wire
+target (`file`, `row`, `field` or `meta`, contract 5.1). Losers come newest
+first. `at` is the version's edit time in milliseconds. A cell's versions
+also carry `"text"`, its value; a row's versions are a kept row (`deleted:
+false`) or a deletion. The legacy output is a bare array, so the
+`/brain-sync resolve-conflicts` skill branches on `version`. Restoring a
+loser and dismissing are `Restore` and `Dismiss` requests whose `args` carry
+the `target` (and for a restore the `revision`), served by the runner.
+
 Machine-local build outputs are not workspace data. The file lane excludes
 dependency trees and Python bytecode (`node_modules/**`, `__pycache__/**`, and
 `*.pyc`), and the change watcher applies the same classification.

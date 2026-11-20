@@ -1399,6 +1399,14 @@ the last count captured, discovered, installed or failed, or a `Restore` or
 done before the pass that publishes it ends, so its new count shows a
 moment after the row is done.
 
+**Listing conflicts** (M5.3). `client::conflicts(state_dir)` returns the
+conflicts `Engine::conflicts` would list, read through
+`Ledger::open_read_only`, with the ledger's replica so a caller can tell this
+Mac's versions from others'. It creates nothing and starts nothing; before an
+engine bound the ledger the list is empty and the replica `None`. Choosing a
+version stays a `Restore` or `Dismiss` request, so the runner remains the
+only writer.
+
 `wait`'s progress callback receives the same `Status`, read through its
 request connection.
 

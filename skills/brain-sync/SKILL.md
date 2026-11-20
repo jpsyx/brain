@@ -1,6 +1,6 @@
 ---
 name: brain-sync
-description: Synchronize a Brain workspace across machines, inspect sync status, or resolve prose keep-both conflicts. Local lookup rebuilding belongs to organize.
+description: Synchronize a Brain workspace across machines, inspect sync status, or review sync conflicts (restore, dismiss, or merge keep-both copies). Local lookup rebuilding belongs to organize.
 ---
 
 # brain-sync
@@ -26,14 +26,45 @@ Do not ask which kind when the user simply asks to sync.
 
 ## Resolve conflicts
 
-`/brain-sync resolve-conflicts` handles prose keep-both `(conflict …)` copies.
-Task and habit CSVs use id-keyed semantic merge during sync; residual CSV soft
-conflicts live in the sync journal and are outside this prose-copy workflow.
+`/brain-sync resolve-conflicts` reviews sync conflicts. Run
+`brain sync conflicts --json` and branch on its shape:
 
-1. List groups with `brain sync conflicts --json`. Each group supplies
-   `original`, `original_exists`, and `copies` with `path`, `host`, `date`,
-   `modified` (which can be null), and `bytes`. An empty array means no prose
-   copies need resolving.
+- An object whose `version` is `2`: follow
+  [Versioned conflicts](#versioned-conflicts).
+- Anything else, such as a bare array: follow
+  [Keep-both copies](#keep-both-copies).
+
+### Versioned conflicts
+
+The newest version of each conflicted file or cell is already current on every
+machine. The others are kept and restorable; no conflict files exist.
+
+1. Each entry of `conflicts` has `path`, `target` (`file`, a table `row` or
+   `field`, or a metadata `meta` key), `winner` and `losers`. Each version has
+   `revision`, `replica` (the machine), `at` (milliseconds since the epoch) and
+   `deleted`; a cell's versions also carry `text`. An empty list means nothing
+   needs review.
+2. Decide per conflict. Compare a cell's `text` values directly. For a file
+   only the current version is on disk; judge from `at`, `replica` and
+   `deleted`, and ask the user when the choice is consequential or unclear.
+3. Keep the current version with `brain sync conflicts --dismiss <path>`, or
+   make another version current with
+   `brain sync restore <path> --revision <revision>`. For a cell add
+   `--row <key> --field <name>` (or `--key <name>` for metadata). Each command
+   records the choice, syncs, and returns once the chosen version is on disk
+   and published; it fails, naming the missing flag, rather than guess.
+4. Run `brain sync status` and report what was restored, what was dismissed,
+   any command failure, and the conflicts left.
+
+### Keep-both copies
+
+These are prose keep-both `(conflict …)` copies. Task and habit CSVs use
+id-keyed semantic merge during sync; residual CSV soft conflicts live in the
+sync journal and are outside this prose-copy workflow.
+
+1. Each group of the array supplies `original`, `original_exists`, and
+   `copies` with `path`, `host`, `date`, `modified` (which can be null), and
+   `bytes`. An empty array means no prose copies need resolving.
 2. Read the canonical file if present and every competing copy. Use available
    recency evidence; union additive changes, preserve useful content, and prefer
    the newest `modified` on an actual incompatible passage. If recency is

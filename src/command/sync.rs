@@ -61,9 +61,22 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
             run_repair(command, &cfg, args.if_idle)
         }
         Some(SyncAction::Status) => print_status(command, &cfg),
-        Some(SyncAction::Conflicts { json }) => {
+        Some(SyncAction::Conflicts {
+            json,
+            dismiss: false,
+            all: false,
+            path: None,
+            cell,
+        }) if cell.is_empty() => {
             crate::logging::log(format!("sync conflicts json={json}"));
             crate::sync::command::print_conflicts(root, *json)
+        }
+        Some(SyncAction::Conflicts { .. } | SyncAction::Restore { .. }) => {
+            anyhow::bail!(
+                "{} keeps conflicts as keep-both copies; restoring and dismissing need the new sync engine (protocol 2). Merge the copies, then clear them with `brain sync resolve -w {} <original>`.",
+                command.workspace.name().as_str(),
+                command.workspace.name().as_str()
+            )
         }
         Some(SyncAction::Resolve { originals }) => {
             crate::logging::log(format!("sync resolve originals={originals:?}"));

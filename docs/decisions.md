@@ -6698,3 +6698,23 @@ panel: those seams have contracts and tests (see
 change once it is useful, not piecemeal. `@avandar/aiviary-core` is linked
 from a local checkout named by `AIVIARY_DIR` until it is published, so no
 machine-specific path is committed to this repository.
+
+## Sync conflicts: newest wins, the loser is restorable, no conflict files
+
+Under protocol 2 a conflict never writes a second file. The newest version
+(by edit time, then replica, then revision) is current on every Mac, and the
+versions it beat stay in the ledger as restorable candidates. Keep-both copies
+made every machine grow `(conflict …)` files that a person or an agent had to
+merge and delete by hand, and an unreviewed copy could itself sync and
+conflict again. With registers, review is optional: nothing is lost while it
+waits, and `brain sync conflicts` shows what lost.
+
+Restoring and dismissing are requests to the workspace's runner, not edits by
+the command: the runner is the only process that writes revisions, so a
+choice can never race a pass. Each choice records a revision that observes
+every candidate, which closes the conflict on every Mac once it is published;
+the command follows one sync so it returns with the chosen version on disk
+here and published. A missing value is asked for in a guided picker on a
+terminal, and without one the command fails naming the flag rather than
+guess, so an agent never restores the wrong version by default.
+

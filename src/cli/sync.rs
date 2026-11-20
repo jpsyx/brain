@@ -39,16 +39,44 @@ pub enum SyncAction {
     Init,
     /// Show the last run, pending changes, and open conflicts.
     Status,
-    /// List open conflict copies. With `--json`, emit structured JSON
-    /// (one object per original, with its copies + filesystem metadata)
-    /// instead of the themed human-readable list.
+    /// List open conflicts. With `--json`, emit structured JSON (legacy: one
+    /// object per original, with its copies + filesystem metadata; protocol
+    /// 2: a versioned document with each conflict's current and restorable
+    /// versions) instead of the themed human-readable list. With `--dismiss`
+    /// (protocol 2), keep the current versions and close the conflicts.
     Conflicts {
         /// Emit structured JSON instead of the themed human-readable list.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "dismiss")]
         json: bool,
+        /// Keep the current version of the named conflicts, on every Mac
+        /// (protocol 2). With no path and no `--all`, pick interactively.
+        #[arg(long)]
+        dismiss: bool,
+        /// With `--dismiss`: every open conflict.
+        #[arg(long, requires = "dismiss", conflicts_with = "path")]
+        all: bool,
+        /// Only the conflicts of this path, relative to the workspace root
+        /// (protocol 2).
+        path: Option<String>,
+        #[command(flatten)]
+        cell: ConflictCell,
+    },
+    /// Make a version that lost a conflict current again, on every Mac
+    /// (protocol 2). With values missing on a terminal, pick interactively.
+    Restore {
+        /// The conflicted path, relative to the workspace root.
+        path: Option<String>,
+        /// The version to restore: its revision id, or a unique prefix.
+        /// May be omitted when the conflict has one restorable version.
+        #[arg(long, value_name = "ID")]
+        revision: Option<String>,
+        #[command(flatten)]
+        cell: ConflictCell,
     },
     /// Delete the resolved conflict copies for one or more canonical originals
     /// (after you have merged into them). With no argument, pick interactively.
+    /// Under protocol 2 it walks each conflict, offering restore or dismiss;
+    /// with paths, it dismisses their conflicts.
     Resolve {
         /// Canonical original path(s) to resolve (relative to the brain root).
         originals: Vec<String>,
@@ -57,6 +85,29 @@ pub enum SyncAction {
     /// when another process already does.
     #[command(name = "__runner", hide = true)]
     Runner,
+}
+
+/// Which cell of a table or metadata document a conflict command means
+/// (protocol 2). A path alone means every conflict of that path.
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConflictCell {
+    /// A table row, by its key (`task_uuid`).
+    #[arg(long, value_name = "KEY")]
+    pub row: Option<String>,
+    /// A field of that row.
+    #[arg(long, value_name = "NAME", requires = "row")]
+    pub field: Option<String>,
+    /// A metadata document's top-level key.
+    #[arg(long = "key", value_name = "NAME", conflicts_with = "row")]
+    pub meta_key: Option<String>,
+}
+
+impl ConflictCell {
+    /// True when no cell value was given.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.row.is_none() && self.field.is_none() && self.meta_key.is_none()
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +128,80 @@ mod tests {
         assert!(help.contains("With no argument, pick interactively"));
         assert!(help.contains("one object per original"));
         assert!(help.contains("--confirm-deletes"));
+    }
+
+    fn action(argv: &[&str]) -> SyncAction {
+        let cli = Cli::try_parse_from(argv).expect("parsed");
+        let Some(crate::cli::Cmd::Sync(SyncArgs {
+            action: Some(action),
+            ..
+        })) = cli.command
+        else {
+            panic!("expected a sync action");
+        };
+        action
+    }
+
+    #[test]
+    fn restore_and_dismiss_take_every_value_as_a_flag() {
+        let SyncAction::Restore {
+            path,
+            revision,
+            cell,
+        } = action(&[
+            "brain",
+            "sync",
+            "restore",
+            "tasks/tasks.csv",
+            "--revision",
+            "ab12",
+            "--row",
+            "r1",
+            "--field",
+            "priority",
+        ])
+        else {
+            panic!("expected restore");
+        };
+        assert_eq!(path.as_deref(), Some("tasks/tasks.csv"));
+        assert_eq!(revision.as_deref(), Some("ab12"));
+        assert_eq!(cell.row.as_deref(), Some("r1"));
+        assert_eq!(cell.field.as_deref(), Some("priority"));
+
+        let SyncAction::Conflicts {
+            dismiss, all, path, ..
+        } = action(&["brain", "sync", "conflicts", "--dismiss", "--all"])
+        else {
+            panic!("expected conflicts");
+        };
+        assert!(dismiss && all && path.is_none());
+        let SyncAction::Conflicts { cell, .. } = action(&[
+            "brain",
+            "sync",
+            "conflicts",
+            "--dismiss",
+            "p.json",
+            "--key",
+            "title",
+        ]) else {
+            panic!("expected conflicts");
+        };
+        assert_eq!(cell.meta_key.as_deref(), Some("title"));
+
+        for refused in [
+            &["brain", "sync", "conflicts", "--all"][..],
+            &["brain", "sync", "conflicts", "--json", "--dismiss"],
+            &["brain", "sync", "conflicts", "--dismiss", "--all", "a.md"],
+            &["brain", "sync", "restore", "t.csv", "--field", "f"],
+            &[
+                "brain", "sync", "restore", "t.csv", "--row", "r", "--key", "k",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(refused).is_err(),
+                "accepted {refused:?}"
+            );
+        }
     }
 
     #[test]

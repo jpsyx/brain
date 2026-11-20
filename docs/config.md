@@ -514,7 +514,7 @@ validate the selected local manifest, verify or initialize remote workspace
 identity, explicitly adopt a nonempty manifestless target when requested,
 establish the baseline under the UUID sync lock), not by hand-editing
 `env.json` or `brain env set`. See [features.md](features.md) for the full
-command surface (`brain sync [--push|--pull] {setup|repair|status|conflicts}`)
+command surface (`brain sync [--push|--pull] {setup|repair|status|conflicts|restore}`)
 and [integrations.md](integrations.md) for the rclone handoff.
 
 The bucket must already exist. Setup probes the selected record's configured
