@@ -47,9 +47,11 @@ enum Block {
     /// Writing would record tombstones the delete guard holds: tried again
     /// once the guard releases them.
     Guard,
-    /// Protected, an unsafe path, or the write failed: tried again on
-    /// every pump.
+    /// Protected, or an unsafe path: tried again on every pump.
     Other,
+    /// The write failed. Its `unreadable` row is the write's own, so the
+    /// path check does not wait on it: tried again on every pump.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,8 @@ enum Wait {
 #[derive(Default)]
 pub(super) struct Documents {
     queued: BTreeMap<RelPath, Wait>,
+    /// Documents the last pump did not look at because a store was busy.
+    deferred: usize,
 }
 
 impl Documents {
@@ -75,30 +79,49 @@ impl Documents {
         }
     }
 
-    /// Documents whose store was busy.
+    /// Documents whose store was busy, or that waited behind a busy store.
     pub fn waiting(&self) -> usize {
-        self.queued
-            .values()
-            .filter(|wait| **wait == Wait::Busy)
-            .count()
+        self.deferred
+            + self
+                .queued
+                .values()
+                .filter(|wait| **wait == Wait::Busy)
+                .count()
     }
 
-    /// Writes every queued document that needs it and can be written.
+    /// Writes every queued document that needs it and can be written. The
+    /// engine cannot tell which adapters share a store lock, and each wait
+    /// for a busy one is bounded (30 s for Brain's): after the first `Busy`
+    /// the pump looks at no other document, so a step waits at most one
+    /// bound. Those left over stay queued and keep the step unsettled.
+    /// Documents whose store was busy last time come last, so one stuck
+    /// store never holds back another's documents.
     pub fn pump(&mut self, ctx: &mut Ctx<'_>, done: &mut Applied) -> anyhow::Result<()> {
         let held = holding(ctx.ledger)?;
-        let queued: Vec<(RelPath, Wait)> =
+        let mut queued: Vec<(RelPath, Wait)> =
             self.queued.iter().map(|(p, w)| (p.clone(), *w)).collect();
+        queued.sort_by_key(|(_, wait)| *wait == Wait::Busy);
+        self.deferred = 0;
+        let mut busy = false;
         for (doc, wait) in queued {
             let still = match wait {
                 Wait::Blocked(Block::Invalid) => invalid(ctx, &doc)?,
                 Wait::Blocked(Block::Guard) => held,
-                Wait::Blocked(Block::Other) | Wait::Check | Wait::Busy => false,
+                Wait::Blocked(Block::Other | Block::Failed) | Wait::Check | Wait::Busy => false,
             };
             if still {
                 continue;
             }
-            match one(ctx, &doc, done)? {
-                Some(wait) => self.queued.insert(doc, wait),
+            if busy {
+                self.deferred += usize::from(wait != Wait::Busy);
+                continue;
+            }
+            let failed = wait == Wait::Blocked(Block::Failed);
+            match one(ctx, &doc, failed, done)? {
+                Some(next) => {
+                    busy = next == Wait::Busy;
+                    self.queued.insert(doc, next)
+                }
                 None => self.queued.remove(&doc),
             };
         }
@@ -106,8 +129,15 @@ impl Documents {
     }
 }
 
-/// Looks at one queued document. `None` when it leaves the queue.
-fn one(ctx: &mut Ctx<'_>, doc: &RelPath, done: &mut Applied) -> anyhow::Result<Option<Wait>> {
+/// Looks at one queued document. `None` when it leaves the queue. `failed`:
+/// its last write failed, and the `unreadable` row at its path is that
+/// failure's.
+fn one(
+    ctx: &mut Ctx<'_>,
+    doc: &RelPath,
+    failed: bool,
+    done: &mut Applied,
+) -> anyhow::Result<Option<Wait>> {
     let Some(adapter) = adapter_for(ctx.adapters, doc) else {
         return Ok(None);
     };
@@ -124,7 +154,7 @@ fn one(ctx: &mut Ctx<'_>, doc: &RelPath, done: &mut Applied) -> anyhow::Result<O
     if invalid(ctx, doc)? {
         return Ok(Some(Wait::Blocked(Block::Invalid)));
     }
-    match safety::check(ctx, doc)? {
+    match safety::check(ctx, doc, failed)? {
         Some(Unsafe::Problem { path, kind, detail }) => {
             ctx.ledger.set_pending(&path, kind, &detail, now)?;
             return Ok(Some(Wait::Blocked(Block::Other)));
@@ -159,7 +189,7 @@ fn one(ctx: &mut Ctx<'_>, doc: &RelPath, done: &mut Applied) -> anyhow::Result<O
             let detail = format!("writing the table: {error:#}");
             ctx.ledger
                 .set_pending(doc.as_str(), PendingKind::Unreadable, &detail, now)?;
-            Ok(Some(Wait::Blocked(Block::Other)))
+            Ok(Some(Wait::Blocked(Block::Failed)))
         }
     }
 }

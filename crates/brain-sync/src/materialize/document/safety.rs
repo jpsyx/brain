@@ -24,17 +24,22 @@ pub(super) enum Unsafe {
 }
 
 /// `None` when `doc` may be written: a regular file or nothing is there,
-/// reached through directories only.
-pub(super) fn check(ctx: &Ctx<'_>, doc: &RelPath) -> anyhow::Result<Option<Unsafe>> {
+/// reached through directories only. `failed`: the last write of `doc`
+/// failed and recorded the `unreadable` row at its path, which is then no
+/// reason to wait (M3 review): the write is tried again.
+pub(super) fn check(ctx: &Ctx<'_>, doc: &RelPath, failed: bool) -> anyhow::Result<Option<Unsafe>> {
     if let Some(problem) = observed(ctx, doc) {
         return Ok(Some(problem));
     }
     for path in std::iter::once(doc.as_str()).chain(ancestors(doc.as_str())) {
+        let ours = failed && path == doc.as_str();
         let kinds = ctx.ledger.pending_at(path)?;
-        if kinds
-            .iter()
-            .any(|kind| matches!(kind, PendingKind::Unsupported | PendingKind::Unreadable))
-        {
+        let wait = kinds.iter().any(|kind| match kind {
+            PendingKind::Unsupported => true,
+            PendingKind::Unreadable => !ours,
+            _ => false,
+        });
+        if wait {
             return Ok(Some(Unsafe::Wait));
         }
     }

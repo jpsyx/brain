@@ -869,6 +869,18 @@ those recorded inside `decide`. A store that is `Busy` keeps the step from
 settling until it is written; an invalid document waits for capture to clear
 its row; a guard-blocked one waits for the guard row to clear.
 
+*Retries* (M3 review). A write that fails (an I/O error, or the ledger
+failing inside `decide`) records an `unreadable` row at the document's path,
+`writing the table: <why>`, and is tried again on every pump: the path check
+does not wait on that row, since it is the write's own. The step settles
+with the row reported, as for a file whose install fails, and a successful
+write clears it. The engine cannot tell which adapters share a store lock,
+and each wait for a busy lock is bounded (30 s for Brain's): after the first
+`Busy` from `write`, the pump writes no other document that step. Those left
+over stay queued and keep the step unsettled, and documents whose store was
+busy last time are tried after the others, so a step waits at most one bound
+and one stuck store never holds back another's documents.
+
 **Crash safety.** A journal row means the write may have happened. Recovery
 (at open, and at the start of a step that finds rows) finishes it only when
 the file is provably the adapter's:
@@ -906,9 +918,11 @@ uppercases that field on write, standing in for a domain rule; `fill(field)`
 gives every row that field on write, empty where `decide` left it out,
 standing in for a table with fixed columns (`tests/table_columns.rs`).
 `tests/tables.rs`, `tests/table_rows.rs` and `tests/table_safety.rs` run two
-replicas with it on `data/table.txt`; `table_safety.rs` wraps it to answer
-`Busy`, to die after `decide`, to save the file between `decide` and the
-rename, and to record what `decide` returned.
+replicas with it on `data/table.txt`. `tests/support/wrapped.rs` wraps it
+with switches a test flips: answer `Busy`, fail a write, die after `decide`
+or after the rename, save the file between `decide` and the rename, count
+write calls, and record what `decide` returned (`table_safety.rs`,
+`table_columns.rs`, and `table_pumps.rs` for the pump's retries).
 
 ### Brain's task tables
 
