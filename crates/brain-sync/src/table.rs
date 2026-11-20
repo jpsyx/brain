@@ -1,0 +1,184 @@
+//! Documents (plan contract 5.9, design 4.2 and 4.6): files a
+//! [`TableAdapter`] claims.
+//!
+//! The engine sees a document as cells, never as a file: a table's cells are `Row` targets with `Value::Present` and `Field`
+//! targets with `Value::Text`; a metadata document's cells are `Meta`
+//! targets with `Value::Text`.
+//!
+//! This module holds the adapter contract and the pure rules over cells:
+//! the cell diff capture records, and the cells a document's candidates
+//! want on disk (contract 5.3, "Rows").
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use crate::model::{RelPath, Target, Value};
+use crate::register::{Candidate, winner};
+
+/// A document's content: one value per target.
+pub type Cells = BTreeMap<Target, Value>;
+
+/// What a document's history knows, for an adapter's domain rules.
+pub trait TableHistory {
+    /// Every text value ever known for this field name in the document,
+    /// across all replicas.
+    fn texts(&self, field: &str) -> Vec<String>;
+}
+
+/// Why an adapter could not read or write a document.
+#[derive(Debug)]
+pub enum TableError {
+    /// The file does not parse. It is reported and never overwritten.
+    Invalid(String),
+    /// The store's lock is held elsewhere. Tried again later.
+    Busy,
+    Io(std::io::Error),
+}
+
+impl fmt::Display for TableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(why) => write!(f, "the table is invalid: {why}"),
+            Self::Busy => f.write_str("the table's store is busy"),
+            Self::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for TableError {}
+
+/// Reads and writes one kind of document.
+pub trait TableAdapter: Send {
+    fn claims(&self, path: &RelPath) -> bool;
+    /// `None` when the file does not exist.
+    fn read(&self, root: &Path, path: &RelPath) -> Result<Option<Cells>, TableError>;
+    /// Under the store's own lock: read the current cells, call `decide` with
+    /// them, write what it returns, apply the store's domain rules, and
+    /// return the cells as finally written. Writing an empty map removes the
+    /// file. The write is atomic: on an error the file is as it was.
+    fn write(
+        &self,
+        root: &Path,
+        path: &RelPath,
+        history: &dyn TableHistory,
+        decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>,
+    ) -> Result<Cells, TableError>;
+}
+
+/// The adapter that claims `path`, if any.
+pub(crate) fn adapter_for<'a>(
+    adapters: &'a [Box<dyn TableAdapter>],
+    path: &RelPath,
+) -> Option<&'a dyn TableAdapter> {
+    adapters
+        .iter()
+        .find(|adapter| adapter.claims(path))
+        .map(AsRef::as_ref)
+}
+
+/// The `Row` target a `Field` belongs to.
+pub(crate) fn row_of(target: &Target) -> Option<Target> {
+    match target {
+        Target::Field { table, row, .. } => Some(Target::Row {
+            table: table.clone(),
+            row: row.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// True when `field` is a `Field` of the row `row`.
+pub(crate) fn in_row(field: &Target, row: &Target) -> bool {
+    row_of(field).as_ref() == Some(row)
+}
+
+/// The changes from the cells last known on disk (`disk`, which may hold
+/// `Deleted` values) to `current`: each cell that is new or has another
+/// value, and each cell that is gone as `Deleted`, except a `Field` whose
+/// row is gone too, which emits nothing (the row's tombstone covers it).
+pub(crate) fn diff(disk: &Cells, current: &Cells) -> Vec<(Target, Value)> {
+    let targets: BTreeSet<&Target> = disk.keys().chain(current.keys()).collect();
+    let mut out = Vec::new();
+    for target in targets {
+        let now = current.get(target).unwrap_or(&Value::Deleted);
+        if disk.get(target).unwrap_or(&Value::Deleted) == now {
+            continue;
+        }
+        let row_gone = row_of(target).is_some_and(|row| !current.contains_key(&row));
+        if *now == Value::Deleted && row_gone {
+            continue;
+        }
+        out.push((target.clone(), now.clone()));
+    }
+    out
+}
+
+/// The cells of `disk` that are on disk: not `Deleted`, and for a `Field`,
+/// in a row that is present.
+pub(crate) fn on_disk(disk: &Cells) -> Cells {
+    disk.iter()
+        .filter(|(target, value)| {
+            **value != Value::Deleted
+                && row_of(target).is_none_or(|row| disk.get(&row) == Some(&Value::Present))
+        })
+        .map(|(target, value)| (target.clone(), value.clone()))
+        .collect()
+}
+
+/// The cells a document's candidates want on disk (contract 5.3, "Rows"):
+/// a visible row's `Row: Present` and each of its fields whose winner is
+/// `Text`, and each `Meta` key whose winner is `Text`.
+pub(crate) fn desired(candidates: &BTreeMap<Target, Vec<Candidate>>) -> Cells {
+    let visible = visible_rows(candidates);
+    let mut out = Cells::new();
+    for row in &visible {
+        out.insert(row.clone(), Value::Present);
+    }
+    for (target, held) in candidates {
+        let Some(best) = winner(held) else {
+            continue;
+        };
+        let Value::Text(_) = best.value else {
+            continue;
+        };
+        let wanted = match target {
+            Target::Field { .. } => row_of(target).is_some_and(|row| visible.contains(&row)),
+            Target::Meta { .. } => true,
+            Target::File(_) | Target::Row { .. } => false,
+        };
+        if wanted {
+            out.insert(target.clone(), best.value.clone());
+        }
+    }
+    out
+}
+
+/// The rows of `candidates` that are visible: the `Row` winner is
+/// `Present`, or it is `Deleted` and some field of the row has a winner
+/// whose `at` is later than the deletion's.
+pub(crate) fn visible_rows(candidates: &BTreeMap<Target, Vec<Candidate>>) -> BTreeSet<Target> {
+    // The newest field winner of each row.
+    let mut newest_field: BTreeMap<Target, i64> = BTreeMap::new();
+    for (target, held) in candidates {
+        if let (Some(row), Some(best)) = (row_of(target), winner(held)) {
+            let at = newest_field.entry(row).or_insert(best.at);
+            *at = (*at).max(best.at);
+        }
+    }
+    candidates
+        .iter()
+        .filter(|(target, _)| matches!(target, Target::Row { .. }))
+        .filter(|(target, held)| {
+            winner(held).is_some_and(|best| match best.value {
+                Value::Present => true,
+                Value::Deleted => newest_field.get(*target).is_some_and(|at| *at > best.at),
+                Value::Text(_) | Value::Blob { .. } => false,
+            })
+        })
+        .map(|(target, _)| target.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

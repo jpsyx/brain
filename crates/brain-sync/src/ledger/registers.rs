@@ -15,7 +15,7 @@ use crate::register::Candidate;
 /// The meta key holding the newest dirty mark given.
 const MARK: &str = "mark";
 
-const CANDIDATES: &str = "SELECT c.target, m.rev, m.replica, m.at, m.value
+pub(super) const CANDIDATES: &str = "SELECT c.target, m.rev, m.replica, m.at, m.value
      FROM candidates c JOIN mutations m ON m.target = c.target AND m.rev = c.rev";
 
 impl Ledger {
@@ -114,7 +114,7 @@ impl Ledger {
     }
 }
 
-fn shown_in(conn: &Connection, key: &str) -> rusqlite::Result<BTreeSet<RevisionId>> {
+pub(super) fn shown_in(conn: &Connection, key: &str) -> rusqlite::Result<BTreeSet<RevisionId>> {
     let mut statement = conn.prepare_cached("SELECT rev FROM shown WHERE target = ?1")?;
     let rows = statement.query_map([key], |row| row.get(0))?;
     rows.collect()
@@ -162,7 +162,7 @@ fn doc(target: &Target) -> Option<&str> {
     target.doc().map(RelPath::as_str)
 }
 
-fn read_candidate(row: &Row<'_>) -> rusqlite::Result<(Target, Candidate)> {
+pub(super) fn read_candidate(row: &Row<'_>) -> rusqlite::Result<(Target, Candidate)> {
     let target = parse_target(&row.get::<_, String>(0)?)?;
     let candidate = Candidate {
         rev: row.get(1)?,

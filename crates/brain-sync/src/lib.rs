@@ -16,6 +16,7 @@ pub mod register;
 pub mod remote;
 mod resolve;
 mod staging;
+pub mod table;
 pub mod testing;
 mod transfer;
 

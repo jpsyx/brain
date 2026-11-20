@@ -21,9 +21,13 @@
 //! files marked dirty since it last looked, and a step looks again only at
 //! plans whose download arrived, plans that fit a free download slot, and at
 //! most [`BUDGET`] others (see `queue`).
+//!
+//! Documents (M3.2) are not installed: each one whose desired cells differ
+//! from its cells on disk is written through its adapter (see `document`).
 
 mod cases;
 mod check;
+mod document;
 mod exchange;
 mod fetch;
 mod install;
@@ -41,6 +45,7 @@ use crate::resolve::Plan;
 use crate::staging;
 use crate::testing::Crashed;
 use check::{Check, check, staged};
+use document::Documents;
 use fetch::Fetcher;
 use install::{Install, Outcome};
 use queue::{Queue, State, resolved};
@@ -67,6 +72,7 @@ const BUDGET: usize = 1_000;
 pub(crate) struct Materializer {
     queue: Queue,
     fetch: Fetcher,
+    docs: Documents,
     /// Plans of the last pump left waiting: their download could not start
     /// (its slot was busy, the blob waits after a failed download, or a
     /// discover cycle runs), or the budget ran out before they were checked.
@@ -97,9 +103,10 @@ struct Pass {
 }
 
 impl Materializer {
-    /// No download runs and no plan waits for one.
-    pub const fn idle(&self) -> bool {
-        self.fetch.idle() && self.waiting == 0
+    /// No download runs, no plan waits for one, and no document waits for
+    /// its store.
+    pub fn idle(&self) -> bool {
+        self.fetch.idle() && self.waiting == 0 && self.docs.waiting() == 0
     }
 
     /// A discover cycle starts: parked blobs and blocked plans are tried
@@ -109,9 +116,12 @@ impl Materializer {
         self.queue.recheck_blocked();
     }
 
-    /// Resolves the files marked dirty since the last call.
+    /// Resolves the files marked dirty since the last call, and queues the
+    /// documents with a target marked since then.
     pub fn refresh(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
-        self.queue.refresh(ctx)
+        let docs = self.queue.refresh(ctx)?;
+        self.docs.add(docs);
+        Ok(())
     }
 
     /// Harvests finished downloads, and when `install` is set installs every
@@ -172,6 +182,7 @@ impl Materializer {
         }
         self.queue.resume_at(resume);
         self.install(ctx, &mut pass)?;
+        self.docs.pump(ctx, &mut pass.done)?;
         self.fetch.start(ctx)?;
         self.queue.harvested(&[], |digest| self.fetch.carries(digest));
         Ok(pass.done)

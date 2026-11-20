@@ -1,6 +1,7 @@
 //! Test support shared by the crate's unit tests and its integration tests.
 
 pub mod clock;
+pub mod line_table;
 pub mod memory;
 pub mod oracle;
 pub mod rng;
@@ -14,6 +15,7 @@ use std::sync::atomic::AtomicUsize;
 use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Target, Value, seal};
 
 pub use clock::ManualClock;
+pub use line_table::LineTable;
 pub use memory::{Counts, MemoryRemote};
 pub use rng::Rng;
 
@@ -49,10 +51,13 @@ pub enum CrashPoint {
     AfterSwap,
     /// Install: the ledger committed, the displaced file is still there.
     AfterApplyCommit,
+    /// Document write (M3.2): the adapter wrote the file, the ledger does
+    /// not know it yet. Not in [`CrashPoint::ALL`]: only a document meets it.
+    AfterTableWrite,
 }
 
 impl CrashPoint {
-    /// Every point, in the order a change meets them on its way from one
+    /// Every point a file change meets, in order, on its way from one
     /// replica to another.
     pub const ALL: [Self; 11] = [
         Self::AfterStage,

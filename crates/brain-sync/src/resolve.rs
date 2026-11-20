@@ -7,6 +7,10 @@
 //! writing. A target resolved without an install drops the rows only an
 //! install would have cleared; capture's own rows are settled by its next
 //! pass.
+//!
+//! A document (M3.2) is resolved as a whole: it needs a write when the cells
+//! its candidates want differ from its cells on disk. When they agree, its
+//! dirty targets show what disk holds and are clean.
 
 use std::path::Path;
 
@@ -14,6 +18,7 @@ use crate::capture::{CAPTURE_KINDS, Observed, Policy, observe};
 use crate::ledger::{Ledger, PendingKind};
 use crate::model::{RelPath, Target, Value};
 use crate::register::{Candidate, winner};
+use crate::table::{desired, on_disk};
 
 /// The rows only materialize writes and only an install clears.
 const INSTALL_ONLY: [PendingKind; 3] = [
@@ -31,10 +36,19 @@ pub(crate) struct Plan {
     pub mtime_ms: Option<i64>,
 }
 
+/// True when the document at `doc` needs a guarded write. When it does
+/// not, its dirty targets are settled.
+pub(crate) fn document(ledger: &mut Ledger, doc: &RelPath) -> anyhow::Result<bool> {
+    if desired(&ledger.doc_candidates(doc)?) != on_disk(&ledger.doc_disk(doc)?) {
+        return Ok(true);
+    }
+    ledger.settle_document(doc)?;
+    Ok(false)
+}
+
 /// Resolves one file target. `None` when it needs no install: it has no
 /// winner, its winner is already on disk, or the policy skips it; each of
-/// these clears its dirty mark. Other target kinds stay dirty for the table
-/// adapters of M3.
+/// these clears its dirty mark. Documents are resolved by [`document`].
 pub(crate) fn one(
     ledger: &mut Ledger,
     root: &Path,

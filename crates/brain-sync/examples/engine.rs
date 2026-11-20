@@ -104,7 +104,7 @@ fn open(args: &Args) -> anyhow::Result<Engine> {
         max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: DEFAULT_LARGE_THRESHOLD,
     };
-    Engine::open(config, Box::new(daemon), Box::new(SystemClock))
+    Engine::open(config, Box::new(daemon), Vec::new(), Box::new(SystemClock))
 }
 
 /// One line for a step that did something, or `None`.

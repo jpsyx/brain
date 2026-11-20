@@ -145,6 +145,7 @@ Version 2 (M2.1) adds:
 | --- | --- |
 | `pending` | Problems the engine reports instead of failing, keyed by `(path, kind)` with a detail and `since`, the time the problem was first reported. See "Pending rows". |
 | `applies` | The journal of in-flight file replacements, used by the guarded exchange of M2.4. Version 3 adds the step-2 fingerprint (`prior_size`, `prior_mtime_ns`, `prior_inode`, `prior_sha256`) |
+| `documents` | Version 6 (M3.2): the journal of guarded document writes in flight: the path, the desired cells as JSON, the file's fingerprint before the write (`prior_size`, `prior_mtime_ns`, `prior_inode`, NULL when absent) and when it started. See "Documents and adapters" |
 
 Version 4 (M2 review) adds the indexes `entries_sha256` on `entries(sha256)`,
 for re-staging a lost blob from a workspace file with that content, and
@@ -587,16 +588,19 @@ empty".
   `unreadable` row for `.` and ends, and the step goes on. A reconcile finds
   this through its walk; a hinted pass lists the root first. The row clears on
   the next pass that lists the root.
-- **Entities.** An entity is a `File` target (and from M3 a `Row` target).
-  `live` is the number of files whose `disk` value is not `Deleted`, counted
-  before the pass, and only when the pass looks at more than ten missing
-  paths. `deletes` is the number of tombstones the pass would record.
+- **Entities.** An entity is a `File` target or a `Row` target (M3.2).
+  `live` is the number of files whose `disk` value is not `Deleted` plus the
+  rows whose `disk` value is `Present`, counted only when the pass would
+  record more than ten tombstones. `deletes` is the number of file and row
+  tombstones the pass would record; field and `Meta` deletions are not
+  counted and never held.
 - **The guard.** The pass records its tombstones when `deletes <= 10`, or
   `deletes * 100 <= live * max_delete_percent`, or `Work::confirm_deletes` is
   set. Otherwise it records none of them, still records every other mutation,
   and writes one `delete_guard` row for `.` whose detail is the count. The
   held paths keep their entries and `disk` values, so the next reconcile finds
-  them again.
+  them again. A document with a held row tombstone keeps its old entry for
+  the same reason.
 - **Clearing.** A reconcile pass that holds nothing back (it recorded the
   tombstones, or found nothing to delete) clears the row. A hinted pass sees
   only its hints, so it can set the row but never clears it.
@@ -608,7 +612,10 @@ empty".
   newer than that unconfirmed absence, so a remote edit re-creates the file
   and a remote deletion is recorded as agreeing with it. Without this, a
   hinted pass recorded the held deletion with `at` set to the detection time,
-  which beat any older edit made elsewhere and deleted it everywhere.
+  which beat any older edit made elsewhere and deleted it everywhere. A
+  hinted pass holds a document's row tombstones the same way, and a guarded
+  document write that would record a row tombstone the guard holds is not
+  made (see "Documents and adapters").
 - **Exempt.** A path the policy skips, and a missing file whose last known
   `disk` value is larger than `max_size`, is never tombstoned.
 
@@ -624,6 +631,7 @@ that is reported again keeps its `since`.
 | `unreadable` | Capture, materialize | Listing a directory, `lstat`, opening or reading a file failed; an install, or the recovery of an interrupted one, failed | Capture reads the path cleanly, or materialize installs it |
 | `changing` | Capture | The file changed while it was read | The next clean capture of the path |
 | `unsupported` | Capture, materialize, open | A symbolic link or special file at the path or an ancestor, a name that is not UTF-8, a name that differs from another only by case, something in a winner's way; for `.`, refused exclude patterns | As `unreadable`; `.` when the engine opens with valid patterns |
+| `invalid_table` | Capture, materialize | A document's adapter says the file does not parse, or a required table is missing (M3.2). The document is never written while the row is open | Capture reads the document cleanly |
 | `missing_object` | Materialize | The winner's blob is absent from the remote, or three downloads in a row did not match its digest; tried again on each discover cycle | Materialize installs the path, or resolve settles it without an install |
 | `unreadable_revision` | Discover | At `<stream>:<seq>`: a revision of a target or value kind this engine does not know; the cursor moved past it. At `<stream>`: a segment line that is `Malformed` or `Mismatch`, a gap, or a head that does not parse or went back; the stream stops for the cycle | `<stream>`: a cycle that consumes the stream. `<stream>:<seq>`: never, today |
 | `no_exchange` | Materialize | The filesystem cannot swap or create without replacing atomically, so the file was not installed | As `missing_object` |
@@ -644,7 +652,8 @@ A reconcile pass replaces every capture-kind row except `.`'s with what it
 found; a hinted pass clears the rows of the paths it found clean. Problems
 never stop a step or keep `run_until_settled` from settling: a target with a
 row stays dirty and is retried cheaply on each step, and a stream with a row
-is read again on each discover cycle. `invalid_table` arrives with M3.
+is read again on each discover cycle. `invalid_table` is a capture kind, so a
+reconcile replaces it like the others.
 
 ### Crash recovery
 
@@ -652,7 +661,7 @@ Design 4.11: a crash at any point loses nothing and repeats nothing. What a
 step has committed to the ledger is the truth; everything else is redone.
 
 When the engine opens it first recovers the apply journal (see "Installing a
-file"), then clears what a dead process left (`src/engine/sweep.rs`):
+file") and the document journal (see "Documents and adapters"), then clears what a dead process left (`src/engine/sweep.rs`):
 
 - Every file in `<state>/outgoing/`, `<state>/incoming/` and
   `<staging>/incoming/`. No ledger row refers to them: a placed segment is
@@ -688,6 +697,7 @@ the ledger records it.
 | `AfterSegmentInsert` | Discover: a segment and its cursor are committed, its file is still in `incoming/` |
 | `AfterBlobGet` | Materialize: a download is done, not verified or staged |
 | `AfterApplyJournal`, `AfterSwap`, `AfterApplyCommit` | Install, see "Installing a file" |
+| `AfterTableWrite` | Document write: the adapter wrote the file, the ledger does not know it yet. Not in `CrashPoint::ALL`, which lists the points a file meets; `tests/tables.rs` covers it |
 
 `tests/recovery.rs` crashes at every point (`CrashPoint::ALL`), reopens and
 settles both replicas: the trees agree, every stream's sequences run from 1
@@ -724,6 +734,113 @@ HOME="$SCRATCH" XDG_CONFIG_HOME="$SCRATCH/config" \
 The recovery test builds the example itself, with the cargo that built the
 tests, so `cargo test -p brain-sync --test recovery` works alone.
 
+## Documents and adapters
+
+Code: `crates/brain-sync/src/table.rs` (contract and pure rules),
+`src/capture/document.rs`, `src/materialize/document/`, `src/ledger/documents.rs`.
+Plan unit M3.2, contracts 5.3 and 5.9, design 4.2 and 4.6.
+
+**Claims.** `Engine::open` takes `Vec<Box<dyn TableAdapter>>`. A path an
+adapter claims is a document: it is never a `File` target and no blob of it
+is uploaded. Claims are tested before excludes and size limits, so an
+exclude or `max_size` never hides a claimed file. The reconcile walk does not
+descend into an excluded directory, so a document there is found only when
+hinted or already known in `disk`. A full pass also looks at every document
+with a cell on disk, so a removed document is noticed.
+
+A document is cells (`Cells = BTreeMap<Target, Value>`). A table's cells are
+`Row` targets with `Present` and `Field` targets with `Text`; a metadata
+document's cells are `Meta` targets with `Text`.
+
+**Capture of a document.**
+
+1. Stat gate through `entries`. Changed: the file's bytes are hashed in place
+   (nothing is staged). Same digest as the entry: only the stat fields change.
+2. `adapter.read`: `Ok(None)` (absent) is no cells; `Invalid` is an
+   `invalid_table` row and nothing is recorded; `Busy` hints the path again;
+   an I/O error is an `unreadable` row. The read must be stable (the file's
+   fingerprint before the hash equals the one after the read), or the path is
+   `changing`.
+3. The cell diff against the document's cells in `disk` (`table::diff`):
+   a cell that is new or has another value becomes a mutation with that value;
+   a cell that is gone becomes `Deleted`, except a `Field` whose row is gone
+   from the file too, which emits nothing (the row's tombstone covers it, and
+   a field left over from an earlier row deletion is not deleted again).
+4. A changed cell equal to its target's winner is adopted, as for files.
+   Every other one observes its target's `shown` set, with
+   `at = clamp_at(file mtime, newest shown at, now)`; a removed document uses
+   the detection time. A **row tombstone** also observes the `shown` sets of
+   the row's fields on disk and is clamped above them: a deletion is later
+   than every field value it saw, and an edit it never saw can be told apart
+   (see "Conflicts", rows).
+5. The document's entry is stored once all its mutations are recorded, and
+   not at all while a row tombstone is held, so the next pass finds it again.
+
+**The row rule** (contract 5.3, `table::desired`). A row is visible when its
+`Row` winner is `Present`, or when it is `Deleted` and some field of the row
+has a winner whose `at` is later than the deletion's. The desired cells of a
+document are each visible row's `Row: Present` and its fields whose winner is
+`Text`, and each `Meta` key whose winner is `Text`. A hidden row's fields are
+not written. A document needs a write when its desired cells differ from its
+cells on disk (`disk` without `Deleted` values, and without fields of rows
+that are not present). When they agree, each dirty target of the document
+shows every candidate whose value its `disk` value is, and the document is
+clean.
+
+**The guarded write** (`materialize/document/`). Materialize queues every
+document with a newly dirty target and, when it needs a write, is not
+protected and has no `invalid_table` row, calls `adapter.write`. Under the
+adapter's own store lock:
+
+1. `decide(current)` diffs the cells the adapter just read against `disk`
+   and records the differences as local revisions, exactly as capture would,
+   so a save made since capture last looked is captured first (R4). If those
+   include row tombstones the delete guard holds, or the guard row is open,
+   the write is not made and the document is hinted for capture. Otherwise
+   it recomputes the desired cells, journals them in `documents` with the
+   file's fingerprint, and returns them.
+2. The adapter writes atomically, applies its domain rules and returns the
+   cells as written. Writing an empty map removes the file.
+3. Each written cell that differs from what `decide` returned is an edit of
+   the domain rules: a local mutation that observes every candidate of its
+   target, with `at = clamp_at(now, newest candidate at, now)`. In one
+   transaction (`Ledger::finish_document`): every target of the document on
+   disk or written gets `disk` the written value (`Deleted` when absent) and
+   `shown` every candidate; the domain edits are recorded; the entry is
+   refreshed from a stable read of the file that finds exactly the written
+   cells (otherwise the entry is removed and capture looks again); no target
+   of the document stays dirty; the journal row is gone. The path is
+   reported as applied.
+
+The engine makes no network call and holds no lock of its own while the
+adapter holds its lock. `TableHistory::texts(field)` returns every `Text`
+value any known mutation of the document holds for that field name, plus
+those recorded inside `decide`. A store that is `Busy` keeps the step from
+settling until it is written; an invalid document waits for capture to clear
+its row; a guard-blocked one waits for the guard row to clear.
+
+**Crash safety.** A journal row means the write may have happened. Recovery
+(at open, and at the start of a step that finds rows) compares the file's
+fingerprint with the journaled one: unchanged (or still absent) means the
+adapter did not write, and the row is dropped; the document stays dirty and
+is written again. Changed means it did: the adapter reads the file and step 3
+runs with the journaled desired cells, so the domain rules' edits observe
+what they were made on. An edit a person makes between a crash and the next
+open is taken as a domain edit; this is the one case the journal cannot tell
+apart. Every later write captures the file first in `decide`, so nothing on
+disk is overwritten unrecorded.
+
+**Test adapter.** `testing::LineTable::new(path)` claims one path. Its file
+has one cell per line, `row<TAB>field<TAB>value`, and `row<TAB><TAB>` for the
+row itself; any other line, an empty row name or a repeated cell makes it
+invalid. Writing keeps the order of existing lines and appends new cells
+sorted by row and field, through a `.brain-sync-<uuid>.tmp` sibling and a
+rename, and returns without touching the file when `decide` returns the
+current cells. `required()` makes an absent file invalid; `uppercase(field)`
+uppercases that field on write, standing in for a domain rule.
+`tests/tables.rs` and `tests/table_rows.rs` run two replicas with it on
+`data/table.txt`.
+
 ## Conflicts
 
 A target is in conflict while its candidates hold two or more distinct values
@@ -748,6 +865,17 @@ never waits to upload it.
 
 The ledger finds conflicted targets with one grouped query over `candidates`
 and reads the candidates of those targets only.
+
+**Rows** (M3.2). A `Row` is also in conflict while its winner is `Deleted`
+and a field of the row has a `Text` winner that is not later than the
+deletion and that no `Row` mutation observed: an edit the deleting replica
+never saw. Each such edit's revision is listed as a loser with the value
+`Present`. Restoring it records `Row: Present` observing every `Row`
+candidate and every listed loser, so the row comes back with its fields'
+winners. Dismissing records `Deleted` observing the same, so the row stays
+deleted and the conflict closes everywhere. An edit later than the deletion
+keeps the row visible by the row rule and is no conflict. These rows are
+found from the documents with a `Deleted` row candidate.
 
 ## Running the tests
 

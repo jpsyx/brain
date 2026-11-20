@@ -5,7 +5,7 @@
 //! has room, or a plan is new, hinted or blocked (those within a budget,
 //! round-robin).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use crate::engine::Ctx;
@@ -41,11 +41,14 @@ pub(super) struct Queue {
 impl Queue {
     /// Resolves the dirty files marked since the last refresh: each becomes
     /// a plan to check, or leaves the queue when it needs no install.
-    pub fn refresh(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
+    /// Returns the documents with a target marked since then.
+    pub fn refresh(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<BTreeSet<RelPath>> {
         let (targets, newest) = ctx.ledger.dirty_since(self.mark.unwrap_or(-1))?;
         self.mark = Some(newest);
+        let mut docs = BTreeSet::new();
         for target in targets {
             let Target::File(path) = target else {
+                docs.extend(target.doc().cloned());
                 continue;
             };
             match resolved(ctx, &path)? {
@@ -57,7 +60,7 @@ impl Queue {
                 }
             }
         }
-        Ok(())
+        Ok(docs)
     }
 
     pub fn set(&mut self, plan: Plan, state: State) {

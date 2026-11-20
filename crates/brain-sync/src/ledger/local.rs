@@ -154,14 +154,14 @@ pub(super) fn materialize_in(
     Ok(())
 }
 
-fn set_entry(conn: &Connection, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {
+pub(super) fn set_entry(conn: &Connection, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {
     entry.map_or_else(
         || entries::remove(conn, path),
         |entry| entries::put(conn, path, entry),
     )
 }
 
-fn set_disk(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
+pub(super) fn set_disk(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO disk (target, doc, value) VALUES (?1, ?2, ?3)",
         params![
@@ -174,7 +174,7 @@ fn set_disk(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result
 }
 
 /// Adds every candidate of `target` whose value is `value` to its shown set.
-fn show_matching(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
+pub(super) fn show_matching(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO shown (target, rev)
          SELECT c.target, c.rev FROM candidates c

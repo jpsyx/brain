@@ -20,9 +20,14 @@ use crate::model::Value;
 use crate::publish::remove_if_present;
 use crate::testing::Crashed;
 
-/// Recovers every journal row. A row that cannot be recovered stays, and
-/// its path gets an `unreadable` row.
+/// Recovers every journal row, then every journaled document write. A row
+/// that cannot be recovered stays, and its path gets an `unreadable` row.
 pub(crate) fn recover(ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
+    install_rows(ctx)?;
+    super::document::recover(ctx)
+}
+
+fn install_rows(ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
     for apply in ctx.ledger.applies()? {
         if let Err(error) = recover_one(ctx, &apply) {
             if error.is::<Crashed>() {

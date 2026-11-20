@@ -60,7 +60,8 @@ const fn on_the_writer(point: CrashPoint) -> bool {
         | CrashPoint::AfterBlobGet
         | CrashPoint::AfterApplyJournal
         | CrashPoint::AfterSwap
-        | CrashPoint::AfterApplyCommit => false,
+        | CrashPoint::AfterApplyCommit
+        | CrashPoint::AfterTableWrite => false,
     }
 }
 

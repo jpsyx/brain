@@ -1,5 +1,6 @@
 //! Ledger identity, schema, registers and stores (plan contracts 5.3, 5.4).
 
+mod documents;
 mod identity;
 mod placement;
 mod registers;

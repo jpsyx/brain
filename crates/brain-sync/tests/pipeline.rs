@@ -275,6 +275,7 @@ fn open_refuses_a_staging_directory_on_another_device() {
     let opened = Engine::open(
         config,
         Box::new(MemoryRemote::new()),
+        Vec::new(),
         Box::new(brain_sync::testing::ManualClock::new(0)),
     );
     let error = opened.err().expect("a staging directory on another device");

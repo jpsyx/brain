@@ -37,8 +37,14 @@ impl Walk {
     }
 }
 
-/// Walks `root`. A root that cannot be listed is `Err` with the reason.
-pub(crate) fn walk(root: &Path, policy: &Policy) -> Result<Walk, String> {
+/// Walks `root`. A file `claims` accepts is a document: the policy's
+/// excludes and size limit do not apply to it. A root that cannot be listed
+/// is `Err` with the reason.
+pub(crate) fn walk(
+    root: &Path,
+    policy: &Policy,
+    claims: &dyn Fn(&RelPath) -> bool,
+) -> Result<Walk, String> {
     let mut out = Walk::default();
     let mut pending = vec![String::new()];
     while let Some(prefix) = pending.pop() {
@@ -101,7 +107,8 @@ pub(crate) fn walk(root: &Path, policy: &Policy) -> Result<Walk, String> {
                     continue;
                 }
             };
-            if policy.skips(&path, kind.is_dir()) {
+            let claimed = !kind.is_dir() && claims(&path);
+            if !claimed && policy.skips(&path, kind.is_dir()) {
                 continue;
             }
             if colliding.contains(&name) {
@@ -114,7 +121,7 @@ pub(crate) fn walk(root: &Path, policy: &Policy) -> Result<Walk, String> {
                 pending.push(format!("{text}/"));
             } else if kind.is_file() {
                 match entry.metadata() {
-                    Ok(meta) if policy.too_large(meta.len()) => {}
+                    Ok(meta) if !claimed && policy.too_large(meta.len()) => {}
                     Ok(meta) => {
                         out.files.insert(path, meta);
                     }
@@ -164,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_skips_staging_brain_names_and_excludes_and_reports_links() {
+    fn the_walk_skips_staging_brain_names_and_unclaimed_excludes_and_reports_links() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for path in [
@@ -180,9 +187,13 @@ mod tests {
             fs::write(full, "x").unwrap();
         }
         symlink(root.join("deep"), root.join("link")).unwrap();
-        let walk = walk(root, &policy(root)).unwrap();
+        let walk = walk(root, &policy(root), &|path| path.as_str() == "deep/c.tmp").unwrap();
         let found: Vec<&str> = walk.files.keys().map(RelPath::as_str).collect();
-        assert_eq!(found, vec!["a.md", "deep/b.md"]);
+        assert_eq!(
+            found,
+            vec!["a.md", "deep/b.md", "deep/c.tmp"],
+            "a claimed path is walked"
+        );
         let problems: Vec<&(String, PendingKind)> = walk.problems.keys().collect();
         assert_eq!(
             problems,

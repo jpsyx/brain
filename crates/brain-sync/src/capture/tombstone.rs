@@ -1,15 +1,14 @@
 //! Unknown is not empty (design 4.5, plan unit M2.2): a root capture cannot
 //! list emits no tombstones, and a pass that would tombstone too much of the
-//! workspace holds its tombstones back until a step confirms them.
+//! workspace holds its tombstones back until a step confirms them. Files
+//! and table rows are the entities it counts (M3.2).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use super::path::Observed;
 use crate::engine::Ctx;
 use crate::ledger::{Ledger, PendingKind};
-use crate::model::{RelPath, Target, Value};
+use crate::model::{Mutation, RelPath, Target, Value};
 
 /// A pass that tombstones this many entities or fewer is never held back
 /// (C17).
@@ -26,43 +25,22 @@ pub(crate) struct DeleteGuard {
     pub confirmed: bool,
 }
 
-/// The guard as one pass applies it, with the live count taken before the
-/// pass.
-#[derive(Debug)]
-pub(crate) struct Limit {
-    max_percent: u8,
-    /// `None` when the pass cannot be held back: it was confirmed, or it
-    /// looks at too few missing paths to delete more than ten.
-    live: Option<usize>,
-}
-
 impl DeleteGuard {
-    /// Counts the live files when this pass could need them.
-    pub fn limit(
-        self,
-        ctx: &Ctx<'_>,
-        observed: &BTreeMap<RelPath, Observed>,
-    ) -> anyhow::Result<Limit> {
-        let missing = observed.values().filter(|seen| seen.is_gone()).count();
-        let live = if self.confirmed || missing <= ALWAYS_ALLOWED {
-            None
-        } else {
-            Some(ctx.ledger.disk_files()?.len())
-        };
-        Ok(Limit {
-            max_percent: self.max_percent,
-            live,
-        })
+    /// True when a pass that would record `deletes` tombstones of files and
+    /// rows must hold them back. The live count is taken only when needed.
+    pub fn holds(self, deletes: usize, ledger: &Ledger) -> anyhow::Result<bool> {
+        if self.confirmed || deletes <= ALWAYS_ALLOWED {
+            return Ok(false);
+        }
+        Ok(!allows(deletes, ledger.live_entities()?, self.max_percent))
     }
 }
 
-impl Limit {
-    /// True when a pass that would record `deletes` tombstones must hold
-    /// them back.
-    pub fn holds(&self, deletes: usize) -> bool {
-        self.live
-            .is_some_and(|live| !allows(deletes, live, self.max_percent))
-    }
+/// True when `mutation` tombstones an entity the guard counts: a file or a
+/// row (M3.2).
+pub(crate) fn entity(mutation: &Mutation) -> bool {
+    mutation.value == Value::Deleted
+        && matches!(mutation.target, Target::File(_) | Target::Row { .. })
 }
 
 /// The guard rule: ten or fewer, or at most `max_percent` of `live`.

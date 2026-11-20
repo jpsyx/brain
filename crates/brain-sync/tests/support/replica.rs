@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
 use brain_sync::remote::{JobState, Remote};
+use brain_sync::table::TableAdapter;
 use brain_sync::testing::{ManualClock, MemoryRemote};
 use brain_sync::{Engine, EngineConfig, StepReport, Work, WorkspaceId};
 
@@ -21,11 +23,22 @@ pub const NOW_MS: i64 = 1_800_000_000_000;
 /// A modification time for test files.
 pub const T0: i64 = 1_763_500_000_000;
 
+/// Makes the table adapters a replica's engine opens with, each time it
+/// opens.
+pub type Tables = Arc<dyn Fn() -> Vec<Box<dyn TableAdapter>> + Send + Sync>;
+
 pub struct Replica {
     pub dir: tempfile::TempDir,
     pub engine: Engine,
     pub clock: ManualClock,
     config: EngineConfig,
+    tables: Tables,
+}
+
+/// No table adapters.
+#[must_use]
+pub fn no_tables() -> Tables {
+    Arc::new(Vec::new)
 }
 
 /// A fixed workspace id.
@@ -65,26 +78,52 @@ impl Replica {
         hardware: &str,
         edit: impl FnOnce(&mut EngineConfig),
     ) -> Self {
+        Self::build(remote, workspace, hardware, edit, no_tables())
+    }
+
+    /// A replica whose engine opens with the adapters `tables` makes.
+    pub fn with_tables(
+        remote: Box<dyn Remote>,
+        workspace: WorkspaceId,
+        hardware: &str,
+        tables: Tables,
+    ) -> Self {
+        Self::build(remote, workspace, hardware, |_| {}, tables)
+    }
+
+    fn build(
+        remote: Box<dyn Remote>,
+        workspace: WorkspaceId,
+        hardware: &str,
+        edit: impl FnOnce(&mut EngineConfig),
+        tables: Tables,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("a replica directory");
         let mut config = config(dir.path(), workspace, hardware);
         edit(&mut config);
         fs::create_dir_all(&config.root).expect("create the workspace root");
         let clock = ManualClock::new(NOW_MS);
-        let engine =
-            Engine::open(config.clone(), remote, Box::new(clock.clone())).expect("open the engine");
+        let engine = Engine::open(config.clone(), remote, tables(), Box::new(clock.clone()))
+            .expect("open the engine");
         Self {
             dir,
             engine,
             clock,
             config,
+            tables,
         }
     }
 
     /// Drops the engine and opens a new one on the same directories, as a
     /// restart would.
     pub fn reopen(&mut self, remote: Box<dyn Remote>) {
-        self.engine = Engine::open(self.config.clone(), remote, Box::new(self.clock.clone()))
-            .expect("reopen the engine");
+        self.engine = Engine::open(
+            self.config.clone(),
+            remote,
+            (self.tables)(),
+            Box::new(self.clock.clone()),
+        )
+        .expect("reopen the engine");
     }
 
     /// Reopens the engine with its configuration adjusted by `edit`, as a
@@ -105,6 +144,7 @@ impl Replica {
         let placeholder = Engine::open(
             config,
             Box::new(MemoryRemote::new()),
+            Vec::new(),
             Box::new(self.clock.clone()),
         )
         .expect("open a placeholder engine");

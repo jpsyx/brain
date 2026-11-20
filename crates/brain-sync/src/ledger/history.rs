@@ -1,11 +1,15 @@
 //! Known history: every revision and every mutation, indexed by target and by
 //! owning document.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Ledger;
-use super::sql::value_text;
-use crate::model::{Revision, RevisionId, decode_content, encode_content};
+use super::registers::{CANDIDATES, read_candidate};
+use super::sql::{parse_target, parse_value, value_text};
+use crate::model::{RelPath, Revision, RevisionId, Target, Value, decode_content, encode_content};
+use crate::register::Candidate;
 
 /// Stores a revision and its mutations. Returns false, writing nothing, when
 /// the revision is already known.
@@ -46,5 +50,45 @@ impl Ledger {
             })
             .optional()?;
         Ok(body.map(|body| decode_content(&body, id)).transpose()?)
+    }
+
+    /// Every candidate of every target of the document at `doc`, by target.
+    pub fn doc_candidates(
+        &self,
+        doc: &RelPath,
+    ) -> anyhow::Result<BTreeMap<Target, Vec<Candidate>>> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "{CANDIDATES} WHERE c.doc = ?1 ORDER BY c.target, m.rev"
+        ))?;
+        let mut out: BTreeMap<Target, Vec<Candidate>> = BTreeMap::new();
+        for row in statement.query_map([doc.as_str()], read_candidate)? {
+            let (target, candidate) = row?;
+            out.entry(target).or_default().push(candidate);
+        }
+        Ok(out)
+    }
+
+    /// Every text value any known mutation of the document at `doc` holds,
+    /// by field name (`TableHistory`).
+    pub fn doc_texts(
+        &self,
+        doc: &RelPath,
+    ) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT target, value FROM mutations WHERE doc = ?1")?;
+        let rows = statement.query_map([doc.as_str()], |row| {
+            Ok((
+                parse_target(&row.get::<_, String>(0)?)?,
+                parse_value(&row.get::<_, String>(1)?)?,
+            ))
+        })?;
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for row in rows {
+            if let (Target::Field { field, .. }, Value::Text(text)) = row? {
+                out.entry(field).or_default().insert(text);
+            }
+        }
+        Ok(out)
     }
 }

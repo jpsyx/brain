@@ -1,13 +1,18 @@
-//! Capture (design 4.5, plan units M1.6 and M2.1): find local changes by
-//! `lstat` against the index, stage and hash only what changed, and record
+//! Capture (design 4.5, plan units M1.6, M2.1 and M3.2): find local changes
+//! by `lstat` against the index, stage and hash only what changed, and record
 //! one revision per pass (cut at 1,000 mutations, C18), plus one per changed
 //! file over the large threshold (M2.5).
 //!
-//! Paths the policy skips are never looked at. A path capture cannot read
+//! A path a table adapter claims is a document, captured as cells (see
+//! `document`); claims are tested before excludes and size limits. Other
+//! paths the policy skips are never looked at. A path capture cannot read
 //! becomes a `pending` row and the pass goes on. A root it cannot list, or a
-//! pass that would tombstone too much, records no tombstones (M2.2).
+//! pass that would tombstone too many files and rows, records no tombstones
+//! (M2.2).
 
 mod displaced;
+pub(crate) mod document;
+mod file;
 mod glob;
 mod path;
 mod policy;
@@ -16,35 +21,34 @@ mod stage;
 mod tombstone;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::Metadata;
 
 use crate::engine::Ctx;
-use crate::ledger::{Blob, Entry, PendingKind, Problems};
-use crate::model::{Digest, Mutation, RelPath, RevisionId, Target, Value, seal};
-use crate::register::{clamp_at, winner};
-use crate::staging;
+use crate::ledger::{Entry, PendingKind, Problems};
+use crate::model::{Mutation, RelPath, ReplicaId, Revision, RevisionId, Value, seal};
+use crate::table::adapter_for;
 use crate::testing::CrashPoint;
 
 pub(crate) use displaced::displaced;
 pub(crate) use path::{Observed, observe};
 pub(crate) use policy::Policy;
 pub(crate) use stage::{Staged, Stat, hash_file, lstat, place, stage};
-pub(crate) use tombstone::{DeleteGuard, holding};
+pub(crate) use tombstone::{DeleteGuard, entity, holding};
 
 /// A revision holds at most this many mutations (C18).
 const MAX_MUTATIONS: usize = 1_000;
 
 /// The kinds of `pending` row capture owns.
-pub(crate) const CAPTURE_KINDS: [PendingKind; 3] = [
+pub(crate) const CAPTURE_KINDS: [PendingKind; 4] = [
     PendingKind::Unreadable,
     PendingKind::Changing,
     PendingKind::Unsupported,
+    PendingKind::InvalidTable,
 ];
 
 /// Which paths one capture pass looks at.
 pub(crate) enum Scope<'a> {
-    /// Every file under the root, every file the ledger thinks is on disk,
-    /// and these hints.
+    /// Every file under the root, every file and document the ledger thinks
+    /// is on disk, and these hints.
     All(&'a BTreeSet<RelPath>),
     /// These hints only.
     Paths(&'a BTreeSet<RelPath>),
@@ -57,16 +61,19 @@ pub(crate) struct Pass {
     pub recorded: usize,
     /// Files whose content was read.
     pub hashed: usize,
-    /// Paths that changed while they were read, to capture again.
+    /// Paths that changed while they were read, or whose store was busy,
+    /// to capture again.
     pub retry: Vec<RelPath>,
 }
 
 /// A local change capture found, with the index entry to store once its
-/// revision is recorded (`None` removes the entry).
+/// revision is recorded (`None` removes the entry). A document's entry is
+/// stored once every one of its changes is recorded.
 struct Found {
     mutation: Mutation,
     path: RelPath,
     entry: Option<Entry>,
+    document: bool,
 }
 
 /// What looking at one path came to.
@@ -74,6 +81,11 @@ enum Examined {
     /// Nothing to record. The path has no problem.
     Clean,
     Change(Box<Found>),
+    /// A document's cell changes, and its entry once they are recorded.
+    Document {
+        mutations: Vec<Mutation>,
+        entry: Option<Entry>,
+    },
     /// A problem, reported at `path` (the path or the ancestor at fault).
     Problem {
         path: String,
@@ -82,17 +94,16 @@ enum Examined {
     },
     /// Over `max_size`: left alone.
     Skipped,
+    /// A document whose store is busy: looked at again on a later pass.
+    Retry,
 }
 
 /// Runs one capture pass.
-pub(crate) fn run(
-    ctx: &mut Ctx<'_>,
-    actor: &str,
-    scope: &Scope<'_>,
-    guard: DeleteGuard,
-) -> anyhow::Result<Pass> {
+pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::Result<Pass> {
     let root = ctx.paths.root.clone();
     let now = ctx.clock.now_ms();
+    let guard = ctx.guard;
+    let adapters = ctx.adapters;
     let mut problems = Problems::new();
     let unlisted = match scope {
         Scope::All(_) => None,
@@ -103,7 +114,8 @@ pub(crate) fn run(
     }
     let observed: BTreeMap<RelPath, Observed> = match scope {
         Scope::All(hints) => {
-            let walk = match scan::walk(&root, ctx.policy) {
+            let claims = |path: &RelPath| adapter_for(adapters, path).is_some();
+            let walk = match scan::walk(&root, ctx.policy, &claims) {
                 Ok(walk) => walk,
                 Err(detail) => return unknown_root(ctx, &detail, now),
             };
@@ -116,6 +128,7 @@ pub(crate) fn run(
                 .ledger
                 .disk_files()?
                 .into_iter()
+                .chain(ctx.ledger.disk_docs()?)
                 .chain(hints.iter().cloned())
             {
                 if !observed.contains_key(&path) && !walk.blocks(&path) {
@@ -132,7 +145,6 @@ pub(crate) fn run(
             .collect(),
     };
 
-    let limit = guard.limit(ctx, &observed)?;
     // A hinted pass sees too little to judge a mass deletion: while the
     // guard holds, the absences it finds stay held for the full pass.
     let hold_absent =
@@ -140,15 +152,32 @@ pub(crate) fn run(
     let mut pass = Pass::default();
     let mut found = Vec::new();
     let mut clean = Vec::new();
+    let mut documents: BTreeMap<RelPath, Option<Entry>> = BTreeMap::new();
     for (path, seen) in observed {
-        if ctx.policy.skips(&path, false) || (hold_absent && seen.is_gone()) {
+        let adapter = adapter_for(adapters, &path);
+        if (adapter.is_none() && ctx.policy.skips(&path, false)) || (hold_absent && seen.is_gone())
+        {
             continue;
         }
-        match examine(ctx, &path, seen, now, &mut pass.hashed)? {
+        let examined = match adapter {
+            Some(adapter) => document::examine(ctx, adapter, &path, seen, now, &mut pass.hashed)?,
+            None => file::examine(ctx, &path, seen, now, &mut pass.hashed)?,
+        };
+        match examined {
             Examined::Clean => clean.push(path),
             Examined::Change(change) => {
                 clean.push(path);
                 found.push(*change);
+            }
+            Examined::Document { mutations, entry } => {
+                found.extend(mutations.into_iter().map(|mutation| Found {
+                    mutation,
+                    path: path.clone(),
+                    entry: None,
+                    document: true,
+                }));
+                documents.insert(path.clone(), entry);
+                clean.push(path);
             }
             Examined::Problem {
                 path: at,
@@ -160,17 +189,26 @@ pub(crate) fn run(
                 }
                 problems.insert((at, kind), detail);
             }
+            Examined::Retry => pass.retry.push(path),
             Examined::Skipped => {}
         }
     }
     let deletes = found
         .iter()
-        .filter(|change| change.mutation.value == Value::Deleted)
+        .filter(|change| entity(&change.mutation))
         .count();
-    let held = limit.holds(deletes).then_some(deletes);
-    if held.is_some() {
-        found.retain(|change| change.mutation.value != Value::Deleted);
-    }
+    let held = guard.holds(deletes, ctx.ledger)?.then_some(deletes);
+    // A document with a tombstone held back keeps its old entry, so a later
+    // pass finds the deletion again.
+    let mut kept_back = BTreeSet::new();
+    found.retain(|change| {
+        let keep_back =
+            entity(&change.mutation) && (held.is_some() || (hold_absent && change.document));
+        if keep_back && change.document {
+            kept_back.insert(change.path.clone());
+        }
+        !keep_back
+    });
     for chunk in &revisions(ctx, found)? {
         let mutations = chunk.iter().map(|change| change.mutation.clone()).collect();
         let revision = seal(ctx.ledger.replica(), actor, now, mutations)?;
@@ -178,13 +216,34 @@ pub(crate) fn run(
             pass.recorded += 1;
         }
         ctx.hooks.crash(CrashPoint::AfterLocalRevision)?;
-        for change in chunk {
+        for change in chunk.iter().filter(|change| !change.document) {
             set_entry(ctx, &change.path, change.entry.as_ref())?;
+        }
+    }
+    for (path, entry) in &documents {
+        if !kept_back.contains(path) {
+            set_entry(ctx, path, entry.as_ref())?;
         }
     }
     tombstone::report(ctx, matches!(scope, Scope::All(_)), held, now)?;
     report(ctx, scope, &clean, &problems, now)?;
     Ok(pass)
+}
+
+/// Seals `mutations` into revisions of at most [`MAX_MUTATIONS`] each.
+pub(crate) fn seal_all(
+    replica: ReplicaId,
+    actor: &str,
+    now: i64,
+    mutations: Vec<Mutation>,
+) -> anyhow::Result<Vec<Revision>> {
+    let mut out = Vec::new();
+    let mut rest = mutations.into_iter().peekable();
+    while rest.peek().is_some() {
+        let chunk: Vec<Mutation> = rest.by_ref().take(MAX_MUTATIONS).collect();
+        out.push(seal(replica, actor, now, chunk)?);
+    }
+    Ok(out)
 }
 
 /// Splits a pass's changes into revisions, so that a revision waiting to be
@@ -247,148 +306,6 @@ fn report(
         ctx.ledger.set_pending(path, *kind, detail, now)?;
     }
     Ok(())
-}
-
-/// Compares one path with the index and the registers (contract 5.3): no
-/// change, an adoption, a new mutation observing the shown set, or a
-/// problem.
-fn examine(
-    ctx: &mut Ctx<'_>,
-    path: &RelPath,
-    seen: Observed,
-    now: i64,
-    hashed: &mut usize,
-) -> anyhow::Result<Examined> {
-    let known = ctx.ledger.entry(path)?;
-    let mut fresh_copy = None;
-    let (value, entry, mtime_ms) = match seen {
-        Observed::File(meta) => {
-            if ctx.policy.too_large(meta.len()) {
-                return Ok(Examined::Skipped);
-            }
-            let stat = Stat::of(&meta);
-            if known.is_some_and(|entry| stat.matches(&entry)) {
-                return Ok(Examined::Clean);
-            }
-            *hashed += 1;
-            let (sha256, len, fresh) = match read(ctx, path, &meta)? {
-                Ok(staged) => staged,
-                Err((kind, detail)) => {
-                    return Ok(Examined::Problem {
-                        path: path.to_string(),
-                        kind,
-                        detail,
-                    });
-                }
-            };
-            let entry = stat.entry(sha256);
-            // A copy this read staged is dropped unless it is recorded.
-            fresh_copy = fresh.then_some(sha256);
-            if known.is_some_and(|known| known.sha256 == sha256) {
-                ctx.ledger.put_entry(path, &entry)?;
-                return discard(ctx, fresh_copy);
-            }
-            (
-                Value::Blob { sha256, len },
-                Some(entry),
-                Some(stat.mtime_ms()),
-            )
-        }
-        // A directory, or a file where a parent directory should be, means
-        // the file is gone.
-        Observed::Absent | Observed::Dir | Observed::Blocked { .. } => {
-            if tombstone::exempt(ctx, path)? {
-                return Ok(Examined::Skipped);
-            }
-            (Value::Deleted, None, None)
-        }
-        Observed::Unsupported { at, detail } => {
-            return Ok(Examined::Problem {
-                path: at.to_string(),
-                kind: PendingKind::Unsupported,
-                detail,
-            });
-        }
-        Observed::Unreadable(detail) => {
-            return Ok(Examined::Problem {
-                path: path.to_string(),
-                kind: PendingKind::Unreadable,
-                detail,
-            });
-        }
-    };
-
-    let target = Target::File(path.clone());
-    if ctx.ledger.disk(&target)?.unwrap_or(Value::Deleted) == value {
-        set_entry(ctx, path, entry.as_ref())?;
-        return discard(ctx, fresh_copy);
-    }
-    let candidates = ctx.ledger.candidates(&target)?;
-    if winner(&candidates).is_some_and(|winner| winner.value == value) {
-        ctx.ledger.adopt_file(path, &value, entry.as_ref())?;
-        return discard(ctx, fresh_copy);
-    }
-    let at = clamp_at(
-        mtime_ms.unwrap_or(now),
-        ctx.ledger.newest_shown_at(&target)?,
-        now,
-    );
-    Ok(Examined::Change(Box::new(Found {
-        mutation: Mutation {
-            observed: ctx.ledger.shown(&target)?,
-            target,
-            value,
-            at,
-            mtime_ms,
-            ext: BTreeMap::new(),
-        },
-        path: path.clone(),
-        entry,
-    })))
-}
-
-/// A staged file's digest and length, and whether the copy is fresh.
-type Read = (Digest, u64, bool);
-
-/// A path found clean: the copy its read staged, if it was the first, is
-/// not kept, since no revision refers to it.
-fn discard(ctx: &mut Ctx<'_>, fresh_copy: Option<Digest>) -> anyhow::Result<Examined> {
-    if let Some(digest) = fresh_copy {
-        staging::unstage(ctx.ledger, ctx.paths, digest)?;
-    }
-    Ok(Examined::Clean)
-}
-
-/// Stages the file at `path` and records its blob, or says what stopped it.
-/// Also says whether the copy is fresh: no staged copy was recorded before.
-fn read(
-    ctx: &mut Ctx<'_>,
-    path: &RelPath,
-    meta: &Metadata,
-) -> anyhow::Result<Result<Read, (PendingKind, String)>> {
-    let full = path.under(&ctx.paths.root);
-    let after_clone = ctx.hooks.after_clone.as_deref_mut();
-    let (sha256, len) = match stage(ctx.paths, &full, meta, after_clone)? {
-        Staged::Done(sha256, len) => (sha256, len),
-        Staged::Vanished | Staged::Changing => {
-            return Ok(Err((
-                PendingKind::Changing,
-                "the file changed while it was read".to_owned(),
-            )));
-        }
-        Staged::Unreadable(detail) => return Ok(Err((PendingKind::Unreadable, detail))),
-    };
-    ctx.hooks.crash(CrashPoint::AfterStage)?;
-    let before = ctx.ledger.blob(sha256)?;
-    ctx.ledger.put_blob(
-        sha256,
-        &Blob {
-            len,
-            staged: true,
-            remote: before.is_some_and(|blob| blob.remote),
-        },
-    )?;
-    Ok(Ok((sha256, len, !before.is_some_and(|blob| blob.staged))))
 }
 
 fn set_entry(ctx: &mut Ctx<'_>, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {

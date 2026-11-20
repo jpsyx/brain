@@ -215,6 +215,7 @@ crates/brain-sync/
       blobs.rs
       pending.rs           (M2)
       applies.rs           (M2)
+      documents.rs         document cells, guarded-write journal and commit (M3)
       requests.rs          (M4)
       status.rs            (M4)
       leases.rs            (M5)
@@ -234,7 +235,8 @@ crates/brain-sync/
       glob.rs              rclone-style pattern matching (M2, ported)
       path.rs              path safety (M2, ported)
       tombstone.rs         delete rules, max-delete guard (M2, ported)
-      document.rs          capture through a TableAdapter (M3)
+      file.rs              capture of one ordinary file (split out in M3.2)
+    document.rs          capture through a TableAdapter (M3)
     publish/
       mod.rs               pump: blobs, segment, head
       segment.rs           segment encoding and naming, streamed line by line (M2)
@@ -246,7 +248,7 @@ crates/brain-sync/
     materialize/
       mod.rs               pump: fetch, verify, install
       exchange.rs          guarded exchange (M2, ported)
-      document.rs          guarded table write (M3)
+      document/            guarded table write (M3): mod (queue), write, recover
     transfer.rs            job slots (M2)
     table.rs               TableAdapter, Cells, TableHistory (M3)
     conflicts.rs           list, restore, dismiss (M3)
@@ -286,6 +288,8 @@ crates/brain-sync/
     support/forge.rs       hand-written remote streams (M2)
     scale.rs               M2, opt-in
     tables.rs              M3
+    table_rows.rs          M3 (rows, the guard on rows, conflicts on cells)
+    support/tables.rs      table fixtures and small adapters (M3)
     conflicts.rs           M3
     simulation.rs          M3
     scheduler.rs           M4
@@ -481,9 +485,9 @@ pub fn clamp_at(edit_ms: i64, newest_observed_at: Option<i64>, now_ms: i64) -> i
 | Materialize writes the winner | `disk(t)` is the winner's value. `shown(t)` is every candidate at that moment. |
 | Resolve finds the winner's value already on disk | `shown(t)` gains every candidate with that value. Nothing is written. A target with no `disk(t)` holds `Deleted` only while its path is absent: a file found there is a local edit capture has not recorded, never a copy that saw the winner. |
 
-**Rows.** A row is visible when its `Row` winner is `Present`, or when its `Row` winner is `Deleted` and some `Field` of that row has a winner whose `at` is later than the delete's. A hidden row's fields are not written.
+**Rows.** A row is visible when its `Row` winner is `Present`, or when its `Row` winner is `Deleted` and some `Field` of that row has a winner whose `at` is later than the delete's. A hidden row's fields are not written. A captured `Row: Deleted` mutation (M3.2) observes `shown(Row)` and also `shown(F)` for every field `F` of the row on disk, and its `at` is clamped above all of them: the deletion is later than every field value it saw, and an edit it never saw is the only kind left unobserved on the `Row` target.
 
-**Conflicts.** A target has an open conflict while `conflicted(candidates)` is true. Restoring a loser writes a mutation with the loser's value that observes every candidate. Dismissing writes a mutation with the winner's value that observes every candidate.
+**Conflicts.** A target has an open conflict while `conflicted(candidates)` is true. Restoring a loser writes a mutation with the loser's value that observes every candidate. Dismissing writes a mutation with the winner's value that observes every candidate. A `Row` whose winner is `Deleted` is also in conflict (M3.2) while some field of the row has a `Text` winner whose `at` is not later than the delete's and whose revision no `Row` mutation observed; each such revision is a loser with the value `Present`. Restoring or dismissing then also observes those revisions on the `Row` target.
 
 ### 5.4 Ledger schema
 
@@ -576,6 +580,15 @@ CREATE INDEX own_segments_name ON own_segments(name);
 ALTER TABLE dirty ADD COLUMN mark INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX dirty_mark ON dirty(mark);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('mark', '0');
+
+-- M3.2 schema step 6: the journal of guarded document writes. A row is committed inside
+-- `decide`, before the adapter writes, and removed by the write's commit. Recovery drops it
+-- when the file's fingerprint is unchanged and otherwise finishes the write from `desired`.
+CREATE TABLE documents (
+  path TEXT PRIMARY KEY, desired TEXT NOT NULL,   -- JSON array of [target, value] pairs
+  prior_size INTEGER, prior_mtime_ns INTEGER, prior_inode INTEGER,   -- NULL: the file was absent
+  started INTEGER NOT NULL
+) WITHOUT ROWID;
 
 -- M4
 CREATE TABLE requests (
@@ -765,7 +778,7 @@ pub enum PendingKind { Unreadable, Changing, Unsupported, InvalidTable, MissingO
 pub struct PendingRow { pub path: String, pub kind: PendingKind, pub detail: String, pub since: i64 }
 pub struct Engine { /* ledger, remote, adapters, jobs */ }
 impl Engine {
-    // M3 adds `adapters`. M1 and M2 code is `open(config, remote, clock)`.
+    // M3.2 added `adapters`; paths one of them claims are documents.
     pub fn open(config: EngineConfig, remote: Box<dyn Remote>, adapters: Vec<Box<dyn TableAdapter>>,
                 clock: Box<dyn Clock>) -> Result<Self>;
     pub fn hint(&mut self, paths: &[RelPath]) -> Result<()>;
@@ -809,20 +822,22 @@ pub trait TableHistory {
     /// Every text value ever known for this field name in the document, across all replicas.
     fn texts(&self, field: &str) -> Vec<String>;
 }
-pub enum TableError { Invalid(String), Busy, Io(std::io::Error) }
+pub enum TableError { Invalid(String), Busy, Io(std::io::Error) }   // Display + Error
 pub trait TableAdapter: Send {
     fn claims(&self, path: &RelPath) -> bool;
     /// `None` when the file does not exist.
     fn read(&self, root: &Path, path: &RelPath) -> Result<Option<Cells>, TableError>;
     /// Under the store's own lock: read the current cells, call `decide` with them,
     /// write what it returns, apply the store's domain rules, and return the cells
-    /// as finally written. Writing an empty map removes the file.
+    /// as finally written. Writing an empty map removes the file. The write is
+    /// atomic: on an error the file is as it was. When `decide` returns the
+    /// current cells, the file is not touched.
     fn write(&self, root: &Path, path: &RelPath, history: &dyn TableHistory,
              decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>) -> Result<Cells, TableError>;
 }
 ```
 
-A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON. The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`.
+A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON. The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`. Inside `decide` it records local revisions and commits a `documents` journal row (5.4), each one short transaction; the domain rules' edits and the write's ledger changes commit in one transaction after `write` returns. A `decide` that must not write (its changes hold row tombstones the delete guard holds) returns `Err(TableError::Busy)` to the adapter, which must return that error without writing.
 
 ### 5.10 Runner and client
 

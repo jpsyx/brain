@@ -2,8 +2,8 @@
 //! capture, the publish pump, the discover pump, resolve and the materialize
 //! pump, in that order.
 //!
-//! `Engine::open` takes no table adapters yet: `TableAdapter` arrives in M3,
-//! which adds that parameter.
+//! Paths a table adapter claims are documents (M3.2): captured and written
+//! as cells, never as files.
 
 mod store;
 mod sweep;
@@ -27,6 +27,7 @@ use crate::materialize::{self, Materializer};
 use crate::model::{RelPath, RevisionId, Target, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
+use crate::table::TableAdapter;
 use crate::testing::Hooks;
 use crate::transfer::Transfers;
 use store::StoreCheck;
@@ -45,6 +46,10 @@ pub(crate) struct Ctx<'a> {
     pub actor: &'a str,
     /// The transfer slots every pump starts and polls its jobs in.
     pub transfers: &'a mut Transfers,
+    /// The adapters whose claimed paths are documents.
+    pub adapters: &'a [Box<dyn TableAdapter>],
+    /// How this step treats tombstones.
+    pub guard: DeleteGuard,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -58,6 +63,7 @@ pub struct Engine {
     policy: Policy,
     ledger: Ledger,
     remote: Box<dyn Remote>,
+    adapters: Vec<Box<dyn TableAdapter>>,
     clock: Box<dyn Clock>,
     store: StoreCheck,
     hints: BTreeSet<RelPath>,
@@ -75,10 +81,12 @@ pub struct Engine {
 
 impl Engine {
     /// Opens the ledger and creates the local directories of contract 5.8.
-    /// Refuses a staging directory on another device than the root.
+    /// Refuses a staging directory on another device than the root. Paths
+    /// one of `adapters` claims are documents.
     pub fn open(
         config: EngineConfig,
         remote: Box<dyn Remote>,
+        adapters: Vec<Box<dyn TableAdapter>>,
         clock: Box<dyn Clock>,
     ) -> anyhow::Result<Self> {
         let paths = Paths::new(&config);
@@ -120,6 +128,7 @@ impl Engine {
             policy,
             ledger,
             remote,
+            adapters,
             clock,
             store: StoreCheck::default(),
             hints: BTreeSet::new(),
@@ -149,6 +158,11 @@ impl Engine {
             hooks: &mut self.hooks,
             actor: &self.actor,
             transfers: &mut self.transfers,
+            adapters: &self.adapters,
+            guard: DeleteGuard {
+                max_percent: self.max_delete_percent,
+                confirmed: false,
+            },
         };
         materialize::recover(&mut ctx)?;
         materialize::sweep(&ctx)?;
@@ -237,13 +251,18 @@ impl Engine {
             hooks: &mut self.hooks,
             actor: &self.actor,
             transfers: &mut self.transfers,
+            adapters: &self.adapters,
+            guard: DeleteGuard {
+                max_percent: self.max_delete_percent,
+                confirmed: work.confirm_deletes,
+            },
         };
         // A remote that lost its jobs: every pump starts its work again.
         ctx.transfers.begin_step();
         ctx.transfers.check_generation(ctx.remote)?;
         // Installs a failed step left half done are settled before capture
         // looks at their paths.
-        if !ctx.ledger.applies()?.is_empty() {
+        if !ctx.ledger.applies()?.is_empty() || !ctx.ledger.document_writes()?.is_empty() {
             materialize::recover(&mut ctx)?;
         }
         let ready = if remote_work {
@@ -261,11 +280,7 @@ impl Engine {
             Some(Scope::Paths(&self.hints))
         };
         if let Some(scope) = scope.filter(|_| contacted && work.capture != Capture::None) {
-            let guard = DeleteGuard {
-                max_percent: self.max_delete_percent,
-                confirmed: work.confirm_deletes,
-            };
-            let pass = capture::run(&mut ctx, &self.actor, &scope, guard)?;
+            let pass = capture::run(&mut ctx, &self.actor, &scope)?;
             report.captured = pass.recorded;
             report.hashed = pass.hashed;
             self.want_reconcile = false;

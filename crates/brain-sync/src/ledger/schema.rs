@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 5] = [m1, m2, m3, m4, m5];
+const STEPS: [Step; 6] = [m1, m2, m3, m4, m5, m6];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -154,5 +154,20 @@ fn m5(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         "ALTER TABLE dirty ADD COLUMN mark INTEGER NOT NULL DEFAULT 0;
          CREATE INDEX dirty_mark ON dirty(mark);
          INSERT OR IGNORE INTO meta (key, value) VALUES ('mark', '0');",
+    )
+}
+
+/// M3.2: the journal of guarded document writes. A row is committed before
+/// the adapter writes and removed with the write's commit, so a restart can
+/// tell from the file's fingerprint whether the write happened, and finish
+/// it from the cells that were asked for. `prior_*` is NULL when the file
+/// was absent.
+fn m6(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE documents (
+           path TEXT PRIMARY KEY, desired TEXT NOT NULL,
+           prior_size INTEGER, prior_mtime_ns INTEGER, prior_inode INTEGER,
+           started INTEGER NOT NULL
+         ) WITHOUT ROWID;",
     )
 }
