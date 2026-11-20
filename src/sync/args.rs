@@ -60,7 +60,7 @@ pub const CONFLICT_MARKER: &str = "__brainconflict__";
 /// OpenCode's own `.opencode/.gitignore` names exactly this set. Brain's
 /// `.opencode/plugins/brain.js` bridge is *not* excluded — that is content every
 /// machine needs.
-const EXCLUDES: [&str; 22] = [
+pub(crate) const EXCLUDES: [&str; 22] = [
     ".config/workspace.json",
     ".config/workspace-claims/**",
     // Unanchored, so each matches at any depth. `.brain-*` covers every journal

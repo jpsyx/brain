@@ -24,4 +24,4 @@ pub use vars::{
 };
 pub(crate) use vars::{restore_global_values_if_unchanged, restore_values_if_unchanged, set_many};
 
-pub(crate) use store::{load_global_map, load_map};
+pub(crate) use store::{load_global_map, load_map, load_map_for};

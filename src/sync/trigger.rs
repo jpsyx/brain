@@ -34,7 +34,7 @@ pub trait DetachedSyncRunner: Send + Sync {
     fn spawn(&self, request: DetachedSyncRequest) -> std::io::Result<u32>;
 }
 
-struct ProcessDetachedSyncRunner;
+pub(crate) struct ProcessDetachedSyncRunner;
 
 impl DetachedSyncRunner for ProcessDetachedSyncRunner {
     fn spawn(&self, request: DetachedSyncRequest) -> std::io::Result<u32> {

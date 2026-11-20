@@ -2474,6 +2474,8 @@ does nothing, with no watcher thread or startup sync).
 | `max_delete_percent` | `u8` | `50` | Bisync safety guard: the max percent of files a sync run may delete before aborting. |
 | `exclude` | `Vec<String>` | `[]` | Extra rclone exclude patterns, appended to the built-in excludes (e.g. `"**/test-data/**"`). |
 | `max_size` | `String` | `""` | Skip files larger than this rclone size string (e.g. `"100M"`); empty means no cap. |
+| `protocol` | `Option<u32>` | absent | The engine binding: `2` routes the workspace to the v2 engine (`sync::v2::Protocol::of` is `V2`); absent or any other number is the legacy engine. |
+| `v2_path` | `Option<String>` | absent | The v2 store's prefix inside the remote root; absent or empty is `brain-sync-v2`. |
 
 Two derived predicates:
 
@@ -2502,7 +2504,22 @@ checks for external `rclone` before invoking the configured remote.
 `SyncConfig::load(command)` reads the `sync` key out of the selected workspace
 record and deserializes it, falling back to `SyncConfig::default()`
 on a missing key or a parse failure — a broken or absent `sync` block never
-blocks startup.
+blocks startup. `sync::v2::sync_config_in(store, workspace)` does the same from
+an explicit registry store.
+
+**Under protocol 2** (`src/sync/v2/config.rs`) the block becomes the engine's
+`EngineConfig`: `watch`, `debounce_ms` and `max_delete_percent` keep their
+meaning; `max_size` is parsed as bytes in binary multiples (`k`, `m`, `g`, `t`,
+`p`, each with an optional `b`, `i` or `ib`, and a fraction such as `1.5g`); the
+exclude list is the legacy built-in list without `*(conflict *)*`,
+`*.__brainconflict__*`, `tasks/tasks.csv` and `tasks/habits.csv` (the engine
+makes no conflict copies, and adapters claim the two tables), plus each
+generated skill directory as `/<dir>/**`, then `exclude`. The engine's
+machine-local state is `<workspace-cache>/sync-v2/` (`ledger.db`, the
+`runner.lock` election file, and `staging/` when that is on the workspace's
+volume, otherwise `<root>/.brain-sync-staging`). The machine identity it binds
+the ledger to is `IOPlatformUUID` on macOS, `/etc/machine-id` on Linux, or a
+UUID created once at `~/.cache/brain/machine-id`.
 
 ## Remote workspace identity (`sync/identity/`)
 

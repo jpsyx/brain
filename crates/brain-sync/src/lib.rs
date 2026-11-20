@@ -23,6 +23,7 @@ pub mod table;
 pub mod testing;
 mod transfer;
 
+pub use capture::SkipRules;
 pub use clock::{Clock, SystemClock};
 pub use config::EngineConfig;
 pub use conflicts::Conflict;

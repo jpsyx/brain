@@ -50,6 +50,10 @@ pub enum SyncAction {
         /// Canonical original path(s) to resolve (relative to the brain root).
         originals: Vec<String>,
     },
+    /// Internal: serve this workspace's v2 sync runner, or exit silently
+    /// when another process already does.
+    #[command(name = "__runner", hide = true)]
+    Runner,
 }
 
 #[cfg(test)]

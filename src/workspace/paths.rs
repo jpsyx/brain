@@ -118,6 +118,24 @@ impl WorkspacePaths {
         self.cache_dir.join("sync")
     }
 
+    /// The v2 sync engine's state directory: its ledger, runner lock and
+    /// transfer files.
+    #[must_use]
+    pub fn sync_v2_dir(&self) -> PathBuf {
+        self.cache_dir.join("sync-v2")
+    }
+
+    /// The machine identity Brain creates once where the platform has none:
+    /// `~/.cache/brain/machine-id`, shared by every workspace.
+    #[must_use]
+    pub fn machine_id_file(&self) -> PathBuf {
+        self.cache_dir
+            .ancestors()
+            .nth(2)
+            .unwrap_or(&self.cache_dir)
+            .join("machine-id")
+    }
+
     /// The workspace-scoped sync lock.
     #[must_use]
     pub fn sync_lock(&self) -> PathBuf {

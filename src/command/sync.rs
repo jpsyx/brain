@@ -37,6 +37,9 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
     // dependent on some other command having run first.
     crate::tasks::schema::ensure_schema_document(root)?;
     let cfg = crate::sync::config::SyncConfig::load(command);
+    if crate::sync::v2::Protocol::of(&cfg) == crate::sync::v2::Protocol::V2 {
+        return crate::sync::v2::command::run(args, command, &cfg);
+    }
     match &args.action {
         Some(SyncAction::Setup { adopt_workspace_id }) => {
             crate::logging::log("sync setup");
@@ -66,6 +69,8 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
             crate::logging::log(format!("sync resolve originals={originals:?}"));
             crate::sync::command::resolve(root, &cfg, originals)
         }
+        // A legacy workspace has no runner to serve; this returns at once.
+        Some(SyncAction::Runner) => crate::sync::v2::runner::run(&command.workspace, &cfg),
         None => {
             let direction = crate::sync::command::direction_from_flags(args.push, args.pull)?;
             crate::logging::log(format!(
@@ -83,6 +88,18 @@ pub(crate) fn run_startup_sync(
     direction: crate::sync::args::Direction,
 ) -> Result<bool> {
     let config = crate::sync::config::SyncConfig::load(command);
+    if crate::sync::v2::Protocol::of(&config) == crate::sync::v2::Protocol::V2 {
+        // Nothing waits for a v2 sync: the runner serves the request in the
+        // background, and the workspace is usable on its local state now.
+        if let Err(error) = crate::sync::v2::client::submit(
+            &command.workspace,
+            brain_sync::client::RequestKind::Sync,
+            &brain_sync::client::RequestArgs::default(),
+        ) {
+            crate::logging::log(format!("sync v2: startup request failed: {error:#}"));
+        }
+        return Ok(true);
+    }
     run_once(command, &config, direction, false)
 }
 

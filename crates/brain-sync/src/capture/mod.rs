@@ -32,6 +32,7 @@ use crate::testing::CrashPoint;
 pub(crate) use displaced::displaced;
 pub(crate) use path::{Observed, observe};
 pub(crate) use policy::Policy;
+pub use policy::SkipRules;
 pub(crate) use stage::{Staged, Stat, hash_file, lstat, place, stage};
 pub(crate) use tombstone::{DeleteGuard, entity, holding};
 

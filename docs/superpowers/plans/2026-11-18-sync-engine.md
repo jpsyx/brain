@@ -819,6 +819,15 @@ impl Engine {
 }
 ```
 
+```rust
+// capture/policy.rs, re-exported from the crate root (M5.1)
+pub struct SkipRules;   // capture's own skip rules for a caller outside capture (Brain's watcher)
+impl SkipRules {
+    pub fn new(config: &EngineConfig) -> Self;
+    pub fn skips(&self, path: &RelPath, is_directory: bool) -> bool;   // own names, staging, excludes
+}
+```
+
 `step` runs the stages in order: capture, publish pump, discover pump, resolve, materialize pump. Each pump is idempotent: it reads the ledger and the job table, harvests finished jobs, commits what they completed, and starts the next jobs when a slot is free.
 
 From M2, transfers run in six slots: control, small and large, for uploads and for downloads, one job each. Control carries heads, segments and `format.json`. Small carries blobs up to `large_threshold`, uploaded in batches and (from the M2 review) downloaded in batches with `start_get_objects`. Large carries one bigger blob at a time. A running job is polled at the next step, then at intervals doubling from 50 ms to 1 s. A failed blob job is not the step's error: each of its objects is retried after 1 s, doubling to at most 60 s, on the engine's `Clock`, while other objects proceed. A failed control job stays the step's error, as in M1, and its work starts again on a later step (a discover cycle on the next cycle).
@@ -933,6 +942,10 @@ pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; nev
 // M4.2 review: leases of one process on one state directory share a row and are counted.
 // M4.2 review: `try_lock` empties the file right after locking and `RunnerLock` empties it on drop.
 // M4.2 review: work due while a pass runs joins it; `covers` stays the requests read before it began.
+pub fn runner_exiting(state_dir: &Path) -> Result<bool>;   // M5.1: a live runner marked itself exiting
+// M5.1: Brain's `submit` never calls `ensure_runner` (it would wait up to 5 s). It enqueues and spawns
+// a runner when there is no owner or `runner_exiting`; `brain sync __runner` then waits up to 5 s,
+// only while the holder is exiting, before it gives up silently.
 ```
 
 Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.

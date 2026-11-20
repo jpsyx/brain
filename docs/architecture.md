@@ -476,9 +476,10 @@ set. The root manifest is the single version source; the engine crate stays at
 under construction: it knows files, tables and a remote object store, and
 nothing about tasks, the TUI, workspaces or Brain's configuration types.
 `brain` depends on it by path (see "Dependencies") and teaches it Brain's own
-stores through `src/sync/v2/` (see "`sync/v2/`"). Nothing in Brain runs the
-engine yet. See [sync-engine.md](sync-engine.md) for its boundary and test
-commands.
+stores through `src/sync/v2/` (see "`sync/v2/`"). Only a workspace whose
+`sync` block says `"protocol": 2` runs the engine; until the M6 migration binds
+one, that happens only in tests. See [sync-engine.md](sync-engine.md) for its
+boundary and test commands.
 
 ### `main.rs`
 The binary entry point is intentionally thin: parse, context-free help/version
@@ -1763,9 +1764,56 @@ copies via `resolve`, then runs one ordinary `brain sync`. See
 [integrations.md](integrations.md) for that contract in full.
 
 ### `sync/v2/`
-Brain's side of the v2 sync engine (`crates/brain-sync`, plan unit M3.3 on).
-Nothing calls it yet: the legacy `sync/` above stays the shipping path until
-the cut-over.
+Brain's side of the v2 sync engine (`crates/brain-sync`, plan unit M3.3 on),
+and the only Brain code that talks to the engine. `Protocol::of(&SyncConfig)`
+(`mod.rs`) is the selector: `V2` exactly when the workspace's `sync` block says
+`"protocol": 2`, `Legacy` otherwise; `protocol_of_workspace` reads the same
+block from the machine registry. A legacy workspace never reaches this module,
+and the legacy `sync/` above stays the shipping path until the cut-over.
+
+- `config.rs` builds the engine's `EngineConfig` for one workspace: the state
+  directory `WorkspacePaths::sync_v2_dir()` (`<workspace-cache>/sync-v2`), the
+  staging directory `<state>/staging` when it is on the root's device and
+  `<root>/.brain-sync-staging` otherwise (clarification C12), the machine
+  identity (`IOPlatformUUID` from `ioreg` on macOS, `/etc/machine-id` on
+  Linux, otherwise a UUID created once at `~/.cache/brain/machine-id`), the
+  C8 exclude list (the legacy `sync::args::EXCLUDES` without the two
+  conflict-copy patterns and the two task CSVs, each generated skill
+  directory as `/<dir>/**`, then the user's `exclude`), `max_size` parsed
+  the legacy way, and an 8 MiB large-file threshold.
+- `remote.rs` builds the rclone daemon's `DaemonSpec` on
+  `sync::remote::build_remote`: the store lives at `<remote>/<v2_path>`
+  (`BRAINCRYPT:<v2_path>` under crypt), `v2_path` defaulting to
+  `brain-sync-v2`, and the legacy root is kept for M6.
+- `client.rs` is what any Brain process does to the runner. `submit`
+  records a durable request in the ledger, then starts a runner when none is
+  alive (or the live one marked itself exiting), with the recipe of
+  `sync::trigger::spawn_detached_sync`: `current_exe() --workspace <name>
+  sync __runner`, `BRAIN_WORKSPACE_ID` and `BRAIN_REQUIRE_WORKSPACE=1`, null
+  stdio and its own process group. It never waits for the runner to appear.
+  `follow`, `stop` and `status` wrap the engine's `wait`, `stop_runner` and
+  read-only `status`.
+- `runner.rs` is the hidden `brain sync __runner` command. It takes the
+  election lock or exits 0 silently (waiting up to 5 s only for a runner
+  that marked itself exiting), starts the rclone daemon, opens the engine
+  with `table::adapters`, starts the watcher when `sync.watch` is on (a hint
+  for a path that is not a regular file is matched as a directory, so a
+  skipped directory's own path such as `.git` is dropped too, and a watcher
+  overflow records a `Reconcile` request), installs `SIGTERM` and `SIGINT`
+  flags with `signal-hook`, and runs `brain_sync::runner::run`. It writes to
+  Brain's log and never to stdout.
+- `frontend.rs`: `Lease::hold(workspace)` wraps the engine's
+  `client::hold_open`, so the runner stays alive while a frontend holds it.
+- `command/` is `brain sync` for a protocol 2 workspace.
+  `command::sync::run` routes there for a v2 workspace; the hidden runner
+  subcommand on a legacy workspace returns at once, with nothing to serve.
+  M5.1 serves only the runner; other v2 sync commands are refused until
+  M5.2.
+- A v2 workspace's one-time startup sync (`command::sync::run_startup_sync`,
+  reached from workspace initialization) submits a `Sync` request and
+  returns at once, so the command that set the workspace up starts the
+  runner without waiting for it. Initialization counts a v2 workspace as
+  synced once its engine ledger exists.
 
 - `table/` holds the table adapters the engine opens with
   (`brain_sync::table::TableAdapter`); `adapters(workspace)` returns all

@@ -185,7 +185,7 @@ pub(crate) fn initialize_workspace_directory(
     let local_is_empty = is_empty_workspace(root)?;
     let direction = startup_sync_direction(
         config.is_configured(),
-        has_synced_before(workspace),
+        has_synced_before(workspace, &config),
         local_is_empty,
     );
     // Portable identity has to exist before the first sync, because the sync's
@@ -300,8 +300,20 @@ fn resolve_portable_identity(
 ///
 /// An unreadable or absent journal reads as "never", which is the safe answer:
 /// it schedules an establishing run rather than assuming the remote already has
-/// this machine's content.
-fn has_synced_before(workspace: &WorkspaceContext) -> bool {
+/// this machine's content. A workspace on the v2 engine has synced once its
+/// engine ledger exists: its first request created it, and the runner owns
+/// every later pass.
+fn has_synced_before(
+    workspace: &WorkspaceContext,
+    config: &crate::sync::config::SyncConfig,
+) -> bool {
+    if crate::sync::v2::Protocol::of(config) == crate::sync::v2::Protocol::V2 {
+        return workspace
+            .paths()
+            .sync_v2_dir()
+            .join(brain_sync::ledger::FILE)
+            .exists();
+    }
     crate::sync::journal::Journal::open(&workspace.paths().sync_journal())
         .ok()
         .and_then(|journal| journal.latest_id().ok().flatten())

@@ -1,6 +1,6 @@
 use super::{
-    RootSetup, contains_file, ensure_capture_directory, is_empty_workspace_inner,
-    performs_setup_sync, root_setup, startup_sync_direction,
+    RootSetup, contains_file, ensure_capture_directory, has_synced_before,
+    is_empty_workspace_inner, performs_setup_sync, root_setup, startup_sync_direction,
 };
 use crate::sync::args::Direction;
 
@@ -208,5 +208,33 @@ fn ensuring_the_capture_in_basket_never_touches_what_is_already_there() {
             .unwrap()
             .count(),
         1
+    );
+}
+
+#[test]
+fn a_v2_workspace_has_synced_once_its_engine_ledger_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::WorkspaceContext::new(
+        home.path(),
+        crate::workspace::WorkspaceId::new(),
+        crate::workspace::WorkspaceName::parse("family").unwrap(),
+        &home.path().join("family"),
+        "pablo",
+        home.path(),
+    )
+    .unwrap();
+    let legacy = crate::sync::config::SyncConfig::default();
+    let v2: crate::sync::config::SyncConfig =
+        serde_json::from_str(r#"{"enabled":true,"b2_bucket":"b","protocol":2}"#).unwrap();
+
+    assert!(!has_synced_before(&workspace, &v2));
+
+    let state = workspace.paths().sync_v2_dir();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("ledger.db"), b"").unwrap();
+    assert!(has_synced_before(&workspace, &v2));
+    assert!(
+        !has_synced_before(&workspace, &legacy),
+        "a legacy workspace still asks the legacy journal"
     );
 }

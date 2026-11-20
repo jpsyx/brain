@@ -94,6 +94,26 @@ impl Policy {
     }
 }
 
+/// The rules capture uses to leave a path alone, for a caller that filters
+/// paths the same way, such as a watcher dropping hints (M5.1).
+#[derive(Debug)]
+pub struct SkipRules(Policy);
+
+impl SkipRules {
+    #[must_use]
+    pub fn new(config: &EngineConfig) -> Self {
+        Self(Policy::new(config))
+    }
+
+    /// True when capture never looks at `path`, a directory when
+    /// `is_directory`: Brain's own names, the staging directory, and the
+    /// configured excludes.
+    #[must_use]
+    pub fn skips(&self, path: &RelPath, is_directory: bool) -> bool {
+        self.0.skips(path, is_directory)
+    }
+}
+
 /// The names of one directory that equal another of its names under
 /// `to_lowercase`. Each of them is unsupported.
 pub(crate) fn case_collisions<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
@@ -115,7 +135,11 @@ mod tests {
     use crate::model::WorkspaceId;
 
     fn policy(excludes: &[&str], max_size: Option<u64>) -> Policy {
-        Policy::new(&EngineConfig {
+        Policy::new(&policy_config(excludes, max_size))
+    }
+
+    fn policy_config(excludes: &[&str], max_size: Option<u64>) -> EngineConfig {
+        EngineConfig {
             workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
             root: PathBuf::from("/w"),
             state_dir: PathBuf::from("/state"),
@@ -129,7 +153,7 @@ mod tests {
             max_size,
             max_delete_percent: 50,
             large_threshold: 1024,
-        })
+        }
     }
 
     fn rel(path: &str) -> RelPath {
@@ -168,6 +192,21 @@ mod tests {
         assert!(policy.too_large(11));
         assert!(!policy.too_large(10));
         assert_eq!(policy.invalid(), None);
+    }
+
+    #[test]
+    fn skip_rules_answer_as_the_policy_does() {
+        let config = EngineConfig {
+            excludes: vec![".git/**".to_owned()],
+            ..policy_config(&[], None)
+        };
+        let rules = SkipRules::new(&config);
+        assert!(rules.skips(&rel(".git"), true));
+        assert!(!rules.skips(&rel(".git"), false));
+        assert!(rules.skips(&rel(".git/HEAD"), false));
+        assert!(rules.skips(&rel("a/.brain-tmp"), false));
+        assert!(rules.skips(&rel("stage/objects/aa/x"), false));
+        assert!(!rules.skips(&rel("notes/a.md"), false));
     }
 
     #[test]

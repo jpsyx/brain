@@ -44,6 +44,7 @@ Every unit follows the five steps stated at the top of the M1 plan. During a uni
 - **Client.** `v2::client::submit(workspace, kind, &RequestArgs)` enqueues, then starts a runner when none is alive: `current_exe() --workspace <name> sync __runner`, with `BRAIN_WORKSPACE_ID` and `crate::workspace::STRICT_ENV=1`, null stdio and its own process group. That is the recipe of `sync::trigger::spawn_detached_sync`. `submit` never waits for the runner to appear. `v2::client::follow`, `stop` and `status` wrap the engine's client functions.
 - `v2::frontend::Lease` wraps `client::hold_open`.
 - `src/command/sync.rs::run` routes to `v2::command::run` when the workspace is v2. M5.2 fills that function. In this unit it handles only the hidden runner subcommand.
+- As built: `submit` also starts a runner when the live one marked itself exiting (new engine call `client::runner_exiting`), and the runner command waits up to 5 s for such a runner to let go. The watcher's `skipped` is the engine's new public `SkipRules`, a non-file path matched as a directory, and an overflow records a `Reconcile` request. `run_startup_sync` (reached from workspace initialization, which every ordinary command runs) submits `Sync` for a v2 workspace and returns at once; initialization counts a v2 workspace as synced once `sync-v2/ledger.db` exists. The fixture user has a persona, so no bootstrap hint reaches stderr.
 
 **Test harness** (`tests/sync_engine/support.rs`), modeled on `tests/sync_local/coordinator_join_sections/`:
 

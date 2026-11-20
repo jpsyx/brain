@@ -1,0 +1,57 @@
+//! System tests of the v2 sync engine through the real binary (plan
+//! milestone M5). Each skips when `rclone` is not installed.
+
+#[path = "sync_engine/support.rs"]
+mod support;
+
+use support::{WORKSPACE, World, assert_success, has_head, object_path};
+
+const NOTE: &[u8] = b"# Hello\n\nA note that must reach the remote.\n";
+
+#[test]
+fn a_v2_workspace_publishes_through_the_runner() {
+    let Some(world) = World::new() else { return };
+    let mac = world.mac("a");
+    std::fs::create_dir_all(mac.root.join("notes")).expect("notes");
+    std::fs::write(mac.root.join("notes/hello.md"), NOTE).expect("a note");
+
+    let output = world.brain(&mac, &["-w", WORKSPACE, "tasks", "today", "--no-tui"]);
+    assert_success(&output, "the task command");
+
+    let store = world.store();
+    let object = object_path(&store, NOTE);
+    world.wait_until("the remote holds a head and the note's object", || {
+        has_head(&store) && object.is_file()
+    });
+    assert_eq!(std::fs::read(&object).expect("the object"), NOTE);
+}
+
+#[test]
+fn a_second_runner_exits_silently() {
+    let Some(world) = World::new() else { return };
+    let mac = world.mac("a");
+    let output = world.brain(&mac, &["-w", WORKSPACE, "tasks", "today", "--no-tui"]);
+    assert_success(&output, "the task command");
+    let runner = || {
+        brain_sync::client::status(&mac.state)
+            .ok()
+            .and_then(|status| status.runner)
+    };
+    world.wait_until("a runner holds the lock", || runner().is_some());
+    let first = runner();
+
+    let output = world.brain(&mac, &["-w", WORKSPACE, "sync", "__runner"]);
+
+    assert_success(&output, "the second runner");
+    assert!(
+        output.stdout.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(runner(), first, "the first runner still serves");
+}

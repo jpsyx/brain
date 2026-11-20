@@ -556,7 +556,9 @@ clears a skipped target's dirty mark without writing. The ledger keeps a
 fingerprint of the policy (`excludes`, `max_size`, the staging directory) in
 `meta.policy`; when the engine opens with a different one, every target with a
 candidate is dirty again in one transaction, so a file that stops being
-skipped is installed (M2 review).
+skipped is installed (M2 review). `SkipRules::new(&config).skips(path,
+is_directory)` (M5.1) answers the same first two questions for a caller
+outside capture, such as Brain's watcher dropping hints.
 
 **Exclude patterns** (rclone style, matched by hand in `glob.rs`):
 
@@ -1225,6 +1227,7 @@ cleanup, as the process would have died there.
 | `ensure_runner(state_dir, spawn)` | No owner: calls `spawn` and waits up to 5 s (counted from the spawn) for an owner (true). Owner alive and not exiting: false. Two clients may both spawn; the second runner fails the lock and exits. |
 | `wait(state_dir, id, timeout, progress)` | Reads the row and the status every 100 ms and calls `progress` when the status changed. `Done`; `Failed(error)` as soon as a pass covering the request failed (the runner keeps retrying), or when no runner has held the lock for 5 s while the row waits; or `TimedOut`. |
 | `hold_open(state_dir)` | A `frontends` row for this process, refreshed every 10 s from a thread; a beat that cannot open the ledger, or whose heartbeat fails, opens it again at the next beat. A row older than 30 s is dead. Leases of one process on one state directory share the row, counted, and the last to drop deletes it. |
+| `runner_exiting(state_dir)` (M5.1) | True when a process holds the lock and has marked itself exiting with its own mark. Brain's `submit` starts a new runner then instead of waiting in `ensure_runner`, and that runner waits up to 5 s for the lock. |
 | `stop_runner(state_dir, timeout)` | No owner: returns. Otherwise a `Stop` row naming the owner's start time, then waits until that runner no longer holds the lock; at the timeout `SIGTERM`, 2 s later `SIGKILL`, each sent only while the lock file still names the same process and start time. It returns once the runner it asked is gone, even if a newer one took the lock. It refuses to signal the calling process. |
 
 **Exit races.** Before it exits, the runner sets `status.exiting` to
@@ -1286,9 +1289,9 @@ Linux. One thread turns events into hints:
 | --- | --- |
 | Kind | An access that cannot change a file (an open, a read, a close after reading: inotify reports them) sends no path; a close after writing and every other kind do (M4 review). |
 | Relative path | Each event path is made relative to the canonical root. The root itself, paths outside it, and paths that are not a valid `RelPath` are dropped. |
-| Skip | Paths `skipped` accepts (the exclude set) are dropped. |
+| Skip | Paths `skipped` accepts (the exclude set) are dropped. The runner's `skipped` (M5.1) is `SkipRules::skips`, with a path that is not a regular file (a directory, or a path already gone) matched as a directory, so a skipped directory's own path such as `.git` is dropped too. |
 | Batch | After the first event the thread collects for 50 ms, removes duplicates and sends one `Vec<RelPath>`. Nothing is sent for a batch that is empty after filtering. |
-| Overflow | An event with the rescan flag (FSEvents' must-scan-subdirectories, user or kernel dropped) or any watcher error calls `overflow` once for its batch. M5.1 wires that to a `Reconcile` request. |
+| Overflow | An event with the rescan flag (FSEvents' must-scan-subdirectories, user or kernel dropped) or any watcher error calls `overflow` once for its batch. The runner (M5.1) records a `Reconcile` request for it. |
 | Stop | Dropping the `WatchHandle` stops the native watcher, ends the thread and joins it. The thread also ends when the `hints` receiver is gone. |
 
 The watcher decides nothing about debounce; the scheduler owns that. A new

@@ -32,6 +32,12 @@ pub struct SyncConfig {
     /// Watcher quiescence window in milliseconds (fire a sync once changes settle).
     #[serde(default = "default_debounce_ms")]
     pub debounce_ms: u64,
+    /// The store protocol: absent (or anything but `2`) is the legacy
+    /// engine, `2` the v2 engine (`src/sync/v2/`).
+    pub protocol: Option<u32>,
+    /// The v2 store's prefix inside the remote root; absent means
+    /// `brain-sync-v2`.
+    pub v2_path: Option<String>,
 }
 
 /// Health of the selected workspace's raw `sync` block.

@@ -225,6 +225,18 @@ pub fn wait(
     }
 }
 
+/// True when a runner holds the lock and has marked itself exiting (M5.1).
+///
+/// A process that finds a runner exiting starts another one, which waits
+/// for the lock: a request made after the exiting runner's last look would
+/// otherwise wait for the next client.
+pub fn runner_exiting(state_dir: &Path) -> anyhow::Result<bool> {
+    let Some(info) = owner(state_dir)? else {
+        return Ok(false);
+    };
+    exiting(&Board::open(state_dir)?, &info)
+}
+
 /// True when the runner `info` names marked itself exiting.
 fn exiting(board: &Board, info: &RunnerInfo) -> anyhow::Result<bool> {
     let mark = exiting_mark(info.pid, info.started_ms);
@@ -240,4 +252,32 @@ fn exiting(board: &Board, info: &RunnerInfo) -> anyhow::Result<bool> {
 pub fn status(state_dir: &Path) -> anyhow::Result<Status> {
     let runner = owner(state_dir)?;
     ledger::status::read_only(state_dir, runner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::try_lock;
+
+    #[test]
+    fn runner_exiting_needs_a_live_runner_with_its_own_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        assert!(!runner_exiting(state).unwrap(), "no runner");
+
+        let lock = try_lock(state, "test").unwrap().expect("the lock");
+        let mut board = Board::open(state).unwrap();
+        assert!(!runner_exiting(state).unwrap(), "not marked");
+
+        let foreign = exiting_mark(lock.info().pid, lock.info().started_ms - 1);
+        board.report(&[(EXITING, Some(foreign))], None, 0).unwrap();
+        assert!(!runner_exiting(state).unwrap(), "another runner's mark");
+
+        let own = exiting_mark(lock.info().pid, lock.info().started_ms);
+        board.report(&[(EXITING, Some(own))], None, 0).unwrap();
+        assert!(runner_exiting(state).unwrap());
+
+        drop(lock);
+        assert!(!runner_exiting(state).unwrap(), "the runner is gone");
+    }
 }

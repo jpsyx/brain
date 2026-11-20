@@ -1,0 +1,220 @@
+//! What any Brain process does to a workspace's v2 runner.
+//!
+//! Plan unit M5.1, contract 5.10: submit a request, follow it, stop the
+//! runner, read its status. Nothing here waits for a runner to start or for
+//! a transfer.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use brain_sync::client::{self, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
+use brain_sync::runner::owner;
+
+use crate::sync::trigger::{DetachedSyncRequest, DetachedSyncRunner, ProcessDetachedSyncRunner};
+use crate::workspace::WorkspaceContext;
+
+/// The engine's state directory for `workspace`.
+#[must_use]
+pub fn state_dir(workspace: &WorkspaceContext) -> PathBuf {
+    workspace.paths().sync_v2_dir()
+}
+
+/// Records a request and starts a runner when none is alive to serve it.
+///
+/// Never waits for the runner to appear: the request is durable, and the
+/// runner reads it once it holds the lock.
+///
+/// # Errors
+///
+/// When the request cannot be recorded, or no runner is alive and one
+/// cannot be started. A recorded request stays for the next runner.
+pub fn submit(
+    workspace: &WorkspaceContext,
+    kind: RequestKind,
+    args: &RequestArgs,
+) -> Result<RequestId> {
+    submit_with(workspace, kind, args, &ProcessDetachedSyncRunner)
+}
+
+/// [`submit`], starting a runner through `spawner`.
+///
+/// # Errors
+///
+/// As [`submit`].
+pub fn submit_with(
+    workspace: &WorkspaceContext,
+    kind: RequestKind,
+    args: &RequestArgs,
+    spawner: &dyn DetachedSyncRunner,
+) -> Result<RequestId> {
+    let state = state_dir(workspace);
+    let id = client::enqueue(&state, kind, args)
+        .with_context(|| format!("recording a {} request", kind.as_str()))?;
+    if owner(&state)?.is_none() || client::runner_exiting(&state)? {
+        let pid = spawner
+            .spawn(runner_request(workspace))
+            .context("starting the sync runner")?;
+        crate::logging::log(format!(
+            "sync v2: started runner pid={pid} for {} request {}",
+            kind.as_str(),
+            id.0
+        ));
+    }
+    Ok(id)
+}
+
+/// The detached child that serves `workspace`'s runner: the recipe of
+/// `sync::trigger::spawn_detached_sync`, with the hidden runner command.
+#[must_use]
+pub fn runner_request(workspace: &WorkspaceContext) -> DetachedSyncRequest {
+    DetachedSyncRequest {
+        args: vec![
+            "--workspace".to_owned(),
+            workspace.name().as_str().to_owned(),
+            "sync".to_owned(),
+            "__runner".to_owned(),
+        ],
+        env: vec![
+            ("BRAIN_WORKSPACE_ID".to_owned(), workspace.id().to_string()),
+            (crate::workspace::STRICT_ENV.to_owned(), "1".to_owned()),
+        ],
+    }
+}
+
+/// Follows request `id` until it is done, failed, or `timeout` passed,
+/// calling `progress` whenever the status changes.
+///
+/// # Errors
+///
+/// When the ledger cannot be read or the request does not exist.
+pub fn follow(
+    workspace: &WorkspaceContext,
+    id: RequestId,
+    timeout: Duration,
+    progress: &mut dyn FnMut(&Status),
+) -> Result<RequestOutcome> {
+    client::wait(&state_dir(workspace), id, timeout, progress)
+}
+
+/// Stops `workspace`'s runner, if one is alive.
+///
+/// # Errors
+///
+/// When the runner did not stop.
+pub fn stop(workspace: &WorkspaceContext, timeout: Duration) -> Result<()> {
+    client::stop_runner(&state_dir(workspace), timeout)
+}
+
+/// `workspace`'s sync status. Read-only: starts nothing, creates nothing.
+///
+/// # Errors
+///
+/// When the ledger exists and cannot be read.
+pub fn status(workspace: &WorkspaceContext) -> Result<Status> {
+    client::status(&state_dir(workspace))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use brain_sync::ledger::Board;
+    use brain_sync::runner::try_lock;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<DetachedSyncRequest>>);
+
+    impl DetachedSyncRunner for Recorder {
+        fn spawn(&self, request: DetachedSyncRequest) -> std::io::Result<u32> {
+            self.0.lock().expect("the recorder").push(request);
+            Ok(4242)
+        }
+    }
+
+    fn workspace(home: &std::path::Path) -> WorkspaceContext {
+        WorkspaceContext::new(
+            home,
+            crate::workspace::WorkspaceId::parse("e806258e-491a-436d-9db4-a5ca9903e0d4")
+                .expect("a UUID"),
+            crate::workspace::WorkspaceName::parse("family").expect("a name"),
+            &home.join("family"),
+            "pablo",
+            home,
+        )
+        .expect("a context")
+    }
+
+    #[test]
+    fn the_runner_is_spawned_with_the_documented_command_line() {
+        let home = tempfile::tempdir().expect("a home");
+        let workspace = workspace(home.path());
+        let spawner = Recorder::default();
+
+        let id = submit_with(
+            &workspace,
+            RequestKind::Sync,
+            &RequestArgs::default(),
+            &spawner,
+        )
+        .expect("submitted");
+
+        let requests = spawner.0.lock().expect("the recorder").clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].args,
+            ["--workspace", "family", "sync", "__runner"]
+        );
+        assert_eq!(
+            requests[0].env,
+            [
+                (
+                    "BRAIN_WORKSPACE_ID".to_owned(),
+                    "e806258e-491a-436d-9db4-a5ca9903e0d4".to_owned()
+                ),
+                ("BRAIN_REQUIRE_WORKSPACE".to_owned(), "1".to_owned()),
+            ]
+        );
+        let rows = Board::open(&state_dir(&workspace))
+            .expect("the ledger")
+            .open_requests(0)
+            .expect("the requests");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id.0);
+        assert_eq!(rows[0].kind, "sync");
+    }
+
+    #[test]
+    fn a_live_runner_is_not_spawned_again() {
+        let home = tempfile::tempdir().expect("a home");
+        let workspace = workspace(home.path());
+        let spawner = Recorder::default();
+        let _lock = try_lock(&state_dir(&workspace), "test")
+            .expect("the lock")
+            .expect("free");
+
+        submit_with(
+            &workspace,
+            RequestKind::Publish,
+            &RequestArgs::default(),
+            &spawner,
+        )
+        .expect("submitted");
+
+        assert!(spawner.0.lock().expect("the recorder").is_empty());
+    }
+
+    #[test]
+    fn status_starts_nothing_and_creates_nothing() {
+        let home = tempfile::tempdir().expect("a home");
+        let workspace = workspace(home.path());
+
+        let status = status(&workspace).expect("a status");
+
+        assert!(!status.prepared);
+        assert!(status.runner.is_none());
+        assert!(!state_dir(&workspace).exists());
+    }
+}

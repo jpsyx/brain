@@ -394,7 +394,7 @@ workspace.
 | `default_agent_frontend` | workspace record | `claude` | Frontend the brain panel launches on **this machine** when no `--claude` / `--codex` / `--open-code` / `--pi` flag is passed. Exactly one of `claude`, `codex`, `opencode`, `pi`; `brain env set` also accepts the flag's `open-code` spelling and stores it canonically, and rejects any other value. Machine-local because a machine that has only one frontend installed must not be dragged onto another by a peer machine. An unreadable stored value falls back to `claude` rather than failing the command. |
 | `skill_sessions` | workspace record | *(unset → daily triage only)* | The **skill sessions** this machine offers in the command palette: a JSON array of `{title, prompt, command_label}`. Each runs its prompt in its own brain-panel tab and closes when the run signals completion; while it runs, its palette row disappears. `prompt` is required, `title` defaults to it, `command_label` defaults to `Run <title>`. Daily triage is **builtin** (offered while `enable_daily_triage_check` is on) and is neither listed nor removable here. Machine-local because a definition names a skill that must actually be installed on *this* machine. `brain env set skill_sessions` with no value opens an add/edit/delete walkthrough. See [features.md](features.md) and [data-model.md](data-model.md). |
 | `agent_capabilities` | workspace record | *(unset)* | Machine-local MCP commands, arguments, URLs, credentials, and non-bundled skill paths for this selected workspace. Logical allowlists stay in portable brain config. Credential descendants are redacted from `brain env list`. |
-| `sync` | workspace record | *(absent → disabled)* | Backblaze B2 cross-machine sync config: `enabled`, `b2_bucket`, `b2_path`, `b2_key_id`, `b2_app_key`, optional `rclone crypt` fields (`crypt_password`, `crypt_password2`, `crypt_filename_encryption`, `crypt_directory_name_encryption`), `watch`, `debounce_ms`, `max_delete_percent`, `exclude`, `max_size`. Drives manual sync plus mandatory startup and five-minute live-shell pulls, change-triggered pushes, and receiver completion pushes. Written by **`brain sync setup`**, not raw `brain env set`. See [data-model.md](data-model.md) for the field-by-field schema. |
+| `sync` | workspace record | *(absent → disabled)* | Backblaze B2 cross-machine sync config: `enabled`, `b2_bucket`, `b2_path`, `b2_key_id`, `b2_app_key`, optional `rclone crypt` fields (`crypt_password`, `crypt_password2`, `crypt_filename_encryption`, `crypt_directory_name_encryption`), `watch`, `debounce_ms`, `max_delete_percent`, `exclude`, `max_size`, and the v2 engine binding (`protocol`, `v2_path`). Drives manual sync plus mandatory startup and five-minute live-shell pulls, change-triggered pushes, and receiver completion pushes. Written by **`brain sync setup`**, not raw `brain env set`. See [data-model.md](data-model.md) for the field-by-field schema. |
 
 Named Manual sessions are runtime state, not `skill_sessions` definitions or
 config/env toggles. Their titles, order, and native-session mappings live in the
@@ -545,6 +545,22 @@ an optional obscured salt. Generate those values with `rclone obscure` and
 escrow the original passphrases in a password manager. brain stores only the
 obscured rclone values and cannot recover encrypted remote data if the original
 passphrases are lost.
+
+#### The v2 engine binding (`protocol` / `v2_path`)
+
+Two more `sync`-block fields bind a workspace to the v2 sync engine (see
+[sync-engine.md](sync-engine.md)). Both are absent by default, and an older
+Brain ignores them.
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `protocol` | absent | `2` syncs the workspace through the v2 engine (`src/sync/v2/`): a background runner per workspace serves sync requests, and no Brain command waits for it. Absent, or any other number, keeps the legacy `rclone bisync` engine. |
+| `v2_path` | `brain-sync-v2` | The v2 store's prefix inside the configured bucket/path (inside the crypt remote when crypt is on). |
+
+Until the automatic migration binds workspaces (plan milestone M6), only tests
+set `protocol`. Under protocol 2 the engine also reads `watch`, `debounce_ms`,
+`max_delete_percent`, `exclude` and `max_size` from the same block. Its
+machine-local state lives in `<workspace-cache>/sync-v2/`.
 
 Like `config`/`env`/`persona`/`skills`, `brain sync` is dispatched
 **before** the `markdown-to-pdf` prerequisite gate (see below), so it works
