@@ -142,3 +142,36 @@ fn desired_cells_follow_the_row_rule() {
         ])
     );
 }
+
+#[test]
+fn fields_are_grouped_by_row_with_their_newest_winner() {
+    let all: BTreeMap<Target, Vec<Candidate>> = [
+        (row("r1"), vec![candidate(1, 10, Value::Deleted)]),
+        (row("r2"), vec![candidate(2, 10, Value::Present)]),
+        (
+            field("r1", "a"),
+            vec![candidate(3, 5, text("old")), candidate(4, 30, text("new"))],
+        ),
+        (field("r1", "b"), vec![candidate(5, 20, Value::Deleted)]),
+        (field("r2", "a"), vec![candidate(6, 7, text("x"))]),
+        (meta("k"), vec![candidate(7, 99, text("m"))]),
+    ]
+    .into_iter()
+    .collect();
+    let grouped = fields_by_row(&all);
+    let path = table();
+    let rows: Vec<&str> = grouped.keys().map(|(_, row)| *row).collect();
+    assert_eq!(rows, ["r1", "r2"], "a meta key is no row");
+    let r1 = &grouped[&(&path, "r1")];
+    assert_eq!(r1.newest, Some(&all[&field("r1", "a")][1]));
+    let winners: Vec<(&Target, i64)> = r1.winners.iter().map(|(t, c)| (*t, c.at)).collect();
+    assert_eq!(winners, [(&field("r1", "a"), 30), (&field("r1", "b"), 20)]);
+    assert_eq!(r1.all.len(), 3);
+    assert_eq!(grouped[&(&path, "r2")].all.len(), 1);
+    assert!(
+        row_visible(&all[&row("r1")], Some(r1)),
+        "a newer field edit"
+    );
+    assert!(!row_visible(&all[&row("r1")], None));
+    assert!(row_visible(&all[&row("r2")], None));
+}

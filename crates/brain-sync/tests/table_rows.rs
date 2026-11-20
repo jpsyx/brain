@@ -86,7 +86,80 @@ fn a_row_delete_against_a_newer_field_edit_keeps_the_row() {
     // A wrote the row back: same cells, the row's lines appended.
     assert_eq!(fields(&a), fields(&b));
     assert_eq!(rows(&a), rows(&b));
-    assert!(conflicts(&a).is_empty(), "{:?}", conflicts(&a));
+    // The delete lost, like a file's delete against a newer edit: listed
+    // as a loser, with what the row rule shows as the winner.
+    let listed = conflicts(&a);
+    assert_eq!(listed, conflicts(&b), "the same conflict on both replicas");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].target, row("r1"));
+    assert_eq!(listed[0].winner.value, Value::Present);
+    let losers: Vec<&Value> = listed[0].losers.iter().map(|loser| &loser.value).collect();
+    assert_eq!(losers, [&Value::Deleted]);
+}
+
+#[test]
+fn restoring_a_row_delete_that_lost_removes_the_row_everywhere() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = delete_against_edit(&remote, T0 + 1_000, T0 + 2_000);
+    let listed = conflicts(&b);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    b.engine
+        .restore(&row("r1"), &listed[0].losers[0].rev)
+        .expect("restore the delete");
+    sync_both(&mut a, &mut b);
+    for replica in [&a, &b] {
+        assert_eq!(replica.read(TABLE), Some(without_r1()));
+        assert!(conflicts(replica).is_empty(), "{:?}", conflicts(replica));
+    }
+}
+
+/// B deletes `r1`, adds it back and edits its code at `T0 + 3_000`; A
+/// deletes it at `T0 + 2_000`, unseen by B. The newer field edit keeps the
+/// row visible although its `Row` winner is A's deletion.
+#[test]
+fn dismissing_the_conflict_of_a_row_a_newer_edit_keeps_leaves_it_visible() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = shared(&remote);
+    b.write(TABLE, &without_r1(), T0 + 1_000);
+    b.sync();
+    b.write(TABLE, &base(), T0 + 1_500);
+    b.sync();
+    b.write(TABLE, &with_code("late"), T0 + 3_000);
+    b.sync();
+    a.write(TABLE, &without_r1(), T0 + 2_000);
+    a.sync();
+    sync_both(&mut a, &mut b);
+    for replica in [&a, &b] {
+        assert_eq!(fields(replica), fields(&b));
+        assert_eq!(rows(replica).len(), 2, "{:?}", replica.read(TABLE));
+    }
+    let listed = conflicts(&a);
+    assert_eq!(listed, conflicts(&b));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].target, row("r1"));
+    assert_eq!(
+        listed[0].winner.value,
+        Value::Present,
+        "the shown value wins"
+    );
+    assert!(
+        listed[0]
+            .losers
+            .iter()
+            .all(|loser| loser.value == Value::Deleted)
+    );
+    a.engine
+        .dismiss(&row("r1"))
+        .expect("dismiss the row conflict");
+    sync_both(&mut a, &mut b);
+    for replica in [&a, &b] {
+        assert_eq!(rows(replica).len(), 2, "kept: {:?}", replica.read(TABLE));
+        assert_eq!(
+            fields(replica).get(&("r1".to_owned(), "code".to_owned())),
+            Some(&"late".to_owned())
+        );
+        assert!(conflicts(replica).is_empty(), "{:?}", conflicts(replica));
+    }
 }
 
 #[test]
@@ -296,5 +369,35 @@ fn restore_and_dismiss_work_on_cells() {
             candidates(replica, &field("r1", "code"))[0].value,
             text("newer")
         );
+    }
+}
+
+/// A field conflict left in a row that a replica then deleted, having seen
+/// both values, is not listed: the row is not shown, so restoring or
+/// dismissing it would bring the row back on every replica.
+#[test]
+fn a_field_conflict_in_a_deleted_row_is_not_listed_and_never_revives_it() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = code_conflict(&remote);
+    a.write(TABLE, &without_r1(), T0 + 3_000);
+    sync_both(&mut a, &mut b);
+    for replica in [&a, &b] {
+        assert_eq!(replica.read(TABLE), Some(without_r1()));
+        assert!(conflicts(replica).is_empty(), "{:?}", conflicts(replica));
+    }
+    let older = candidates(&a, &field("r1", "code"))
+        .into_iter()
+        .find(|candidate| candidate.value == text("older"))
+        .expect("the losing edit is still a candidate");
+    b.engine
+        .dismiss(&field("r1", "code"))
+        .expect("dismissing records nothing");
+    a.engine
+        .restore(&field("r1", "code"), &older.rev)
+        .expect("restoring records nothing");
+    sync_both(&mut a, &mut b);
+    for replica in [&a, &b] {
+        assert_eq!(replica.read(TABLE), Some(without_r1()), "still deleted");
+        assert!(conflicts(replica).is_empty(), "{:?}", conflicts(replica));
     }
 }

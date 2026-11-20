@@ -154,7 +154,11 @@ pub(super) fn materialize_in(
     Ok(())
 }
 
-pub(super) fn set_entry(conn: &Connection, path: &RelPath, entry: Option<&Entry>) -> anyhow::Result<()> {
+pub(super) fn set_entry(
+    conn: &Connection,
+    path: &RelPath,
+    entry: Option<&Entry>,
+) -> anyhow::Result<()> {
     entry.map_or_else(
         || entries::remove(conn, path),
         |entry| entries::put(conn, path, entry),
@@ -162,25 +166,27 @@ pub(super) fn set_entry(conn: &Connection, path: &RelPath, entry: Option<&Entry>
 }
 
 pub(super) fn set_disk(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO disk (target, doc, value) VALUES (?1, ?2, ?3)",
-        params![
+    conn.prepare_cached("INSERT OR REPLACE INTO disk (target, doc, value) VALUES (?1, ?2, ?3)")?
+        .execute(params![
             target.key(),
             target.doc().map(RelPath::as_str),
             value_text(value)?
-        ],
-    )?;
+        ])?;
     Ok(())
 }
 
 /// Adds every candidate of `target` whose value is `value` to its shown set.
-pub(super) fn show_matching(conn: &Connection, target: &Target, value: &Value) -> anyhow::Result<()> {
-    conn.execute(
+pub(super) fn show_matching(
+    conn: &Connection,
+    target: &Target,
+    value: &Value,
+) -> anyhow::Result<()> {
+    conn.prepare_cached(
         "INSERT OR IGNORE INTO shown (target, rev)
          SELECT c.target, c.rev FROM candidates c
          JOIN mutations m ON m.target = c.target AND m.rev = c.rev
          WHERE c.target = ?1 AND m.value = ?2",
-        params![target.key(), value_text(value)?],
-    )?;
+    )?
+    .execute(params![target.key(), value_text(value)?])?;
     Ok(())
 }

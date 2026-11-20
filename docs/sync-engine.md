@@ -1014,8 +1014,9 @@ same bytes).
 
 A target is in conflict while its candidates hold two or more distinct values
 (design D2). Two candidates with equal values, such as the same bytes saved on
-two Macs, are not a conflict. The winner is already on disk everywhere; the
-conflict API only lets a person look at the losers and pick one.
+two Macs, are not a conflict. Materialize writes the winner, or for a document
+what the row rule shows, on every replica; the conflict API only lets a person
+look at the losers and pick one.
 
 | Call | Effect |
 | --- | --- |
@@ -1035,16 +1036,34 @@ never waits to upload it.
 The ledger finds conflicted targets with one grouped query over `candidates`
 and reads the candidates of those targets only.
 
-**Rows** (M3.2). A `Row` is also in conflict while its winner is `Deleted`
-and a field of the row has a `Text` winner that is not later than the
-deletion and that no `Row` mutation observed: an edit the deleting replica
-never saw. Each such edit's revision is listed as a loser with the value
-`Present`. Restoring it records `Row: Present` observing every `Row`
-candidate and every listed loser, so the row comes back with its fields'
-winners. Dismissing records `Deleted` observing the same, so the row stays
-deleted and the conflict closes everywhere. An edit later than the deletion
-keeps the row visible by the row rule and is no conflict. These rows are
-found from the documents with a `Deleted` row candidate.
+**Rows** (M3.2, milestone review of M3). Conflicts of document cells follow
+the row rule, so what the API lists is what the replicas show, and choosing
+never brings back a row nobody sees:
+
+| Row state | Listed |
+| --- | --- |
+| `Row` winner `Present`, a `Deleted` candidate beside it | An ordinary conflict: winner `Present`, the deletions are losers |
+| `Row` winner `Deleted`, kept visible by a newer field edit | Winner: that field edit's revision with the value `Present` (what the row rule shows). Losers: every `Deleted` candidate. A deletion that lost to a newer edit is restorable, as a file's is (design 4.2). |
+| `Row` winner `Deleted`, hidden, and a field of the row has a `Text` winner not later than the deletion that no `Row` mutation observed | Winner: the deletion. Losers: each such edit's revision with the value `Present`, and any `Present` candidate |
+| Field conflict in a visible row | An ordinary conflict on the `Field` |
+| Field conflict in a hidden row | Not listed: the row is not shown |
+
+Restoring or dismissing a `Row` records a `Row` mutation that observes every
+`Row` candidate, every listed loser and the listed winner, and every candidate
+of the row's fields, with `at` clamped above all of them, as a captured row
+tombstone is. Restoring a lost deletion therefore hides the row everywhere;
+dismissing a visible row's conflict records `Present` and the row stays; a
+hidden row's restore brings it back with its fields' winners, and its dismiss
+keeps it deleted. Restore and dismiss on a field of a hidden row record
+nothing, like any target that is not in conflict.
+
+`Engine::conflicts()` looks at each document once: the documents with a
+conflicted cell or a `Deleted` row candidate. Their candidates are read once
+and grouped by row in one pass (`table::fields_by_row`: a row's fields are
+adjacent in the target order), and a hidden row's observed set is read with
+one cached query. Measured on the review's case (1,500 rows of 24 fields,
+500 rows deleted, debug build, M3 review): 844 ms before, 266 ms after, most
+of it reading the document's 37,500 candidates. No test asserts the time.
 
 ## Simulation
 

@@ -160,26 +160,63 @@ pub(crate) fn desired(candidates: &BTreeMap<Target, Vec<Candidate>>) -> Cells {
 /// `Present`, or it is `Deleted` and some field of the row has a winner
 /// whose `at` is later than the deletion's.
 pub(crate) fn visible_rows(candidates: &BTreeMap<Target, Vec<Candidate>>) -> BTreeSet<Target> {
-    // The newest field winner of each row.
-    let mut newest_field: BTreeMap<Target, i64> = BTreeMap::new();
-    for (target, held) in candidates {
-        if let (Some(row), Some(best)) = (row_of(target), winner(held)) {
-            let at = newest_field.entry(row).or_insert(best.at);
-            *at = (*at).max(best.at);
-        }
-    }
+    let fields = fields_by_row(candidates);
     candidates
         .iter()
-        .filter(|(target, _)| matches!(target, Target::Row { .. }))
-        .filter(|(target, held)| {
-            winner(held).is_some_and(|best| match best.value {
-                Value::Present => true,
-                Value::Deleted => newest_field.get(*target).is_some_and(|at| *at > best.at),
-                Value::Text(_) | Value::Blob { .. } => false,
-            })
+        .filter(|(target, held)| match target {
+            Target::Row { table, row } => row_visible(held, fields.get(&(table, row.as_str()))),
+            _ => false,
         })
         .map(|(target, _)| target.clone())
         .collect()
+}
+
+/// True when a row whose `Row` target has the candidates `held` and whose
+/// fields are `fields` is visible (the row rule).
+pub(crate) fn row_visible(held: &[Candidate], fields: Option<&RowFields<'_>>) -> bool {
+    winner(held).is_some_and(|best| match best.value {
+        Value::Present => true,
+        Value::Deleted => fields
+            .and_then(|fields| fields.newest)
+            .is_some_and(|newest| newest.at > best.at),
+        Value::Text(_) | Value::Blob { .. } => false,
+    })
+}
+
+/// What the fields of one row hold, for the row rule and row conflicts.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowFields<'a> {
+    /// The greatest `(at, replica, rev)` among the fields' winners.
+    pub newest: Option<&'a Candidate>,
+    /// Each field's winner, by field target.
+    pub winners: Vec<(&'a Target, &'a Candidate)>,
+    /// Every candidate of every field.
+    pub all: Vec<&'a Candidate>,
+}
+
+/// The fields of each row of a document's candidates, keyed by table and
+/// row, in one pass over the map: no target is built or compared per row.
+pub(crate) fn fields_by_row(
+    candidates: &BTreeMap<Target, Vec<Candidate>>,
+) -> BTreeMap<(&RelPath, &str), RowFields<'_>> {
+    let mut out: BTreeMap<(&RelPath, &str), RowFields<'_>> = BTreeMap::new();
+    for (target, held) in candidates {
+        let Target::Field { table, row, .. } = target else {
+            continue;
+        };
+        let fields = out.entry((table, row.as_str())).or_default();
+        fields.all.extend(held);
+        if let Some(best) = winner(held) {
+            fields.winners.push((target, best));
+            let newer = fields.newest.is_none_or(|newest| {
+                (best.at, best.replica, best.rev) > (newest.at, newest.replica, newest.rev)
+            });
+            if newer {
+                fields.newest = Some(best);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

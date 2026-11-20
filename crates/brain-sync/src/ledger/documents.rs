@@ -85,11 +85,16 @@ impl Ledger {
 
     /// True when a known mutation on `target` observed `rev`.
     pub fn observed_on(&self, target: &Target, rev: RevisionId) -> anyhow::Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM observed WHERE target = ?1 AND rev = ?2)",
-            params![target.key(), rev],
-            |row| row.get(0),
-        )?)
+        Ok(self.observed_set(target)?.contains(&rev))
+    }
+
+    /// Every revision a known mutation on `target` observed.
+    pub fn observed_set(&self, target: &Target) -> anyhow::Result<BTreeSet<RevisionId>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT rev FROM observed WHERE target = ?1")?;
+        let rows = statement.query_map([target.key()], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The documents with a `Row` candidate that deletes its row, sorted.
@@ -253,19 +258,21 @@ impl Ledger {
         for key in on_disk_or_candidate(&tx, doc)? {
             targets.insert(parse_target(&key)?);
         }
+        // Prepared once for every target the document ever had.
         for target in &targets {
+            let key = target.key();
             let value = written.get(target);
-            if value.is_none() && !has_disk(&tx, target)? {
+            if value.is_none() && !has_disk(&tx, &key)? {
                 continue;
             }
             set_disk(&tx, target, value.unwrap_or(&Value::Deleted))?;
-            let key = target.key();
-            tx.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
+            tx.prepare_cached("DELETE FROM shown WHERE target = ?1")?
+                .execute([&key])?;
             if value.is_some() {
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
-                    [&key],
-                )?;
+                )?
+                .execute([&key])?;
             } else {
                 show_matching(&tx, target, &Value::Deleted)?;
             }
@@ -313,13 +320,10 @@ fn on_disk_or_candidate(conn: &Connection, doc: &RelPath) -> anyhow::Result<Vec<
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn has_disk(conn: &Connection, target: &Target) -> anyhow::Result<bool> {
+fn has_disk(conn: &Connection, key: &str) -> anyhow::Result<bool> {
     Ok(conn
-        .query_row(
-            "SELECT 1 FROM disk WHERE target = ?1",
-            [target.key()],
-            |row| row.get::<_, i64>(0),
-        )
+        .prepare_cached("SELECT 1 FROM disk WHERE target = ?1")?
+        .query_row([key], |row| row.get::<_, i64>(0))
         .optional()?
         .is_some())
 }
