@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 3] = [m1, m2, m3];
+const STEPS: [Step; 4] = [m1, m2, m3, m4];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -135,5 +135,14 @@ fn m3(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          ALTER TABLE applies ADD COLUMN prior_mtime_ns INTEGER;
          ALTER TABLE applies ADD COLUMN prior_inode INTEGER;
          ALTER TABLE applies ADD COLUMN prior_sha256 BLOB;",
+    )
+}
+
+/// M2 review: indexes for the lookups by content digest (re-staging a lost
+/// blob from a workspace file) and by segment name (the publish pump).
+fn m4(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX entries_sha256 ON entries(sha256);
+         CREATE INDEX own_segments_name ON own_segments(name);",
     )
 }

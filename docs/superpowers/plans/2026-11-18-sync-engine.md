@@ -565,6 +565,9 @@ ALTER TABLE applies ADD COLUMN prior_size INTEGER;
 ALTER TABLE applies ADD COLUMN prior_mtime_ns INTEGER;
 ALTER TABLE applies ADD COLUMN prior_inode INTEGER;
 ALTER TABLE applies ADD COLUMN prior_sha256 BLOB;
+-- M2 schema step 4 (milestone review): indexes for the lookups by digest and by segment name.
+CREATE INDEX entries_sha256 ON entries(sha256);
+CREATE INDEX own_segments_name ON own_segments(name);
 
 -- M4
 CREATE TABLE requests (

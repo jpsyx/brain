@@ -146,6 +146,11 @@ Version 2 (M2.1) adds:
 | `pending` | Problems the engine reports instead of failing, keyed by `(path, kind)` with a detail and `since`, the time the problem was first reported. See "Pending rows". |
 | `applies` | The journal of in-flight file replacements, used by the guarded exchange of M2.4. Version 3 adds the step-2 fingerprint (`prior_size`, `prior_mtime_ns`, `prior_inode`, `prior_sha256`) |
 
+Version 4 (M2 review) adds the indexes `entries_sha256` on `entries(sha256)`,
+for re-staging a lost blob from a workspace file with that content, and
+`own_segments_name` on `own_segments(name)`, for the publish pump's check of
+which placed segments are durable.
+
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
 also stores its owning document path, so per-document queries use an index.

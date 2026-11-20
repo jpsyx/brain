@@ -144,3 +144,26 @@ fn replacing_pending_rows_keeps_the_root_and_other_kinds() {
         ]
     );
 }
+
+/// The query plan of `sql`, one detail line per step.
+fn plan(ledger: &crate::ledger::Ledger, sql: &str) -> String {
+    let mut statement = ledger
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap();
+    let details: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    details.join("; ")
+}
+
+#[test]
+fn lookups_by_digest_and_by_segment_name_use_an_index() {
+    let (_dir, ledger) = fresh();
+    let by_digest = plan(&ledger, "SELECT path FROM entries WHERE sha256 = x'00'");
+    assert!(by_digest.contains("INDEX entries_sha256"), "{by_digest}");
+    let by_name = plan(&ledger, "SELECT 1 FROM own_segments WHERE name = 'n'");
+    assert!(by_name.contains("INDEX own_segments_name"), "{by_name}");
+}
