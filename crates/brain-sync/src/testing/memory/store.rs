@@ -18,6 +18,8 @@ pub(super) struct Store {
     pub(super) failures: u32,
     /// Key prefixes whose next jobs fail, with how many are left.
     pub(super) failing: Vec<(String, u32)>,
+    /// Listed prefixes whose next `list` calls fail, with how many are left.
+    pub(super) failing_lists: Vec<(String, u32)>,
     /// Key prefixes whose next get delivers spoiled bytes, one per entry.
     pub(super) corrupting: Vec<String>,
     pub(super) counts: Counts,

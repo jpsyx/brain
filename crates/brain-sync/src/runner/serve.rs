@@ -15,7 +15,7 @@ use super::{ExitReason, RunOptions};
 use crate::client::{EXITING, exiting_mark};
 use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, StepReport};
-use crate::ledger::requests::{DONE, FAILED};
+use crate::ledger::requests::DONE;
 use crate::ledger::status::key;
 use crate::ledger::{Board, Phase};
 use crate::model::RelPath;
@@ -60,6 +60,11 @@ pub(super) struct Loop<'a> {
     pub(super) rng: u64,
     /// The `done` stamp of the last pass, so a later pass's is later.
     pub(super) last_done: i64,
+    /// Requests whose pass's discover failed (M5.2). They are served once a
+    /// later discover cycle completes and a step settles.
+    pub(super) awaiting: Vec<i64>,
+    /// A discover cycle completed since `awaiting` last grew.
+    pub(super) rechecked: bool,
 }
 
 impl<'a> Loop<'a> {
@@ -83,6 +88,8 @@ impl<'a> Loop<'a> {
             summary: Summary::resume(&BTreeMap::new()),
             rng: u64::from(std::process::id()) ^ started_ms.unsigned_abs() | 1,
             last_done: 0,
+            awaiting: Vec::new(),
+            rechecked: false,
         }
     }
 
@@ -167,6 +174,9 @@ impl<'a> Loop<'a> {
                     .values()
                     .fold(Asks::default(), |all, asks| all.merge(*asks));
                 self.polling |= asks.discover;
+                if asks.repair {
+                    engine.request_repair();
+                }
                 let covers = self.open.keys().copied().collect();
                 self.pass = Some(Pass::start(reconcile, asks, covers, SystemClock.now_ms()));
             }
@@ -218,6 +228,9 @@ impl<'a> Loop<'a> {
     fn stepped(&mut self, report: StepReport) -> anyhow::Result<()> {
         let now = self.now();
         let wall = SystemClock.now_ms();
+        if let Some(pass) = self.pass.as_mut() {
+            pass.counts.note(&report);
+        }
         self.reporter.recovered();
         self.in_flight = report.in_flight;
         self.reporter.transfers(report.transfers);
@@ -232,6 +245,18 @@ impl<'a> Loop<'a> {
             });
             self.polling = false;
             self.reporter.checked(wall);
+            self.rechecked = !self.awaiting.is_empty();
+            if let Some(pass) = self.pass.as_mut() {
+                pass.discover_error = None;
+            }
+        }
+        if let Some(error) = &report.discover_error {
+            self.poll_failed(error)?;
+        }
+        if let Some(repaired) = &report.repaired {
+            let text = serde_json::to_string(repaired)?;
+            self.board
+                .report(&[(key::REPAIR, Some(text))], None, wall)?;
         }
         if report.published > 0 {
             self.reporter.published(wall);
@@ -244,10 +269,25 @@ impl<'a> Loop<'a> {
             return Ok(());
         }
         self.polling = false;
-        if let Some(pass) = self.pass.take() {
-            let at = wall.max(self.last_done + 1);
+        let at = wall.max(self.last_done + 1);
+        if std::mem::take(&mut self.rechecked) {
             self.last_done = at;
-            self.board.finish_requests(&pass.covers, at, DONE)?;
+            let served = std::mem::take(&mut self.awaiting);
+            self.board.finish_requests(&served, at, DONE)?;
+        }
+        if let Some(pass) = self.pass.take() {
+            self.last_done = at;
+            let counts = serde_json::to_string(&pass.counts)?;
+            self.board
+                .report(&[(key::LAST_PASS, Some(counts))], None, wall)?;
+            let (failed, served): (Vec<i64>, Vec<i64>) = pass.covers.iter().partition(|id| {
+                pass.discover_error.is_some() && self.open.get(id).is_some_and(|asks| asks.discover)
+            });
+            self.board.finish_requests(&served, at, DONE)?;
+            if let Some(error) = &pass.discover_error {
+                self.board.fail_requests(&failed, error)?;
+                self.awaiting.extend(&failed);
+            }
             for id in &pass.covers {
                 self.open.remove(id);
             }
@@ -262,38 +302,6 @@ impl<'a> Loop<'a> {
             let reconcile = self.open.values().any(|asks| asks.reconcile);
             self.feed(ScheduleEvent::Requested { now, reconcile });
         }
-        Ok(())
-    }
-
-    /// A step failed: its requests keep `done` empty and get the error,
-    /// and the scheduler backs off.
-    fn failed(&mut self, error: &str) -> anyhow::Result<()> {
-        let now = self.now();
-        let wall = SystemClock.now_ms();
-        let jitter = self.jitter();
-        self.feed(ScheduleEvent::PassFailed { now, jitter });
-        let ran_pass = self.pass.is_some();
-        let (started, phase) = match self.pass.take() {
-            Some(pass) => {
-                self.board.fail_requests(&pass.covers, error)?;
-                (pass.started_ms, "pass")
-            }
-            None => (wall, "poll"),
-        };
-        self.board
-            .record_attempt(started, wall, phase, FAILED, Some(error))?;
-        self.polling = false;
-        self.start_poll = false;
-        self.discovered = 0;
-        // Stepping resumes at the retry time while the pass's work waits or
-        // transfers may still run. A failed poll with neither leaves the
-        // runner idle, so it can exit once no frontend is alive.
-        self.busy = ran_pass || self.in_flight > 0;
-        let until = self.schedule.retry_at().map(|at| {
-            let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
-            wall.saturating_add(wait)
-        });
-        self.reporter.failed(error.to_owned(), until);
         Ok(())
     }
 
@@ -333,6 +341,7 @@ impl<'a> Loop<'a> {
             && !self.busy
             && self.in_flight == 0
             && self.open.is_empty()
+            && self.awaiting.is_empty()
     }
 
     /// Sets `status.exiting` to this runner's mark, or clears it.
@@ -367,7 +376,7 @@ impl<'a> Loop<'a> {
     }
 
     /// A random jitter, from a xorshift seeded by the process and the time.
-    fn jitter(&mut self) -> Duration {
+    pub(super) fn jitter(&mut self) -> Duration {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;

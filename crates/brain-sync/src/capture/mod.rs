@@ -17,7 +17,7 @@ mod glob;
 mod hints;
 mod path;
 mod policy;
-mod scan;
+pub(crate) mod scan;
 mod stage;
 mod tombstone;
 

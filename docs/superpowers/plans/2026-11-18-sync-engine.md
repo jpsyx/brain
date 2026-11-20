@@ -259,6 +259,7 @@ crates/brain-sync/
     client.rs              enqueue, ensure_runner, wait, stop, hold_open, status (M4)
     lease.rs               editor protection (M5)
     repair.rs              remote consistency check (M5)
+    preview.rs             `brain check`: stat-only walk against the read-only ledger (M5.2)
     genesis.rs             first-runner migration work (M6)
     engine.rs              Engine facade and step()
     testing/
@@ -324,6 +325,7 @@ src/sync/v2/
     metadata.rs            .METADATA.json (M3)
   command/
     mod.rs  sync.rs  status.rs  conflicts.rs  repair.rs  check.rs  protect.rs  setup.rs
+    narrate.rs             phase lines and summary of a followed request (M5.2)
     retire_legacy.rs                                     (M8)
   migrate/
     mod.rs  genesis.rs  legacy_copies.rs  report.rs      (M6)
@@ -624,7 +626,9 @@ CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
 -- that covered it (done stays NULL), or, with done set, why it cannot be served.
 -- attempts.phase is 'pass' or 'poll'; attempts.outcome 'done' or 'failed'.
 -- status keys: phase, error, backoff_until, started, last_check, last_publish,
--- last_apply, exiting; and (M4.3) conflicts, apply_generation. transfers.direction is 'up' or 'down'. The runner and clients
+-- last_apply, exiting; and (M4.3) conflicts, apply_generation; and (M5.2) repair (JSON
+-- RepairReport of the last repair), last_pass (JSON PassCounts of the last pass that ended).
+-- transfers.direction is 'up' or 'down'. The runner and clients
 -- open these tables through ledger::Board, which applies the schema and binds no identity.
 
 -- M5
@@ -792,6 +796,9 @@ pub struct StepReport {
     pub in_flight: usize,            // transfer jobs still running
     pub transfers: Vec<TransferProgress>,   // M2: one entry per running job
     pub settled: bool,               // nothing left to do for the requested work
+    pub discover_error: Option<String>,     // M5.2: a discover cycle failed after first contact;
+                                     // the step did not fail, publish and installs went on
+    pub repaired: Option<RepairReport>,     // M5.2: the repair request_repair asked for finished
 }
 // ledger/pending.rs (M2), re-exported from `ledger`
 pub enum PendingKind { Unreadable, Changing, Unsupported, InvalidTable, MissingObject,
@@ -816,8 +823,22 @@ impl Engine {
     pub fn conflicts(&self) -> Result<Vec<Conflict>>;                         // M3
     pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> Result<()>;   // M3
     pub fn dismiss(&mut self, target: &Target) -> Result<()>;                 // M3
+    pub fn request_repair(&mut self);   // M5.2: the remote check runs after the next reconcile
+                                        // capture; the step does not settle until it reports
 }
+// repair.rs (M5.2): streams' segments cover 1..=known seq, own head rewritten when missing or
+// behind own_segments, each current file blob's object listed per prefix; missing ones this Mac
+// holds are uploaded again, others reported. One direct remote call per step.
+pub struct RepairReport { pub streams: usize, pub gaps: Vec<String>, pub head_rewritten: bool,
+                          pub objects: usize, pub reuploaded: Vec<String>, pub missing: Vec<String> }
+// preview.rs (M5.2): `brain check`. Ledger::open_read_only binds and creates nothing.
+pub struct Preview { pub prepared: bool, pub publish: Vec<String>, pub gone: Vec<String>, pub apply: Vec<String> }
+pub fn preview(config: &EngineConfig, adapters: &[Box<dyn TableAdapter>]) -> Result<Preview>;
 ```
+
+**A failed discover (M5.2).** After first contact, an error of the discover stage ends the cycle
+and is `StepReport::discover_error`, not the step's error; `run_until_settled` still returns it.
+Before first contact it stays the step's error.
 
 ```rust
 // capture/policy.rs, re-exported from the crate root (M5.1)
@@ -943,6 +964,13 @@ pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; nev
 // M4.2 review: `try_lock` empties the file right after locking and `RunnerLock` empties it on drop.
 // M4.2 review: work due while a pass runs joins it; `covers` stays the requests read before it began.
 pub fn runner_exiting(state_dir: &Path) -> Result<bool>;   // M5.1: a live runner marked itself exiting
+// M5.2: `Status` gains `last_repair: Option<RepairReport>` and `last_pass: Option<PassCounts>`
+// (runner::PassCounts { captured, published, discovered, applied }, summed over a pass's steps).
+// M5.2: a step's discover_error backs off the poll only (scheduler `ScheduleEvent::PollFailed`,
+// `ScheduleState::poll_retry_at`; activity never pulls the poll before it). The pass's requests
+// that asked for a discover get the error as outcome and are marked done after a later completed
+// discover cycle and a settled step; the others are done when the pass settles. The runner does
+// not exit idle while such a request waits.
 // M5.1: Brain's `submit` never calls `ensure_runner` (it would wait up to 5 s). It enqueues and spawns
 // a runner when there is no owner or `runner_exiting`; `brain sync __runner` then waits up to 5 s,
 // only while the holder is exiting, before it gives up silently.

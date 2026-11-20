@@ -18,6 +18,9 @@ pub struct SyncArgs {
     /// in-flight sync.
     #[arg(long, global = true, hide = true)]
     pub if_idle: bool,
+    /// Publish the deletions the delete guard held back (protocol 2 only).
+    #[arg(long, global = true)]
+    pub confirm_deletes: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -73,6 +76,17 @@ mod tests {
         assert!(help.contains("recreating the marker and baseline"));
         assert!(help.contains("With no argument, pick interactively"));
         assert!(help.contains("one object per original"));
+        assert!(help.contains("--confirm-deletes"));
+    }
+
+    #[test]
+    fn confirm_deletes_is_a_flag_of_every_sync_command() {
+        let cli = Cli::try_parse_from(["brain", "sync", "--confirm-deletes"]).expect("the flag");
+        let Some(crate::cli::Cmd::Sync(args)) = cli.command else {
+            panic!("expected sync arguments");
+        };
+        assert!(args.confirm_deletes);
+        assert!(Cli::try_parse_from(["brain", "sync", "repair", "--confirm-deletes"]).is_ok());
     }
 
     #[test]

@@ -57,6 +57,19 @@ impl Ledger {
         Ok(out)
     }
 
+    /// Every captured path, sorted.
+    pub fn entry_paths(&self) -> anyhow::Result<Vec<RelPath>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT path FROM entries ORDER BY path")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(RelPath::new(&row?)?);
+        }
+        Ok(out)
+    }
+
     pub fn put_entry(&mut self, path: &RelPath, entry: &Entry) -> anyhow::Result<()> {
         put(&self.conn, path, entry)
     }

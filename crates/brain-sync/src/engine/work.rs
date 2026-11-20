@@ -61,6 +61,14 @@ pub struct StepReport {
     pub discovered: usize,
     /// A discover cycle completed: every remote stream was consumed (M4.2).
     pub checked: bool,
+    /// A discover cycle failed in this step (M5.2). Once the ledger has made
+    /// first contact, such a failure ends the cycle without failing the
+    /// step, so publishing and installing go on; the caller retries the
+    /// discover later.
+    pub discover_error: Option<String>,
+    /// A repair the caller asked for with `Engine::request_repair` finished
+    /// in this step (M5.2).
+    pub repaired: Option<crate::repair::RepairReport>,
     /// Outbox revisions held back because a blob one of them needs is
     /// neither on the remote, nor staged, nor still in its workspace file:
     /// such a revision, and every later one sharing a target with a

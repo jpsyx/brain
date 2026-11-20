@@ -118,7 +118,7 @@ exec "$REAL_RCLONE" "$@"
 | --- | --- |
 | `sync_narrates_phases_and_exits_zero` | The phase lines appear in order on stderr and stdout is empty |
 | `if_idle_returns_before_the_work_is_done` | With a throttled transfer, the command has exited while status shows the transfer |
-| `push_does_not_apply_and_pull_does_not_publish` | |
+| `push_does_not_apply_and_pull_does_not_publish` | As built: the runner checks the remote on its own schedule, so a push cannot be shown never to apply. With the watcher off and a warm runner, `--pull` leaves a local edit unpublished and narrates no local phase; `--push` publishes it, narrates no remote phase, and records a `publish` request |
 | `a_failed_sync_exits_one_and_keeps_retrying` | Point `REMOTE_ROOT` at an unwritable directory, then fix it: the change arrives with no further command |
 | `status_is_read_only` | On a fresh Mac the cache directory is unchanged and no runner exists afterwards |
 | `status_lists_pending_paths_with_reasons` | An unreadable file and an invalid `tasks.csv` |
@@ -127,6 +127,8 @@ exec "$REAL_RCLONE" "$@"
 | `repair_reports_an_object_nobody_has` | |
 | `check_previews_without_changing_anything` | Ledger bytes and remote directory unchanged |
 | `v2::status::tests::status_text_for_each_phase` | Pure rendering with `Theme::dark(false)` |
+
+- As built: the summary counts revisions published and files applied (`status.last_pass`, written by the runner per pass), and phase lines appear only for phases the follower sees and the request asked for, always in pass order. `brain check` reads through the new engine module `preview.rs` and `Ledger::open_read_only`. `status_is_read_only` compares the cache after a first status, since the first command on a Mac sets up Brain's own state. The M4 backlog item "a discover failure fails the whole pass" is fixed here (engine `discover_error`, runner poll-only backoff, `crates/brain-sync/tests/discover_failure.rs`).
 
 **Commit:** `feat(sync): serve the sync commands from the new engine`
 

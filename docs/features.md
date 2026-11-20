@@ -1305,6 +1305,49 @@ every new machine, you can track that file privately in your own dotfiles
 repo (or similar) and let it carry your bucket + credentials across your
 machines. This is entirely optional and outside brain's own sync mechanism.
 
+#### Under protocol 2 (the v2 engine)
+
+A workspace whose `sync` block says `"protocol": 2` (see
+[config.md](config.md)) syncs through a background runner per workspace
+(see [sync-engine.md](sync-engine.md)). `brain sync` never becomes that
+runner: it records a request, starts a detached runner when none is alive,
+and follows the request.
+
+- `brain sync` asks for a full pass: a stat-only check of local changes,
+  publish, a check of the remote, and installs. `--push` asks for the local
+  half only (check local changes and publish), `--pull` for the remote half
+  only (check the remote and install). Neither direction ever overrides
+  newest-wins; the runner keeps checking the remote in the background
+  either way.
+- `--if-idle` records the request and returns at once; the runner carries it
+  out in the background. Requests always coalesce.
+- `--confirm-deletes` publishes the deletions the delete guard held back (a
+  pass that would delete more than ten files or rows and more than
+  `max_delete_percent` of the workspace).
+- It prints one themed line on stderr as each phase begins (checking local
+  changes, uploading with a file count and size, checking the remote,
+  applying with a count), a progress line at most every 10 s during a long
+  transfer, then a summary: revisions published, files applied, paths not
+  syncing, conflicts. Stdout stays empty.
+- It exits 0 when the request is done. When a pass fails it prints the error
+  and that the runner keeps retrying in the background, and exits 1; the
+  change still arrives once the remote is reachable, with no further command.
+  Ctrl-C stops the following, never the sync.
+- `brain sync status` prints the protocol, whether a runner is alive, its
+  phase, how long ago it last checked the remote, published and applied,
+  revisions waiting to publish, each path that is not syncing with its reason
+  (the first 10, then a count), protected paths, conflicts with the command
+  that reviews them, and the transfers in flight. It is read-only: it starts
+  no runner and creates no file.
+- `brain sync repair` (and the hidden `init`) asks for a full pass followed by
+  a remote consistency check: every stream's segments cover what this Mac
+  read, this Mac's head is not behind its durable segments (it is written
+  again when it is), and every current file's object exists. A missing object
+  whose bytes are on this Mac is uploaded again; any other is reported with
+  the hint to run repair on a Mac that still has the file.
+- `setup`, `conflicts` and `resolve` are not served under protocol 2 yet
+  (plan units M5.3 and M5.9).
+
 ### `brain check`
 
 A read-only report of what a plain `brain sync` would do, without doing it.
@@ -1486,6 +1529,15 @@ database read-only, probes rclone with an explicit no-config path, and never
 creates cache, journal, or skill-render state. Hook repair names the exact
 installer and selected root.
 
+
+**Under protocol 2**, `brain check` compares the workspace with the engine's
+index instead of running rclone: a stat-only walk names the paths that would
+publish (their `lstat` differs from the index, or the index lacks them) and
+the tracked paths that are gone (they would publish as deletions), and the
+read-only ledger names the paths whose current winner differs from what is
+on disk (they would apply). It names how long ago the runner last checked
+the remote, since anything that arrived later is not known yet. It hashes
+nothing, records nothing, starts no runner and touches no remote.
 ### `brain persona`
 
 Reads and writes **personas** — content *about the people using this
@@ -2859,6 +2911,21 @@ phase that is skipped says why (`decision: skipping the task/habit merge — the
 file sync aborted, so its result cannot be trusted`). The same lines are what the
 palette's **Show sync status** modal tails.
 
+
+Under protocol 2 the lines name the runner's phases as they begin, then one
+summary:
+
+```
+Checking local changes in family…
+Uploading 3 files (14.2 KB)…
+Checking the remote…
+Applying 2 files (3.1 KB)…
+Sync complete: published 1 revision, applied 2 files, 0 paths not syncing, 0 conflicts.
+```
+
+A phase too short to be seen between two looks at the status (they are
+100 ms apart) is not printed; the lines that are printed always keep this
+order.
 ### Which workspace a command acts on
 
 In precedence order:

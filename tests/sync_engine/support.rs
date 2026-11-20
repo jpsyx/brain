@@ -82,6 +82,11 @@ impl World {
         })
     }
 
+    /// The directory the `BRAIN` remote is an alias for.
+    pub fn remote(&self) -> PathBuf {
+        self.remote.clone()
+    }
+
     /// The remote directory holding the v2 store.
     pub fn store(&self) -> PathBuf {
         self.remote.join(BUCKET).join("brain-sync-v2")
@@ -250,7 +255,7 @@ pub fn assert_success(output: &Output, what: &str) {
 }
 
 /// Every file below `directory`, relative to it, sorted.
-fn listing(directory: &Path) -> Vec<String> {
+pub fn listing(directory: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(next) = pending.pop() {
@@ -281,4 +286,43 @@ pub fn has_head(store: &Path) -> bool {
             entry.is_ok_and(|entry| entry.file_name().to_string_lossy().ends_with(".json"))
         })
     })
+}
+
+/// The process's stderr as text.
+pub fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The process's stdout as text.
+pub fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// `mac`'s sync status, read the way any client reads it.
+pub fn status(mac: &Mac) -> brain_sync::client::Status {
+    brain_sync::client::status(&mac.state).expect("the sync status")
+}
+
+/// Writes `bytes` to `path` under `mac`'s root, creating its directory.
+pub fn write(mac: &Mac, path: &str, bytes: &[u8]) {
+    let full = mac.root.join(path);
+    std::fs::create_dir_all(full.parent().expect("a parent")).expect("a directory");
+    std::fs::write(full, bytes).expect("a workspace file");
+}
+
+/// Sets `key` in `mac`'s `sync` block.
+pub fn set_sync(mac: &Mac, key: &str, value: serde_json::Value) {
+    let path = mac.config.join("brain/env.json");
+    let mut registry = RegistryStore::load_from(&path).expect("the registry");
+    let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
+    let record = registry.workspaces.get_mut(&name).expect("the workspace");
+    record
+        .env
+        .get_mut("sync")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("a sync block")
+        .insert(key.to_owned(), value);
+    RegistryStore::from_path(path)
+        .replace(&registry)
+        .expect("the registry");
 }

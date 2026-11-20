@@ -23,6 +23,7 @@ use crate::staging;
 use crate::testing::CrashPoint;
 use crate::transfer::{Poll, Slot};
 use blobs::Uploads;
+pub(crate) use blobs::available;
 use head::{Head, LISTED, SegmentRef};
 use own_head::OwnHead;
 use place::known;
@@ -144,6 +145,22 @@ impl Publisher {
         }
         self.start_head(ctx)?;
         Ok(true)
+    }
+
+    /// Writes this stream's head again from `own_segments` (M5.2, repair),
+    /// once the session's own-head check is done and no placement, segment
+    /// or head upload is under way. True when the upload started.
+    pub fn rewrite_head(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<bool> {
+        if self.segment.is_some()
+            || self.head.is_some()
+            || !ctx.transfers.free(Slot::ControlUp)
+            || !ctx.ledger.placed_segments()?.is_empty()
+            || !self.own_head.poll(ctx)?
+        {
+            return Ok(false);
+        }
+        self.start_head(ctx)?;
+        Ok(self.head.is_some())
     }
 
     /// Writes the head naming this stream's newest segments and starts its

@@ -14,6 +14,7 @@ pub mod config;
 pub mod frontend;
 pub mod remote;
 pub mod runner;
+pub mod status;
 pub mod table;
 pub mod watch;
 

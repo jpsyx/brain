@@ -438,3 +438,42 @@ fn next_wake_is_the_earliest_deadline() {
     assert_eq!(state.next_wake(sec(13)), sec(5), "the retry at 18");
     assert_eq!(state.next_wake(sec(100)), Duration::ZERO, "overdue");
 }
+
+const fn poll_failed(now: Duration) -> ScheduleEvent {
+    ScheduleEvent::PollFailed {
+        now,
+        jitter: Duration::ZERO,
+    }
+}
+
+#[test]
+fn a_failed_poll_backs_off_the_poll_only() {
+    let state = apply(
+        state(),
+        &[
+            frontends(sec(0), 1),
+            polled(sec(0), false),
+            poll_failed(sec(5)),
+        ],
+    );
+    assert!(!state.poll_due(before(sec(10))), "the first retry is 5 s");
+    assert!(state.poll_due(sec(10)));
+    assert_eq!(state.retry_at(), None, "capture and publish do not wait");
+
+    let asked = schedule(&state, request(sec(6), false));
+    assert!(asked.capture_due(sec(6)), "a request is captured at once");
+    assert!(
+        !asked.poll_due(before(sec(10))),
+        "activity does not pull the poll before its retry"
+    );
+
+    let again = schedule(&state, poll_failed(sec(10)));
+    assert!(!again.poll_due(before(sec(20))), "the retry doubles");
+    assert!(again.poll_due(sec(20)));
+
+    let recovered = apply(again, &[polled(sec(20), false), change(sec(21))]);
+    assert!(
+        recovered.poll_due(sec(26)),
+        "a successful poll ends the backoff: activity polls within 5 s"
+    );
+}

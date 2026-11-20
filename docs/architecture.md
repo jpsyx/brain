@@ -1807,8 +1807,15 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
 - `command/` is `brain sync` for a protocol 2 workspace.
   `command::sync::run` routes there for a v2 workspace; the hidden runner
   subcommand on a legacy workspace returns at once, with nothing to serve.
-  M5.1 serves only the runner; other v2 sync commands are refused until
-  M5.2.
+  Since M5.2 it serves `brain sync` (`sync.rs`: `Sync`, `--push` as
+  `Publish`, `--pull` as `Discover`, `--if-idle`, `--confirm-deletes`),
+  `status` (`status.rs`, read-only), `repair`/`init` (`repair.rs`, a
+  `Repair` request and its report) and, from `command::dispatch`,
+  `brain check` (`check.rs`, the engine's `preview` over the read-only
+  ledger). `narrate.rs` turns the statuses a followed request reads into
+  phase lines and the summary; `src/sync/v2/status.rs` renders a `Status` as
+  text for `brain sync status`. Setup, conflicts and resolve are refused
+  until M5.3 and M5.9.
 - A v2 workspace's one-time startup sync (`command::sync::run_startup_sync`,
   reached from workspace initialization) submits a `Sync` request and
   returns at once, so the command that set the workspace up starts the

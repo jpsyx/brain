@@ -562,6 +562,15 @@ set `protocol`. Under protocol 2 the engine also reads `watch`, `debounce_ms`,
 `max_delete_percent`, `exclude` and `max_size` from the same block. Its
 machine-local state lives in `<workspace-cache>/sync-v2/`.
 
+Under protocol 2 the `brain sync` command family is served by the
+workspace's runner (see [features.md](features.md#under-protocol-2-the-v2-engine)):
+`brain sync [--push|--pull] [--if-idle] [--confirm-deletes]`,
+`brain sync status` (read-only) and `brain sync repair` submit requests and
+read the runner's status. Every value is a flag; none of these commands
+prompts. `--confirm-deletes` is accepted by every sync command and only
+means something under protocol 2. `brain check` previews from the engine's
+read-only index.
+
 Like `config`/`env`/`persona`/`skills`, `brain sync` is dispatched
 **before** the `markdown-to-pdf` prerequisite gate (see below), so it works
 even when that tool is missing.

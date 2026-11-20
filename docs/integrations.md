@@ -2573,6 +2573,33 @@ brain-root lookup.
   leaves completed local rollout intact, returns nonzero and preserves the
   old machine migration stamp; the command is never dispatched again.
 
+### Under protocol 2: the runner's rclone daemon
+
+A workspace bound to protocol 2 does not run `rclone bisync`. Its runner
+(`brain sync __runner`, `src/sync/v2/runner.rs`) starts one long-lived
+`rclone rcd` on a private unix socket, with the same `BRAIN:` or
+`BRAINCRYPT:` remote `build_remote` describes in the daemon's environment
+only, and drives it as JSON over HTTP (`crates/brain-sync/src/remote/daemon/`).
+Every upload and download is an rclone job the runner polls; listings and
+stats are direct calls with a 30 s timeout. Commands never talk to rclone:
+`brain sync`, `status`, `repair` and `brain check` (`src/sync/v2/command/`)
+write request rows and read the status rows of the engine's ledger
+(`<workspace-cache>/sync-v2/ledger.db`). The store lives under
+`<bucket>/<b2_path>/<v2_path>` beside the legacy tree.
+
+- **`brain sync`** submits `Sync` (`--push`: `Publish`, `--pull`: `Discover`)
+  and follows it; `--if-idle` submits and returns.
+- **`brain sync repair`** submits `Repair`: the runner reconciles, then
+  checks the remote with one direct call per step (each stream's `logs/`,
+  this Mac's head, one `objects/<aa>` listing per prefix) and uploads again a
+  missing object whose bytes it has. The report is the status row `repair`.
+- **`brain check`** opens the ledger read-only and walks the root with `lstat`
+  only; it makes no rclone call.
+- **A failed discover** (a listing error) ends that check without failing the
+  pass: publishing and installs go on, only the remote check backs off (5 s
+  doubling to 300 s), and the requests that asked for a check fail until a
+  later one succeeds, then are marked done.
+
 ## Auto-sync triggers (startup, periodic, change, and receiver)
 
 The auto-sync layer (`src/sync/{lock,watch,periodic,trigger,freshness,current,follow}.rs`,

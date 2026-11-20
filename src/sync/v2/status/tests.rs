@@ -1,0 +1,126 @@
+use brain_sync::runner::RunnerInfo;
+
+use super::*;
+
+const NOW: i64 = 1_800_000_000_000;
+
+fn status(phase: Phase) -> Status {
+    Status {
+        runner: Some(RunnerInfo {
+            pid: 4242,
+            started_ms: NOW - 60_000,
+            version: "test".to_owned(),
+        }),
+        phase,
+        ..Status::unprepared(None)
+    }
+}
+
+fn upload(label: &str, total: u64) -> TransferProgress {
+    TransferProgress {
+        upload: true,
+        label: label.to_owned(),
+        bytes: total / 2,
+        total: Some(total),
+    }
+}
+
+fn pending(path: &str, kind: PendingKind, detail: &str) -> PendingRow {
+    PendingRow {
+        path: path.to_owned(),
+        kind,
+        detail: detail.to_owned(),
+        since: NOW,
+    }
+}
+
+#[test]
+fn status_text_for_each_phase() {
+    let transfers = [upload("3 files", 3_072), upload("notes/a.md", 1_024)];
+    let table = [
+        (Phase::Idle, "idle"),
+        (Phase::Capturing, "checking local changes"),
+        (Phase::Publishing, "uploading 4 files (4.0 KB)"),
+        (Phase::Discovering, "checking the remote"),
+        (Phase::Applying, "applying"),
+        (
+            Phase::Backoff {
+                until_ms: NOW + 12_000,
+                error: "the remote is down".to_owned(),
+            },
+            "retrying in 12 s after: the remote is down",
+        ),
+        (Phase::Stopped, "not running"),
+    ];
+    for (phase, text) in table {
+        assert_eq!(phase_text(&phase, &transfers, NOW), text);
+        let mut shown = status(phase);
+        shown.transfers = transfers.to_vec();
+        let report = render("family", &shown, NOW, Theme::dark(false));
+        assert!(report.contains(text), "{report}");
+    }
+}
+
+#[test]
+fn the_report_names_every_field_the_plan_lists() {
+    let mut shown = status(Phase::Publishing);
+    shown.last_check_ms = Some(NOW - 300_000);
+    shown.last_publish_ms = Some(NOW - 2_000);
+    shown.outbox = 2;
+    shown.conflicts = 1;
+    shown.transfers = vec![upload("big.bin", 4 * 1_024 * 1_024)];
+    shown.pending = (0..12)
+        .map(|n| {
+            pending(
+                &format!("notes/{n:02}.md"),
+                PendingKind::Unreadable,
+                "denied",
+            )
+        })
+        .chain([pending("open.md", PendingKind::Protected, "")])
+        .collect();
+
+    let report = render("family", &shown, NOW, Theme::dark(false));
+
+    for expected in [
+        "Sync status of family (protocol 2)",
+        "running (pid 4242)",
+        "Last check    5 min ago",
+        "Last publish  just now",
+        "Last apply    never",
+        "2 revisions to publish",
+        "Not syncing   12 paths",
+        "notes/00.md  cannot be read: denied",
+        "and 2 more",
+        "Protected     1 path",
+        "open.md",
+        "1 conflict review them with `brain sync conflicts -w family`",
+        "big.bin 2.0 MB of 4.0 MB",
+    ] {
+        assert!(
+            report.contains(expected),
+            "missing {expected:?} in\n{report}"
+        );
+    }
+    assert!(!report.contains("notes/10.md"), "{report}");
+}
+
+#[test]
+fn the_store_s_own_documents_are_not_counted_as_files() {
+    let control = [
+        upload("heads/s.json", 300),
+        upload("logs/s/1-1.a.jsonl", 900),
+    ];
+    assert_eq!(phase_text(&Phase::Publishing, &control, NOW), "uploading");
+}
+
+#[test]
+fn sizes_and_ages_read_naturally() {
+    assert_eq!(size(512), "512 B");
+    assert_eq!(size(1_536), "1.5 KB");
+    assert_eq!(ago(None, NOW), "never");
+    assert_eq!(ago(Some(NOW - 90_000), NOW), "90 s ago");
+    assert_eq!(ago(Some(NOW - 3 * 86_400_000), NOW), "3 days ago");
+    assert_eq!(count(1, "file"), "1 file");
+    assert_eq!(count(0, "file"), "0 files");
+}

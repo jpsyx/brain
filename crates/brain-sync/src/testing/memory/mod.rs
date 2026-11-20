@@ -53,6 +53,17 @@ impl MemoryRemote {
         store.jobs.clear();
     }
 
+    /// The next `n` calls of `list` with exactly `prefix` (trailing `/`
+    /// ignored) return `Unavailable`. `0` ends an earlier injection.
+    pub fn fail_lists(&self, prefix: &str, n: u32) {
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        let mut store = self.lock();
+        store.failing_lists.retain(|(listed, _)| *listed != prefix);
+        if n > 0 {
+            store.failing_lists.push((prefix, n));
+        }
+    }
+
     /// The next `n` jobs that touch a key starting with `prefix` fail when
     /// they would finish, writing nothing.
     pub fn fail_jobs(&self, prefix: &str, n: u32) {
@@ -119,6 +130,15 @@ impl Remote for MemoryRemote {
     fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, RemoteError> {
         let mut store = self.call()?;
         store.counts.lists += 1;
+        let listed = prefix.trim_end_matches('/');
+        if let Some((_, left)) = store
+            .failing_lists
+            .iter_mut()
+            .find(|(failing, left)| failing == listed && *left > 0)
+        {
+            *left -= 1;
+            return Err(RemoteError::Unavailable("injected list failure".to_owned()));
+        }
         let dir = match prefix.trim_end_matches('/') {
             "" => String::new(),
             trimmed => format!("{trimmed}/"),

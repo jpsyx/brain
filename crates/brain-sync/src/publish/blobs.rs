@@ -286,7 +286,7 @@ fn label(target: &Target) -> String {
 /// True when a staged copy of `digest` exists, staging it again from a
 /// workspace file whose entry still has that digest and whose stat still
 /// matches when the copy was lost.
-fn available(ctx: &mut Ctx<'_>, digest: Digest) -> anyhow::Result<bool> {
+pub(crate) fn available(ctx: &mut Ctx<'_>, digest: Digest) -> anyhow::Result<bool> {
     let blob = ctx.ledger.blob(digest)?;
     if blob.is_some_and(|blob| blob.staged) && ctx.paths.staged(&digest).is_file() {
         return Ok(true);

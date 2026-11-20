@@ -77,6 +77,9 @@ pub enum ScheduleEvent {
     PassFinished { now: Duration },
     /// A step failed. Backs off, and gives the running pass's work back.
     PassFailed { now: Duration, jitter: Duration },
+    /// A discover cycle failed while the rest of the step went on (M5.2).
+    /// Backs off the poll only: capture and publish do not wait for it.
+    PollFailed { now: Duration, jitter: Duration },
 }
 
 /// Work waiting for a pass, or taken by the running one.
@@ -123,6 +126,10 @@ pub struct ScheduleState {
     quiet_since: Duration,
     failures: u32,
     retry_at: Option<Duration>,
+    /// Discover cycles that failed in a row, and the earliest the next poll
+    /// may run (M5.2). Activity never pulls the poll before it.
+    poll_failures: u32,
+    poll_floor: Option<Duration>,
 }
 
 impl ScheduleState {
@@ -144,6 +151,8 @@ impl ScheduleState {
             quiet_since: Duration::ZERO,
             failures: 0,
             retry_at: None,
+            poll_failures: 0,
+            poll_floor: None,
         }
     }
 
@@ -176,6 +185,13 @@ impl ScheduleState {
     #[must_use]
     pub const fn retry_at(&self) -> Option<Duration> {
         self.retry_at
+    }
+
+    /// The earliest the next poll may run after a failed one. `None` once
+    /// a poll succeeds.
+    #[must_use]
+    pub const fn poll_retry_at(&self) -> Option<Duration> {
+        self.poll_floor
     }
 
     /// The time from `now` until the earliest deadline. Zero when one is due.
@@ -228,7 +244,10 @@ impl ScheduleState {
 
     fn activity(&mut self, now: Duration) {
         self.last_activity = Some(now);
-        self.next_poll = self.next_poll.min(now.saturating_add(FAST_POLL));
+        self.next_poll = self
+            .next_poll
+            .min(now.saturating_add(FAST_POLL))
+            .max(self.poll_floor.unwrap_or_default());
         self.quiet_since = now;
     }
 
@@ -243,7 +262,13 @@ impl ScheduleState {
     }
 
     fn retry_delay(&self) -> Duration {
-        let doublings = self.failures.saturating_sub(1).min(16);
+        self.backoff(self.failures)
+    }
+
+    /// The wait after `failures` failures in a row: the first retry,
+    /// doubling, to at most 300 s.
+    fn backoff(&self, failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(16);
         self.timing
             .retry
             .saturating_mul(1 << doublings)
@@ -288,6 +313,8 @@ pub fn schedule(state: &ScheduleState, event: ScheduleEvent) -> ScheduleState {
             remote_changes,
             jitter,
         } => {
+            next.poll_failures = 0;
+            next.poll_floor = None;
             if remote_changes {
                 next.activity(now);
             }
@@ -309,6 +336,15 @@ pub fn schedule(state: &ScheduleState, event: ScheduleEvent) -> ScheduleState {
             }
             next.active = Some(next.active.unwrap_or_default().merge(taken));
             next.quiet_since = now;
+        }
+        ScheduleEvent::PollFailed { now, jitter } => {
+            next.poll_failures = next.poll_failures.saturating_add(1);
+            let delay = next.backoff(next.poll_failures);
+            let at = now
+                .saturating_add(delay)
+                .saturating_add(jitter.min(delay / 10));
+            next.next_poll = at;
+            next.poll_floor = Some(at);
         }
         ScheduleEvent::PassFinished { now } => {
             next.failures = 0;

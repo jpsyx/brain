@@ -1118,7 +1118,7 @@ of it reading the document's 37,500 candidates. No test asserts the time.
 ## Runner
 
 Code: `crates/brain-sync/src/runner/` (`election`, `serve`, `requests`,
-`pass`, `report`, `summary`), `client/` (`mod`, `lease`, `stop`), `ledger/requests.rs`, `ledger/activity.rs`,
+`pass`, `report`, `summary`, `failure`), `client/` (`mod`, `lease`, `stop`), `ledger/requests.rs`, `ledger/activity.rs`,
 `scheduler.rs`. Plan units M4.1 and M4.2, design 4.7 and 4.12. One runner
 per workspace keeps local and remote state fresh on its own. There is no
 socket and no control protocol: clients write rows and the runner reads
@@ -1230,6 +1230,49 @@ cleanup, as the process would have died there.
 | `runner_exiting(state_dir)` (M5.1) | True when a process holds the lock and has marked itself exiting with its own mark. Brain's `submit` starts a new runner then instead of waiting in `ensure_runner`, and that runner waits up to 5 s for the lock. |
 | `stop_runner(state_dir, timeout)` | No owner: returns. Otherwise a `Stop` row naming the owner's start time, then waits until that runner no longer holds the lock; at the timeout `SIGTERM`, 2 s later `SIGKILL`, each sent only while the lock file still names the same process and start time. It returns once the runner it asked is gone, even if a newer one took the lock. It refuses to signal the calling process. |
 
+**A failed discover** (M5.2, the M4 review backlog). Once the ledger has
+made first contact, an error of the discover stage (listing `heads/`, a
+failed head or segment fetch) does not fail the step: `Engine::step` ends
+the cycle and reports `StepReport::discover_error`, and capture, publish and
+installs go on. The runner (`runner/failure.rs`) then backs off the poll
+only (`ScheduleEvent::PollFailed`: the first retry, doubling to 300 s, which
+activity never pulls earlier), records a failed `poll` attempt or keeps the
+error on the running pass, and shows the backoff in the status. When the
+pass ends, its requests that asked for a discover (`Sync`, `Discover`,
+`Repair`) get the error as their outcome and wait, while the others are
+done; the waiting ones are marked done at the first settled step after a
+later discover cycle completes, and the runner does not exit idle while any
+waits. Before first contact a discover failure stays the step's error,
+because capture waits for that cycle. `run_until_settled` still returns the
+error. `tests/discover_failure.rs` covers both levels.
+
+**Repair** (M5.2, `crates/brain-sync/src/repair.rs`). `Engine::request_repair`
+asks for the remote check of `brain sync repair`; the runner calls it when a
+pass serving a `Repair` request starts. It runs on the steps after the
+pass's reconcile capture, one direct remote call per step, and the pass does
+not settle until it reports `StepReport::repaired`:
+
+| Stage | What it does |
+| --- | --- |
+| Streams | Lists `heads/`, then `logs/<stream>` for each, and reports the sequences from 1 to the last this Mac knows (the cursor for another stream, the newest durable segment for its own) that no segment covers |
+| Own head | Stats this stream's head; fetches it with a job when present. A missing head, or one whose `last_seq` is below the newest durable segment, is written again by the publisher (`Publisher::rewrite_head`, only after the session's own-head check and with no placement in flight) |
+| Objects | For each current file winner with a blob value, lists `objects/<aa>` once per prefix. A missing object is marked not remote; when this Mac has its bytes (a staged copy, or a workspace file whose index entry and stat still match) it is uploaded again in its upload slot, otherwise its path is reported |
+
+The runner stores the `RepairReport` as JSON in `status.repair`;
+`Status::last_repair` reads it. `tests/repair.rs` covers the three stages.
+
+**Pass counts** (M5.2). Each pass sums its steps' `captured`, `published`,
+`discovered` and applied paths (`runner::PassCounts`) and writes them as
+JSON to `status.last_pass` before it marks its requests done;
+`Status::last_pass` reads them, and `brain sync` prints them.
+
+**Preview** (M5.2, `crates/brain-sync/src/preview.rs`). `preview(config,
+adapters)` is `brain check`: the capture walk with `lstat` only, against
+`Ledger::open_read_only` (no binding, no schema step, nothing created). It
+returns the paths whose stat differs from the index or that it lacks, the
+indexed paths that are gone, and the paths whose winner differs from the
+disk value (a field of a row whose winner is a deletion is left out).
+
 **Exit races.** Before it exits, the runner sets `status.exiting` to
 `<pid>:<started_ms>`; an idle exit then reads the requests once more. A
 request made before that read is served. A client that made one after sees
@@ -1327,6 +1370,8 @@ doing and what it last did, from any process:
 | `pending` | Every `pending` row |
 | `conflicts` | The count the runner last wrote (see below) |
 | `transfers` | The running transfers; empty when no runner is alive |
+| `last_pass` | The counts of the last pass that ended (M5.2) |
+| `last_repair` | The report of the last repair (M5.2) |
 | `apply_generation` | Rises when the runner installed something: at most once a second during a pass, and at the end of a pass that installed since the last rise, however many paths. It continues across runners. Brain reloads when it changes. |
 
 **Read-only.** `status` opens `ledger.db` with `SQLITE_OPEN_READ_ONLY` in one

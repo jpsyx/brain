@@ -5,6 +5,7 @@
 //! Paths a table adapter claims are documents (M3.2): captured and written
 //! as cells, never as files.
 
+mod drive;
 mod store;
 mod sweep;
 mod work;
@@ -12,8 +13,6 @@ mod work;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
@@ -27,9 +26,11 @@ use crate::materialize::{self, Materializer};
 use crate::model::{RelPath, RevisionId, Target, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
+use crate::repair::Repair;
 use crate::table::TableAdapter;
 use crate::testing::Hooks;
 use crate::transfer::Transfers;
+use drive::{crashed, discover};
 use store::StoreCheck;
 
 pub use work::{Capture, StepReport, TransferProgress, Work};
@@ -75,6 +76,8 @@ pub struct Engine {
     discoverer: Discoverer,
     materializer: Materializer,
     on_applied: Option<AppliedCallback>,
+    /// A repair `request_repair` asked for (M5.2).
+    repair: Option<Repair>,
     hooks: Hooks,
     transfers: Transfers,
 }
@@ -138,6 +141,7 @@ impl Engine {
             discoverer: Discoverer::default(),
             materializer: Materializer::default(),
             on_applied: None,
+            repair: None,
             hooks: Hooks::default(),
             transfers: Transfers::new(config.large_threshold),
         };
@@ -219,6 +223,13 @@ impl Engine {
         self.hooks = hooks;
     }
 
+    /// Asks for the remote consistency check of `brain sync repair` (M5.2):
+    /// it runs on the steps after the next reconcile capture, and a step
+    /// does not settle until it reports in `StepReport::repaired`.
+    pub fn request_repair(&mut self) {
+        self.repair.get_or_insert_with(Repair::new);
+    }
+
     /// Called once per step with every path that step installed or removed.
     pub fn on_applied(&mut self, callback: AppliedCallback) {
         self.on_applied = Some(callback);
@@ -291,16 +302,39 @@ impl Engine {
 
         if ready {
             report.published = self.publisher.pump(&mut ctx, work.publish)?;
-            if self.want_discover && !self.discoverer.busy() {
-                self.discoverer.start(&ctx)?;
-                self.materializer.unpark();
-                self.want_discover = false;
+            let start = self.want_discover && !self.discoverer.busy();
+            self.want_discover &= !start;
+            match discover(
+                &mut self.discoverer,
+                &mut self.materializer,
+                start,
+                &mut ctx,
+            ) {
+                Ok(found) => {
+                    report.discovered = found.inserted;
+                    report.checked = found.completed;
+                    if found.completed && !contacted {
+                        ctx.ledger.set_contacted()?;
+                    }
+                }
+                // Before first contact capture waits for the cycle, so its
+                // failure stays the step's error and the step's backoff.
+                Err(error) if contacted && !crashed(&error) => {
+                    report.discover_error = Some(format!("{error:#}"));
+                }
+                Err(error) => {
+                    self.want_discover |= start && !self.discoverer.busy();
+                    return Err(error);
+                }
             }
-            let found = self.discoverer.pump(&mut ctx)?;
-            report.discovered = found.inserted;
-            report.checked = found.completed;
-            if found.completed && !contacted {
-                ctx.ledger.set_contacted()?;
+        }
+
+        if ready && contacted && !self.want_reconcile {
+            if let Some(repair) = self.repair.as_mut() {
+                report.repaired = repair.pump(&mut ctx, &mut self.publisher)?;
+                if report.repaired.is_some() {
+                    self.repair = None;
+                }
             }
         }
 
@@ -308,9 +342,7 @@ impl Engine {
         if ready {
             // Lazy fetch: a running discover cycle may supersede a winner.
             let fetch = !self.discoverer.busy();
-            let done = self
-                .materializer
-                .pump(&mut ctx, work.materialize, fetch)?;
+            let done = self.materializer.pump(&mut ctx, work.materialize, fetch)?;
             report.applied = done.applied;
             self.hints.extend(done.hints);
         }
@@ -330,53 +362,11 @@ impl Engine {
         let discover_done = !self.want_discover && !self.discoverer.busy();
         let materialize_done = !work.materialize || self.materializer.idle();
         report.settled = (ready || !remote_work)
+            && self.repair.is_none()
             && capture_done
             && publish_done
             && discover_done
             && materialize_done;
         Ok(report)
-    }
-
-    /// Calls `step` until settled, sleeping 5 ms between steps. Passes
-    /// `discover` and a reconcile capture on the first pass only; later
-    /// passes capture hints. For tests, the example binary and foreground
-    /// commands.
-    pub fn run_until_settled(
-        &mut self,
-        work: &Work,
-        timeout: Duration,
-    ) -> anyhow::Result<StepReport> {
-        let started = Instant::now();
-        let mut total = StepReport::default();
-        let mut pass = *work;
-        loop {
-            let report = self.step(&pass)?;
-            total.captured += report.captured;
-            total.hashed += report.hashed;
-            total.published += report.published;
-            total.discovered += report.discovered;
-            total.checked |= report.checked;
-            total.applied.extend(report.applied);
-            total.deferred = report.deferred;
-            total.in_flight = report.in_flight;
-            total.transfers = report.transfers;
-            total.settled = report.settled;
-            if total.settled {
-                return Ok(total);
-            }
-            if started.elapsed() >= timeout {
-                bail!("the engine did not settle within {timeout:?}");
-            }
-            thread::sleep(Duration::from_millis(5));
-            pass = Work {
-                capture: if work.capture == Capture::None {
-                    Capture::None
-                } else {
-                    Capture::Hints
-                },
-                discover: false,
-                ..*work
-            };
-        }
     }
 }

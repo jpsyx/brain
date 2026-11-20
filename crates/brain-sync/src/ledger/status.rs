@@ -30,6 +30,10 @@ pub(crate) mod key {
     pub const LAST_APPLY: &str = "last_apply";
     pub const CONFLICTS: &str = "conflicts";
     pub const APPLY_GENERATION: &str = "apply_generation";
+    /// The JSON `RepairReport` of the last repair (M5.2).
+    pub const REPAIR: &str = "repair";
+    /// The JSON `PassCounts` of the last pass that ended (M5.2).
+    pub const LAST_PASS: &str = "last_pass";
 }
 
 /// What the runner is doing.
@@ -110,6 +114,10 @@ pub struct Status {
     pub transfers: Vec<TransferProgress>,
     /// Rises by one each time a pass installed something.
     pub apply_generation: u64,
+    /// What the last repair found (M5.2).
+    pub last_repair: Option<crate::repair::RepairReport>,
+    /// What the last pass that ended did (M5.2).
+    pub last_pass: Option<crate::runner::PassCounts>,
 }
 
 impl Status {
@@ -133,6 +141,8 @@ impl Status {
             conflicts: 0,
             transfers: Vec::new(),
             apply_generation: 0,
+            last_repair: None,
+            last_pass: None,
         }
     }
 }
@@ -195,6 +205,12 @@ fn read(conn: &Connection, runner: Option<RunnerInfo>) -> anyhow::Result<Status>
             Vec::new()
         },
         apply_generation: number(&values, key::APPLY_GENERATION).unwrap_or_default(),
+        last_repair: values
+            .get(key::REPAIR)
+            .and_then(|text| serde_json::from_str(text).ok()),
+        last_pass: values
+            .get(key::LAST_PASS)
+            .and_then(|text| serde_json::from_str(text).ok()),
     })
 }
 

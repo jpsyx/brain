@@ -75,6 +75,34 @@ impl Ledger {
         })
     }
 
+    /// Opens `<state_dir>/ledger.db` read-only, binding nothing and creating
+    /// nothing (M5.2, `brain check`). `None` when there is no ledger yet or
+    /// no engine has bound it.
+    pub fn open_read_only(state_dir: &Path) -> anyhow::Result<Option<Self>> {
+        let path = state_dir.join(FILE);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("opening the ledger {}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        if get_meta(&conn, "workspace")?.is_none() {
+            return Ok(None);
+        }
+        let workspace = read_meta(&conn, "workspace")?;
+        let replica = read_meta(&conn, "replica")?;
+        let stream = read_meta(&conn, "stream")?;
+        Ok(Some(Self {
+            conn,
+            workspace,
+            replica,
+            stream,
+        }))
+    }
+
     #[must_use]
     pub const fn workspace(&self) -> WorkspaceId {
         self.workspace

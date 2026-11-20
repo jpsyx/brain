@@ -9,7 +9,8 @@
 //! scheduler says it has been idle with no frontend for `idle_exit`.
 
 mod election;
-mod pass;
+mod failure;
+pub(crate) mod pass;
 mod report;
 mod requests;
 mod serve;
@@ -28,6 +29,7 @@ use crate::scheduler::Timing;
 use serve::Loop;
 
 pub use election::{LOCK_FILE, RunnerInfo, RunnerLock, owner, try_lock};
+pub use pass::PassCounts;
 
 /// How the runner is paced.
 #[derive(Clone, Debug)]

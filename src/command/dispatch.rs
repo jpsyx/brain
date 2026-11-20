@@ -171,6 +171,9 @@ pub fn run(
     if matches!(&cli.command, Some(Cmd::Check)) {
         crate::logging::log("dispatch check");
         let config = crate::sync::config::SyncConfig::load(context);
+        if crate::sync::v2::Protocol::of(&config) == crate::sync::v2::Protocol::V2 {
+            return crate::sync::v2::command::check(&context.workspace, &config);
+        }
         return crate::sync::check::run(
             context.workspace.paths(),
             context.workspace.id(),

@@ -5,8 +5,35 @@
 //! reports settled. It serves the requests the runner had read when it
 //! started; a request read later waits for the next pass.
 
+use serde::{Deserialize, Serialize};
+
 use crate::client::{RequestArgs, RequestKind};
-use crate::engine::{Capture, Work};
+use crate::engine::{Capture, StepReport, Work};
+
+/// What one pass did (M5.2): stored as `status.last_pass` when it ends, so
+/// `brain sync` can say what its request did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PassCounts {
+    /// Local revisions recorded.
+    pub captured: usize,
+    /// Revisions made durable on the remote.
+    pub published: usize,
+    /// Remote revisions inserted.
+    pub discovered: usize,
+    /// Paths installed or removed.
+    pub applied: usize,
+}
+
+impl PassCounts {
+    /// Adds what `report`'s step did.
+    pub fn note(&mut self, report: &StepReport) {
+        self.captured += report.captured;
+        self.published += report.published;
+        self.discovered += report.discovered;
+        self.applied += report.applied.len();
+    }
+}
 
 /// What open requests ask of the next pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -16,6 +43,8 @@ pub(super) struct Asks {
     /// A discover cycle that starts after the request.
     pub discover: bool,
     pub confirm_deletes: bool,
+    /// The remote consistency check (M5.2).
+    pub repair: bool,
 }
 
 impl Asks {
@@ -35,6 +64,7 @@ impl Asks {
             reconcile,
             discover,
             confirm_deletes: args.confirm_deletes,
+            repair: kind == RequestKind::Repair,
         }
     }
 
@@ -44,6 +74,7 @@ impl Asks {
             reconcile: self.reconcile || other.reconcile,
             discover: self.discover || other.discover,
             confirm_deletes: self.confirm_deletes || other.confirm_deletes,
+            repair: self.repair || other.repair,
         }
     }
 }
@@ -55,6 +86,11 @@ pub(super) struct Pass {
     pub covers: Vec<i64>,
     /// When it started, ms since the epoch.
     pub started_ms: i64,
+    /// The error of its last discover cycle, while no later one completed
+    /// (M5.2): the requests that asked for a discover fail with it.
+    pub discover_error: Option<String>,
+    /// What its steps did so far.
+    pub counts: PassCounts,
     work: Work,
     first: bool,
     /// Work that joined the running pass: the next step's capture.
@@ -66,6 +102,8 @@ impl Pass {
         Self {
             covers,
             started_ms,
+            discover_error: None,
+            counts: PassCounts::default(),
             work: Work {
                 capture: if reconcile || asks.reconcile {
                     Capture::Reconcile
@@ -150,9 +188,16 @@ mod tests {
             reconcile: true,
             discover: true,
             confirm_deletes: false,
+            repair: false,
         };
         assert_eq!(ask(RequestKind::Sync, &[]), full);
-        assert_eq!(ask(RequestKind::Repair, &[]), full);
+        assert_eq!(
+            ask(RequestKind::Repair, &[]),
+            Asks {
+                repair: true,
+                ..full
+            }
+        );
         assert_eq!(
             ask(RequestKind::Publish, &["a.md"]),
             Asks::default(),
