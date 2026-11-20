@@ -19,6 +19,7 @@ pub struct LineTable {
     path: RelPath,
     required: bool,
     uppercase: Option<String>,
+    fill: Option<String>,
     lock: Mutex<()>,
 }
 
@@ -29,6 +30,7 @@ impl LineTable {
             path,
             required: false,
             uppercase: None,
+            fill: None,
             lock: Mutex::new(()),
         }
     }
@@ -45,6 +47,14 @@ impl LineTable {
     #[must_use]
     pub fn uppercase(mut self, field: &str) -> Self {
         self.uppercase = Some(field.to_owned());
+        self
+    }
+
+    /// Writing gives every row this field, empty where `decide` left it
+    /// out, standing in for a table with fixed columns.
+    #[must_use]
+    pub fn fill(mut self, field: &str) -> Self {
+        self.fill = Some(field.to_owned());
         self
     }
 }
@@ -201,6 +211,19 @@ impl TableAdapter for LineTable {
             })
             .filter(|(row, field, _)| !out.iter().any(|(r, f, _)| r == row && f == field))
             .collect();
+        if let Some(fill) = &self.fill {
+            let mut fills = Vec::new();
+            for (row, field, _) in out.iter().chain(&added) {
+                let filled = out
+                    .iter()
+                    .chain(&added)
+                    .any(|(r, f, _)| r == row && f == fill);
+                if field.is_empty() && !filled {
+                    fills.push((row.clone(), fill.clone(), String::new()));
+                }
+            }
+            added.append(&mut fills);
+        }
         added.sort();
         out.extend(added);
         self.store(root, &out).map_err(TableError::Io)?;

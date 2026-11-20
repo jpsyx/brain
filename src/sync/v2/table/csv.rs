@@ -16,7 +16,7 @@ use super::layout::{self, Layout};
 use super::{atomic, rules};
 use crate::sync::counters::COUNTERS;
 use crate::tasks::store_lock::{BOUNDED_TIMEOUT, TaskStoreOwner, is_contention};
-use crate::workspace::{HABITS_HEADER, TASKS_HEADER, WorkspaceContext};
+use crate::workspace::WorkspaceContext;
 
 /// Which task-store table an adapter claims.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,14 +39,6 @@ impl TableKind {
         match self {
             Self::Tasks => COUNTERS[0],
             Self::Habits => COUNTERS[1],
-        }
-    }
-
-    /// The header Brain seeds a new workspace's table with.
-    pub(super) const fn seed_header(self) -> &'static str {
-        match self {
-            Self::Tasks => TASKS_HEADER,
-            Self::Habits => HABITS_HEADER,
         }
     }
 
@@ -127,7 +119,8 @@ impl TableAdapter for CsvTable {
 
     /// Steps 1 to 9 of plan unit M3.3. An absent file is passed to `decide`
     /// as an empty table; the engine refuses it when the ledger knows rows of
-    /// the table, and creates it otherwise (contract 5.9). Writing no rows
+    /// the table, and creates it otherwise (contract 5.9), with the columns
+    /// its cells have. Writing no rows
     /// keeps the header, since an absent table is invalid.
     fn write(
         &self,
@@ -138,7 +131,7 @@ impl TableAdapter for CsvTable {
     ) -> Result<Cells, TableError> {
         debug_assert!(self.claims(path));
         let _owner = self.own()?;
-        let base = layout::load(root, self.kind)?.unwrap_or_else(|| Layout::empty(self.kind));
+        let base = layout::load(root, self.kind)?.unwrap_or_else(Layout::empty);
         let current = layout::cells(&self.path, &base.table);
         let wanted = decide(&current)?;
         if wanted == current {

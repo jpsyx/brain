@@ -137,9 +137,6 @@ fn an_absent_table_is_invalid_to_read_and_empty_to_decide() {
     .expect("the table is created");
     assert_eq!(written, wanted);
     let created = workspace.read(TASKS).expect("a created table");
-    assert_eq!(
-        created.lines().next(),
-        crate::workspace::TASKS_HEADER.lines().next()
-    );
+    assert_eq!(created.lines().next(), TASKS_PLAIN.lines().next());
     assert_eq!(read(&adapter, &workspace.root(), TASKS), wanted);
 }

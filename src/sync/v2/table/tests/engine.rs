@@ -7,7 +7,7 @@ use std::time::Duration;
 use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
 use brain_sync::table::{Cells, TableAdapter};
 use brain_sync::testing::{ManualClock, MemoryRemote};
-use brain_sync::{Engine, EngineConfig, Target, Value, Work};
+use brain_sync::{Engine, EngineConfig, StepReport, Target, Value, Work};
 
 use super::{TASKS, TASKS_PLAIN, Workspace, cell, field, read, uuid};
 
@@ -58,7 +58,7 @@ impl Mac {
         Self { workspace, engine }
     }
 
-    fn sync(&mut self) {
+    fn sync(&mut self) -> StepReport {
         let report = self
             .engine
             .run_until_settled(&Work::all(), LIVENESS)
@@ -69,6 +69,7 @@ impl Mac {
             "{:?}",
             self.engine.pending()
         );
+        report
     }
 
     fn cells(&self) -> Cells {
@@ -174,4 +175,28 @@ fn concurrent_task_creation_keeps_both_tasks_with_distinct_ids() {
         let counter = fs::read_to_string(mac.workspace.root().join("tasks/.tasks_next_id"));
         assert_eq!(counter.ok().as_deref(), Some("6\n"));
     }
+}
+
+#[test]
+fn a_joining_mac_publishes_nothing_for_columns_its_source_lacks() {
+    let without: String = TASKS_PLAIN
+        .lines()
+        .map(|line| {
+            let mut cells: Vec<&str> = line.split(',').collect();
+            cells.remove(22);
+            cells.join(",") + "\n"
+        })
+        .collect();
+    assert!(!without.contains("linear_issue"));
+    let remote = MemoryRemote::new();
+    let mut a = Mac::new(&remote, "mac-a");
+    a.workspace.write(TASKS, &without);
+    a.sync();
+    let mut b = Mac::new(&remote, "mac-b");
+    let report = b.sync();
+    assert_eq!(report.published, 0, "the join published {report:?}");
+    assert_eq!(b.cells(), a.cells());
+    // A joining Mac appends rows sorted by `task_uuid`; the header is A's.
+    let created = b.workspace.read(TASKS).expect("a created table");
+    assert_eq!(created.lines().next(), without.lines().next());
 }

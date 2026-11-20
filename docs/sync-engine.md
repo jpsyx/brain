@@ -826,7 +826,11 @@ Under the adapter's own store lock:
    journals the written cells and the file's new fingerprint.
 3. Each written cell that differs from what `decide` returned is an edit of
    the domain rules: a local mutation that observes every candidate of its
-   target, with `at = clamp_at(now, newest candidate at, now)`. In one
+   target, with `at = clamp_at(now, newest candidate at, now)`. A `Field`
+   `decide` left out that the adapter wrote as empty text is no edit (an
+   adapter whose rows all carry the same columns fills them): published, it
+   would override a value this replica has not seen yet. Its `disk` value is
+   the empty text. In one
    transaction (`Ledger::finish_document`): every target of the document on
    disk or written gets `disk` the written value (`Deleted` when absent); a
    written cell shows every candidate, and a cell left out (such as a field
@@ -872,7 +876,9 @@ whose row has no line makes it invalid, on read and on write. Writing keeps the 
 sorted by row and field, through a `.brain-sync-<uuid>.tmp` sibling and a
 rename, and returns without touching the file when `decide` returns the
 current cells. `required()` makes an absent file invalid; `uppercase(field)`
-uppercases that field on write, standing in for a domain rule.
+uppercases that field on write, standing in for a domain rule; `fill(field)`
+gives every row that field on write, empty where `decide` left it out,
+standing in for a table with fixed columns (`tests/table_columns.rs`).
 `tests/tables.rs`, `tests/table_rows.rs` and `tests/table_safety.rs` run two
 replicas with it on `data/table.txt`; `table_safety.rs` wraps it to answer
 `Busy`, to die after `decide`, and to record what `decide` returned.
@@ -896,8 +902,9 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
 **Write**, under `TaskStoreOwner` (a lock held past 30 s is `Busy`):
 
 1. Read the file as `read` does; an invalid file is `Invalid` and nothing is
-   written. An absent file is passed to `decide` as no cells, with the header
-   Brain seeds a new workspace with; the engine refuses it unless the ledger
+   written. An absent file is passed to `decide` as no cells, and created
+   with only the columns its cells have, in the schema's order, so it adds no
+   column the table it came from lacks; the engine refuses it unless the ledger
    knows no rows of the table, so only a joining Mac has it created.
 2. When `decide` returns the current cells, return without touching the file.
 3. Lay the cells out on the file: its columns in their order, then new ones

@@ -66,3 +66,50 @@ fn a_busy_store_is_busy_and_writes_nothing() {
     assert!(!asked.get());
     assert_eq!(workspace.read(TASKS).as_deref(), Some(TASKS_PLAIN));
 }
+
+#[test]
+fn an_absent_table_is_created_with_the_columns_its_cells_have() {
+    // A source table without `linear_issue`, and with `see_also` moved.
+    let mut source_table = String::new();
+    for line in TASKS_PLAIN.lines() {
+        let mut cells: Vec<String> = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .from_reader(line.as_bytes())
+            .records()
+            .next()
+            .expect("a record")
+            .expect("a valid record")
+            .iter()
+            .map(str::to_owned)
+            .collect();
+        cells.remove(22);
+        let see_also = cells.remove(11);
+        cells.push(see_also);
+        source_table.push_str(&cells.join(","));
+        source_table.push('\n');
+    }
+    assert!(source_table.starts_with("task_uuid,task_id,"));
+    assert!(!source_table.contains("linear_issue"));
+    let source = Workspace::new();
+    source.write(TASKS, &source_table);
+    let wanted = read(&source.tasks(), &source.root(), TASKS);
+
+    let workspace = Workspace::new();
+    let adapter = workspace.tasks();
+    let written = write(&adapter, &workspace.root(), TASKS, &Ids(vec![]), |_| {
+        wanted.clone()
+    })
+    .expect("the table is created");
+    assert_eq!(written, wanted, "no column was added");
+    let header = workspace.read(TASKS).expect("a created table");
+    let header = header.lines().next().expect("a header");
+    // The schema's order, without the missing column.
+    let expected: Vec<&str> = TASKS_PLAIN
+        .lines()
+        .next()
+        .expect("a header")
+        .split(',')
+        .filter(|column| *column != "linear_issue")
+        .collect();
+    assert_eq!(header, expected.join(","));
+}

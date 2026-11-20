@@ -26,18 +26,13 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    /// An absent table: no rows, and the header Brain seeds a new workspace
-    /// with.
-    pub(super) fn empty(kind: TableKind) -> Self {
-        let header = kind
-            .seed_header()
-            .trim_end()
-            .split(',')
-            .map(str::to_owned)
-            .collect();
+    /// An absent table: no rows, and only the key column. A write appends
+    /// the columns its cells have, in the schema's order, so it never adds a
+    /// column the table it came from lacks.
+    pub(super) fn empty() -> Self {
         Self {
             table: Table {
-                header,
+                header: vec![KEY.to_owned()],
                 rows: BTreeMap::new(),
                 schema_status: SchemaStatus::Current,
             },

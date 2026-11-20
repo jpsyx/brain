@@ -151,7 +151,7 @@ pub(super) fn raise_counter(root: &Path, kind: TableKind, top: u32) {
 pub(super) fn regenerate_projects(root: &Path, kind: TableKind, written: &Table) {
     let sibling = match layout::load(root, kind.sibling()) {
         Ok(Some(file)) => file.table,
-        Ok(None) => layout::Layout::empty(kind.sibling()).table,
+        Ok(None) => layout::Layout::empty().table,
         Err(error) => {
             log(format!(
                 "sync: project task lists not regenerated, {} is unreadable: {error}",
