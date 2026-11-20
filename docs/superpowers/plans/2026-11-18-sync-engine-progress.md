@@ -39,6 +39,32 @@ For the next milestone:
 - Crypt remotes have no hashes: immutable put of same-size different bytes needs the verify step (start_copy_from_legacy has the same limit in M6).
 - Crate tests use Replica in tests/support; scenarios in tests/support/scenarios.rs run on both transports.
 
+## M2 Scale and durability
+Started: 2026-11-19 15:20 EST  Finished: 2026-11-19 22:55 EST  Budget: 14 h (tripwire 21 h)  Spent: about 4.7 h of agent work (wall clock 7.6 h, including a 2.9 h pause for a session limit)
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M2.1 | f057778a | stat-gated capture, policy, per-path pending rows |
+| M2.2 | 5e1a6d1d | missing root emits no tombstones, delete guard, confirm_deletes |
+| M2.3 | ba093000 | revisions of at most 1,000 and segments of at most 5,000 mutations, streamed |
+| M2.4 | 65c5c1e8, fc429b1f | guarded exchange and apply journal; unit review: step-2 fingerprint journaled, recovery finishes like a live install |
+| M2.5 | 0c250888, 3cf79143 | six transfer slots, publish-time sequences; unit review: control slot claim, outbox scan cursor, atomic head file |
+| M2.6 | 80d670f3 | lazy fetch, missing_object and unreadable_revision rows, first contact no longer blocked |
+| M2.7 | 128f6c90 | every CrashPoint wired, open-time sweep, stale daemon replaced, examples/engine.rs |
+| M2.8 | 421808d1 | scale harness (opt-in) and Measured performance table |
+| review | 02a24526..576a93ac | guard held in hinted passes, staged blobs dropped, large revision no longer holds unrelated edits, batched joins, policy change revisits skipped targets, pending rows cleared, indexes |
+Gate: cargo test --release --workspace (3987 passed in the second run plus the rest; 4754 passed, 0 failed in the first) and clippy -D warnings passed; tests/recovery passed with rclone 1.76. status_read_only concurrent_status_commands... failed once in the second full run, passed 3 of 3 alone (the M1 backlog flake).
+Measured (Apple M4 Max, release, final run): reconcile 10k unchanged 78 ms (budget 100), 100k 535 ms (1 s), hashed 0; first capture of 100k files 49.8 s (498 us per file); one-file edit 0.43 ms empty vs 0.63 ms with 50k revisions (budget 2x and 50 ms); 4 GB sparse file through the daemon: upload 16.3 s, download 16.0 s, example peak 4.8 MB (budget 150 MB), daemon peak 75 MB; small edit during a 2 MB/s 4 GB upload: capture to head 1,484 ms (budget 3 s); publish latency local daemon median 46 ms; join of 11,000 files 8.1 s memory remote, 10.9 s local daemon (was quadratic: 1,000 files 39 s before the fix). All background work, nothing in Brain waits on it.
+Contract changes: 5.4 (pending keyed by path and kind; applies journal columns and state; schema steps 3 to 5, policy meta key, dirty.mark), 5.5 (segments upload in order before one head, placement sequences without gap, head going backwards is a stream row), 5.6 and 5.7 (Remote::start_get_objects, RcloneDaemon::pid), 5.8 (PendingKind, PendingRow), test hook after_clone, M2.4 steps 3 and 7 (fsync per file, F_FULLFSYNC once per group).
+For the next milestone:
+- Engine::open still has no adapters parameter (M3 adds it); EngineConfig now has excludes, max_size, max_delete_percent, large_threshold.
+- Backoff of 1 s to 60 s applies to blob jobs only; a failed control job still ends the step with an error.
+- Known and accepted: a failed cancel at shutdown can let an old head upload overwrite a newer head; a runner killed while its daemon starts can race the next start once.
+- Batch download (start_get_objects) is verified on local and crypt-local remotes only, not on real B2; M7 should cover it.
+- A hinted pass records no tombstones while a delete_guard row is open; only a full reconcile clears the row.
+- testing/memory.rs is at the 400-line limit; split before growing it.
+
 ## Backlog
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
 - Plain-B2 upload latency varies 80 ms to over 1 s per 1 KB put; one crypt run had a 9 s two-replica median. Revisit if M7 budgets miss (found in M1)
+- Batch download via start_get_objects untested on real B2 (found in M2)
+- Failed cancel at shutdown can let an old head upload overwrite a newer head (found in M2)
