@@ -194,16 +194,24 @@ impl<'a> Loop<'a> {
         match engine.step(&work) {
             Ok(report) => {
                 self.summary.note(&report);
-                if report.settled {
-                    // Before the pass's requests are marked done, so a
-                    // client that sees them done sees the new counts.
-                    self.summary
-                        .write(engine, &mut self.board, SystemClock.now_ms())?;
-                }
+                // On a settled step, before the pass's requests are marked
+                // done, so a client that sees them done sees the new counts.
+                self.summary.write(
+                    engine,
+                    &mut self.board,
+                    Instant::now(),
+                    report.settled,
+                    SystemClock.now_ms(),
+                )?;
                 self.stepped(report)
             }
             Err(error) if error.chain().any(<dyn std::error::Error>::is::<Crashed>) => Err(error),
-            Err(error) => self.failed(&format!("{error:#}")),
+            Err(error) => {
+                // A failed step may have captured or discovered before it
+                // failed.
+                self.summary.invalidate();
+                self.failed(&format!("{error:#}"))
+            }
         }
     }
 

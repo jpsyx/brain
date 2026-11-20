@@ -920,8 +920,10 @@ pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; nev
 // `TransferProgress` is the engine's. `Status::prepared` is false until an engine bound the
 // ledger (meta.workspace), not only until ledger.db exists. `wait` reads the same `Status`
 // through `Board::status`. The runner writes `conflicts` (Engine::conflicts().len(), only when
-// a capture, discovery, install, restore or dismiss happened since the last count) and
-// `apply_generation` at each settled step, before marking the pass's requests done.
+// a capture, discovery, install, failed step, restore or dismiss happened since the last count)
+// and `apply_generation` at each settled step, before marking the pass's requests done, and
+// (M4 review) after any unsettled step once something was installed, the generation rising at
+// most once a second.
 // M4.2: `wait` returns Failed when the row has an outcome other than "done", with or without `done`.
 // M4.2: `ensure_runner` waits out a runner whose `status.exiting` mark ("<pid>:<started_ms>")
 // names the lock's holder before it spawns; its 5 s deadline restarts at the spawn.

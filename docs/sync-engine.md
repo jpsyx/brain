@@ -1190,8 +1190,10 @@ Each tick:
 6. Write `status` and `transfers` when the phase changes, and at most once a
    second otherwise (keys: `phase`, `error`, `backoff_until`, `started`,
    `last_check`, `last_publish`, `last_apply`, `exiting`). A step that
-   settles also writes `conflicts` and `apply_generation` (see Status model)
-   before the pass's requests are marked done.
+   settles, and during a pass a step after something was installed (at
+   most once a second), also writes `conflicts` and `apply_generation`
+   (see Status model); a settled step writes them before the pass's
+   requests are marked done.
 7. When the scheduler says exit is due (no request, change, pass or frontend
    for `idle_exit`) and no transfer is in flight, mark the runner exiting,
    look for requests once more, shut the engine down and return `Idle`.
@@ -1305,9 +1307,9 @@ doing and what it last did, from any process:
 | `last_check_ms`, `last_publish_ms`, `last_apply_ms` | The `status` rows. A new runner keeps the times an earlier one wrote until it has its own. |
 | `outbox` | Rows in `outbox`: local revisions waiting to publish |
 | `pending` | Every `pending` row |
-| `conflicts` | The count the runner wrote at the end of its last pass |
+| `conflicts` | The count the runner last wrote (see below) |
 | `transfers` | The running transfers; empty when no runner is alive |
-| `apply_generation` | Rises by one at the end of each pass that installed anything, however many paths; it continues across runners |
+| `apply_generation` | Rises when the runner installed something: at most once a second during a pass, and at the end of a pass that installed since the last rise, however many paths. It continues across runners. Brain reloads when it changes. |
 
 **Read-only.** `status` opens `ledger.db` with `SQLITE_OPEN_READ_ONLY` in one
 read transaction, and only when the file exists, so it never creates the
@@ -1323,12 +1325,14 @@ runs), a running upload (`Publishing`), a discover cycle not yet completed
 (`Applying`). `tests/status.rs` sees each one with holds on the remote and
 a capture held in the `after_clone` hook.
 
-**Counts at the end of a pass.** Counting conflicts calls
+**When the counts are written** (`runner::summary`). At the end of each
+pass (a step that settles), and, so a long upload never hides a remote
+install, after any unsettled step once something was installed and the
+generation last rose a second ago or more. Counting conflicts calls
 `Engine::conflicts`, which reads every candidate of a document with a
-deleted row, so the runner never counts per step. A step that settles
-counts them only when a step since the last count captured, discovered or
-installed something, or a `Restore` or `Dismiss` was served; a runner's
-first settled step always counts. A served `Restore` or `Dismiss` row is
+deleted row, so it runs only at those writes, and only when a step since
+the last count captured, discovered, installed or failed, or a `Restore` or
+`Dismiss` was served; a runner's first settled step always counts. A served `Restore` or `Dismiss` row is
 done before the pass that publishes it ends, so its new count shows a
 moment after the row is done.
 

@@ -153,12 +153,12 @@ pub struct Status {
     pub pending: Vec<PendingRow>,
     pub conflicts: u64,
     pub transfers: Vec<TransferProgress>,
-    pub apply_generation: u64,          // rises by one each time a pass installed something
+    pub apply_generation: u64,          // rises when something was installed (M4 review: at most once a second during a pass, and at its end)
 }
 ```
 
 - `client::status` opens the database read-only. It never creates a file, never takes the election lock, and never starts a runner. A missing database gives `prepared: false`.
-- The runner maintains `conflicts` and `apply_generation` in the `status` table at the end of each pass.
+- The runner maintains `conflicts` and `apply_generation` in the `status` table at the end of each pass. M4 review: also after any step of a running pass once something was installed, raising the generation at most once a second, so a long upload never hides a remote install; conflicts are recounted only when the summary is stale.
 - The phase is `Stopped` when no process holds the election lock, whatever the table says.
 
 **Tests:**

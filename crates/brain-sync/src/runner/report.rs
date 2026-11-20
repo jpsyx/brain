@@ -19,7 +19,7 @@ use crate::ledger::status::{key, number};
 use crate::ledger::{Board, Phase};
 
 /// The longest the runner goes without writing a changed report.
-const EVERY: Duration = Duration::from_secs(1);
+pub(super) const EVERY: Duration = Duration::from_secs(1);
 
 /// What the phase is derived from.
 #[derive(Clone, Copy, Debug, Default)]

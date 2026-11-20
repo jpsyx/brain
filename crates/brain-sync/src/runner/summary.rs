@@ -1,12 +1,18 @@
-//! What the runner keeps in `status` at the end of each pass (plan unit
-//! M4.3): the open conflict count and the apply generation.
+//! What the runner keeps in `status` (plan unit M4.3, M4 milestone review):
+//! the open conflict count and the apply generation.
 //!
-//! The end of a pass is a step that reports settled. Counting conflicts
-//! reads every candidate of a document with a deleted row, so it runs only
-//! there, and only when a step since the last count captured, discovered,
-//! installed, or a restore or dismiss was served.
+//! They are written at the end of each pass (a step that reports settled),
+//! and during a long pass after any step that installed something, at most
+//! once a second, so a held upload never hides a remote install from Brain.
+//! Counting conflicts reads every candidate of a document with a deleted
+//! row, so it runs only at those writes, and only when a step since the
+//! last count captured, discovered, installed or failed, or a restore or
+//! dismiss was served.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
+
+use super::report::EVERY;
 
 use crate::engine::{Engine, StepReport};
 use crate::ledger::Board;
@@ -28,6 +34,8 @@ pub(super) struct Summary {
     installed: bool,
     /// The conflict count may have changed since it was last written.
     stale: bool,
+    /// When the generation last rose.
+    raised: Option<Instant>,
 }
 
 impl Summary {
@@ -38,6 +46,7 @@ impl Summary {
             generation: number(stored, key::APPLY_GENERATION).unwrap_or_default(),
             installed: false,
             stale: true,
+            raised: None,
         }
     }
 
@@ -47,19 +56,31 @@ impl Summary {
         self.stale |= installed || report.captured > 0 || report.discovered > 0;
     }
 
-    /// A restore or dismiss recorded a revision.
-    pub const fn chose(&mut self) {
+    /// A restore or dismiss recorded a revision, or a step failed after
+    /// doing part of its work: count the conflicts again.
+    pub const fn invalidate(&mut self) {
         self.stale = true;
     }
 
-    /// What a pass that ends now writes, or `None` when nothing changed.
-    /// The generation rises by one however many paths the pass installed.
-    pub fn close(&mut self) -> Option<Closing> {
-        if !self.installed && !self.stale {
+    /// What to write after a step that ends at `now`, or `None`. A settled
+    /// step writes whatever changed. Any other writes only when something
+    /// was installed and the generation last rose a second ago or more. The
+    /// generation rises by one however many paths were installed meanwhile.
+    pub fn close(&mut self, now: Instant, settled: bool) -> Option<Closing> {
+        let due = if settled {
+            self.installed || self.stale
+        } else {
+            self.installed
+                && self
+                    .raised
+                    .is_none_or(|raised| now.duration_since(raised) >= EVERY)
+        };
+        if !due {
             return None;
         }
         if std::mem::take(&mut self.installed) {
             self.generation += 1;
+            self.raised = Some(now);
         }
         Some(Closing {
             generation: self.generation,
@@ -67,10 +88,17 @@ impl Summary {
         })
     }
 
-    /// Ends a pass: writes the generation and, when it may have changed,
-    /// the conflict count.
-    pub fn write(&mut self, engine: &Engine, board: &mut Board, at: i64) -> anyhow::Result<()> {
-        let Some(closing) = self.close() else {
+    /// After a step: writes the generation and, when it may have changed,
+    /// the conflict count, as `close` decides.
+    pub fn write(
+        &mut self,
+        engine: &Engine,
+        board: &mut Board,
+        now: Instant,
+        settled: bool,
+        at: i64,
+    ) -> anyhow::Result<()> {
+        let Some(closing) = self.close(now, settled) else {
             return Ok(());
         };
         let conflicts = if closing.recount {
@@ -103,39 +131,83 @@ mod tests {
 
     #[test]
     fn the_generation_rises_once_per_pass_that_installed() {
+        let now = Instant::now();
         let stored = [(key::APPLY_GENERATION.to_owned(), "4".to_owned())].into();
         let mut summary = Summary::resume(&stored);
+        let close = |summary: &mut Summary| summary.close(now, true);
         assert_eq!(
-            summary.close(),
+            close(&mut summary),
             Some(Closing {
                 generation: 4,
                 recount: true
             }),
             "the first pass counts the conflicts"
         );
-        assert_eq!(summary.close(), None, "nothing happened since");
+        assert_eq!(close(&mut summary), None, "nothing happened since");
 
         summary.note(&installed(&["a.md"]));
         summary.note(&installed(&["b.md", "c.md"]));
-        assert_eq!(summary.close().map(|closing| closing.generation), Some(5));
+        assert_eq!(
+            close(&mut summary).map(|closing| closing.generation),
+            Some(5)
+        );
 
         summary.note(&StepReport {
             captured: 1,
             ..StepReport::default()
         });
         assert_eq!(
-            summary.close(),
+            close(&mut summary),
             Some(Closing {
                 generation: 5,
                 recount: true
             })
         );
-        summary.chose();
-        assert_eq!(summary.close().map(|closing| closing.recount), Some(true));
+        summary.invalidate();
+        assert_eq!(
+            close(&mut summary).map(|closing| closing.recount),
+            Some(true)
+        );
         summary.note(&StepReport {
             published: 3,
             ..StepReport::default()
         });
-        assert_eq!(summary.close(), None, "publishing changes no conflict");
+        assert_eq!(close(&mut summary), None, "publishing changes no conflict");
+    }
+
+    #[test]
+    fn an_unsettled_step_writes_installs_at_most_once_a_second() {
+        let start = Instant::now();
+        let mut summary = Summary::resume(&BTreeMap::new());
+        summary.note(&StepReport {
+            captured: 1,
+            ..StepReport::default()
+        });
+        assert_eq!(
+            summary.close(start, false),
+            None,
+            "no install: wait for the pass"
+        );
+
+        summary.note(&installed(&["a.md"]));
+        assert_eq!(
+            summary.close(start, false),
+            Some(Closing {
+                generation: 1,
+                recount: true
+            })
+        );
+        summary.note(&installed(&["b.md"]));
+        let soon = start + EVERY / 2;
+        assert_eq!(summary.close(soon, false), None, "within the second");
+        let later = start + EVERY;
+        assert_eq!(
+            summary.close(later, false),
+            Some(Closing {
+                generation: 2,
+                recount: true
+            })
+        );
+        assert_eq!(summary.close(later + EVERY, false), None);
     }
 }

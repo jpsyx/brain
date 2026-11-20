@@ -228,6 +228,34 @@ fn apply_generation_rises_only_when_something_was_installed() {
 }
 
 #[test]
+fn a_remote_install_during_a_held_upload_raises_the_apply_generation() {
+    let remote = MemoryRemote::new();
+    let mut space = Space::new();
+    space.config.large_threshold = 1024;
+    let mut other = Replica::new(Box::new(remote.clone()), workspace(4), "hw-other");
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    let start = status(&space).apply_generation;
+    let big = "a line of a large file\n".repeat(100);
+    remote.hold(&object_key(&big));
+    space.write("big.bin", &big);
+    let first = space.enqueue(RequestKind::Publish, &RequestArgs::default());
+    wait_until(|| !status(&space).transfers.is_empty());
+
+    other.write("c.md", "theirs\n", T0);
+    other.sync();
+
+    // A poll during the pass installs it; Brain reloads on the generation.
+    wait_until(|| status(&space).apply_generation > start);
+    assert!(space.path("c.md").exists());
+    assert!(!space.done(first), "the upload is still held");
+    remote.release(&object_key(&big));
+    space.wait_done(first);
+    stop(&space, running);
+}
+
+#[test]
 fn a_held_transfer_shows_its_progress() {
     let remote = MemoryRemote::new();
     let mut space = Space::new();

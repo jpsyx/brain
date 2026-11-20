@@ -39,7 +39,7 @@ impl Loop<'_> {
                     let outcome = choose(engine, kind, &args)
                         .map_or_else(|error| format!("{error:#}"), |()| DONE.to_owned());
                     self.board.finish_requests(&[row.id], wall, &outcome)?;
-                    self.summary.chose();
+                    self.summary.invalidate();
                     // A pass publishes the revision it recorded.
                     self.feed(ScheduleEvent::Requested {
                         now: self.now(),
