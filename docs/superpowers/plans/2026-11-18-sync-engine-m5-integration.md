@@ -242,7 +242,9 @@ exec "$REAL_RCLONE" "$@"
 | --- | --- |
 | `sync_hint::tests::the_hint_names_both_tables` | |
 | `sync_hint::tests::a_submit_failure_does_not_fail_the_command` | With an injected failing submitter |
-| `sync_engine::commands::a_task_command_returns_while_the_daemon_is_still_starting` | `REAL_RCLONE` points at a script that sleeps 20 s before running rclone. `brain tasks add` has exited before the script's marker file appears. Later the task reaches the other Mac with no further command. |
+| `sync_engine::task_hints::a_task_command_returns_while_the_daemon_is_still_starting` | `REAL_RCLONE` points at a script that, the first time it runs, sleeps 6 s and then leaves a marker file before running rclone. `brain tasks add` has exited before the script's marker file appears. Later the task reaches the other Mac with no further command. |
+
+- As built: the test sleeps 6 s, not 20 s, because the daemon must answer within 10 s (`RcloneDaemon::start`); a 20 s sleep fails the runner's first start and the script is killed before it leaves its marker. The ordering assertion is unchanged. The test lives in `tests/sync_engine/task_hints.rs`, since `commands.rs` is near the file budget. The hinting commands are those that may write a table: `brain tasks complete|add|set|remove|defer|touch|assign`, `lint --fix`, `streak mark|unmark`, `brain backlog park|restore|purge|dedupe` without `--dry-run`, and `brain habits revive|skip|defer|cleanup|complete-managed-triage`; a command that failed still hints, since it may have written. On first contact the startup `Sync` and the hint both run in one invocation; `v2::client::submit` now starts no second runner for a state directory it started one for less than 5 s ago, so they share one runner (`client::tests::two_submits_from_one_process_start_one_runner`).
 
 **Commit:** `feat(sync): hint the task tables after task commands`
 

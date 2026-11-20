@@ -1791,6 +1791,9 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   `sync::trigger::spawn_detached_sync`: `current_exe() --workspace <name>
   sync __runner`, `BRAIN_WORKSPACE_ID` and `BRAIN_REQUIRE_WORKSPACE=1`, null
   stdio and its own process group. It never waits for the runner to appear.
+  A process that started a runner for a state directory less than 5 s ago
+  (the runner's own wait for an exiting predecessor) does not start another,
+  so one command that submits twice starts one runner.
   `follow`, `stop` and `status` wrap the engine's `wait`, `stop_runner` and
   read-only `status`.
 - `runner.rs` is the hidden `brain sync __runner` command. It takes the
@@ -1828,6 +1831,27 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   returns at once, so the command that set the workspace up starts the
   runner without waiting for it. Initialization counts a v2 workspace as
   synced once its engine ledger exists.
+- **How a task change reaches the remote** (plan unit M5.5, clarification
+  C6). A task, backlog or habit command that may write the task tables ends
+  with `command::tasks::sync_hint::after_command`. For a v2 workspace it
+  submits one `Publish` request whose paths are `tasks/tasks.csv` and
+  `tasks/habits.csv`, then returns the command's own result unchanged: a
+  failure to submit is logged and never changes the output or exit status.
+  The command records the request in the local ledger and, when no runner
+  serves the workspace, starts one detached; it makes no network call and
+  never waits for the runner or its daemon. The runner captures the hinted
+  tables through the table adapters, publishes, and other Macs' runners
+  apply it on their next poll. The hint is the path that works with the
+  watcher off; the watcher and the stat-only reconcile find everything else.
+  Commands that hint: `brain tasks complete`, `add`, `set`, `remove`,
+  `defer`, `touch`, `assign`, `lint --fix`, `streak mark|unmark`; `brain
+  backlog park|restore|purge|dedupe` (not `--dry-run`); `brain habits
+  revive|skip|defer|cleanup|complete-managed-triage`. Read-only commands,
+  the TUI (which holds a frontend lease) and the agenda commands, which
+  write no table, do not. On first contact the same invocation's startup
+  `Sync` comes first; the hint still matters, since that pass may capture
+  before the command writes, and both share one runner. Legacy workspaces
+  get no hint and keep relying on the legacy watcher.
 
 - `table/` holds the table adapters the engine opens with
   (`brain_sync::table::TableAdapter`); `adapters(workspace)` returns all

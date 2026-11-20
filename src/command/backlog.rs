@@ -15,17 +15,24 @@ use crate::theme::Theme;
 use crate::workspace::CommandContext;
 
 pub fn run(args: &BacklogArgs, context: &CommandContext) -> Result<()> {
-    match &args.action {
-        None => review(context, args.json),
+    let result = match &args.action {
+        None => return review(context, args.json),
         Some(BacklogAction::Park(move_args)) => {
             crate::command::tasks::run_backlog_move(context, &move_args.id, false)
         }
         Some(BacklogAction::Restore(move_args)) => {
             crate::command::tasks::run_backlog_move(context, &move_args.id, true)
         }
+        Some(BacklogAction::Purge(maintenance)) if maintenance.dry_run => {
+            return run_purge(context, maintenance);
+        }
+        Some(BacklogAction::Dedupe(maintenance)) if maintenance.dry_run => {
+            return run_dedupe(context, maintenance);
+        }
         Some(BacklogAction::Purge(maintenance)) => run_purge(context, maintenance),
         Some(BacklogAction::Dedupe(maintenance)) => run_dedupe(context, maintenance),
-    }
+    };
+    crate::command::tasks::sync_hint::after_command(context, result)
 }
 
 fn tasks_path(context: &CommandContext) -> std::path::PathBuf {

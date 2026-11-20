@@ -10,6 +10,9 @@ mod commands;
 #[path = "sync_engine/conflicts.rs"]
 mod conflicts;
 
+#[path = "sync_engine/task_hints.rs"]
+mod task_hints;
+
 use support::{WORKSPACE, World, assert_success, has_head, object_path};
 
 const NOTE: &[u8] = b"# Hello\n\nA note that must reach the remote.\n";

@@ -4,8 +4,9 @@
 //! runner, read its status. Nothing here waits for a runner to start or for
 //! a transfer.
 
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use brain_sync::client::{self, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
@@ -51,10 +52,12 @@ pub fn submit_with(
     let state = state_dir(workspace);
     let id = client::enqueue(&state, kind, args)
         .with_context(|| format!("recording a {} request", kind.as_str()))?;
-    if owner(&state)?.is_none() || client::runner_exiting(&state)? {
+    let served = owner(&state)?.is_some() && !client::runner_exiting(&state)?;
+    if spawn_due(served, started_ago(&state)) {
         let pid = spawner
             .spawn(runner_request(workspace))
             .context("starting the sync runner")?;
+        record_start(&state);
         crate::logging::log(format!(
             "sync v2: started runner pid={pid} for {} request {}",
             kind.as_str(),
@@ -62,6 +65,35 @@ pub fn submit_with(
         ));
     }
     Ok(id)
+}
+
+/// How long a runner this process started has to take the lock before a
+/// later request from the same process starts another: the runner's own wait
+/// for an exiting predecessor. One command that submits twice (the startup
+/// `Sync`, then a task hint) starts one runner.
+const START_WINDOW: Duration = Duration::from_secs(5);
+
+/// The runners this process started: state directory and when.
+static STARTED: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
+
+/// Whether a request needs a runner started: none serves the directory and
+/// this process did not start one within [`START_WINDOW`].
+fn spawn_due(served: bool, started_ago: Option<Duration>) -> bool {
+    !served && started_ago.is_none_or(|ago| ago >= START_WINDOW)
+}
+
+fn started_ago(state: &Path) -> Option<Duration> {
+    let started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
+    started
+        .iter()
+        .find(|(dir, _)| dir == state)
+        .map(|(_, at)| at.elapsed())
+}
+
+fn record_start(state: &Path) {
+    let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
+    started.retain(|(dir, _)| dir != state);
+    started.push((state.to_path_buf(), Instant::now()));
 }
 
 /// The detached child that serves `workspace`'s runner: the recipe of
@@ -213,6 +245,43 @@ mod tests {
         .expect("submitted");
 
         assert!(spawner.0.lock().expect("the recorder").is_empty());
+    }
+
+    #[test]
+    fn two_submits_from_one_process_start_one_runner() {
+        let home = tempfile::tempdir().expect("a home");
+        let workspace = workspace(home.path());
+        let spawner = Recorder::default();
+
+        for kind in [RequestKind::Sync, RequestKind::Publish] {
+            submit_with(&workspace, kind, &RequestArgs::default(), &spawner).expect("submitted");
+        }
+
+        assert_eq!(spawner.0.lock().expect("the recorder").len(), 1);
+        let rows = Board::open(&state_dir(&workspace))
+            .expect("the ledger")
+            .open_requests(0)
+            .expect("the requests");
+        assert_eq!(rows.len(), 2, "both requests are recorded");
+    }
+
+    #[test]
+    fn a_runner_is_due_unless_one_serves_or_this_process_just_started_one() {
+        let second = Duration::from_secs(1);
+        for (served, started_ago, due) in [
+            (false, None, true),
+            (true, None, false),
+            (false, Some(second), false),
+            (true, Some(second), false),
+            (false, Some(START_WINDOW), true),
+            (false, Some(START_WINDOW * 10), true),
+        ] {
+            assert_eq!(
+                spawn_due(served, started_ago),
+                due,
+                "served={served} started_ago={started_ago:?}"
+            );
+        }
     }
 
     #[test]

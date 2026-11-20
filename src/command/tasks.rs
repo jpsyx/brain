@@ -23,7 +23,10 @@ pub fn launch(
     let today = Local::now().date_naive();
     let initial = match cli.command.take() {
         Some(TasksCommand::Complete(args)) => {
-            return crate::tasks::complete::run(context, &args.id);
+            return sync_hint::after_command(
+                context,
+                crate::tasks::complete::run(context, &args.id),
+            );
         }
         Some(TasksCommand::Add(args)) => {
             let request = crate::tasks::add::CreateRequest {
@@ -48,23 +51,39 @@ pub fn launch(
                 ideal_time: args.ideal_time,
                 chunks: args.chunks,
             };
-            let result = crate::tasks::add::create_in_workspace(
+            let added = crate::tasks::add::create_in_workspace(
                 &context.registry_store,
                 &context.workspace,
                 &context.actor,
                 &request,
-            )?;
-            println!("{}", format_add_result(&result, args.json)?);
-            return Ok(());
+            )
+            .and_then(|result| {
+                println!("{}", format_add_result(&result, args.json)?);
+                Ok(())
+            });
+            return sync_hint::after_command(context, added);
         }
         Some(TasksCommand::Set(args)) => {
-            return set::run(&context.registry_store, &context.workspace, *args);
+            return sync_hint::after_command(
+                context,
+                set::run(&context.registry_store, &context.workspace, *args),
+            );
         }
         Some(TasksCommand::SyncAgenda(args)) => {
             return sync_agenda::run(context, &args);
         }
-        Some(TasksCommand::Lint(args)) => return run_lint(context, args.fix),
-        Some(TasksCommand::Streak(args)) => return run_streak(context, &args),
+        Some(TasksCommand::Lint(args)) if args.fix => {
+            return sync_hint::after_command(context, run_lint(context, true));
+        }
+        Some(TasksCommand::Lint(_)) => return run_lint(context, false),
+        Some(TasksCommand::Streak(args)) => {
+            let result = run_streak(context, &args);
+            return if streak_writes(&args) {
+                sync_hint::after_command(context, result)
+            } else {
+                result
+            };
+        }
         Some(TasksCommand::AgendaPdf(args)) => return sync_agenda::run_pdf(context, &args),
         Some(TasksCommand::Chronic(args)) => return scan::run_chronic(context, &args),
         Some(TasksCommand::StaleWaiting(args)) => return scan::run_waiting(context, &args),
@@ -73,11 +92,19 @@ pub fn launch(
             return sync_agenda::run_appendix(context, &args);
         }
         Some(TasksCommand::Remove(args)) => {
-            return mutate::run_remove(context, &args, &cli.filters, cli.csv.is_some(), &cli.query);
+            let removed =
+                mutate::run_remove(context, &args, &cli.filters, cli.csv.is_some(), &cli.query);
+            return sync_hint::after_command(context, removed);
         }
-        Some(TasksCommand::Defer(args)) => return mutate::run_defer(context, &args),
-        Some(TasksCommand::Touch(args)) => return mutate::run_touch(context, &args),
-        Some(TasksCommand::Assign(args)) => return mutate::run_assign(context, &args),
+        Some(TasksCommand::Defer(args)) => {
+            return sync_hint::after_command(context, mutate::run_defer(context, &args));
+        }
+        Some(TasksCommand::Touch(args)) => {
+            return sync_hint::after_command(context, mutate::run_touch(context, &args));
+        }
+        Some(TasksCommand::Assign(args)) => {
+            return sync_hint::after_command(context, mutate::run_assign(context, &args));
+        }
         Some(TasksCommand::Search(args)) => browse::Initial::CustomSearch(args.query.join(" ")),
         Some(TasksCommand::Doctor) => {
             let db_path = context.workspace.paths().state_db();
@@ -165,6 +192,14 @@ pub(crate) fn lint_report(
     crate::tasks::rules::run(context.workspace.root(), Local::now().date_naive(), fix)
 }
 
+/// Whether `brain tasks streak` records or forgets a day.
+const fn streak_writes(args: &crate::tasks::cli::StreakArgs) -> bool {
+    matches!(
+        args.action,
+        Some(crate::tasks::cli::StreakAction::Mark | crate::tasks::cli::StreakAction::Unmark)
+    )
+}
+
 /// `brain tasks streak <name> [status|mark|unmark]`.
 fn run_streak(
     context: &crate::workspace::CommandContext,
@@ -241,6 +276,8 @@ fn format_add_result(result: &crate::tasks::add::CreateResult, json: bool) -> Re
 mod set;
 
 mod mutate;
+
+pub(crate) mod sync_hint;
 
 mod scan;
 pub(crate) use mutate::run_backlog_move;

@@ -979,6 +979,8 @@ pub fn conflicts(state_dir: &Path) -> Result<ConflictList>;
 // M5.1: Brain's `submit` never calls `ensure_runner` (it would wait up to 5 s). It enqueues and spawns
 // a runner when there is no owner or `runner_exiting`; `brain sync __runner` then waits up to 5 s,
 // only while the holder is exiting, before it gives up silently.
+// M5.5: `submit` starts no runner for a state directory this process started one for less than
+// 5 s ago, so one command that submits twice (startup `Sync`, then the task-table hint) starts one.
 ```
 
 Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.

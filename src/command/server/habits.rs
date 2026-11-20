@@ -6,9 +6,9 @@ pub fn run_habits(
     args: &crate::cli::HabitsArgs,
     context: &crate::workspace::CommandContext,
 ) -> Result<()> {
-    match &args.action {
-        None => open_habits(context),
-        Some(crate::cli::HabitsAction::Kill) => kill_habits(context),
+    let result = match &args.action {
+        None => return open_habits(context),
+        Some(crate::cli::HabitsAction::Kill) => return kill_habits(context),
         Some(crate::cli::HabitsAction::Revive(revive)) => crate::tasks::revive::run(
             &context.registry_store,
             &context.workspace,
@@ -31,7 +31,8 @@ pub fn run_habits(
                 args.kind.into(),
             )
         }
-    }
+    };
+    crate::command::tasks::sync_hint::after_command(context, result)
 }
 
 fn kill_habits(context: &crate::workspace::CommandContext) -> Result<()> {
