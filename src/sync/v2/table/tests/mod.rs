@@ -6,6 +6,8 @@ mod golden;
 mod mac;
 mod metadata;
 mod metadata_engine;
+mod metadata_numbers;
+mod metadata_write;
 mod order;
 mod projects;
 mod read;

@@ -183,18 +183,18 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
 
 **Files:**
 - Create: `src/sync/v2/table/metadata.rs`, `src/sync/v2/table/tests/metadata.rs` (reuse `ordered_json.rs` from M3.3 for the ordered pairs)
-- Create (M3.4): `src/sync/v2/table/owner.rs` (the task-store lock both adapters take), `src/sync/v2/table/tests/{mac,metadata_engine}.rs` (the engine-level harness, moved out of `tests/engine.rs`, and the engine-level metadata tests)
+- Create (M3.4): `src/sync/v2/table/owner.rs` (the task-store lock both adapters take), `src/sync/v2/table/tests/{mac,metadata_engine,metadata_write,metadata_numbers}.rs` (the engine-level harness, moved out of `tests/engine.rs`, the engine-level metadata tests, the write's removal, lock and temp files, and values kept verbatim)
 - Modify: `src/sync/v2/table/mod.rs` (`adapters(workspace) -> Vec<Box<dyn TableAdapter>>` returning the three adapters), `src/sync/v2/table/projects.rs` (one document's list, with either table unknown), `src/sync/v2/table/atomic.rs` (a removal that sweeps)
 
 **Rules:**
 - Claims every path whose file name is `.METADATA.json`.
-- **Cells.** Each top-level key except `tasks` is `Meta { path, key }` with `Text` holding `canonical_bytes` of the value. Absent file: `Ok(None)`. Invalid JSON or a top level that is not an object: `Invalid`. A repeated top-level key, or a value `canonical_bytes` refuses (a fractional number, an integer past 64 bits): `Invalid` (M3.4).
+- **Cells.** Each top-level key except `tasks` is `Meta { path, key }` with `Text` holding `canonical_bytes` of the value. Absent file: `Ok(None)`. Invalid JSON or a top level that is not an object: `Invalid`. A key repeated at any depth: `Invalid`. A value `canonical_bytes` refuses (a fractional number, an integer past 64 bits) is not invalid: its cell text is the value's own bytes, never rounded through a parsed number (M3.4 review).
 - **Write**, under `TaskStoreOwner`:
   1. Read the current file, keeping the top-level key order (deserialize the top level as an ordered list of pairs).
   2. Call `decide(current)`. If the result equals `current`, return without touching the file.
-  3. If nothing is desired and the current file has no `tasks` key or an empty one: remove the file.
-  4. Otherwise render: existing keys in their order, undesired keys dropped, new keys appended sorted, the existing `tasks` value kept. Pretty JSON with a trailing newline, written through a `.brain-sync-<uuid>.tmp` sibling and a rename. An unchanged value keeps its bytes. A cell text that is not canonical JSON, or a rendered file `read` would refuse, is `Invalid`, written nothing; a `tasks` cell is ignored (M3.4). A write or removal sweeps dead temp files as M3.3 does.
-  5. For a file under `projects/*/` or `archive/projects/*/`, regenerate `tasks` from the task table, as M3.3 step 8 does.
+  3. If nothing is desired: remove the file, whatever its `tasks` holds (M3.4 review: C2 and design 4.2 win over the earlier text, which kept a file holding only `tasks` and left a ghost of an archived project on every other Mac).
+  4. Otherwise render: existing keys in their order, undesired keys dropped, new keys appended sorted, the existing `tasks` value kept. Pretty JSON with a trailing newline, written through a `.brain-sync-<uuid>.tmp` sibling and a rename. An unchanged value keeps its bytes. A canonical cell text is written pretty; a text `canonical_bytes` refuses, with distinct keys at every depth, is written as its own bytes. Any other text, or a rendered file `read` would refuse, is `Invalid`, written nothing; a `tasks` cell is ignored (M3.4). A write or removal sweeps dead temp files as M3.3 does.
+  5. For a file under `projects/*/` or `archive/projects/*/`, regenerate `tasks` from the task table, as M3.3 step 8 does. A listed ID is kept only while some table is absent or invalid and no valid table owns it (M3.4 review).
 - A change to `tasks` alone never produces a mutation.
 
 **Tests:**

@@ -143,3 +143,16 @@ fn a_habits_write_regenerates_the_lists() {
         Some(metadata(&["H1", "H3", "T1", "T2", "T3"]))
     );
 }
+
+#[test]
+fn an_id_no_table_owns_is_dropped_while_both_tables_are_valid() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    workspace.write(HABITS_CSV, HABITS);
+    workspace.write(KITCHEN, &metadata(&["T1", "X7"]));
+    edit_tasks(&workspace);
+    assert_eq!(
+        workspace.read(KITCHEN),
+        Some(metadata(&["H1", "T1", "T2", "T3"]))
+    );
+}

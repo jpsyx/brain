@@ -42,7 +42,8 @@ impl Sources {
     }
 
     /// The list `project` should hold, given what it lists now: every ID a
-    /// valid table gives it, and each listed ID no valid table owns.
+    /// valid table gives it and, while some table is unknown, each listed ID
+    /// no valid table owns. With both tables valid nothing else is kept.
     fn list(&self, project: &str, listed: &[String]) -> Vec<String> {
         let mut wanted = BTreeSet::new();
         for (_, lists) in &self.0 {
@@ -50,12 +51,14 @@ impl Sources {
                 wanted.extend(ids.iter().cloned());
             }
         }
-        let known = |id: &str| {
-            self.0
-                .iter()
-                .any(|(kind, lists)| lists.is_some() && kind.owns(id))
-        };
-        wanted.extend(listed.iter().filter(|id| !known(id)).cloned());
+        if self.0.iter().any(|(_, lists)| lists.is_none()) {
+            let known = |id: &str| {
+                self.0
+                    .iter()
+                    .any(|(kind, lists)| lists.is_some() && kind.owns(id))
+            };
+            wanted.extend(listed.iter().filter(|id| !known(id)).cloned());
+        }
         wanted.into_iter().collect()
     }
 }

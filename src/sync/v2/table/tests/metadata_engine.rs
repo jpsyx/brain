@@ -2,10 +2,15 @@
 //! keys merge independently, a document's removal travels, and the derived
 //! `tasks` list never does.
 
+use std::collections::BTreeMap;
+use std::fs;
+
 use brain_sync::table::{Cells, TableAdapter};
 
+use super::super::ordered_json::parse_object;
 use super::mac::{Mac, NOW_MS, pair, settle};
 use super::metadata::meta;
+use super::metadata_numbers::NUMBERS;
 use super::{rel, text};
 use crate::sync::v2::table::MetadataTable;
 
@@ -109,4 +114,51 @@ fn a_tasks_only_change_publishes_nothing() {
     assert_eq!(a.candidates(&meta(KITCHEN, "tasks")), 0);
     b.sync();
     assert_eq!(b.workspace.read(KITCHEN), before);
+}
+
+#[test]
+fn archiving_a_project_leaves_no_document_behind() {
+    let (mut a, mut b) = pair();
+    // Keys sorted and the list the task table gives, so a Mac that creates
+    // the document lays out the same bytes.
+    let project = "{\n  \"name\": \"kitchen-garden\",\n  \"status\": \"done\",\n  \"tasks\": [\n    \"T1\",\n    \"T2\",\n    \"T3\"\n  ]\n}\n";
+    let archived = "archive/projects/kitchen-garden/.METADATA.json";
+    share(&mut a, &mut b, KITCHEN, project);
+    let root = a.workspace.root();
+    fs::create_dir_all(root.join("archive/projects")).expect("create the archive");
+    fs::rename(
+        root.join("projects/kitchen-garden"),
+        root.join("archive/projects/kitchen-garden"),
+    )
+    .expect("archive the project");
+    settle(&mut a, &mut b);
+    for mac in [&a, &b] {
+        assert_eq!(mac.workspace.read(KITCHEN), None);
+        assert_eq!(mac.workspace.read(archived).as_deref(), Some(project));
+    }
+}
+
+#[test]
+fn verbatim_numbers_reach_the_other_replica_unchanged() {
+    let (mut a, mut b) = pair();
+    share(&mut a, &mut b, PAPER, NUMBERS);
+    b.replace(PAPER, "\"count\": 3", "\"count\": 4");
+    settle(&mut a, &mut b);
+    let values = |mac: &Mac| -> BTreeMap<String, String> {
+        let file = mac.workspace.read(PAPER).expect("the document");
+        parse_object(file.as_bytes())
+            .expect("an object")
+            .into_iter()
+            .map(|(key, value)| (key, value.get().to_owned()))
+            .collect()
+    };
+    assert_eq!(values(&a), values(&b));
+    let held = values(&a);
+    assert_eq!(held["version"], "1.0");
+    assert_eq!(held["id"], "98765432109876543210");
+    assert_eq!(
+        held["nested"],
+        "{\"scores\": [1.5, 2.25], \"b\": {\"c\": 0.1}}"
+    );
+    assert_eq!(held["count"], "4");
 }

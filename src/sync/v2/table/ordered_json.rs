@@ -3,9 +3,10 @@
 //! project task lists (plan unit M3.3) and the metadata adapter (M3.4) change
 //! one key of a `.METADATA.json` and leave the rest of the file as it was.
 
+use std::collections::HashSet;
 use std::fmt;
 
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 
 /// The top-level pairs of an object, in file order.
@@ -37,6 +38,12 @@ pub(super) fn pretty(value: &serde_json::Value) -> Box<RawValue> {
         .expect("a JSON value always serializes")
         .replace('\n', "\n  ");
     RawValue::from_string(text).expect("serde_json writes valid JSON")
+}
+
+/// True when `text` is one JSON value whose objects, at every depth, have
+/// distinct keys. Nothing is converted, so no number loses precision.
+pub(super) fn distinct_keys(text: &str) -> bool {
+    serde_json::from_str::<Distinct>(text).is_ok()
 }
 
 fn quote(key: &str) -> String {
@@ -72,6 +79,65 @@ impl<'de> Visitor<'de> for OrderedVisitor {
     }
 }
 
+/// Any JSON value, checked for repeated keys and otherwise ignored.
+struct Distinct;
+
+impl<'de> serde::Deserialize<'de> for Distinct {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(DistinctVisitor)
+    }
+}
+
+struct DistinctVisitor;
+
+impl<'de> Visitor<'de> for DistinctVisitor {
+    type Value = Distinct;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Distinct, E> {
+        Ok(Distinct)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Distinct, E> {
+        Ok(Distinct)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Distinct, E> {
+        Ok(Distinct)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Distinct, E> {
+        Ok(Distinct)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Distinct, E> {
+        Ok(Distinct)
+    }
+
+    fn visit_unit<E>(self) -> Result<Distinct, E> {
+        Ok(Distinct)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Distinct, A::Error> {
+        while seq.next_element::<Distinct>()?.is_some() {}
+        Ok(Distinct)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Distinct, A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(de::Error::custom("a key repeats"));
+            }
+            map.next_value::<Distinct>()?;
+        }
+        Ok(Distinct)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +160,26 @@ mod tests {
     fn anything_but_an_object_with_distinct_keys_is_refused() {
         for bad in ["[1]", "\"a\"", "{\"a\":1,\"a\":2}", "{", ""] {
             assert!(parse_object(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn distinct_keys_are_checked_at_every_depth() {
+        for good in [
+            "1.0",
+            "98765432109876543210",
+            "[{\"a\":1},{\"a\":2}]",
+            "{\"a\":{\"b\":null}}",
+        ] {
+            assert!(distinct_keys(good), "{good:?}");
+        }
+        for bad in [
+            "{\"a\":1,\"a\":2}",
+            "[{\"a\":{\"b\":1,\"b\":1.5}}]",
+            "not json",
+            "",
+        ] {
+            assert!(!distinct_keys(bad), "{bad:?}");
         }
     }
 }

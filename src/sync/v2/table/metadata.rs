@@ -18,7 +18,7 @@ use brain_sync::table::{Cells, TableAdapter, TableError, TableHistory};
 use brain_sync::{RelPath, Target, Value};
 use serde_json::value::RawValue;
 
-use super::ordered_json::{Pairs, parse_object, pretty, render_object};
+use super::ordered_json::{Pairs, distinct_keys, parse_object, pretty, render_object};
 use super::{atomic, owner, projects};
 use crate::tasks::store_lock::BOUNDED_TIMEOUT;
 use crate::workspace::WorkspaceContext;
@@ -62,8 +62,7 @@ impl TableAdapter for MetadataTable {
         Ok(load(root, path)?.map(|document| document.cells))
     }
 
-    /// Plan unit M3.4, steps 1 to 5. Nothing desired removes the file
-    /// unless it holds a `tasks` list that is not empty, which is kept alone.
+    /// Plan unit M3.4, steps 1 to 5.
     fn write(
         &self,
         root: &Path,
@@ -80,7 +79,9 @@ impl TableAdapter for MetadataTable {
             return Ok(base.cells);
         }
         let desired = desired(path, &wanted);
-        if desired.is_empty() && !has_task_list(&base.pairs) {
+        // Clarification C2: a document exists only while a key has a `Text`
+        // winner; `tasks` is derived, never one.
+        if desired.is_empty() {
             atomic::remove(&file).map_err(TableError::Io)?;
             return Ok(Cells::new());
         }
@@ -153,20 +154,22 @@ fn cells(path: &RelPath, pairs: &Pairs) -> Result<Cells, TableError> {
     Ok(out)
 }
 
-/// The canonical JSON of `raw`. A float, or an integer past 64 bits, has
-/// none (contract 5.1).
+/// The cell text of `raw`: its canonical JSON, or, for a value canonical
+/// JSON cannot hold (a fractional number, an integer past 64 bits, contract
+/// 5.1), its own bytes, so nothing is rounded. Keys must not repeat at any
+/// depth, since a repeated key would be dropped without a word.
 fn canonical(key: &str, raw: &RawValue) -> Result<String, TableError> {
+    if !distinct_keys(raw.get()) {
+        return Err(TableError::Invalid(format!(
+            "the value of {key:?} repeats a key"
+        )));
+    }
     let value: serde_json::Value =
         serde_json::from_str(raw.get()).map_err(|error| not_an_object(&error))?;
-    canonical_bytes(&value)
+    Ok(canonical_bytes(&value)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or_else(|| {
-            TableError::Invalid(format!(
-                "the value of {key:?} holds a fractional or out-of-range number, \
-                 which sync cannot carry"
-            ))
-        })
+        .unwrap_or_else(|| raw.get().to_owned()))
 }
 
 /// The `Text` value of each of this document's `Meta` keys in `wanted`,
@@ -181,15 +184,6 @@ fn desired<'a>(path: &RelPath, wanted: &'a Cells) -> BTreeMap<&'a str, &'a str> 
             _ => None,
         })
         .collect()
-}
-
-/// True when `pairs` hold a `tasks` value that is not an empty list.
-fn has_task_list(pairs: &Pairs) -> bool {
-    pairs.iter().any(|(key, raw)| {
-        key == TASKS
-            && serde_json::from_str::<serde_json::Value>(raw.get())
-                .map_or(true, |value| value != serde_json::json!([]))
-    })
 }
 
 /// `desired` laid out on `base`: its keys in their order, each unchanged
@@ -223,16 +217,20 @@ fn render(
     Ok(out)
 }
 
-/// The pretty value of a cell's text, which must be canonical JSON: every
-/// cell `read` makes is, so any other text did not come from a document.
+/// The value of a cell's text, which must be what `read` makes: canonical
+/// JSON, written pretty, or a value canonical JSON cannot hold with distinct
+/// keys at every depth, written as its own bytes. Such a value is never
+/// parsed into a `serde_json::Value` to be written, which would round it.
 fn value(key: &str, text: &str) -> Result<Box<RawValue>, TableError> {
-    let parsed: serde_json::Value = serde_json::from_str(text).map_err(|error| {
-        TableError::Invalid(format!("the value of {key:?} is not JSON: {error}"))
-    })?;
-    if canonical_bytes(&parsed).ok().as_deref() != Some(text.as_bytes()) {
-        return Err(TableError::Invalid(format!(
-            "the value of {key:?} is not canonical JSON"
-        )));
+    let invalid = |why: &str| TableError::Invalid(format!("the value of {key:?} {why}"));
+    let parsed: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| invalid("is not JSON"))?;
+    match canonical_bytes(&parsed) {
+        Ok(bytes) if bytes == text.as_bytes() => Ok(pretty(&parsed)),
+        Ok(_) => Err(invalid("is not canonical JSON")),
+        Err(_) if distinct_keys(text) => {
+            RawValue::from_string(text.to_owned()).map_err(|_| invalid("is not JSON"))
+        }
+        Err(_) => Err(invalid("repeats a key")),
     }
-    Ok(pretty(&parsed))
 }

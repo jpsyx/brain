@@ -4,23 +4,20 @@
 //! does not change byte for byte.
 
 use std::cell::Cell;
-use std::fs;
-use std::time::Duration;
 
 use brain_sync::Target;
 use brain_sync::table::{Cells, TableAdapter, TableError};
 
 use super::{HABITS, HABITS_CSV, Ids, TASKS, TASKS_PLAIN, Workspace, rel, text};
 use crate::sync::v2::table::{MetadataTable, adapters};
-use crate::tasks::store_lock::TaskStoreOwner;
 
-const AREA: &str = "areas/garden/.METADATA.json";
-const KITCHEN: &str = "projects/kitchen-garden/.METADATA.json";
-const PAPER: &str = "resources/soil/paper/.METADATA.json";
+pub(super) const AREA: &str = "areas/garden/.METADATA.json";
+pub(super) const KITCHEN: &str = "projects/kitchen-garden/.METADATA.json";
+pub(super) const PAPER: &str = "resources/soil/paper/.METADATA.json";
 
 /// A document as a person or another tool leaves one: keys out of sorted
 /// order, one value compact, `tasks` in the middle.
-const DOCUMENT: &str = "{\n  \"name\": \"kitchen-garden\",\n  \"status\": \"in-progress\",\n  \"tasks\": [\n    \"T1\"\n  ],\n  \"links\": {\"zeta\": 1, \"alpha\": 2}\n}\n";
+pub(super) const DOCUMENT: &str = "{\n  \"name\": \"kitchen-garden\",\n  \"status\": \"in-progress\",\n  \"tasks\": [\n    \"T1\"\n  ],\n  \"links\": {\"zeta\": 1, \"alpha\": 2}\n}\n";
 
 pub(super) fn meta(path: &str, key: &str) -> Target {
     Target::Meta {
@@ -29,15 +26,15 @@ pub(super) fn meta(path: &str, key: &str) -> Target {
     }
 }
 
-fn adapter(workspace: &Workspace) -> MetadataTable {
+pub(super) fn adapter(workspace: &Workspace) -> MetadataTable {
     MetadataTable::new(&workspace.context)
 }
 
-fn read(workspace: &Workspace, path: &str) -> Result<Option<Cells>, TableError> {
+pub(super) fn read(workspace: &Workspace, path: &str) -> Result<Option<Cells>, TableError> {
     adapter(workspace).read(&workspace.root(), &rel(path))
 }
 
-fn write(
+pub(super) fn write(
     workspace: &Workspace,
     path: &str,
     mut decide: impl FnMut(&Cells) -> Cells,
@@ -51,7 +48,7 @@ fn write(
 }
 
 /// `current` with each `(key, json)` set, and each `(key, None)` removed.
-fn edit(current: &Cells, path: &str, edits: &[(&str, Option<&str>)]) -> Cells {
+pub(super) fn edit(current: &Cells, path: &str, edits: &[(&str, Option<&str>)]) -> Cells {
     let mut out = current.clone();
     for (key, json) in edits {
         match json {
@@ -150,10 +147,8 @@ fn invalid_json_is_reported_and_left_untouched() {
         "[1, 2]",
         "\"kitchen\"",
         "{\"name\": \"a\", \"name\": \"b\"}",
-        // Canonical JSON refuses a float, so a document holding one cannot
-        // be carried as cells.
-        "{\"progress\": 0.5}",
-        "{\"big\": 123456789012345678901234567890}",
+        // A value kept verbatim must have distinct keys at every depth.
+        "{\"scores\": {\"a\": 1.5, \"a\": 2}}",
     ] {
         let workspace = Workspace::new();
         workspace.write(AREA, bad);
@@ -175,12 +170,11 @@ fn invalid_json_is_reported_and_left_untouched() {
 #[test]
 fn a_write_refuses_a_value_read_would_reject() {
     for bad in [
-        "0.5",
         "not json",
         "{\"a\":1,\"a\":2}",
+        "{\"a\":1.5,\"a\":2}",
         "{\"b\":1,\"a\":2}",
         "[1, 2]",
-        "1e3",
         "",
     ] {
         let workspace = Workspace::new();
@@ -191,30 +185,6 @@ fn a_write_refuses_a_value_read_would_reject() {
         assert!(matches!(result, Err(TableError::Invalid(_))), "{bad:?}");
         assert_eq!(workspace.read(AREA).as_deref(), Some(DOCUMENT), "{bad:?}");
     }
-}
-
-#[test]
-fn nothing_desired_removes_a_document_without_a_task_list() {
-    for document in ["{\"name\": \"a\"}\n", "{\"name\": \"a\", \"tasks\": []}\n"] {
-        let workspace = Workspace::new();
-        workspace.write(AREA, document);
-        let written = write(&workspace, AREA, |_| Cells::new()).expect("the write succeeds");
-        assert!(written.is_empty());
-        assert_eq!(workspace.read(AREA), None, "{document:?}");
-    }
-}
-
-#[test]
-fn nothing_desired_keeps_a_task_list() {
-    let workspace = Workspace::new();
-    workspace.write(PAPER, DOCUMENT);
-    let written = write(&workspace, PAPER, |_| Cells::new()).expect("the write succeeds");
-    assert!(written.is_empty());
-    assert_eq!(
-        workspace.read(PAPER).as_deref(),
-        Some("{\n  \"tasks\": [\n    \"T1\"\n  ]\n}\n")
-    );
-    assert_eq!(read(&workspace, PAPER).expect("valid"), Some(Cells::new()));
 }
 
 #[test]
@@ -261,44 +231,6 @@ fn an_unknown_task_table_keeps_its_listed_ids() {
     let value: serde_json::Value =
         serde_json::from_str(&workspace.read(KITCHEN).expect("the file")).expect("JSON");
     assert_eq!(value["tasks"], serde_json::json!(["H1", "T44"]));
-}
-
-#[test]
-fn a_write_sweeps_temporary_files_a_dead_write_left() {
-    let workspace = Workspace::new();
-    for (path, decide) in [(AREA, Some("\"done\"")), (PAPER, None::<&str>)] {
-        workspace.write(path, "{\"status\": \"new\"}\n");
-        let stale = workspace
-            .root()
-            .join(path)
-            .with_file_name(".brain-sync-0123abcd.tmp");
-        fs::write(&stale, "half a document").expect("a stale temporary file");
-        write(&workspace, path, |current| {
-            decide.map_or_else(Cells::new, |json| {
-                edit(current, path, &[("status", Some(json))])
-            })
-        })
-        .expect("the write succeeds");
-        assert!(!stale.exists(), "{path}: the stale temporary file was kept");
-    }
-}
-
-#[test]
-fn a_busy_store_is_busy_and_writes_nothing() {
-    let workspace = Workspace::new();
-    workspace.write(AREA, DOCUMENT);
-    let lock = workspace.context.paths().task_store_lock();
-    let _owner = TaskStoreOwner::acquire_path(&lock).expect("own the store");
-    let asked = Cell::new(false);
-    let result = adapter(&workspace)
-        .with_lock_timeout(Duration::from_millis(50))
-        .write(&workspace.root(), &rel(AREA), &Ids(vec![]), &mut |_| {
-            asked.set(true);
-            Ok(Cells::new())
-        });
-    assert!(matches!(result, Err(TableError::Busy)), "{result:?}");
-    assert!(!asked.get());
-    assert_eq!(workspace.read(AREA).as_deref(), Some(DOCUMENT));
 }
 
 #[test]

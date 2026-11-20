@@ -1,0 +1,107 @@
+//! What a metadata write does besides laying out cells: removal, the derived
+//! `tasks` key, temporary files and the task-store lock.
+
+use std::cell::Cell;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use brain_sync::table::{Cells, TableAdapter, TableError};
+
+use super::metadata::{AREA, DOCUMENT, PAPER, adapter, edit, meta, read, write};
+use super::{Ids, Workspace, rel, text};
+use crate::tasks::store_lock::TaskStoreOwner;
+
+#[test]
+fn nothing_desired_removes_the_document_whatever_its_task_list() {
+    // Clarification C2: a document exists only while some key has a winner
+    // that is not `Deleted`, and `tasks` is not a key the engine knows.
+    for document in [
+        "{\"name\": \"a\"}\n",
+        "{\"name\": \"a\", \"tasks\": []}\n",
+        DOCUMENT,
+    ] {
+        let workspace = Workspace::new();
+        workspace.write(PAPER, document);
+        let written = write(&workspace, PAPER, |_| Cells::new()).expect("the write succeeds");
+        assert!(written.is_empty());
+        assert_eq!(workspace.read(PAPER), None, "{document:?}");
+    }
+}
+
+#[test]
+fn a_tasks_cell_from_decide_is_ignored() {
+    let workspace = Workspace::new();
+    workspace.write(AREA, DOCUMENT);
+    let written = write(&workspace, AREA, |current| {
+        let mut wanted = edit(current, AREA, &[("status", Some("\"done\""))]);
+        wanted.insert(meta(AREA, "tasks"), text("[\"T9\"]"));
+        wanted
+    })
+    .expect("the write succeeds");
+    assert!(!written.contains_key(&meta(AREA, "tasks")), "{written:?}");
+    assert_eq!(written.get(&meta(AREA, "status")), Some(&text("\"done\"")));
+    let file = workspace.read(AREA).expect("the file");
+    assert!(file.contains("\"tasks\": [\n    \"T1\"\n  ]"), "{file}");
+    assert!(!file.contains("T9"), "{file}");
+}
+
+#[test]
+fn a_write_sweeps_temporary_files_a_dead_write_left() {
+    let workspace = Workspace::new();
+    for (path, decide) in [(AREA, Some("\"done\"")), (PAPER, None::<&str>)] {
+        workspace.write(path, "{\"status\": \"new\"}\n");
+        let stale = workspace
+            .root()
+            .join(path)
+            .with_file_name(".brain-sync-0123abcd.tmp");
+        fs::write(&stale, "half a document").expect("a stale temporary file");
+        write(&workspace, path, |current| {
+            decide.map_or_else(Cells::new, |json| {
+                edit(current, path, &[("status", Some(json))])
+            })
+        })
+        .expect("the write succeeds");
+        assert!(!stale.exists(), "{path}: the stale temporary file was kept");
+    }
+}
+
+#[test]
+fn the_store_lock_is_held_only_inside_write() {
+    let workspace = Workspace::new();
+    workspace.write(AREA, DOCUMENT);
+    let lock = workspace.context.paths().task_store_lock();
+    let probe = |lock: &Path| TaskStoreOwner::acquire_path_within(lock, Duration::from_millis(50));
+    let held = Cell::new(None);
+    write(&workspace, AREA, |current| {
+        held.set(Some(probe(&lock).is_err()));
+        edit(current, AREA, &[("status", Some("\"done\""))])
+    })
+    .expect("the write succeeds");
+    assert_eq!(held.get(), Some(true), "decide ran without the store lock");
+    assert!(probe(&lock).is_ok(), "the store lock outlived write");
+    assert_eq!(
+        read(&workspace, AREA)
+            .expect("valid")
+            .and_then(|cells| cells.get(&meta(AREA, "status")).cloned()),
+        Some(text("\"done\""))
+    );
+}
+
+#[test]
+fn a_busy_store_is_busy_and_writes_nothing() {
+    let workspace = Workspace::new();
+    workspace.write(AREA, DOCUMENT);
+    let lock = workspace.context.paths().task_store_lock();
+    let _owner = TaskStoreOwner::acquire_path(&lock).expect("own the store");
+    let asked = Cell::new(false);
+    let result = adapter(&workspace)
+        .with_lock_timeout(Duration::from_millis(50))
+        .write(&workspace.root(), &rel(AREA), &Ids(vec![]), &mut |_| {
+            asked.set(true);
+            Ok(Cells::new())
+        });
+    assert!(matches!(result, Err(TableError::Busy)), "{result:?}");
+    assert!(!asked.get());
+    assert_eq!(workspace.read(AREA).as_deref(), Some(DOCUMENT));
+}

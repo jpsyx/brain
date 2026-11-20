@@ -822,9 +822,8 @@ Under the adapter's own store lock:
    the desired cells, journals them in `documents` with the file's
    fingerprint, and returns them.
 2. The adapter writes atomically, applies its domain rules and returns the
-   cells as written. Writing an empty map removes the file, unless what is
-   left holds no cells: a table whose absence is invalid keeps its header,
-   and a metadata document keeps a derived `tasks` list. The engine then
+   cells as written. Writing an empty map removes the file, except a table
+   whose absence is invalid, which keeps its header. The engine then
    journals the written cells and the file's new fingerprint.
 3. Each written cell that differs from what `decide` returned is an edit of
    the domain rules: a local mutation that observes every candidate of its
@@ -962,43 +961,50 @@ the two table adapters.
 **Cells.** Each top-level key except `tasks` is one `Meta { path, key }`
 cell whose text is `canonical_bytes` of the value (keys sorted at every
 depth, no whitespace), so two Macs that format a value differently hold the
-same cell. `tasks` is never a cell: each Mac regenerates a project's list from
-its own task tables, so a change to `tasks` alone never publishes anything.
-There is no presence cell (C2): a document exists while one of its keys has a
-`Text` winner. An absent file is no cells. The file is `Invalid` when it is
-not one JSON object with distinct top-level keys, or when a value has no
-canonical JSON: a fractional number, or an integer past 64 bits, which the
-wire format refuses (contract 5.1). Such a document is reported and never
-overwritten, like an invalid table.
+same cell. A value canonical JSON cannot hold (a fractional number such as
+Python's `1.0`, or an integer past 64 bits, contract 5.1) is kept verbatim:
+its cell text is the value's own bytes, never parsed into a number and
+printed again, so nothing is rounded. `tasks` is never a cell: each Mac
+regenerates a project's list from its own task tables, so a change to `tasks`
+alone never publishes anything. There is no presence cell (C2): a document
+exists while one of its keys has a `Text` winner. An absent file is no cells.
+The file is `Invalid` when it is not one JSON object, or when a key repeats
+at any depth (a repeated key would otherwise be dropped without a word).
+Such a document is reported and never overwritten, like an invalid table.
 
 **Write**, under `TaskStoreOwner` (a lock held past 30 s is `Busy`):
 
 1. Read the file as `read` does, keeping the top-level key order
    (`ordered_json.rs`). An invalid file is `Invalid` and nothing is written.
 2. When `decide` returns the current cells, return without touching the file.
-3. When nothing is desired and the file has no `tasks` key, or an empty list,
-   remove the file. A file whose `tasks` list is not empty keeps that list
-   alone: it is derived from the task tables, which still name the project.
+3. When nothing is desired, remove the file, whatever its `tasks` list
+   holds: a document exists only while a key has a `Text` winner (C2), and
+   `tasks` is derived, never a key the engine knows. Keeping the list would
+   leave a ghost of a deleted or archived project on every other Mac.
 4. Otherwise lay the cells out on the file: its keys in their order, each
    unchanged value byte for byte, undesired keys dropped, `tasks` kept where
-   it is, new keys appended sorted and written pretty. A cell's text must be
-   canonical JSON, as every cell `read` makes is; any other text, or a value
+   it is, new keys appended sorted. A canonical cell text is written pretty;
+   a verbatim one (a text `canonical_bytes` refuses, with distinct keys at
+   every depth) is written as its own bytes, so reading the file back finds
+   the same text and the write echoes no mutation. Any other text, or a file
    `read` would refuse, is `Invalid` and nothing is written. A `tasks` cell
    from another Mac is ignored.
 5. For a project's document (`projects/<name>/.METADATA.json` or
    `archive/projects/<name>/.METADATA.json`), regenerate `tasks` as a table
-   write does (step 8 above): from each valid table, keeping the listed IDs
-   of a table that is absent or invalid.
+   write does (step 8 above): from each valid table, keeping a listed ID
+   only while some table is absent or invalid and no valid table owns it.
 6. Write pretty JSON with a trailing newline through a
    `.brain-sync-<uuid>.tmp` sibling and a rename, only when the bytes differ.
    A write or a removal first sweeps the `.brain-sync-*.tmp` files a dead
    write left in the directory, as the table adapter does.
 
-Tests: `src/sync/v2/table/tests/metadata.rs` (the adapter alone) and
-`metadata_engine.rs` (two engines on a `MemoryRemote`: different keys merge,
-a removal travels, a newer key edit brings a removed document back with that
-key only, a resource merges like a project, and a `tasks`-only edit publishes
-nothing).
+Tests: `src/sync/v2/table/tests/metadata.rs`, `metadata_write.rs` and
+`metadata_numbers.rs` (the adapter alone) and `metadata_engine.rs` (two
+engines on a `MemoryRemote`: different keys merge, a removal travels, a newer
+key edit brings a removed document back with that key only, a resource merges
+like a project, a `tasks`-only edit publishes nothing, an archived project
+leaves no document behind, and verbatim numbers reach the other Mac with the
+same bytes).
 
 ## Conflicts
 
