@@ -84,6 +84,26 @@ For the next milestone:
 - testing/memory.rs is at the 400 line limit; split before growing.
 - The soak takes about 22 min in release; run it once per milestone.
 
+## M4 Runner and scheduling
+Started: 2026-11-20 04:20 EST  Finished: 2026-11-20 08:35 EST  Budget: 7 h (tripwire 10.5 h)  Spent: about 4.2 h of wall clock, all agent work
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M4.1 | e821b0f7 | adaptive scheduler, 16 tests |
+| M4.2 | c235c9b5, 692e4a50 | requests, election, runner loop, client; unit review: edits join a running pass, lock file truncated and pid checked before signalling, exiting handshake, Stop names its runner, counted leases, tests for each |
+| M4.3 | 13de1720 | read-only Status, conflicts and apply_generation maintained by the runner |
+| M4.4 | 088f89f6 | FSEvents watcher in src/sync/v2/watch.rs, no new dependency |
+| gate | 7b4aa0cd | idle CPU recorded in docs/sync-engine.md |
+| review | d43e501f, 5c017265, 58fa7fc5 | counts written during a long pass, failing poll lets an idle runner exit, engine hints captured between passes, read events not hinted, lease reopens its ledger, wait tests |
+Gate: cargo test --release --workspace --no-fail-fast (4,976 passed, 1 failed) and clippy -D warnings passed. The one failure differed per run and passed alone: workspace_capabilities frontend_lifecycle (skills install busy) in one run, server_lifecycle recovery in the other; both are load flakes outside the crates (add to the M1 skills flake family). Milestone review: no Critical, 2 Important and 5 Minor fixed; 2 Minor to Backlog.
+Measured (Apple M4 Max, 10,000 files, local rclone remote, first 2 min after a pass, polling every 5 s): idle CPU 0.10 percent runner plus 0.03 percent rclone daemon over 60 s by CPU time (budget 0.5); ps %cpu mean 0.02, max 0.2. Nothing here waits on the network or on Brain.
+Contract changes: 5.4 (schema step 8: requests, attempts, status, transfers, frontends through ledger::Board), 5.8 (StepReport::checked, hint rules), 5.10 (RunOptions::retry/new, RunnerLock::state_dir/info, RequestKind::as_str/parse, RequestArgs serde and runner, Status/Phase as in M4.3, counts written after unsettled steps that installed something), scheduler Timing and retry_at.
+For the next milestone:
+- M5.1 wires `skipped` for the watcher: it must also match a skipped directory's own path (for example .git), and `overflow` to a Reconcile request.
+- stop_runner returns once the runner it asked is gone, even if a newer one took the lock; the installer (C9) must loop for no runner at all.
+- Brain reloads on apply_generation, which now rises during a long upload; hooks on applied paths still run at pass settle.
+- A failed start reconcile keeps the runner retrying (5 s to 300 s) even without a frontend, by choice.
+- tests/status.rs and tests/runner_rows.rs take about 6 s each (they wait for the 5 s poll tier).
+
 ## Backlog
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
 - Plain-B2 upload latency varies 80 ms to over 1 s per 1 KB put; one crypt run had a 9 s two-replica median. Revisit if M7 budgets miss (found in M1)
@@ -94,3 +114,7 @@ For the next milestone:
 - Simulation strength: invariant 4 accepts a matching value from any replica and the workload has 3 values; restore, dismiss, domain-rule adapters, metadata documents and saves during a write are not exercised; replica ids are random so replay is not exact (F9)
 - Daemon start race: a runner killed while its rclone daemon starts leaves a daemon that later binds the shared socket path; the next runner's daemon can lose its socket and the runner never restarts its transport, so every pass fails until it exits. The example's --runner retries opening, which covers a failed start but not a lost socket (found in M4.2 review)
 - Legacy dedupe_habit_occurrences copies the duplicate's task_uuid into the surviving row (found in M3.3, legacy path left alone)
+- A discover failure fails the whole pass: a list error lands on covered Publish rows and the shared backoff throttles publishing (found in M4 review)
+- A file still being written is re-cloned and re-hashed every step (Changing retry bypasses the scheduler debounce); hand Changing paths back as a debounced LocalChange (found in M4 review)
+- A runner whose last successful step had transfers in flight and whose later steps fail forever stays busy (found in M4 review fix)
+- Flaky under load: workspace_capabilities frontend_lifecycle (skills install busy) and server_lifecycle recovery::published_elected_child_is_reaped_for_heartbeat_recovery_with_token_removed (found in M4 gate)
