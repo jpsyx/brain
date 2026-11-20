@@ -33,7 +33,7 @@ use crate::model::{Digest, RelPath, Value};
 use crate::publish::remove_if_present;
 use crate::remote::JobId;
 use crate::resolve::Plan;
-use crate::testing::Crashed;
+use crate::testing::{CrashPoint, Crashed};
 use crate::transfer::{Poll, Slot};
 use install::Outcome;
 
@@ -218,7 +218,7 @@ impl Materializer {
             let key = layout::object(&digest);
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => *lane = Some((job, digest)),
-                Poll::Done => match stage_download(ctx, &digest) {
+                Poll::Done => match crash_then_stage(ctx, &digest) {
                     Ok(true) => {
                         ctx.transfers.succeeded([key.as_str()]);
                         self.mismatches.remove(&digest);
@@ -238,6 +238,7 @@ impl Materializer {
                             ctx.transfers.failed([key.as_str()], now);
                         }
                     }
+                    Err(error) if error.is::<Crashed>() => return Err(error),
                     Err(error) => {
                         first_error.get_or_insert(error);
                     }
@@ -260,6 +261,12 @@ impl Materializer {
 
 fn part_file(paths: &Paths, digest: &Digest) -> std::path::PathBuf {
     paths.scratch.join(format!("{digest}.part"))
+}
+
+/// [`stage_download`], after the test hook that crashes before it.
+fn crash_then_stage(ctx: &mut Ctx<'_>, digest: &Digest) -> anyhow::Result<bool> {
+    ctx.hooks.crash(CrashPoint::AfterBlobGet)?;
+    stage_download(ctx, digest)
 }
 
 /// Verifies a finished download and stages it. False when its bytes do not

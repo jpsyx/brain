@@ -33,6 +33,22 @@ impl Ledger {
             .optional()?)
     }
 
+    /// Every blob recorded as staged.
+    pub fn staged_blobs(&self) -> anyhow::Result<Vec<Digest>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT sha256 FROM blobs WHERE staged = 1")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records that the staged copy of `sha256` is gone.
+    pub fn unstage_blob(&mut self, sha256: Digest) -> anyhow::Result<()> {
+        self.conn
+            .execute("UPDATE blobs SET staged = 0 WHERE sha256 = ?1", [sha256])?;
+        Ok(())
+    }
+
     pub fn put_blob(&mut self, sha256: Digest, blob: &Blob) -> anyhow::Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO blobs (sha256, len, staged, remote) VALUES (?1, ?2, ?3, ?4)",

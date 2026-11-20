@@ -18,6 +18,7 @@ use super::segment::{self, MAX_MUTATIONS, Writer};
 use crate::engine::Ctx;
 use crate::ledger::{OwnSegment, Placement};
 use crate::model::{Digest, Revision, RevisionId, Value};
+use crate::testing::CrashPoint;
 
 /// Places every ready revision of the outbox that is not held. Returns how
 /// many outbox revisions wait behind a lost blob.
@@ -61,6 +62,7 @@ pub(super) fn place(ctx: &mut Ctx<'_>, lost: &BTreeSet<Digest>) -> anyhow::Resul
     }
     if !placements.is_empty() {
         ctx.ledger.place(&placements)?;
+        ctx.hooks.crash(CrashPoint::AfterPlace)?;
     }
     Ok(deferred)
 }

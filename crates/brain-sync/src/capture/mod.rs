@@ -22,6 +22,7 @@ use crate::engine::Ctx;
 use crate::ledger::{Blob, Entry, PendingKind, Problems};
 use crate::model::{Digest, Mutation, RelPath, Target, Value, seal};
 use crate::register::{clamp_at, winner};
+use crate::testing::CrashPoint;
 
 pub(crate) use displaced::displaced;
 pub(crate) use path::{Observed, observe};
@@ -176,6 +177,7 @@ pub(crate) fn run(
         if ctx.ledger.record_local(&revision)? {
             pass.recorded += 1;
         }
+        ctx.hooks.crash(CrashPoint::AfterLocalRevision)?;
         for change in chunk {
             set_entry(ctx, &change.path, change.entry.as_ref())?;
         }
@@ -331,6 +333,7 @@ fn read(
         }
         Staged::Unreadable(detail) => return Ok(Err((PendingKind::Unreadable, detail))),
     };
+    ctx.hooks.crash(CrashPoint::AfterStage)?;
     let remote = ctx.ledger.blob(sha256)?.is_some_and(|blob| blob.remote);
     ctx.ledger.put_blob(
         sha256,

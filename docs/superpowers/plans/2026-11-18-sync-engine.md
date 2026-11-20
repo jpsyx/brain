@@ -697,6 +697,7 @@ pub struct RcloneDaemon { /* child, socket */ }
 impl RcloneDaemon {
     pub fn start(spec: DaemonSpec) -> Result<Self, RemoteError>;
     pub fn rc_raw(&self, command: &str, body: &serde_json::Value) -> Result<serde_json::Value, RemoteError>;
+    pub fn pid(&self) -> u32;   // M2.7: the child's process id, for diagnostics and tests
 }
 pub fn find_rclone() -> Option<PathBuf>;   // the first `rclone` on PATH
 impl Remote for RcloneDaemon { /* 5.6 */ }

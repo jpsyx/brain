@@ -6,6 +6,7 @@
 //! which adds that parameter.
 
 mod store;
+mod sweep;
 mod work;
 
 use std::collections::BTreeSet;
@@ -135,7 +136,8 @@ impl Engine {
     }
 
     /// Finishes or undoes the installs a previous process left in the apply
-    /// journal, then removes leftover staging files.
+    /// journal, then removes what it left in the state and staging
+    /// directories.
     fn recover(&mut self) -> anyhow::Result<()> {
         let mut ctx = Ctx {
             ledger: &mut self.ledger,
@@ -148,7 +150,8 @@ impl Engine {
             transfers: &mut self.transfers,
         };
         materialize::recover(&mut ctx)?;
-        materialize::sweep(&ctx)
+        materialize::sweep(&ctx)?;
+        sweep::sweep(ctx.ledger, ctx.paths)
     }
 
     /// The ledger, for reading.

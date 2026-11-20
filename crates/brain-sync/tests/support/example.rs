@@ -1,0 +1,121 @@
+//! The `engine` example as a separate process (plan unit M2.7): built once
+//! per test run with the cargo that builds the tests, and run with a scratch
+//! home so it never sees the real one.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
+
+/// One workspace the example syncs: its root, state and staging
+/// directories, all under one parent.
+pub struct Space {
+    pub root: PathBuf,
+    pub state: PathBuf,
+    pub staging: PathBuf,
+}
+
+impl Space {
+    /// `<dir>/<name>/{root,state,staging}`, with the root created.
+    pub fn new(dir: &Path, name: &str) -> Self {
+        let base = dir.join(name);
+        let space = Self {
+            root: base.join("root"),
+            state: base.join("state"),
+            staging: base.join("staging"),
+        };
+        fs::create_dir_all(&space.root).expect("create a workspace root");
+        space
+    }
+}
+
+/// The example binary, built on first use for the profile the tests run in.
+pub fn binary() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(build)
+}
+
+fn build() -> PathBuf {
+    let exe = std::env::current_exe().expect("the test binary's path");
+    // <target>/<profile>/deps/<test binary>
+    let profile = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("the test binary sits in <target>/<profile>/deps");
+    let target = profile.parent().expect("a target directory");
+    let mut command = Command::new(env!("CARGO"));
+    command
+        .args([
+            "build",
+            "--quiet",
+            "-p",
+            "brain-sync",
+            "--example",
+            "engine",
+        ])
+        .env("CARGO_TARGET_DIR", target)
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    if profile.file_name().is_some_and(|name| name == "release") {
+        command.arg("--release");
+    }
+    let status = command.status().expect("run cargo build");
+    assert!(status.success(), "building the engine example failed");
+    profile.join("examples").join("engine")
+}
+
+/// The example's command line for `space` on the local remote `remote`,
+/// with `HOME` and `XDG_CONFIG_HOME` at `home`.
+fn command(space: &Space, remote: &Path, home: &Path, once: bool) -> Command {
+    let mut command = Command::new(binary());
+    command
+        .arg(&space.root)
+        .arg(&space.state)
+        .arg(&space.staging)
+        .arg(remote)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .stdin(Stdio::null());
+    if once {
+        command.arg("--once");
+    }
+    command
+}
+
+/// Starts the example looping on `space`, its output discarded.
+pub fn spawn(space: &Space, remote: &Path, home: &Path) -> Child {
+    command(space, remote, home, false)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the engine example")
+}
+
+/// Runs the example with `--once` and returns its output. Panics, showing
+/// the output, when it fails.
+pub fn once(space: &Space, remote: &Path, home: &Path) -> Output {
+    let output = command(space, remote, home, true)
+        .output()
+        .expect("run the engine example");
+    assert!(
+        output.status.success(),
+        "the engine example failed: {}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// Kills, with `SIGKILL`, every process whose command line names `dir`:
+/// examples and the rclone daemons a killed example left behind.
+pub struct Reaper<'a>(pub &'a Path);
+
+impl Drop for Reaper<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new("pkill")
+            .arg("-9")
+            .arg("-f")
+            .arg(self.0)
+            .status();
+    }
+}

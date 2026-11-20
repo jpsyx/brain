@@ -7,12 +7,12 @@
 mod http;
 mod jobs;
 mod rc;
+mod socket;
 mod verify;
 
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
@@ -21,19 +21,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
-
-use crate::model::Digest;
 
 use crate::remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
+use socket::{prepare_socket_dir, socket_path};
 
 /// How long `start` waits for the first successful `rc/noop`.
 const READY: Duration = Duration::from_secs(10);
-/// How long `drop` waits after `core/quit` before it kills the child.
+/// How long a daemon may take to exit after `core/quit` (rclone waits
+/// 1.5 s): `drop` then kills its child, `start` stops waiting for a stale one.
 const QUIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
-/// The longest socket path used. macOS allows 104 bytes.
-const SOCKET_LIMIT: usize = 100;
 
 /// What the daemon needs to start.
 #[derive(Clone, Debug)]
@@ -108,6 +105,12 @@ impl RcloneDaemon {
         self.call(command, body).map_err(rc::classify)
     }
 
+    /// The daemon's process id, for diagnostics and tests.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     fn call(&self, command: &str, body: &Value) -> Result<Value, http::Failure> {
         http::post(&self.socket, command, body)
     }
@@ -177,55 +180,6 @@ impl RcloneDaemon {
         } else {
             format!("{}/{sub}", self.fs)
         }
-    }
-}
-
-/// `<temp>/brain-rcd-<16 hex>/rcd.sock`, the hex from the state directory, or
-/// under `/tmp` when that path would be too long.
-fn socket_path(temp: &Path, state_dir: &Path) -> PathBuf {
-    let digest = Digest(Sha256::digest(state_dir.as_os_str().as_bytes()).into()).to_string();
-    let hex = &digest[..16];
-    let tail = Path::new(&format!("brain-rcd-{hex}")).join("rcd.sock");
-    let path = temp.join(&tail);
-    if path.as_os_str().len() <= SOCKET_LIMIT {
-        path
-    } else {
-        Path::new("/tmp").join(tail)
-    }
-}
-
-/// Creates the socket's private directory, or accepts an existing one with mode
-/// 0700 and the expected owner, asks a daemon still listening on a leftover
-/// socket to quit, and removes the socket.
-fn prepare_socket_dir(socket: &Path, owner: u32) -> Result<(), RemoteError> {
-    let dir = socket.parent().unwrap_or(socket);
-    let refuse =
-        |why: String| RemoteError::Other(format!("socket directory {}: {why}", dir.display()));
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(refuse(error.to_string())),
-    }
-    let meta = fs::symlink_metadata(dir).map_err(|error| refuse(error.to_string()))?;
-    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
-        return Err(refuse(format!(
-            "refusing a directory with owner {} and mode {:o}",
-            meta.uid(),
-            meta.mode() & 0o7777
-        )));
-    }
-    // A daemon whose owner crashed may still listen here: ask it to quit
-    // (best effort) so unlinking its socket does not orphan it. It removes
-    // its socket as it exits, so wait for that rather than race a new one.
-    if fs::symlink_metadata(socket).is_ok() && http::post(socket, "core/quit", &json!({})).is_ok() {
-        let deadline = Instant::now() + QUIT;
-        while fs::symlink_metadata(socket).is_ok() && Instant::now() < deadline {
-            thread::sleep(POLL);
-        }
-    }
-    match fs::remove_file(socket) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(refuse(error.to_string())),
-        _ => Ok(()),
     }
 }
 

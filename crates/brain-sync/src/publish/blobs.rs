@@ -20,6 +20,7 @@ use crate::layout;
 use crate::ledger::Blob;
 use crate::model::{Digest, Target, Value};
 use crate::remote::{JobId, PutMode};
+use crate::testing::CrashPoint;
 use crate::transfer::{Poll, Slot, fits_batch};
 
 /// The scan examines at most this many outbox blobs per step.
@@ -71,6 +72,7 @@ impl Uploads {
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => self.small = Some((job, digests)),
                 Poll::Done => {
+                    ctx.hooks.crash(CrashPoint::AfterBlobPut)?;
                     ctx.ledger.mark_remote(&digests)?;
                     ctx.transfers.succeeded(keys.iter().map(String::as_str));
                 }
@@ -86,6 +88,7 @@ impl Uploads {
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => self.large = Some((job, digest)),
                 Poll::Done => {
+                    ctx.hooks.crash(CrashPoint::AfterBlobPut)?;
                     ctx.ledger.mark_remote(&[digest])?;
                     ctx.transfers.succeeded([key.as_str()]);
                 }

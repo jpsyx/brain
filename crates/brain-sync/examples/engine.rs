@@ -1,0 +1,171 @@
+//! Runs one engine on a local-directory remote through the rclone daemon
+//! (plan unit M2.7), for the kill test and the performance harness.
+//!
+//! ```text
+//! engine <root> <state_dir> <staging_dir> <remote_dir> [--once]
+//! ```
+//!
+//! It loops `step` with all work and prints one line per step that did
+//! something. With `--once` it exits when settled. Without it, it keeps
+//! going: once settled it waits, 100 ms doubling to 1 s, then reconciles
+//! and discovers again. A step that fails is reported and retried after the
+//! same backoff. `--once` gives up after two minutes without settling.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
+use brain_sync::remote::daemon::{DaemonSpec, RcloneDaemon, find_rclone};
+use brain_sync::{Capture, Engine, EngineConfig, StepReport, SystemClock, Work, WorkspaceId};
+
+/// Every workspace this example syncs is the same one.
+const WORKSPACE: u128 = 0x4444_4444_4444_4444_8444_0000_0000_0e0e;
+/// The pause between steps while work is in flight.
+const BUSY: Duration = Duration::from_millis(10);
+/// The first and the longest pause once settled or after a failed step.
+const IDLE_FIRST: Duration = Duration::from_millis(100);
+const IDLE_MAX: Duration = Duration::from_secs(1);
+/// How long `--once` may take.
+const ONCE_LIMIT: Duration = Duration::from_secs(120);
+
+struct Args {
+    root: PathBuf,
+    state_dir: PathBuf,
+    staging_dir: PathBuf,
+    remote_dir: PathBuf,
+    once: bool,
+}
+
+fn parse() -> anyhow::Result<Args> {
+    let mut once = false;
+    let mut positional = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--once" {
+            once = true;
+        } else {
+            positional.push(PathBuf::from(arg));
+        }
+    }
+    let [root, state_dir, staging_dir, remote_dir] =
+        <[PathBuf; 4]>::try_from(positional).map_err(|_| {
+            anyhow::anyhow!("usage: engine <root> <state_dir> <staging_dir> <remote_dir> [--once]")
+        })?;
+    Ok(Args {
+        root,
+        state_dir,
+        staging_dir,
+        remote_dir,
+        once,
+    })
+}
+
+fn open(args: &Args) -> anyhow::Result<Engine> {
+    let rclone = find_rclone().context("rclone is not on PATH")?;
+    fs::create_dir_all(&args.remote_dir)
+        .with_context(|| format!("creating {}", args.remote_dir.display()))?;
+    let remote_dir = std::path::absolute(&args.remote_dir)?;
+    let daemon = RcloneDaemon::start(DaemonSpec {
+        rclone,
+        env: Vec::new(),
+        fs: remote_dir
+            .to_str()
+            .context("the remote directory is not UTF-8")?
+            .to_owned(),
+        legacy_fs: None,
+        state_dir: args.state_dir.clone(),
+    })?;
+    let config = EngineConfig {
+        workspace: WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)),
+        root: args.root.clone(),
+        state_dir: args.state_dir.clone(),
+        staging_dir: args.staging_dir.clone(),
+        // One machine per state directory, stable across restarts.
+        hardware: format!("example:{}", args.state_dir.display()),
+        actor: "member".to_owned(),
+        excludes: Vec::new(),
+        max_size: None,
+        max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
+        large_threshold: DEFAULT_LARGE_THRESHOLD,
+    };
+    Engine::open(config, Box::new(daemon), Box::new(SystemClock))
+}
+
+/// One line for a step that did something, or `None`.
+fn line(report: &StepReport) -> Option<String> {
+    let busy = report.captured
+        + report.published
+        + report.discovered
+        + report.applied.len()
+        + report.deferred;
+    (busy > 0).then(|| {
+        format!(
+            "captured {} hashed {} published {} discovered {} applied {} deferred {} in flight {}",
+            report.captured,
+            report.hashed,
+            report.published,
+            report.discovered,
+            report.applied.len(),
+            report.deferred,
+            report.in_flight
+        )
+    })
+}
+
+fn run(args: &Args) -> anyhow::Result<()> {
+    let mut engine = open(args)?;
+    let started = Instant::now();
+    let follow_up = Work {
+        capture: Capture::Hints,
+        discover: false,
+        ..Work::all()
+    };
+    let mut work = Work::all();
+    let mut idle = IDLE_FIRST;
+    loop {
+        if args.once && started.elapsed() > ONCE_LIMIT {
+            bail!("the engine did not settle within {ONCE_LIMIT:?}");
+        }
+        let pause = match engine.step(&work) {
+            Ok(report) => {
+                if let Some(line) = line(&report) {
+                    println!("{line}");
+                }
+                if report.settled && args.once {
+                    return Ok(());
+                }
+                if report.settled {
+                    work = Work::all();
+                    let pause = idle;
+                    idle = (idle * 2).min(IDLE_MAX);
+                    pause
+                } else {
+                    work = follow_up;
+                    idle = IDLE_FIRST;
+                    BUSY
+                }
+            }
+            Err(error) => {
+                eprintln!("step failed: {error:#}");
+                work = Work::all();
+                let pause = idle;
+                idle = (idle * 2).min(IDLE_MAX);
+                pause
+            }
+        };
+        thread::sleep(pause);
+    }
+}
+
+fn main() -> ExitCode {
+    match parse().and_then(|args| run(&args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("engine: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

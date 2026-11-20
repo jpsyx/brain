@@ -19,6 +19,7 @@ use crate::layout;
 use crate::ledger::{Blob, OwnSegment};
 use crate::model::{RevisionId, Value};
 use crate::remote::{JobId, PutMode};
+use crate::testing::CrashPoint;
 use crate::transfer::{Poll, Slot};
 use blobs::Uploads;
 use head::{Head, LISTED, SegmentRef};
@@ -80,6 +81,7 @@ impl Publisher {
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => self.segment = Some((job, segment)),
                 Poll::Done => {
+                    ctx.hooks.crash(CrashPoint::AfterSegmentPut)?;
                     ctx.ledger.add_own_segment(&segment)?;
                     remove_if_present(&ctx.paths.outgoing.join(segment::file_name(&segment.name)))?;
                     self.continue_placement(ctx)?;
@@ -102,6 +104,7 @@ impl Publisher {
                 Ok(0)
             }
             Poll::Done => {
+                ctx.hooks.crash(CrashPoint::AfterHeadPut)?;
                 let revs = ctx.ledger.complete_through(last_seq)?;
                 unstage(ctx, &revs)?;
                 remove_if_present(&ctx.paths.outgoing.join(HEAD_FILE))?;

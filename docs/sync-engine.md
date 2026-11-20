@@ -227,7 +227,9 @@ that path would pass 100 bytes (macOS allows 104). The directory is created
 with mode 0700. An existing one with another owner or mode is refused. A
 leftover socket in it is first sent `core/quit` (best effort), so a daemon
 whose owner crashed is not orphaned; once that daemon has removed its socket,
-or after 3 s, the socket is removed.
+or after 3 s, the socket is removed. rclone exits 1.5 s after `core/quit`, so
+a start that replaces a stale daemon takes that much longer. Code:
+`crates/brain-sync/src/remote/daemon/socket.rs`.
 
 The client speaks HTTP/1.0 over `std::os::unix::net::UnixStream`: one
 `POST /<command>` with a JSON body per connection, then read to end of stream,
@@ -578,6 +580,77 @@ never stop a step or keep `run_until_settled` from settling: a target with a
 row stays dirty and is retried cheaply on each step, and a stream with a row
 is read again on each discover cycle. `invalid_table` arrives with M3.
 
+### Crash recovery
+
+Design 4.11: a crash at any point loses nothing and repeats nothing. What a
+step has committed to the ledger is the truth; everything else is redone.
+
+When the engine opens it first recovers the apply journal (see "Installing a
+file"), then clears what a dead process left (`src/engine/sweep.rs`):
+
+- Every file in `<state>/outgoing/`, `<state>/incoming/` and
+  `<staging>/incoming/`. No ledger row refers to them: a placed segment is
+  rebuilt from its outbox rows, a head is written again, and a download
+  starts again.
+- Files in `<staging>/install/` and `<staging>/displaced/` that no `applies`
+  row names.
+- A staged blob in `<staging>/objects/` with no `blobs` row. A `blobs` row
+  with `staged = 1` whose file is gone is set to `staged = 0`; capture, or the
+  publish pump from the workspace file, stages it again when a revision
+  still needs it.
+
+A killed runner leaves its rclone daemon running. The next `RcloneDaemon::start`
+on the same state directory finds it answering on the socket and quits it
+before starting fresh (see "Transport").
+
+**Test hooks.** `testing::Hooks::crash_at` makes a step return
+`Err(testing::Crashed)` the first time it reaches a `CrashPoint`, with no
+cleanup. A point after a transfer is reached when the job is done and before
+the ledger records it.
+
+| Point | Where |
+| --- | --- |
+| `AfterStage` | Capture: a blob is staged, its `blobs` row is not written |
+| `AfterLocalRevision` | Capture: a local revision is recorded, its paths' index entries are not |
+| `AfterBlobPut` | Publish: a blob upload is done, not marked remote |
+| `AfterPlace` | Publish: outbox revisions are placed, no segment is written |
+| `AfterSegmentPut` | Publish: a segment upload is done, not in `own_segments` |
+| `AfterHeadPut` | Publish: the head upload is done, the outbox is not completed |
+| `AfterSegmentInsert` | Discover: a segment and its cursor are committed, its file is still in `incoming/` |
+| `AfterBlobGet` | Materialize: a download is done, not verified or staged |
+| `AfterApplyJournal`, `AfterSwap`, `AfterApplyCommit` | Install, see "Installing a file" |
+
+`tests/recovery.rs` crashes at every point (`CrashPoint::ALL`), reopens and
+settles both replicas: the trees agree, every stream's sequences run from 1
+with no gap or repeat, no revision is published twice, and the transient
+directories are empty. It also kills the `engine` example process at random
+times through the real daemon.
+
+**The `engine` example.** `crates/brain-sync/examples/engine.rs` runs one
+engine on a local-directory remote through the daemon:
+
+```sh
+engine <root> <state_dir> <staging_dir> <remote_dir> [--once]
+```
+
+It loops `step` with all work and prints one line per step that did
+something. With `--once` it exits when settled (or fails after two minutes).
+Without it, once settled it waits 100 ms, doubling to 1 s, and reconciles and
+discovers again; a failed step is reported and retried after the same
+backoff. Every run uses one fixed workspace id and takes its hardware id from
+the state directory. Run it with a scratch `HOME`, as for the binary:
+
+```sh
+cargo build -p brain-sync --example engine
+SCRATCH="$(mktemp -d)" && mkdir "$SCRATCH/root"
+HOME="$SCRATCH" XDG_CONFIG_HOME="$SCRATCH/config" \
+  target/debug/examples/engine "$SCRATCH/root" "$SCRATCH/state" \
+  "$SCRATCH/staging" "$SCRATCH/remote" --once
+```
+
+The recovery test builds the example itself, with the cargo that built the
+tests, so `cargo test -p brain-sync --test recovery` works alone.
+
 ## Running the tests
 
 | Purpose | Command |
@@ -587,6 +660,7 @@ is read again on each discover cycle. `invalid_table` arrives with M3.
 | One Brain test file | `cargo test --test <file>` |
 | Brain unit tests of one module | `cargo test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
+| Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
 | Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
 | Full suite | `cargo test --release --workspace` |
 | Lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |

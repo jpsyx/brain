@@ -5,12 +5,14 @@
 pub mod b2;
 pub mod b2_measure;
 pub mod contract;
+pub mod example;
 pub mod forge;
 pub mod measure;
 pub mod recording;
 pub mod replica;
 pub mod scenarios;
 pub mod slots;
+pub mod streams;
 
 use std::fs;
 use std::path::Path;

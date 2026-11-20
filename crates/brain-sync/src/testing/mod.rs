@@ -21,15 +21,52 @@ pub use rng::Rng;
 pub type PathHook = Box<dyn FnMut(&Path) + Send>;
 
 /// Where a test can make a step stop as if the process died there (plan M2,
-/// "Test hooks"). Later units add their points.
+/// "Test hooks"). A point after a transfer is reached when the job is done
+/// and before the ledger records it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrashPoint {
+    /// Capture: a blob is staged, the ledger has no row for it yet.
+    AfterStage,
+    /// Capture: a local revision is recorded, the index entries of its
+    /// paths are not updated yet.
+    AfterLocalRevision,
+    /// Publish: a blob upload is done, the ledger does not know it is remote.
+    AfterBlobPut,
+    /// Publish: outbox revisions are placed, no segment is written yet.
+    AfterPlace,
+    /// Publish: a segment upload is done, the ledger does not know it.
+    AfterSegmentPut,
+    /// Publish: the head upload is done, the outbox is not completed yet.
+    AfterHeadPut,
+    /// Discover: a segment and its cursor are committed, the downloaded file
+    /// is still in `incoming/`.
+    AfterSegmentInsert,
+    /// Materialize: a blob download is done, it is not verified or staged.
+    AfterBlobGet,
     /// Install: the apply journal row is committed, nothing is swapped yet.
     AfterApplyJournal,
     /// Install: the swap happened, the ledger does not know it yet.
     AfterSwap,
     /// Install: the ledger committed, the displaced file is still there.
     AfterApplyCommit,
+}
+
+impl CrashPoint {
+    /// Every point, in the order a change meets them on its way from one
+    /// replica to another.
+    pub const ALL: [Self; 11] = [
+        Self::AfterStage,
+        Self::AfterLocalRevision,
+        Self::AfterBlobPut,
+        Self::AfterPlace,
+        Self::AfterSegmentPut,
+        Self::AfterHeadPut,
+        Self::AfterSegmentInsert,
+        Self::AfterBlobGet,
+        Self::AfterApplyJournal,
+        Self::AfterSwap,
+        Self::AfterApplyCommit,
+    ];
 }
 
 /// The error a step returns at a [`CrashPoint`], with no cleanup done.

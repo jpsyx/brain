@@ -26,6 +26,7 @@ use crate::publish::head::Head;
 use crate::publish::remove_if_present;
 use crate::publish::segment::{self, Line, Unreadable, unreadable};
 use crate::remote::JobId;
+use crate::testing::{CrashPoint, Crashed};
 use crate::transfer::{Poll, Slot};
 
 /// The discover pump. At most one cycle runs.
@@ -137,11 +138,11 @@ impl Discoverer {
             let work = &mut cycle.streams[index];
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => cycle.job = Some((job, index)),
-                Poll::Done => {
-                    if let Err(error) = work.fetched(ctx, &mut found.inserted) {
-                        work.phase = Phase::stopped(&error);
-                    }
-                }
+                Poll::Done => match work.fetched(ctx, &mut found.inserted) {
+                    Err(error) if error.is::<Crashed>() => return Err(error),
+                    Err(error) => work.phase = Phase::stopped(&error),
+                    Ok(()) => {}
+                },
                 Poll::Failed(error) => work.phase = Phase::Failed(format!("{error:#}")),
                 // Fetched again below.
                 Poll::Lost => {}
@@ -336,6 +337,9 @@ fn apply(ctx: &mut Ctx<'_>, stream: StreamId, fetch: &Fetch) -> anyhow::Result<u
         )));
     }
     let inserted = insert_file(ctx, stream, fetch, &file);
+    if inserted.is_ok() {
+        ctx.hooks.crash(CrashPoint::AfterSegmentInsert)?;
+    }
     remove_if_present(&file)?;
     inserted.with_context(|| format!("segment {}", fetch.key))
 }
