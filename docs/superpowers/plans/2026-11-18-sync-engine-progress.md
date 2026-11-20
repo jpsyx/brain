@@ -104,6 +104,11 @@ For the next milestone:
 - A failed start reconcile keeps the runner retrying (5 s to 300 s) even without a frontend, by choice.
 - tests/status.rs and tests/runner_rows.rs take about 6 s each (they wait for the 5 s poll tier).
 
+## M5 Brain integration
+Started: 2026-11-20 08:25 EST  Budget: 13 h (tripwire 19.5 h)
+| Unit | Commit | Note |
+| --- | --- | --- |
+
 ## Backlog
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
 - Plain-B2 upload latency varies 80 ms to over 1 s per 1 KB put; one crypt run had a 9 s two-replica median. Revisit if M7 budgets miss (found in M1)
