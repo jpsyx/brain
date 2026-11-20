@@ -5,7 +5,7 @@ mod support;
 
 use std::fs;
 
-use brain_sync::Work;
+use brain_sync::{Capture, RelPath, Work};
 use brain_sync::ledger::{PendingKind, PendingRow};
 use brain_sync::testing::MemoryRemote;
 use support::replica::{LIVENESS, Replica, T0, workspace};
@@ -189,4 +189,52 @@ fn the_guard_percentage_is_configurable() {
     assert_eq!(rows(&a)[0].detail, "40");
     b.sync();
     assert_eq!(count(&b), 100);
+}
+
+#[test]
+fn a_held_deletion_never_beats_a_newer_remote_edit() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = published(&remote, 100);
+    delete_notes(&a, 0..100);
+    a.sync();
+    assert_eq!(kinds(&a), vec![(".".to_owned(), PendingKind::DeleteGuard)]);
+
+    b.write("notes/n5.md", "edited on b\n", T0 + 1_000);
+    b.sync();
+    a.sync();
+    b.sync();
+    assert_eq!(b.read("notes/n5.md").as_deref(), Some("edited on b\n"));
+    assert_eq!(count(&b), 100, "nothing was deleted");
+    assert_eq!(
+        a.read("notes/n5.md").as_deref(),
+        Some("edited on b\n"),
+        "the newer edit re-creates the file the held deletion removed"
+    );
+    assert_eq!(kinds(&a), vec![(".".to_owned(), PendingKind::DeleteGuard)]);
+}
+
+#[test]
+fn a_hinted_pass_never_records_a_held_deletion() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = published(&remote, 100);
+    delete_notes(&a, 0..100);
+    a.sync();
+    a.engine
+        .hint(&[RelPath::new("notes/n7.md").unwrap()])
+        .unwrap();
+    let hints = Work {
+        capture: Capture::Hints,
+        discover: false,
+        ..Work::all()
+    };
+    let report = a.engine.run_until_settled(&hints, LIVENESS).unwrap();
+    assert_eq!(report.captured, 0);
+    assert_eq!(kinds(&a), vec![(".".to_owned(), PendingKind::DeleteGuard)]);
+    b.sync();
+    assert_eq!(count(&b), 100);
+
+    let report = a.engine.run_until_settled(&confirmed(), LIVENESS).unwrap();
+    assert_eq!(report.captured, 1);
+    b.sync();
+    assert_eq!(count(&b), 0);
 }

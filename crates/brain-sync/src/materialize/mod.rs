@@ -24,7 +24,7 @@ mod recover;
 use std::collections::BTreeMap;
 use std::fs;
 
-use crate::capture::{Observed, Stat, hash_file, observe, place};
+use crate::capture::{Observed, Stat, hash_file, holding, observe, place};
 use crate::config::Paths;
 use crate::engine::Ctx;
 use crate::layout;
@@ -104,6 +104,7 @@ impl Materializer {
             return Ok(done);
         }
         let now = ctx.clock.now_ms();
+        let held = holding(ctx.ledger)?;
         let mut names = cases::Listings::default();
         for plan in plans {
             if install::protected(&plan.path) {
@@ -115,7 +116,7 @@ impl Materializer {
                 )?;
                 continue;
             }
-            let present = match check(ctx, plan, &mut names)? {
+            let present = match check(ctx, plan, held, &mut names)? {
                 Check::Install { present } => present,
                 Check::Hint => {
                     done.hints.push(plan.path.clone());
@@ -314,7 +315,15 @@ enum Check {
 /// Revalidates the plan's path against the index, without following a
 /// link: absent with no entry, or a regular file whose stat matches its
 /// entry. For a deletion, a directory or a blocked path counts as absent.
-fn check(ctx: &Ctx<'_>, plan: &Plan, names: &mut cases::Listings) -> anyhow::Result<Check> {
+/// While the delete guard holds (`held`), an absent path with an entry is a
+/// held deletion, not a change for capture: the winner is newer than that
+/// unconfirmed absence and is installed over it.
+fn check(
+    ctx: &Ctx<'_>,
+    plan: &Plan,
+    held: bool,
+    names: &mut cases::Listings,
+) -> anyhow::Result<Check> {
     let root = &ctx.paths.root;
     let path = &plan.path;
     let problem = |at: &str, kind, detail: String| {
@@ -361,6 +370,7 @@ fn check(ctx: &Ctx<'_>, plan: &Plan, names: &mut cases::Listings) -> anyhow::Res
     let entry = ctx.ledger.entry(path)?;
     Ok(match (present, entry) {
         (None, None) => Check::Install { present: false },
+        (None, Some(_)) if held => Check::Install { present: false },
         (Some(meta), Some(entry)) if Stat::of(&meta).matches(&entry) => {
             Check::Install { present: true }
         }

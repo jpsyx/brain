@@ -28,7 +28,7 @@ pub(crate) use displaced::displaced;
 pub(crate) use path::{Observed, observe};
 pub(crate) use policy::Policy;
 pub(crate) use stage::{Staged, Stat, hash_file, lstat, place, stage};
-pub(crate) use tombstone::DeleteGuard;
+pub(crate) use tombstone::{DeleteGuard, holding};
 
 /// A revision holds at most this many mutations (C18).
 const MAX_MUTATIONS: usize = 1_000;
@@ -132,11 +132,15 @@ pub(crate) fn run(
     };
 
     let limit = guard.limit(ctx, &observed)?;
+    // A hinted pass sees too little to judge a mass deletion: while the
+    // guard holds, the absences it finds stay held for the full pass.
+    let hold_absent =
+        matches!(scope, Scope::Paths(_)) && !guard.confirmed && tombstone::holding(ctx.ledger)?;
     let mut pass = Pass::default();
     let mut found = Vec::new();
     let mut clean = Vec::new();
     for (path, seen) in observed {
-        if ctx.policy.skips(&path, false) {
+        if ctx.policy.skips(&path, false) || (hold_absent && seen.is_gone()) {
             continue;
         }
         match examine(ctx, &path, seen, now, &mut pass.hashed)? {

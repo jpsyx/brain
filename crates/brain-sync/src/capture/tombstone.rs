@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::path::Observed;
 use crate::engine::Ctx;
-use crate::ledger::PendingKind;
+use crate::ledger::{Ledger, PendingKind};
 use crate::model::{RelPath, Target, Value};
 
 /// A pass that tombstones this many entities or fewer is never held back
@@ -43,15 +43,7 @@ impl DeleteGuard {
         ctx: &Ctx<'_>,
         observed: &BTreeMap<RelPath, Observed>,
     ) -> anyhow::Result<Limit> {
-        let missing = observed
-            .values()
-            .filter(|seen| {
-                matches!(
-                    seen,
-                    Observed::Absent | Observed::Dir | Observed::Blocked { .. }
-                )
-            })
-            .count();
+        let missing = observed.values().filter(|seen| seen.is_gone()).count();
         let live = if self.confirmed || missing <= ALWAYS_ALLOWED {
             None
         } else {
@@ -76,6 +68,16 @@ impl Limit {
 /// The guard rule: ten or fewer, or at most `max_percent` of `live`.
 pub(crate) fn allows(deletes: usize, live: usize, max_percent: u8) -> bool {
     deletes <= ALWAYS_ALLOWED || (deletes as u128) * 100 <= (live as u128) * u128::from(max_percent)
+}
+
+/// True while the guard holds deletions back. Until a full pass records
+/// them or a step confirms them, every local absence capture has not
+/// recorded is held with them: a hinted pass does not tombstone it, and a
+/// newer winner is installed over it.
+pub(crate) fn holding(ledger: &Ledger) -> anyhow::Result<bool> {
+    Ok(ledger
+        .pending_at(WHOLE)?
+        .contains(&PendingKind::DeleteGuard))
 }
 
 /// Why the root cannot be listed, or `None` when it can.

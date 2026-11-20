@@ -26,6 +26,14 @@ pub(crate) enum Observed {
     Unreadable(String),
 }
 
+impl Observed {
+    /// No file is at the path: nothing, a directory, or a file where a
+    /// parent directory should be.
+    pub(crate) const fn is_gone(&self) -> bool {
+        matches!(self, Self::Absent | Self::Dir | Self::Blocked { .. })
+    }
+}
+
 /// Observes `path` under `root`.
 pub(crate) fn observe(root: &Path, path: &RelPath) -> Observed {
     let mut full = root.to_path_buf();

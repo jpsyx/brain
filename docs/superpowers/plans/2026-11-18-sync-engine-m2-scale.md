@@ -92,6 +92,7 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 - An **entity** is a `File` target, and from M3 a `Row` target. `live` is the number of entities in `disk` whose value is not `Deleted`, counted before the pass. `deletes` is the number of entity tombstones the pass would record.
 - The pass may record its tombstones when `deletes <= 10`, or `deletes * 100 <= live * max_delete_percent`, or `work.confirm_deletes` is set.
 - Otherwise it records none of them, records every other mutation, and writes one `pending` row of kind `delete_guard` for the path `.` whose detail is the count. The row clears when a later reconcile pass records the tombstones or finds nothing to delete. A hinted pass sees only its hints, so it may set the row but never clears it.
+- While the row is open, a hinted pass that is not confirmed records no tombstone, and materialize installs a winner over an absent path that still has an entry instead of hinting it. (Amended in the M2 review: a hinted pass sees one missing path, so the guard never held it, and its detection-time `at` beat older edits made elsewhere.)
 - A file whose prior value's size is over `max_size`, or whose path is skipped, is never tombstoned.
 
 **Tests:**

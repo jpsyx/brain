@@ -556,6 +556,15 @@ empty".
 - **Clearing.** A reconcile pass that holds nothing back (it recorded the
   tombstones, or found nothing to delete) clears the row. A hinted pass sees
   only its hints, so it can set the row but never clears it.
+- **While the row is open** every local absence capture has not recorded is
+  held with the others (M2 review). A hinted pass does not tombstone an
+  absent path, since it sees too few paths to judge a mass deletion; the next
+  reconcile counts it, or a confirmed step records it. Materialize does not
+  send an absent path with an entry back to capture either: the winner is
+  newer than that unconfirmed absence, so a remote edit re-creates the file
+  and a remote deletion is recorded as agreeing with it. Without this, a
+  hinted pass recorded the held deletion with `at` set to the detection time,
+  which beat any older edit made elsewhere and deleted it everywhere.
 - **Exempt.** A path the policy skips, and a missing file whose last known
   `disk` value is larger than `max_size`, is never tombstoned.
 
