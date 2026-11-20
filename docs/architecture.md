@@ -1793,6 +1793,15 @@ the cut-over.
   (`TaskStoreOwner`) only inside `write`. See
   [sync-engine.md](sync-engine.md), "Brain's task tables" and "Brain's
   metadata documents".
+- `watch.rs` (plan unit M4.4) is the v2 watcher. `spawn(root, skipped,
+  hints, overflow)` watches the canonical root recursively with
+  `notify::RecommendedWatcher`, the native backend (FSEvents on macOS), and
+  sends the runner batches of workspace-relative `RelPath` hints. Unlike the
+  legacy watcher above, it does not poll on macOS: FSEvents can drop events,
+  but the v2 runner's stat-only reconcile (at start, on an explicit sync,
+  after an overflow, and hourly while a TUI is open) finds any change a
+  dropped event hid, so a missed hint only delays a capture. See
+  [sync-engine.md](sync-engine.md), "Watcher".
 
 ### `migration/`
 
@@ -2988,7 +2997,10 @@ sibling so the two projects share a stack:
   silently omit valid changes; this was reproduced by the real-filesystem
   watcher integration test. All decision logic remains in the pure,
   clock-injected `watch::Debouncer`, so we depend on neither
-  `notify-debouncer-full` nor `notify-debouncer-mini`.
+  `notify-debouncer-full` nor `notify-debouncer-mini`. The v2 watcher
+  (`src/sync/v2/watch.rs`) uses the same crate with its default features and
+  the native backend on every platform, because the v2 runner's periodic
+  reconcile covers what FSEvents drops. It adds no crate.
 - `tui-tree-widget` (pinned `0.23.1`) — the brain-directory **tree sub-view**'s
   widget. It is **state-only**: `TreeState` exposes `key_up`/`key_down`/
   `key_left`/`key_right`, `open`/`close`/`toggle`, and `selected`, with no event

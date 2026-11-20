@@ -3,3 +3,4 @@
 //! files and cells; this module teaches it Brain's own stores.
 
 pub mod table;
+pub mod watch;

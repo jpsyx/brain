@@ -1235,6 +1235,40 @@ daemon that holds the socket before it answers (see the plan's Backlog). It
 has no watcher and no signal handler: `SIGTERM` ends it the default way, and
 the next daemon start replaces the daemon it leaves.
 
+## Watcher
+
+Code: `src/sync/v2/watch.rs`, tests in `src/sync/v2/watch/tests.rs`. Plan
+unit M4.4, design 4.7 and Appendix C. The watcher lives in Brain, not in the
+engine crate; it only feeds the runner's `hints` channel.
+
+`spawn(root, skipped, hints, overflow)` canonicalizes the root (so `/var`
+and `/private/var` on macOS, or a symlinked root, both work) and watches it
+recursively with `notify::RecommendedWatcher`: FSEvents on macOS, inotify on
+Linux. One thread turns events into hints:
+
+| Step | Rule |
+| --- | --- |
+| Relative path | Each event path is made relative to the canonical root. The root itself, paths outside it, and paths that are not a valid `RelPath` are dropped. |
+| Skip | Paths `skipped` accepts (the exclude set) are dropped. |
+| Batch | After the first event the thread collects for 50 ms, removes duplicates and sends one `Vec<RelPath>`. Nothing is sent for a batch that is empty after filtering. |
+| Overflow | An event with the rescan flag (FSEvents' must-scan-subdirectories, user or kernel dropped) or any watcher error calls `overflow` once for its batch. M5.1 wires that to a `Reconcile` request. |
+| Stop | Dropping the `WatchHandle` stops the native watcher, ends the thread and joins it. The thread also ends when the `hints` receiver is gone. |
+
+The watcher decides nothing about debounce; the scheduler owns that. A new
+directory may be hinted as the directory alone (a directory moved in, or
+inotify before it watches the new directory) or as its files. Both work,
+because the engine walks a hinted directory.
+
+**Why FSEvents is safe here.** The legacy watcher polls once a second on
+macOS because FSEvents can silently omit valid changes. The v2 runner does
+not depend on the watcher for correctness: its stat-only reconcile runs at
+start, on an explicit sync or repair, after an overflow, and every 60 min
+while a TUI is open, and it finds every change a dropped event hid. A missed
+hint therefore delays a capture until the next reconcile; it never loses
+one. The tests make real file events in a temp directory reached through a
+symlink and wait for each condition with a 30 s limit; a burst of 2,000 files
+must be hinted in full or report an overflow.
+
 ## Status model
 
 Code: `crates/brain-sync/src/ledger/status.rs`, `runner/summary.rs`,
