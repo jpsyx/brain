@@ -9,8 +9,9 @@
 //! pass.
 //!
 //! A document (M3.2) is resolved as a whole: it needs a write when the cells
-//! its candidates want differ from its cells on disk. When they agree, its
-//! dirty targets show what disk holds and are clean.
+//! its candidates want differ from its cells on disk, apart from fills no
+//! candidate knows (`table::agrees`). When they agree, its dirty targets
+//! show what disk holds and are clean.
 
 use std::path::Path;
 
@@ -18,7 +19,7 @@ use crate::capture::{CAPTURE_KINDS, Observed, Policy, observe};
 use crate::ledger::{Ledger, PendingKind};
 use crate::model::{RelPath, Target, Value};
 use crate::register::{Candidate, winner};
-use crate::table::{desired, on_disk};
+use crate::table::{agrees, desired, on_disk};
 
 /// The rows only materialize writes and only an install clears.
 const INSTALL_ONLY: [PendingKind; 3] = [
@@ -39,7 +40,12 @@ pub(crate) struct Plan {
 /// True when the document at `doc` needs a guarded write. When it does
 /// not, its dirty targets are settled.
 pub(crate) fn document(ledger: &mut Ledger, doc: &RelPath) -> anyhow::Result<bool> {
-    if desired(&ledger.doc_candidates(doc)?) != on_disk(&ledger.doc_disk(doc)?) {
+    let candidates = ledger.doc_candidates(doc)?;
+    if !agrees(
+        &desired(&candidates),
+        &on_disk(&ledger.doc_disk(doc)?),
+        &candidates,
+    ) {
         return Ok(true);
     }
     ledger.settle_document(doc)?;

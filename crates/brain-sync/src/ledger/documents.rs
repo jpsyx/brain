@@ -148,6 +148,20 @@ impl Ledger {
         Ok(())
     }
 
+    /// The fills an adapter wrote (contract 5.9) are on disk, although the
+    /// write's journal row is dropped: each gets `disk` its empty text and
+    /// `shown` every candidate, as a finished write gives it, so capture
+    /// never publishes it (M3 review).
+    pub fn keep_fills(&mut self, fills: &Cells) -> anyhow::Result<()> {
+        let tx = self.write()?;
+        for (target, value) in fills {
+            set_disk(&tx, target, value)?;
+            show_all(&tx, &target.key())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Journals a guarded write before the adapter writes, replacing any
     /// row the document had.
     pub fn begin_document(&mut self, write: &DocumentWrite) -> anyhow::Result<()> {
@@ -266,14 +280,11 @@ impl Ledger {
                 continue;
             }
             set_disk(&tx, target, value.unwrap_or(&Value::Deleted))?;
-            tx.prepare_cached("DELETE FROM shown WHERE target = ?1")?
-                .execute([&key])?;
             if value.is_some() {
-                tx.prepare_cached(
-                    "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
-                )?
-                .execute([&key])?;
+                show_all(&tx, &key)?;
             } else {
+                tx.prepare_cached("DELETE FROM shown WHERE target = ?1")?
+                    .execute([&key])?;
                 show_matching(&tx, target, &Value::Deleted)?;
             }
         }
@@ -286,6 +297,17 @@ impl Ledger {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// `shown(target)` becomes every candidate of the target keyed `key`.
+fn show_all(conn: &Connection, key: &str) -> anyhow::Result<()> {
+    conn.prepare_cached("DELETE FROM shown WHERE target = ?1")?
+        .execute([key])?;
+    conn.prepare_cached(
+        "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
+    )?
+    .execute([key])?;
+    Ok(())
 }
 
 fn cells_text(cells: &Cells) -> anyhow::Result<String> {

@@ -139,6 +139,46 @@ pub(crate) fn on_disk(disk: &Cells) -> Cells {
         .collect()
 }
 
+/// True when `target` is a field `asked` left out that `written` holds as
+/// empty text, as an adapter whose rows all carry the same columns fills
+/// it (contract 5.9). That is no edit: published, it would override a value
+/// this replica has not seen.
+pub(crate) fn filled(target: &Target, asked: &Cells, written: &Cells) -> bool {
+    matches!(target, Target::Field { .. })
+        && !asked.contains_key(target)
+        && written.get(target) == Some(&Value::Text(String::new()))
+}
+
+/// The cells of `written` that are fills of `asked` (see [`filled`]).
+pub(crate) fn fills(asked: &Cells, written: &Cells) -> Cells {
+    written
+        .iter()
+        .filter(|(target, _)| filled(target, asked, written))
+        .map(|(target, value)| (target.clone(), value.clone()))
+        .collect()
+}
+
+/// True when the cells on disk (`have`, from [`on_disk`]) are what the
+/// candidates want (`want`, from [`desired`]), apart from fills no
+/// candidate knows: a fill is the adapter's, never a reason to write.
+pub(crate) fn agrees(
+    want: &Cells,
+    have: &Cells,
+    candidates: &BTreeMap<Target, Vec<Candidate>>,
+) -> bool {
+    let mut matched = 0;
+    for (target, value) in have {
+        if filled(target, want, have) && !candidates.contains_key(target) {
+            continue;
+        }
+        if want.get(target) != Some(value) {
+            return false;
+        }
+        matched += 1;
+    }
+    matched == want.len()
+}
+
 /// The cells a document's candidates want on disk (contract 5.3, "Rows"):
 /// a visible row's `Row: Present` and each of its fields whose winner is
 /// `Text`, and each `Meta` key whose winner is `Text`.

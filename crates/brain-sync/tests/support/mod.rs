@@ -17,6 +17,7 @@ pub mod scenarios;
 pub mod slots;
 pub mod streams;
 pub mod tables;
+pub mod wrapped;
 
 use std::fs;
 use std::path::Path;

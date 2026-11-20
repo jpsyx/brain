@@ -1,12 +1,12 @@
 //! Table fixtures (plan unit M3.2): replicas with a `LineTable` on
 //! `data/table.txt`, readers for its cells, the revisions in the remote, and
 //! two small adapters: one that records what `TableHistory` returns, and one
-//! whose cells are `Meta` keys.
+//! whose cells are `Meta` keys. A `LineTable` with switches is in
+//! `wrapped.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brain_sync::model::decode_line;
@@ -279,96 +279,5 @@ impl TableAdapter for KeyTable {
             fs::write(&full, body).map_err(TableError::Io)?;
         }
         Ok(Self::cells(&out))
-    }
-}
-
-/// Switches for a [`Wrapped`] adapter, shared with the test.
-#[derive(Default)]
-pub struct Switches {
-    /// Reads answer `Busy` this many more times.
-    pub read_busy: AtomicUsize,
-    /// Writes answer `Busy`, without calling `decide`, this many more times.
-    pub write_busy: AtomicUsize,
-    /// The next write panics after `decide` returns, before the file is
-    /// written, as a process that dies there would stop.
-    pub die_after_decide: AtomicBool,
-    /// What every `decide` call returned that was an error.
-    pub decide_errors: Mutex<Vec<String>>,
-    /// The next write saves this text to the file after `decide` returns
-    /// and before the adapter renames, as an editor saving then would.
-    pub save_after_decide: Mutex<Option<String>>,
-}
-
-/// A `LineTable` on [`TABLE`] with [`Switches`].
-pub struct Wrapped {
-    inner: LineTable,
-    switches: Arc<Switches>,
-}
-
-/// Adapters made of one [`Wrapped`] table sharing `switches`.
-pub fn wrapped(switches: &Arc<Switches>) -> Tables {
-    let switches = Arc::clone(switches);
-    Arc::new(move || {
-        vec![Box::new(Wrapped {
-            inner: LineTable::new(rel(TABLE)),
-            switches: Arc::clone(&switches),
-        }) as Box<dyn TableAdapter>]
-    })
-}
-
-/// Takes one from `counter` when it is above zero.
-fn take(counter: &AtomicUsize) -> bool {
-    counter
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_ok()
-}
-
-impl TableAdapter for Wrapped {
-    fn claims(&self, path: &RelPath) -> bool {
-        self.inner.claims(path)
-    }
-
-    fn read(&self, root: &Path, path: &RelPath) -> Result<Option<Cells>, TableError> {
-        if take(&self.switches.read_busy) {
-            return Err(TableError::Busy);
-        }
-        self.inner.read(root, path)
-    }
-
-    fn write(
-        &self,
-        root: &Path,
-        path: &RelPath,
-        history: &dyn TableHistory,
-        decide: &mut dyn FnMut(&Cells) -> Result<Cells, TableError>,
-    ) -> Result<Cells, TableError> {
-        if take(&self.switches.write_busy) {
-            return Err(TableError::Busy);
-        }
-        let switches = &self.switches;
-        self.inner.write(root, path, history, &mut |current| {
-            let decided = decide(current);
-            if let Err(error) = &decided {
-                switches
-                    .decide_errors
-                    .lock()
-                    .expect("the switch lock")
-                    .push(format!("{error:?}"));
-            }
-            let decided = decided?;
-            assert!(
-                !switches.die_after_decide.swap(false, Ordering::SeqCst),
-                "the process dies before the adapter renames"
-            );
-            let save = switches
-                .save_after_decide
-                .lock()
-                .expect("the switch lock")
-                .take();
-            if let Some(text) = save {
-                fs::write(path.under(root), text).expect("save during the write");
-            }
-            Ok(decided)
-        })
     }
 }

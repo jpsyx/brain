@@ -208,7 +208,7 @@ fn domain_edits(
     let targets: BTreeSet<&Target> = asked.keys().chain(written.keys()).collect();
     let mut out = Vec::new();
     for target in targets {
-        if asked.get(target) == written.get(target) || filled(target, asked, written) {
+        if asked.get(target) == written.get(target) || table::filled(target, asked, written) {
             continue;
         }
         let value = written.get(target).cloned().unwrap_or(Value::Deleted);
@@ -233,15 +233,6 @@ fn domain_edits(
         });
     }
     Ok(out)
-}
-
-/// True when `target` is a field `asked` left out and the adapter wrote as
-/// empty text, as one whose rows all carry the same columns does. That is
-/// no edit: published, it would override a value this replica has not seen.
-fn filled(target: &Target, asked: &Cells, written: &Cells) -> bool {
-    matches!(target, Target::Field { .. })
-        && !asked.contains_key(target)
-        && written.get(target) == Some(&Value::Text(String::new()))
 }
 
 /// The entry of the file as written: its stat and digest, when a stable

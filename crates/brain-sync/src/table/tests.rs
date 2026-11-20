@@ -175,3 +175,29 @@ fn fields_are_grouped_by_row_with_their_newest_winner() {
     assert!(!row_visible(&all[&row("r1")], None));
     assert!(row_visible(&all[&row("r2")], None));
 }
+
+#[test]
+fn a_fill_no_candidate_knows_is_no_reason_to_write() {
+    let want = cells(&[(row("r1"), Value::Present), (field("r1", "a"), text("1"))]);
+    let mut have = want.clone();
+    have.insert(field("r1", "note"), text(""));
+    let none = BTreeMap::new();
+    assert!(agrees(&want, &have, &none));
+    assert_eq!(
+        fills(&want, &have),
+        cells(&[(field("r1", "note"), text(""))])
+    );
+    let mut known: BTreeMap<Target, Vec<Candidate>> = BTreeMap::new();
+    known.insert(field("r1", "note"), vec![candidate(1, 5, Value::Deleted)]);
+    assert!(
+        !agrees(&want, &have, &known),
+        "a deleted cell is written away"
+    );
+    have.insert(field("r1", "b"), text("x"));
+    assert!(!agrees(&want, &have, &none), "a cell with text is no fill");
+    assert!(!agrees(
+        &want,
+        &cells(&[(row("r1"), Value::Present)]),
+        &none
+    ));
+}

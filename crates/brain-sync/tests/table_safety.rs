@@ -14,9 +14,8 @@ use brain_sync::ledger::PendingKind;
 use brain_sync::testing::{CrashPoint, Crashed, Hooks, LineTable, MemoryRemote};
 use brain_sync::{Capture, Value, Work};
 use support::replica::{LIVENESS, Replica, T0};
-use support::tables::{
-    Switches, TABLE, base, fields, line, new_revisions, plain, replica, revisions, table, wrapped,
-};
+use support::tables::{TABLE, base, fields, line, new_revisions, plain, replica, revisions, table};
+use support::wrapped::{Switches, wrapped};
 
 fn sync_both(a: &mut Replica, b: &mut Replica) {
     for _ in 0..2 {

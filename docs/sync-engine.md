@@ -791,7 +791,10 @@ document are each visible row's `Row: Present` and its fields whose winner is
 `Text`, and each `Meta` key whose winner is `Text`. A hidden row's fields are
 not written. A document needs a write when its desired cells differ from its
 cells on disk (`disk` without `Deleted` values, and without fields of rows
-that are not present). When they agree, each dirty target of the document
+that are not present), apart from fills no candidate knows: a `Field` the
+desired cells leave out that is the empty text on disk and has no candidate
+is the adapter's own (`table::agrees`, M3 review), so a local edit of a
+filled table never makes the engine write it again. When they agree, each dirty target of the document
 shows every candidate whose value its `disk` value is, and the document is
 clean.
 
@@ -875,17 +878,22 @@ the file is provably the adapter's:
 | Written cells journaled | Fingerprint equals the one journaled after the write | Step 3 with the journaled written cells, so the domain rules' edits observe what they were made on |
 | Written cells journaled | Changed since | Row dropped |
 | No written cells (died before the adapter returned) | Fingerprint equals the one before the write, or still absent | Row dropped: the adapter did not write |
-| No written cells | Changed, and holds exactly the desired cells | Step 3 with the desired cells as written |
+| No written cells | Changed, and holds exactly the desired cells apart from fills | Step 3 with the file's cells as written: its fills are no edits |
 | No written cells | Changed otherwise | Row dropped |
 
 A dropped row leaves the entry as it was before the write and the document
-dirty. The next capture, or the next write's `decide`, diffs the file against
-`disk` as it was: cells the winners already hold are adopted, and anything
-else, such as a person's save made while Brain was down, is an ordinary edit
-that observes only what was shown. A remote edit the file does not hold is
-never reverted. The one cost: a domain rule's edit in a file a person then
-changed again is recorded as an edit beside the remote value, and the newer
-wins.
+dirty. It first records the fills the adapter wrote as on disk
+(`Ledger::keep_fills`: `disk` the empty text, `shown` every candidate, as a
+finished write gives them): the fills of the journaled written cells, or,
+when the adapter never returned, each empty field of the file the desired
+cells leave out. The next capture, or the next write's `decide`, diffs the
+file against `disk` as it was: cells the winners already hold are adopted,
+a fill is no change, and anything else, such as a person's save made while
+Brain was down, is an ordinary edit that observes only what was shown. A
+remote edit the file does not hold is never reverted, and a fill never
+overrides a value the replica has not seen. The one cost: a domain rule's
+edit in a file a person then changed again is recorded as an edit beside the
+remote value, and the newer wins.
 
 **Test adapter.** `testing::LineTable::new(path)` claims one path. Its file
 has one cell per line, `row<TAB>field<TAB>value`, and `row<TAB><TAB>` for the
