@@ -32,6 +32,8 @@ struct Store {
     next_job: u64,
     holds: Vec<String>,
     failures: u32,
+    /// Key prefixes whose next jobs fail, with how many are left.
+    failing: Vec<(String, u32)>,
     counts: Counts,
     generation: u64,
 }
@@ -82,6 +84,20 @@ impl MemoryRemote {
     /// The next `n` calls of any `Remote` method return `Unavailable`.
     pub fn fail_next(&self, n: u32) {
         self.lock().failures = n;
+    }
+
+    /// Changes the generation and forgets every job, as a daemon restart
+    /// would.
+    pub fn bump_generation(&self) {
+        let mut store = self.lock();
+        store.generation += 1;
+        store.jobs.clear();
+    }
+
+    /// The next `n` jobs that touch a key starting with `prefix` fail when
+    /// they would finish, writing nothing.
+    pub fn fail_jobs(&self, prefix: &str, n: u32) {
+        self.lock().failing.push((prefix.to_owned(), n));
     }
 
     /// Every stored key, sorted.
@@ -147,6 +163,17 @@ impl Store {
         job.keys
             .iter()
             .any(|key| self.holds.iter().any(|held| key.starts_with(held.as_str())))
+    }
+
+    /// Consumes one injected job failure covering one of the job's keys.
+    fn fails(&mut self, job: &Job) -> bool {
+        let Some((_, left)) = self.failing.iter_mut().find(|(prefix, left)| {
+            *left > 0 && job.keys.iter().any(|key| key.starts_with(prefix.as_str()))
+        }) else {
+            return false;
+        };
+        *left -= 1;
+        true
     }
 
     fn run(&mut self, work: &Work) -> Result<JobState, RemoteError> {
@@ -270,6 +297,7 @@ impl Remote for MemoryRemote {
                 bytes: 0,
                 total: Some(job.total),
             }),
+            None if store.fails(&job) => Ok(JobState::Failed("injected job failure".to_owned())),
             None => store.run(&job.work),
         };
         let finished = !matches!(state, Ok(JobState::Running { .. }));
@@ -458,6 +486,50 @@ mod tests {
         remote.release("heads/");
         assert!(matches!(remote.job(id), Ok(JobState::Failed(_))));
         assert!(remote.keys().is_empty());
+    }
+
+    #[test]
+    fn a_bumped_generation_loses_every_job() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let remote = MemoryRemote::new();
+        remote.hold("heads/");
+        let before = remote.generation().expect("generation");
+        let src = staged(scratch.path(), "lost");
+        let id = remote
+            .start_put(&src, "heads/h.json", PutMode::Overwrite)
+            .expect("put");
+        remote.bump_generation();
+        remote.release("heads/");
+        assert_ne!(remote.generation().expect("generation"), before);
+        assert_eq!(
+            remote.job(id),
+            Ok(JobState::Failed("unknown job".to_owned()))
+        );
+        assert!(remote.keys().is_empty());
+    }
+
+    #[test]
+    fn fail_jobs_fails_the_next_matching_jobs_only() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let remote = MemoryRemote::new();
+        remote.fail_jobs("objects/aa/", 1);
+        let src = staged(scratch.path(), "bytes");
+        let other = remote
+            .start_put(&src, "objects/bb/x", PutMode::Immutable)
+            .expect("put");
+        assert_eq!(remote.job(other), Ok(JobState::Done));
+        let failing = remote
+            .start_put(&src, "objects/aa/x", PutMode::Immutable)
+            .expect("put");
+        assert!(matches!(remote.job(failing), Ok(JobState::Failed(_))));
+        let again = remote
+            .start_put(&src, "objects/aa/x", PutMode::Immutable)
+            .expect("put");
+        assert_eq!(remote.job(again), Ok(JobState::Done));
+        assert_eq!(
+            remote.keys(),
+            vec!["objects/aa/x".to_owned(), "objects/bb/x".to_owned()]
+        );
     }
 
     #[test]

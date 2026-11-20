@@ -8,8 +8,11 @@ use crate::model::{Digest, WorkspaceId};
 /// The delete guard's percentage when nothing else is configured.
 pub const DEFAULT_MAX_DELETE_PERCENT: u8 = 50;
 
-/// One workspace on one machine. `large_threshold` of contract 5.8 arrives
-/// with M2.5.
+/// Files over this many bytes travel in the large transfer slots and are
+/// captured as revisions of their own, when nothing else is configured.
+pub const DEFAULT_LARGE_THRESHOLD: u64 = 8 * 1024 * 1024;
+
+/// One workspace on one machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
     pub workspace: WorkspaceId,
@@ -31,6 +34,9 @@ pub struct EngineConfig {
     /// this percentage of the files on disk records none of its tombstones
     /// until a step confirms them ([`DEFAULT_MAX_DELETE_PERCENT`]).
     pub max_delete_percent: u8,
+    /// Files over this many bytes use the large transfer slots and are each
+    /// captured as a revision of their own ([`DEFAULT_LARGE_THRESHOLD`]).
+    pub large_threshold: u64,
 }
 
 /// The local paths of contract 5.8.

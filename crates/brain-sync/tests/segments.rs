@@ -52,17 +52,28 @@ fn a_large_backlog_is_split_into_bounded_revisions_and_segments() {
     for n in 0..12_001 {
         a.write(&format!("d{:03}/f{n}.md", n / 100), &format!("{n}\n"), T0);
     }
-    // 12 revisions of 1,000 and one of 1: segments 1-5, 6-10 and 11-13.
+    // 12 revisions of 1,000 and one of 1. Blobs go up in batches of 500, so
+    // the first revision is placed alone as soon as its blobs are remote.
+    // Holding its head until every blob is up makes the second placement
+    // take the other 12: segments 2-6, 7-11 and 12-13.
     let stream = a.engine.ledger().stream();
-    let third = format!("logs/{stream}/0000000000000011-");
-    remote.hold(&third);
+    remote.hold("heads/");
     a.engine.step(&Work::all()).expect("a first step");
     wait_until(|| {
         a.engine.step(&hinted()).expect("a step");
-        keys_under(&remote, "logs/").len() == 2
+        keys_under(&remote, "objects/").len() == 12_001
     });
-    assert!(
-        keys_under(&remote, "heads/").is_empty(),
+    assert_eq!(keys_under(&remote, "logs/").len(), 1);
+    let third = format!("logs/{stream}/0000000000000012-");
+    remote.hold(&third);
+    remote.release("heads/");
+    wait_until(|| {
+        a.engine.step(&hinted()).expect("a step");
+        keys_under(&remote, "logs/").len() == 3
+    });
+    assert_eq!(
+        head(&remote, &stream)["last_seq"],
+        1,
         "the head waits for the placement's last segment"
     );
     a.reopen(Box::new(remote.clone()));

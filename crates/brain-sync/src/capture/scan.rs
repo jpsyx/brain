@@ -159,6 +159,7 @@ mod tests {
             excludes: vec!["*.tmp".to_owned()],
             max_size: None,
             max_delete_percent: 50,
+            large_threshold: 1024,
         })
     }
 

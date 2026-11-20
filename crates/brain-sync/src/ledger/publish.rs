@@ -3,9 +3,18 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::sql::{parse_value, signed, unsigned};
+use super::sql::{parse_target, parse_value, signed, unsigned};
 use super::{Ledger, read_meta, set_meta};
-use crate::model::{Digest, RevisionId, Value};
+use crate::model::{Digest, RevisionId, Target, Value};
+
+/// One blob an outbox revision refers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxBlob {
+    pub rev: RevisionId,
+    pub target: Target,
+    pub sha256: Digest,
+    pub len: u64,
+}
 
 /// One segment of this ledger's stream, as its head lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,18 +35,27 @@ pub struct Placement {
 
 impl Ledger {
     /// Every blob an outbox revision refers to, in `ord` order.
-    pub fn outbox_blobs(&self) -> anyhow::Result<Vec<(RevisionId, Digest)>> {
+    pub fn outbox_blobs(&self) -> anyhow::Result<Vec<OutboxBlob>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT o.rev, m.value FROM outbox o JOIN mutations m ON m.rev = o.rev
+            "SELECT o.rev, m.target, m.value FROM outbox o JOIN mutations m ON m.rev = o.rev
              ORDER BY o.ord, m.target",
         )?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get(0)?, parse_value(&row.get::<_, String>(1)?)?))
+            Ok((
+                row.get(0)?,
+                parse_target(&row.get::<_, String>(1)?)?,
+                parse_value(&row.get::<_, String>(2)?)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            if let (rev, Value::Blob { sha256, .. }) = row? {
-                out.push((rev, sha256));
+            if let (rev, target, Value::Blob { sha256, len }) = row? {
+                out.push(OutboxBlob {
+                    rev,
+                    target,
+                    sha256,
+                    len,
+                });
             }
         }
         Ok(out)
@@ -49,18 +67,23 @@ impl Ledger {
     }
 
     /// Places outbox revisions in the given segments at the given sequences
-    /// and moves `next_seq` past them, in one transaction.
+    /// and moves `next_seq` past them, in one transaction. The sequences must
+    /// run from `next_seq` without a gap, so none is skipped or reused.
     pub fn place(&mut self, placements: &[Placement]) -> anyhow::Result<()> {
         let tx = self.write()?;
         let mut next: u64 = read_meta(&tx, "next_seq")?;
         for placement in placements {
             for (rev, seq) in &placement.revisions {
+                anyhow::ensure!(
+                    *seq == next,
+                    "revision {rev} would be placed at sequence {seq}, not {next}"
+                );
                 let changed = tx.execute(
                     "UPDATE outbox SET seq = ?1, segment = ?2 WHERE rev = ?3 AND seq IS NULL",
                     params![signed(*seq)?, placement.segment, rev],
                 )?;
                 anyhow::ensure!(changed == 1, "revision {rev} is not an unplaced outbox row");
-                next = next.max(seq + 1);
+                next += 1;
             }
         }
         set_meta(&tx, "next_seq", &next.to_string())?;

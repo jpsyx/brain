@@ -27,9 +27,10 @@ use crate::publish::Publisher;
 use crate::remote::Remote;
 use crate::resolve;
 use crate::testing::Hooks;
+use crate::transfer::Transfers;
 use store::StoreCheck;
 
-pub use work::{Capture, StepReport, Work};
+pub use work::{Capture, StepReport, TransferProgress, Work};
 
 /// What every stage works with during one step.
 pub(crate) struct Ctx<'a> {
@@ -41,6 +42,8 @@ pub(crate) struct Ctx<'a> {
     pub hooks: &'a mut Hooks,
     /// Who local revisions are recorded as.
     pub actor: &'a str,
+    /// The transfer slots every pump starts and polls its jobs in.
+    pub transfers: &'a mut Transfers,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -66,6 +69,7 @@ pub struct Engine {
     materializer: Materializer,
     on_applied: Option<AppliedCallback>,
     hooks: Hooks,
+    transfers: Transfers,
 }
 
 impl Engine {
@@ -124,6 +128,7 @@ impl Engine {
             materializer: Materializer::default(),
             on_applied: None,
             hooks: Hooks::default(),
+            transfers: Transfers::new(config.large_threshold),
         };
         engine.recover()?;
         Ok(engine)
@@ -140,6 +145,7 @@ impl Engine {
             policy: &self.policy,
             hooks: &mut self.hooks,
             actor: &self.actor,
+            transfers: &mut self.transfers,
         };
         materialize::recover(&mut ctx)?;
         materialize::sweep(&ctx)
@@ -160,6 +166,12 @@ impl Engine {
     /// Every problem the engine reports per path, for status.
     pub fn pending(&self) -> anyhow::Result<Vec<PendingRow>> {
         self.ledger.pending()
+    }
+
+    /// Cancels every running transfer job. A later step starts what is
+    /// still needed again.
+    pub fn shutdown(&mut self) {
+        self.transfers.shutdown(self.remote.as_ref());
     }
 
     #[doc(hidden)]
@@ -190,8 +202,7 @@ impl Engine {
             || work.materialize
             || self.want_discover
             || self.discoverer.busy()
-            || self.publisher.in_flight() > 0
-            || self.materializer.in_flight() > 0;
+            || self.transfers.in_flight() > 0;
         let mut ctx = Ctx {
             ledger: &mut self.ledger,
             remote: self.remote.as_ref(),
@@ -200,14 +211,17 @@ impl Engine {
             policy: &self.policy,
             hooks: &mut self.hooks,
             actor: &self.actor,
+            transfers: &mut self.transfers,
         };
+        // A remote that lost its jobs: every pump starts its work again.
+        ctx.transfers.check_generation(ctx.remote)?;
         // Installs a failed step left half done are settled before capture
         // looks at their paths.
         if !ctx.ledger.applies()?.is_empty() {
             materialize::recover(&mut ctx)?;
         }
         let ready = if remote_work {
-            self.store.poll(&ctx, self.workspace)?
+            self.store.poll(&mut ctx, self.workspace)?
         } else {
             self.store.ready()
         };
@@ -258,17 +272,15 @@ impl Engine {
             }
         }
 
-        report.in_flight = self.store.in_flight()
-            + self.publisher.in_flight()
-            + self.discoverer.in_flight()
-            + self.materializer.in_flight();
+        report.in_flight = self.transfers.in_flight();
+        report.transfers = self.transfers.progress();
         let capture_done =
             work.capture == Capture::None || (!self.want_reconcile && self.hints.is_empty());
         report.deferred = self.publisher.deferred();
         let publish_done = !work.publish
             || (self.publisher.in_flight() == 0 && self.ledger.outbox()?.len() == report.deferred);
         let discover_done = !self.want_discover && !self.discoverer.busy();
-        let materialize_done = !work.materialize || self.materializer.in_flight() == 0;
+        let materialize_done = !work.materialize || self.materializer.idle();
         report.settled = (ready || !remote_work)
             && capture_done
             && publish_done
@@ -298,6 +310,7 @@ impl Engine {
             total.applied.extend(report.applied);
             total.deferred = report.deferred;
             total.in_flight = report.in_flight;
+            total.transfers = report.transfers;
             total.settled = report.settled;
             if total.settled {
                 return Ok(total);

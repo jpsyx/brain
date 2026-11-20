@@ -113,6 +113,7 @@ mod tests {
                 .collect(),
             max_size,
             max_delete_percent: 50,
+            large_threshold: 1024,
         })
     }
 

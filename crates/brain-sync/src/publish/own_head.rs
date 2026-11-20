@@ -11,10 +11,10 @@ use anyhow::Context;
 use super::head::Head;
 use super::remove_if_present;
 use crate::engine::Ctx;
-use crate::job::finished;
 use crate::layout;
 use crate::ledger::Ledger;
 use crate::remote::JobId;
+use crate::transfer::{Poll, Slot};
 
 /// The local file this stream's head is fetched to.
 const FILE: &str = "own-head.json";
@@ -28,8 +28,12 @@ pub(super) enum OwnHead {
 }
 
 impl OwnHead {
-    pub fn in_flight(&self) -> usize {
-        usize::from(matches!(self, Self::Fetching(_)))
+    pub const fn in_flight(&self) -> usize {
+        if matches!(self, Self::Fetching(_)) {
+            1
+        } else {
+            0
+        }
     }
 
     /// Advances the check without waiting. True once it is done.
@@ -39,14 +43,24 @@ impl OwnHead {
         let next = match std::mem::take(self) {
             Self::Checked => Self::Checked,
             Self::Unchecked => {
-                if ctx.remote.stat(&key)?.is_some() {
-                    Self::Fetching(ctx.remote.start_get(&key, &file)?)
+                if !ctx.transfers.free(Slot::ControlDown) {
+                    ctx.transfers.want(Slot::ControlDown);
+                    Self::Unchecked
+                } else if ctx.remote.stat(&key)?.is_some() {
+                    let job = ctx.transfers.start(
+                        ctx.remote,
+                        Slot::ControlDown,
+                        key.clone(),
+                        None,
+                        |remote| remote.start_get(&key, &file),
+                    )?;
+                    job.map_or(Self::Unchecked, Self::Fetching)
                 } else {
                     Self::Checked
                 }
             }
-            Self::Fetching(job) => {
-                if finished(ctx.remote, job, "fetching this stream's head")? {
+            Self::Fetching(job) => match ctx.transfers.poll(ctx.remote, job) {
+                Poll::Done => {
                     let bytes =
                         fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
                     remove_if_present(&file)?;
@@ -55,10 +69,11 @@ impl OwnHead {
                         ctx.ledger.new_stream()?;
                     }
                     Self::Checked
-                } else {
-                    Self::Fetching(job)
                 }
-            }
+                Poll::Running => Self::Fetching(job),
+                Poll::Lost => Self::Unchecked,
+                Poll::Failed(error) => return Err(error),
+            },
         };
         *self = next;
         Ok(matches!(self, Self::Checked))

@@ -10,11 +10,11 @@ use serde_json::{Value as Json, json};
 
 use super::Ctx;
 use crate::PROTOCOL;
-use crate::job::finished;
 use crate::layout::FORMAT;
 use crate::model::{WorkspaceId, canonical_bytes};
 use crate::publish::remove_if_present;
 use crate::remote::{JobId, PutMode, RemoteError};
+use crate::transfer::{Poll, Slot};
 
 #[derive(Debug, Default)]
 pub(super) enum StoreCheck {
@@ -31,13 +31,9 @@ impl StoreCheck {
         matches!(self, Self::Ready)
     }
 
-    pub fn in_flight(&self) -> usize {
-        usize::from(matches!(self, Self::Creating(_) | Self::Fetching(_)))
-    }
-
     /// Advances the check without waiting. True once the store is known
     /// good. An error when the store was refused.
-    pub fn poll(&mut self, ctx: &Ctx<'_>, workspace: WorkspaceId) -> anyhow::Result<bool> {
+    pub fn poll(&mut self, ctx: &mut Ctx<'_>, workspace: WorkspaceId) -> anyhow::Result<bool> {
         let file = ctx.paths.incoming.join(FORMAT);
         let next = match std::mem::take(self) {
             Self::Ready => Self::Ready,
@@ -46,8 +42,17 @@ impl StoreCheck {
                 bail!(why);
             }
             Self::Unchecked => {
-                if ctx.remote.stat(FORMAT)?.is_some() {
-                    Self::Fetching(ctx.remote.start_get(FORMAT, &file)?)
+                if !ctx.transfers.free(Slot::ControlUp) || !ctx.transfers.free(Slot::ControlDown) {
+                    Self::Unchecked
+                } else if ctx.remote.stat(FORMAT)?.is_some() {
+                    let job = ctx.transfers.start(
+                        ctx.remote,
+                        Slot::ControlDown,
+                        FORMAT.to_owned(),
+                        None,
+                        |remote| remote.start_get(FORMAT, &file),
+                    )?;
+                    job.map_or(Self::Unchecked, Self::Fetching)
                 } else {
                     let out = ctx.paths.outgoing.join(FORMAT);
                     let doc = json!({
@@ -59,23 +64,33 @@ impl StoreCheck {
                     });
                     fs::write(&out, canonical_bytes(&doc)?)
                         .with_context(|| format!("writing {}", out.display()))?;
-                    Self::Creating(ctx.remote.start_put(&out, FORMAT, PutMode::Immutable)?)
+                    let job = ctx.transfers.start(
+                        ctx.remote,
+                        Slot::ControlUp,
+                        FORMAT.to_owned(),
+                        None,
+                        |remote| remote.start_put(&out, FORMAT, PutMode::Immutable),
+                    )?;
+                    job.map_or(Self::Unchecked, Self::Creating)
                 }
             }
-            Self::Creating(job) => match finished(ctx.remote, job, "creating format.json") {
-                Ok(true) => {
+            Self::Creating(job) => match ctx.transfers.poll(ctx.remote, job) {
+                Poll::Done => {
                     remove_if_present(&ctx.paths.outgoing.join(FORMAT))?;
                     Self::Ready
                 }
-                Ok(false) => Self::Creating(job),
+                Poll::Running => Self::Creating(job),
+                Poll::Lost => Self::Unchecked,
                 // Another replica created it first: read theirs.
-                Err(error) if matches!(error.downcast_ref(), Some(RemoteError::Immutable(_))) => {
+                Poll::Failed(error)
+                    if matches!(error.downcast_ref(), Some(RemoteError::Immutable(_))) =>
+                {
                     Self::Unchecked
                 }
-                Err(error) => return Err(error),
+                Poll::Failed(error) => return Err(error),
             },
-            Self::Fetching(job) => {
-                if finished(ctx.remote, job, "fetching format.json")? {
+            Self::Fetching(job) => match ctx.transfers.poll(ctx.remote, job) {
+                Poll::Done => {
                     let bytes =
                         fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
                     remove_if_present(&file)?;
@@ -84,10 +99,11 @@ impl StoreCheck {
                         bail!(why);
                     }
                     Self::Ready
-                } else {
-                    Self::Fetching(job)
                 }
-            }
+                Poll::Running => Self::Fetching(job),
+                Poll::Lost => Self::Unchecked,
+                Poll::Failed(error) => return Err(error),
+            },
         };
         *self = next;
         Ok(self.ready())

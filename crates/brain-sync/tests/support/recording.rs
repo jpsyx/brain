@@ -22,6 +22,15 @@ impl GetLog {
             .count()
     }
 
+    /// Every get's key, in the order they started.
+    #[must_use]
+    pub fn keys(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn push(&self, key: &str) {
         self.0
             .lock()

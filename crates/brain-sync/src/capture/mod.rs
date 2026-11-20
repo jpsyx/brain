@@ -1,6 +1,7 @@
 //! Capture (design 4.5, plan units M1.6 and M2.1): find local changes by
 //! `lstat` against the index, stage and hash only what changed, and record
-//! one revision per pass (cut at 1,000 mutations, C18).
+//! one revision per pass (cut at 1,000 mutations, C18), plus one per changed
+//! file over the large threshold (M2.5).
 //!
 //! Paths the policy skips are never looked at. A path capture cannot read
 //! becomes a `pending` row and the pass goes on. A root it cannot list, or a
@@ -164,7 +165,12 @@ pub(crate) fn run(
     if held.is_some() {
         found.retain(|change| change.mutation.value != Value::Deleted);
     }
-    for chunk in found.chunks(MAX_MUTATIONS) {
+    // A large file is its own revision, so a long upload holds back only
+    // later revisions of that file.
+    let (large, small): (Vec<Found>, Vec<Found>) = found.into_iter().partition(|change| {
+        matches!(change.mutation.value, Value::Blob { len, .. } if ctx.transfers.is_large(len))
+    });
+    for chunk in small.chunks(MAX_MUTATIONS).chain(large.chunks(1)) {
         let mutations = chunk.iter().map(|change| change.mutation.clone()).collect();
         let revision = seal(ctx.ledger.replica(), actor, now, mutations)?;
         if ctx.ledger.record_local(&revision)? {

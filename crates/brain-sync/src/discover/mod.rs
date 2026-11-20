@@ -1,7 +1,8 @@
-//! The discover pump (design 4.5, plan units M1.6 and M2.3): list `heads/`,
-//! fetch the heads that changed, fetch the segments past each cursor, and
-//! insert each segment with its cursor in one transaction, in sequence order,
-//! reading it line by line.
+//! The discover pump (design 4.5, plan units M1.6, M2.3 and M2.5): list
+//! `heads/`, fetch the heads that changed, fetch the segments past each
+//! cursor, and insert each segment with its cursor in one transaction, in
+//! sequence order, reading it line by line. Every fetch is a job in the
+//! control download slot, one at a time, stream after stream.
 //!
 //! A stream that fails (a line that does not decode, a gap, a failed job) is
 //! stopped for this cycle and reported when the cycle ends; the others
@@ -10,21 +11,27 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 
 use crate::engine::Ctx;
-use crate::job::finished;
 use crate::model::StreamId;
 use crate::publish::head::Head;
 use crate::publish::{remove_if_present, segment};
 use crate::remote::JobId;
+use crate::transfer::{Poll, Slot};
 
 /// The discover pump. At most one cycle runs.
 #[derive(Default)]
 pub(crate) struct Discoverer {
-    cycle: Option<Vec<StreamWork>>,
+    cycle: Option<Cycle>,
+}
+
+struct Cycle {
+    streams: Vec<StreamWork>,
+    /// The running fetch and the index of the stream it is for.
+    job: Option<(JobId, usize)>,
 }
 
 /// What one pump call did.
@@ -45,10 +52,18 @@ struct StreamWork {
 }
 
 enum Phase {
-    Head(JobId),
+    /// The head is still to be fetched.
+    Head,
+    /// The segments to fetch and insert, in sequence order.
     Segments(VecDeque<Fetch>),
     Done,
     Failed(String),
+}
+
+impl Phase {
+    const fn open(&self) -> bool {
+        matches!(self, Self::Head | Self::Segments(_))
+    }
 }
 
 /// One segment to download and apply.
@@ -56,7 +71,6 @@ struct Fetch {
     first: u64,
     last: u64,
     key: String,
-    job: Option<JobId>,
 }
 
 impl Discoverer {
@@ -64,11 +78,7 @@ impl Discoverer {
         self.cycle.is_some()
     }
 
-    pub fn in_flight(&self) -> usize {
-        self.cycle.iter().flatten().map(StreamWork::jobs).sum()
-    }
-
-    /// Lists the heads and starts fetching each one that changed.
+    /// Lists the heads and queues each one that changed.
     pub fn start(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<()> {
         let own = ctx.ledger.stream();
         let mut streams = Vec::new();
@@ -86,37 +96,63 @@ impl Discoverer {
             }) {
                 continue;
             }
-            let job = ctx.remote.start_get(&entry.key, &head_file(ctx, stream))?;
             streams.push(StreamWork {
                 stream,
                 seen: (entry.mod_time_ms, entry.size),
-                phase: Phase::Head(job),
+                phase: Phase::Head,
             });
         }
-        self.cycle = Some(streams);
+        self.cycle = Some(Cycle { streams, job: None });
         Ok(())
     }
 
-    /// Advances every stream of the running cycle. When the cycle ends, the
-    /// consumed heads are recorded and any failed stream is an error.
+    /// Harvests the running fetch and starts the next one. When the cycle
+    /// ends, the consumed heads are recorded and any failed stream is an
+    /// error.
     pub fn pump(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<Found> {
-        let Some(streams) = self.cycle.as_mut() else {
+        let Some(cycle) = self.cycle.as_mut() else {
             return Ok(Found::default());
         };
         let mut found = Found::default();
-        for work in streams.iter_mut() {
-            if let Err(error) = work.advance(ctx, &mut found.inserted) {
-                work.phase = Phase::Failed(format!("{error:#}"));
+        if let Some((job, index)) = cycle.job.take() {
+            let work = &mut cycle.streams[index];
+            match ctx.transfers.poll(ctx.remote, job) {
+                Poll::Running => cycle.job = Some((job, index)),
+                Poll::Done => {
+                    if let Err(error) = work.fetched(ctx, &mut found.inserted) {
+                        work.phase = Phase::Failed(format!("{error:#}"));
+                    }
+                }
+                Poll::Failed(error) => work.phase = Phase::Failed(format!("{error:#}")),
+                // Fetched again below.
+                Poll::Lost => {}
             }
         }
-        if streams
-            .iter()
-            .any(|work| matches!(work.phase, Phase::Head(_) | Phase::Segments(_)))
+        // The publisher's own-head check goes first: it is one fetch, and
+        // publishing waits for it.
+        if cycle.job.is_none()
+            && ctx.transfers.free(Slot::ControlDown)
+            && !ctx.transfers.wanted(Slot::ControlDown)
         {
+            if let Some(index) = cycle.streams.iter().position(|work| work.phase.open()) {
+                let work = &mut cycle.streams[index];
+                match work.fetch(ctx) {
+                    Ok(Some(job)) => cycle.job = Some((job, index)),
+                    Ok(None) => {}
+                    Err(error) => work.phase = Phase::Failed(format!("{error:#}")),
+                }
+            }
+        }
+        if cycle.job.is_some() || cycle.streams.iter().any(|work| work.phase.open()) {
             return Ok(found);
         }
         let mut failures = Vec::new();
-        for work in self.cycle.take().into_iter().flatten() {
+        for work in self
+            .cycle
+            .take()
+            .into_iter()
+            .flat_map(|cycle| cycle.streams)
+        {
             match work.phase {
                 Phase::Failed(why) => failures.push(format!("stream {}: {why}", work.stream)),
                 _ => ctx
@@ -137,37 +173,41 @@ impl Discoverer {
 }
 
 impl StreamWork {
-    fn jobs(&self) -> usize {
-        match &self.phase {
-            Phase::Head(_) => 1,
-            Phase::Segments(fetches) => fetches.iter().filter(|fetch| fetch.job.is_some()).count(),
-            Phase::Done | Phase::Failed(_) => 0,
-        }
+    /// Starts fetching what this stream needs next: its head, or its next
+    /// segment.
+    fn fetch(&self, ctx: &mut Ctx<'_>) -> anyhow::Result<Option<JobId>> {
+        let (key, dest) = match &self.phase {
+            Phase::Head => (
+                crate::layout::head(&self.stream),
+                head_file(ctx, self.stream),
+            ),
+            Phase::Segments(fetches) => {
+                let Some(fetch) = fetches.front() else {
+                    return Ok(None);
+                };
+                (fetch.key.clone(), segment_file(ctx, &fetch.key))
+            }
+            Phase::Done | Phase::Failed(_) => return Ok(None),
+        };
+        ctx.transfers
+            .start(ctx.remote, Slot::ControlDown, key.clone(), None, |remote| {
+                remote.start_get(&key, &dest)
+            })
     }
 
-    fn advance(&mut self, ctx: &mut Ctx<'_>, inserted: &mut usize) -> anyhow::Result<()> {
+    /// Consumes what the finished fetch downloaded.
+    fn fetched(&mut self, ctx: &mut Ctx<'_>, inserted: &mut usize) -> anyhow::Result<()> {
         let next = match &mut self.phase {
-            Phase::Head(job) => {
-                if !finished(ctx.remote, *job, "the head download")? {
+            Phase::Head => self.read_head(ctx)?,
+            Phase::Segments(fetches) => {
+                if let Some(fetch) = fetches.pop_front() {
+                    *inserted += apply(ctx, self.stream, &fetch)?;
+                }
+                if fetches.is_empty() {
+                    Phase::Done
+                } else {
                     return Ok(());
                 }
-                self.fetch_segments(ctx)?
-            }
-            Phase::Segments(fetches) => {
-                // In sequence order, so a failed download stops the stream
-                // only after every segment before it is committed.
-                while let Some(fetch) = fetches.front_mut() {
-                    if let Some(job) = fetch.job {
-                        if !finished(ctx.remote, job, "the segment download")? {
-                            return Ok(());
-                        }
-                        fetch.job = None;
-                    }
-                    if let Some(fetch) = fetches.pop_front() {
-                        *inserted += apply(ctx, self.stream, &fetch)?;
-                    }
-                }
-                Phase::Done
             }
             Phase::Done | Phase::Failed(_) => return Ok(()),
         };
@@ -175,9 +215,9 @@ impl StreamWork {
         Ok(())
     }
 
-    /// Reads the fetched head and starts downloading the segments that cover
-    /// the gap past the cursor.
-    fn fetch_segments(&self, ctx: &Ctx<'_>) -> anyhow::Result<Phase> {
+    /// Reads the fetched head and picks the segments that cover the gap past
+    /// the cursor.
+    fn read_head(&self, ctx: &Ctx<'_>) -> anyhow::Result<Phase> {
         let file = head_file(ctx, self.stream);
         let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
         remove_if_present(&file)?;
@@ -221,18 +261,12 @@ impl StreamWork {
                 )
             })?
         };
-        let mut fetches = VecDeque::new();
-        for (first, last, key) in chosen {
-            let dest = ctx.paths.incoming.join(segment::file_name(&key));
-            let job = ctx.remote.start_get(&key, &dest)?;
-            fetches.push_back(Fetch {
-                first,
-                last,
-                key,
-                job: Some(job),
-            });
-        }
-        Ok(Phase::Segments(fetches))
+        Ok(Phase::Segments(
+            chosen
+                .into_iter()
+                .map(|(first, last, key)| Fetch { first, last, key })
+                .collect(),
+        ))
     }
 }
 
@@ -265,7 +299,7 @@ fn cover(
 /// Reads a downloaded segment line by line and inserts it with its cursor in
 /// one transaction. Returns how many revisions were new.
 fn apply(ctx: &mut Ctx<'_>, stream: StreamId, fetch: &Fetch) -> anyhow::Result<usize> {
-    let file = ctx.paths.incoming.join(segment::file_name(&fetch.key));
+    let file = segment_file(ctx, &fetch.key);
     let cursor = ctx.ledger.cursor(stream)?.map_or(0, |cursor| cursor.seq);
     ensure!(
         fetch.first == cursor + 1,
@@ -300,8 +334,12 @@ fn stream_of(key: &str) -> Option<StreamId> {
         .ok()
 }
 
-fn head_file(ctx: &Ctx<'_>, stream: StreamId) -> std::path::PathBuf {
+fn head_file(ctx: &Ctx<'_>, stream: StreamId) -> PathBuf {
     ctx.paths.incoming.join(format!("head-{stream}.json"))
+}
+
+fn segment_file(ctx: &Ctx<'_>, key: &str) -> PathBuf {
+    ctx.paths.incoming.join(segment::file_name(key))
 }
 
 #[cfg(test)]

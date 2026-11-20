@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use brain_sync::config::DEFAULT_MAX_DELETE_PERCENT;
+use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
 use brain_sync::remote::{JobState, Remote};
 use brain_sync::testing::{ManualClock, MemoryRemote};
 use brain_sync::{Engine, EngineConfig, StepReport, Work, WorkspaceId};
@@ -49,6 +49,7 @@ pub fn config(dir: &Path, workspace: WorkspaceId, hardware: &str) -> EngineConfi
         excludes: Vec::new(),
         max_size: None,
         max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
+        large_threshold: DEFAULT_LARGE_THRESHOLD,
     }
 }
 

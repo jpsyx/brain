@@ -1,6 +1,7 @@
-//! The materialize pump (design 4.5, plan units M1.6 and M2.4): fetch and
-//! verify the winner's blob, revalidate the path against the index, and
-//! install it by guarded exchange (see `install`).
+//! The materialize pump (design 4.5, plan units M1.6, M2.4 and M2.5): fetch
+//! and verify the winner's blob in the small or large download slot,
+//! revalidate the path against the index, and install it by guarded
+//! exchange (see `install`).
 //!
 //! A path that cannot be installed (a directory, link or special file in the
 //! way, a name that differs from another only by case, a filesystem without
@@ -13,7 +14,6 @@ mod exchange;
 mod install;
 mod recover;
 
-use std::collections::BTreeMap;
 use std::fs;
 
 use anyhow::bail;
@@ -21,7 +21,6 @@ use anyhow::bail;
 use crate::capture::{Observed, Stat, hash_file, observe, place};
 use crate::config::Paths;
 use crate::engine::Ctx;
-use crate::job::finished;
 use crate::layout;
 use crate::ledger::{Blob, PendingKind};
 use crate::model::{Digest, RelPath, Value};
@@ -29,6 +28,7 @@ use crate::publish::remove_if_present;
 use crate::remote::JobId;
 use crate::resolve::Plan;
 use crate::testing::Crashed;
+use crate::transfer::{Poll, Slot};
 use install::Outcome;
 
 pub(crate) use recover::{recover, sweep};
@@ -42,10 +42,14 @@ const INSTALL_KINDS: [PendingKind; 5] = [
     PendingKind::Protected,
 ];
 
-/// The materialize pump's downloads, one per blob.
+/// The materialize pump's downloads: one small and one large at a time.
 #[derive(Default)]
 pub(crate) struct Materializer {
-    downloads: BTreeMap<Digest, JobId>,
+    small: Option<(JobId, Digest)>,
+    large: Option<(JobId, Digest)>,
+    /// Plans of the last pump whose download could not start: its slot was
+    /// busy, or the blob waits after a failed download.
+    waiting: usize,
 }
 
 /// What one pump call did.
@@ -58,8 +62,9 @@ pub(crate) struct Applied {
 }
 
 impl Materializer {
-    pub fn in_flight(&self) -> usize {
-        self.downloads.len()
+    /// No download runs and no plan waits for one.
+    pub const fn idle(&self) -> bool {
+        self.small.is_none() && self.large.is_none() && self.waiting == 0
     }
 
     /// Harvests finished downloads, and when `install` is set installs every
@@ -71,6 +76,7 @@ impl Materializer {
         install: bool,
     ) -> anyhow::Result<Applied> {
         self.harvest(ctx)?;
+        self.waiting = 0;
         let mut done = Applied::default();
         if !install {
             return Ok(done);
@@ -99,13 +105,9 @@ impl Materializer {
                     continue;
                 }
             };
-            if let Value::Blob { sha256, .. } = &plan.winner.value {
+            if let Value::Blob { sha256, len } = &plan.winner.value {
                 if !staged(ctx, sha256)? {
-                    if !self.downloads.contains_key(sha256) {
-                        let part = part_file(ctx.paths, sha256);
-                        let job = ctx.remote.start_get(&layout::object(sha256), &part)?;
-                        self.downloads.insert(*sha256, job);
-                    }
+                    self.fetch(ctx, *sha256, *len, &plan.path)?;
                     continue;
                 }
             }
@@ -132,23 +134,67 @@ impl Materializer {
         Ok(done)
     }
 
+    /// Starts downloading a winner's blob in its slot, unless that slot is
+    /// busy or the blob waits after a failed download.
+    fn fetch(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        digest: Digest,
+        len: u64,
+        path: &RelPath,
+    ) -> anyhow::Result<()> {
+        let (lane, slot) = if ctx.transfers.is_large(len) {
+            (&mut self.large, Slot::LargeDown)
+        } else {
+            (&mut self.small, Slot::SmallDown)
+        };
+        if lane.is_some_and(|(_, running)| running == digest) {
+            return Ok(());
+        }
+        let key = layout::object(&digest);
+        let part = part_file(ctx.paths, &digest);
+        let started = if lane.is_none() && ctx.transfers.may_start(&key, ctx.clock.now_ms()) {
+            ctx.transfers.start(
+                ctx.remote,
+                slot,
+                path.as_str().to_owned(),
+                Some(len),
+                |remote| remote.start_get(&key, &part),
+            )?
+        } else {
+            None
+        };
+        match started {
+            Some(job) => *lane = Some((job, digest)),
+            None => self.waiting += 1,
+        }
+        Ok(())
+    }
+
     /// Verifies and stages every finished download. A digest mismatch deletes
-    /// the file and is an error once the other downloads are harvested.
+    /// the file and is an error once the other download is harvested. A
+    /// failed download waits before it is tried again.
     fn harvest(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
+        let now = ctx.clock.now_ms();
         let mut first_error = None;
-        for (digest, job) in std::mem::take(&mut self.downloads) {
-            match finished(ctx.remote, job, "the blob download") {
-                Ok(false) => {
-                    self.downloads.insert(digest, job);
-                }
-                Ok(true) => {
+        for lane in [&mut self.small, &mut self.large] {
+            let Some((job, digest)) = lane.take() else {
+                continue;
+            };
+            let key = layout::object(&digest);
+            match ctx.transfers.poll(ctx.remote, job) {
+                Poll::Running => *lane = Some((job, digest)),
+                Poll::Done => {
+                    ctx.transfers.succeeded([key.as_str()]);
                     if let Err(error) = stage_download(ctx, &digest) {
                         first_error.get_or_insert(error);
                     }
                 }
-                Err(error) => {
-                    first_error.get_or_insert(error);
+                Poll::Failed(_) => {
+                    remove_if_present(&part_file(ctx.paths, &digest))?;
+                    ctx.transfers.failed([key.as_str()], now);
                 }
+                Poll::Lost => {}
             }
         }
         first_error.map_or(Ok(()), Err)

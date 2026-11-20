@@ -56,6 +56,30 @@ fn a_placement_spans_segments_and_a_head_completes_through_its_last_sequence() {
 }
 
 #[test]
+fn a_placement_must_continue_from_the_next_sequence_without_a_gap() {
+    let (_dir, mut ledger) = fresh();
+    let revs: Vec<RevisionId> = ["a.md", "b.md"]
+        .into_iter()
+        .map(|name| {
+            let revision = local(&ledger, &file(name), text(name), 10);
+            ledger.record_local(&revision).unwrap();
+            revision.id
+        })
+        .collect();
+    let placement = |seqs: [u64; 2]| Placement {
+        segment: "s1".to_owned(),
+        revisions: vec![(revs[0], seqs[0]), (revs[1], seqs[1])],
+    };
+    for seqs in [[2, 3], [1, 3], [1, 1], [2, 1]] {
+        assert!(ledger.place(&[placement(seqs)]).is_err(), "{seqs:?}");
+        assert!(ledger.placed_segments().unwrap().is_empty());
+        assert_eq!(ledger.next_seq().unwrap(), 1);
+    }
+    ledger.place(&[placement([1, 2])]).unwrap();
+    assert_eq!(ledger.next_seq().unwrap(), 3);
+}
+
+#[test]
 fn a_failed_placement_places_nothing() {
     let (_dir, mut ledger) = fresh();
     let revision = local(&ledger, &file("a.md"), text("a"), 10);

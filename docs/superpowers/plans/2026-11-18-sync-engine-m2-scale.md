@@ -204,7 +204,7 @@ A row whose recovery fails stays and gets an `unreadable` row. At open, files in
 
 **Files:**
 - Create: `crates/brain-sync/src/transfer.rs`, `crates/brain-sync/tests/transfers.rs`
-- Modify: `crates/brain-sync/src/capture/mod.rs`, `crates/brain-sync/src/publish/mod.rs`, `crates/brain-sync/src/discover/mod.rs`, `crates/brain-sync/src/materialize/mod.rs`, `crates/brain-sync/src/engine.rs` (`StepReport::transfers`, `Engine::shutdown`), `crates/brain-sync/src/testing/memory.rs` (`bump_generation`)
+- Modify: `crates/brain-sync/src/capture/mod.rs`, `crates/brain-sync/src/publish/mod.rs`, `crates/brain-sync/src/discover/mod.rs`, `crates/brain-sync/src/materialize/mod.rs`, `crates/brain-sync/src/engine.rs` (`StepReport::transfers`, `Engine::shutdown`), `crates/brain-sync/src/testing/memory.rs` (`bump_generation`, and `fail_jobs(prefix, n)` so a test can fail a job)
 
 **Rules:**
 - Six slots: control, small and large, for uploads and for downloads. Each runs one job at a time.
@@ -213,7 +213,8 @@ A row whose recovery fails stays and gets an `unreadable` row. At open, files in
   - Large: blobs over `large_threshold`, one `start_put` or `start_get` each.
 - Capture gives each changed file over `large_threshold` its own revision.
 - **Placement.** An outbox revision is *ready* when all its blobs are remote. It is *held* while an earlier outbox revision that shares a target with it has not been placed. Each placement takes every ready revision that is not held, in `ord` order, and assigns them the next sequences. Sequences therefore follow publish order, not capture order.
-- A failed job is retried: after 1 s, then doubling to at most 60 s, per object. Other objects proceed meanwhile.
+- A failed blob job is retried: after 1 s, then doubling to at most 60 s, per object, on the engine's `Clock`. Other objects proceed meanwhile. A failed control job stays the step's error, as in M1, and is started again on a later step. (Amended in M2.5: backing off control objects inside the step would hide a store-level failure from the caller, which already retries on its next step.)
+- Jobs are polled with backoff, never tight: at the next step, then at intervals doubling from 50 ms to 1 s.
 - When `Remote::generation()` changes, every tracked job is forgotten and the pumps start what is still needed.
 - `StepReport::transfers` lists each running job with direction, label, bytes and total.
 - `Engine::shutdown` cancels running jobs.

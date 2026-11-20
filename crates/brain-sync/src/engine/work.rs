@@ -37,8 +37,18 @@ impl Work {
     }
 }
 
-/// What one step, or one `run_until_settled`, did. `transfers` of contract
-/// 5.8 arrives with M2.5.
+/// One running transfer job, for progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferProgress {
+    /// An upload, or a download.
+    pub upload: bool,
+    /// What moves: a workspace path, `<n> files`, or a store key.
+    pub label: String,
+    pub bytes: u64,
+    pub total: Option<u64>,
+}
+
+/// What one step, or one `run_until_settled`, did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StepReport {
     /// Revisions recorded by capture.
@@ -50,14 +60,16 @@ pub struct StepReport {
     /// Remote revisions inserted into the ledger.
     pub discovered: usize,
     /// Outbox revisions held back because a blob one of them needs is
-    /// neither on the remote, nor staged, nor still in its workspace file.
-    /// The first such revision and every later one wait (M1 publishes in
-    /// order).
+    /// neither on the remote, nor staged, nor still in its workspace file:
+    /// such a revision, and every later one sharing a target with a
+    /// revision that waits.
     pub deferred: usize,
     /// Paths installed or removed by materialize.
     pub applied: Vec<RelPath>,
     /// Transfer jobs still running.
     pub in_flight: usize,
+    /// One entry per running transfer job.
+    pub transfers: Vec<TransferProgress>,
     /// Nothing is left to do for the requested work.
     pub settled: bool,
 }
