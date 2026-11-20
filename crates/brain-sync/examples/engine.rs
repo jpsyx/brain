@@ -5,6 +5,10 @@
 //! engine <root> <state_dir> <staging_dir> <remote_dir> [--once]
 //! ```
 //!
+//! `<remote_dir>` may instead be an rclone connection string such as
+//! `:local,no_clone=true:/abs/dir`, which the scale harness (M2.8) uses so
+//! a local copy really moves bytes.
+//!
 //! It loops `step` with all work and prints one line per step that did
 //! something. With `--once` it exits when settled. Without it, it keeps
 //! going: once settled it waits, 100 ms doubling to 1 s, then reconciles
@@ -12,7 +16,7 @@
 //! same backoff. `--once` gives up after two minutes without settling.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -63,18 +67,27 @@ fn parse() -> anyhow::Result<Args> {
     })
 }
 
+/// The daemon's `fs`: an rclone connection string (`:local,...:<dir>`) as
+/// given, or a directory, created and made absolute.
+fn remote_fs(remote: &Path) -> anyhow::Result<String> {
+    let text = remote.to_str().context("the remote is not UTF-8")?;
+    if text.starts_with(':') {
+        return Ok(text.to_owned());
+    }
+    fs::create_dir_all(remote).with_context(|| format!("creating {}", remote.display()))?;
+    let absolute = std::path::absolute(remote)?;
+    Ok(absolute
+        .to_str()
+        .context("the remote directory is not UTF-8")?
+        .to_owned())
+}
+
 fn open(args: &Args) -> anyhow::Result<Engine> {
     let rclone = find_rclone().context("rclone is not on PATH")?;
-    fs::create_dir_all(&args.remote_dir)
-        .with_context(|| format!("creating {}", args.remote_dir.display()))?;
-    let remote_dir = std::path::absolute(&args.remote_dir)?;
     let daemon = RcloneDaemon::start(DaemonSpec {
         rclone,
         env: Vec::new(),
-        fs: remote_dir
-            .to_str()
-            .context("the remote directory is not UTF-8")?
-            .to_owned(),
+        fs: remote_fs(&args.remote_dir)?,
         legacy_fs: None,
         state_dir: args.state_dir.clone(),
     })?;

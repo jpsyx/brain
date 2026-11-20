@@ -90,6 +90,17 @@ pub fn spawn(space: &Space, remote: &Path, home: &Path) -> Child {
         .expect("start the engine example")
 }
 
+/// Starts the example with `--once`, its output written to `log`.
+pub fn spawn_once(space: &Space, remote: &Path, home: &Path, log: &Path) -> Child {
+    let out = fs::File::create(log).expect("create the example's log");
+    let err = out.try_clone().expect("share the example's log");
+    command(space, remote, home, true)
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .expect("start the engine example")
+}
+
 /// Runs the example with `--once` and returns its output. Panics, showing
 /// the output, when it fails.
 pub fn once(space: &Space, remote: &Path, home: &Path) -> Output {

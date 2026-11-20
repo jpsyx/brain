@@ -289,8 +289,9 @@ observable:
   two are equal.
 
 `tests/support/mod.rs` provides `local_daemon(remote_dir, state_dir)`, a daemon
-whose fs is a plain directory path, and `local_crypt_daemon`, the same behind a
-crypt remote. Both return `None` and print the skip line when `rclone` is not on
+whose fs is a plain directory path, `local_copying_daemon`, the same with
+`:local,no_clone=true:` so a copy writes real bytes instead of a clone (M2.8),
+and `local_crypt_daemon`, the same behind a crypt remote. All three return `None` and print the skip line when `rclone` is not on
 `PATH`.
 
 ## Pipeline
@@ -633,6 +634,10 @@ engine on a local-directory remote through the daemon:
 engine <root> <state_dir> <staging_dir> <remote_dir> [--once]
 ```
 
+`<remote_dir>` may instead be an rclone connection string starting with `:`,
+such as `:local,no_clone=true:/abs/dir`, used as the daemon's fs as given (the
+scale harness, M2.8).
+
 It loops `step` with all work and prints one line per step that did
 something. With `--once` it exits when settled (or fails after two minutes).
 Without it, once settled it waits 100 ms, doubling to 1 s, and reconciles and
@@ -662,6 +667,7 @@ tests, so `cargo test -p brain-sync --test recovery` works alone.
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
 | Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
 | Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
+| Scale and performance budgets (needs `rclone`; the 4 GB tests need 8 GB free) | `cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1` |
 | Full suite | `cargo test --release --workspace` |
 | Lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |
 
@@ -684,6 +690,49 @@ Tip: when piping `git diff` into `git apply`, use
 produces text `git apply` cannot read.
 
 ## Measured performance
+
+### Scale harness (M2.8)
+
+Measured on 2026-11-19 on an Apple M4 Max (`Mac16,5`, 128 GB, APFS, macOS
+26.3.1) with rclone v1.76.0, by
+`cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1`.
+Fixtures are generated: files of 200 to 4,000 bytes from a seeded generator,
+spread over 2,048 leaf directories three levels deep, and a sparse 4 GB file.
+Timed figures are the median of five samples. Memory is the peak resident size
+of the `engine` example process, sampled every 50 ms with `ps -o rss=`. The
+large-file tests use `:local,no_clone=true:` as the remote, so a copy really
+writes 4 GB (the test checks the object's allocated blocks).
+
+| Test | Measured | Budget | Result |
+| --- | ---: | --- | --- |
+| `reconcile_10k_unchanged_files` | 81 ms, 0 files read | Under 100 ms, `hashed == 0` | Pass |
+| `reconcile_100k_unchanged_files` | 545 ms, 0 files read | Under 1 s, `hashed == 0` | Pass |
+| `first_capture_of_100k_files` | 43.7 s (437 µs per file), 100 revisions | Recorded | |
+| `small_edit_with_50k_revisions_of_history` | 0.44 ms with 50,000 revisions, 0.42 ms with none | Under twice the empty ledger, under 50 ms | Pass |
+| `a_4gb_file_syncs_within_memory` | Example peak 4.6 MB up, 4.7 MB down | Under 150 MB | Pass |
+| `a_small_edit_lands_while_4gb_is_in_flight` | 1,492 ms, capture to head, with the large upload at 6 MB of 4 GB | Under 3 s | Pass |
+| `publish_latency_local` | 42 ms, capture to head | Recorded | |
+
+Other figures from the same run. The 4 GB upload took 16.3 s and the download
+16.1 s, each with the daemon at about 75 MB peak (no budget). A replica joining
+a 50,000-revision history discovered it and installed its 100 current files in
+5.6 s. The first reconcile after a large publish is the slowest sample (90 ms
+and 720 ms), from a cold page cache.
+
+**Where the reconcile time goes.** At 10,000 files about 32 ms is listing the
+2,300 directories and 20 ms is the `lstat` of each file, so the walk is near
+the system-call floor; comparing with the index is about 13 ms. The index
+lookup uses a cached prepared statement (M2.8); before that the 10,000-file
+median was 93 ms.
+
+**First capture**, for the M6 genesis estimate: 437 µs per file, which is
+about 5 s for the owner's 11,000 files. Each file is cloned into staging,
+hashed, renamed into `objects/` and recorded with its own index and blob rows.
+It runs in the background runner; no command waits for it (design 4.12).
+
+The throttled test runs the daemon at `core/bwlimit` 2M, which the small
+upload shares with the large one. Without the throttle the same path (blob
+batch, segment, head) takes 42 ms.
 
 ### Real B2 (M1.8)
 

@@ -17,20 +17,19 @@ pub struct Entry {
 
 impl Ledger {
     pub fn entry(&self, path: &RelPath) -> anyhow::Result<Option<Entry>> {
-        Ok(self
+        // Cached: a reconcile asks once per file.
+        let mut statement = self
             .conn
-            .query_row(
-                "SELECT size, mtime_ns, inode, sha256 FROM entries WHERE path = ?1",
-                [path.as_str()],
-                |row| {
-                    Ok(Entry {
-                        size: unsigned(row.get(0)?)?,
-                        mtime_ns: row.get(1)?,
-                        inode: unsigned(row.get(2)?)?,
-                        sha256: row.get(3)?,
-                    })
-                },
-            )
+            .prepare_cached("SELECT size, mtime_ns, inode, sha256 FROM entries WHERE path = ?1")?;
+        Ok(statement
+            .query_row([path.as_str()], |row| {
+                Ok(Entry {
+                    size: unsigned(row.get(0)?)?,
+                    mtime_ns: row.get(1)?,
+                    inode: unsigned(row.get(2)?)?,
+                    sha256: row.get(3)?,
+                })
+            })
             .optional()?)
     }
 

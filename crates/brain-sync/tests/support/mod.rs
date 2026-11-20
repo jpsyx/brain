@@ -7,9 +7,11 @@ pub mod b2_measure;
 pub mod contract;
 pub mod example;
 pub mod forge;
+pub mod history;
 pub mod measure;
 pub mod recording;
 pub mod replica;
+pub mod scale;
 pub mod scenarios;
 pub mod slots;
 pub mod streams;
@@ -26,18 +28,26 @@ pub use b2::b2_env;
 /// An rclone daemon whose remote is the local directory `remote_dir`, or
 /// `None` with a skip line when `rclone` is not on `PATH`.
 pub fn local_daemon(remote_dir: &Path, state_dir: &Path) -> Option<RcloneDaemon> {
+    fs::create_dir_all(remote_dir).expect("create the remote directory");
+    let fs = remote_dir.to_str().expect("a UTF-8 remote directory");
+    daemon_on(fs, state_dir)
+}
+
+/// Like `local_daemon`, with cloning off so a copy to the remote really
+/// moves bytes (the scale harness, plan unit M2.8).
+pub fn local_copying_daemon(remote_dir: &Path, state_dir: &Path) -> Option<RcloneDaemon> {
+    daemon_on(&scale::copying(remote_dir), state_dir)
+}
+
+fn daemon_on(fs: &str, state_dir: &Path) -> Option<RcloneDaemon> {
     let Some(rclone) = find_rclone() else {
         eprintln!("skipping: rclone not on PATH");
         return None;
     };
-    fs::create_dir_all(remote_dir).expect("create the remote directory");
     let spec = DaemonSpec {
         rclone,
         env: Vec::new(),
-        fs: remote_dir
-            .to_str()
-            .expect("a UTF-8 remote directory")
-            .to_owned(),
+        fs: fs.to_owned(),
         legacy_fs: None,
         state_dir: state_dir.to_path_buf(),
     };
