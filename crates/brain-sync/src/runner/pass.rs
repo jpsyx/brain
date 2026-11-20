@@ -115,10 +115,12 @@ impl Pass {
 }
 
 /// The work of a step outside a pass: publish and materialize are always
-/// on, and `discover` starts a poll.
+/// on, and `discover` starts a poll. Capture takes the hints the engine
+/// raised itself, such as a path an install found changed (M4 review); the
+/// runner's own hints wait in the runner for the debounce.
 pub(super) const fn between_passes(discover: bool) -> Work {
     Work {
-        capture: Capture::None,
+        capture: Capture::Hints,
         publish: true,
         discover,
         materialize: true,
@@ -187,6 +189,10 @@ mod tests {
         let later = pass.next_work();
         assert_eq!(later.capture, Capture::Hints);
         assert!(!later.discover && later.publish && later.materialize);
+
+        let between = between_passes(true);
+        assert_eq!(between.capture, Capture::Hints, "the engine's own hints");
+        assert!(between.discover && between.publish && between.materialize);
 
         let hinted = Pass::start(false, Asks::default(), Vec::new(), 0).next_work();
         assert_eq!(hinted.capture, Capture::Hints);

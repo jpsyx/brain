@@ -272,6 +272,7 @@ impl<'a> Loop<'a> {
         let wall = SystemClock.now_ms();
         let jitter = self.jitter();
         self.feed(ScheduleEvent::PassFailed { now, jitter });
+        let ran_pass = self.pass.is_some();
         let (started, phase) = match self.pass.take() {
             Some(pass) => {
                 self.board.fail_requests(&pass.covers, error)?;
@@ -284,8 +285,10 @@ impl<'a> Loop<'a> {
         self.polling = false;
         self.start_poll = false;
         self.discovered = 0;
-        // Transfers may still run: stepping resumes at the retry time.
-        self.busy = true;
+        // Stepping resumes at the retry time while the pass's work waits or
+        // transfers may still run. A failed poll with neither leaves the
+        // runner idle, so it can exit once no frontend is alive.
+        self.busy = ran_pass || self.in_flight > 0;
         let until = self.schedule.retry_at().map(|at| {
             let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
             wall.saturating_add(wait)

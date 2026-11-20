@@ -1176,7 +1176,10 @@ Each tick:
    request asks for. With one running, the new work joins it: its next step
    captures the hints, or reconciles, so a long transfer never holds up a new
    edit. When a poll is due, ask for a discover cycle. Publish and
-   materialize are always on.
+   materialize are always on. A step between passes captures the hints the
+   engine raised itself, such as a path an install found changed (a local
+   edit the watcher missed), so it never waits for the next pass; the
+   runner's own hints still wait for the debounce (M4 review).
 5. Step the engine while a pass or a poll runs, or while the last step did
    not settle and no backoff is pending. A pass is the span from the step
    that started it to the step that reports settled. It serves only the
@@ -1194,9 +1197,20 @@ Each tick:
    most once a second), also writes `conflicts` and `apply_generation`
    (see Status model); a settled step writes them before the pass's
    requests are marked done.
-7. When the scheduler says exit is due (no request, change, pass or frontend
-   for `idle_exit`) and no transfer is in flight, mark the runner exiting,
-   look for requests once more, shut the engine down and return `Idle`.
+7. The runner exits when all of these hold. The scheduler's exit is due:
+   no frontend is alive, no pass is active, and no work waits (no
+   unprocessed change, no requested capture, no reconcile, including the
+   work a failed pass gave back), all unchanged for `idle_exit`. And the
+   loop is idle: no pass and no poll runs, no request row is open, no
+   transfer was in flight at the last step, and the last step settled or
+   failed with neither a pass nor a transfer in flight (a failed poll alone
+   never keeps the runner alive; M4 review). It then marks itself exiting,
+   looks for requests once more, shuts the engine down and returns `Idle`.
+   A failed pass, including the reconcile every runner starts with, gives
+   its work back and keeps the runner retrying (5 s doubling to 300 s) with
+   or without a frontend: an empty outbox does not show that a capture
+   which failed saw every change, so exiting could strand an edit until
+   the next runner starts, and a retry every 300 s costs nothing.
 8. Sleep until the next deadline, at most `tick` (250 ms in production), or
    50 ms while a transfer is in flight.
 

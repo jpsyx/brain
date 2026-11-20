@@ -1,14 +1,23 @@
 //! The runner's rows (plan unit M4.2 review): what is kept, what is pruned,
-//! which `Stop` is meant for which runner, frontend leases, and `wait` with
-//! no runner. On a `MemoryRemote`; every wait is for a condition.
+//! which `Stop` is meant for which runner, frontend leases, and `wait`; and
+//! the M4 milestone review's loop fixes: a failing remote and an idle exit,
+//! and captures between passes. On a `MemoryRemote`; every wait is for a
+//! condition.
 
 mod support;
 
-use brain_sync::client::{self, RequestArgs, RequestKind, RequestOutcome, hold_open, stop_runner};
+use std::fs;
+
+use std::time::Duration;
+
+use brain_sync::client::{
+    self, Phase, RequestArgs, RequestKind, RequestOutcome, Status, hold_open, stop_runner,
+};
+use brain_sync::runner::ExitReason;
 use brain_sync::testing::MemoryRemote;
 use brain_sync::{Clock, SystemClock};
-use support::replica::{LIVENESS, wait_until};
-use support::runner::Space;
+use support::replica::{LIVENESS, Replica, T0, wait_until, workspace};
+use support::runner::{Space, object_key};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 
@@ -106,4 +115,113 @@ fn wait_fails_clearly_when_no_runner_is_alive() {
         panic!("expected a failure, got {outcome:?}");
     };
     assert!(text.contains("no sync runner"), "{text}");
+}
+
+#[test]
+fn a_failing_remote_does_not_keep_an_idle_runner_without_a_frontend_alive() {
+    let remote = MemoryRemote::new();
+    let space = Space::new();
+    let lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    remote.fail_next(u32::MAX);
+    wait_until(|| {
+        space
+            .attempts()
+            .iter()
+            .any(|attempt| attempt.phase == "poll" && attempt.outcome.as_deref() == Some("failed"))
+    });
+
+    drop(lease);
+
+    let exit = running.join();
+    remote.fail_next(0);
+    assert_eq!(exit.unwrap(), ExitReason::Idle);
+}
+
+#[test]
+fn an_unhinted_edit_met_by_a_remote_edit_is_captured_between_passes() {
+    let remote = MemoryRemote::new();
+    let space = Space::new();
+    let mut other = Replica::new(Box::new(remote.clone()), workspace(4), "hw-other");
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    space.write("a.md", "base\n");
+    space.wait_done(space.enqueue(RequestKind::Sync, &RequestArgs::default()));
+    other.sync();
+    assert_eq!(other.read("a.md").as_deref(), Some("base\n"));
+
+    // A local edit the watcher missed: no hint and no request. Installing
+    // the remote edit finds it, and the engine hints the path itself.
+    space.write("a.md", "mine, unhinted\n");
+    other.write("a.md", "theirs\n", T0 + 10_000_000);
+    other.sync();
+
+    wait_until(|| {
+        let status = client::status(space.state()).unwrap();
+        remote.object(&object_key("mine, unhinted\n")).is_some() && status.conflicts == 1
+    });
+    // Both replicas show the same winner, with the other edit a loser.
+    wait_until(|| {
+        other.sync();
+        other.read("a.md") == fs::read_to_string(space.path("a.md")).ok()
+    });
+    assert_eq!(other.engine.conflicts().unwrap().len(), 1);
+    stop_runner(space.state(), LIVENESS).unwrap();
+    assert_eq!(running.join().unwrap(), ExitReason::Stopped);
+}
+
+/// A runner whose publish of `held.md` is held on the remote, and the
+/// request waiting for it.
+fn held_publish(remote: &MemoryRemote, space: &Space) -> client::RequestId {
+    remote.hold(&object_key("held\n"));
+    space.write("held.md", "held\n");
+    space.enqueue(RequestKind::Publish, &RequestArgs::default())
+}
+
+#[test]
+fn wait_times_out_while_the_request_waits() {
+    let remote = MemoryRemote::new();
+    let space = Space::new();
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    let id = held_publish(&remote, &space);
+    wait_until(|| !space.board().transfers().unwrap().is_empty());
+
+    let outcome = client::wait(space.state(), id, Duration::from_millis(100), &mut |_| {});
+
+    assert_eq!(outcome.unwrap(), RequestOutcome::TimedOut);
+    remote.release(&object_key("held\n"));
+    space.wait_done(id);
+    stop_runner(space.state(), LIVENESS).unwrap();
+    running.join().unwrap();
+}
+
+#[test]
+fn wait_calls_progress_each_time_the_status_changed() {
+    let remote = MemoryRemote::new();
+    let space = Space::new();
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    let id = held_publish(&remote, &space);
+    let mut seen: Vec<Status> = Vec::new();
+
+    let outcome = client::wait(space.state(), id, LIVENESS, &mut |status| {
+        seen.push(status.clone());
+        if status.phase == Phase::Publishing {
+            remote.release(&object_key("held\n"));
+        }
+    });
+
+    assert_eq!(outcome.unwrap(), RequestOutcome::Done);
+    assert!(seen.iter().any(|status| status.phase == Phase::Publishing));
+    assert!(
+        seen.windows(2).all(|pair| pair[0] != pair[1]),
+        "progress is called only for a changed status"
+    );
+    stop_runner(space.state(), LIVENESS).unwrap();
+    running.join().unwrap();
 }
