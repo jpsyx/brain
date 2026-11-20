@@ -230,3 +230,40 @@ fn out_of_order_publishing_converges() {
         assert_eq!(seqs, expected, "contiguous from 1, never repeated");
     }
 }
+
+#[test]
+fn a_rename_during_a_held_large_upload_does_not_hold_back_a_small_edit() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let big = large("big");
+    remote.hold(&object_key(&big));
+    a.write("big.bin", &big, T0);
+    captured(&mut a, 1);
+    std::fs::rename(a.root().join("big.bin"), a.root().join("moved.bin")).unwrap();
+    a.write("small.md", "small\n", T0 + 1);
+    let s = stream(&a);
+    wait_until(|| {
+        step(&mut a);
+        last_seq(&remote, s) >= 1
+    });
+    let first = published(&remote, s);
+    assert!(
+        first.iter().all(|(_, names)| !names.contains(&"big.bin".to_owned())),
+        "{first:?}"
+    );
+    assert!(
+        first.iter().any(|(_, names)| names == &paths(&["small.md"])),
+        "{first:?}"
+    );
+    assert!(
+        !remote.keys().contains(&object_key(&big)),
+        "still uploading"
+    );
+
+    remote.release(&object_key(&big));
+    a.sync();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    assert_eq!(b.tree(), a.tree());
+    assert_eq!(b.read("big.bin"), None);
+}

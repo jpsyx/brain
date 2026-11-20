@@ -406,6 +406,14 @@ comes; a new round begins at the start of the revision the scan is in.
 revision of its own, so a long upload holds back nothing but later revisions
 of that file.
 
+**Changes that must wait** (M2 review). A change to a target that an unplaced
+outbox revision changes waits for that revision anyway. Capture therefore
+groups a pass's small changes by the set of unplaced revisions their target
+waits for, and records each group as its own revisions (cut at 1,000
+mutations). Renaming or deleting a file while its large upload runs, in the
+same pass as an unrelated edit, leaves the edit free to publish: only the
+deletion waits for the upload.
+
 **Placement.** An outbox revision is *ready* when all its blobs are remote. It
 is *held* while an earlier outbox revision (lower `ord`) that shares a target
 with it has not been placed. Each placement takes every ready revision that

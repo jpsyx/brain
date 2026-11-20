@@ -20,7 +20,7 @@ use std::fs::Metadata;
 
 use crate::engine::Ctx;
 use crate::ledger::{Blob, Entry, PendingKind, Problems};
-use crate::model::{Digest, Mutation, RelPath, Target, Value, seal};
+use crate::model::{Digest, Mutation, RelPath, RevisionId, Target, Value, seal};
 use crate::register::{clamp_at, winner};
 use crate::staging;
 use crate::testing::CrashPoint;
@@ -171,12 +171,7 @@ pub(crate) fn run(
     if held.is_some() {
         found.retain(|change| change.mutation.value != Value::Deleted);
     }
-    // A large file is its own revision, so a long upload holds back only
-    // later revisions of that file.
-    let (large, small): (Vec<Found>, Vec<Found>) = found.into_iter().partition(|change| {
-        matches!(change.mutation.value, Value::Blob { len, .. } if ctx.transfers.is_large(len))
-    });
-    for chunk in small.chunks(MAX_MUTATIONS).chain(large.chunks(1)) {
+    for chunk in &revisions(ctx, found)? {
         let mutations = chunk.iter().map(|change| change.mutation.clone()).collect();
         let revision = seal(ctx.ledger.replica(), actor, now, mutations)?;
         if ctx.ledger.record_local(&revision)? {
@@ -190,6 +185,35 @@ pub(crate) fn run(
     tombstone::report(ctx, matches!(scope, Scope::All(_)), held, now)?;
     report(ctx, scope, &clean, &problems, now)?;
     Ok(pass)
+}
+
+/// Splits a pass's changes into revisions, so that a revision waiting to be
+/// placed holds back only what it must. A large file is its own revision,
+/// so a long upload holds back only later revisions of that file. A change
+/// to a target an unplaced outbox revision changes waits for that revision
+/// anyway (the placement rule of M2.5), so it shares a revision only with
+/// changes that wait for exactly the same ones: an unrelated edit is never
+/// held back by it (M2 review). Each group is cut at [`MAX_MUTATIONS`].
+fn revisions(ctx: &Ctx<'_>, found: Vec<Found>) -> anyhow::Result<Vec<Vec<Found>>> {
+    let mut groups: BTreeMap<BTreeSet<RevisionId>, Vec<Found>> = BTreeMap::new();
+    let mut large = Vec::new();
+    for change in found {
+        if matches!(change.mutation.value, Value::Blob { len, .. } if ctx.transfers.is_large(len)) {
+            large.push(vec![change]);
+        } else {
+            let waits_for = ctx.ledger.unplaced_on(&change.mutation.target)?;
+            groups.entry(waits_for).or_default().push(change);
+        }
+    }
+    let mut out = Vec::new();
+    for group in groups.into_values() {
+        let mut group = group.into_iter().peekable();
+        while group.peek().is_some() {
+            out.push(group.by_ref().take(MAX_MUTATIONS).collect());
+        }
+    }
+    out.extend(large);
+    Ok(out)
 }
 
 /// The root could not be listed: nothing is known, so nothing is recorded.

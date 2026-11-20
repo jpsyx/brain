@@ -1,10 +1,12 @@
 //! Local revisions not yet published, in the order they were recorded.
 
+use std::collections::BTreeSet;
+
 use rusqlite::OptionalExtension;
 
 use super::sql::{signed, unsigned};
 use super::{Ledger, read_meta};
-use crate::model::RevisionId;
+use crate::model::{RevisionId, Target};
 
 /// One unpublished local revision. `seq` and `segment` are set together when
 /// the revision is placed in a segment of this ledger's stream.
@@ -28,6 +30,17 @@ impl Ledger {
     /// The `ord` the next local revision gets. It changes with every one.
     pub fn next_ord(&self) -> anyhow::Result<u64> {
         read_meta(&self.conn, "next_ord")
+    }
+
+    /// The outbox revisions not placed yet that change `target`: a new
+    /// revision of it waits for them (contract M2.5, placement).
+    pub fn unplaced_on(&self, target: &Target) -> anyhow::Result<BTreeSet<RevisionId>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT m.rev FROM mutations m JOIN outbox o ON o.rev = m.rev
+             WHERE m.target = ?1 AND o.seq IS NULL",
+        )?;
+        let rows = statement.query_map([target.key()], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The outbox in `ord` order.
