@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use brain_sync::ledger::PendingKind;
-use brain_sync::testing::{LineTable, MemoryRemote};
+use brain_sync::testing::{CrashPoint, Crashed, Hooks, LineTable, MemoryRemote};
 use brain_sync::{Capture, Value, Work};
 use support::replica::{LIVENESS, Replica, T0};
 use support::tables::{
@@ -258,4 +258,29 @@ fn a_decide_the_delete_guard_stops_returns_busy() {
     let errors = switches.decide_errors.lock().unwrap().clone();
     assert!(!errors.is_empty(), "A's write was stopped");
     assert!(errors.iter().all(|error| error == "Busy"), "{errors:?}");
+}
+
+/// A crash after a document's revision and before its index update leaves
+/// the old entry. Saving the old bytes again is a new edit, not a clean
+/// document (found with the simulation's file twin, seed 1653).
+#[test]
+fn saving_the_bytes_a_stale_entry_names_after_a_crash_is_an_edit() {
+    let remote = MemoryRemote::new();
+    let mut a = plain(&remote, "hw-a");
+    let mut b = plain(&remote, "hw-b");
+    a.write(TABLE, &base(), T0);
+    sync_both(&mut a, &mut b);
+    a.write(TABLE, &with_r1("changed", "x"), T0 + 1_000);
+    a.engine.set_test_hooks(Hooks {
+        crash_at: Some(CrashPoint::AfterLocalRevision),
+        ..Hooks::default()
+    });
+    let crashed = a.try_sync().expect_err("the step crashes");
+    assert!(crashed.downcast_ref::<Crashed>().is_some(), "{crashed:#}");
+    a.reopen(Box::new(remote));
+    a.write(TABLE, &base(), T0 + 2_000);
+
+    sync_both(&mut a, &mut b);
+    assert_eq!(value(&a, "r1", "name").as_deref(), Some("alpha"));
+    assert_eq!(value(&b, "r1", "name").as_deref(), Some("alpha"));
 }

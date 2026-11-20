@@ -105,6 +105,31 @@ fn a_crash_at_every_point_recovers() {
     }
 }
 
+/// A crash after a deletion's revision and before its index update leaves
+/// the old entry. Saving the old bytes again is a new edit, not a clean file
+/// (simulation seeds 1653 and 2756).
+#[test]
+fn saving_the_bytes_a_stale_entry_names_after_a_crash_is_an_edit() {
+    let remote = MemoryRemote::new();
+    let mut a = slots::replica(&remote, "hw-a");
+    let mut b = slots::replica(&remote, "hw-b");
+    a.write("notes/one.md", "one\n", T0);
+    a.sync();
+    b.sync();
+    a.delete("notes/one.md");
+    a.engine
+        .set_test_hooks(crash_at(CrashPoint::AfterLocalRevision));
+    assert_crashed(a.try_sync(), CrashPoint::AfterLocalRevision);
+    a.reopen(Box::new(remote));
+    a.write("notes/one.md", "one\n", T0 + 5_000);
+
+    a.sync();
+    b.sync();
+    a.sync();
+    assert_eq!(a.read("notes/one.md").as_deref(), Some("one\n"));
+    assert_eq!(a.tree(), b.tree());
+}
+
 #[test]
 fn a_crash_during_a_held_large_upload_resumes_it() {
     let remote = MemoryRemote::new();

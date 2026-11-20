@@ -67,7 +67,7 @@ pub struct Conflict { pub target: Target, pub winner: Candidate, pub losers: Vec
 *Claims.* A path an adapter claims is a document. It is never a `File` target. Claims are tested before excludes and size limits.
 
 *Capture of a document.*
-1. Stat gate through `entries`. Changed: hash the file's bytes directly. Same digest: update the stat fields only.
+1. Stat gate through `entries`. Changed: hash the file's bytes directly. (M3.5: the same digest as the entry no longer skips the diff with `disk`; a crash after a local revision leaves the entry stale.)
 2. `adapter.read`:
    - `Ok(Some(cells))`: continue.
    - `Ok(None)`: the file is absent. Treat as no cells.

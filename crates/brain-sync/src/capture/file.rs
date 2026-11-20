@@ -48,12 +48,11 @@ pub(super) fn examine(
                 }
             };
             let entry = stat.entry(sha256);
-            // A copy this read staged is dropped unless it is recorded.
+            // A copy this read staged is dropped unless it is recorded. The
+            // same digest as the entry is not enough to call the file clean:
+            // a crash after a local revision leaves the entry behind `disk`,
+            // so the value is compared with `disk` below.
             fresh_copy = fresh.then_some(sha256);
-            if known.is_some_and(|known| known.sha256 == sha256) {
-                ctx.ledger.put_entry(path, &entry)?;
-                return discard(ctx, fresh_copy);
-            }
             (
                 Value::Blob { sha256, len },
                 Some(entry),

@@ -47,11 +47,10 @@ pub(super) fn examine(
                     ));
                 }
             };
+            // The same digest as the entry is not enough to call the
+            // document clean: a crash after a local revision leaves the
+            // entry behind `disk`, so the cells are diffed with `disk`.
             let entry = stat.entry(sha256);
-            if known.is_some_and(|known| known.sha256 == sha256) {
-                ctx.ledger.put_entry(path, &entry)?;
-                return Ok(Examined::Clean);
-            }
             let cells = match read(adapter, &root, path) {
                 Ok(cells) => cells,
                 Err(examined) => return Ok(examined),
