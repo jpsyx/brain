@@ -248,7 +248,7 @@ crates/brain-sync/
     materialize/
       mod.rs               pump: fetch, verify, install
       exchange.rs          guarded exchange (M2, ported)
-      document/            guarded table write (M3): mod (queue), write, recover
+      document/            guarded table write (M3): mod (queue), safety, write, recover
     transfer.rs            job slots (M2)
     table.rs               TableAdapter, Cells, TableHistory (M3)
     conflicts.rs           list, restore, dismiss (M3)
@@ -289,6 +289,7 @@ crates/brain-sync/
     scale.rs               M2, opt-in
     tables.rs              M3
     table_rows.rs          M3 (rows, the guard on rows, conflicts on cells)
+    table_safety.rs        M3 (journal recovery, path checks, missing required table, busy store)
     support/tables.rs      table fixtures and small adapters (M3)
     conflicts.rs           M3
     simulation.rs          M3
@@ -485,7 +486,7 @@ pub fn clamp_at(edit_ms: i64, newest_observed_at: Option<i64>, now_ms: i64) -> i
 | Materialize writes the winner | `disk(t)` is the winner's value. `shown(t)` is every candidate at that moment. |
 | Resolve finds the winner's value already on disk | `shown(t)` gains every candidate with that value. Nothing is written. A target with no `disk(t)` holds `Deleted` only while its path is absent: a file found there is a local edit capture has not recorded, never a copy that saw the winner. |
 
-**Rows.** A row is visible when its `Row` winner is `Present`, or when its `Row` winner is `Deleted` and some `Field` of that row has a winner whose `at` is later than the delete's. A hidden row's fields are not written. A captured `Row: Deleted` mutation (M3.2) observes `shown(Row)` and also `shown(F)` for every field `F` of the row on disk, and its `at` is clamped above all of them: the deletion is later than every field value it saw, and an edit it never saw is the only kind left unobserved on the `Row` target.
+**Rows.** A row is visible when its `Row` winner is `Present`, or when its `Row` winner is `Deleted` and some `Field` of that row has a winner whose `at` is later than the delete's. A hidden row's fields are not written. A captured `Row: Deleted` mutation (M3.2) observes `shown(Row)` and also `shown(F)` for every field `F` of the row on disk, and its `at` is clamped above all of them: the deletion is later than every field value it saw, and an edit it never saw is the only kind left unobserved on the `Row` target. Adoption of a document cell (M3.2 review) compares the captured value with what the document's candidates want: a `Field` or `Meta` cell with its winner, a `Row` cell with the row rule (`Present` when visible). A guarded document write gives a written cell `shown` every candidate and a cell it left out only the candidates whose value is `Deleted`.
 
 **Conflicts.** A target has an open conflict while `conflicted(candidates)` is true. Restoring a loser writes a mutation with the loser's value that observes every candidate. Dismissing writes a mutation with the winner's value that observes every candidate. A `Row` whose winner is `Deleted` is also in conflict (M3.2) while some field of the row has a `Text` winner whose `at` is not later than the delete's and whose revision no `Row` mutation observed; each such revision is a loser with the value `Present`. Restoring or dismissing then also observes those revisions on the `Row` target.
 
@@ -589,6 +590,13 @@ CREATE TABLE documents (
   prior_size INTEGER, prior_mtime_ns INTEGER, prior_inode INTEGER,   -- NULL: the file was absent
   started INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- M3.2 review, schema step 7: set once the adapter returns. Recovery finishes a write only
+-- when the file's fingerprint equals `after_*`, or, with no `written`, when the file holds
+-- exactly `desired`; otherwise it drops the row and capture diffs the file against `disk`.
+ALTER TABLE documents ADD COLUMN written TEXT;
+ALTER TABLE documents ADD COLUMN after_size INTEGER;
+ALTER TABLE documents ADD COLUMN after_mtime_ns INTEGER;
+ALTER TABLE documents ADD COLUMN after_inode INTEGER;
 
 -- M4
 CREATE TABLE requests (
@@ -837,7 +845,9 @@ pub trait TableAdapter: Send {
 }
 ```
 
-A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON. The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`. Inside `decide` it records local revisions and commits a `documents` journal row (5.4), each one short transaction; the domain rules' edits and the write's ledger changes commit in one transaction after `write` returns. A `decide` that must not write (its changes hold row tombstones the delete guard holds) returns `Err(TableError::Busy)` to the adapter, which must return that error without writing.
+A table's cells are `Row` targets with `Value::Present` and `Field` targets with `Value::Text`. A metadata document's cells are `Meta` targets with `Value::Text` holding canonical JSON. The engine holds no lock of its own while the adapter holds its store lock, and makes no network call inside `write`. Inside `decide` it records local revisions and commits a `documents` journal row (5.4), each one short transaction; the domain rules' edits and the write's ledger changes commit in one transaction after `write` returns. A `decide` that must not write returns an error to the adapter, which must return that error without writing: `Busy` when its changes hold row tombstones the delete guard holds or the path is no longer safe to write (a link, a file where a directory should be, a case alias), and `Invalid` when the file is absent, the ledger knows cells of the document, and `read` says the absent file is invalid (a missing required table, C19).
+
+`write` returns `Invalid` wherever `read` would, with one exception: an absent file is passed to `decide` as no cells, and the engine's `decide` refuses it as above unless the ledger knows no cells of the document (a joining Mac, which needs the file created). A table file with a `Field` whose `Row` has no line or cell is `Invalid`. The engine never calls `write` for a path a link, a non-directory ancestor or a case alias makes unsafe, or while capture reports the path or an ancestor `unsupported` or `unreadable`.
 
 ### 5.10 Runner and client
 

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 6] = [m1, m2, m3, m4, m5, m6];
+const STEPS: [Step; 7] = [m1, m2, m3, m4, m5, m6, m7];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -169,5 +169,19 @@ fn m6(tx: &Transaction<'_>) -> rusqlite::Result<()> {
            prior_size INTEGER, prior_mtime_ns INTEGER, prior_inode INTEGER,
            started INTEGER NOT NULL
          ) WITHOUT ROWID;",
+    )
+}
+
+/// M3.2 unit review: what the adapter wrote and the file's fingerprint
+/// right after, set once the adapter returns. Recovery finishes a write
+/// only when it can tell the adapter's file from a person's later save:
+/// with them, by the fingerprint; without them, only when the file holds
+/// exactly the desired cells.
+fn m7(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE documents ADD COLUMN written TEXT;
+         ALTER TABLE documents ADD COLUMN after_size INTEGER;
+         ALTER TABLE documents ADD COLUMN after_mtime_ns INTEGER;
+         ALTER TABLE documents ADD COLUMN after_inode INTEGER;",
     )
 }

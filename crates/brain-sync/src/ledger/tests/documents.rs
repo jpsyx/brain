@@ -114,6 +114,8 @@ fn finishing_a_write_sets_disk_shown_entry_and_clears_the_document() {
             mtime_ns: 2,
             inode: 3,
         }),
+        written: None,
+        after: None,
         started: 5,
     };
     ledger.begin_document(&write).unwrap();
@@ -121,6 +123,17 @@ fn finishing_a_write_sets_disk_shown_entry_and_clears_the_document() {
         ledger.document_writes().unwrap(),
         std::slice::from_ref(&write)
     );
+    let after = Prior {
+        size: 9,
+        mtime_ns: 8,
+        inode: 7,
+    };
+    ledger
+        .wrote_document(&doc(), &write.desired, Some(after))
+        .unwrap();
+    let journaled = ledger.document_writes().unwrap();
+    assert_eq!(journaled[0].written.as_ref(), Some(&write.desired));
+    assert_eq!(journaled[0].after, Some(after));
 
     // The adapter's rule rewrote the name: a local edit on top of both.
     let rule = revision(
@@ -205,5 +218,44 @@ fn adopting_a_cell_shows_every_candidate_with_its_value() {
         ledger
             .observed_on(&row("r1"), theirs.id)
             .is_ok_and(|seen| !seen)
+    );
+}
+
+#[test]
+fn finishing_a_write_shows_nothing_new_for_a_cell_it_did_not_write() {
+    let (_dir, mut ledger) = fresh();
+    let created = revision(
+        ledger.replica(),
+        10,
+        vec![
+            edit(row("r1"), Value::Present, &[], 10),
+            edit(field("r1", "name"), text("a"), &[], 10),
+        ],
+    );
+    ledger.record_local(&created).unwrap();
+    // Another replica deletes the row and, unseen, edits the field.
+    let deleted = revision(
+        replica(9),
+        30,
+        vec![edit(row("r1"), Value::Deleted, &[created.id], 30)],
+    );
+    let edited = revision(
+        replica(8),
+        20,
+        vec![edit(field("r1", "name"), text("b"), &[created.id], 20)],
+    );
+    ledger.insert_revision(&deleted).unwrap();
+    ledger.insert_revision(&edited).unwrap();
+    // The hidden row is removed from the file: nothing of it is written.
+    ledger
+        .finish_document(&doc(), &Cells::new(), &[], None)
+        .unwrap();
+    assert_eq!(
+        ledger.shown(&row("r1")).unwrap(),
+        std::iter::once(deleted.id).collect()
+    );
+    assert!(
+        ledger.shown(&field("r1", "name")).unwrap().is_empty(),
+        "the field's edit was never on disk"
     );
 }

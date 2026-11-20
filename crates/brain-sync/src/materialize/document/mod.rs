@@ -20,6 +20,7 @@
 //! adapter holds its lock.
 
 mod recover;
+mod safety;
 mod write;
 
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ use crate::model::RelPath;
 use crate::resolve;
 use crate::table::adapter_for;
 use crate::testing::Crashed;
+use safety::Unsafe;
 use write::{Written, write};
 
 pub(super) use recover::recover;
@@ -45,7 +47,8 @@ enum Block {
     /// Writing would record tombstones the delete guard holds: tried again
     /// once the guard releases them.
     Guard,
-    /// Protected, or the write failed: tried again on every pump.
+    /// Protected, an unsafe path, or the write failed: tried again on
+    /// every pump.
     Other,
 }
 
@@ -121,6 +124,14 @@ fn one(ctx: &mut Ctx<'_>, doc: &RelPath, done: &mut Applied) -> anyhow::Result<O
     if invalid(ctx, doc)? {
         return Ok(Some(Wait::Blocked(Block::Invalid)));
     }
+    match safety::check(ctx, doc)? {
+        Some(Unsafe::Problem { path, kind, detail }) => {
+            ctx.ledger.set_pending(&path, kind, &detail, now)?;
+            return Ok(Some(Wait::Blocked(Block::Other)));
+        }
+        Some(Unsafe::Wait) => return Ok(Some(Wait::Blocked(Block::Other))),
+        None => {}
+    }
     match write(ctx, adapter, doc) {
         Ok(Written::Applied { recheck }) => {
             let cleared = [PendingKind::Unreadable, PendingKind::Protected];
@@ -141,6 +152,8 @@ fn one(ctx: &mut Ctx<'_>, doc: &RelPath, done: &mut Applied) -> anyhow::Result<O
             Ok(Some(Wait::Blocked(Block::Invalid)))
         }
         Ok(Written::Busy) => Ok(Some(Wait::Busy)),
+        // Looked at again on the next pump, which reports why.
+        Ok(Written::Moved) => Ok(Some(Wait::Blocked(Block::Other))),
         Err(error) if error.is::<Crashed>() => Err(error),
         Err(error) => {
             let detail = format!("writing the table: {error:#}");

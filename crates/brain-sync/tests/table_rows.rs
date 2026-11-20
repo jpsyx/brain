@@ -139,6 +139,29 @@ fn dismissing_a_row_conflict_keeps_the_row_deleted_everywhere() {
 }
 
 #[test]
+fn a_revived_row_can_be_deleted_again() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = delete_against_edit(&remote, T0 + 1_000, T0 + 2_000);
+    assert_eq!(rows(&a).len(), 2, "revived: {:?}", a.read(TABLE));
+    a.clock.set(T0 + 10_000);
+    let kept: String = a
+        .read(TABLE)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("r1\t"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    a.write(TABLE, &kept, T0 + 10_000);
+    sync_both(&mut a, &mut b);
+    assert_eq!(
+        a.read(TABLE),
+        Some(without_r1()),
+        "A's second delete stands"
+    );
+    assert_eq!(b.read(TABLE), Some(without_r1()));
+}
+
+#[test]
 fn a_row_deleted_after_its_edit_was_seen_is_no_conflict() {
     let remote = MemoryRemote::new();
     let (mut a, mut b) = shared(&remote);

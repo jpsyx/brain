@@ -2,15 +2,17 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use anyhow::anyhow;
 
+use super::safety;
 use crate::capture::{Stat, document::changes, entity, hash_file, holding, lstat, seal_all};
 use crate::engine::Ctx;
 use crate::ledger::{DocumentWrite, Entry, Prior};
 use crate::model::{Mutation, RelPath, Revision, Target, Value};
 use crate::register::clamp_at;
-use crate::table::{self, Cells, TableAdapter, TableError, TableHistory};
+use crate::table::{self, Cells, TableAdapter, TableError, TableHistory, on_disk};
 use crate::testing::{CrashPoint, Crashed};
 
 /// What one guarded write came to.
@@ -21,14 +23,29 @@ pub(super) enum Written {
         recheck: bool,
     },
     Guard,
+    /// The path changed under the adapter's lock so that it is no longer
+    /// safe to write (see `safety`).
+    Moved,
     Invalid(String),
     Busy,
 }
 
-/// Why `decide` stopped the write.
+/// Why `decide` stopped the write. Nothing was recorded.
 enum Stop {
     Guard,
+    Moved,
+    Invalid(String),
     Failed(anyhow::Error),
+}
+
+impl Stop {
+    /// What `decide` returns to the adapter, which returns it unwritten.
+    fn table_error(&self) -> TableError {
+        match self {
+            Self::Invalid(why) => TableError::Invalid(why.clone()),
+            Self::Guard | Self::Moved | Self::Failed(_) => TableError::Busy,
+        }
+    }
 }
 
 /// The guarded write of one document.
@@ -42,24 +59,23 @@ pub(super) fn write(
     let mut stop = None;
     let mut asked = None;
     let result = {
-        let mut decide = |current: &Cells| match decide(ctx, doc, current, &history) {
-            Ok(Some(desired)) => {
+        let mut decide = |current: &Cells| match decide(ctx, adapter, doc, current, &history) {
+            Ok(desired) => {
                 asked = Some(desired.clone());
                 Ok(desired)
             }
-            Ok(None) => {
-                stop = Some(Stop::Guard);
-                Err(TableError::Busy)
-            }
-            Err(error) => {
-                stop = Some(Stop::Failed(error));
-                Err(TableError::Busy)
+            Err(why) => {
+                let error = why.table_error();
+                stop = Some(why);
+                Err(error)
             }
         };
         adapter.write(&root, doc, &history, &mut decide)
     };
     match stop {
         Some(Stop::Guard) => return Ok(Written::Guard),
+        Some(Stop::Moved) => return Ok(Written::Moved),
+        Some(Stop::Invalid(why)) => return Ok(Written::Invalid(why)),
         Some(Stop::Failed(error)) => {
             if !error.is::<Crashed>() {
                 ctx.ledger.drop_document_write(doc)?;
@@ -79,6 +95,8 @@ pub(super) fn write(
             };
         }
     };
+    let after = fingerprint(&doc.under(&root))?;
+    ctx.ledger.wrote_document(doc, &written, after)?;
     ctx.hooks.crash(CrashPoint::AfterTableWrite)?;
     let asked =
         asked.ok_or_else(|| anyhow!("the adapter wrote {doc} without asking what to write"))?;
@@ -86,26 +104,62 @@ pub(super) fn write(
     Ok(Written::Applied { recheck })
 }
 
+/// The fingerprint of the file at `full`, `None` when it is absent.
+pub(super) fn fingerprint(full: &Path) -> anyhow::Result<Option<Prior>> {
+    Ok(lstat(full)?.map(|meta| {
+        let stat = Stat::of(&meta);
+        Prior {
+            size: stat.size,
+            mtime_ns: stat.mtime_ns,
+            inode: stat.inode,
+        }
+    }))
+}
+
 /// Step 1, inside the adapter's lock: records what `current` changed since
 /// capture last looked, journals the write and returns the desired cells.
-/// `None` when the changes hold tombstones the delete guard holds back.
+/// Stops, recording nothing, when the path is no longer safe to write, when
+/// a table that must exist is missing (an absent file is an empty table
+/// only while the ledger knows none of its cells, as on a joining Mac), and
+/// when the changes hold tombstones the delete guard holds back.
 fn decide(
+    ctx: &mut Ctx<'_>,
+    adapter: &dyn TableAdapter,
+    doc: &RelPath,
+    current: &Cells,
+    history: &History,
+) -> Result<Cells, Stop> {
+    if safety::observed(ctx, doc).is_some() {
+        return Err(Stop::Moved);
+    }
+    let full = doc.under(&ctx.paths.root);
+    let prior = fingerprint(&full).map_err(Stop::Failed)?;
+    if prior.is_none() {
+        let known = !on_disk(&ctx.ledger.doc_disk(doc).map_err(Stop::Failed)?).is_empty();
+        if let (true, Err(TableError::Invalid(why))) = (known, adapter.read(&ctx.paths.root, doc)) {
+            return Err(Stop::Invalid(why));
+        }
+    }
+    record(ctx, doc, current, history, prior).map_err(Stop::Failed)?
+}
+
+/// The recording half of `decide`.
+fn record(
     ctx: &mut Ctx<'_>,
     doc: &RelPath,
     current: &Cells,
     history: &History,
-) -> anyhow::Result<Option<Cells>> {
+    prior: Option<Prior>,
+) -> anyhow::Result<Result<Cells, Stop>> {
     let now = ctx.clock.now_ms();
-    let meta = lstat(&doc.under(&ctx.paths.root))?;
-    let stat = meta.as_ref().map(Stat::of);
-    let edit_ms = stat.map_or(now, |stat| stat.mtime_ms());
+    let edit_ms = prior.map_or(now, |prior| prior.mtime_ns.div_euclid(1_000_000));
     let mutations = changes(ctx, doc, current, edit_ms, now)?;
     let deletes = mutations.iter().filter(|mutation| entity(mutation)).count();
     if deletes > 0
         && !ctx.guard.confirmed
         && (holding(ctx.ledger)? || ctx.guard.holds(deletes, ctx.ledger)?)
     {
-        return Ok(None);
+        return Ok(Err(Stop::Guard));
     }
     for revision in seal_all(ctx.ledger.replica(), ctx.actor, now, mutations)? {
         ctx.ledger.record_local(&revision)?;
@@ -116,14 +170,12 @@ fn decide(
     ctx.ledger.begin_document(&DocumentWrite {
         path: doc.clone(),
         desired: desired.clone(),
-        prior: stat.map(|stat| Prior {
-            size: stat.size,
-            mtime_ns: stat.mtime_ns,
-            inode: stat.inode,
-        }),
+        prior,
+        written: None,
+        after: None,
         started: now,
     })?;
-    Ok(Some(desired))
+    Ok(Ok(desired))
 }
 
 /// Step 3: records the domain rules' edits and commits the write. True when

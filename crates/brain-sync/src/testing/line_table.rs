@@ -1,8 +1,9 @@
 //! A trivial table adapter for engine tests (plan unit M3.2).
 //!
-//! It claims one path. Its file has one cell per line: `row<TAB>field<TAB>value`, and
-//! `row<TAB><TAB>` for the row itself. Any other line makes the file
-//! invalid. Writing keeps the order of existing lines and appends new ones.
+//! It claims one path. Its file has one cell per line:
+//! `row<TAB>field<TAB>value`, and `row<TAB><TAB>` for the row itself. Any
+//! other line, and a field whose row has no line, makes the file invalid.
+//! Writing keeps the order of existing lines and appends new ones.
 
 use std::fs;
 use std::io;
@@ -102,6 +103,14 @@ impl LineTable {
                 return Err(TableError::Invalid(format!("a repeated cell: {line:?}")));
             }
             out.push((row.to_owned(), field.to_owned(), value.to_owned()));
+        }
+        let rowless = out.iter().find(|(row, field, _)| {
+            !field.is_empty() && !out.iter().any(|(r, f, _)| r == row && f.is_empty())
+        });
+        if let Some((row, field, _)) = rowless {
+            return Err(TableError::Invalid(format!(
+                "a cell of row {row:?} has no row line: {field:?}"
+            )));
         }
         Ok(Some(out))
     }
@@ -265,7 +274,13 @@ mod tests {
             Err(TableError::Invalid(_))
         ));
         fs::create_dir_all(dir.path().join("data")).unwrap();
-        for bad in ["r1\n", "r1\ta\tb\tc\n", "\tname\tv\n", "r1\t\tv\n"] {
+        for bad in [
+            "r1\n",
+            "r1\ta\tb\tc\n",
+            "\tname\tv\n",
+            "r1\t\tv\n",
+            "r1\tname\tv\n",
+        ] {
             fs::write(dir.path().join("data/t.txt"), bad).unwrap();
             assert!(
                 matches!(

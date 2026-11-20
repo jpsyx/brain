@@ -4,7 +4,7 @@
 //! cells in `disk`. The same rule records what a guarded write finds in the
 //! file before it writes (see `materialize::document`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -87,7 +87,7 @@ pub(super) fn examine(
 
 /// The local mutations that take the document at `doc` from its cells in
 /// `disk` to `cells`, edited at `edit_ms` (contract 5.3). A changed cell
-/// that equals its target's winner is adopted instead. Each mutation
+/// that the document's candidates already want is adopted instead. Each mutation
 /// observes its target's shown set; a row's tombstone also observes the
 /// shown sets of the row's fields on disk, so it is later than every field
 /// value it saw, and a field edit it never saw can be told apart.
@@ -99,10 +99,14 @@ pub(crate) fn changes(
     now: i64,
 ) -> anyhow::Result<Vec<Mutation>> {
     let disk = ctx.ledger.doc_disk(doc)?;
+    let changed = table::diff(&disk, cells);
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let visible = table::visible_rows(&ctx.ledger.doc_candidates(doc)?);
     let mut out = Vec::new();
-    for (target, value) in table::diff(&disk, cells) {
-        let candidates = ctx.ledger.candidates(&target)?;
-        if winner(&candidates).is_some_and(|best| best.value == value) {
+    for (target, value) in changed {
+        if adopts(ctx, &target, &value, &visible)? {
             ctx.ledger.adopt(&target, &value)?;
             continue;
         }
@@ -124,6 +128,28 @@ pub(crate) fn changes(
         });
     }
     Ok(out)
+}
+
+/// True when the captured `value` of `target` is what the document's
+/// candidates already want there, so it is adopted. A row's wanted value
+/// follows the row rule: a row a newer field edit keeps visible is wanted
+/// `Present` although its `Row` winner is `Deleted`, so deleting it again
+/// is a new tombstone. Any other cell is wanted at its winner's value.
+fn adopts(
+    ctx: &Ctx<'_>,
+    target: &Target,
+    value: &Value,
+    visible: &BTreeSet<Target>,
+) -> anyhow::Result<bool> {
+    if matches!(target, Target::Row { .. }) {
+        let wanted = if visible.contains(target) {
+            Value::Present
+        } else {
+            Value::Deleted
+        };
+        return Ok(*value == wanted);
+    }
+    Ok(winner(&ctx.ledger.candidates(target)?).is_some_and(|best| best.value == *value))
 }
 
 /// The adapter's cells, or what capture reports instead.

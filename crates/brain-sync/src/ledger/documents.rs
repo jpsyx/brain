@@ -32,6 +32,11 @@ pub struct DocumentWrite {
     pub desired: Cells,
     /// The file as it was before the write. `None`: it was absent.
     pub prior: Option<Prior>,
+    /// What the adapter wrote, once it returned.
+    pub written: Option<Cells>,
+    /// The file right after the adapter wrote it. `None`: absent, or not
+    /// written yet.
+    pub after: Option<Prior>,
     /// When the row was written, ms since the epoch.
     pub started: i64,
 }
@@ -141,7 +146,6 @@ impl Ledger {
     /// Journals a guarded write before the adapter writes, replacing any
     /// row the document had.
     pub fn begin_document(&mut self, write: &DocumentWrite) -> anyhow::Result<()> {
-        let desired: Vec<(&Target, &Value)> = write.desired.iter().collect();
         let prior = write.prior.as_ref();
         self.conn.execute(
             "INSERT OR REPLACE INTO documents
@@ -149,11 +153,36 @@ impl Ledger {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 write.path.as_str(),
-                serde_json::to_string(&desired)?,
+                cells_text(&write.desired)?,
                 prior.map(|prior| signed(prior.size)).transpose()?,
                 prior.map(|prior| prior.mtime_ns),
                 prior.map(|prior| signed(prior.inode)).transpose()?,
                 write.started,
+            ],
+        )?;
+        if let Some(written) = &write.written {
+            self.wrote_document(&write.path, written, write.after)?;
+        }
+        Ok(())
+    }
+
+    /// Journals what the adapter wrote and the file's fingerprint right
+    /// after, before the write commits.
+    pub fn wrote_document(
+        &mut self,
+        doc: &RelPath,
+        written: &Cells,
+        after: Option<Prior>,
+    ) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE documents SET written = ?2, after_size = ?3, after_mtime_ns = ?4,
+               after_inode = ?5 WHERE path = ?1",
+            params![
+                doc.as_str(),
+                cells_text(written)?,
+                after.map(|after| signed(after.size)).transpose()?,
+                after.map(|after| after.mtime_ns),
+                after.map(|after| signed(after.inode)).transpose()?,
             ],
         )?;
         Ok(())
@@ -162,34 +191,34 @@ impl Ledger {
     /// Every journaled document write, by path.
     pub fn document_writes(&self) -> anyhow::Result<Vec<DocumentWrite>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT path, desired, prior_size, prior_mtime_ns, prior_inode, started
+            "SELECT path, desired, prior_size, prior_mtime_ns, prior_inode, started,
+               written, after_size, after_mtime_ns, after_inode
              FROM documents ORDER BY path",
         )?;
         let rows = statement.query_map([], |row| {
-            let prior = match (row.get(2)?, row.get(3)?, row.get(4)?) {
-                (Some(size), Some(mtime_ns), Some(inode)) => Some(Prior {
-                    size: unsigned(size)?,
-                    mtime_ns,
-                    inode: unsigned(inode)?,
-                }),
-                _ => None,
-            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                prior,
+                read_prior(row, 2)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                read_prior(row, 7)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (path, desired, prior, started) = row?;
-            let desired: Vec<(Target, Value)> = serde_json::from_str(&desired)
-                .with_context(|| format!("the document journal of {path} is unreadable"))?;
+            let (path, desired, prior, started, written, after) = row?;
+            let unreadable = || format!("the document journal of {path} is unreadable");
             out.push(DocumentWrite {
+                desired: parse_cells(&desired).with_context(unreadable)?,
+                written: written
+                    .as_deref()
+                    .map(parse_cells)
+                    .transpose()
+                    .with_context(unreadable)?,
                 path: RelPath::new(&path)?,
-                desired: desired.into_iter().collect(),
                 prior,
+                after,
                 started,
             });
         }
@@ -205,8 +234,9 @@ impl Ledger {
 
     /// The guarded write of `doc` put `written` on disk (contract 5.3, a
     /// materialize write): every target of the document that is on disk or
-    /// written gets `disk` the written value (`Deleted` when absent) and
-    /// `shown` every candidate; then `edits`, the adapter's domain-rule
+    /// written gets `disk` the written value (`Deleted` when absent); a
+    /// written cell shows every candidate, one left out shows only the
+    /// candidates that delete it; then `edits`, the adapter's domain-rule
     /// changes, are recorded as local revisions; the file's entry is
     /// `entry`; nothing of the document stays dirty, and its journal row is
     /// gone. One transaction.
@@ -231,10 +261,14 @@ impl Ledger {
             set_disk(&tx, target, value.unwrap_or(&Value::Deleted))?;
             let key = target.key();
             tx.execute("DELETE FROM shown WHERE target = ?1", [&key])?;
-            tx.execute(
-                "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
-                [&key],
-            )?;
+            if value.is_some() {
+                tx.execute(
+                    "INSERT INTO shown (target, rev) SELECT target, rev FROM candidates WHERE target = ?1",
+                    [&key],
+                )?;
+            } else {
+                show_matching(&tx, target, &Value::Deleted)?;
+            }
         }
         for revision in edits {
             record_local_in(&tx, replica, revision)?;
@@ -245,6 +279,30 @@ impl Ledger {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn cells_text(cells: &Cells) -> anyhow::Result<String> {
+    let pairs: Vec<(&Target, &Value)> = cells.iter().collect();
+    Ok(serde_json::to_string(&pairs)?)
+}
+
+fn parse_cells(text: &str) -> anyhow::Result<Cells> {
+    let pairs: Vec<(Target, Value)> = serde_json::from_str(text)?;
+    Ok(pairs.into_iter().collect())
+}
+
+/// The fingerprint in the three columns from `first`, `None` when NULL.
+fn read_prior(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<Prior>> {
+    Ok(
+        match (row.get(first)?, row.get(first + 1)?, row.get(first + 2)?) {
+            (Some(size), Some(mtime_ns), Some(inode)) => Some(Prior {
+                size: unsigned(size)?,
+                mtime_ns,
+                inode: unsigned(inode)?,
+            }),
+            _ => None,
+        },
+    )
 }
 
 fn on_disk_or_candidate(conn: &Connection, doc: &RelPath) -> anyhow::Result<Vec<String>> {

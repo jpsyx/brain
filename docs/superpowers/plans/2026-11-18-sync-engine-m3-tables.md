@@ -141,7 +141,7 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
 - **Read.** Invalid when: the file is absent, the header lacks `task_uuid`, the schema is not current, a `task_uuid` repeats, or the CSV does not parse.
 - **Write**, in this order:
   1. Acquire `TaskStoreOwner::acquire(workspace)`. A timeout is `TableError::Busy`.
-  2. Read the current file. Absent means an empty table with the schema's header.
+  2. Read the current file. A file `read` would call `Invalid` is `Invalid` here too, written nothing. An absent required table is `Invalid` on write as on read, with one exception: a joining Mac that never had the file must get it created. The adapter cannot see the ledger, so an absent file is passed to `decide` as an empty table with the schema's header, and the engine's `decide` returns `Invalid` (recording nothing) whenever the ledger holds rows of the table; the adapter returns that error without writing. An absent file is therefore an empty table only when the ledger holds no rows of it (M3.2 review, contract 5.9).
   3. Call `decide(current)`. If the result equals `current`, return it without touching the file.
   4. Render. Columns: the current header's order, then new columns appended. Rows: the current file's order for rows that stay, rows that are not desired removed, new rows appended sorted by `task_uuid`. A missing cell is an empty string.
   5. Apply the domain rules to the rendered table: the habit duplicate rule (habits only), display-ID reconciliation with a floor of the highest display number in the table or in `history.texts("task_id")`, then the relationship rewrite for any renumbered ID.

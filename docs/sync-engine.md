@@ -145,7 +145,7 @@ Version 2 (M2.1) adds:
 | --- | --- |
 | `pending` | Problems the engine reports instead of failing, keyed by `(path, kind)` with a detail and `since`, the time the problem was first reported. See "Pending rows". |
 | `applies` | The journal of in-flight file replacements, used by the guarded exchange of M2.4. Version 3 adds the step-2 fingerprint (`prior_size`, `prior_mtime_ns`, `prior_inode`, `prior_sha256`) |
-| `documents` | Version 6 (M3.2): the journal of guarded document writes in flight: the path, the desired cells as JSON, the file's fingerprint before the write (`prior_size`, `prior_mtime_ns`, `prior_inode`, NULL when absent) and when it started. See "Documents and adapters" |
+| `documents` | Version 6 (M3.2): the journal of guarded document writes in flight: the path, the desired cells as JSON, the file's fingerprint before the write (`prior_size`, `prior_mtime_ns`, `prior_inode`, NULL when absent) and when it started. Version 7 (M3.2 review) adds what the adapter wrote (`written`, JSON) and the fingerprint right after (`after_size`, `after_mtime_ns`, `after_inode`), set once the adapter returns. See "Documents and adapters" |
 
 Version 4 (M2 review) adds the indexes `entries_sha256` on `entries(sha256)`,
 for re-staging a lost blob from a workspace file with that content, and
@@ -766,8 +766,12 @@ document's cells are `Meta` targets with `Text`.
    a cell that is gone becomes `Deleted`, except a `Field` whose row is gone
    from the file too, which emits nothing (the row's tombstone covers it, and
    a field left over from an earlier row deletion is not deleted again).
-4. A changed cell equal to its target's winner is adopted, as for files.
-   Every other one observes its target's `shown` set, with
+4. A changed cell the document's candidates already want is adopted, as for
+   files: a `Field` or `Meta` cell equal to its winner, and a `Row` cell
+   equal to what the row rule wants (`Present` for a visible row, `Deleted`
+   otherwise). A row a newer field edit keeps visible has a `Deleted` winner,
+   so deleting it again is a new tombstone, not an adoption. Every other one
+   observes its target's `shown` set, with
    `at = clamp_at(file mtime, newest shown at, now)`; a removed document uses
    the detection time. A **row tombstone** also observes the `shown` sets of
    the row's fields on disk and is clamped above them: a deletion is later
@@ -789,24 +793,45 @@ clean.
 
 **The guarded write** (`materialize/document/`). Materialize queues every
 document with a newly dirty target and, when it needs a write, is not
-protected and has no `invalid_table` row, calls `adapter.write`. Under the
-adapter's own store lock:
+protected, has no `invalid_table` row and passes the path checks, calls
+`adapter.write`.
 
-1. `decide(current)` diffs the cells the adapter just read against `disk`
-   and records the differences as local revisions, exactly as capture would,
-   so a save made since capture last looked is captured first (R4). If those
-   include row tombstones the delete guard holds, or the guard row is open,
-   the write is not made and the document is hinted for capture. Otherwise
-   it recomputes the desired cells, journals them in `documents` with the
-   file's fingerprint, and returns them.
+*Path checks* (`document/safety.rs`), the same a file install makes: a
+symbolic link or special file at the path or an ancestor, a file where a
+directory should be, a directory at the path, or a name that differs from
+another in its directory only by case is reported as an `unsupported` (or
+`unreadable`) row and nothing is written. While capture reports `unsupported`
+or `unreadable` at the path or an ancestor, the write waits. A write therefore
+never follows a link out of the root, and never reads a file there to
+publish it.
+
+Under the adapter's own store lock:
+
+1. `decide(current)` first walks the path again; if it is no longer safe,
+   it records nothing and returns `Busy`. When the file is absent and the
+   ledger knows cells of the document, it asks `adapter.read`: an `Invalid`
+   answer (a required table that is missing) is returned as `Invalid`,
+   recording nothing, so a missing table never becomes row tombstones on the
+   write path either (C19). An absent file whose cells the ledger never knew
+   (a joining Mac) is an empty table and is created. `decide` then diffs the
+   cells the adapter just read against `disk` and records the differences as
+   local revisions, exactly as capture would, so a save made since capture
+   last looked is captured first (R4). If those include row tombstones the
+   delete guard holds, or the guard row is open, it records nothing, returns
+   `Busy`, and the document is hinted for capture. Otherwise it recomputes
+   the desired cells, journals them in `documents` with the file's
+   fingerprint, and returns them.
 2. The adapter writes atomically, applies its domain rules and returns the
-   cells as written. Writing an empty map removes the file.
+   cells as written. Writing an empty map removes the file. The engine then
+   journals the written cells and the file's new fingerprint.
 3. Each written cell that differs from what `decide` returned is an edit of
    the domain rules: a local mutation that observes every candidate of its
    target, with `at = clamp_at(now, newest candidate at, now)`. In one
    transaction (`Ledger::finish_document`): every target of the document on
-   disk or written gets `disk` the written value (`Deleted` when absent) and
-   `shown` every candidate; the domain edits are recorded; the entry is
+   disk or written gets `disk` the written value (`Deleted` when absent); a
+   written cell shows every candidate, and a cell left out (such as a field
+   of a hidden row) shows only the candidates that delete it; the domain
+   edits are recorded; the entry is
    refreshed from a stable read of the file that finds exactly the written
    cells (otherwise the entry is removed and capture looks again); no target
    of the document stays dirty; the journal row is gone. The path is
@@ -820,26 +845,37 @@ settling until it is written; an invalid document waits for capture to clear
 its row; a guard-blocked one waits for the guard row to clear.
 
 **Crash safety.** A journal row means the write may have happened. Recovery
-(at open, and at the start of a step that finds rows) compares the file's
-fingerprint with the journaled one: unchanged (or still absent) means the
-adapter did not write, and the row is dropped; the document stays dirty and
-is written again. Changed means it did: the adapter reads the file and step 3
-runs with the journaled desired cells, so the domain rules' edits observe
-what they were made on. An edit a person makes between a crash and the next
-open is taken as a domain edit; this is the one case the journal cannot tell
-apart. Every later write captures the file first in `decide`, so nothing on
-disk is overwritten unrecorded.
+(at open, and at the start of a step that finds rows) finishes it only when
+the file is provably the adapter's:
+
+| Journal row | File now | Recovery |
+| --- | --- | --- |
+| Written cells journaled | Fingerprint equals the one journaled after the write | Step 3 with the journaled written cells, so the domain rules' edits observe what they were made on |
+| Written cells journaled | Changed since | Row dropped |
+| No written cells (died before the adapter returned) | Fingerprint equals the one before the write, or still absent | Row dropped: the adapter did not write |
+| No written cells | Changed, and holds exactly the desired cells | Step 3 with the desired cells as written |
+| No written cells | Changed otherwise | Row dropped |
+
+A dropped row leaves the entry as it was before the write and the document
+dirty. The next capture, or the next write's `decide`, diffs the file against
+`disk` as it was: cells the winners already hold are adopted, and anything
+else, such as a person's save made while Brain was down, is an ordinary edit
+that observes only what was shown. A remote edit the file does not hold is
+never reverted. The one cost: a domain rule's edit in a file a person then
+changed again is recorded as an edit beside the remote value, and the newer
+wins.
 
 **Test adapter.** `testing::LineTable::new(path)` claims one path. Its file
 has one cell per line, `row<TAB>field<TAB>value`, and `row<TAB><TAB>` for the
-row itself; any other line, an empty row name or a repeated cell makes it
-invalid. Writing keeps the order of existing lines and appends new cells
+row itself; any other line, an empty row name, a repeated cell or a field
+whose row has no line makes it invalid, on read and on write. Writing keeps the order of existing lines and appends new cells
 sorted by row and field, through a `.brain-sync-<uuid>.tmp` sibling and a
 rename, and returns without touching the file when `decide` returns the
 current cells. `required()` makes an absent file invalid; `uppercase(field)`
 uppercases that field on write, standing in for a domain rule.
-`tests/tables.rs` and `tests/table_rows.rs` run two replicas with it on
-`data/table.txt`.
+`tests/tables.rs`, `tests/table_rows.rs` and `tests/table_safety.rs` run two
+replicas with it on `data/table.txt`; `table_safety.rs` wraps it to answer
+`Busy`, to die after `decide`, and to record what `decide` returned.
 
 ## Conflicts
 
