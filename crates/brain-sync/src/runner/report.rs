@@ -1,6 +1,6 @@
 //! What the runner writes to the `status` and `transfers` tables (plan unit
 //! M4.2): when the phase changes at once, and otherwise at most once a
-//! second. M4.3 reads these rows into the status model.
+//! second. `ledger::status` reads these rows into the status model (M4.3).
 //!
 //! | Key | Value |
 //! | --- | --- |
@@ -8,46 +8,24 @@
 //! | `error`, `backoff_until` | While backing off: the failed step's error and when the retry is due, ms |
 //! | `started` | When the runner took the lock, ms |
 //! | `last_check`, `last_publish`, `last_apply` | When a discover cycle completed, a revision was published, a path was installed, ms |
+//! | `conflicts`, `apply_generation` | Written at the end of each pass (see `summary`) |
 //! | `exiting` | Set while the runner decides to exit (see `client::ensure_runner`) |
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::engine::TransferProgress;
-use crate::ledger::Board;
+use crate::ledger::status::{key, number};
+use crate::ledger::{Board, Phase};
 
 /// The longest the runner goes without writing a changed report.
 const EVERY: Duration = Duration::from_secs(1);
 
-/// What the runner is doing, as it reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Phase {
-    Idle,
-    Capturing,
-    Publishing,
-    Discovering,
-    Applying,
-    Backoff,
-    Stopped,
-}
-
-impl Phase {
-    const fn text(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Capturing => "capturing",
-            Self::Publishing => "publishing",
-            Self::Discovering => "discovering",
-            Self::Applying => "applying",
-            Self::Backoff => "backoff",
-            Self::Stopped => "stopped",
-        }
-    }
-}
-
 /// What the phase is derived from.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Activity<'a> {
-    pub backoff: bool,
+    /// The failed step's retry time and error, while backing off.
+    pub backoff: Option<(i64, &'a str)>,
     pub capturing: bool,
     pub discovering: bool,
     /// The last step did not settle.
@@ -59,8 +37,11 @@ pub(super) struct Activity<'a> {
 /// discover cycle, and downloads or other unsettled work.
 pub(super) fn phase_of(activity: &Activity<'_>) -> Phase {
     let uploading = activity.transfers.iter().any(|transfer| transfer.upload);
-    if activity.backoff {
-        Phase::Backoff
+    if let Some((until_ms, error)) = activity.backoff {
+        Phase::Backoff {
+            until_ms,
+            error: error.to_owned(),
+        }
     } else if activity.capturing {
         Phase::Capturing
     } else if uploading {
@@ -106,6 +87,14 @@ impl Reporter {
         }
     }
 
+    /// Keeps the times an earlier runner recorded, so a runner that has not
+    /// checked yet does not erase the last check.
+    pub fn resume(&mut self, stored: &BTreeMap<String, String>) {
+        self.last_check = number(stored, key::LAST_CHECK);
+        self.last_publish = number(stored, key::LAST_PUBLISH);
+        self.last_apply = number(stored, key::LAST_APPLY);
+    }
+
     pub fn set_phase(&mut self, phase: Phase) {
         self.phase = phase;
     }
@@ -140,6 +129,13 @@ impl Reporter {
         self.changed = true;
     }
 
+    /// The retry time and error while backing off.
+    pub fn backoff(&self) -> Option<(i64, &str)> {
+        self.error
+            .as_deref()
+            .map(|error| (self.backoff_until.unwrap_or_default(), error))
+    }
+
     pub fn current_transfers(&self) -> &[TransferProgress] {
         &self.transfers
     }
@@ -157,23 +153,23 @@ impl Reporter {
         let due = self
             .written_at
             .is_none_or(|written| now.duration_since(written) >= EVERY);
-        if self.written_phase == Some(self.phase) && !(self.changed && due) {
+        if self.written_phase.as_ref() == Some(&self.phase) && !(self.changed && due) {
             return Ok(());
         }
         let text = |value: Option<i64>| value.map(|ms| ms.to_string());
         board.report(
             &[
-                ("phase", Some(self.phase.text().to_owned())),
-                ("error", self.error.clone()),
-                ("backoff_until", text(self.backoff_until)),
-                ("last_check", text(self.last_check)),
-                ("last_publish", text(self.last_publish)),
-                ("last_apply", text(self.last_apply)),
+                (key::PHASE, Some(self.phase.name().to_owned())),
+                (key::ERROR, self.error.clone()),
+                (key::BACKOFF_UNTIL, text(self.backoff_until)),
+                (key::LAST_CHECK, text(self.last_check)),
+                (key::LAST_PUBLISH, text(self.last_publish)),
+                (key::LAST_APPLY, text(self.last_apply)),
             ],
             Some(&self.transfers),
             at,
         )?;
-        self.written_phase = Some(self.phase);
+        self.written_phase = Some(self.phase.clone());
         self.written_at = Some(now);
         self.changed = false;
         Ok(())
@@ -201,11 +197,14 @@ mod tests {
         assert_eq!(phase(Activity::default()), Phase::Idle);
         assert_eq!(
             phase(Activity {
-                backoff: true,
+                backoff: Some((7, "down")),
                 capturing: true,
                 ..Activity::default()
             }),
-            Phase::Backoff
+            Phase::Backoff {
+                until_ms: 7,
+                error: "down".to_owned()
+            }
         );
         assert_eq!(
             phase(Activity {

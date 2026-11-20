@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::Board;
 use super::sql::{signed, unsigned};
@@ -39,25 +39,12 @@ impl Board {
 
     /// Every status key and its value.
     pub fn status_values(&self) -> anyhow::Result<BTreeMap<String, String>> {
-        let mut statement = self.conn.prepare_cached("SELECT key, value FROM status")?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        status_values(&self.conn)
     }
 
     /// The transfers the runner last reported, in job order.
     pub fn transfers(&self) -> anyhow::Result<Vec<TransferProgress>> {
-        let mut statement = self
-            .conn
-            .prepare_cached("SELECT direction, label, bytes, total FROM transfers ORDER BY job")?;
-        let rows = statement.query_map([], |row| {
-            Ok(TransferProgress {
-                upload: row.get::<_, String>(0)? == "up",
-                label: row.get(1)?,
-                bytes: unsigned(row.get(2)?)?,
-                total: row.get::<_, Option<i64>>(3)?.map(unsigned).transpose()?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        transfers(&self.conn)
     }
 
     /// Records that process `pid` was alive at `at`.
@@ -84,6 +71,28 @@ impl Board {
         )?;
         Ok(usize::try_from(count)?)
     }
+}
+
+/// Every status key and its value on `conn`.
+pub(super) fn status_values(conn: &Connection) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut statement = conn.prepare_cached("SELECT key, value FROM status")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The transfers on `conn`, in job order.
+pub(super) fn transfers(conn: &Connection) -> anyhow::Result<Vec<TransferProgress>> {
+    let mut statement =
+        conn.prepare_cached("SELECT direction, label, bytes, total FROM transfers ORDER BY job")?;
+    let rows = statement.query_map([], |row| {
+        Ok(TransferProgress {
+            upload: row.get::<_, String>(0)? == "up",
+            label: row.get(1)?,
+            bytes: unsigned(row.get(2)?)?,
+            total: row.get::<_, Option<i64>>(3)?.map(unsigned).transpose()?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn replace_transfers(

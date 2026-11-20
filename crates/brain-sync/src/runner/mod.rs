@@ -13,6 +13,7 @@ mod pass;
 mod report;
 mod requests;
 mod serve;
+mod summary;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,10 +22,9 @@ use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, SystemClock};
 use crate::engine::Engine;
-use crate::ledger::Board;
+use crate::ledger::{Board, Phase};
 use crate::model::RelPath;
 use crate::scheduler::Timing;
-use report::Phase;
 use serve::Loop;
 
 pub use election::{LOCK_FILE, RunnerInfo, RunnerLock, owner, try_lock};

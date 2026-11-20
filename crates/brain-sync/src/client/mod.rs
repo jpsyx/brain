@@ -4,7 +4,7 @@
 //! Write a durable request row, make sure a runner is alive, follow a
 //! request, stop the runner, and keep it alive while a frontend is open.
 //! There is no socket and no control protocol: clients write rows and read
-//! rows.
+//! rows. [`status`] reads what the runner is doing without starting one.
 //!
 //! Client functions open the ledger with its schema applied but bind no
 //! identity. They never start an engine and never touch the remote.
@@ -12,6 +12,7 @@
 mod lease;
 mod stop;
 
+pub use crate::ledger::{Phase, Status};
 pub use lease::{FrontendLease, hold_open};
 pub use stop::stop_runner;
 
@@ -23,9 +24,8 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Clock, SystemClock};
-use crate::engine::TransferProgress;
-use crate::ledger::Board;
 use crate::ledger::requests::DONE;
+use crate::ledger::{self, Board};
 use crate::model::{RelPath, RevisionId, Target};
 use crate::runner::{RunnerInfo, owner};
 
@@ -133,20 +133,6 @@ pub enum RequestOutcome {
     TimedOut,
 }
 
-/// What `wait` reports to its progress callback. M4.3 widens it into the
-/// full status model.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Status {
-    /// The process holding the election lock.
-    pub runner: Option<RunnerInfo>,
-    /// The phase the runner last wrote, or `stopped` when no process holds
-    /// the lock.
-    pub phase: String,
-    /// The error of the last failed step, while the runner backs off.
-    pub error: Option<String>,
-    pub transfers: Vec<TransferProgress>,
-}
-
 /// Inserts one request row.
 pub fn enqueue(
     state_dir: &Path,
@@ -218,7 +204,7 @@ pub fn wait(
             (_, Some(error)) => return Ok(RequestOutcome::Failed(error)),
             (None, None) => {}
         }
-        let status = read_status(&board, state_dir)?;
+        let status = board.status(owner(state_dir)?)?;
         if status.runner.is_some() {
             orphaned = None;
         } else if orphaned.get_or_insert_with(Instant::now).elapsed() >= START_WAIT {
@@ -245,19 +231,13 @@ fn exiting(board: &Board, info: &RunnerInfo) -> anyhow::Result<bool> {
     Ok(board.status_values()?.get(EXITING) == Some(&mark))
 }
 
-/// The runner's status as a client sees it.
-pub(crate) fn read_status(board: &Board, state_dir: &Path) -> anyhow::Result<Status> {
-    let Some(runner) = owner(state_dir)? else {
-        return Ok(Status {
-            phase: "stopped".to_owned(),
-            ..Status::default()
-        });
-    };
-    let mut values = board.status_values()?;
-    Ok(Status {
-        runner: Some(runner),
-        phase: values.remove("phase").unwrap_or_else(|| "idle".to_owned()),
-        error: values.remove("error"),
-        transfers: board.transfers()?,
-    })
+/// The workspace's sync status (plan unit M4.3).
+///
+/// Reads the ledger read-only: it never creates a file, takes the election
+/// lock only for `owner`'s shared probe, and never starts a runner. A
+/// missing ledger gives `prepared: false`. The phase is `Stopped` when no
+/// process holds the lock, whatever the rows say.
+pub fn status(state_dir: &Path) -> anyhow::Result<Status> {
+    let runner = owner(state_dir)?;
+    ledger::status::read_only(state_dir, runner)
 }

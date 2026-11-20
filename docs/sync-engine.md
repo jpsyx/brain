@@ -1116,7 +1116,7 @@ of it reading the document's 37,500 candidates. No test asserts the time.
 ## Runner
 
 Code: `crates/brain-sync/src/runner/` (`election`, `serve`, `requests`,
-`pass`, `report`), `client/` (`mod`, `lease`, `stop`), `ledger/requests.rs`, `ledger/activity.rs`,
+`pass`, `report`, `summary`), `client/` (`mod`, `lease`, `stop`), `ledger/requests.rs`, `ledger/activity.rs`,
 `scheduler.rs`. Plan units M4.1 and M4.2, design 4.7 and 4.12. One runner
 per workspace keeps local and remote state fresh on its own. There is no
 socket and no control protocol: clients write rows and the runner reads
@@ -1189,7 +1189,9 @@ Each tick:
    polled again.
 6. Write `status` and `transfers` when the phase changes, and at most once a
    second otherwise (keys: `phase`, `error`, `backoff_until`, `started`,
-   `last_check`, `last_publish`, `last_apply`, `exiting`).
+   `last_check`, `last_publish`, `last_apply`, `exiting`). A step that
+   settles also writes `conflicts` and `apply_generation` (see Status model)
+   before the pass's requests are marked done.
 7. When the scheduler says exit is due (no request, change, pass or frontend
    for `idle_exit`) and no transfer is in flight, mark the runner exiting,
    look for requests once more, shut the engine down and return `Idle`.
@@ -1232,6 +1234,52 @@ times, a second apart: a runner killed while its daemon started leaves a
 daemon that holds the socket before it answers (see the plan's Backlog). It
 has no watcher and no signal handler: `SIGTERM` ends it the default way, and
 the next daemon start replaces the daemon it leaves.
+
+## Status model
+
+Code: `crates/brain-sync/src/ledger/status.rs`, `runner/summary.rs`,
+`client::status`. Plan unit M4.3, design 4.10 (`brain sync status`) and
+Appendix B. `client::status(state_dir)` answers what a workspace's sync is
+doing and what it last did, from any process:
+
+| Field | Source |
+| --- | --- |
+| `prepared` | False until an engine has opened the ledger (`meta.workspace` is set). A missing ledger, or one only a client's request row created, is unprepared. |
+| `protocol` | The engine's store protocol, `brain_sync::PROTOCOL` |
+| `runner` | `runner::owner`: the lock holder's pid, start time and version |
+| `phase` | `Idle`, `Capturing`, `Publishing`, `Discovering`, `Applying`, `Backoff { until_ms, error }` from the `status` rows; `Stopped` when no process holds the lock, whatever the rows say |
+| `last_check_ms`, `last_publish_ms`, `last_apply_ms` | The `status` rows. A new runner keeps the times an earlier one wrote until it has its own. |
+| `outbox` | Rows in `outbox`: local revisions waiting to publish |
+| `pending` | Every `pending` row |
+| `conflicts` | The count the runner wrote at the end of its last pass |
+| `transfers` | The running transfers; empty when no runner is alive |
+| `apply_generation` | Rises by one at the end of each pass that installed anything, however many paths; it continues across runners |
+
+**Read-only.** `status` opens `ledger.db` with `SQLITE_OPEN_READ_ONLY` in one
+read transaction, and only when the file exists, so it never creates the
+state directory or the ledger. The election lock is touched only by
+`owner`'s instant shared probe, and no runner is started. On an existing
+ledger with no open connection, SQLite may create its `-wal` and `-shm`
+side files, as any reader does. Tables an older schema lacks read as empty.
+
+**The phase.** The runner derives it each tick (`runner::report`): a backoff
+first, then the first step of a pass (`Capturing`, written before the step
+runs), a running upload (`Publishing`), a discover cycle not yet completed
+(`Discovering`), and any other unsettled work or running download
+(`Applying`). `tests/status.rs` sees each one with holds on the remote and
+a capture held in the `after_clone` hook.
+
+**Counts at the end of a pass.** Counting conflicts calls
+`Engine::conflicts`, which reads every candidate of a document with a
+deleted row, so the runner never counts per step. A step that settles
+counts them only when a step since the last count captured, discovered or
+installed something, or a `Restore` or `Dismiss` was served; a runner's
+first settled step always counts. A served `Restore` or `Dismiss` row is
+done before the pass that publishes it ends, so its new count shows a
+moment after the row is done.
+
+`wait`'s progress callback receives the same `Status`, read through its
+request connection.
 
 ## Simulation
 

@@ -624,7 +624,7 @@ CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
 -- that covered it (done stays NULL), or, with done set, why it cannot be served.
 -- attempts.phase is 'pass' or 'poll'; attempts.outcome 'done' or 'failed'.
 -- status keys: phase, error, backoff_until, started, last_check, last_publish,
--- last_apply, exiting. transfers.direction is 'up' or 'down'. The runner and clients
+-- last_apply, exiting; and (M4.3) conflicts, apply_generation. transfers.direction is 'up' or 'down'. The runner and clients
 -- open these tables through ledger::Board, which applies the schema and binds no identity.
 
 -- M5
@@ -916,8 +916,12 @@ pub fn wait(state_dir: &Path, id: RequestId, timeout: Duration,
 pub fn stop_runner(state_dir: &Path, timeout: Duration) -> Result<()>;
 pub fn hold_open(state_dir: &Path) -> Result<FrontendLease>;   // heartbeat every 10 s; drop removes it
 pub fn status(state_dir: &Path) -> Result<Status>;             // read-only; never starts a runner (M4.3)
-// M4.2: until M4.3, `Status` is { runner: Option<RunnerInfo>, phase: String, error: Option<String>,
-// transfers: Vec<TransferProgress> }, and `wait` reads it through the ledger::Board connection.
+// M4.3: `Status`, `Phase` live in ledger/status.rs, re-exported from `ledger` and `client`;
+// `TransferProgress` is the engine's. `Status::prepared` is false until an engine bound the
+// ledger (meta.workspace), not only until ledger.db exists. `wait` reads the same `Status`
+// through `Board::status`. The runner writes `conflicts` (Engine::conflicts().len(), only when
+// a capture, discovery, install, restore or dismiss happened since the last count) and
+// `apply_generation` at each settled step, before marking the pass's requests done.
 // M4.2: `wait` returns Failed when the row has an outcome other than "done", with or without `done`.
 // M4.2: `ensure_runner` waits out a runner whose `status.exiting` mark ("<pid>:<started_ms>")
 // names the lock's holder before it spawns; its 5 s deadline restarts at the spawn.

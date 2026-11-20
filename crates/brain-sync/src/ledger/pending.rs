@@ -81,32 +81,7 @@ pub type Problems = BTreeMap<(String, PendingKind), String>;
 impl Ledger {
     /// Every pending row, by path and kind.
     pub fn pending(&self) -> anyhow::Result<Vec<PendingRow>> {
-        let mut statement = self
-            .conn
-            .prepare_cached("SELECT path, kind, detail, since FROM pending ORDER BY path, kind")?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (path, kind, detail, since) = row?;
-            let kind = PendingKind::parse(&kind).ok_or_else(|| {
-                anyhow::anyhow!("the ledger has an unknown pending kind {kind:?}")
-            })?;
-            out.push(PendingRow {
-                path,
-                kind,
-                detail,
-                since,
-            });
-        }
-        out.sort_by(|a, b| (&a.path, a.kind).cmp(&(&b.path, b.kind)));
-        Ok(out)
+        read_pending(&self.conn)
     }
 
     /// The kinds of row `path` has.
@@ -195,4 +170,33 @@ pub(super) fn upsert(
     )?
     .execute(params![path, kind.as_str(), detail, now])?;
     Ok(())
+}
+
+/// Every pending row on `conn`, by path and kind. The status model reads
+/// them through a read-only connection.
+pub(super) fn read_pending(conn: &Connection) -> anyhow::Result<Vec<PendingRow>> {
+    let mut statement =
+        conn.prepare_cached("SELECT path, kind, detail, since FROM pending ORDER BY path, kind")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (path, kind, detail, since) = row?;
+        let kind = PendingKind::parse(&kind)
+            .ok_or_else(|| anyhow::anyhow!("the ledger has an unknown pending kind {kind:?}"))?;
+        out.push(PendingRow {
+            path,
+            kind,
+            detail,
+            since,
+        });
+    }
+    out.sort_by(|a, b| (&a.path, a.kind).cmp(&(&b.path, b.kind)));
+    Ok(out)
 }

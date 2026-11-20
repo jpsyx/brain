@@ -9,13 +9,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::pass::{Asks, Pass, between_passes};
-use super::report::{Activity, Phase, Reporter, phase_of};
+use super::report::{Activity, Reporter, phase_of};
+use super::summary::Summary;
 use super::{ExitReason, RunOptions};
 use crate::client::{EXITING, exiting_mark};
 use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, StepReport};
-use crate::ledger::Board;
 use crate::ledger::requests::{DONE, FAILED};
+use crate::ledger::status::key;
+use crate::ledger::{Board, Phase};
 use crate::model::RelPath;
 use crate::scheduler::{ScheduleEvent, ScheduleState, schedule};
 use crate::testing::Crashed;
@@ -52,9 +54,9 @@ pub(super) struct Loop<'a> {
     /// The last step did not settle.
     pub(super) busy: bool,
     pub(super) in_flight: usize,
-    /// A step failed and none succeeded since.
-    pub(super) failing: bool,
     pub(super) reporter: Reporter,
+    /// What the end of a pass writes.
+    pub(super) summary: Summary,
     pub(super) rng: u64,
     /// The `done` stamp of the last pass, so a later pass's is later.
     pub(super) last_done: i64,
@@ -77,8 +79,8 @@ impl<'a> Loop<'a> {
             discovered: 0,
             busy: false,
             in_flight: 0,
-            failing: false,
             reporter: Reporter::new(),
+            summary: Summary::resume(&BTreeMap::new()),
             rng: u64::from(std::process::id()) ^ started_ms.unsigned_abs() | 1,
             last_done: 0,
         }
@@ -95,10 +97,13 @@ impl<'a> Loop<'a> {
         hints: &Receiver<Vec<RelPath>>,
     ) -> anyhow::Result<ExitReason> {
         let wall = SystemClock.now_ms();
+        let stored = self.board.status_values()?;
+        self.reporter.resume(&stored);
+        self.summary = Summary::resume(&stored);
         self.board.report(
             &[
                 (EXITING, None),
-                ("started", Some(self.started_ms.to_string())),
+                (key::STARTED, Some(self.started_ms.to_string())),
             ],
             Some(&[]),
             wall,
@@ -187,7 +192,16 @@ impl<'a> Loop<'a> {
         };
         work.discover |= std::mem::take(&mut self.start_poll);
         match engine.step(&work) {
-            Ok(report) => self.stepped(report),
+            Ok(report) => {
+                self.summary.note(&report);
+                if report.settled {
+                    // Before the pass's requests are marked done, so a
+                    // client that sees them done sees the new counts.
+                    self.summary
+                        .write(engine, &mut self.board, SystemClock.now_ms())?;
+                }
+                self.stepped(report)
+            }
             Err(error) if error.chain().any(<dyn std::error::Error>::is::<Crashed>) => Err(error),
             Err(error) => self.failed(&format!("{error:#}")),
         }
@@ -196,7 +210,6 @@ impl<'a> Loop<'a> {
     fn stepped(&mut self, report: StepReport) -> anyhow::Result<()> {
         let now = self.now();
         let wall = SystemClock.now_ms();
-        self.failing = false;
         self.reporter.recovered();
         self.in_flight = report.in_flight;
         self.reporter.transfers(report.transfers);
@@ -265,7 +278,6 @@ impl<'a> Loop<'a> {
         self.discovered = 0;
         // Transfers may still run: stepping resumes at the retry time.
         self.busy = true;
-        self.failing = true;
         let until = self.schedule.retry_at().map(|at| {
             let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
             wall.saturating_add(wait)
@@ -274,10 +286,11 @@ impl<'a> Loop<'a> {
         Ok(())
     }
 
-    /// What the phase is derived from, apart from the transfers.
+    /// What the phase is derived from, apart from the backoff and the
+    /// transfers, which the reporter keeps.
     fn activity(&self) -> Activity<'static> {
         Activity {
-            backoff: self.failing,
+            backoff: None,
             capturing: self.pass.as_ref().is_some_and(Pass::capturing),
             discovering: self.polling,
             busy: self.busy || self.pass.is_some(),
@@ -287,6 +300,7 @@ impl<'a> Loop<'a> {
 
     fn show(&mut self) -> anyhow::Result<()> {
         let phase = phase_of(&Activity {
+            backoff: self.reporter.backoff(),
             transfers: self.reporter.current_transfers(),
             ..self.activity()
         });
