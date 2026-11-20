@@ -147,7 +147,7 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
   5. Apply the domain rules to the rendered table: the habit duplicate rule (habits only; the surviving row keeps its own `task_uuid`, which the rule's field fold would otherwise overwrite), display-ID reconciliation with a floor of the highest display number in the table or in `history.texts("task_id")`, then the relationship rewrite for any renumbered ID. A reference cell the current file already held resolves against the current file's IDs; any other against the IDs that arrived with the write (M3.3).
   6. Check the rendered table with `read`'s checks and return `Invalid`, written nothing, when it fails (M3.3 review: a non-canonical row key or an unknown column can arrive from another Mac). Write atomically: a sibling temp file named `.brain-sync-<uuid>.tmp`, then rename, after removing the `.brain-sync-*.tmp` files a dead write left in the directory. Use the same `csv` writer settings as `tasks::complete::complete_ops::write_csv`.
   7. Raise the table's counter file to at least the floor plus one.
-  8. Regenerate the derived `tasks` array of each project's `.METADATA.json` from the written table and the store's other table, for either table (M3.3: habits name projects too, as in the legacy merge; skipped while the other table is invalid). Steps 7 and 8 are logged on failure, never reported as a failed write, since the table is already written.
+  8. Regenerate the derived `tasks` array of each project's `.METADATA.json`, for either table (M3.3: habits name projects too, as in the legacy merge). While the other table is valid, from both tables. While it is absent or invalid (unknown, never empty), keep the listed IDs of its namespace and regenerate only the written table's (M3.3 review). An unchanged list leaves the file untouched; a changed one replaces only `tasks`, keeping key order and every other value's bytes (`ordered_json.rs`, reused by M3.4). Steps 7 and 8 are logged on failure, never reported as a failed write, since the table is already written.
   9. Release the lock and return the written cells.
 - The adapter makes no network call and holds no ledger handle.
 - New user-facing strings follow section 2.10 of the master plan.
@@ -182,7 +182,7 @@ The engine makes no network call while `write` runs. `history.texts(field)` retu
 **Kind:** ordinary. **Unit review:** yes (rewrites user files). **Design:** 4.2 (`Meta`), clarifications C2 and C3.
 
 **Files:**
-- Create: `src/sync/v2/table/metadata.rs`, `src/sync/v2/table/tests/metadata.rs`
+- Create: `src/sync/v2/table/metadata.rs`, `src/sync/v2/table/tests/metadata.rs` (reuse `ordered_json.rs` from M3.3 for the ordered pairs)
 - Modify: `src/sync/v2/table/mod.rs` (`adapters(workspace) -> Vec<Box<dyn TableAdapter>>` returning the three adapters)
 
 **Rules:**

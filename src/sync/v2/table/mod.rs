@@ -7,6 +7,8 @@
 mod atomic;
 mod csv;
 mod layout;
+mod ordered_json;
+mod projects;
 mod rules;
 
 pub use csv::{CsvTable, TableKind};

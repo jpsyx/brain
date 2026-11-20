@@ -318,6 +318,8 @@ src/sync/v2/
     csv.rs                 tasks.csv and habits.csv (M3)
     layout.rs              a table file as cells, row order and bytes (M3)
     rules.rs               domain rules after a write (M3)
+    projects.rs            derived project task lists (M3)
+    ordered_json.rs        ordered top-level pairs of a JSON object (M3)
     atomic.rs              temporary sibling and rename (M3)
     metadata.rs            .METADATA.json (M3)
   command/

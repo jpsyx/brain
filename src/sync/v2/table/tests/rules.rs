@@ -1,6 +1,5 @@
 //! The task store's domain rules after a write: display-ID reconciliation,
-//! the relationship rewrite, the habit duplicate rule, the ID counter and the
-//! derived project task lists.
+//! the relationship rewrite, the habit duplicate rule and the ID counter.
 
 use brain_sync::table::Cells;
 use brain_sync::{Target, Value};
@@ -12,7 +11,7 @@ use super::{
 use crate::sync::csv_merge::{self, SchemaStatus};
 
 /// A copy of fixture row `from` as row `n`, with the given field values.
-fn copy(current: &Cells, table: &str, from: u32, n: u32, set: &[(&str, &str)]) -> Cells {
+pub(super) fn copy(current: &Cells, table: &str, from: u32, n: u32, set: &[(&str, &str)]) -> Cells {
     let mut out = Cells::new();
     out.insert(row(table, n), Value::Present);
     for (target, value) in current {
@@ -243,51 +242,4 @@ fn relationships_follow_a_renumbered_id() {
     assert_eq!(cell(&written, &field(TASKS, 60, "task_id")), "T9");
     assert_eq!(cell(&written, &field(TASKS, 61, "blocked_by")), "T9");
     assert_eq!(read(&adapter, &workspace.root(), TASKS), written);
-}
-
-#[test]
-fn project_task_lists_are_regenerated_locally() {
-    let workspace = Workspace::new();
-    workspace.write(TASKS, TASKS_PLAIN);
-    workspace.write(HABITS_CSV, HABITS);
-    let metadata = "projects/kitchen-garden/.METADATA.json";
-    workspace.write(
-        metadata,
-        "{\n  \"name\": \"kitchen-garden\",\n  \"status\": \"active\",\n  \"tasks\": [\"T1\", \"T44\"]\n}\n",
-    );
-    let other = "archive/projects/old-shed/.METADATA.json";
-    workspace.write(other, "{\"name\":\"old-shed\",\"tasks\":[\"T2\"]}\n");
-    let adapter = workspace.tasks();
-    write(
-        &adapter,
-        &workspace.root(),
-        TASKS,
-        &Ids(vec![]),
-        |current| {
-            let mut wanted = with(current, &[(field(TASKS, 1, "notes"), text("n"))]);
-            wanted.extend(copy(
-                current,
-                TASKS,
-                3,
-                70,
-                &[("task_id", "T4"), ("project", "old-shed")],
-            ));
-            wanted
-        },
-    )
-    .expect("the write succeeds");
-    let tasks_of = |path: &str| -> Vec<String> {
-        let value: serde_json::Value =
-            serde_json::from_str(&workspace.read(path).expect("the metadata")).expect("JSON");
-        assert!(value.get("name").is_some(), "{path} kept its keys");
-        serde_json::from_value(value["tasks"].clone()).expect("a list of IDs")
-    };
-    // Habits name projects too, and their IDs stay in the list.
-    assert_eq!(tasks_of(metadata), ["H1", "T1", "T2", "T3"]);
-    assert_eq!(tasks_of(other), ["T4"]);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&workspace.read(metadata).expect("metadata"))
-            .expect("JSON")["status"],
-        "active"
-    );
 }

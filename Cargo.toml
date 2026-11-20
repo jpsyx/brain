@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "brain"
-version = "0.110.49"
+version = "0.110.50"
 edition = "2024"
 rust-version = "1.85"
 description = "Multi-workspace terminal dispatch for notes, tasks, sync, and agent sessions."
@@ -67,7 +67,9 @@ ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 # concurrent writers cleanly; `bundled` avoids a system libsqlite dependency.
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `raw_value` keeps each top-level value of a project's `.METADATA.json`
+# byte for byte when the sync engine rewrites one key (src/sync/v2/table/).
+serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
 # Safe SIGINT/SIGTERM flags let the shared process run generation-guarded

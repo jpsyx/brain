@@ -1774,11 +1774,14 @@ the cut-over.
   `task_uuid`, a `Field` per other column) beside the file's own row order and
   bytes, and lays desired cells back out on that order; `csv.rs` is the
   adapter itself; `rules.rs` applies the domain rules after a write;
-  `atomic.rs` replaces a file through a sibling temporary file and a rename.
+  `projects.rs` regenerates each project's derived task list;
+  `ordered_json.rs` reads a JSON object as ordered top-level pairs, each value
+  kept byte for byte, and writes it back; `atomic.rs` replaces a file through
+  a sibling temporary file and a rename.
   The adapter reuses the legacy merge's rules by calling them, never by
   copying them: `csv_merge::parse` and `validate_for_merge` for reading, the
   habit duplicate rule, display-ID `reconcile`, the relationship rewrite,
-  `counters::reconcile_counter_value` and the project metadata rewrite. It
+  `counters::reconcile_counter_value` and `project_task_lists`. It
   holds no ledger handle, makes no network call, and takes the task-store lock
   (`TaskStoreOwner`) only inside `write`. See
   [sync-engine.md](sync-engine.md), "Brain's task tables".
@@ -2952,6 +2955,10 @@ sibling so the two projects share a stack:
   Stable `std` does not expose that Unix directory stream or a cancellable
   Unix-domain `connect`; enabling the existing crate's `dir` feature avoids
   unsafe code and adds no dependency.
+- `serde_json`'s `raw_value` feature: the sync engine's table adapters change
+  one top-level key of a `.METADATA.json` and keep every other value byte for
+  byte (`src/sync/v2/table/ordered_json.rs`). A feature of a crate Brain
+  already uses, not a new crate.
 - `brain-sync` (path dependency, `crates/brain-sync`): the offline-first sync
   engine in this repository's Cargo workspace. Brain depends on it to give the
   engine its table adapters (`src/sync/v2/table/`). It adds no crate from

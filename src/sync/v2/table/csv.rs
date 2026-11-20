@@ -13,7 +13,7 @@ use brain_sync::RelPath;
 use brain_sync::table::{Cells, TableAdapter, TableError, TableHistory};
 
 use super::layout::{self, Layout};
-use super::{atomic, rules};
+use super::{atomic, projects, rules};
 use crate::sync::counters::COUNTERS;
 use crate::tasks::store_lock::{BOUNDED_TIMEOUT, TaskStoreOwner, is_contention};
 use crate::workspace::WorkspaceContext;
@@ -40,6 +40,18 @@ impl TableKind {
             Self::Tasks => COUNTERS[0],
             Self::Habits => COUNTERS[1],
         }
+    }
+
+    /// True when the display ID `id` is in this table's namespace (`T…` for
+    /// tasks, `H…` for habits).
+    pub(super) fn owns(self, id: &str) -> bool {
+        let prefix = match self {
+            Self::Tasks => 'T',
+            Self::Habits => 'H',
+        };
+        id.chars()
+            .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case(&prefix))
     }
 
     /// The store's other table.
@@ -158,7 +170,7 @@ impl TableAdapter for CsvTable {
         // Derived local state. The table is written, so a failure here is
         // logged, never reported as a failed write; the next write retries.
         rules::raise_counter(root, self.kind, top);
-        rules::regenerate_projects(root, self.kind, &table);
+        projects::regenerate(root, self.kind, &table);
         Ok(layout::cells(&self.path, &table))
     }
 }

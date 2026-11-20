@@ -1,5 +1,5 @@
 //! The task store's domain rules on a table the adapter is about to write
-//! (plan unit M3.3, steps 5, 7 and 8), each one the rule the legacy merge
+//! (plan unit M3.3, steps 5 and 7), each one the rule the legacy merge
 //! already uses, called rather than copied.
 
 use std::collections::BTreeMap;
@@ -13,7 +13,6 @@ use crate::sync::csv_merge::{
     REFERENCE_COLUMNS, Table, dedupe_habit_occurrences, display_identities, display_number,
     emit_final_references, maximum_display_number, reconcile, resolve_references_with,
 };
-use crate::sync::csv_sync::prepare_project_metadata;
 
 /// Applies, in order: the habit duplicate rule (habits only), display-ID
 /// reconciliation with a floor of the highest display number in `table` or
@@ -141,40 +140,5 @@ pub(super) fn raise_counter(root: &Path, kind: TableKind, top: u32) {
             "sync: raising the ID counter {} failed: {error}",
             kind.counter()
         ));
-    }
-}
-
-/// Regenerates the `tasks` list of every project's `.METADATA.json` under
-/// `projects/` and `archive/projects/` from `written` and the store's other
-/// table. Both tables name projects, so nothing is regenerated while the
-/// other one does not parse.
-pub(super) fn regenerate_projects(root: &Path, kind: TableKind, written: &Table) {
-    let sibling = match layout::load(root, kind.sibling()) {
-        Ok(Some(file)) => file.table,
-        Ok(None) => layout::Layout::empty().table,
-        Err(error) => {
-            log(format!(
-                "sync: project task lists not regenerated, {} is unreadable: {error}",
-                kind.sibling().file()
-            ));
-            return;
-        }
-    };
-    let updates = match prepare_project_metadata(root, &[written.clone(), sibling]) {
-        Ok(updates) => updates,
-        Err(error) => {
-            log(format!(
-                "sync: project task lists not regenerated: {error:#}"
-            ));
-            return;
-        }
-    };
-    for update in updates.iter().filter(|update| update.changed()) {
-        if let Err(error) = atomic::replace(update.path(), update.after()) {
-            log(format!(
-                "sync: writing {} failed: {error}",
-                update.path().display()
-            ));
-        }
     }
 }

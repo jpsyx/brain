@@ -4,6 +4,7 @@
 mod engine;
 mod golden;
 mod order;
+mod projects;
 mod read;
 mod rules;
 mod write;

@@ -931,9 +931,17 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
 7. Raise the table's counter (`tasks/.tasks_next_id`, `tasks/.habits_next_id`,
    never synced: C4) to at least one past the highest display number seen.
 8. Regenerate the `tasks` list of each project's `.METADATA.json` under
-   `projects/` and `archive/projects/` from both tables (habits name projects
-   too), skipped while the other table is invalid. Steps 7 and 8 are derived
-   local state: a failure is logged and never reported as a failed write.
+   `projects/` and `archive/projects/`. Both tables name projects. While the
+   other table is valid, a list is regenerated from both, as the legacy merge
+   does. While it is absent or invalid its rows are unknown, never empty: the
+   list keeps the IDs of the other table's namespace (`H…` for habits, `T…`
+   for tasks) as listed, and only the written table's IDs follow it, so a
+   list is never emptied of the other table's IDs and never goes stale for
+   the written one. A list that does not change leaves the file untouched;
+   one that does replaces only the `tasks` value, keeping the top-level key
+   order and every other value byte for byte (`ordered_json.rs`, which the
+   metadata adapter of M3.4 reuses). Steps 7 and 8 are derived local state:
+   a failure is logged and never reported as a failed write.
 
 The lock is released when `write` returns. Golden tests on invented fixtures
 (`tests/fixtures/sync_engine/`) check that an unchanged table is never
