@@ -724,6 +724,31 @@ HOME="$SCRATCH" XDG_CONFIG_HOME="$SCRATCH/config" \
 The recovery test builds the example itself, with the cargo that built the
 tests, so `cargo test -p brain-sync --test recovery` works alone.
 
+## Conflicts
+
+A target is in conflict while its candidates hold two or more distinct values
+(design D2). Two candidates with equal values, such as the same bytes saved on
+two Macs, are not a conflict. The winner is already on disk everywhere; the
+conflict API only lets a person look at the losers and pick one.
+
+| Call | Effect |
+| --- | --- |
+| `Engine::conflicts()` | Every open conflict as `Conflict { target, winner, losers }`, sorted by target. `losers` holds every candidate whose value differs from the winner's, newest `(at, replica, rev)` first. A `Deleted` candidate is listed like any other. |
+| `Engine::restore(target, loser)` | Records a local revision with the loser's value (and, for a file, its modification time) that observes every candidate, with `at = clamp_at(now, newest candidate at, now)`. Fails when `loser` is not a current candidate of `target`. |
+| `Engine::dismiss(target)` | Records a local revision with the winner's value that observes every candidate. |
+
+Restore and dismiss record nothing when the target is no longer in conflict,
+so a repeated request is harmless. Neither touches the workspace: the revision
+goes through the outbox like any capture, resolve then sees a single candidate,
+and materialize writes its value on every replica, fetching a restored blob
+only now (lazy fetch). Unlike a capture, the disk value and the shown set stay
+as they were until materialize writes or finds the value. A restored blob that
+a placed revision already carries is marked remote, so publishing the restore
+never waits to upload it.
+
+The ledger finds conflicted targets with one grouped query over `candidates`
+and reads the candidates of those targets only.
+
 ## Running the tests
 
 | Purpose | Command |

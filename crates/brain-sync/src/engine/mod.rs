@@ -20,10 +20,11 @@ use anyhow::{Context, bail};
 use crate::capture::{self, DeleteGuard, Policy, Scope};
 use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
+use crate::conflicts::{self, Conflict};
 use crate::discover::Discoverer;
 use crate::ledger::{Ledger, PendingKind, PendingRow};
 use crate::materialize::{self, Materializer};
-use crate::model::{RelPath, WorkspaceId};
+use crate::model::{RelPath, RevisionId, Target, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
 use crate::testing::Hooks;
@@ -169,6 +170,27 @@ impl Engine {
     /// Every problem the engine reports per path, for status.
     pub fn pending(&self) -> anyhow::Result<Vec<PendingRow>> {
         self.ledger.pending()
+    }
+
+    /// Every open conflict: each target whose candidates hold two or more
+    /// distinct values, sorted by target.
+    pub fn conflicts(&self) -> anyhow::Result<Vec<Conflict>> {
+        conflicts::list(&self.ledger)
+    }
+
+    /// Makes the candidate `loser` of `target` current again: records a
+    /// local revision with its value that observes every candidate. Refuses
+    /// a revision that is not a current candidate.
+    pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> anyhow::Result<()> {
+        let now = self.clock.now_ms();
+        conflicts::choose(&mut self.ledger, &self.actor, now, target, Some(loser))
+    }
+
+    /// Keeps the winner of `target`: records a local revision with its value
+    /// that observes every candidate.
+    pub fn dismiss(&mut self, target: &Target) -> anyhow::Result<()> {
+        let now = self.clock.now_ms();
+        conflicts::choose(&mut self.ledger, &self.actor, now, target, None)
     }
 
     /// Cancels every running transfer job. A later step starts what is

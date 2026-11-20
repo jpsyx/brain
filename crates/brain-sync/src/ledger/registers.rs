@@ -211,11 +211,17 @@ pub(super) fn record_local_in(
             params![key, revision.id],
         )?;
     }
+    append_outbox(conn, revision.id)?;
+    Ok(true)
+}
+
+/// Appends a local revision to the outbox, inside the caller's transaction.
+pub(super) fn append_outbox(conn: &Connection, rev: RevisionId) -> anyhow::Result<()> {
     let ord: u64 = get_meta(conn, "next_ord")?.unwrap_or_default().parse()?;
     conn.execute(
         "INSERT INTO outbox (rev, ord) VALUES (?1, ?2)",
-        params![revision.id, super::sql::signed(ord)?],
+        params![rev, super::sql::signed(ord)?],
     )?;
     set_meta(conn, "next_ord", &(ord + 1).to_string())?;
-    Ok(true)
+    Ok(())
 }

@@ -4,6 +4,7 @@
 mod capture;
 pub mod clock;
 pub mod config;
+pub mod conflicts;
 mod discover;
 pub mod engine;
 pub mod layout;
@@ -20,6 +21,7 @@ mod transfer;
 
 pub use clock::{Clock, SystemClock};
 pub use config::EngineConfig;
+pub use conflicts::Conflict;
 pub use engine::{Capture, Engine, StepReport, TransferProgress, Work};
 pub use ledger::Ledger;
 pub use register::{Candidate, clamp_at, conflicted, winner};

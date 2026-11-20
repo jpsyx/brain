@@ -6,6 +6,7 @@
 
 mod applies;
 mod blobs;
+mod choices;
 mod cursors;
 mod discover;
 mod entries;
