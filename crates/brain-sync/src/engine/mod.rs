@@ -201,6 +201,11 @@ impl Engine {
             hooks: &mut self.hooks,
             actor: &self.actor,
         };
+        // Installs a failed step left half done are settled before capture
+        // looks at their paths.
+        if !ctx.ledger.applies()?.is_empty() {
+            materialize::recover(&mut ctx)?;
+        }
         let ready = if remote_work {
             self.store.poll(&ctx, self.workspace)?
         } else {

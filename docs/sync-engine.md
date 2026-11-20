@@ -144,7 +144,7 @@ Version 2 (M2.1) adds:
 | Table | Holds |
 | --- | --- |
 | `pending` | Problems the engine reports instead of failing, keyed by `(path, kind)` with a detail and `since`, the time the problem was first reported. See "Pending rows". |
-| `applies` | The journal of in-flight file replacements, used by the guarded exchange of M2.4 |
+| `applies` | The journal of in-flight file replacements, used by the guarded exchange of M2.4. Version 3 adds the step-2 fingerprint (`prior_size`, `prior_mtime_ns`, `prior_inode`, `prior_sha256`) |
 
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
@@ -371,9 +371,10 @@ For a `File` target whose winner differs from `disk`:
    the modification time `mtime_ms`, and flushed with `sync_all`. Its stat is
    the entry the path gets. A deletion has no install file.
 4. **Journal.** An `applies` row is committed: the path, the revision, the
-   install path, and the install file's inode, state `prepared`. A deletion
-   records `<staging>/displaced/<uuid>` and the target's inode, state
-   `removing`.
+   install path, the install file's inode, state `prepared`, and the path's
+   entry as step 2 found it (its fingerprint; none when the path was absent).
+   A deletion records `<staging>/displaced/<uuid>` and the target's inode,
+   state `removing`.
 5. **Swap.** A present target is exchanged with the install file
    (`EXCHANGE`). An absent one receives it with `NOREPLACE`. A deletion moves
    the target to its displaced path with `NOREPLACE`. `NOTSUP`, `OPNOTSUPP`,
@@ -383,8 +384,9 @@ For a `File` target whose winner differs from `disk`:
    vanished) hints the path and cleans up the same way. Any other error cleans
    up and is an `unreadable` row.
 6. **Check what was displaced.** The file the swap moved out (now at the
-   install or displaced path) is compared with the entry by size, mtime and
-   inode. When it differs, an editor wrote between steps 2 and 5: it is staged
+   install or displaced path) is compared with the journaled step-2
+   fingerprint by size, mtime and inode, never with the `entries` row of the
+   moment, which a capture may have changed since. When it differs, an editor wrote between steps 2 and 5: it is staged
    as a blob and becomes a local revision observing `shown`, with `at` from
    its modification time. Both versions are then candidates, and the newer
    one wins. A directory or link swapped out this way is put back where it
@@ -397,15 +399,16 @@ For a `File` target whose winner differs from `disk`:
    Then the displaced file is unlinked, a deletion's empty parent directories
    are removed up to the root, and the path counts as applied.
 
-**Recovery.** When the engine opens, and before a materialize pass that finds
-rows left by a failed step, each `applies` row is resolved from where its
-inode is:
+**Recovery.** When the engine opens, and at the start of a step that finds
+rows a failed step left (before capture looks at their paths), each
+`applies` row is resolved from what its install path holds. Only the
+engine's own rename puts anything there, and only the swap takes the
+prepared file away:
 
 | Found | Action |
 | --- | --- |
-| `prepared`: the install path holds the recorded inode. `removing`: the target does. | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
-| `prepared`: the target holds the recorded inode. `removing`: the displaced path does. | The swap happened. Run steps 6 and 7. The entry is rebuilt from the revision's size and mtime and the recorded inode. |
-| Neither | The target changed after the swap. A file at the install or displaced path is kept as a local revision when it differs from the entry, then removed. The row is removed. The reconcile scan captures the target. |
+| `prepared`: the install path holds the recorded inode. `removing`: the displaced path is empty. | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
+| Anything else | The swap happened. Run steps 6 and 7, judging the displaced file (if any) by the journaled fingerprint. The entry is rebuilt from the revision's size and mtime and the recorded inode; if the target changed after the swap, the entry no longer matches and capture records the change as an edit made after the install. |
 
 A row whose recovery fails stays, and its path gets an `unreadable` row. At
 open, files in `install/` and `displaced/` that no row names are left over

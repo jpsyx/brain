@@ -557,6 +557,12 @@ CREATE TABLE applies (          -- journal of in-flight file replacements
 ) WITHOUT ROWID;
 -- state: prepared (install is the install file) | removing (a deletion: install is
 --        <staging>/displaced/<uuid>, inode the target's)
+-- M2 schema step 3: the path's entry when the install revalidated it (step 2), NULL when
+-- absent. Step 6 judges the displaced file by it, never by today's `entries` row.
+ALTER TABLE applies ADD COLUMN prior_size INTEGER;
+ALTER TABLE applies ADD COLUMN prior_mtime_ns INTEGER;
+ALTER TABLE applies ADD COLUMN prior_inode INTEGER;
+ALTER TABLE applies ADD COLUMN prior_sha256 BLOB;
 
 -- M4
 CREATE TABLE requests (

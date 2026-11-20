@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use brain_sync::ledger::{PendingKind, PendingRow};
 use brain_sync::testing::{CrashPoint, Crashed, Hooks, MemoryRemote, PathHook, file};
 use brain_sync::{StepReport, Value, layout};
-use support::replica::{Replica, T0, workspace};
+use support::replica::{NOW_MS, Replica, T0, workspace};
 use support::scenarios::candidates;
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
@@ -372,4 +372,102 @@ fn a_directory_that_takes_the_files_place_before_the_swap_is_put_back() {
     assert_eq!(b.read("a.md/inner.md").as_deref(), Some("inner\n"));
     assert!(staged(&b, "install").is_empty());
     assert_eq!(journal(&b), 0);
+}
+
+/// Replaces `path` the way an editor's atomic save does: a new file renamed
+/// over it.
+fn atomic_save(path: &Path, content: &str, mtime_ms: i64) {
+    let temp = path.with_extension("saving");
+    save(&temp, content, mtime_ms);
+    fs::rename(&temp, path).expect("rename the save into place");
+}
+
+#[test]
+fn a_swap_left_unsettled_in_process_does_not_revert_the_install() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = incoming_edit(&remote);
+    b.engine.set_test_hooks(crash_at(CrashPoint::AfterSwap));
+    assert_crashed(b.try_sync(), CrashPoint::AfterSwap);
+    // No reopen: the next step's capture sees the installed file first.
+    b.sync();
+    a.sync();
+    b.sync();
+    for replica in [&a, &b] {
+        assert_eq!(replica.read("a.md").as_deref(), Some("new\n"));
+        assert_eq!(candidates(replica, "a.md"), 1);
+    }
+    assert_eq!(journal(&b), 0);
+}
+
+#[test]
+fn a_save_after_an_unsettled_swap_is_kept() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = incoming_edit(&remote);
+    b.engine.set_test_hooks(crash_at(CrashPoint::AfterSwap));
+    assert_crashed(b.try_sync(), CrashPoint::AfterSwap);
+    atomic_save(&b.root().join("a.md"), "saved after\n", T0 + 5_000);
+    b.sync();
+    a.sync();
+    b.sync();
+    for replica in [&a, &b] {
+        assert_eq!(replica.read("a.md").as_deref(), Some("saved after\n"));
+        // Recovery settles the install before capture, so the save observes
+        // it: no conflict between the two.
+        assert_eq!(candidates(replica, "a.md"), 1);
+    }
+    assert_eq!(journal(&b), 0);
+}
+
+#[test]
+fn a_recovery_that_fails_once_judges_the_displaced_file_by_its_journaled_fingerprint() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = incoming_edit(&remote);
+    b.engine.set_test_hooks(crash_at(CrashPoint::AfterSwap));
+    assert_crashed(b.try_sync(), CrashPoint::AfterSwap);
+    // Recovery cannot look into the install directory, so capture sees the
+    // installed file first and adopts it.
+    let install = b.dir.path().join("staging").join("install");
+    fs::set_permissions(&install, fs::Permissions::from_mode(0o000)).expect("lock install/");
+    b.sync();
+    fs::set_permissions(&install, fs::Permissions::from_mode(0o755)).expect("unlock install/");
+    assert_eq!(journal(&b), 1);
+    b.sync();
+    a.sync();
+    b.sync();
+    for replica in [&a, &b] {
+        assert_eq!(replica.read("a.md").as_deref(), Some("new\n"));
+        assert_eq!(candidates(replica, "a.md"), 1);
+    }
+    assert_eq!(journal(&b), 0);
+    assert!(staged(&b, "install").is_empty());
+}
+
+#[test]
+fn a_save_moved_aside_by_an_interrupted_deletion_wins_after_reopen() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    a.write("gone.md", "bye\n", T0);
+    a.sync();
+    b.sync();
+    a.delete("gone.md");
+    a.sync();
+    // The save is newer than A's deletion, which is stamped at A's `now`.
+    b.clock.advance(60_000);
+    b.engine.set_test_hooks(Hooks {
+        crash_at: Some(CrashPoint::AfterSwap),
+        after_revalidate: Some(once(|path| atomic_save(path, "kept\n", NOW_MS + 10_000))),
+        ..Hooks::default()
+    });
+    assert_crashed(b.try_sync(), CrashPoint::AfterSwap);
+    assert_eq!(b.read("gone.md"), None);
+
+    b.reopen(Box::new(remote));
+    b.sync();
+    a.sync();
+    b.sync();
+    for replica in [&a, &b] {
+        assert_eq!(replica.read("gone.md").as_deref(), Some("kept\n"));
+    }
+    assert!(staged(&b, "displaced").is_empty());
 }

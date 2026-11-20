@@ -150,23 +150,22 @@ M2.1 adds `Hooks` with `after_clone` (and `pub type PathHook = Box<dyn FnMut(&Pa
 1. If the path is protected (a hook that returns false until M5.8), record `protected` in `pending` and stop.
 2. Revalidate: the path's `lstat` must match `entries`, or the path must be absent when `entries` has no row. Otherwise hint the path and stop. Capture goes first.
 3. Prepare the install file: clone the staged blob to `<staging>/install/<uuid>`, set its modification time from `mtime_ms`, and `sync_all` it. For a `Deleted` winner there is no install file.
-4. Journal: insert the `applies` row with the path, the revision, the install path, the install file's inode, and state `prepared`. Commit.
+4. Journal: insert the `applies` row with the path, the revision, the install path, the install file's inode, state `prepared`, and the step-2 fingerprint (the path's entry, or none when absent; schema step 3). Commit.
 5. Swap, with `rustix::fs::renameat_with`:
    - target exists: `EXCHANGE` between the install file and the target;
    - target absent: `NOREPLACE` from the install file to the target, after creating parent directories;
    - `Deleted` winner: `NOREPLACE` from the target to `<staging>/displaced/<uuid>`.
 
    A "not supported" error records `no_exchange` in `pending`, removes the install file and the journal row, and stops. `EXIST` on a `NOREPLACE` means a file appeared, and `NOENT` that the target vanished: hint the path, clean up, stop. There is no fallback to a plain rename over the target.
-6. Check what was displaced: its `lstat` must match the fingerprint from step 2 (size, mtime and inode, as in `entries`; a rename changes ctime). If it does not, an editor wrote between steps 2 and 5. Stage the displaced file as a blob and build a local mutation that observes `shown`, with `at` from its modification time. Both versions are now candidates. A directory or link displaced this way is swapped back and the install abandoned.
+6. Check what was displaced: its `lstat` must match the journaled fingerprint from step 2 (size, mtime and inode; a rename changes ctime), never the `entries` row of the moment, which a capture may have changed since. If it does not, an editor wrote between steps 2 and 5. Stage the displaced file as a blob and build a local mutation that observes `shown`, with `at` from its modification time. Both versions are now candidates. A directory or link displaced this way is swapped back and the install abandoned.
 7. `sync_all` the target's parent directory and the staging directory. In one transaction: record the displaced edit's revision (if any), update `entries`, set `disk` and `shown` per contract 5.3 except that the displaced edit is left out of `shown`, delete the journal row, and clear dirty unless an edit was displaced (resolve then installs the newer version). Then unlink the displaced file. Report the path as applied.
 
-**Recovery at open**, and before a materialize pass that finds rows a failed step left. For each `applies` row (a `removing` row swaps the roles of the two paths):
+**Recovery at open**, and at the start of a step that finds rows a failed step left, before capture looks at their paths. Only the engine's own rename puts anything at a row's install path, and only the swap takes the prepared file away, so each `applies` row is resolved from what its install path holds:
 
 | Found | Action |
 | --- | --- |
-| The install path holds the recorded inode (`removing`: the target does) | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
-| The target holds the recorded inode (`removing`: the displaced path does) | The swap happened. Run steps 6 and 7. |
-| Neither | The target changed after the swap. If a displaced file exists, treat it as in step 6 when its fingerprint differs from `entries`, otherwise remove it. Remove the row. The reconcile scan captures the target. |
+| `prepared`: the install path holds the recorded inode. `removing`: the displaced path is empty. | The swap did not happen. Remove the install file and the row. The target is still dirty and is retried. |
+| Anything else | The swap happened. Run steps 6 and 7, judging the displaced file by the journaled fingerprint. If the target changed after the swap, the rebuilt entry no longer matches it and capture records the change as an edit made after the install. |
 
 A row whose recovery fails stays and gets an `unreadable` row. At open, files in `install/` and `displaced/` that no row names are removed.
 
@@ -187,6 +186,10 @@ A row whose recovery fails stays and gets an `unreadable` row. At open, files in
 | `a_filesystem_without_exchange_defers_and_never_overwrites` | `swap_unsupported`: the target keeps its bytes, one `no_exchange` row |
 | `exchange_swaps_two_files_on_this_filesystem` | A direct test of the `renameat_with` wrapper on the temp directory. It proves the dependency works on APFS. A unit test in `materialize/exchange.rs`, since the wrapper is crate-private. |
 | `a_failed_install_is_pending_and_earlier_installs_are_reported` | One target whose directory is read-only: an `unreadable` row, no leftover install file or journal row, and the other target is applied and reported. Fixes the M1 limit. |
+| `a_swap_left_unsettled_in_process_does_not_revert_the_install` | Crash at `AfterSwap`, no reopen: the next step keeps the new bytes, one candidate on both replicas |
+| `a_save_after_an_unsettled_swap_is_kept` | Same, then an atomic save: the save wins everywhere and observes the install (one candidate) |
+| `a_recovery_that_fails_once_judges_the_displaced_file_by_its_journaled_fingerprint` | Recovery fails once (`install/` unreadable) and capture adopts the new file first: the old bytes are not recorded as an edit |
+| `a_save_moved_aside_by_an_interrupted_deletion_wins_after_reopen` | A save between the deletion's `lstat` and its swap, crash at `AfterSwap`, reopen: the newer save is reinstalled everywhere |
 | `a_directory_that_takes_the_files_place_before_the_swap_is_put_back` | `after_revalidate` replaces the target with a directory: it is swapped back, nothing is left in staging |
 
 **Docs:** add "Installing a file" to `docs/sync-engine.md` with the seven steps and the recovery table.

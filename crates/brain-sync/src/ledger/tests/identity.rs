@@ -51,7 +51,7 @@ fn open_creates_the_schema_and_a_stable_identity() {
         tables,
         expected.iter().map(|&name| name.to_owned()).collect()
     );
-    assert_eq!(meta(&ledger, "schema_version").as_deref(), Some("2"));
+    assert_eq!(meta(&ledger, "schema_version").as_deref(), Some("3"));
     assert_eq!(meta(&ledger, "next_seq").as_deref(), Some("1"));
     assert_eq!(meta(&ledger, "next_ord").as_deref(), Some("1"));
     assert_eq!(meta(&ledger, "hardware").as_deref(), Some(HARDWARE));

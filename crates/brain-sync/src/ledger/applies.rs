@@ -54,6 +54,9 @@ pub struct Apply {
     pub state: ApplyState,
     /// When the row was written, ms since the epoch.
     pub started: i64,
+    /// The path's entry when the install revalidated it (step 2): what a
+    /// displaced file must match to not be an edit. `None`: it was absent.
+    pub prior: Option<Entry>,
 }
 
 impl Ledger {
@@ -64,17 +67,23 @@ impl Ledger {
             .install
             .to_str()
             .context("the install path is not UTF-8")?;
+        let prior = apply.prior.as_ref();
         self.conn
             .execute(
-                "INSERT INTO applies (path, rev, install, inode, state, started)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO applies (path, rev, install, inode, state, started,
+                   prior_size, prior_mtime_ns, prior_inode, prior_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     apply.path.as_str(),
                     apply.rev,
                     install,
                     signed(apply.inode)?,
                     apply.state.as_str(),
-                    apply.started
+                    apply.started,
+                    prior.map(|entry| signed(entry.size)).transpose()?,
+                    prior.map(|entry| entry.mtime_ns),
+                    prior.map(|entry| signed(entry.inode)).transpose()?,
+                    prior.map(|entry| entry.sha256),
                 ],
             )
             .with_context(|| format!("journaling the install of {}", apply.path))?;
@@ -84,9 +93,20 @@ impl Ledger {
     /// Every journaled replacement, by path.
     pub fn applies(&self) -> anyhow::Result<Vec<Apply>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT path, rev, install, inode, state, started FROM applies ORDER BY path",
+            "SELECT path, rev, install, inode, state, started,
+               prior_size, prior_mtime_ns, prior_inode, prior_sha256
+             FROM applies ORDER BY path",
         )?;
         let rows = statement.query_map([], |row| {
+            let prior = match (row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?) {
+                (Some(size), Some(mtime_ns), Some(inode), Some(sha256)) => Some(Entry {
+                    size: unsigned(size)?,
+                    mtime_ns,
+                    inode: unsigned(inode)?,
+                    sha256,
+                }),
+                _ => None,
+            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, RevisionId>(1)?,
@@ -94,11 +114,12 @@ impl Ledger {
                 unsigned(row.get(3)?)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, i64>(5)?,
+                prior,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (path, rev, install, inode, state, started) = row?;
+            let (path, rev, install, inode, state, started, prior) = row?;
             out.push(Apply {
                 path: RelPath::new(&path)?,
                 rev,
@@ -108,26 +129,16 @@ impl Ledger {
                     format!("the apply journal has an unknown state {state:?}")
                 })?,
                 started,
+                prior,
             });
         }
         Ok(out)
     }
 
-    /// Removes the journal row of `path`: its swap did not happen, or what
-    /// it did is left for capture. A `displaced` edit is recorded as a local
-    /// revision in the same transaction.
-    pub fn drop_apply(
-        &mut self,
-        path: &RelPath,
-        displaced: Option<&Revision>,
-    ) -> anyhow::Result<()> {
-        let replica = self.replica;
-        let tx = self.write()?;
-        if let Some(revision) = displaced {
-            record_local_in(&tx, replica, revision)?;
-        }
-        tx.execute("DELETE FROM applies WHERE path = ?1", [path.as_str()])?;
-        tx.commit()?;
+    /// Removes the journal row of `path`: its swap did not happen.
+    pub fn drop_apply(&mut self, path: &RelPath) -> anyhow::Result<()> {
+        self.conn
+            .execute("DELETE FROM applies WHERE path = ?1", [path.as_str()])?;
         Ok(())
     }
 

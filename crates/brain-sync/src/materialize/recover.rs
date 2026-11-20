@@ -1,6 +1,7 @@
 //! Recovery of interrupted installs (plan unit M2.4): each apply journal row
-//! is finished or undone from where its inode is found. Runs when the
-//! engine opens, and before a pump that finds rows left by a failed step.
+//! is finished or undone from what its install path holds. Runs when the
+//! engine opens, and at the start of a step that finds rows a failed step
+//! left, before capture looks at their paths.
 //! At open, files in the install and displaced directories that no row
 //! names are leftovers and are removed.
 
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 
 use super::install::{abandon, settle};
-use crate::capture::{displaced, lstat};
+use crate::capture::lstat;
 use crate::engine::Ctx;
 use crate::ledger::{Apply, ApplyState, Entry, PendingKind};
 use crate::model::Value;
@@ -68,39 +69,18 @@ fn recover_one(ctx: &mut Ctx<'_>, apply: &Apply) -> anyhow::Result<()> {
             apply.install.display()
         );
     }
-    let at_install = inode(&apply.install)? == Some(apply.inode);
-    let at_target = inode(&apply.path.under(&ctx.paths.root))? == Some(apply.inode);
-    let (swapped, unswapped) = match apply.state {
-        ApplyState::Prepared => (at_target, at_install),
-        ApplyState::Removing => (at_install, at_target),
+    // Only this engine's rename puts anything at the install path, and only
+    // the swap takes the prepared file away from it.
+    let swapped = match apply.state {
+        ApplyState::Prepared => inode(&apply.install)? != Some(apply.inode),
+        ApplyState::Removing => lstat(&apply.install)?.is_some(),
     };
-    if unswapped {
+    if !swapped {
         return abandon(ctx, apply);
     }
-    if swapped {
-        let (value, entry) = installed(ctx, apply)?;
-        settle(ctx, apply, &value, entry.as_ref())?;
-        return Ok(());
-    }
-    // Neither: the target changed after the swap. What was displaced is kept
-    // when it is an edit, and capture finds the target.
-    if lstat(&apply.install)?.is_some_and(|meta| !meta.is_file()) {
-        bail!(
-            "{} is not a regular file; move it back to {} by hand",
-            apply.install.display(),
-            apply.path
-        );
-    }
-    let known = ctx.ledger.entry(&apply.path)?;
-    let edit = displaced(
-        ctx,
-        &apply.path,
-        &apply.install,
-        known.as_ref(),
-        &Value::Deleted,
-    )?;
-    ctx.ledger.drop_apply(&apply.path, edit.as_ref())?;
-    remove_if_present(&apply.install)
+    let (value, entry) = installed(ctx, apply)?;
+    settle(ctx, apply, &value, entry.as_ref())?;
+    Ok(())
 }
 
 /// The value a swapped row installed, and the entry describing the file it

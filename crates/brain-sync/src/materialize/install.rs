@@ -76,6 +76,11 @@ fn replace(
         inode: entry.inode,
         state: ApplyState::Prepared,
         started: ctx.clock.now_ms(),
+        prior: if present {
+            ctx.ledger.entry(&plan.path)?
+        } else {
+            None
+        },
     };
     journal(ctx, &apply)?;
     let unsupported = before_swap(ctx, &apply.path);
@@ -105,6 +110,7 @@ fn remove(ctx: &mut Ctx<'_>, plan: &Plan) -> anyhow::Result<Outcome> {
         inode: Stat::of(&meta).inode,
         state: ApplyState::Removing,
         started: ctx.clock.now_ms(),
+        prior: ctx.ledger.entry(&plan.path)?,
     };
     journal(ctx, &apply)?;
     let unsupported = before_swap(ctx, &apply.path);
@@ -175,9 +181,10 @@ fn swapped(
     Ok(outcome)
 }
 
-/// Steps 6 and 7, after a swap: an edit found in the displaced file becomes
-/// a local revision, the directories are flushed, the ledger commits, and
-/// then the displaced file is unlinked. Recovery runs this too.
+/// Steps 6 and 7, after a swap: a displaced file that differs from the
+/// journaled step-2 fingerprint becomes a local revision, the directories
+/// are flushed, the ledger commits, and then the displaced file is
+/// unlinked. Recovery runs this too.
 pub(super) fn settle(
     ctx: &mut Ctx<'_>,
     apply: &Apply,
@@ -188,8 +195,13 @@ pub(super) fn settle(
         put_back(ctx, apply)?;
         return Ok(Outcome::Hint);
     }
-    let known = ctx.ledger.entry(&apply.path)?;
-    let edit = displaced(ctx, &apply.path, &apply.install, known.as_ref(), value)?;
+    let edit = displaced(
+        ctx,
+        &apply.path,
+        &apply.install,
+        apply.prior.as_ref(),
+        value,
+    )?;
     if let Some((parent, _)) = open_parent(&ctx.paths.root, &apply.path, false)? {
         sync_dir(&parent)?;
     }
@@ -212,7 +224,7 @@ pub(super) fn abandon(ctx: &mut Ctx<'_>, apply: &Apply) -> anyhow::Result<()> {
     if apply.state == ApplyState::Prepared {
         remove_if_present(&apply.install)?;
     }
-    ctx.ledger.drop_apply(&apply.path, None)
+    ctx.ledger.drop_apply(&apply.path)
 }
 
 /// A directory or link was swapped out of the path in the instant after

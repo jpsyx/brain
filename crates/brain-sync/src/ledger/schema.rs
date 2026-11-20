@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 2] = [m1, m2];
+const STEPS: [Step; 3] = [m1, m2, m3];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -123,5 +123,17 @@ fn m2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
            inode INTEGER NOT NULL,
            state TEXT NOT NULL, started INTEGER NOT NULL
          ) WITHOUT ROWID;",
+    )
+}
+
+/// M2.4: the fingerprint the path had when an install revalidated it, so the
+/// file a swap displaced is judged against it and not against an `entries`
+/// row a later capture may have changed. NULL when the path was absent.
+fn m3(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE applies ADD COLUMN prior_size INTEGER;
+         ALTER TABLE applies ADD COLUMN prior_mtime_ns INTEGER;
+         ALTER TABLE applies ADD COLUMN prior_inode INTEGER;
+         ALTER TABLE applies ADD COLUMN prior_sha256 BLOB;",
     )
 }

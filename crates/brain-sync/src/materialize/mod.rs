@@ -75,9 +75,6 @@ impl Materializer {
         if !install {
             return Ok(done);
         }
-        if !ctx.ledger.applies()?.is_empty() {
-            recover(ctx)?;
-        }
         let now = ctx.clock.now_ms();
         let mut names = cases::Listings::default();
         for plan in plans {
