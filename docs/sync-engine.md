@@ -1235,6 +1235,26 @@ daemon that holds the socket before it answers (see the plan's Backlog). It
 has no watcher and no signal handler: `SIGTERM` ends it the default way, and
 the next daemon start replaces the daemon it leaves.
 
+**Idle CPU** (M4 gate, budget under 0.5 percent). Measured on 2026-11-20 on
+an Apple M4 Max (16 cores, macOS 26.3.1) with rclone v1.76.0: the release
+`engine` example in `--runner` mode on 10,000 small files in 200 directories,
+with a local-directory remote. The first pass published everything in about
+7 s; once `status.phase` read `idle` and 20 s more had passed, `ps -o %cpu=`
+was sampled every 5 s for 60 s (13 samples) on the runner and on its rclone
+daemon child, and `ps -o time=` was read before and after. A `frontends` row
+refreshed every 10 s, as `hold_open` does, kept the 60 s idle exit from
+ending the runner. The window fell within two minutes of the first pass, so
+the scheduler was in its 5 s poll band, the busiest idle state.
+
+| Process | `%cpu` mean | `%cpu` max | CPU time over 60 s | Share |
+| --- | ---: | ---: | ---: | ---: |
+| Runner | 0.02 | 0.2 | 0.06 s | 0.10 % |
+| rclone daemon | 0.02 | 0.2 | 0.02 s | 0.03 % |
+
+Together 0.08 s of CPU in 60 s, 0.13 percent: within budget. macOS `%cpu`
+is a decayed average, so the CPU-time share is the trustworthy figure; its
+resolution is 10 ms.
+
 ## Watcher
 
 Code: `src/sync/v2/watch.rs`, tests in `src/sync/v2/watch/tests.rs`. Plan
