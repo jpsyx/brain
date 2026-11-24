@@ -57,9 +57,13 @@ pub(super) fn run_with(
     if duration.as_secs() == 0 || duration.as_secs() > super::duration::MAX_SECONDS {
         bail!("Expiration must be between 1 second and 7 days");
     }
-    progress("Checking the workspace sync lock");
-    let _guard = crate::sync::lock::try_acquire(&workspace.paths().sync_lock())
-        .context("A sync or share is already running, or the sync lock could not be acquired; try again after it finishes")?;
+    let _guard = if crate::sync::v2::quiet::needs_quiet_for(config) {
+        progress("Checking the workspace sync lock");
+        Some(crate::sync::lock::try_acquire(&workspace.paths().sync_lock())
+            .context("A sync or share is already running, or the sync lock could not be acquired; try again after it finishes")?)
+    } else {
+        None
+    };
     crate::migration::require_no_active_rollout(workspace.paths())?;
     let native = crate::sync::remote::build_remote(config);
     progress("Verifying the selected workspace's remote identity");

@@ -54,6 +54,7 @@ pub(crate) struct Ctx<'a> {
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
+type SettledCallback = Box<dyn FnMut() + Send>;
 
 /// One workspace's sync engine on one machine.
 pub struct Engine {
@@ -76,6 +77,7 @@ pub struct Engine {
     discoverer: Discoverer,
     materializer: Materializer,
     on_applied: Option<AppliedCallback>,
+    on_settled: Option<SettledCallback>,
     /// A repair `request_repair` asked for (M5.2).
     repair: Option<Repair>,
     hooks: Hooks,
@@ -141,6 +143,7 @@ impl Engine {
             discoverer: Discoverer::default(),
             materializer: Materializer::default(),
             on_applied: None,
+            on_settled: None,
             repair: None,
             hooks: Hooks::default(),
             transfers: Transfers::new(config.large_threshold),
@@ -233,6 +236,12 @@ impl Engine {
     /// Called once per step with every path that step installed or removed.
     pub fn on_applied(&mut self, callback: AppliedCallback) {
         self.on_applied = Some(callback);
+    }
+
+    /// Called after every step that settled, after that step's
+    /// `on_applied` (M5.6: Brain's applied-path hooks run once per pass).
+    pub fn on_settled(&mut self, callback: SettledCallback) {
+        self.on_settled = Some(callback);
     }
 
     /// One pass. Starts and polls transfer jobs. Never waits for one.
@@ -367,6 +376,11 @@ impl Engine {
             && publish_done
             && discover_done
             && materialize_done;
+        if report.settled {
+            if let Some(callback) = self.on_settled.as_mut() {
+                callback();
+            }
+        }
         Ok(report)
     }
 }

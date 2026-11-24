@@ -819,6 +819,8 @@ impl Engine {
     /// first pass only. For tests, the example binary and foreground commands.
     pub fn run_until_settled(&mut self, work: &Work, timeout: Duration) -> Result<StepReport>;
     pub fn on_applied(&mut self, callback: Box<dyn FnMut(&[RelPath]) + Send>);
+    pub fn on_settled(&mut self, callback: Box<dyn FnMut() + Send>);       // M5.6: after each settled
+                                        // step, after its on_applied; Brain's hooks run once per pass
     pub fn pending(&self) -> Result<Vec<PendingRow>>;                         // M2
     pub fn shutdown(&mut self);                                               // M2: cancel running jobs
     pub fn conflicts(&self) -> Result<Vec<Conflict>>;                         // M3

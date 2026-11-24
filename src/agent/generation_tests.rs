@@ -277,6 +277,8 @@ fn all_frontends_use_one_prepared_generation_across_concurrent_publication() {
 
 #[path = "generation_tests/catalog.rs"]
 mod catalog;
+#[path = "generation_tests/quiet.rs"]
+mod quiet;
 
 #[test]
 fn launch_refuses_durable_receiving_state() {

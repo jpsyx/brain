@@ -360,3 +360,4 @@ fn unrestricted_triage_launch_does_not_parse_malformed_machine_capabilities() {
 }
 
 mod configured;
+mod quiet;

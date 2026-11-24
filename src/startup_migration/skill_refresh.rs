@@ -119,12 +119,8 @@ fn refresh(
         &record.local_user_id,
         home,
     )?;
-    let identity = InstallIdentity::registered(
-        &record.root,
-        record.workspace_id,
-        workspace.paths().cache_dir(),
-    )
-    .context("validate workspace identity")?;
+    let identity = InstallIdentity::registered_record(record, workspace.paths().cache_dir())
+        .context("validate workspace identity")?;
     identity.prepare_cache()?;
     let _sync = identity.acquire_sync()?;
     ensure!(

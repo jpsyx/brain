@@ -1,8 +1,8 @@
 //! Capture one reconciled instruction and extension generation before frontend work.
 use super::{
-    install_transaction::{InstallIdentity, LockedInstall, package::ExtensionSnapshot},
+    install_transaction::{InstallIdentity, package::ExtensionSnapshot},
     receipt::WorkspaceStamp,
-    reconcile::{RefreshMode, synchronize_locked},
+    reconcile::{RefreshMode, acquire_for_launch, synchronize_locked},
 };
 use crate::workspace::WorkspaceContext;
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ pub(crate) struct PreparedWorkspaceGeneration {
 pub(crate) fn prepare_launch(workspace: &WorkspaceContext) -> Result<PreparedWorkspaceGeneration> {
     let identity = InstallIdentity::workspace(workspace)?;
     let _sync = identity.acquire_sync()?;
-    let mut locked = LockedInstall::acquire(&identity)?;
+    let mut locked = acquire_for_launch(&identity)?;
     synchronize_locked(
         &mut locked,
         &super::real_sources(workspace),
@@ -58,7 +58,7 @@ pub(crate) fn render_capabilities(
 ) -> Result<super::WorkspaceCapabilityReport> {
     let identity = InstallIdentity::workspace(workspace)?;
     let _sync = identity.acquire_sync()?;
-    let locked = LockedInstall::acquire(&identity)?;
+    let locked = acquire_for_launch(&identity)?;
     super::install::render_workspace_capabilities(
         &locked,
         actor.user_id(),

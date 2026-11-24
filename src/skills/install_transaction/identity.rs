@@ -14,10 +14,35 @@ pub(crate) struct InstallIdentity {
     pub(super) cache: PathBuf,
     pub(super) workspace_id: String,
     portable: bool,
+    /// The workspace's sync needs a quiet workspace (`sync::v2::quiet`):
+    /// only then do the sync questions below read the legacy lock and journal.
+    quiet: bool,
 }
+
+/// What [`InstallIdentity::acquire_sync`] holds.
+pub(crate) enum SyncHold {
+    /// The legacy workspace sync lock.
+    Legacy(#[allow(dead_code, reason = "held for its drop")] crate::sync::lock::Guard),
+    /// Nothing: the workspace's sync never needs it quiet.
+    Empty,
+}
+
 impl InstallIdentity {
+    /// Whether a legacy sync owns the workspace; never for a v2 workspace.
     pub(crate) fn sync_active(&self) -> Result<bool> {
+        if !self.quiet {
+            return Ok(false);
+        }
         Ok(crate::sync::lock::is_active(&self.sync_lock())?)
+    }
+    /// Whether the workspace's sync needs a quiet workspace.
+    pub(crate) const fn needs_quiet(&self) -> bool {
+        self.quiet
+    }
+    #[must_use]
+    pub(crate) const fn with_quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
     }
     fn sync_lock(&self) -> PathBuf {
         self.cache
@@ -26,9 +51,15 @@ impl InstallIdentity {
             .join("sync/sync.lock")
     }
     pub(crate) fn receive_phase(&self) -> Result<Option<crate::sync::journal::ReceivePhase>> {
+        if !self.quiet {
+            return Ok(None);
+        }
         crate::sync::journal::Journal::receive_phase(&self.receive_journal(), &self.workspace_id)
     }
     pub(crate) fn clear_receive(&self) -> Result<()> {
+        if !self.quiet {
+            return Ok(());
+        }
         crate::sync::journal::Journal::open(&self.receive_journal())?
             .clear_receive(&self.workspace_id)
     }
@@ -38,8 +69,13 @@ impl InstallIdentity {
             .expect("skills cache parent")
             .join("sync/journal.db")
     }
-    pub(crate) fn acquire_sync(&self) -> Result<crate::sync::lock::Guard> {
-        self.acquire_sync_observed(|| {})
+    /// The legacy workspace sync lock, or an empty hold for a workspace
+    /// whose sync never needs it quiet.
+    pub(crate) fn acquire_sync(&self) -> Result<SyncHold> {
+        if !self.quiet {
+            return Ok(SyncHold::Empty);
+        }
+        self.acquire_sync_observed(|| {}).map(SyncHold::Legacy)
     }
     fn acquire_sync_observed(&self, observed: impl FnOnce()) -> Result<crate::sync::lock::Guard> {
         self.validate()?;
@@ -105,11 +141,21 @@ impl InstallIdentity {
         Ok(identity)
     }
     pub(crate) fn workspace(workspace: &WorkspaceContext) -> Result<Self> {
-        Self::registered(
+        Ok(Self::registered(
             workspace.root(),
             workspace.id(),
             workspace.paths().cache_dir(),
-        )
+        )?
+        .with_quiet(crate::sync::v2::quiet::needs_quiet(workspace)))
+    }
+    /// [`Self::registered`] for a registry record, whose `sync` block says
+    /// whether the workspace needs quiet.
+    pub(crate) fn registered_record(
+        record: &crate::workspace::WorkspaceRecord,
+        cache: &Path,
+    ) -> Result<Self> {
+        Ok(Self::registered(&record.root, record.workspace_id, cache)?
+            .with_quiet(crate::sync::v2::quiet::needs_quiet_record(record)))
     }
     pub(crate) fn sandbox_with_cache(root: &Path, cache: &Path) -> Result<Self> {
         let root = fs::canonicalize(root)?;
@@ -136,6 +182,7 @@ impl InstallIdentity {
             cache: cache.join("skills-install"),
             workspace_id,
             portable: portable != snapshot::Snapshot::Absent,
+            quiet: true,
         })
     }
     pub(crate) fn sandbox(root: &Path) -> Result<Self> {
@@ -151,6 +198,7 @@ impl InstallIdentity {
         let paths = WorkspacePaths::new(&home, manifest.workspace_id());
         let store = crate::workspace::RegistryStore::real();
         let registry = crate::workspace::RegistryStore::load_readable(store.path())?;
+        let mut quiet = true;
         for record in registry.workspaces.values() {
             let same_root = record.root.canonicalize().ok().as_ref() == Some(&canonical);
             if same_root || record.workspace_id == manifest.workspace_id() {
@@ -158,9 +206,13 @@ impl InstallIdentity {
                     same_root && record.workspace_id == manifest.workspace_id(),
                     "sandbox workspace identity differs from registry"
                 );
+                quiet = crate::sync::v2::quiet::needs_quiet_record(record);
             }
         }
-        Self::registered(&canonical, manifest.workspace_id(), paths.cache_dir())
+        Ok(
+            Self::registered(&canonical, manifest.workspace_id(), paths.cache_dir())?
+                .with_quiet(quiet),
+        )
     }
 }
 

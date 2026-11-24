@@ -12,6 +12,8 @@ pub mod client;
 pub mod command;
 pub mod config;
 pub mod frontend;
+pub mod hooks;
+pub mod quiet;
 pub mod remote;
 pub mod runner;
 pub mod status;

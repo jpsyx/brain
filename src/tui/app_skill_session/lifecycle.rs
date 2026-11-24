@@ -229,15 +229,20 @@ impl App {
         self.brain.set_configured_skill_sessions(configured);
     }
 
+    /// Whether a legacy sync owns the workspace, so a queued skill session
+    /// waits. Never for a workspace whose sync needs no quiet.
+    fn legacy_sync_active(&self) -> bool {
+        let workspace = self.context.workspace();
+        crate::sync::v2::quiet::needs_quiet(workspace)
+            && crate::sync::lock::is_active(&workspace.paths().sync_lock()).unwrap_or(false)
+    }
+
     /// One event-loop tick of the skill-session auto-close. No-op with no tabs
     /// open. Closes a tab when its ephemeral session exits on its own, or when
     /// its run's completion signal arrives carrying that tab's one-time token (a
     /// signal for another tab, or a stale one from an earlier run, is ignored).
     pub(crate) fn tick_skill_sessions(&mut self) {
-        if self.brain.has_pending_skill_starts()
-            && !crate::sync::lock::is_active(&self.context.workspace().paths().sync_lock())
-                .unwrap_or(false)
-        {
+        if self.brain.has_pending_skill_starts() && !self.legacy_sync_active() {
             for spec in self.brain.take_pending_skill_starts() {
                 self.open_skill_session(&spec);
             }

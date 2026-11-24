@@ -150,3 +150,36 @@ fn active_sync_refuses_before_remote_work() {
     );
     assert!(backend.events.is_empty());
 }
+
+/// Plan unit M5.6: a share of a workspace on protocol 2 takes no sync lock,
+/// so the legacy lock held for the whole test refuses nothing.
+#[test]
+fn share_does_not_take_the_sync_lock() {
+    let (_tmp, workspace, mut cfg) = fixture();
+    cfg.protocol = Some(2);
+    let _legacy = crate::sync::v2::quiet::testing::hold_legacy_sync(&workspace);
+    let mut backend = TestBackend::default();
+    let mut progress = Vec::new();
+    run_with(
+        &workspace,
+        &cfg,
+        &workspace.root().join("resources/book/chapter.pdf"),
+        Duration::from_secs(3600),
+        &mut backend,
+        &mut |line| progress.push(line.to_owned()),
+    )
+    .expect("a share is never refused by a sync");
+    assert_eq!(
+        backend.events,
+        [
+            "verify",
+            "private bucket",
+            "upload resources/book/chapter.pdf",
+            "sign resources/book/chapter.pdf"
+        ]
+    );
+    assert!(
+        progress.iter().all(|line| !line.contains("lock")),
+        "{progress:?}"
+    );
+}

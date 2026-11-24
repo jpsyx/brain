@@ -1,5 +1,5 @@
 //! Bounded contention only for automatic compatibility, before any install work.
-use super::super::install_transaction::{InstallBusy, InstallIdentity, LockedInstall};
+use super::super::install_transaction::{InstallBusy, InstallIdentity, LockedInstall, SyncHold};
 use anyhow::{Context, Result};
 use std::time::{Duration, Instant};
 
@@ -42,22 +42,48 @@ pub(super) fn acquire(identity: &InstallIdentity) -> Result<LockedInstall> {
     })
 }
 
-pub(super) fn acquire_sync(identity: &InstallIdentity) -> Result<crate::sync::lock::Guard> {
+/// The same bounded wait, logged instead of printed: for an agent launch,
+/// which may run inside the TUI (plan clarification C20).
+pub(super) fn acquire_logged(identity: &InstallIdentity) -> Result<LockedInstall> {
+    let deadline = Instant::now()
+        .checked_add(WAIT)
+        .context("skill install wait deadline overflow")?;
+    acquire_until_with_notice(identity, deadline, Instant::now, std::thread::sleep, || {
+        crate::logging::log(format!(
+            "skills: waiting for another skill update of {} to finish",
+            identity.workspace_id()
+        ));
+    })
+}
+
+pub(super) fn acquire_sync(identity: &InstallIdentity) -> Result<SyncHold> {
     let deadline = Instant::now()
         .checked_add(WAIT)
         .context("skill sync wait deadline overflow")?;
+    wait_for_sync(identity, deadline, Instant::now, std::thread::sleep, || {
+        eprintln!(
+            "{}",
+            crate::theme::Theme::active()
+                .info("Waiting for another workspace sync to finish (up to 30 seconds).")
+        );
+    })
+}
+
+/// Waits for the legacy workspace sync lock until `deadline`. A workspace
+/// whose sync never needs it quiet gets an empty hold at once.
+fn wait_for_sync(
+    identity: &InstallIdentity,
+    deadline: Instant,
+    now: impl FnMut() -> Instant,
+    poll: impl FnMut(Duration),
+    notice: impl FnMut(),
+) -> Result<SyncHold> {
     wait_until(
         identity,
         deadline,
-        Instant::now,
-        std::thread::sleep,
-        || {
-            eprintln!(
-                "{}",
-                crate::theme::Theme::active()
-                    .info("Waiting for another workspace sync to finish (up to 30 seconds).")
-            );
-        },
+        now,
+        poll,
+        notice,
         || identity.acquire_sync(),
         |error| {
             error

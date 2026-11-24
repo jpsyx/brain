@@ -1804,7 +1804,38 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   skipped directory's own path such as `.git` is dropped too, and a watcher
   overflow records a `Reconcile` request), installs `SIGTERM` and `SIGINT`
   flags with `signal-hook`, and runs `brain_sync::runner::run`. It writes to
-  Brain's log and never to stdout.
+  Brain's log and never to stdout. It connects the engine's `on_applied` and
+  `on_settled` callbacks to `hooks.rs`.
+- `hooks.rs` (plan unit M5.6) is what Brain does about installed paths. The
+  callbacks only send to the hook's own thread, so the runner loop never
+  waits. The thread collects whether any applied path is a skill source (a
+  file under `.config/extensions/` or `.config/plugins/`, the directories
+  `skills::reconcile::sources` names), and when a step settles after one
+  was, it runs `skills::reconcile::after_receive` once, under the skills
+  install lock only. Nothing else runs there: the TUI reloads its tasks from
+  the status's `apply_generation`. The runner drops the hook after the loop
+  ends, which waits for a reconciliation already running.
+- `quiet.rs` (plan unit M5.6, design D10 and 4.12) is the one question the
+  rest of Brain may ask about sync and locks: `needs_quiet(workspace)` is
+  true only for a legacy workspace (`needs_quiet_record` and
+  `needs_quiet_for` ask the same of a registry record or a loaded `sync`
+  block). Every former user of the legacy workspace sync lock asks it first
+  and, for a v2 workspace, takes no lock, reads no receive journal and waits
+  for nothing. `InstallIdentity` carries the answer: its `acquire_sync`
+  returns `SyncHold::Empty`, and `sync_active`, `receive_phase` and
+  `clear_receive` answer "no", "none" and "done" without reading the legacy
+  files, so the skill installs, launches, startup refreshes and installer
+  refreshes built on it stop waiting with no edit of their own. An agent
+  launch (`skills::generation::prepare_launch` and `render_capabilities`,
+  through `reconcile::acquire_for_launch`) waits for a busy skills install
+  lock with the bounded wait, logged rather than printed, instead of
+  failing (clarification C20); a legacy workspace keeps the immediate
+  refusal. `startup_migration::receive` finds no interrupted receive to
+  recover, `share::workflow::run_with` takes no sync lock, and the TUI
+  starts a queued skill session at once. `tests/sync_never_blocks.rs` scans
+  `src/`: nothing outside `src/sync/` names the runner's election lock, and
+  only a fixed list of legacy call sites names the legacy lock; M8 empties
+  the list.
 - `frontend.rs`: `Lease::hold(workspace)` wraps the engine's
   `client::hold_open`, so the runner stays alive while a frontend holds it.
   The TUI holds one for its lifetime (plan unit M5.4, see "Startup and

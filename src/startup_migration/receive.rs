@@ -6,7 +6,7 @@ use crate::{
         journal::{Journal, ReceivePhase},
         verify::Outcome,
     },
-    workspace::{BootstrapContext, WorkspacePaths},
+    workspace::{BootstrapContext, WorkspacePaths, WorkspaceRecord},
 };
 use anyhow::{Result, ensure};
 
@@ -24,9 +24,7 @@ pub(super) fn recover_pull(cli: &mut Cli) -> Result<bool> {
     };
     let home = super::home_dir()?;
     let paths = WorkspacePaths::new(&home, record.workspace_id);
-    if Journal::receive_phase(&paths.sync_journal(), &record.workspace_id.to_string())?
-        != Some(ReceivePhase::Receiving)
-    {
+    if !interrupted(&record, &paths)? {
         return Ok(false);
     }
     super::run_current_with_setup(|| {
@@ -62,6 +60,19 @@ pub(super) fn recover_pull(cli: &mut Cli) -> Result<bool> {
             .success("Workspace receive and package reconciliation complete.")
     );
     Ok(true)
+}
+
+/// Whether `record`'s legacy journal holds an interrupted receive. A
+/// workspace whose sync never needs quiet has none, and neither its lock nor
+/// its journal is read.
+fn interrupted(record: &WorkspaceRecord, paths: &WorkspacePaths) -> Result<bool> {
+    if !crate::sync::v2::quiet::needs_quiet_record(record) {
+        return Ok(false);
+    }
+    Ok(
+        Journal::receive_phase(&paths.sync_journal(), &record.workspace_id.to_string())?
+            == Some(ReceivePhase::Receiving),
+    )
 }
 
 /// Continue a receive under the caller's validated UUID sync ownership.
@@ -102,5 +113,41 @@ pub(super) fn transfer(
         Outcome::NeedsAttention(message) | Outcome::Aborted(message) => {
             anyhow::bail!("receive recovery did not complete cleanly: {message}")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::WorkspaceId;
+
+    fn record(sync: serde_json::Value) -> WorkspaceRecord {
+        let mut env = serde_json::Map::new();
+        env.insert("sync".to_owned(), sync);
+        WorkspaceRecord {
+            workspace_id: WorkspaceId::new(),
+            root: std::path::PathBuf::from("/nowhere"),
+            aliases: std::collections::BTreeSet::new(),
+            local_user_id: "member".to_owned(),
+            receiver_enabled: false,
+            env,
+        }
+    }
+
+    /// Plan unit M5.6: with the legacy lock held and a `receiving` row in
+    /// the legacy journal, a workspace on protocol 2 has nothing to recover.
+    #[test]
+    fn recover_pull_does_nothing_for_v2() {
+        let home = tempfile::tempdir().unwrap();
+        let v2 = record(serde_json::json!({"enabled": true, "protocol": 2}));
+        let paths = WorkspacePaths::new(home.path(), v2.workspace_id);
+        let _legacy = crate::sync::v2::quiet::testing::hold_legacy_sync_at(&paths, v2.workspace_id);
+        assert!(!interrupted(&v2, &paths).unwrap());
+
+        let legacy = record(serde_json::json!({"enabled": true}));
+        let paths = WorkspacePaths::new(home.path(), legacy.workspace_id);
+        let _held =
+            crate::sync::v2::quiet::testing::hold_legacy_sync_at(&paths, legacy.workspace_id);
+        assert!(interrupted(&legacy, &paths).unwrap(), "legacy is unchanged");
     }
 }

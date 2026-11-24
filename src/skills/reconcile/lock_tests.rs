@@ -254,3 +254,73 @@ fn notice_occurs_once_on_first_typed_busy_and_never_on_free_or_nonbusy_paths() {
         .is_err()
     );
 }
+
+/// Plan unit M5.6: the automatic refresh of a workspace on protocol 2 never
+/// waits for the legacy sync, which holds its lock and journal for the
+/// whole test.
+#[test]
+fn startup_refresh_does_not_wait() {
+    use crate::workspace::{
+        MachineRegistry, RegistryStore, WorkspaceId, WorkspaceManifest, WorkspaceName,
+        WorkspacePaths, WorkspaceRecord,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("family");
+    fs::create_dir_all(&root).unwrap();
+    let id = WorkspaceId::new();
+    WorkspaceManifest::new(id).write_new(&root).unwrap();
+    let name = WorkspaceName::parse("family").unwrap();
+    let mut env = serde_json::Map::new();
+    env.insert(
+        "sync".to_owned(),
+        serde_json::json!({"enabled": true, "protocol": 2}),
+    );
+    let record = WorkspaceRecord {
+        workspace_id: id,
+        root,
+        aliases: std::collections::BTreeSet::new(),
+        local_user_id: "member".to_owned(),
+        receiver_enabled: false,
+        env,
+    };
+    let store = RegistryStore::from_path(home.path().join("config/brain/env.json"));
+    store
+        .replace(&MachineRegistry {
+            schema_version: crate::workspace::REGISTRY_SCHEMA_VERSION,
+            default_workspace: name.clone(),
+            workspaces: std::collections::BTreeMap::from([(name, record.clone())]),
+            env: serde_json::Map::new(),
+        })
+        .unwrap();
+    let paths = WorkspacePaths::new(home.path(), id);
+    let _legacy = crate::sync::v2::quiet::testing::hold_legacy_sync_at(&paths, id);
+
+    let identity = InstallIdentity::registered_record(&record, paths.cache_dir()).unwrap();
+    let start = Instant::now();
+    wait_for_sync(
+        &identity,
+        start + WAIT,
+        || start,
+        |_| panic!("polled for the legacy sync"),
+        || panic!("printed the wait notice"),
+    )
+    .unwrap();
+
+    let report = super::super::all(
+        home.path(),
+        &store,
+        super::super::RefreshMode::Compatibility,
+    );
+    let outcomes: Vec<_> = report
+        .workspaces
+        .iter()
+        .map(|entry| format!("{:?}", entry.outcome))
+        .collect();
+    assert!(
+        matches!(
+            report.workspaces.as_slice(),
+            [entry] if matches!(entry.outcome, super::super::WorkspaceRefresh::Updated { .. })
+        ),
+        "{outcomes:?}"
+    );
+}

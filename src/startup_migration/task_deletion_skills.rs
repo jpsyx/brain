@@ -52,11 +52,7 @@ fn down_with_store(home: &Path, store: &RegistryStore) -> Result<()> {
             &record.local_user_id,
             home,
         )?;
-        let identity = InstallIdentity::registered(
-            &record.root,
-            record.workspace_id,
-            workspace.paths().cache_dir(),
-        )?;
+        let identity = InstallIdentity::registered_record(record, workspace.paths().cache_dir())?;
         let _sync = identity.acquire_sync()?;
         anyhow::ensure!(
             identity.receive_phase()?.is_none(),

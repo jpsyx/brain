@@ -4,8 +4,9 @@
 //! sync until it is idle, stopped or signalled.
 //!
 //! It takes the election lock or exits silently, starts the rclone daemon,
-//! opens the engine with Brain's table adapters, watches the root when
-//! `sync.watch` is on, and runs the engine's runner loop. It writes to
+//! opens the engine with Brain's table adapters and applied-path hooks,
+//! watches the root when `sync.watch` is on, and runs the engine's runner
+//! loop. It writes to
 //! Brain's log and never to stdout.
 
 use std::path::Path;
@@ -70,7 +71,11 @@ pub fn run(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<()> {
 fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> Result<()> {
     let config = config::engine_config(workspace, sync)?;
     let rules = SkipRules::new(&config);
-    let engine = open_engine(sync, &config, workspace)?;
+    let mut engine = open_engine(sync, &config, workspace)?;
+    // Dropped after the runner loop, which drops the engine: waits for a
+    // skill reconciliation already running, never for a transfer.
+    let hooks = super::hooks::Hooks::spawn(super::hooks::SkillsReconciler(workspace.clone()))?;
+    hooks.install(&mut engine);
     let (hints_tx, hints) = mpsc::channel();
     let _watch = if sync.watch {
         start_watch(workspace.root(), rules, lock.state_dir(), hints_tx)
@@ -84,6 +89,7 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
     }
     let options = RunOptions::new(sync.debounce(), stop);
     let reason = engine_runner::run(engine, lock, hints, &options)?;
+    drop(hooks);
     log(format!(
         "sync runner: {} exited ({reason:?})",
         workspace.name().as_str()

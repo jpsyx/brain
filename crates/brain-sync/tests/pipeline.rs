@@ -307,3 +307,31 @@ fn applied_paths_are_reported_once_per_step() {
     assert_eq!(flat.len(), 2);
     assert!(Path::new(&b.root().join("deep/b.md")).exists());
 }
+
+#[test]
+fn a_settled_step_is_reported_after_the_paths_it_applied() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    a.write("a.md", "a\n", T0);
+    a.sync();
+
+    let mut b = replica(&remote, "hw-b");
+    let events: Arc<Mutex<Vec<String>>> = Arc::default();
+    let applied = Arc::clone(&events);
+    b.engine.on_applied(Box::new(move |paths: &[RelPath]| {
+        let mut events = applied.lock().unwrap();
+        events.extend(paths.iter().map(|path| path.as_str().to_owned()));
+    }));
+    let settled = Arc::clone(&events);
+    b.engine.on_settled(Box::new(move || {
+        settled.lock().unwrap().push("settled".to_owned());
+    }));
+    let report = b.sync();
+    assert!(report.settled);
+    let events = events.lock().unwrap().clone();
+    let first_applied = events.iter().position(|event| event == "a.md");
+    let last_settled = events.iter().rposition(|event| event == "settled");
+    assert!(first_applied.is_some(), "{events:?}");
+    assert_eq!(last_settled, Some(events.len() - 1), "{events:?}");
+    assert!(first_applied < last_settled, "{events:?}");
+}

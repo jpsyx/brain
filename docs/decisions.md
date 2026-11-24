@@ -6736,3 +6736,27 @@ here and published. A missing value is asked for in a guided picker on a
 terminal, and without one the command fails naming the flag rather than
 guess, so an agent never restores the wrong version by default.
 
+
+## Sync is a background service, not a mode
+
+Under protocol 2 nothing in Brain takes, tests or waits on a sync lock (design
+D10 and 4.12). The legacy engine compares two listings with `rclone bisync`,
+so the tree must not move while it runs: agent launches, skill installs,
+startup refreshes, shares and setup all took its workspace lock, and an
+interrupted pull left a `receiving` mark that refused launches until a manual
+pull. A large upload therefore made the whole app wait for minutes. The v2
+engine needs no quiet workspace: capture skips a file that is still changing,
+and install re-checks a file before swapping it in. So each former lock user
+asks one seam, `sync::v2::quiet::needs_quiet`, and for a v2 workspace gets an
+empty hold and no receive state. That keeps the call sites unchanged until the
+legacy engine is deleted (M8), rather than branching in each of them, and a
+guard test (`tests/sync_never_blocks.rs`) keeps new code from naming the
+legacy lock or the runner's election lock outside `src/sync/`.
+
+What may still wait is local work only. An agent launch waits, boundedly, for
+the skills install lock, which a local re-render holds for a moment, instead
+of failing; it never waits for a transfer. Skill sources that arrive from
+another Mac are re-rendered once per settled pass on a thread of the runner's
+own, under that same install lock, so a launch in between uses the package
+published at that moment. A legacy workspace keeps every refusal it had,
+including `WorkspaceSyncBusy`, until it is migrated.

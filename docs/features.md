@@ -3451,6 +3451,16 @@ reported conflict, with evidence retained and no automatic repeated pull.
 Its diagnostic identifies the actual repair target, such as an invalid extension
 or a local receipt write failure, without exposing source contents or parser output.
 
+A workspace on sync protocol 2 has none of the waits above. Its skill installs,
+agent launches, startup refreshes, `brain share` and queued skill sessions never
+take the workspace sync lock or wait for a running sync, and there is no
+interrupted-receive state: each file is installed atomically and the runner
+resumes its own installs. When the runner installs extension or plugin sources
+from another Mac, it re-renders the skill package once that pass settles, in the
+background and under the skills install lock only. A launch that lands while
+such a re-render runs waits for it (up to 30 seconds), never for a transfer,
+and is never refused because of sync.
+
 A generated-only AGENTS document is setup infrastructure: empty-root PARA and
 task initialization still run, and the initial configured pull precedes PARA
 creation. Existing user prose is preserved; instruction symlinks are refused.

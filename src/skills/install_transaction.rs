@@ -25,7 +25,7 @@ pub(crate) fn prepare_cache_directory(path: &std::path::Path) -> anyhow::Result<
     snapshot::ensure_absolute_directory(path)
 }
 mod validation;
-pub(crate) use identity::{InstallIdentity, SyncBusy};
+pub(crate) use identity::{InstallIdentity, SyncBusy, SyncHold};
 pub(crate) use inspection::{Currentness, InstallBusy};
 
 use anyhow::{Result, ensure};

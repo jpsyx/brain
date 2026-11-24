@@ -132,7 +132,7 @@ fn refresh_record(
         Ok(_) => {}
     }
     let paths = WorkspacePaths::new(home, record.workspace_id);
-    let result = InstallIdentity::registered(&record.root, record.workspace_id, paths.cache_dir())
+    let result = InstallIdentity::registered_record(record, paths.cache_dir())
         .context("validate registered workspace identity")
         .and_then(|identity| {
             let machine = crate::access::MachineCapabilityEnvironment::for_skill_ownership(
@@ -165,6 +165,17 @@ fn outcome(workspace_id: String, mode: RefreshMode, result: Result<bool>) -> Wor
             workspace_id,
             Diagnostic::from_error(&error, "reconcile", None),
         ),
+    }
+}
+
+/// The skills install lock for an agent launch. A workspace whose sync
+/// needs quiet keeps the immediate refusal; any other waits, boundedly and
+/// without printing, for local skill work to finish (plan clarification C20).
+pub(crate) fn acquire_for_launch(identity: &InstallIdentity) -> Result<LockedInstall> {
+    if identity.needs_quiet() {
+        LockedInstall::acquire(identity)
+    } else {
+        lock::acquire_logged(identity)
     }
 }
 
@@ -246,7 +257,9 @@ pub(crate) fn synchronize_locked(
     Ok(result)
 }
 
-/// The verified receive caller already owns the UUID sync boundary.
+/// The reconciliation after received files: a legacy pull's, whose caller
+/// already owns the UUID sync boundary, and the v2 applied-paths hook's
+/// (`sync::v2::hooks`), which needs none. Takes the skills install lock only.
 pub(crate) fn after_receive(workspace: &crate::workspace::WorkspaceContext) -> Result<()> {
     let identity = InstallIdentity::workspace(workspace)?;
     let mut locked = lock::acquire(&identity)?;

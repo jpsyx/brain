@@ -50,3 +50,24 @@ fn sync_lock_observation_preserves_live_owner_and_refuses_unsafe_kinds() {
     fs::remove_file(&path).unwrap();
     assert!(identity.acquire_sync().is_ok());
 }
+
+/// Plan unit M5.6: for a workspace on protocol 2 the identity's sync
+/// questions never read the legacy lock file or journal: both are made
+/// unreadable here, and every answer is still "nothing to wait for".
+#[test]
+fn a_v2_identity_never_reads_the_legacy_lock_or_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let legacy = InstallIdentity::sandbox_with_cache(root.path(), cache.path()).unwrap();
+    fs::create_dir_all(legacy.sync_lock()).unwrap();
+    fs::create_dir_all(legacy.receive_journal()).unwrap();
+    assert!(legacy.acquire_sync().is_err());
+    assert!(legacy.receive_phase().is_err());
+
+    let v2 = legacy.with_quiet(false);
+    assert!(matches!(v2.acquire_sync().unwrap(), SyncHold::Empty));
+    assert!(!v2.sync_active().unwrap());
+    assert_eq!(v2.receive_phase().unwrap(), None);
+    v2.clear_receive().unwrap();
+    assert!(v2.sync_lock().is_dir() && v2.receive_journal().is_dir());
+}
