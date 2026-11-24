@@ -20,7 +20,8 @@ pub use render::render_breakdown;
 pub(crate) use schema::MACHINE_GLOBAL_VARS;
 pub use schema::{is_machine_global, is_sensitive};
 pub use vars::{
-    get, get_for, get_global, get_raw, resolve_all, resolve_one, resolve_one_for, set, set_raw,
+    get, get_for, get_global, get_raw, remove_raw, resolve_all, resolve_one, resolve_one_for, set,
+    set_raw,
 };
 pub(crate) use vars::{restore_global_values_if_unchanged, restore_values_if_unchanged, set_many};
 

@@ -196,7 +196,7 @@ pub fn run(
     let interactive = std::io::stdin().is_terminal();
     let name = command.workspace.name();
     let existing = SyncConfig::load(command);
-    let previous = crate::env::get_raw(command, "sync").unwrap_or_else(|| serde_json::json!({}));
+    let previous = crate::env::get_raw(command, "sync");
     let values = if interactive {
         values::on_terminal(credentials, &existing, theme)?
     } else {
@@ -241,7 +241,7 @@ pub fn run(
     // baseline writes it first and puts the previous one back on failure.
     let baseline = || {
         println!("{}", theme.info("Creating or joining the sync store…"));
-        crate::sync::v2::command::setup::establish_for(command, previous.clone(), block.clone())
+        crate::sync::v2::command::setup::establish_for(command, previous.as_ref(), block.clone())
             .map(|()| crate::sync::verify::Outcome::Clean)
     };
     let paths = command.workspace.paths();

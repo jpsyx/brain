@@ -14,7 +14,10 @@ const LOOKUP: &[u8] =
     b"name,namespace,title,status,priority,due,directory\nhome,personal,Home,active,p2,,projects/home\n";
 /// Files only first-run seeding writes into an empty root. The remote holds
 /// the first.
-const SEEDED: [&str; 2] = ["projects/projects-lookup.csv", "resources/zotero-lookup.csv"];
+const SEEDED: [&str; 2] = [
+    "projects/projects-lookup.csv",
+    "resources/zotero-lookup.csv",
+];
 
 /// An `rclone` whose daemon (`rclone rcd`) stands still for 6 s, under the
 /// daemon's 10 s start limit, before it runs; direct calls run at once.

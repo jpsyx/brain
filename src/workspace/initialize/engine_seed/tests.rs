@@ -47,7 +47,11 @@ fn a_root_bound_to_the_engine_is_seeded_only_after_first_contact_and_installs() 
         ("checked, idle", Some(contacted(Phase::Idle)), true),
         ("checked, stopped", Some(contacted(Phase::Stopped)), true),
         ("still applying", Some(contacted(Phase::Applying)), false),
-        ("still discovering", Some(contacted(Phase::Discovering)), false),
+        (
+            "still discovering",
+            Some(contacted(Phase::Discovering)),
+            false,
+        ),
         (
             "a download runs",
             Some(Status {

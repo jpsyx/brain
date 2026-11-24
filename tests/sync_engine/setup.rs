@@ -166,8 +166,14 @@ fn setup_refuses_a_store_for_another_workspace() {
     let text = stderr(&output);
     assert!(text.contains(OTHER_WORKSPACE_ID), "{text}");
     assert!(text.contains(WORKSPACE_ID), "{text}");
+    let block = sync_block(&mac);
     assert!(
-        sync_block(&mac).get("protocol").is_none(),
+        block.get("protocol").is_none(),
         "a refused setup leaves the block as it was"
+    );
+    assert_eq!(
+        block["exclude"],
+        serde_json::json!(["/brain-sync-v2/**"]),
+        "a legacy sync after a refused setup never downloads the store"
     );
 }

@@ -1372,7 +1372,8 @@ and follows the request.
   empty bucket, or checked to name this workspace when it is there. A
   joining Mac whose files already match the store adopts them with no new
   revision and no download. A store of another workspace UUID is refused,
-  naming both UUIDs, and the previous block is put back.
+  naming both UUIDs, and the previous block is put back, still excluding
+  the store's prefix so a legacy sync never downloads it.
 - `brain sync repair` (and the hidden `init`) asks for a full pass followed by
   a remote consistency check: every stream's segments cover what this Mac
   read, this Mac's head is not behind its durable segments (it is written

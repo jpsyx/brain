@@ -536,7 +536,10 @@ compete through remote claims; only the elected claimant may publish the
 canonical manifest. Setup then writes the block bound to the v2 engine, stops
 the workspace's live sync runner, and follows one sync through a fresh
 runner, which creates the store or joins it; when that sync fails, the
-previous block is written back and the new runner stopped. A workspace still
+previous block is written back with the store's `/<v2_path>/**` kept in its
+`exclude` (the runner may already have written store objects, and a legacy
+sync must never download them; C21), or the block is removed when there was
+none, and the new runner is stopped. A workspace still
 on the legacy engine is rebound under its UUID sync lock; one already on the
 v2 engine takes no sync lock.
 All later sync and check invocations load the same selected record's config and

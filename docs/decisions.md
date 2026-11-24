@@ -2222,7 +2222,10 @@ runner, which creates the store or joins it. The runner reads the `sync`
 block from the registry, so the block is written before that request rather
 than after a clean baseline; a failed sync writes the previous block back
 and stops the runner it started, which keeps the old guarantee that a failed
-setup leaves the machine as it was. Setup merges into the existing block
+setup leaves the machine as it was. The one thing it keeps is the store's
+exclude (C21): the runner may have written store objects under the legacy
+root before the sync failed, so the block put back excludes `/<v2_path>/**`,
+and with no previous block the key is removed rather than written as `{}`. Setup merges into the existing block
 (clarification C10) instead of rewriting it, so `protocol`, `v2_path`, the
 tuning keys and keys a newer version added survive a re-run. A workspace
 already on protocol 2 takes no sync lock: setup stops its runner instead

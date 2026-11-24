@@ -330,6 +330,20 @@ pub fn set_raw(command: &CommandContext, name: &str, value: Value) -> Result<()>
     save_map(command, &map)
 }
 
+/// Remove the raw JSON value under `name`, the counterpart of [`set_raw`].
+/// Not user-facing.
+pub fn remove_raw(command: &CommandContext, name: &str) -> Result<()> {
+    path_segments(name)?;
+    if super::schema::is_structural(name) {
+        bail!("env variable `{name}` is structural and read-only");
+    }
+    let mut map = load_map(command);
+    if map.remove(name).is_none() {
+        return Ok(());
+    }
+    save_map(command, &map)
+}
+
 /// Every declared env variable plus every nested raw env value, in schema
 /// order followed by recursively flattened JSON paths.
 ///

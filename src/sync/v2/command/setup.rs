@@ -18,6 +18,7 @@ use serde_json::Value;
 use super::narrate::{Narrator, summary};
 use super::sync::FOLLOW_LIMIT;
 use crate::sync::v2::client;
+use crate::sync::v2::remote::DEFAULT_V2_PATH;
 use crate::theme::Theme;
 use crate::workspace::{CommandContext, WorkspaceContext};
 
@@ -26,25 +27,28 @@ const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 /// Stops the live runner, writes `block`, then runs `sync`.
 ///
-/// When `sync` fails, `previous` is written back and the runner started for `block` is
-/// stopped, so a failed setup leaves the workspace as it found it.
+/// When `sync` fails, the block [`rollback_block`] makes from `previous` is
+/// written back (`None` removes the block) and the runner started for
+/// `block` is stopped, so a failed setup leaves the workspace's settings as
+/// it found them, except that a legacy sync keeps ignoring the store.
 ///
 /// # Errors
 ///
 /// When a step fails; `sync`'s error is returned after the undo.
 pub fn establish(
     mut stop: impl FnMut() -> Result<()>,
-    mut write_block: impl FnMut(Value) -> Result<()>,
+    mut write_block: impl FnMut(Option<Value>) -> Result<()>,
     sync: impl FnOnce() -> Result<()>,
-    previous: Value,
+    previous: Option<&Value>,
     block: Value,
 ) -> Result<()> {
     stop()?;
-    write_block(block)?;
+    let rollback = rollback_block(previous, &block);
+    write_block(Some(block))?;
     let Err(error) = sync() else {
         return Ok(());
     };
-    if let Err(undo) = write_block(previous) {
+    if let Err(undo) = write_block(rollback) {
         crate::logging::log(format!(
             "sync setup: restoring the sync block failed: {undo:#}"
         ));
@@ -55,12 +59,46 @@ pub fn establish(
     Err(error)
 }
 
+/// The block a failed setup puts back. Pure.
+///
+/// That is `previous` with the store's `/<v2_path>/**` in `exclude` once
+/// (C21), or `None` when there was no block. The runner may have written
+/// store objects under the legacy root before the sync failed, and a legacy
+/// sync must never download them as workspace files.
+#[must_use]
+pub fn rollback_block(previous: Option<&Value>, block: &Value) -> Option<Value> {
+    let mut previous = previous?.clone();
+    let Some(map) = previous.as_object_mut() else {
+        return Some(previous);
+    };
+    let path = block
+        .get("v2_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .unwrap_or(DEFAULT_V2_PATH);
+    let pattern = format!("/{path}/**");
+    if let Some(exclude) = map
+        .entry("exclude")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        && !exclude.iter().any(|item| item.as_str() == Some(&pattern))
+    {
+        exclude.push(Value::String(pattern));
+    }
+    Some(previous)
+}
+
 /// [`establish`] for `command`'s workspace, narrated on stderr.
 ///
 /// # Errors
 ///
 /// As [`establish`].
-pub fn establish_for(command: &CommandContext, previous: Value, block: Value) -> Result<()> {
+pub fn establish_for(
+    command: &CommandContext,
+    previous: Option<&Value>,
+    block: Value,
+) -> Result<()> {
     let workspace = &command.workspace;
     let theme = Theme::active();
     let mut undoing = false;
@@ -72,7 +110,12 @@ pub fn establish_for(command: &CommandContext, previous: Value, block: Value) ->
                 stop_runner(workspace, theme)
             }
         },
-        |block| crate::env::set_raw(command, "sync", block),
+        |block| {
+            block.map_or_else(
+                || crate::env::remove_raw(command, "sync"),
+                |block| crate::env::set_raw(command, "sync", block),
+            )
+        },
         || sync_and_wait(workspace),
         previous,
         block,
@@ -140,22 +183,92 @@ mod tests {
     use super::*;
 
     fn run(steps: &RefCell<Vec<String>>, sync: Result<()>) -> Result<()> {
+        run_from(
+            steps,
+            sync,
+            Some(&serde_json::json!("previous")),
+            serde_json::json!("new"),
+        )
+    }
+
+    fn run_from(
+        steps: &RefCell<Vec<String>>,
+        sync: Result<()>,
+        previous: Option<&Value>,
+        block: Value,
+    ) -> Result<()> {
         establish(
             || {
                 steps.borrow_mut().push("stop".to_owned());
                 Ok(())
             },
-            |block| {
-                steps.borrow_mut().push(format!("write {block}"));
+            |block: Option<Value>| {
+                steps.borrow_mut().push(
+                    block.map_or_else(|| "remove".to_owned(), |block| format!("write {block}")),
+                );
                 Ok(())
             },
             || {
                 steps.borrow_mut().push("sync".to_owned());
                 sync
             },
-            serde_json::json!("previous"),
-            serde_json::json!("new"),
+            previous,
+            block,
         )
+    }
+
+    fn bound() -> Value {
+        serde_json::json!({
+            "enabled": true,
+            "b2_bucket": "fixture",
+            "protocol": 2,
+            "v2_path": "brain-sync-v2",
+            "exclude": ["drafts/**", "/brain-sync-v2/**"],
+        })
+    }
+
+    #[test]
+    fn a_failed_setup_keeps_the_store_exclude_in_the_block_it_puts_back() {
+        let steps = RefCell::new(Vec::new());
+        let previous = serde_json::json!({
+            "enabled": true,
+            "b2_bucket": "fixture",
+            "exclude": ["drafts/**"],
+        });
+
+        run_from(&steps, Err(anyhow!("failed")), Some(&previous), bound())
+            .expect_err("the sync failed");
+
+        let restored = serde_json::json!({
+            "enabled": true,
+            "b2_bucket": "fixture",
+            "exclude": ["drafts/**", "/brain-sync-v2/**"],
+        });
+        assert_eq!(steps.borrow()[3], format!("write {restored}"));
+    }
+
+    #[test]
+    fn a_failed_first_setup_removes_the_block_instead_of_writing_an_empty_one() {
+        let steps = RefCell::new(Vec::new());
+
+        run_from(&steps, Err(anyhow!("failed")), None, bound()).expect_err("the sync failed");
+
+        assert_eq!(steps.borrow()[3], "remove");
+    }
+
+    #[test]
+    fn the_store_exclude_is_added_once_and_follows_a_chosen_store_path() {
+        let previous = serde_json::json!({"exclude": ["/mine/**"]});
+        let block = serde_json::json!({"v2_path": "mine"});
+
+        assert_eq!(
+            rollback_block(Some(&previous), &block),
+            Some(serde_json::json!({"exclude": ["/mine/**"]}))
+        );
+        assert_eq!(
+            rollback_block(Some(&serde_json::json!({})), &serde_json::json!({})),
+            Some(serde_json::json!({"exclude": ["/brain-sync-v2/**"]}))
+        );
     }
 
     #[test]
