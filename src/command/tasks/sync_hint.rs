@@ -53,7 +53,8 @@ fn after_command_with<T>(
     result
 }
 
-fn request_args() -> RequestArgs {
+/// The request arguments naming both task tables.
+pub(crate) fn request_args() -> RequestArgs {
     RequestArgs {
         paths: TABLES
             .iter()

@@ -175,7 +175,16 @@ pub(crate) const SERVICE_FIELDS: &[&str] = &[
 
 /// The v2 engine, whether startup bound it, and the TUI's lease on it share one
 /// owner, so a lease can never outlive or bypass the engine it was taken from.
-pub(crate) const SYNC_ENGINE_FIELDS: &[&str] = &["engine", "bound", "lease"];
+/// The same owner remembers what restarting a dead runner needs: the task
+/// tables' stamp, an edit no runner has seen, and when it last asked.
+pub(crate) const SYNC_ENGINE_FIELDS: &[&str] = &[
+    "engine",
+    "bound",
+    "lease",
+    "tables",
+    "edited",
+    "restart_asked",
+];
 
 pub(crate) const STATUS_FIELDS: &[&str] = &[
     "triage_day",

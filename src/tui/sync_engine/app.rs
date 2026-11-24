@@ -4,7 +4,7 @@
 use brain_sync::client::{RequestArgs, RequestKind};
 
 use super::STATUS_POLL;
-use super::view::{footer, reload_due, status_lines};
+use super::view::{footer, reload_due, restart_due, status_lines};
 use crate::sync::v2::command::conflicts::select::Choice;
 use crate::sync::v2::command::conflicts::view::{label, short};
 use crate::tui::App;
@@ -55,7 +55,12 @@ impl App {
             self.status.set_sync_status(None);
             return;
         };
-        let shown = footer(&status, self.services.utc_now().timestamp_millis());
+        let stamp = task_table_stamp(self.context.workspace().root());
+        let edited = self
+            .services
+            .note_task_tables(stamp, status.runner.is_some());
+        self.restart_sync_runner_if_due(&status, edited, now);
+        let shown = footer(&status, self.services.utc_now().timestamp_millis(), edited);
         self.status.set_sync_status(shown.activity);
         self.status.set_sync_warning(shown.warning);
         let due = reload_due(
@@ -68,6 +73,42 @@ impl App {
             self.status.set_flash(FlashKind::Error(format!(
                 "post-sync task refresh failed: {error}"
             )));
+        }
+    }
+
+    /// Asks for a runner when none is alive while changes wait (see
+    /// [`restart_due`]): one `Sync` request, which starts a runner, naming
+    /// the task tables when the TUI edited them.
+    fn restart_sync_runner_if_due(
+        &mut self,
+        status: &brain_sync::client::Status,
+        edited: bool,
+        now: std::time::Instant,
+    ) {
+        let since = self
+            .services
+            .sync_restart_asked()
+            .map(|asked| now.saturating_duration_since(asked));
+        if !restart_due(status, edited, since) {
+            return;
+        }
+        self.services.record_sync_restart(now);
+        let args = if edited {
+            crate::command::tasks::sync_hint::request_args()
+        } else {
+            RequestArgs::default()
+        };
+        match self
+            .services
+            .submit_sync(self.context.workspace(), RequestKind::Sync, &args)
+        {
+            Ok(()) => crate::logging::log(format!(
+                "sync v2: no runner was alive with {} revisions waiting (edited={edited}); asked for one",
+                status.outbox
+            )),
+            Err(error) => {
+                crate::logging::log(format!("sync v2: asking for a runner failed: {error:#}"));
+            }
         }
     }
 
@@ -171,4 +212,13 @@ impl App {
             close_overlay(&mut self.overlay);
         }
     }
+}
+
+/// The task tables' modification times; a missing table reads as `None`.
+fn task_table_stamp(root: &std::path::Path) -> [Option<std::time::SystemTime>; 2] {
+    crate::command::tasks::sync_hint::TABLES.map(|table| {
+        std::fs::metadata(root.join(table))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    })
 }

@@ -13,6 +13,10 @@ use crate::theme::Theme;
 /// How long the daily-triage nudge waits for a fresh remote check.
 pub(crate) const TRIAGE_GATE_LIMIT: Duration = Duration::from_secs(5);
 
+/// How often the TUI asks for a runner while none is alive and changes
+/// wait.
+pub(crate) const RESTART_EVERY: Duration = Duration::from_secs(30);
+
 /// How many characters of a backoff error the footer shows.
 const ERROR_SHOWN: usize = 60;
 
@@ -27,9 +31,9 @@ pub(crate) struct SyncFooter {
 }
 
 /// The footer for `status` at `now_ms`. Idle with nothing to report shows
-/// nothing.
+/// nothing. `edited` is a task-table edit no runner has seen yet.
 #[must_use]
-pub(crate) fn footer(status: &Status, now_ms: i64) -> SyncFooter {
+pub(crate) fn footer(status: &Status, now_ms: i64, edited: bool) -> SyncFooter {
     let activity = match status.phase {
         Phase::Capturing | Phase::Publishing | Phase::Discovering | Phase::Applying => {
             Some(format!(
@@ -40,6 +44,14 @@ pub(crate) fn footer(status: &Status, now_ms: i64) -> SyncFooter {
         Phase::Idle | Phase::Backoff { .. } | Phase::Stopped => None,
     };
     let mut parts = Vec::new();
+    if status.runner.is_none() && status.outbox > 0 {
+        parts.push(format!(
+            "sync stopped with {} waiting",
+            count(status.outbox, "change")
+        ));
+    } else if status.runner.is_none() && edited {
+        parts.push("sync stopped with changes waiting".to_owned());
+    }
     if let Phase::Backoff { error, .. } = &status.phase {
         parts.push(format!("sync retrying: {}", short_error(error)));
     }
@@ -67,6 +79,20 @@ fn short_error(error: &str) -> String {
     } else {
         line.to_owned()
     }
+}
+
+/// Whether the TUI should submit a request so a runner starts. Pure.
+///
+/// While the TUI holds its lease a runner should always be alive; one that
+/// crashed or failed to start leaves the outbox and the TUI's own edits
+/// waiting, since the watcher lives in the runner. So when none is alive
+/// and revisions wait to publish or the TUI edited a task table, and the
+/// TUI has not asked within [`RESTART_EVERY`] (`since_last`), it asks.
+#[must_use]
+pub(crate) fn restart_due(status: &Status, edited: bool, since_last: Option<Duration>) -> bool {
+    status.runner.is_none()
+        && (status.outbox > 0 || edited)
+        && since_last.is_none_or(|since| since >= RESTART_EVERY)
 }
 
 /// Whether the task tables must be reloaded: the apply generation moved

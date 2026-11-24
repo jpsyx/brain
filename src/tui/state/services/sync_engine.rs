@@ -1,5 +1,7 @@
 //! The injected v2 sync engine and the TUI's frontend lease on it.
 
+use std::time::{Instant, SystemTime};
+
 use anyhow::Result;
 use brain_sync::client::{ConflictList, RequestArgs, RequestKind, Status};
 
@@ -13,7 +15,16 @@ pub(super) struct SyncEngineService {
     engine: Box<dyn SyncEngine>,
     bound: bool,
     lease: Option<Box<dyn SyncHold>>,
+    /// The task tables' modification times at the last status read.
+    tables: Option<TableStamp>,
+    /// A task-table edit made while no runner was alive to see it.
+    edited: bool,
+    /// When the TUI last asked for a runner because none was alive.
+    restart_asked: Option<Instant>,
 }
+
+/// The modification times of `tasks.csv` and `habits.csv`.
+type TableStamp = [Option<SystemTime>; 2];
 
 impl SyncEngineService {
     pub(super) fn system() -> Self {
@@ -21,6 +32,9 @@ impl SyncEngineService {
             engine: Box::new(SystemSyncEngine),
             bound: false,
             lease: None,
+            tables: None,
+            edited: false,
+            restart_asked: None,
         }
     }
 }
@@ -54,6 +68,26 @@ impl AppServices {
         args: &RequestArgs,
     ) -> Result<()> {
         self.sync_engine.engine.submit(workspace, kind, args)
+    }
+
+    /// Records the task tables' `stamp` and whether `runner_alive`, and
+    /// returns whether a task-table edit waits for a runner: set when the
+    /// stamp moved while none was alive, cleared once one is.
+    pub(crate) fn note_task_tables(&mut self, stamp: TableStamp, runner_alive: bool) -> bool {
+        let service = &mut self.sync_engine;
+        let moved = service.tables.is_some_and(|seen| seen != stamp);
+        service.tables = Some(stamp);
+        service.edited = !runner_alive && (service.edited || moved);
+        service.edited
+    }
+
+    /// When the TUI last asked for a runner because none was alive.
+    pub(crate) const fn sync_restart_asked(&self) -> Option<Instant> {
+        self.sync_engine.restart_asked
+    }
+
+    pub(crate) const fn record_sync_restart(&mut self, at: Instant) {
+        self.sync_engine.restart_asked = Some(at);
     }
 
     pub(crate) fn sync_engine_status(&self, workspace: &WorkspaceContext) -> Result<Status> {

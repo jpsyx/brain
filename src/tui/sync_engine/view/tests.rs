@@ -5,7 +5,9 @@ use brain_sync::client::{Phase, Status};
 use brain_sync::ledger::{PendingKind, PendingRow};
 use brain_sync::runner::RunnerInfo;
 
-use super::{SyncFooter, footer, reload_due, status_lines, triage_gate_open};
+use super::{
+    RESTART_EVERY, SyncFooter, footer, reload_due, restart_due, status_lines, triage_gate_open,
+};
 
 const NOW: i64 = 1_763_500_000_000;
 
@@ -140,7 +142,92 @@ fn footer_text_for_each_status() {
         ),
     ];
     for (name, status, expected) in cases {
-        assert_eq!(footer(&status, NOW), expected, "{name}");
+        assert_eq!(footer(&status, NOW, false), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_stopped_runner_with_changes_waiting_is_a_standing_warning() {
+    let stopped = |outbox: u64| Status {
+        prepared: true,
+        outbox,
+        ..Status::unprepared(None)
+    };
+    let mut with_conflicts = stopped(3);
+    with_conflicts.conflicts = 1;
+    let cases = [
+        ("nothing waits", stopped(0), false, shown(None, None)),
+        (
+            "revisions wait",
+            stopped(3),
+            false,
+            shown(None, Some("⚠ sync stopped with 3 changes waiting")),
+        ),
+        (
+            "an edit the runner has not seen",
+            stopped(0),
+            true,
+            shown(None, Some("⚠ sync stopped with changes waiting")),
+        ),
+        (
+            "with conflicts",
+            with_conflicts,
+            false,
+            shown(
+                None,
+                Some("⚠ sync stopped with 3 changes waiting · 1 sync conflict"),
+            ),
+        ),
+        (
+            "a live runner shows its own state",
+            Status {
+                outbox: 3,
+                ..status(Phase::Idle)
+            },
+            true,
+            shown(None, None),
+        ),
+    ];
+    for (name, status, edited, expected) in cases {
+        assert_eq!(footer(&status, NOW, edited), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_stopped_runner_is_restarted_when_changes_wait_at_most_every_thirty_seconds() {
+    let stopped = |outbox: u64| Status {
+        prepared: true,
+        outbox,
+        ..Status::unprepared(None)
+    };
+    let soon = Some(Duration::from_secs(5));
+    let later = Some(RESTART_EVERY);
+    let cases: [(&str, Status, bool, Option<Duration>, bool); 7] = [
+        ("nothing waits", stopped(0), false, None, false),
+        ("revisions wait", stopped(2), false, None, true),
+        ("the TUI just edited", stopped(0), true, None, true),
+        ("asked moments ago", stopped(2), true, soon, false),
+        ("asked thirty seconds ago", stopped(2), false, later, true),
+        (
+            "a live runner",
+            Status {
+                outbox: 2,
+                ..status(Phase::Idle)
+            },
+            true,
+            None,
+            false,
+        ),
+        (
+            "a runner on its way after an edit",
+            stopped(0),
+            true,
+            Some(Duration::from_millis(500)),
+            false,
+        ),
+    ];
+    for (name, status, edited, since, expected) in cases {
+        assert_eq!(restart_due(&status, edited, since), expected, "{name}");
     }
 }
 
@@ -153,6 +240,7 @@ fn a_long_backoff_error_is_cut() {
             error: long,
         }),
         NOW,
+        false,
     )
     .warning
     .expect("a warning");

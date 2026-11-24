@@ -208,6 +208,63 @@ fn the_footer_shows_a_running_pass_and_standing_warnings() {
     );
 }
 
+fn tick(app: &mut App) {
+    app.status.set_sync_poll_deadline(std::time::Instant::now());
+    app.tick_sync_status();
+}
+
+#[test]
+fn a_stopped_runner_with_revisions_waiting_is_asked_for_once_and_warned_about() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, engine) = v2_app(&temporary);
+    app.start_sync_engine();
+    let mut stopped = idle_status();
+    stopped.phase = Phase::Stopped;
+    stopped.outbox = 2;
+    engine.set_status(stopped);
+
+    tick(&mut app);
+    tick(&mut app);
+
+    assert_eq!(engine.kinds(), [RequestKind::Discover, RequestKind::Sync]);
+    assert!(
+        app.status
+            .persistent_warning()
+            .is_some_and(|warning| warning.starts_with("⚠ sync stopped with 2 changes waiting")),
+        "{:?}",
+        app.status.persistent_warning()
+    );
+}
+
+#[test]
+fn a_task_edit_while_no_runner_is_alive_asks_for_one_naming_the_tables() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, engine) = v2_app(&temporary);
+    app.start_sync_engine();
+    let mut stopped = idle_status();
+    stopped.phase = Phase::Stopped;
+    engine.set_status(stopped);
+    tick(&mut app);
+    assert_eq!(engine.kinds(), [RequestKind::Discover], "nothing waits yet");
+
+    let tasks = app.context.workspace().root().join("tasks/tasks.csv");
+    std::fs::File::options()
+        .write(true)
+        .open(&tasks)
+        .and_then(|file| {
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        })
+        .unwrap();
+    tick(&mut app);
+
+    let submitted = engine.submitted();
+    assert_eq!(submitted.len(), 2);
+    let (kind, args) = &submitted[1];
+    assert_eq!(*kind, RequestKind::Sync);
+    let paths: Vec<&str> = args.paths.iter().map(brain_sync::RelPath::as_str).collect();
+    assert_eq!(paths, ["tasks/tasks.csv", "tasks/habits.csv"]);
+}
+
 #[test]
 fn the_task_tables_reload_once_per_rise_of_the_apply_generation() {
     let temporary = tempfile::tempdir().unwrap();

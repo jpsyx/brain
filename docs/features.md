@@ -1417,7 +1417,13 @@ and follows the request.
   standing warning for a retrying pass (`⚠ sync retrying: <error>`), open
   conflicts (`⚠ 2 sync conflicts`) and paths that are not syncing (`⚠ 1 file
   not syncing`; paths protected while open in an editor are not counted).
-  Idle with nothing to report shows nothing. The task tables reload whenever
+  Idle with nothing to report shows nothing. While the shell holds the runner
+  open one should always be alive; when none is (it crashed, or failed to
+  start) and revisions wait to publish or the shell's task tables changed
+  since the last read, the footer warns `⚠ sync stopped with 3 changes
+  waiting` and the shell records one `Sync` request, which starts a runner
+  (naming the task tables after an edit), at most every 30 s.
+  The task tables reload whenever
   the runner installed something (its apply generation rose), which can
   happen during a long upload. **Sync brain now** records a `Sync` request
   and returns; **Show sync status** shows the `brain sync status` report,
