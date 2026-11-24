@@ -208,6 +208,11 @@ pub(crate) fn initialize_workspace_directory(
     // Every write is write-only-when-absent, so existing content is untouched.
     seed_task_store(root)?;
     resolve_task_schema_document(workspace, &config)?;
+    let engine = config.is_configured()
+        && crate::sync::v2::Protocol::of(&config) == crate::sync::v2::Protocol::V2;
+    if engine && local_is_empty {
+        engine_seed::owe(workspace)?;
+    }
 
     if let (Some(direction), Some(command)) = (direction, command.as_ref()) {
         eprintln!(
@@ -224,6 +229,12 @@ pub(crate) fn initialize_workspace_directory(
                 workspace.name().as_str()
             );
         }
+    }
+
+    // The new engine's startup request returns before the runner has seen
+    // the remote, so seeding now would publish Brain's defaults over it.
+    if engine {
+        return engine_seed::settle(workspace, command.as_ref());
     }
 
     // Whatever the sync did or did not bring down, a root that was empty when
@@ -320,6 +331,7 @@ fn has_synced_before(
         .is_some()
 }
 
+mod engine_seed;
 mod seed;
 
 #[cfg(test)]

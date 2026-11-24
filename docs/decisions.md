@@ -6775,3 +6775,24 @@ another Mac are re-rendered once per settled pass on a thread of the runner's
 own, under that same install lock, so a launch in between uses the package
 published at that moment. A legacy workspace keeps every refusal it had,
 including `WorkspaceSyncBusy`, until it is migrated.
+
+## A root joining the new sync engine is seeded after first contact
+
+Under the legacy engine, first-run seeding ran after a startup sync that
+finished first, so it only filled what the pull left empty. The new engine's
+startup request returns at once (nothing waits for a sync), so seeding right
+after it would write `.config/config.json`, the instruction templates, the
+lookup CSVs and the managed habit rows before the runner had seen the remote.
+After first contact (C16) capture would read each one as a local edit newer
+than the remote's version, and newest wins would publish Brain's defaults over
+the workspace's real files on every Mac.
+
+So an empty root bound to protocol 2 records that its seed is owed, and a
+later command writes it once a discover cycle has completed and nothing is
+downloading, installing or waiting for a missing object. At that point every
+remote file is on disk and the absent-only writes add only what the remote
+lacks. The task store is the exception and is written at once: header-only
+tables carry no cells, and the counters and schema document are not synced
+(C4), so task commands work on a joining machine immediately. Other per-command
+writers into the root (the portable access mode, the managed `AGENTS.md`) are
+not seeding and are not covered by this rule.

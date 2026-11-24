@@ -2998,6 +2998,19 @@ runs before readiness for every ordinary command and is idempotent:
    `enable_triage_habits: false` in portable config is honored rather than
    reset. If sync is configured, the freshly seeded workspace is then pushed.
 
+**On the new sync engine (protocol 2)** step 3 only asks the runner for a
+sync and returns, so step 4 cannot wait for it. Brain still writes the task
+store at once (header-only tables carry no rows to sync, and the ID counters
+and `tasks/SCHEMA.json` are never synced), so task commands work on a joining
+machine immediately. Everything else step 4 writes could already be on the
+remote, and a default written first would be captured as a newer local edit
+and replace it everywhere. So an empty root records that its seed is owed
+(`workspace-seed.owed` in the workspace's `sync-v2` cache directory) and the
+command says `Joining <name> from its sync…`. A later command seeds it once the
+runner has completed its first remote check, nothing is downloading or
+installing, and no install waits for a missing object; the absent-only writes
+then add only what the remote lacks, and a `Sync` request publishes them.
+
 The `capture/` in-basket is the exception to the opt-outs below: it is
 ensured **unconditionally**, right after step 1, for every command that
 resolves a workspace. It is where the user puts things, so it exists from the
