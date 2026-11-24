@@ -203,15 +203,34 @@ fn conflict_of(
 /// `chosen` that is neither a current candidate nor in the listed
 /// conflict. Records nothing when [`list`] shows no conflict on the target,
 /// as for a field of a row the row rule hides.
+///
+/// `seen` is the winner the choice was made against (M5 review). With one,
+/// the choice is refused when the conflict closed or another version became
+/// current since, so a choice never acts on a state nobody reviewed.
 pub(crate) fn choose(
     ledger: &mut Ledger,
     actor: &str,
     now_ms: i64,
     target: &Target,
     chosen: Option<&RevisionId>,
+    seen: Option<&RevisionId>,
 ) -> anyhow::Result<()> {
     let candidates = ledger.candidates(target)?;
     let (found, fields) = conflict_of(ledger, target)?;
+    if let Some(seen) = seen {
+        match &found {
+            None => bail!(
+                "{} is no longer in conflict; list the conflicts again",
+                target.key()
+            ),
+            Some(found) if found.winner.rev != *seen => bail!(
+                "the current version of {} changed since it was reviewed (it was revision {seen}, it is now {}); review it again",
+                target.key(),
+                found.winner.rev
+            ),
+            Some(_) => {}
+        }
+    }
     let listed: Vec<&Candidate> = found
         .iter()
         .flat_map(|found| std::iter::once(&found.winner).chain(&found.losers))

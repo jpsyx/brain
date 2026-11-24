@@ -18,7 +18,7 @@ pub(crate) mod fixture;
 
 use anyhow::{Result, bail};
 use brain_sync::client::{ConflictList, RequestArgs, RequestKind, RequestOutcome};
-use brain_sync::{Conflict, Target};
+use brain_sync::Conflict;
 
 use self::guide::{Guide, interactive};
 use self::select::Choice;
@@ -78,6 +78,7 @@ pub fn restore(
     path: Option<&str>,
     revision: Option<&str>,
     cell: &ConflictCell,
+    winner: Option<&str>,
 ) -> Result<()> {
     crate::logging::log(format!("sync v2 restore path={path:?}"));
     let name = workspace.name().as_str();
@@ -111,6 +112,7 @@ pub fn restore(
             picked
         }
     };
+    select::reviewed(conflict, winner)?;
     let chosen = match select::version(conflict, revision)? {
         Some(chosen) => chosen,
         None if !interactive() => return Err(select::need_revision(conflict)),
@@ -133,10 +135,7 @@ pub fn restore(
         cancelled(theme);
         return Ok(());
     }
-    apply(
-        workspace,
-        &[Choice::Restore(conflict.target.clone(), chosen)],
-    )
+    apply(workspace, &[Choice::restore(conflict, chosen)])
 }
 
 /// `brain sync conflicts --dismiss`: keeps the current versions.
@@ -150,6 +149,7 @@ pub fn dismiss(
     path: Option<&str>,
     all: bool,
     cell: &ConflictCell,
+    winner: Option<&str>,
 ) -> Result<()> {
     crate::logging::log(format!("sync v2 dismiss path={path:?} all={all}"));
     let name = workspace.name().as_str();
@@ -180,9 +180,18 @@ pub fn dismiss(
         );
         return Ok(());
     }
+    if winner.is_some() {
+        let [one] = chosen.as_slice() else {
+            bail!(
+                "--winner names the current version of one conflict, and {} are named; name one with <PATH> (and --row/--field or --key for a cell)",
+                chosen.len()
+            );
+        };
+        select::reviewed(one, winner)?;
+    }
     let choices: Vec<Choice> = chosen
         .iter()
-        .map(|conflict| Choice::Dismiss(conflict.target.clone()))
+        .map(|conflict| Choice::dismiss(conflict))
         .collect();
     apply(workspace, &choices)
 }
@@ -237,15 +246,15 @@ fn walk(name: &str, found: &ConflictList, theme: Theme) -> Result<Vec<Choice>> {
 
 /// A dismissal of every conflict of each path, once each.
 fn dismissals(found: &ConflictList, paths: &[String]) -> Result<Vec<Choice>> {
-    let mut targets: Vec<Target> = Vec::new();
+    let mut choices: Vec<Choice> = Vec::new();
     for path in paths {
         for conflict in select::named(&found.conflicts, Some(path), &ConflictCell::default())? {
-            if !targets.contains(&conflict.target) {
-                targets.push(conflict.target.clone());
+            if !choices.iter().any(|choice| choice.target() == &conflict.target) {
+                choices.push(Choice::dismiss(conflict));
             }
         }
     }
-    Ok(targets.into_iter().map(Choice::Dismiss).collect())
+    Ok(choices)
 }
 
 fn cancelled(theme: Theme) {
@@ -260,10 +269,10 @@ fn apply(workspace: &WorkspaceContext, choices: &[Choice]) -> Result<()> {
     for choice in choices {
         let what = label(choice.target());
         let line = match choice {
-            Choice::Restore(_, revision) => {
+            Choice::Restore { revision, .. } => {
                 format!("Restoring {what} to version {}…", short(*revision))
             }
-            Choice::Dismiss(_) => format!("Keeping the current version of {what}…"),
+            Choice::Dismiss { .. } => format!("Keeping the current version of {what}…"),
         };
         eprintln!("{}", theme.info(&line));
         let (kind, args) = choice.request();

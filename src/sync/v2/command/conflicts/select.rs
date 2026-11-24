@@ -11,32 +11,62 @@ use brain_sync::{Conflict, RevisionId, Target};
 use super::view::{label, path_of, short};
 use crate::cli::ConflictCell;
 
-/// What the user chose for one conflict.
+/// What the user chose for one conflict, and the winner it was chosen
+/// against: the runner refuses the choice when that is no longer current.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// Make the version `RevisionId` current again.
-    Restore(Target, RevisionId),
+    /// Make the version `revision` current again.
+    Restore {
+        target: Target,
+        revision: RevisionId,
+        winner: RevisionId,
+    },
     /// Keep the current version.
-    Dismiss(Target),
+    Dismiss { target: Target, winner: RevisionId },
 }
 
 impl Choice {
+    /// Restore `revision` of `conflict`, as listed.
+    #[must_use]
+    pub fn restore(conflict: &Conflict, revision: RevisionId) -> Self {
+        Self::Restore {
+            target: conflict.target.clone(),
+            revision,
+            winner: conflict.winner.rev,
+        }
+    }
+
+    /// Keep the current version of `conflict`, as listed.
+    #[must_use]
+    pub fn dismiss(conflict: &Conflict) -> Self {
+        Self::Dismiss {
+            target: conflict.target.clone(),
+            winner: conflict.winner.rev,
+        }
+    }
+
     /// The request the runner serves for this choice.
     #[must_use]
     pub fn request(&self) -> (RequestKind, RequestArgs) {
         match self {
-            Self::Restore(target, revision) => (
+            Self::Restore {
+                target,
+                revision,
+                winner,
+            } => (
                 RequestKind::Restore,
                 RequestArgs {
                     target: Some(target.clone()),
                     revision: Some(*revision),
+                    winner: Some(*winner),
                     ..RequestArgs::default()
                 },
             ),
-            Self::Dismiss(target) => (
+            Self::Dismiss { target, winner } => (
                 RequestKind::Dismiss,
                 RequestArgs {
                     target: Some(target.clone()),
+                    winner: Some(*winner),
                     ..RequestArgs::default()
                 },
             ),
@@ -46,9 +76,34 @@ impl Choice {
     #[must_use]
     pub const fn target(&self) -> &Target {
         match self {
-            Self::Restore(target, _) | Self::Dismiss(target) => target,
+            Self::Restore { target, .. } | Self::Dismiss { target, .. } => target,
         }
     }
+}
+
+/// Checks `--winner`: the current version a caller reviewed, as a full
+/// revision id or a unique prefix, must still be `conflict`'s winner.
+///
+/// # Errors
+///
+/// When `given` is empty or names another version.
+pub fn reviewed(conflict: &Conflict, given: Option<&str>) -> Result<()> {
+    let Some(given) = given else {
+        return Ok(());
+    };
+    let prefix = given.trim().to_ascii_lowercase();
+    if prefix.is_empty() {
+        bail!("--winner needs a revision id");
+    }
+    let current = conflict.winner.rev;
+    if current.to_string().starts_with(&prefix) {
+        return Ok(());
+    }
+    bail!(
+        "the current version of {} changed since it was reviewed (it was revision {prefix}, it is now {}); review it again",
+        label(&conflict.target),
+        short(current)
+    )
 }
 
 /// True when `target` is on `path` and is the cell `cell` names; an empty

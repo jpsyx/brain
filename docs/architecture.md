@@ -1872,7 +1872,9 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   and version in pure `select.rs` (a missing value without a terminal is an
   error naming its flag), renders in pure `view.rs`, asks on `/dev/tty` in
   the thin `guide.rs`, and records each choice as a `Restore` or `Dismiss`
-  request followed by one `Sync`. Since M5.8 `protect.rs` serves `brain sync
+  request, naming the winner it was made against (`--winner` checks a
+  caller's own reviewed winner first, `select::reviewed`), followed by one
+  `Sync`. Since M5.8 `protect.rs` serves `brain sync
   protect [--owner-pid]` and `unprotect` over `src/sync/v2/lease.rs`, which
   turns a path argument into a workspace-relative path, records a manual or
   process lease through `brain_sync::lease`, and after `unprotect` submits a
@@ -2529,7 +2531,10 @@ elapsed time, the arm time and a `Status`), and "Sync brain now" submits
 text. "Review sync conflicts" opens `Overlay::SyncConflicts`
 (`tui/sync_conflicts/`: a pure `model.rs` whose keys name an M5.3
 `select::Choice`, and `draw.rs`); `App::choose_sync_conflict` submits the
-choice's `Restore` or `Dismiss` request, then a `Sync`. "Protect file from
+choice's `Restore` or `Dismiss` request, then a `Sync`, and the overlay holds
+the request id; `App::poll_sync_conflict_choice`, on each status tick, reads
+its outcome without waiting (`v2::client::outcome`) and drops the conflict or
+shows the runner's refusal. "Protect file from
 sync" and "Stop protecting file" are `EntryCommand`s that reach
 `App::protect_entry` (`tui/sync_engine/protect.rs`), which calls the
 `SyncEngine`'s `protect` / `unprotect` (M5.8); `App::edit_protection` gives

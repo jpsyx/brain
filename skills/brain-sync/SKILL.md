@@ -47,12 +47,16 @@ machine. The others are kept and restorable; no conflict files exist.
 2. Decide per conflict. Compare a cell's `text` values directly. For a file
    only the current version is on disk; judge from `at`, `replica` and
    `deleted`, and ask the user when the choice is consequential or unclear.
-3. Keep the current version with `brain sync conflicts --dismiss <path>`, or
-   make another version current with
-   `brain sync restore <path> --revision <revision>`. For a cell add
-   `--row <key> --field <name>` (or `--key <name>` for metadata). Each command
-   records the choice, syncs, and returns once the chosen version is on disk
-   and published; it fails, naming the missing flag, rather than guess.
+3. Keep the current version with
+   `brain sync conflicts --dismiss <path> --winner <winner revision>`, or make
+   another version current with
+   `brain sync restore <path> --revision <revision> --winner <winner revision>`.
+   For a cell add `--row <key> --field <name>` (or `--key <name>` for
+   metadata). `--winner` is the current version you reviewed: when another
+   version became current since, the command changes nothing and says so;
+   list the conflicts again and decide anew. Each command records the choice,
+   syncs, and returns once the chosen version is on disk and published; it
+   fails, naming the missing flag, rather than guess.
 4. Run `brain sync status` and report what was restored, what was dismissed,
    any command failure, and the conflicts left.
 

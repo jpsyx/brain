@@ -219,3 +219,67 @@ fn a_task_field_conflict_is_listed_with_row_and_field() {
         assert!(text.contains(expected), "missing {expected:?} in\n{text}");
     }
 }
+
+/// A choice names the current version its caller reviewed (M5 review). When
+/// another version became current since, `--winner` makes the CLI refuse it,
+/// a request carrying the stale winner is refused by the runner, and nothing
+/// changes.
+#[test]
+fn a_choice_made_against_a_stale_winner_is_refused() {
+    use brain_sync::client::{RequestArgs, RequestKind, RequestOutcome};
+
+    let Some(world) = World::new() else { return };
+    let macs = diverge(&world, &["a", "b"], NOTE, "common\n", note_edit);
+    let (a, b) = (&macs[0], &macs[1]);
+    assert_success(&sync(&world, a, &[]), "a takes b's edit");
+    let seen = conflicts(&world, a)[0].clone();
+    let winner = seen["winner"]["revision"].as_str().expect("a winner").to_owned();
+    let loser = seen["losers"][0]["revision"].as_str().expect("a loser").to_owned();
+    let reviewed = brain_sync::client::conflicts(&a.state).expect("the conflicts").conflicts[0].clone();
+
+    write(b, NOTE, b"from b again\n");
+    assert_success(&sync(&world, b, &[]), "b edits again");
+    assert_success(&sync(&world, a, &[]), "a takes the new edit");
+    assert_ne!(conflicts(&world, a)[0]["winner"]["revision"], winner.as_str());
+
+    for args in [
+        vec!["restore", NOTE, "--revision", &loser, "--winner", &winner[..12]],
+        vec!["conflicts", "--dismiss", NOTE, "--winner", &winner],
+    ] {
+        let output = sync(&world, a, &args);
+        assert!(!output.status.success(), "{}", streams(&output));
+        assert!(
+            stderr(&output).contains("changed since it was reviewed"),
+            "{}",
+            streams(&output)
+        );
+    }
+    let request = RequestArgs {
+        target: Some(reviewed.target.clone()),
+        revision: Some(reviewed.losers[0].rev),
+        winner: Some(reviewed.winner.rev),
+        ..RequestArgs::default()
+    };
+    let id = world_submit(&world, a, RequestKind::Restore, &request);
+    let outcome =
+        brain_sync::client::wait(&a.state, id, LIVENESS, &mut |_| {}).expect("the outcome");
+    assert!(
+        matches!(&outcome, RequestOutcome::Failed(reason) if reason.contains("changed since it was reviewed")),
+        "{outcome:?}"
+    );
+    assert_eq!(read(a, NOTE), "from b again\n");
+    assert_eq!(conflicts(&world, a).len(), 1);
+}
+
+/// Records a request on `mac` and makes sure a runner serves it.
+fn world_submit(
+    world: &World,
+    mac: &Mac,
+    kind: brain_sync::client::RequestKind,
+    args: &brain_sync::client::RequestArgs,
+) -> brain_sync::client::RequestId {
+    let id = brain_sync::client::enqueue(&mac.state, kind, args).expect("the request");
+    // A status read starts nothing; a sync starts a runner if none is alive.
+    assert_success(&sync(world, mac, &["--if-idle"]), "a runner");
+    id
+}

@@ -114,6 +114,11 @@ pub struct RequestArgs {
     pub target: Option<Target>,
     /// `Restore`.
     pub revision: Option<RevisionId>,
+    /// `Restore`, `Dismiss`: the winner the choice was made against (M5
+    /// review). When given, the runner refuses the request if the conflict
+    /// closed or its winner changed since. Optional on the wire, for a
+    /// client that names only a revision.
+    pub winner: Option<RevisionId>,
     /// `Stop`: the start time (`RunnerInfo::started_ms`) of the runner it is
     /// meant for. Another runner marks it done and keeps going. `None`
     /// stops whichever runner reads it.

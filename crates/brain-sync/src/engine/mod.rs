@@ -188,15 +188,32 @@ impl Engine {
     /// local revision with its value that observes every candidate. Refuses
     /// a revision that is not a current candidate.
     pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> anyhow::Result<()> {
-        let now = self.clock.now_ms();
-        conflicts::choose(&mut self.ledger, &self.actor, now, target, Some(loser))
+        self.restore_seen(target, loser, None)
     }
 
     /// Keeps the winner of `target`: records a local revision with its value
     /// that observes every candidate.
     pub fn dismiss(&mut self, target: &Target) -> anyhow::Result<()> {
+        self.dismiss_seen(target, None)
+    }
+
+    /// [`Self::restore`] made against the winner `seen` (M5 review): refused,
+    /// recording nothing, when the conflict closed or its winner changed.
+    pub fn restore_seen(
+        &mut self,
+        target: &Target,
+        loser: &RevisionId,
+        seen: Option<&RevisionId>,
+    ) -> anyhow::Result<()> {
         let now = self.clock.now_ms();
-        conflicts::choose(&mut self.ledger, &self.actor, now, target, None)
+        conflicts::choose(&mut self.ledger, &self.actor, now, target, Some(loser), seen)
+    }
+
+    /// [`Self::dismiss`] made against the winner `seen`, refused like
+    /// [`Self::restore_seen`].
+    pub fn dismiss_seen(&mut self, target: &Target, seen: Option<&RevisionId>) -> anyhow::Result<()> {
+        let now = self.clock.now_ms();
+        conflicts::choose(&mut self.ledger, &self.actor, now, target, None, seen)
     }
 
     /// Cancels every running transfer job. A later step starts what is

@@ -114,14 +114,33 @@ fn missing_values_name_the_flags_that_supply_them() {
 }
 
 #[test]
-fn a_choice_becomes_the_request_the_runner_serves() {
-    let target = file("notes/a.md", 1).target;
-    let (kind, args) = Choice::Restore(target.clone(), revision(0x11)).request();
+fn a_choice_becomes_the_request_the_runner_serves_with_the_winner_it_saw() {
+    let conflict = file("notes/a.md", 1);
+    let target = conflict.target.clone();
+    let (kind, args) = Choice::restore(&conflict, revision(0x11)).request();
     assert_eq!(kind, RequestKind::Restore);
     assert_eq!(args.target.as_ref(), Some(&target));
     assert_eq!(args.revision, Some(revision(0x11)));
-    let (kind, args) = Choice::Dismiss(target.clone()).request();
+    assert_eq!(args.winner, Some(revision(0xaa)));
+    let (kind, args) = Choice::dismiss(&conflict).request();
     assert_eq!(kind, RequestKind::Dismiss);
     assert_eq!(args.target, Some(target));
     assert_eq!(args.revision, None);
+    assert_eq!(args.winner, Some(revision(0xaa)));
+}
+
+#[test]
+fn a_reviewed_winner_must_still_be_current() {
+    let conflict = file("notes/a.md", 1);
+    let current = revision(0xaa).to_string();
+
+    reviewed(&conflict, None).expect("no winner given");
+    reviewed(&conflict, Some(&current)).expect("the full id");
+    reviewed(&conflict, Some(&current[..8].to_ascii_uppercase())).expect("a prefix");
+    let stale = reviewed(&conflict, Some(&revision(0x11).to_string()[..12]))
+        .expect_err("another version")
+        .to_string();
+    assert!(stale.contains("changed since it was reviewed"), "{stale}");
+    assert!(stale.contains(&current[..12]), "{stale}");
+    assert!(reviewed(&conflict, Some(" ")).is_err(), "an empty id");
 }

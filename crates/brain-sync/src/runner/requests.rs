@@ -107,12 +107,13 @@ fn choose(engine: &mut Engine, kind: RequestKind, args: &RequestArgs) -> anyhow:
         .target
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("a {} request names no target", kind.as_str()))?;
+    let seen = args.winner.as_ref();
     if kind == RequestKind::Dismiss {
-        return engine.dismiss(target);
+        return engine.dismiss_seen(target, seen);
     }
     let revision = args
         .revision
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("a restore request names no revision"))?;
-    engine.restore(target, revision)
+    engine.restore_seen(target, revision, seen)
 }

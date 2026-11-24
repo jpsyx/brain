@@ -1408,6 +1408,14 @@ and follows the request.
     process writes revisions. The command then follows a sync, so it returns
     once the chosen version is on disk here and published, and reports the
     conflicts left.
+  - Each choice names the current version it was made against, and the
+    runner refuses it, changing nothing, when the conflict closed or another
+    version became current since (`the current version of <path> changed since
+    it was reviewed …`). The command fills that in from its own listing; a
+    script that reviewed `conflicts --json` first passes the winner's revision
+    with `--winner <id>` (full or a unique prefix) on `restore`, or on
+    `conflicts --dismiss` naming one conflict, so its choice is checked
+    against what it reviewed.
 - **In the TUI.** The shell holds the runner open for as long as it runs
   and asks for one remote check as it opens; it starts no legacy watcher,
   periodic pull or startup pull, because the runner owns those jobs. Quitting
@@ -1432,8 +1440,13 @@ and follows the request.
   restores another version (at once when there is only one), `d` keeps the
   current version, `Esc` closes (or goes back from the versions). A choice
   records the same `Restore` or `Dismiss` request as `brain sync restore` and
-  `brain sync conflicts --dismiss`, then a `Sync`, and returns without
-  waiting; the overlay closes when no conflict is left. On a legacy workspace
+  `brain sync conflicts --dismiss`, naming the current version on screen,
+  then a `Sync`, and returns without waiting. The overlay says the choice is
+  waiting for the sync runner and takes no other choice until the runner has
+  served it: a served choice drops its conflict (the overlay closes when none
+  is left), and a refused one, for example because another version became
+  current meanwhile, keeps the conflict, shows the reason at the top and
+  re-reads the list. A long list scrolls with the selection. On a legacy workspace
   the row points at `brain sync resolve`. The daily-triage nudge waits for a
   remote check that finished after the shell opened with nothing left to
   apply, or five seconds, whichever comes first.

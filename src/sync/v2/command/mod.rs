@@ -60,13 +60,27 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
             all,
             path,
             cell,
+            winner,
             ..
-        }) => conflicts::dismiss(workspace, path.as_deref(), *all, cell),
+        }) => conflicts::dismiss(
+            workspace,
+            path.as_deref(),
+            *all,
+            cell,
+            winner.as_deref(),
+        ),
         Some(SyncAction::Restore {
             path,
             revision,
             cell,
-        }) => conflicts::restore(workspace, path.as_deref(), revision.as_deref(), cell),
+            winner,
+        }) => conflicts::restore(
+            workspace,
+            path.as_deref(),
+            revision.as_deref(),
+            cell,
+            winner.as_deref(),
+        ),
         Some(SyncAction::Resolve { originals }) => conflicts::resolve(workspace, originals),
         Some(SyncAction::Protect { path, owner_pid }) => {
             protect::protect(workspace, path.as_deref(), *owner_pid)

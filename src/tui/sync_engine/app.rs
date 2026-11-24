@@ -1,12 +1,12 @@
 //! The app's v2 sync actions (plan unit M5.4): start, stop, the footer,
 //! "Sync brain now", the status modal and the conflict review.
 
-use brain_sync::client::{RequestArgs, RequestKind};
+use brain_sync::client::{RequestArgs, RequestKind, RequestOutcome};
 
 use super::STATUS_POLL;
 use super::view::{footer, reload_due, restart_due, status_lines};
 use crate::sync::v2::command::conflicts::select::Choice;
-use crate::sync::v2::command::conflicts::view::{label, short};
+use crate::sync::v2::command::conflicts::view::label;
 use crate::tui::App;
 use crate::tui::modal_state::FlashKind;
 use crate::tui::overlay::{Overlay, close_overlay, open_overlay};
@@ -51,6 +51,7 @@ impl App {
             return;
         }
         self.status.schedule_next_sync_poll_in(now, STATUS_POLL);
+        self.poll_sync_conflict_choice();
         let Ok(status) = self.services.sync_engine_status(self.context.workspace()) else {
             self.status.set_sync_status(None);
             return;
@@ -176,40 +177,82 @@ impl App {
 
     /// Asks the runner for `choice`, then for a sync that writes and
     /// publishes it, the same requests `brain sync restore` and
-    /// `brain sync conflicts --dismiss` make. Never waits for them.
+    /// `brain sync conflicts --dismiss` make. Never waits for them: the
+    /// overlay shows the choice as waiting until a later tick reads how the
+    /// runner served it ([`Self::poll_sync_conflict_choice`]).
     pub(crate) fn choose_sync_conflict(&mut self, choice: &Choice) {
         let workspace = std::sync::Arc::clone(&self.context.command().workspace);
         let (kind, args) = choice.request();
         let what = label(choice.target());
-        let submitted = self
-            .services
-            .submit_sync(&workspace, kind, &args)
-            .and_then(|()| {
-                self.services
-                    .submit_sync(&workspace, RequestKind::Sync, &RequestArgs::default())
-            });
-        if let Err(error) = submitted {
-            crate::logging::log(format!("sync v2: {} failed: {error:#}", kind.as_str()));
-            self.status.set_flash(FlashKind::Error(format!(
-                "could not {} {what}: {error}",
-                kind.as_str()
-            )));
+        let id = match self.services.submit_sync_request(&workspace, kind, &args) {
+            Ok(id) => id,
+            Err(error) => {
+                crate::logging::log(format!("sync v2: {} failed: {error:#}", kind.as_str()));
+                self.status.set_flash(FlashKind::Error(format!(
+                    "could not {} {what}: {error}",
+                    kind.as_str()
+                )));
+                return;
+            }
+        };
+        if let Err(error) =
+            self.services
+                .submit_sync(&workspace, RequestKind::Sync, &RequestArgs::default())
+        {
+            crate::logging::log(format!("sync v2: the sync after a choice failed: {error:#}"));
+        }
+        crate::logging::log(format!(
+            "sync v2: requested {} of {what} (request {})",
+            kind.as_str(),
+            id.0
+        ));
+        if let Some(Overlay::SyncConflicts(review)) = self.overlay.as_mut() {
+            review.requested(id, choice.clone());
+        }
+    }
+
+    /// Reads how the runner served the overlay's pending choice. A served
+    /// choice drops its conflict and closes the overlay when none is left; a
+    /// refused one keeps it, shows the reason and re-reads the list.
+    pub(crate) fn poll_sync_conflict_choice(&mut self) {
+        let Some(Overlay::SyncConflicts(review)) = self.overlay.as_ref() else {
+            return;
+        };
+        let Some(id) = review.pending_request() else {
+            return;
+        };
+        let workspace = std::sync::Arc::clone(&self.context.command().workspace);
+        let outcome = match self.services.sync_request_outcome(&workspace, id) {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return,
+            Err(error) => {
+                crate::logging::log(format!("sync v2: reading request {} failed: {error:#}", id.0));
+                return;
+            }
+        };
+        let refused = match outcome {
+            RequestOutcome::Done => None,
+            RequestOutcome::Failed(reason) => Some(reason),
+            RequestOutcome::TimedOut => return,
+        };
+        let fresh = refused
+            .as_ref()
+            .and_then(|_| self.services.sync_conflicts(&workspace).ok());
+        let Some(Overlay::SyncConflicts(review)) = self.overlay.as_mut() else {
+            return;
+        };
+        let left = review.settle(refused.clone().map_or(Ok(()), Err));
+        if let Some(reason) = refused {
+            crate::logging::log(format!("sync v2: request {} refused: {reason}", id.0));
+            if let Some(list) = fresh {
+                review.refresh(list);
+            }
             return;
         }
-        crate::logging::log(format!("sync v2: requested {} of {what}", kind.as_str()));
-        let done = match choice {
-            Choice::Restore(_, revision) => {
-                format!("✓ restoring {what} to version {}", short(*revision))
-            }
-            Choice::Dismiss(_) => format!("✓ keeping the current version of {what}"),
-        };
-        self.status.set_flash(FlashKind::Info(done));
-        let left = match self.overlay.as_mut() {
-            Some(Overlay::SyncConflicts(review)) => review.resolved(choice.target()),
-            _ => return,
-        };
         if left == 0 {
             close_overlay(&mut self.overlay);
+            self.status
+                .set_flash(FlashKind::Info("✓ no sync conflicts left".to_owned()));
         }
     }
 }

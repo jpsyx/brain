@@ -123,10 +123,10 @@ impl Guide {
                         _ => self.version(conflict)?,
                     };
                     if let Some(revision) = picked {
-                        choices.push(Choice::Restore(conflict.target.clone(), revision));
+                        choices.push(Choice::restore(conflict, revision));
                     }
                 }
-                Action::Dismiss => choices.push(Choice::Dismiss(conflict.target.clone())),
+                Action::Dismiss => choices.push(Choice::dismiss(conflict)),
                 Action::Skip => {}
                 Action::Quit => break,
             }

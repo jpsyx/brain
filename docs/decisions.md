@@ -6754,6 +6754,13 @@ here and published. A missing value is asked for in a guided picker on a
 terminal, and without one the command fails naming the flag rather than
 guess, so an agent never restores the wrong version by default.
 
+A choice also names the version that was current when it was made, and the
+runner refuses it when that changed. Restoring or dismissing acts on the
+ledger's state when the runner serves it, which can be a pass later than what
+a person saw in the overlay or an agent read from `conflicts --json`; a newer
+edit arriving in between would otherwise be the version silently replaced or
+kept. A refusal changes nothing and says to review again.
+
 
 ## Sync is a background service, not a mode
 

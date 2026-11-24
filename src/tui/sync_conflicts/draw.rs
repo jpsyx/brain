@@ -6,7 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
-use super::model::ConflictReview;
+use super::model::{ConflictReview, scroll_offset};
 use crate::tui::draw::layout::centered_rect;
 
 const ACCENT: ratatui::style::Color = ratatui::style::Color::Rgb(187, 154, 247);
@@ -34,8 +34,13 @@ pub(crate) fn draw(f: &mut Frame, review: &ConflictReview, area: Rect) {
             review.hints(),
             Style::default().fg(DIM),
         )));
-    let lines: Vec<Line> = review
-        .lines(&chrono::Local)
+    let shown = review.lines(&chrono::Local);
+    let visible = usize::from(modal.height.saturating_sub(2));
+    let offset = shown
+        .iter()
+        .position(|line| line.selected)
+        .map_or(0, |selected| scroll_offset(selected, visible));
+    let lines: Vec<Line> = shown
         .into_iter()
         .map(|line| {
             if line.selected {
@@ -50,5 +55,9 @@ pub(crate) fn draw(f: &mut Frame, review: &ConflictReview, area: Rect) {
             }
         })
         .collect();
-    f.render_widget(Paragraph::new(lines).block(block), modal);
+    let offset = u16::try_from(offset).unwrap_or(u16::MAX);
+    f.render_widget(
+        Paragraph::new(lines).block(block).scroll((offset, 0)),
+        modal,
+    );
 }

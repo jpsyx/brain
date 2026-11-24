@@ -3,13 +3,14 @@
 //! the conflict review ask of the runner.
 
 use brain_sync::Conflict;
-use brain_sync::client::{ConflictList, Phase, RequestArgs, RequestKind, Status};
+use brain_sync::client::{
+    ConflictList, Phase, RequestArgs, RequestId, RequestKind, RequestOutcome, Status,
+};
 
 use super::*;
-use crate::sync::v2::command::conflicts::fixture::{OWN, field};
+use crate::sync::v2::command::conflicts::fixture::OWN;
 use crate::tui::action::GlobalAction;
 use crate::tui::modal_state::FlashKind;
-use crate::tui::overlay::Overlay;
 use crate::tui::sync_engine::{SyncEngine, SyncHold};
 
 #[derive(Default)]
@@ -20,7 +21,10 @@ pub(super) struct FakeState {
     released: usize,
     submitted: Vec<(RequestKind, RequestArgs)>,
     status: Option<Status>,
-    conflicts: Vec<Conflict>,
+    pub(super) conflicts: Vec<Conflict>,
+    /// How each request ended, by its index in `submitted`; absent while
+    /// it waits.
+    pub(super) outcomes: std::collections::BTreeMap<i64, RequestOutcome>,
     /// Each protect (`true`) and unprotect (`false`), by path.
     pub(super) leases: Vec<(String, bool)>,
 }
@@ -64,12 +68,21 @@ impl SyncEngine for FakeEngine {
         _workspace: &WorkspaceContext,
         kind: RequestKind,
         args: &RequestArgs,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<RequestId> {
         let mut state = self.0.lock().unwrap();
         anyhow::ensure!(!state.failing, "the ledger is locked");
         state.submitted.push((kind, args.clone()));
+        let id = RequestId(i64::try_from(state.submitted.len()).unwrap() - 1);
         drop(state);
-        Ok(())
+        Ok(id)
+    }
+
+    fn outcome(
+        &self,
+        _workspace: &WorkspaceContext,
+        id: RequestId,
+    ) -> anyhow::Result<Option<RequestOutcome>> {
+        Ok(self.0.lock().unwrap().outcomes.get(&id.0).cloned())
     }
 
     fn status(&self, _workspace: &WorkspaceContext) -> anyhow::Result<Status> {
@@ -208,7 +221,7 @@ fn the_footer_shows_a_running_pass_and_standing_warnings() {
     );
 }
 
-fn tick(app: &mut App) {
+pub(super) fn tick(app: &mut App) {
     app.status.set_sync_poll_deadline(std::time::Instant::now());
     app.tick_sync_status();
 }
@@ -294,59 +307,6 @@ fn the_task_tables_reload_once_per_rise_of_the_apply_generation() {
 
     tick(&mut app);
     assert_eq!(app.tasks.snapshot_revision(), after);
-}
-
-#[test]
-fn reviewing_conflicts_restores_through_the_runner_and_closes_when_done() {
-    let temporary = tempfile::tempdir().unwrap();
-    let (mut app, engine) = v2_app(&temporary);
-    app.start_sync_engine();
-    let conflict = field();
-    engine.0.lock().unwrap().conflicts = vec![conflict.clone()];
-
-    app.execute_global_action(GlobalAction::ReviewSyncConflicts);
-    assert!(matches!(app.overlay, Some(Overlay::SyncConflicts(_))));
-
-    crate::tui::sync_conflicts::handle_key(
-        &mut app,
-        &crossterm::event::KeyEvent::from(KeyCode::Char('r')),
-    );
-
-    let submitted = engine.0.lock().unwrap().submitted.clone();
-    assert_eq!(
-        submitted,
-        [
-            (RequestKind::Discover, RequestArgs::default()),
-            (
-                RequestKind::Restore,
-                RequestArgs {
-                    target: Some(conflict.target.clone()),
-                    revision: Some(conflict.losers[0].rev),
-                    ..RequestArgs::default()
-                }
-            ),
-            (RequestKind::Sync, RequestArgs::default()),
-        ]
-    );
-    assert!(
-        app.overlay.is_none(),
-        "the last conflict closes the overlay"
-    );
-}
-
-#[test]
-fn a_legacy_workspace_is_pointed_at_the_legacy_command() {
-    let temporary = tempfile::tempdir().unwrap();
-    let (mut app, engine) = v2_app(&temporary);
-
-    app.execute_global_action(GlobalAction::ReviewSyncConflicts);
-
-    assert!(app.overlay.is_none());
-    assert!(engine.kinds().is_empty());
-    assert!(matches!(
-        app.status.flash(),
-        Some(FlashKind::Info(text)) if text.contains("`brain sync resolve -w family`")
-    ));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use std::time::{Instant, SystemTime};
 
 use anyhow::Result;
-use brain_sync::client::{ConflictList, RequestArgs, RequestKind, Status};
+use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
 
 use super::AppServices;
 use crate::tui::sync_engine::{SyncEngine, SyncHold, SystemSyncEngine};
@@ -67,7 +67,26 @@ impl AppServices {
         kind: RequestKind,
         args: &RequestArgs,
     ) -> Result<()> {
+        self.submit_sync_request(workspace, kind, args).map(|_| ())
+    }
+
+    /// [`Self::submit_sync`], returning the request to follow.
+    pub(crate) fn submit_sync_request(
+        &self,
+        workspace: &WorkspaceContext,
+        kind: RequestKind,
+        args: &RequestArgs,
+    ) -> Result<RequestId> {
         self.sync_engine.engine.submit(workspace, kind, args)
+    }
+
+    /// How request `id` ended, or `None` while it waits.
+    pub(crate) fn sync_request_outcome(
+        &self,
+        workspace: &WorkspaceContext,
+        id: RequestId,
+    ) -> Result<Option<RequestOutcome>> {
+        self.sync_engine.engine.outcome(workspace, id)
     }
 
     /// Records the task tables' `stamp` and whether `runner_alive`, and

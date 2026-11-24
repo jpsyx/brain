@@ -2762,7 +2762,11 @@ also carry `"text"`, its value; a row's versions are a kept row (`deleted:
 false`) or a deletion. The legacy output is a bare array, so the
 `/brain-sync resolve-conflicts` skill branches on `version`. Restoring a
 loser and dismissing are `Restore` and `Dismiss` requests whose `args` carry
-the `target` (and for a restore the `revision`), served by the runner.
+the `target` (and for a restore the `revision`), served by the runner. They
+also carry `winner`, the revision that was current when the choice was made;
+the runner refuses the request, recording nothing, when the conflict closed or
+its winner is another revision. `winner` is optional on the wire, so a request
+without it acts on whatever is current.
 
 Machine-local build outputs are not workspace data. The file lane excludes
 dependency trees and Python bytecode (`node_modules/**`, `__pycache__/**`, and

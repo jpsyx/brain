@@ -180,6 +180,17 @@ pub fn status(workspace: &WorkspaceContext) -> Result<Status> {
     client::status(&state_dir(workspace))
 }
 
+/// How request `id` ended, or `None` while it waits. Never waits and
+/// starts nothing.
+///
+/// # Errors
+///
+/// When the ledger or the request row cannot be read.
+pub fn outcome(workspace: &WorkspaceContext, id: RequestId) -> Result<Option<RequestOutcome>> {
+    let outcome = client::wait(&state_dir(workspace), id, Duration::ZERO, &mut |_| {})?;
+    Ok((outcome != RequestOutcome::TimedOut).then_some(outcome))
+}
+
 /// `workspace`'s open conflicts. Read-only, like [`status`].
 ///
 /// # Errors

@@ -338,3 +338,46 @@ fn a_client_lists_the_conflicts_read_only_without_an_engine() {
         "listing created a file"
     );
 }
+
+/// A choice names the winner its reviewer saw (M5 review). When another
+/// version became current since, or the conflict closed, the choice is
+/// refused and records nothing.
+#[test]
+fn a_choice_made_against_a_stale_winner_is_refused() {
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = concurrent(&remote);
+    let seen = the_conflict(&a, &b);
+    b.write("a.md", "from b again\n", T0 + 3_000);
+    sync_both(&mut a, &mut b);
+    let current = the_conflict(&a, &b);
+    assert_ne!(current.winner.rev, seen.winner.rev);
+    let outbox = a.engine.ledger().outbox().expect("the outbox").len();
+
+    let restore = a
+        .engine
+        .restore_seen(&seen.target, &seen.losers[0].rev, Some(&seen.winner.rev))
+        .expect_err("a stale restore is refused");
+    let dismiss = a
+        .engine
+        .dismiss_seen(&seen.target, Some(&seen.winner.rev))
+        .expect_err("a stale dismiss is refused");
+
+    for error in [restore, dismiss] {
+        assert!(
+            format!("{error:#}").contains("changed since it was reviewed"),
+            "{error:#}"
+        );
+    }
+    assert_eq!(
+        a.engine.ledger().outbox().expect("the outbox").len(),
+        outbox
+    );
+    a.engine
+        .dismiss_seen(&current.target, Some(&current.winner.rev))
+        .expect("the current winner is kept");
+    let gone = a
+        .engine
+        .dismiss_seen(&current.target, Some(&current.winner.rev))
+        .expect_err("a closed conflict is refused");
+    assert!(format!("{gone:#}").contains("no longer in conflict"), "{gone:#}");
+}

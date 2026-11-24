@@ -6,13 +6,13 @@
 
 use std::fmt::Display;
 
-use brain_sync::client::ConflictList;
+use brain_sync::client::{ConflictList, RequestId};
 use brain_sync::{Conflict, ReplicaId, Target};
 use chrono::TimeZone;
 use crossterm::event::KeyCode;
 
 use crate::sync::v2::command::conflicts::select::Choice;
-use crate::sync::v2::command::conflicts::view::{label, version_line};
+use crate::sync::v2::command::conflicts::view::{label, short, version_line};
 use crate::sync::v2::status::count;
 use crate::theme::Theme;
 
@@ -50,6 +50,10 @@ pub(crate) struct ConflictReview {
     conflicts: Vec<Conflict>,
     selected: usize,
     stage: Stage,
+    /// The choice the runner has not served yet, and its request.
+    pending: Option<(RequestId, Choice)>,
+    /// What happened to the last choice, shown above the list.
+    notice: Option<String>,
 }
 
 impl ConflictReview {
@@ -60,7 +64,71 @@ impl ConflictReview {
             conflicts: list.conflicts,
             selected: 0,
             stage: Stage::Conflicts,
+            pending: None,
+            notice: None,
         }
+    }
+
+    /// Records that `choice` was asked of the runner as request `id`. Until
+    /// [`Self::settle`], no other choice is made.
+    pub(crate) fn requested(&mut self, id: RequestId, choice: Choice) {
+        self.notice = Some(format!("{}; waiting for the sync runner…", doing(&choice)));
+        self.pending = Some((id, choice));
+    }
+
+    /// The request the overlay waits for, if any.
+    #[must_use]
+    pub(crate) fn pending_request(&self) -> Option<RequestId> {
+        self.pending.as_ref().map(|(id, _)| *id)
+    }
+
+    /// The runner served the pending choice (`Ok`) or refused it with a
+    /// reason. A served choice drops its conflict; a refused one keeps it and
+    /// says why. Returns how many conflicts are left.
+    pub(crate) fn settle(&mut self, outcome: Result<(), String>) -> usize {
+        let Some((_, choice)) = self.pending.take() else {
+            return self.conflicts.len();
+        };
+        let what = label(choice.target());
+        match outcome {
+            Ok(()) => {
+                self.notice = Some(match &choice {
+                    Choice::Restore { revision, .. } => {
+                        format!("✓ restored {what} to version {}", short(*revision))
+                    }
+                    Choice::Dismiss { .. } => format!("✓ kept the current version of {what}"),
+                });
+                self.resolved(choice.target())
+            }
+            Err(reason) => {
+                let verb = match choice {
+                    Choice::Restore { .. } => "restored",
+                    Choice::Dismiss { .. } => "dismissed",
+                };
+                self.notice = Some(format!("✗ {what} was not {verb}: {reason}"));
+                self.conflicts.len()
+            }
+        }
+    }
+
+    /// Replaces the list with a fresh one, keeping the selected conflict
+    /// selected when it is still open.
+    pub(crate) fn refresh(&mut self, list: ConflictList) {
+        let target = self
+            .conflicts
+            .get(self.selected)
+            .map(|conflict| conflict.target.clone());
+        self.own = list.replica;
+        self.conflicts = list.conflicts;
+        self.selected = target
+            .and_then(|target| {
+                self.conflicts
+                    .iter()
+                    .position(|conflict| conflict.target == target)
+            })
+            .unwrap_or(0)
+            .min(self.conflicts.len().saturating_sub(1));
+        self.stage = Stage::Conflicts;
     }
 
     /// One key. In the conflict list: `j`/`k` move, `Enter` shows the
@@ -69,13 +137,19 @@ impl ConflictReview {
     /// `j`/`k` move, `Enter`/`r` restore the highlighted version, `d` keeps the
     /// current one, `Esc`/`q` go back.
     pub(crate) fn key(&mut self, code: KeyCode) -> ReviewKey {
+        match self.move_or_choose(code) {
+            ReviewKey::Choose(_) if self.pending.is_some() => ReviewKey::Stay,
+            other => other,
+        }
+    }
+
+    fn move_or_choose(&mut self, code: KeyCode) -> ReviewKey {
         let Some(conflict) = self.conflicts.get(self.selected) else {
             return match code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => ReviewKey::Close,
                 _ => ReviewKey::Stay,
             };
         };
-        let target = conflict.target.clone();
         match self.stage {
             Stage::Conflicts => match code {
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -92,13 +166,13 @@ impl ConflictReview {
                 }
                 KeyCode::Char('r') => {
                     if let [only] = conflict.losers.as_slice() {
-                        ReviewKey::Choose(Choice::Restore(target, only.rev))
+                        ReviewKey::Choose(Choice::restore(conflict, only.rev))
                     } else {
                         self.stage = Stage::Versions { selected: 0 };
                         ReviewKey::Stay
                     }
                 }
-                KeyCode::Char('d') => ReviewKey::Choose(Choice::Dismiss(target)),
+                KeyCode::Char('d') => ReviewKey::Choose(Choice::dismiss(conflict)),
                 KeyCode::Esc | KeyCode::Char('q') => ReviewKey::Close,
                 _ => ReviewKey::Stay,
             },
@@ -119,9 +193,9 @@ impl ConflictReview {
                     .losers
                     .get(selected)
                     .map_or(ReviewKey::Stay, |loser| {
-                        ReviewKey::Choose(Choice::Restore(target, loser.rev))
+                        ReviewKey::Choose(Choice::restore(conflict, loser.rev))
                     }),
-                KeyCode::Char('d') => ReviewKey::Choose(Choice::Dismiss(target)),
+                KeyCode::Char('d') => ReviewKey::Choose(Choice::dismiss(conflict)),
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.stage = Stage::Conflicts;
                     ReviewKey::Stay
@@ -161,9 +235,27 @@ impl ConflictReview {
             text,
             selected: false,
         };
-        if self.conflicts.is_empty() {
-            return vec![plain(format!("No sync conflicts in {}.", self.workspace))];
+        let mut lines = Vec::new();
+        if let Some(notice) = &self.notice {
+            lines.push(plain(notice.clone()));
+            lines.push(plain(String::new()));
         }
+        if self.conflicts.is_empty() {
+            lines.push(plain(format!("No sync conflicts in {}.", self.workspace)));
+            return lines;
+        }
+        lines.extend(self.list_lines(zone, theme));
+        lines
+    }
+
+    fn list_lines<Tz: TimeZone>(&self, zone: &Tz, theme: Theme) -> Vec<ReviewLine>
+    where
+        Tz::Offset: Display,
+    {
+        let plain = |text: String| ReviewLine {
+            text,
+            selected: false,
+        };
         match self.stage {
             Stage::Conflicts => {
                 let mut lines = vec![
@@ -213,6 +305,28 @@ impl ConflictReview {
                 lines
             }
         }
+    }
+}
+
+/// What `choice` does, as the overlay narrates it.
+fn doing(choice: &Choice) -> String {
+    let what = label(choice.target());
+    match choice {
+        Choice::Restore { revision, .. } => {
+            format!("Restoring {what} to version {}", short(*revision))
+        }
+        Choice::Dismiss { .. } => format!("Keeping the current version of {what}"),
+    }
+}
+
+/// The first line to show so line `selected` is visible in `visible` rows.
+/// Pure.
+#[must_use]
+pub(crate) const fn scroll_offset(selected: usize, visible: usize) -> usize {
+    if visible == 0 {
+        selected
+    } else {
+        selected.saturating_sub(visible - 1)
     }
 }
 

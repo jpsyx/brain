@@ -123,6 +123,7 @@ mod receiver_sync_engine;
 mod receiver_tab;
 mod share;
 mod skill_session;
+mod sync_conflicts;
 mod sync_engine;
 mod sync_protect;
 mod triage_overlay;

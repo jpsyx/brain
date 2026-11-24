@@ -64,6 +64,11 @@ pub enum SyncAction {
         path: Option<String>,
         #[command(flatten)]
         cell: ConflictCell,
+        /// With `--dismiss` of one conflict: the current version you reviewed
+        /// (its revision id or a unique prefix). Nothing changes unless it is
+        /// still current.
+        #[arg(long, value_name = "ID", requires = "dismiss")]
+        winner: Option<String>,
     },
     /// Make a version that lost a conflict current again, on every Mac
     /// (protocol 2). With values missing on a terminal, pick interactively.
@@ -76,6 +81,10 @@ pub enum SyncAction {
         revision: Option<String>,
         #[command(flatten)]
         cell: ConflictCell,
+        /// The current version you reviewed (its revision id or a unique
+        /// prefix). Nothing changes unless it is still current.
+        #[arg(long, value_name = "ID")]
+        winner: Option<String>,
     },
     /// Delete the resolved conflict copies for one or more canonical originals
     /// (after you have merged into them). With no argument, pick interactively.
@@ -184,6 +193,7 @@ mod tests {
             path,
             revision,
             cell,
+            ..
         } = action(&[
             "brain",
             "sync",

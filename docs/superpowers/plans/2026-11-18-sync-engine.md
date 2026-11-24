@@ -831,6 +831,10 @@ impl Engine {
     pub fn conflicts(&self) -> Result<Vec<Conflict>>;                         // M3
     pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> Result<()>;   // M3
     pub fn dismiss(&mut self, target: &Target) -> Result<()>;                 // M3
+    // M5 review: the same, made against the winner `seen`; refused, recording nothing, when
+    // the conflict closed or its winner is another revision. restore/dismiss pass None.
+    pub fn restore_seen(&mut self, target: &Target, loser: &RevisionId, seen: Option<&RevisionId>) -> Result<()>;
+    pub fn dismiss_seen(&mut self, target: &Target, seen: Option<&RevisionId>) -> Result<()>;
     pub fn request_repair(&mut self);   // M5.2: the remote check runs after the next reconcile
                                         // capture; the step does not settle until it reports
 }
@@ -961,6 +965,8 @@ pub struct RequestArgs {
     pub confirm_deletes: bool,
     pub target: Option<Target>,          // Restore, Dismiss
     pub revision: Option<RevisionId>,    // Restore
+    pub winner: Option<RevisionId>,      // M5 review: Restore, Dismiss; the winner the choice was
+                                         // made against, refused when no longer current
     pub runner: Option<i64>,             // M4.2 review: Stop, the target runner's started_ms
 }
 pub struct RequestId(pub i64);

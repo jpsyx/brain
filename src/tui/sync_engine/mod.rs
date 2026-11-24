@@ -13,7 +13,7 @@ pub(crate) mod view;
 
 use anyhow::Result;
 use brain_sync::RelPath;
-use brain_sync::client::{ConflictList, RequestArgs, RequestKind, Status};
+use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
 
 use crate::workspace::WorkspaceContext;
 
@@ -36,7 +36,10 @@ pub(crate) trait SyncEngine: Send {
         workspace: &WorkspaceContext,
         kind: RequestKind,
         args: &RequestArgs,
-    ) -> Result<()>;
+    ) -> Result<RequestId>;
+    /// How request `id` ended, or `None` while it waits. Never waits.
+    fn outcome(&self, workspace: &WorkspaceContext, id: RequestId)
+    -> Result<Option<RequestOutcome>>;
     /// The read-only status.
     fn status(&self, workspace: &WorkspaceContext) -> Result<Status>;
     /// The read-only conflict list.
@@ -60,8 +63,16 @@ impl SyncEngine for SystemSyncEngine {
         workspace: &WorkspaceContext,
         kind: RequestKind,
         args: &RequestArgs,
-    ) -> Result<()> {
-        crate::sync::v2::client::submit(workspace, kind, args).map(|_| ())
+    ) -> Result<RequestId> {
+        crate::sync::v2::client::submit(workspace, kind, args)
+    }
+
+    fn outcome(
+        &self,
+        workspace: &WorkspaceContext,
+        id: RequestId,
+    ) -> Result<Option<RequestOutcome>> {
+        crate::sync::v2::client::outcome(workspace, id)
     }
 
     fn status(&self, workspace: &WorkspaceContext) -> Result<Status> {
