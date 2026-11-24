@@ -1797,8 +1797,12 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   A process that started a runner for a state directory less than 5 s ago
   (the runner's own wait for an exiting predecessor) does not start another,
   so one command that submits twice starts one runner.
-  `follow`, `stop` and `status` wrap the engine's `wait`, `stop_runner` and
-  read-only `status`.
+  `follow`, `stop` and `status` wrap the engine's `wait_starting`,
+  `stop_runner` and read-only `status`. `follow` does not give up on a
+  request for want of a runner while the runner process it started is still
+  alive: a runner goes through Brain's whole start-up (migrations included)
+  before it takes the lock, which can take longer than the engine's 5 s
+  orphan limit on a loaded machine.
 - `runner.rs` is the hidden `brain sync __runner` command. It takes the
   election lock or exits 0 silently (waiting up to 5 s only for a runner
   that marked itself exiting), starts the rclone daemon, opens the engine

@@ -1012,6 +1012,11 @@ pub fn served_counts(state_dir: &Path, id: RequestId) -> Result<Option<PassCount
 // M5.7: what the pass that served `id` did, from `requests.counts`. `last_pass` is whatever pass
 // ended last, which a pass started by a hint may overwrite before the follower reads it, so
 // `brain sync` prints its summary from `served_counts` and falls back to `last_pass`.
+pub fn wait_starting(state_dir: &Path, id: RequestId, timeout: Duration,
+                     starting: &dyn Fn() -> bool, progress: &mut dyn FnMut(&Status)) -> Result<RequestOutcome>;
+// M5.10: `wait` whose 5 s orphan limit runs only while `starting()` is false; `wait` passes
+// `|| false`. Brain's `v2::client::follow` passes "the runner process this process spawned is
+// alive", since a runner goes through Brain's start-up before it takes the lock.
 ```
 
 Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.

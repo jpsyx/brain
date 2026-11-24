@@ -191,6 +191,21 @@ pub fn wait(
     timeout: Duration,
     progress: &mut dyn FnMut(&Status),
 ) -> anyhow::Result<RequestOutcome> {
+    wait_starting(state_dir, id, timeout, &|| false, progress)
+}
+
+/// [`wait`] for a caller that may know a runner is on its way (M5.10).
+///
+/// The 5 s without a runner count only while `starting` says none is. A
+/// runner process can take longer than that to reach the lock on a loaded
+/// machine.
+pub fn wait_starting(
+    state_dir: &Path,
+    id: RequestId,
+    timeout: Duration,
+    starting: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(&Status),
+) -> anyhow::Result<RequestOutcome> {
     let board = Board::open(state_dir)?;
     let started = Instant::now();
     let mut last = None;
@@ -206,7 +221,7 @@ pub fn wait(
             (None, None) => {}
         }
         let status = board.status(owner(state_dir)?)?;
-        if status.runner.is_some() {
+        if status.runner.is_some() || starting() {
             orphaned = None;
         } else if orphaned.get_or_insert_with(Instant::now).elapsed() >= START_WAIT {
             return Ok(RequestOutcome::Failed(format!(

@@ -117,6 +117,36 @@ fn wait_fails_clearly_when_no_runner_is_alive() {
     assert!(text.contains("no sync runner"), "{text}");
 }
 
+/// M5.10: a runner process the caller started may take longer than the
+/// 5 s orphan limit to reach the lock on a loaded machine. While the caller
+/// says one is on its way, `wait` keeps following.
+#[test]
+fn wait_keeps_following_while_a_runner_is_starting() {
+    let remote = MemoryRemote::new();
+    let space = Space::new();
+    let id = space.enqueue(RequestKind::Sync, &RequestArgs::default());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let starting = {
+        let asked = std::sync::Arc::clone(&asked);
+        move || {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }
+    };
+    let state = space.state().to_path_buf();
+    let waiter = std::thread::spawn(move || {
+        client::wait_starting(&state, id, LIVENESS, &starting, &mut |_| {}).unwrap()
+    });
+    // Sixty polls 100 ms apart are past the 5 s orphan limit.
+    wait_until(|| asked.load(std::sync::atomic::Ordering::SeqCst) >= 60);
+
+    let running = space.start(&remote);
+
+    assert_eq!(waiter.join().unwrap(), RequestOutcome::Done);
+    stop_runner(space.state(), LIVENESS).unwrap();
+    running.join().unwrap();
+}
+
 #[test]
 fn a_failing_remote_does_not_keep_an_idle_runner_without_a_frontend_alive() {
     let remote = MemoryRemote::new();

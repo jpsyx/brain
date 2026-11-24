@@ -57,7 +57,7 @@ pub fn submit_with(
         let pid = spawner
             .spawn(runner_request(workspace))
             .context("starting the sync runner")?;
-        record_start(&state);
+        record_start(&state, pid);
         crate::logging::log(format!(
             "sync v2: started runner pid={pid} for {} request {}",
             kind.as_str(),
@@ -73,8 +73,8 @@ pub fn submit_with(
 /// `Sync`, then a task hint) starts one runner.
 const START_WINDOW: Duration = Duration::from_secs(5);
 
-/// The runners this process started: state directory and when.
-static STARTED: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
+/// The runners this process started: state directory, when, and process.
+static STARTED: Mutex<Vec<(PathBuf, Instant, u32)>> = Mutex::new(Vec::new());
 
 /// Whether a request needs a runner started: none serves the directory and
 /// this process did not start one within [`START_WINDOW`].
@@ -86,14 +86,33 @@ fn started_ago(state: &Path) -> Option<Duration> {
     let started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
     started
         .iter()
-        .find(|(dir, _)| dir == state)
-        .map(|(_, at)| at.elapsed())
+        .find(|(dir, ..)| dir == state)
+        .map(|(_, at, _)| at.elapsed())
 }
 
-fn record_start(state: &Path) {
+fn record_start(state: &Path, pid: u32) {
     let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
-    started.retain(|(dir, _)| dir != state);
-    started.push((state.to_path_buf(), Instant::now()));
+    started.retain(|(dir, ..)| dir != state);
+    started.push((state.to_path_buf(), Instant::now(), pid));
+}
+
+/// True while the runner process this process last started for `state`
+/// is `alive`: it may not hold the lock yet, since a runner goes through
+/// Brain's whole start-up first, which can take longer than the engine's
+/// 5 s orphan limit on a loaded machine (M5.10).
+fn runner_starting(state: &Path, alive: &dyn Fn(u32) -> bool) -> bool {
+    let started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
+    started
+        .iter()
+        .find(|(dir, ..)| dir == state)
+        .is_some_and(|(.., pid)| alive(*pid))
+}
+
+/// True while process `pid` exists. The spawner reaps its children, so an
+/// ended runner does not linger as a zombie.
+fn process_alive(pid: u32) -> bool {
+    i32::try_from(pid)
+        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
 }
 
 /// The detached child that serves `workspace`'s runner: the recipe of
@@ -126,7 +145,9 @@ pub fn follow(
     timeout: Duration,
     progress: &mut dyn FnMut(&Status),
 ) -> Result<RequestOutcome> {
-    client::wait(&state_dir(workspace), id, timeout, progress)
+    let state = state_dir(workspace);
+    let starting = || runner_starting(&state, &process_alive);
+    client::wait_starting(&state, id, timeout, &starting, progress)
 }
 
 /// What the pass that served request `id` did; `None` while it waits.
@@ -294,6 +315,26 @@ mod tests {
                 "served={served} started_ago={started_ago:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_runner_this_process_started_is_starting_while_its_process_lives() {
+        let home = tempfile::tempdir().expect("a home");
+        let workspace = workspace(home.path());
+        let state = state_dir(&workspace);
+        assert!(!runner_starting(&state, &|_| true), "none started yet");
+
+        submit_with(
+            &workspace,
+            RequestKind::Sync,
+            &RequestArgs::default(),
+            &Recorder::default(),
+        )
+        .expect("submitted");
+
+        assert!(runner_starting(&state, &|pid| pid == 4242));
+        assert!(!runner_starting(&state, &|_| false), "its process is gone");
+        assert!(!runner_starting(&home.path().join("other"), &|_| true));
     }
 
     #[test]
