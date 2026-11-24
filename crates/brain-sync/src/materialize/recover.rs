@@ -16,33 +16,39 @@ use super::settle::{abandon, settle};
 use crate::capture::lstat;
 use crate::engine::Ctx;
 use crate::ledger::{Apply, ApplyState, Entry, PendingKind};
-use crate::model::Value;
+use crate::model::{RelPath, Value};
 use crate::publish::remove_if_present;
 use crate::testing::Crashed;
 
 /// Recovers every journal row, then every journaled document write. A row
 /// that cannot be recovered stays, and its path gets an `unreadable` row.
-pub(crate) fn recover(ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
-    install_rows(ctx)?;
-    super::document::recover(ctx)
+/// Returns the paths whose install it finished (M5.6), so they are reported
+/// as applied.
+pub(crate) fn recover(ctx: &mut Ctx<'_>) -> anyhow::Result<Vec<RelPath>> {
+    let finished = install_rows(ctx)?;
+    super::document::recover(ctx)?;
+    Ok(finished)
 }
 
-fn install_rows(ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
+fn install_rows(ctx: &mut Ctx<'_>) -> anyhow::Result<Vec<RelPath>> {
+    let mut finished = Vec::new();
     for apply in ctx.ledger.applies()? {
-        if let Err(error) = recover_one(ctx, &apply) {
-            if error.is::<Crashed>() {
-                return Err(error);
+        match recover_one(ctx, &apply) {
+            Ok(true) => finished.push(apply.path.clone()),
+            Ok(false) => {}
+            Err(error) if error.is::<Crashed>() => return Err(error),
+            Err(error) => {
+                let now = ctx.clock.now_ms();
+                ctx.ledger.set_pending(
+                    apply.path.as_str(),
+                    PendingKind::Unreadable,
+                    &format!("recovering an interrupted install: {error:#}"),
+                    now,
+                )?;
             }
-            let now = ctx.clock.now_ms();
-            ctx.ledger.set_pending(
-                apply.path.as_str(),
-                PendingKind::Unreadable,
-                &format!("recovering an interrupted install: {error:#}"),
-                now,
-            )?;
         }
     }
-    Ok(())
+    Ok(finished)
 }
 
 /// Removes the files in the install and displaced directories that no
@@ -65,7 +71,8 @@ pub(crate) fn sweep(ctx: &Ctx<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn recover_one(ctx: &mut Ctx<'_>, apply: &Apply) -> anyhow::Result<()> {
+/// Finishes or undoes one row; true when it finished the install.
+fn recover_one(ctx: &mut Ctx<'_>, apply: &Apply) -> anyhow::Result<bool> {
     let staging = apply.install.parent();
     if staging != Some(ctx.paths.install.as_path()) && staging != Some(ctx.paths.displaced.as_path())
     {
@@ -81,11 +88,12 @@ fn recover_one(ctx: &mut Ctx<'_>, apply: &Apply) -> anyhow::Result<()> {
         ApplyState::Removing => lstat(&apply.install)?.is_some(),
     };
     if !swapped {
-        return abandon(ctx, apply);
+        abandon(ctx, apply)?;
+        return Ok(false);
     }
     let (value, entry) = installed(ctx, apply)?;
     settle(ctx, apply, &value, entry.as_ref())?;
-    Ok(())
+    Ok(true)
 }
 
 /// The value a swapped row installed, and the entry describing the file it

@@ -71,10 +71,14 @@ pub fn run(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<()> {
 fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> Result<()> {
     let config = config::engine_config(workspace, sync)?;
     let rules = SkipRules::new(&config);
+    // Declared before the engine, so the engine and its callbacks go first on
+    // every path. Dropping it waits for a skill render already running,
+    // never for a transfer.
+    let hooks = super::hooks::Hooks::spawn(
+        lock.state_dir(),
+        super::hooks::SkillsReconciler(workspace.clone()),
+    )?;
     let mut engine = open_engine(sync, &config, workspace)?;
-    // Dropped after the runner loop, which drops the engine: waits for a
-    // skill reconciliation already running, never for a transfer.
-    let hooks = super::hooks::Hooks::spawn(super::hooks::SkillsReconciler(workspace.clone()))?;
     hooks.install(&mut engine);
     let (hints_tx, hints) = mpsc::channel();
     let _watch = if sync.watch {

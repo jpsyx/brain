@@ -78,6 +78,8 @@ pub struct Engine {
     materializer: Materializer,
     on_applied: Option<AppliedCallback>,
     on_settled: Option<SettledCallback>,
+    /// Installs recovery finished and no step has reported yet (M5.6).
+    recovered: Vec<RelPath>,
     /// A repair `request_repair` asked for (M5.2).
     repair: Option<Repair>,
     hooks: Hooks,
@@ -144,6 +146,7 @@ impl Engine {
             materializer: Materializer::default(),
             on_applied: None,
             on_settled: None,
+            recovered: Vec::new(),
             repair: None,
             hooks: Hooks::default(),
             transfers: Transfers::new(config.large_threshold),
@@ -171,9 +174,11 @@ impl Engine {
                 confirmed: false,
             },
         };
-        materialize::recover(&mut ctx)?;
+        let finished = materialize::recover(&mut ctx)?;
         materialize::sweep(&ctx)?;
-        sweep::sweep(ctx.ledger, ctx.paths)
+        sweep::sweep(ctx.ledger, ctx.paths)?;
+        self.recovered.extend(finished);
+        Ok(())
     }
 
     /// The ledger, for reading.
@@ -284,7 +289,8 @@ impl Engine {
         // Installs a failed step left half done are settled before capture
         // looks at their paths.
         if !ctx.ledger.applies()?.is_empty() || !ctx.ledger.document_writes()?.is_empty() {
-            materialize::recover(&mut ctx)?;
+            let finished = materialize::recover(&mut ctx)?;
+            self.recovered.extend(finished);
         }
         let ready = if remote_work {
             self.store.poll(&mut ctx, self.workspace)?
@@ -354,6 +360,12 @@ impl Engine {
             let done = self.materializer.pump(&mut ctx, work.materialize, fetch)?;
             report.applied = done.applied;
             self.hints.extend(done.hints);
+        }
+        // Installs recovery finished count as this step's (M5.6).
+        if !self.recovered.is_empty() {
+            let mut applied = std::mem::take(&mut self.recovered);
+            applied.append(&mut report.applied);
+            report.applied = applied;
         }
         if !report.applied.is_empty() {
             if let Some(callback) = self.on_applied.as_mut() {

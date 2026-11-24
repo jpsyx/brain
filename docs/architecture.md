@@ -1806,15 +1806,24 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   flags with `signal-hook`, and runs `brain_sync::runner::run`. It writes to
   Brain's log and never to stdout. It connects the engine's `on_applied` and
   `on_settled` callbacks to `hooks.rs`.
-- `hooks.rs` (plan unit M5.6) is what Brain does about installed paths. The
-  callbacks only send to the hook's own thread, so the runner loop never
-  waits. The thread collects whether any applied path is a skill source (a
-  file under `.config/extensions/` or `.config/plugins/`, the directories
-  `skills::reconcile::sources` names), and when a step settles after one
-  was, it runs `skills::reconcile::after_receive` once, under the skills
-  install lock only. Nothing else runs there: the TUI reloads its tasks from
-  the status's `apply_generation`. The runner drops the hook after the loop
-  ends, which waits for a reconciliation already running.
+- `hooks/` (plan unit M5.6) is what Brain does about installed paths. When
+  an applied path is a skill source (a file under `.config/extensions/` or
+  `.config/plugins/`, the directories `skills::reconcile::sources` names),
+  the `on_applied` callback writes a durable mark,
+  `<sync-v2>/skills-render.pending` (`hooks/marker.rs`); everything else
+  goes to the hook's own thread, so the runner loop never waits. That
+  thread runs `skills::reconcile::after_receive`, under the skills install
+  lock only, once per settled step while a render is due, renaming the mark
+  to `skills-render.running` meanwhile. Success removes it; a failure (a
+  lock timeout, an IO error) puts it back, so the next settled pass retries.
+  A new runner renders at start when a stopped or crashed one left a mark
+  (pending or running). Installs that crash recovery finishes are reported
+  by the engine's next step, so they reach the hook too. Nothing else runs
+  there: the TUI reloads its tasks from the status's `apply_generation`.
+  The runner creates the hook before the engine, so the engine and its
+  callbacks are dropped first on every path, and dropping the hook stops
+  its thread after the events already sent, waiting only for a render
+  already running.
 - `quiet.rs` (plan unit M5.6, design D10 and 4.12) is the one question the
   rest of Brain may ask about sync and locks: `needs_quiet(workspace)` is
   true only for a legacy workspace (`needs_quiet_record` and

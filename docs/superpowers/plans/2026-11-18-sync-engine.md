@@ -821,6 +821,8 @@ impl Engine {
     pub fn on_applied(&mut self, callback: Box<dyn FnMut(&[RelPath]) + Send>);
     pub fn on_settled(&mut self, callback: Box<dyn FnMut() + Send>);       // M5.6: after each settled
                                         // step, after its on_applied; Brain's hooks run once per pass
+    // M5.6 review: an install crash recovery finishes (at open, or at a later step's start) is
+    // reported in the applied paths of the next step that runs, and so reaches on_applied.
     pub fn pending(&self) -> Result<Vec<PendingRow>>;                         // M2
     pub fn shutdown(&mut self);                                               // M2: cancel running jobs
     pub fn conflicts(&self) -> Result<Vec<Conflict>>;                         // M3

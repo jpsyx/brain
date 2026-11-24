@@ -1267,12 +1267,16 @@ JSON to `status.last_pass` before it marks its requests done;
 `Status::last_pass` reads them, and `brain sync` prints them.
 
 **Applied-path hooks** (M5.6). `Engine::on_applied` gets each step's installed
-paths and `Engine::on_settled` each step that settled. Brain's runner sends
-both to a thread of its own (`src/sync/v2/hooks.rs`), which re-renders the
-skill package once per settled pass in which an extension or plugin source
-arrived, under the skills install lock only. The runner loop never waits for
-it. No other Brain surface takes a lock because of sync: see "Nothing waits
-for sync" in the design and `src/sync/v2/quiet.rs`.
+paths and `Engine::on_settled` each step that settled. An install that crash
+recovery finishes, at open or at the start of a later step, is reported as
+applied by the next step that runs, so a caller hears of every finished
+install. Brain's runner (`src/sync/v2/hooks/`) writes a durable mark in the
+state directory when a skill source is applied and re-renders the skill
+package on a thread of its own once per settled pass while the mark stands,
+under the skills install lock only; a failed or interrupted render stays due
+for the next pass or the next runner. The runner loop never waits for it. No
+other Brain surface takes a lock because of sync: see "Nothing waits for
+sync" in the design and `src/sync/v2/quiet.rs`.
 
 **Preview** (M5.2, `crates/brain-sync/src/preview.rs`). `preview(config,
 adapters)` is `brain check`: the capture walk with `lstat` only, against
