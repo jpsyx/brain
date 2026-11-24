@@ -156,7 +156,11 @@ Version 5 (M2 review) adds `dirty.mark`, indexed, and `meta.mark`, the newest
 mark given: see the Resolve stage under "Pipeline".
 
 Version 8 (M4.2) adds the runner's tables: `requests`, `attempts`, `status`,
-`transfers` and `frontends`. See "Runner".
+`transfers` and `frontends`. See "Runner". Version 9 (M5.7) adds
+`requests.counts`.
+
+Version 10 (M5.8) adds `leases`: one row per protected `path` and `owner`
+with its `created` time. See "Editor protection".
 
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
@@ -468,8 +472,9 @@ link below the root (missing parents are created on the way).
 
 For a `File` target whose winner differs from `disk`:
 
-1. **Protected.** A path an editor protects gets a `protected` row and is
-   left alone. Nothing protects a path until M5.8.
+1. **Protected.** A path with a live lease (see [Editor protection](#editor-protection))
+   gets a `protected` row and is left alone. A document is checked the same
+   way before its adapter writes.
 2. **Revalidate.** The path's `lstat` must match its entry, or the path must
    be absent when it has none (see the Materialize row above). Otherwise it is
    hinted and capture goes first.
@@ -647,7 +652,7 @@ that is reported again keeps its `since`.
 | `missing_object` | Materialize | The winner's blob is absent from the remote, or three downloads in a row did not match its digest; tried again on each discover cycle | Materialize installs the path, or resolve settles it without an install |
 | `unreadable_revision` | Discover | At `<stream>:<seq>`: a revision of a target or value kind this engine does not know; the cursor moved past it. At `<stream>`: a segment line that is `Malformed` or `Mismatch`, a gap, or a head that does not parse or went back; the stream stops for the cycle | `<stream>`: a cycle that consumes the stream. `<stream>:<seq>`: never, today |
 | `no_exchange` | Materialize | The filesystem cannot swap or create without replacing atomically, so the file was not installed | As `missing_object` |
-| `protected` | Materialize | An editor protects the path (from M5.8) | As `missing_object` |
+| `protected` | Materialize | A live lease protects the path (M5.8) | As `missing_object`, or the lease check when the lease ends |
 | `delete_guard` | Capture | For `.`: a pass held back its tombstones; the detail is how many | A reconcile pass that holds nothing back |
 
 For `.`, `unreadable` means the root could not be listed; it clears on the next
@@ -1388,6 +1393,7 @@ doing and what it last did, from any process:
 | `transfers` | The running transfers; empty when no runner is alive |
 | `last_pass` | The counts of the last pass that ended (M5.2). For one request's counts use `client::served_counts`. |
 | `last_repair` | The report of the last repair (M5.2) |
+| `leases` | Every editor lease as `(path, LeaseOwner)` (M5.8), also before an engine opened the ledger |
 | `apply_generation` | Rises when the runner installed something: at most once a second during a pass, and at the end of a pass that installed since the last rise, however many paths. It continues across runners. Brain reloads when it changes. |
 
 **Read-only.** `status` opens `ledger.db` with `SQLITE_OPEN_READ_ONLY` in one
@@ -1425,6 +1431,29 @@ only writer.
 
 `wait`'s progress callback receives the same `Status`, read through its
 request connection.
+
+## Editor protection
+
+Code: `crates/brain-sync/src/lease.rs`, `ledger/leases.rs`,
+`engine/leases.rs`, the check in `materialize/install.rs` (`protected`) and
+`materialize/document/mod.rs`, the runner's timer in `runner/requests.rs`.
+Plan unit M5.8, design 4.9.
+
+A lease is a `leases` row (schema step 10): a path and an owner, `manual` or
+`pid:<pid>:<start>`. `lease::protect(state_dir, path, owner)` adds one (twice
+is once), `unprotect` removes the path's manual leases and returns how many,
+and `leases` lists them; all three go through a `Board`, so they work before
+an engine opened the ledger and from any process.
+
+| Rule | How |
+| --- | --- |
+| A live lease blocks installs | Materialize asks `Leases::live` before it installs a file or writes a document. A live path gets a `protected` row; its plan is blocked and looked at again on later pumps, like `missing_object`. |
+| A process lease is live while its process is | The `ProcessProbe` returns the start time of a process ID, `None` when it is gone. `SystemProbe` runs `ps -o lstart= -p <pid>` with `LC_ALL=C`, words joined by single spaces; a `ps` that cannot run counts as gone. A recorded start that differs (a recycled ID) is not live. An install trusts a live answer for 5 s; `Engine::set_probe` swaps the probe in tests. |
+| Leases are checked | When an install needs the path, and by the runner every 5 s and before each pass starts (`Engine::check_leases`). |
+| A lease ends | By `unprotect`, or when the check finds its process gone. The check removes dead rows, clears the `protected` row of every path with no lease left, hints the path and marks its targets dirty (`Ledger::redirty_path`), and returns those paths; the runner counts them as a local change. |
+| Capture and publish never wait | Capture does not read leases. A save under a lease is a local revision like any other; once the lease ends, resolve sees both candidates and the newer wins, the other restorable. |
+
+`Status::leases` and `brain sync status` list every lease with its owner.
 
 ## Simulation
 

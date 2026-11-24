@@ -13,6 +13,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 use super::activity::{status_values, transfers};
+use super::leases::read_leases;
 use super::pending::{PendingRow, read_pending};
 use super::sql::unsigned;
 use super::{Board, FILE, get_meta};
@@ -118,6 +119,8 @@ pub struct Status {
     pub last_repair: Option<crate::repair::RepairReport>,
     /// What the last pass that ended did (M5.2).
     pub last_pass: Option<crate::runner::PassCounts>,
+    /// Every editor protection, by path and owner (M5.8).
+    pub leases: Vec<(crate::model::RelPath, crate::lease::LeaseOwner)>,
 }
 
 impl Status {
@@ -143,6 +146,7 @@ impl Status {
             apply_generation: 0,
             last_repair: None,
             last_pass: None,
+            leases: Vec::new(),
         }
     }
 }
@@ -174,8 +178,17 @@ pub fn read_only(state_dir: &Path, runner: Option<RunnerInfo>) -> anyhow::Result
 fn read(conn: &Connection, runner: Option<RunnerInfo>) -> anyhow::Result<Status> {
     let tx = conn.unchecked_transaction()?;
     let tables = tables(&tx)?;
+    // A path can be protected before any engine opened the ledger.
+    let leases = if tables.contains("leases") {
+        crate::lease::parse_rows(read_leases(&tx)?)
+    } else {
+        Vec::new()
+    };
     if !tables.contains("meta") || get_meta(&tx, "workspace")?.is_none() {
-        return Ok(Status::unprepared(runner));
+        return Ok(Status {
+            leases,
+            ..Status::unprepared(runner)
+        });
     }
     let values = if tables.contains("status") {
         status_values(&tx)?
@@ -211,6 +224,7 @@ fn read(conn: &Connection, runner: Option<RunnerInfo>) -> anyhow::Result<Status>
         last_pass: values
             .get(key::LAST_PASS)
             .and_then(|text| serde_json::from_str(text).ok()),
+        leases,
     })
 }
 

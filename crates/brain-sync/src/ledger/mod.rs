@@ -13,6 +13,7 @@ mod discover;
 mod documents;
 mod entries;
 mod history;
+mod leases;
 mod local;
 mod outbox;
 mod pending;

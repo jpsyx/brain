@@ -138,12 +138,13 @@ pub(crate) fn create_pdf_inline(app: &App, md: &Path) {
 
 /// Open a picked path without tearing down the shell: directories reveal in
 /// Finder, text files open in a new iTerm2 tab, everything else hands off to
-/// the system `open`. Best-effort — a failed spawn is silently ignored.
-pub(crate) fn open_selection(path: &Path) {
+/// the system `open`. Best-effort — a failed spawn is silently ignored. An
+/// editor tab registers `protection` for its file (a v2 workspace).
+pub(crate) fn open_selection(path: &Path, protection: Option<&open_target::EditProtection>) {
     if path.is_dir() {
         let _ = open_target::open_with_system(path);
     } else if open_target::is_textlike(path) {
-        let _ = open_target::open_in_editor_tab(path);
+        let _ = open_target::open_in_editor_tab(path, protection);
     } else {
         let _ = open_target::open_with_system(path);
     }

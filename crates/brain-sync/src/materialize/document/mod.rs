@@ -145,7 +145,7 @@ fn one(
         return Ok(None);
     }
     let now = ctx.clock.now_ms();
-    if protected(doc) {
+    if protected(ctx, doc, now)? {
         let why = "an editor has this file open";
         ctx.ledger
             .set_pending(doc.as_str(), PendingKind::Protected, why, now)?;

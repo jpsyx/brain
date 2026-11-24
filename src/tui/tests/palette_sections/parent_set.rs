@@ -49,6 +49,8 @@ fn entry_commands_are_offered_from_the_tasks_view() {
         EntryCommand::CopyFilePath,
         EntryCommand::CopyDirPath,
         EntryCommand::CreatePdf,
+        EntryCommand::ProtectFromSync,
+        EntryCommand::StopProtecting,
         EntryCommand::Delete,
     ] {
         assert!(listed.contains(&Command::Entry(command)), "{command:?}");
@@ -115,6 +117,8 @@ fn direct_shortcuts_are_advertised_next_to_their_rows() {
         (Command::Entry(EntryCommand::Explore), Some("⌥↵")),
         (Command::Global(GlobalAction::Quit), Some("^Q")),
         (Command::Global(GlobalAction::SyncBrainNow), None),
+        (Command::Entry(EntryCommand::ProtectFromSync), None),
+        (Command::Entry(EntryCommand::StopProtecting), None),
         (Command::Task(TaskCommand::Start), None),
     ];
     for (command, expected) in cases {

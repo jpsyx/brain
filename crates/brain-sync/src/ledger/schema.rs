@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 9] = [m1, m2, m3, m4, m5, m6, m7, m8, m9];
+const STEPS: [Step; 10] = [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -214,4 +214,15 @@ fn m8(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// a client reports its own request even after a later pass ended.
 fn m9(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE requests ADD COLUMN counts TEXT;")
+}
+
+/// M5.8: editor protection. One row per path and owner: `manual`, or
+/// `pid:<pid>:<start>` for a process whose start time the probe compares.
+fn m10(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE leases (
+           path TEXT NOT NULL, owner TEXT NOT NULL,
+           created INTEGER NOT NULL, PRIMARY KEY (path, owner)
+         ) WITHOUT ROWID;",
+    )
 }

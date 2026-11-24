@@ -19,7 +19,7 @@ impl App {
             return;
         }
         match command {
-            EntryCommand::Open => open_selection(path),
+            EntryCommand::Open => open_selection(path, self.edit_protection().as_ref()),
             EntryCommand::Reveal => reveal_in_finder(path),
             EntryCommand::Share => self.open_share_input(Some(path)),
             EntryCommand::Explore => self.explore_entry(path),
@@ -34,6 +34,8 @@ impl App {
                     Overlay::SearchConfirmation(crate::confirm::Confirm::pdf(path.to_path_buf())),
                 );
             }
+            EntryCommand::ProtectFromSync => self.protect_entry(path, true),
+            EntryCommand::StopProtecting => self.protect_entry(path, false),
             EntryCommand::Delete => {
                 open_overlay(
                     &mut self.overlay,

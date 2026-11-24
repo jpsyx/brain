@@ -65,6 +65,8 @@ pub(super) struct Loop<'a> {
     pub(super) awaiting: Vec<i64>,
     /// A discover cycle completed since `awaiting` last grew.
     pub(super) rechecked: bool,
+    /// When the leases were last checked (M5.8).
+    pub(super) leases_checked: Option<Instant>,
 }
 
 impl<'a> Loop<'a> {
@@ -90,6 +92,7 @@ impl<'a> Loop<'a> {
             last_done: 0,
             awaiting: Vec::new(),
             rechecked: false,
+            leases_checked: None,
         }
     }
 
@@ -120,6 +123,9 @@ impl<'a> Loop<'a> {
         loop {
             let stops = self.read_requests(engine)?;
             self.read_hints(hints);
+            if self.check_leases(engine, false)? {
+                self.feed(ScheduleEvent::LocalChange { now: self.now() });
+            }
             let wall = SystemClock.now_ms();
             let count = self.board.live_frontends(wall - FRONTEND_TTL_MS)?;
             self.feed(ScheduleEvent::Frontends {
@@ -163,6 +169,8 @@ impl<'a> Loop<'a> {
         let now = self.now();
         let reconcile = self.schedule.reconcile_due(now);
         if reconcile || self.schedule.capture_due(now) {
+            // An `unprotect` asks for a pass: its path is resolved in it.
+            self.check_leases(engine, self.pass.is_none())?;
             let hinted: Vec<RelPath> = std::mem::take(&mut self.buffered).into_iter().collect();
             engine.hint(&hinted)?;
             self.feed(ScheduleEvent::PassStarted { now, reconcile });

@@ -195,7 +195,7 @@ impl Materializer {
             self.queue.remove(path);
             return Ok(());
         };
-        if install::protected(&plan.path) {
+        if install::protected(ctx, &plan.path, pass.now)? {
             ctx.ledger.set_pending(
                 plan.path.as_str(),
                 PendingKind::Protected,

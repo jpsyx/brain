@@ -6,6 +6,7 @@
 //! as cells, never as files.
 
 mod drive;
+mod leases;
 mod store;
 mod sweep;
 mod work;
@@ -21,6 +22,7 @@ use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
 use crate::conflicts::{self, Conflict};
 use crate::discover::Discoverer;
+use crate::lease::Leases;
 use crate::ledger::{Ledger, PendingKind, PendingRow};
 use crate::materialize::{self, Materializer};
 use crate::model::{RelPath, RevisionId, Target, WorkspaceId};
@@ -51,6 +53,8 @@ pub(crate) struct Ctx<'a> {
     pub adapters: &'a [Box<dyn TableAdapter>],
     /// How this step treats tombstones.
     pub guard: DeleteGuard,
+    /// Which paths an editor protects (M5.8).
+    pub leases: &'a mut Leases,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -84,6 +88,7 @@ pub struct Engine {
     repair: Option<Repair>,
     hooks: Hooks,
     transfers: Transfers,
+    leases: Leases,
 }
 
 impl Engine {
@@ -150,35 +155,10 @@ impl Engine {
             repair: None,
             hooks: Hooks::default(),
             transfers: Transfers::new(config.large_threshold),
+            leases: Leases::default(),
         };
         engine.recover()?;
         Ok(engine)
-    }
-
-    /// Finishes or undoes the installs a previous process left in the apply
-    /// journal, then removes what it left in the state and staging
-    /// directories.
-    fn recover(&mut self) -> anyhow::Result<()> {
-        let mut ctx = Ctx {
-            ledger: &mut self.ledger,
-            remote: self.remote.as_ref(),
-            clock: self.clock.as_ref(),
-            paths: &self.paths,
-            policy: &self.policy,
-            hooks: &mut self.hooks,
-            actor: &self.actor,
-            transfers: &mut self.transfers,
-            adapters: &self.adapters,
-            guard: DeleteGuard {
-                max_percent: self.max_delete_percent,
-                confirmed: false,
-            },
-        };
-        let finished = materialize::recover(&mut ctx)?;
-        materialize::sweep(&ctx)?;
-        sweep::sweep(ctx.ledger, ctx.paths)?;
-        self.recovered.extend(finished);
-        Ok(())
     }
 
     /// The ledger, for reading.
@@ -282,6 +262,7 @@ impl Engine {
                 max_percent: self.max_delete_percent,
                 confirmed: work.confirm_deletes,
             },
+            leases: &mut self.leases,
         };
         // A remote that lost its jobs: every pump starts its work again.
         ctx.transfers.begin_step();

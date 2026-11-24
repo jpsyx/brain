@@ -45,6 +45,22 @@ impl AppServices {
         self.sync_engine.conflicts(workspace)
     }
 
+    pub(crate) fn protect_from_sync(
+        &self,
+        workspace: &WorkspaceContext,
+        path: &brain_sync::RelPath,
+    ) -> Result<()> {
+        self.sync_engine.protect(workspace, path)
+    }
+
+    pub(crate) fn unprotect_from_sync(
+        &self,
+        workspace: &WorkspaceContext,
+        path: &brain_sync::RelPath,
+    ) -> Result<usize> {
+        self.sync_engine.unprotect(workspace, path)
+    }
+
     #[cfg(test)]
     pub(crate) fn replace_sync_engine(
         &mut self,

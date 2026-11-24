@@ -124,3 +124,38 @@ fn sizes_and_ages_read_naturally() {
     assert_eq!(count(1, "file"), "1 file");
     assert_eq!(count(0, "file"), "0 files");
 }
+
+#[test]
+fn protected_paths_list_their_owners() {
+    let mut shown = status(Phase::Idle);
+    let rel = |path: &str| brain_sync::RelPath::new(path).expect("a path");
+    shown.leases = vec![
+        (rel("b.md"), brain_sync::lease::LeaseOwner::Manual),
+        (
+            rel("notes/a.md"),
+            brain_sync::lease::LeaseOwner::Process {
+                pid: 7,
+                started: "x".to_owned(),
+            },
+        ),
+    ];
+    shown.pending = vec![
+        pending("c.md", PendingKind::Protected, ""),
+        pending("notes/a.md", PendingKind::Protected, ""),
+    ];
+
+    let report = render("family", &shown, NOW, Theme::dark(false));
+
+    for expected in [
+        "Protected     3 paths",
+        "    b.md  protected by hand\n",
+        "    c.md  protection ended; its change applies on the next pass\n",
+        "    notes/a.md  open in an editor (pid 7) · a change waits\n",
+        "Not syncing   nothing",
+    ] {
+        assert!(
+            report.contains(expected),
+            "missing {expected:?} in\n{report}"
+        );
+    }
+}

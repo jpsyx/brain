@@ -2521,6 +2521,19 @@ volume, otherwise `<root>/.brain-sync-staging`). The machine identity it binds
 the ledger to is `IOPlatformUUID` on macOS, `/etc/machine-id` on Linux, or a
 UUID created once at `~/.cache/brain/machine-id`.
 
+**Editor leases** (plan unit M5.8, `brain_sync::lease`, `src/sync/v2/lease.rs`)
+live in the ledger's `leases` table (schema step 10): one row per
+workspace-relative `path` and `owner`, with its `created` time. `owner` is
+`manual` (from `brain sync protect <path>` or the palette, removed by
+`unprotect`) or `pid:<pid>:<start>`, the owning process and its start time as
+`ps -o lstart=` prints it (from an editor tab's `sync protect --owner-pid $$`).
+A process lease is live while the process with that ID still has that start
+time; the engine removes it once it is not. While a path has a live lease the
+engine installs nothing over it and records a `protected` pending row; the
+row clears when the lease ends and the held change is resolved.
+`Status::leases` lists every lease for `brain sync status`, even before an
+engine has opened the ledger.
+
 ## Remote workspace identity (`sync/identity/`)
 
 Every remote data path is owned by one portable workspace manifest at

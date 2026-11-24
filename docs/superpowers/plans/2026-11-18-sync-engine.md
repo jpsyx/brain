@@ -634,11 +634,12 @@ CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
 -- transfers.direction is 'up' or 'down'. The runner and clients
 -- open these tables through ledger::Board, which applies the schema and binds no identity.
 
--- M5
+-- M5.8 (schema step 10; the unit text first said step 4, written before M2 to M5.7 added steps)
 CREATE TABLE leases (
   path TEXT NOT NULL, owner TEXT NOT NULL,   -- "manual" or "pid:<pid>:<start>"
   created INTEGER NOT NULL, PRIMARY KEY (path, owner)
 ) WITHOUT ROWID;
+-- <start> is `ps -o lstart= -p <pid>` with LC_ALL=C, words joined by single spaces.
 
 -- M6, dropped again when genesis is done
 ALTER TABLE blobs ADD COLUMN sha1 BLOB;
@@ -841,6 +842,24 @@ pub struct RepairReport { pub streams: usize, pub gaps: Vec<String>, pub head_re
 // preview.rs (M5.2): `brain check`. Ledger::open_read_only binds and creates nothing.
 pub struct Preview { pub prepared: bool, pub publish: Vec<String>, pub gone: Vec<String>, pub apply: Vec<String> }
 pub fn preview(config: &EngineConfig, adapters: &[Box<dyn TableAdapter>]) -> Result<Preview>;
+// lease.rs (M5.8): editor protection. Board-backed, so usable before an engine bound the ledger.
+pub enum LeaseOwner { Manual, Process { pid: u32, started: String } }
+impl LeaseOwner { pub fn to_text(&self) -> String; pub fn parse(text: &str) -> Option<Self>; }
+pub trait ProcessProbe: Send { fn started(&self, pid: u32) -> Option<String>; }   // None when the process is gone
+pub struct SystemProbe;   // ps -o lstart= -p <pid>; a ps that cannot run counts as gone
+pub fn protect(state_dir: &Path, path: &RelPath, owner: &LeaseOwner) -> Result<()>;   // twice is once
+pub fn unprotect(state_dir: &Path, path: &RelPath) -> Result<usize>;   // removes manual leases, returns how many
+pub fn leases(state_dir: &Path) -> Result<Vec<(RelPath, LeaseOwner)>>;
+impl Engine {
+    pub fn set_probe(&mut self, probe: Box<dyn ProcessProbe>);   // SystemProbe by default
+    /// Removes dead process leases, clears the `protected` row of each path with no lease left,
+    /// hints those paths and marks their targets dirty; returns them. The runner calls it every
+    /// 5 s and before each pass starts.
+    pub fn check_leases(&mut self) -> Result<Vec<RelPath>>;
+}
+// An install (file or document) asks for the path's live leases first: manual is live; a process
+// lease is live while the probe returns its recorded start (an answer trusted for 5 s), and is
+// removed when not. A live lease records `protected` and blocks the plan. Capture never reads leases.
 ```
 
 **A failed discover (M5.2).** After first contact, an error of the discover stage ends the cycle
@@ -987,6 +1006,8 @@ pub fn conflicts(state_dir: &Path) -> Result<ConflictList>;
 // only while the holder is exiting, before it gives up silently.
 // M5.5: `submit` starts no runner for a state directory this process started one for less than
 // 5 s ago, so one command that submits twice (startup `Sync`, then the task-table hint) starts one.
+// M5.8: `Status` gains `leases: Vec<(RelPath, LeaseOwner)>`, read also before an engine bound the
+// ledger (an unprepared status still lists them).
 pub fn served_counts(state_dir: &Path, id: RequestId) -> Result<Option<PassCounts>>;
 // M5.7: what the pass that served `id` did, from `requests.counts`. `last_pass` is whatever pass
 // ended last, which a pass started by a hint may overwrite before the follower reads it, so

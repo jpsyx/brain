@@ -4,11 +4,13 @@
 //! `brain check` (M5.2) ask the workspace's runner through durable requests
 //! and read its status; none of them becomes the runner (C15). The conflict
 //! commands (M5.3) list from the read-only ledger and ask the runner to
-//! restore or dismiss. Setup arrives in M5.9.
+//! restore or dismiss. `protect` and `unprotect` (M5.8) write editor
+//! leases. Setup arrives in M5.9.
 
 mod check;
 pub mod conflicts;
 mod narrate;
+mod protect;
 mod repair;
 mod status;
 mod sync;
@@ -65,6 +67,10 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
             cell,
         }) => conflicts::restore(workspace, path.as_deref(), revision.as_deref(), cell),
         Some(SyncAction::Resolve { originals }) => conflicts::resolve(workspace, originals),
+        Some(SyncAction::Protect { path, owner_pid }) => {
+            protect::protect(workspace, path.as_deref(), *owner_pid)
+        }
+        Some(SyncAction::Unprotect { path }) => protect::unprotect(workspace, path.as_deref()),
         Some(SyncAction::Setup { .. }) => {
             bail!(
                 "{} syncs with the new engine (protocol 2), which does not serve this sync command yet",

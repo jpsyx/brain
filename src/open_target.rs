@@ -145,17 +145,36 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// What an editor tab needs to protect its file from sync replacement while
+/// it is open (plan unit M5.8): the brain binary and the workspace's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditProtection {
+    pub brain: PathBuf,
+    pub workspace: String,
+}
+
 /// The shell line a new editor tab runs.
 ///
 /// cd into the file's directory, then open it in the user's terminal editor.
 /// `${VISUAL:-${EDITOR:-nvim}}` is left unexpanded so the new tab's
-/// interactive shell resolves it.
+/// interactive shell resolves it. With `protection` (a workspace on the new
+/// sync engine), the tab's shell first registers itself as the file's lease
+/// owner, then `exec` turns it into the editor with the same process ID, so
+/// the lease ends when the editor exits.
 #[must_use]
-pub fn edit_shell_command(dir: &Path, file: &Path) -> String {
-    format!(
-        "cd {} && ${{VISUAL:-${{EDITOR:-nvim}}}} {}",
-        shell_quote(&dir.display().to_string()),
-        shell_quote(&file.display().to_string()),
+pub fn edit_shell_command(dir: &Path, file: &Path, protection: Option<&EditProtection>) -> String {
+    let dir = shell_quote(&dir.display().to_string());
+    let file = shell_quote(&file.display().to_string());
+    protection.map_or_else(
+        || format!("cd {dir} && ${{VISUAL:-${{EDITOR:-nvim}}}} {file}"),
+        |protection| {
+            format!(
+                "cd {dir} && {} -w {} sync protect --owner-pid $$ {file} 2>/dev/null; \
+                 exec ${{VISUAL:-${{EDITOR:-nvim}}}} {file}",
+                shell_quote(&protection.brain.display().to_string()),
+                shell_quote(&protection.workspace),
+            )
+        },
     )
 }
 
@@ -188,11 +207,12 @@ fn is_iterm() -> bool {
 ///
 /// The tab cd's to the file's directory, then runs the editor. Falls back to
 /// the system `open` on non-iTerm2 terminals, where we can't reliably spawn a
-/// tab. Fire-and-forget: the caller's TUI keeps running.
-pub fn open_in_editor_tab(file: &Path) -> Result<()> {
+/// tab. Fire-and-forget: the caller's TUI keeps running. Only the editor
+/// tab registers `protection`; the system opener gets none.
+pub fn open_in_editor_tab(file: &Path, protection: Option<&EditProtection>) -> Result<()> {
     let dir = file.parent().unwrap_or(file);
     if is_iterm() {
-        let script = iterm_new_tab_applescript(&edit_shell_command(dir, file));
+        let script = iterm_new_tab_applescript(&edit_shell_command(dir, file, protection));
         let status = Command::new("osascript").arg("-e").arg(&script).status()?;
         if !status.success() {
             bail!("osascript exited with status {status}");
@@ -383,6 +403,7 @@ mod tests {
         let cmd = edit_shell_command(
             Path::new("/Users/x/brain/projects/foo"),
             Path::new("/Users/x/brain/projects/foo/plan.md"),
+            None,
         );
         assert_eq!(
             cmd,
@@ -392,8 +413,41 @@ mod tests {
     }
 
     #[test]
+    fn the_edit_command_registers_a_lease_for_v2() {
+        let protection = EditProtection {
+            brain: PathBuf::from("/Applications/brain bin/brain"),
+            workspace: "family".to_owned(),
+        };
+        let cmd = edit_shell_command(
+            Path::new("/Users/x/brain/notes"),
+            Path::new("/Users/x/brain/notes/it's mine.md"),
+            Some(&protection),
+        );
+        assert_eq!(
+            cmd,
+            "cd '/Users/x/brain/notes' && '/Applications/brain bin/brain' -w 'family' \
+             sync protect --owner-pid $$ '/Users/x/brain/notes/it'\\''s mine.md' 2>/dev/null; \
+             exec ${VISUAL:-${EDITOR:-nvim}} '/Users/x/brain/notes/it'\\''s mine.md'"
+        );
+    }
+
+    #[test]
+    fn the_edit_command_is_unchanged_for_legacy() {
+        let cmd = edit_shell_command(
+            Path::new("/Users/x/brain/notes"),
+            Path::new("/Users/x/brain/notes/it's mine.md"),
+            None,
+        );
+        assert_eq!(
+            cmd,
+            "cd '/Users/x/brain/notes' && \
+             ${VISUAL:-${EDITOR:-nvim}} '/Users/x/brain/notes/it'\\''s mine.md'"
+        );
+    }
+
+    #[test]
     fn edit_command_single_quotes_paths_with_spaces() {
-        let cmd = edit_shell_command(Path::new("/a b"), Path::new("/a b/c d.md"));
+        let cmd = edit_shell_command(Path::new("/a b"), Path::new("/a b/c d.md"), None);
         assert!(cmd.contains("cd '/a b'"));
         assert!(cmd.ends_with("'/a b/c d.md'"));
     }

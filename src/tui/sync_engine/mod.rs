@@ -7,10 +7,12 @@
 //! them directly and nothing in the shell waits for a sync.
 
 mod app;
+mod protect;
 mod receiver;
 pub(crate) mod view;
 
 use anyhow::Result;
+use brain_sync::RelPath;
 use brain_sync::client::{ConflictList, RequestArgs, RequestKind, Status};
 
 use crate::workspace::WorkspaceContext;
@@ -39,6 +41,10 @@ pub(crate) trait SyncEngine: Send {
     fn status(&self, workspace: &WorkspaceContext) -> Result<Status>;
     /// The read-only conflict list.
     fn conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList>;
+    /// Protects `path` from sync replacement by hand (M5.8).
+    fn protect(&self, workspace: &WorkspaceContext, path: &RelPath) -> Result<()>;
+    /// Ends the manual protection of `path`; how many manual leases it had.
+    fn unprotect(&self, workspace: &WorkspaceContext, path: &RelPath) -> Result<usize>;
 }
 
 /// The engine through `crate::sync::v2`.
@@ -64,5 +70,13 @@ impl SyncEngine for SystemSyncEngine {
 
     fn conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList> {
         crate::sync::v2::client::conflicts(workspace)
+    }
+
+    fn protect(&self, workspace: &WorkspaceContext, path: &RelPath) -> Result<()> {
+        crate::sync::v2::lease::protect(workspace, path, None).map(|_| ())
+    }
+
+    fn unprotect(&self, workspace: &WorkspaceContext, path: &RelPath) -> Result<usize> {
+        crate::sync::v2::lease::unprotect(workspace, path)
     }
 }

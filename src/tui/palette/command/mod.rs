@@ -121,6 +121,11 @@ pub(crate) enum EntryCommand {
     CreatePdf,
     /// Create an expiring download link, archiving a directory first.
     Share,
+    /// Keep sync from replacing the file until it is unprotected (protocol
+    /// 2). Its own edits still sync.
+    ProtectFromSync,
+    /// End the protection [`Self::ProtectFromSync`] gave the file.
+    StopProtecting,
     /// Move the entry to the Trash (behind a red confirmation).
     Delete,
 }
@@ -145,7 +150,9 @@ impl EntryCommand {
             | Self::CopyDirPath
             | Self::Delete
             | Self::Share => EntryRequirement::Any,
-            Self::CopyFilePath => EntryRequirement::File,
+            Self::CopyFilePath | Self::ProtectFromSync | Self::StopProtecting => {
+                EntryRequirement::File
+            }
             Self::CreatePdf => EntryRequirement::Markdown,
         }
     }
@@ -157,7 +164,11 @@ impl EntryCommand {
             Self::Explore => Some("⌥↵"),
             Self::CreatePdf => Some("^G"),
             Self::Delete => Some("^D"),
-            Self::CopyFilePath | Self::CopyDirPath | Self::Share => None,
+            Self::CopyFilePath
+            | Self::CopyDirPath
+            | Self::Share
+            | Self::ProtectFromSync
+            | Self::StopProtecting => None,
         }
     }
 
@@ -172,6 +183,8 @@ impl EntryCommand {
             Self::CopyDirPath => "Copy which directory's path?",
             Self::CreatePdf => "Create a PDF from which markdown file?",
             Self::Share => "Share which file or directory?",
+            Self::ProtectFromSync => "Protect which file from sync?",
+            Self::StopProtecting => "Stop protecting which file?",
             Self::Delete => "Delete which entry?",
         }
     }
@@ -221,6 +234,8 @@ mod tests {
             EntryCommand::CopyFilePath,
             EntryCommand::CopyDirPath,
             EntryCommand::CreatePdf,
+            EntryCommand::ProtectFromSync,
+            EntryCommand::StopProtecting,
             EntryCommand::Delete,
         ] {
             assert!(!command.picker_title().is_empty(), "{command:?}");

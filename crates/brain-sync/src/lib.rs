@@ -9,6 +9,7 @@ pub mod conflicts;
 mod discover;
 pub mod engine;
 pub mod layout;
+pub mod lease;
 pub mod ledger;
 mod materialize;
 pub mod model;

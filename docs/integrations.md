@@ -2086,6 +2086,23 @@ or a blob is decided by `open_target::is_textlike`. On a non-iTerm2 terminal
 the editor path falls back to `open <file>`. Nothing is emitted to stdout; the
 shell stays up throughout.
 
+**Editor protection (sync protocol 2, plan unit M5.8).** On a workspace the
+v2 engine syncs, the TUI passes `open_in_editor_tab` an
+`open_target::EditProtection` (its own binary from `current_exe` and the
+workspace name, from `App::edit_protection`), and the tab runs:
+
+```text
+cd '<dir>' && '<brain>' -w '<workspace>' sync protect --owner-pid $$ '<file>' 2>/dev/null; exec ${VISUAL:-${EDITOR:-nvim}} '<file>'
+```
+
+Every value is single-quoted (`'` becomes `'\''`). The tab's shell records a
+lease owned by its own process ID and start time (`ps -o lstart= -p <pid>`),
+then `exec` turns it into the editor with the same ID, so the lease ends when
+the editor exits; the engine never replaces a leased file (see
+[sync-engine.md](sync-engine.md)). A failed `protect` is silent and the
+editor opens anyway. A legacy workspace gets the unchanged line above, and
+the system opener (blobs, non-iTerm2 terminals) gets no lease.
+
 Verbose TUI log viewing reuses the same system handoff: the brain log action calls
 `open <parent-dir>` so Finder shows the log directory, then calls `open <log>`
 for the timestamped file itself.

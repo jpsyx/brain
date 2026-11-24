@@ -13,6 +13,8 @@ use std::path::Path;
 
 use anyhow::Context;
 
+use super::{Ctx, Engine};
+use crate::capture::DeleteGuard;
 use crate::config::Paths;
 use crate::ledger::{Blob, Ledger};
 use crate::materialize;
@@ -20,6 +22,35 @@ use crate::model::{Digest, Value};
 use crate::publish::remove_if_present;
 use crate::register::winner;
 use crate::staging;
+
+impl Engine {
+    /// Finishes or undoes the installs a previous process left in the apply
+    /// journal, then removes what it left in the state and staging
+    /// directories.
+    pub(super) fn recover(&mut self) -> anyhow::Result<()> {
+        let mut ctx = Ctx {
+            ledger: &mut self.ledger,
+            remote: self.remote.as_ref(),
+            clock: self.clock.as_ref(),
+            paths: &self.paths,
+            policy: &self.policy,
+            hooks: &mut self.hooks,
+            actor: &self.actor,
+            transfers: &mut self.transfers,
+            adapters: &self.adapters,
+            guard: DeleteGuard {
+                max_percent: self.max_delete_percent,
+                confirmed: false,
+            },
+            leases: &mut self.leases,
+        };
+        let finished = materialize::recover(&mut ctx)?;
+        materialize::sweep(&ctx)?;
+        sweep(ctx.ledger, ctx.paths)?;
+        self.recovered.extend(finished);
+        Ok(())
+    }
+}
 
 pub(super) fn sweep(ledger: &mut Ledger, paths: &Paths) -> anyhow::Result<()> {
     for dir in [&paths.outgoing, &paths.incoming, &paths.scratch] {

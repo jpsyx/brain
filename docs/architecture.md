@@ -1436,7 +1436,10 @@ reveals its parent dir, a directory reveals itself). It also holds the
 new-tab opener: pure builders (`edit_shell_command`,
 `iterm_new_tab_applescript`) plus thin impure spawners (`open_in_editor_tab`,
 `open_with_system`) the persistent shell uses to open files without tearing
-itself down — text → a new iTerm2 tab, everything else → system `open`. The
+itself down — text → a new iTerm2 tab, everything else → system `open`.
+On a sync protocol 2 workspace the tab line first runs `brain sync protect
+--owner-pid $$` and then `exec`s the editor (`EditProtection`, plan unit
+M5.8; see integrations.md). The
 thin `copy_to_clipboard` spawner writes a selected absolute path directly to
 `pbcopy` stdin without shell interpolation.
 The PDF path lives here too: pure `is_markdown` (strictly `.md`) and
@@ -1865,7 +1868,12 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   and version in pure `select.rs` (a missing value without a terminal is an
   error naming its flag), renders in pure `view.rs`, asks on `/dev/tty` in
   the thin `guide.rs`, and records each choice as a `Restore` or `Dismiss`
-  request followed by one `Sync`. Setup is refused until M5.9.
+  request followed by one `Sync`. Since M5.8 `protect.rs` serves `brain sync
+  protect [--owner-pid]` and `unprotect` over `src/sync/v2/lease.rs`, which
+  turns a path argument into a workspace-relative path, records a manual or
+  process lease through `brain_sync::lease`, and after `unprotect` submits a
+  `Publish` naming the path so the held change applies. Setup is refused
+  until M5.9.
 - A v2 workspace's one-time startup sync (`command::sync::run_startup_sync`,
   reached from workspace initialization) submits a `Sync` request and
   returns at once, so the command that set the workspace up starts the
@@ -2512,7 +2520,11 @@ elapsed time, the arm time and a `Status`), and "Sync brain now" submits
 text. "Review sync conflicts" opens `Overlay::SyncConflicts`
 (`tui/sync_conflicts/`: a pure `model.rs` whose keys name an M5.3
 `select::Choice`, and `draw.rs`); `App::choose_sync_conflict` submits the
-choice's `Restore` or `Dismiss` request, then a `Sync`. The brain panel is
+choice's `Restore` or `Dismiss` request, then a `Sync`. "Protect file from
+sync" and "Stop protecting file" are `EntryCommand`s that reach
+`App::protect_entry` (`tui/sync_engine/protect.rs`), which calls the
+`SyncEngine`'s `protect` / `unprotect` (M5.8); `App::edit_protection` gives
+the editor-tab opener its `EditProtection` on a bound workspace. The brain panel is
 permanent. Main's exited controller relaunches in place;
 `open_or_focus_brain` (`Ctrl+M`) selects Main and launches it if unavailable. The
 brain-directory view keeps its own `scope`/`rescope`/`search_refresh` for

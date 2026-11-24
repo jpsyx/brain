@@ -62,6 +62,8 @@ const COMMANDS: &[Command] = &[
     Entry(EntryCommand::CopyDirPath),
     Entry(EntryCommand::CreatePdf),
     Entry(EntryCommand::Share),
+    Entry(EntryCommand::ProtectFromSync),
+    Entry(EntryCommand::StopProtecting),
     Entry(EntryCommand::Delete),
     Global(GlobalAction::SearchBucket(Bucket::Capture)),
     Global(GlobalAction::SearchBucket(Bucket::Projects)),

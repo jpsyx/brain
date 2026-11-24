@@ -81,6 +81,23 @@ pub enum SyncAction {
         /// Canonical original path(s) to resolve (relative to the brain root).
         originals: Vec<String>,
     },
+    /// Keep sync from replacing a file while you edit it (protocol 2). Its
+    /// own edits still sync; incoming changes wait until it is unprotected.
+    /// With no path on a terminal, asks for one.
+    Protect {
+        /// The file, relative to the workspace root (or absolute inside it).
+        path: Option<String>,
+        /// Protect it only while this process runs (an editor), instead of
+        /// until `unprotect`.
+        #[arg(long, value_name = "PID")]
+        owner_pid: Option<u32>,
+    },
+    /// End the protection `protect` gave a file; a change that waited for it
+    /// applies now (protocol 2). With no path on a terminal, asks for one.
+    Unprotect {
+        /// The file, relative to the workspace root (or absolute inside it).
+        path: Option<String>,
+    },
     /// Internal: serve this workspace's v2 sync runner, or exit silently
     /// when another process already does.
     #[command(name = "__runner", hide = true)]
@@ -202,6 +219,31 @@ mod tests {
                 "accepted {refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn protect_and_unprotect_take_every_value_as_a_flag() {
+        let SyncAction::Protect { path, owner_pid } = action(&[
+            "brain",
+            "sync",
+            "protect",
+            "--owner-pid",
+            "4242",
+            "notes/a.md",
+        ]) else {
+            panic!("expected protect");
+        };
+        assert_eq!(path.as_deref(), Some("notes/a.md"));
+        assert_eq!(owner_pid, Some(4242));
+        let SyncAction::Protect { path, owner_pid } = action(&["brain", "sync", "protect"]) else {
+            panic!("expected protect");
+        };
+        assert!(path.is_none() && owner_pid.is_none());
+        let SyncAction::Unprotect { path } = action(&["brain", "sync", "unprotect", "a.md"]) else {
+            panic!("expected unprotect");
+        };
+        assert_eq!(path.as_deref(), Some("a.md"));
+        assert!(Cli::try_parse_from(["brain", "sync", "protect", "--owner-pid", "x"]).is_err());
     }
 
     #[test]

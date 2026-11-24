@@ -473,7 +473,7 @@ management and reporting commands stay outside the persistent shell.
 | *(any ordinary command)* | Before running, Brain makes the selected workspace usable: it **creates the root directory** when this machine has never had it (`env.json` rides between machines, so registering a workspace on one registers it on all), writes the portable manifest from the UUID the registry already holds, pulls from the configured sync, and seeds PARA + the task/habit CSVs + ID counters when there is nothing to pull. See [Workspace setup on first use](#workspace-setup-on-first-use). |
 | `brain workspace list` | List every attached workspace in canonical-name order, including default, root, aliases, local-user readiness, receiver state, and portable access mode when present, **followed by each workspace's required/optional feature health**. Add `-w <name>` to report health for that one workspace only. A workspace that still needs setup renders a one-line note naming its repair command instead of failing the listing. |
 | `brain workspace {create\|attach\|rename\|alias add\|alias remove\|default\|remove\|repair\|migrate}` | Manage the schema-v2 registry, portable manifest, and coordinated legacy rollout. Omitted human values prompt on `/dev/tty`; every value also has a noninteractive flag or positional form. |
-| `brain sync [--push\|--pull] {setup [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. Under protocol 2, `restore` and `conflicts --dismiss` choose a conflict's version instead (see [Under protocol 2](#under-protocol-2-the-v2-engine)). |
+| `brain sync [--push\|--pull] {setup [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve\|protect\|unprotect}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. Under protocol 2, `restore` and `conflicts --dismiss` choose a conflict's version instead, and `protect <path> [--owner-pid <pid>]` / `unprotect <path>` keep a file open in an editor from being replaced (see [Under protocol 2](#under-protocol-2-the-v2-engine)). |
 | `brain share [<path>] [--expires <duration>] [--json]` | Create a temporary private-bucket download link. Relative paths use cwd; directories become filtered ZIPs. See [Temporary download links](#temporary-download-links). |
 | `brain check` | Read-only report of pending sync changes (what a `brain sync` would push/pull), via dry-run `rclone bisync` plus task/habit CSV baseline diffs (see below). |
 | `brain reindex [--projects\|--resources\|--tasks]` | Rebuild the derived lookup CSVs (`projects-lookup.csv`, `zotero-lookup.csv`) from the canonical `.METADATA.json` + `notes.md`, and re-apply the task/habit automation rules. Bare `brain reindex` does all three; the flags narrow it. This is the `/organize reindex` and `/todo reindex` operation (see below). |
@@ -1350,7 +1350,7 @@ and follows the request.
 - `brain sync status` prints the protocol, whether a runner is alive, its
   phase, how long ago it last checked the remote, published and applied,
   revisions waiting to publish, each path that is not syncing with its reason
-  (the first 10, then a count), protected paths, conflicts with the command
+  (the first 10, then a count), protected paths with their owners, conflicts with the command
   that reviews them, and the transfers in flight. It is read-only: it starts
   no runner and creates no file.
 - `brain sync repair` (and the hidden `init`) asks for a full pass followed by
@@ -1410,6 +1410,29 @@ and follows the request.
   the row points at `brain sync resolve`. The daily-triage nudge waits for a
   remote check that finished after the shell opened with nothing left to
   apply, or five seconds, whichever comes first.
+- **Editor protection.** A file open in an editor is never replaced by an
+  incoming change. Its own edits still capture and publish as usual; the
+  incoming change waits as a `protected` path in `brain sync status` and is
+  resolved once the protection ends: the newer version is current and the
+  other stays restorable as a conflict.
+  - `brain sync protect <path> [--owner-pid <pid>]` protects one file. The
+    path is relative to the workspace root (an absolute path inside it works
+    too). With `--owner-pid` the protection lasts while that process runs,
+    judged by its start time so a reused process ID never keeps it; without
+    it, until `brain sync unprotect <path>`, which then asks the runner to
+    apply the waiting change. Without a path on a terminal each asks for one;
+    without a terminal it fails and names the argument. A legacy workspace
+    refuses both.
+  - On a protocol 2 workspace, a text file the TUI opens in a new iTerm2 tab
+    protects itself: the tab's shell runs `brain -w <workspace> sync protect
+    --owner-pid $$ <file>`, then `exec`s the editor with the same process ID,
+    so the protection ends when the editor exits (the tab closes with it).
+    The runner looks at every process protection every 5 s and before each
+    pass. A file handed to the system opener is not protected.
+  - The palette's **Protect file from sync** and **Stop protecting file** act
+    on the highlighted brain-directory file, or ask which file first.
+  - `brain sync status` lists each protected path with its owner (`protected
+    by hand`, `open in an editor (pid N)`) and whether a change waits for it.
 - `setup` is not served under protocol 2 yet (plan unit M5.9).
 
 ### `brain check`
@@ -2698,7 +2721,9 @@ list.
   bytes so they line up exactly.
 - **Selecting**:
   - `Enter` → **open directly, in place**. Text-like files open in a **new
-    iTerm2 tab** (cd'd to the file's directory, then `$VISUAL`/`$EDITOR`/`nvim`);
+    iTerm2 tab** (cd'd to the file's directory, then `$VISUAL`/`$EDITOR`/`nvim`;
+    on a sync protocol 2 workspace the tab first protects the file from sync
+    replacement until the editor exits);
     everything else hands off to the system `open`; a directory reveals in
     Finder. The brain shell stays open in all cases.
   - `Ctrl-Enter` → **reveal in Finder**. Files resolve to their parent
@@ -2715,7 +2740,10 @@ list.
   deliberately not offered, since it looks like an answer to "what is happening
   now?"). `j`/`k` scroll, `G` returns to following the tail, `Esc` closes.
   Under protocol 2 the modal shows the `brain sync status` report instead, and
-  **Review sync conflicts** opens the conflict review overlay. It also
+  **Review sync conflicts** opens the conflict review overlay. **Protect file
+  from sync** and **Stop protecting file** protect the highlighted file (or
+  ask which) from sync replacement, as `brain sync protect` and `unprotect`
+  do; a legacy workspace flashes that they need protocol 2. It also
   includes a
   **Disable daily triage alert** / **Enable daily triage alert** toggle (the
   label swaps to name the action it will take) — the runtime counterpart to the

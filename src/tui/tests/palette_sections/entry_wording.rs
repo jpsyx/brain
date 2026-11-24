@@ -9,6 +9,8 @@ fn a_highlighted_markdown_file_names_every_entry_row_it_can_satisfy() {
         (EntryCommand::CopyFilePath, "Copy path to 'plan.md'"),
         (EntryCommand::CopyDirPath, "Copy path to 'projects/atlas'"),
         (EntryCommand::CreatePdf, "Create PDF for 'plan.md'"),
+        (EntryCommand::ProtectFromSync, "Protect 'plan.md' from sync"),
+        (EntryCommand::StopProtecting, "Stop protecting 'plan.md'"),
         (EntryCommand::Delete, "Delete 'plan.md'"),
     ];
     for (command, expected) in cases {
@@ -35,6 +37,10 @@ fn a_highlighted_directory_leaves_the_file_only_rows_generic() {
     assert_eq!(
         label_of(&state, Command::Entry(EntryCommand::CreatePdf)).as_deref(),
         Some("Create a PDF from a markdown file")
+    );
+    assert_eq!(
+        label_of(&state, Command::Entry(EntryCommand::ProtectFromSync)).as_deref(),
+        Some("Protect file from sync")
     );
 }
 
@@ -69,6 +75,8 @@ fn nothing_highlighted_makes_every_entry_row_read_generically() {
             EntryCommand::CreatePdf,
             "Create a PDF from a markdown file",
         ),
+        (EntryCommand::ProtectFromSync, "Protect file from sync"),
+        (EntryCommand::StopProtecting, "Stop protecting file"),
         (EntryCommand::Delete, "Delete a file or directory"),
     ];
     for (command, expected) in cases {

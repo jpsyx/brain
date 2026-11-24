@@ -21,6 +21,8 @@ pub(super) struct FakeState {
     submitted: Vec<(RequestKind, RequestArgs)>,
     status: Option<Status>,
     conflicts: Vec<Conflict>,
+    /// Each protect (`true`) and unprotect (`false`), by path.
+    pub(super) leases: Vec<(String, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -84,6 +86,36 @@ impl SyncEngine for FakeEngine {
             replica: Some(OWN),
             conflicts: self.0.lock().unwrap().conflicts.clone(),
         })
+    }
+
+    fn protect(
+        &self,
+        _workspace: &WorkspaceContext,
+        path: &brain_sync::RelPath,
+    ) -> anyhow::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        anyhow::ensure!(!state.failing, "the ledger is locked");
+        state.leases.push((path.to_string(), true));
+        drop(state);
+        Ok(())
+    }
+
+    fn unprotect(
+        &self,
+        _workspace: &WorkspaceContext,
+        path: &brain_sync::RelPath,
+    ) -> anyhow::Result<usize> {
+        let mut state = self.0.lock().unwrap();
+        anyhow::ensure!(!state.failing, "the ledger is locked");
+        let had = state
+            .leases
+            .iter()
+            .rev()
+            .find(|(leased, _)| leased == path.as_str())
+            .map_or(0, |(_, on)| usize::from(*on));
+        state.leases.push((path.to_string(), false));
+        drop(state);
+        Ok(had)
     }
 }
 

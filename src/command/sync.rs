@@ -82,6 +82,12 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
             crate::logging::log(format!("sync resolve originals={originals:?}"));
             crate::sync::command::resolve(root, &cfg, originals)
         }
+        Some(SyncAction::Protect { .. } | SyncAction::Unprotect { .. }) => {
+            anyhow::bail!(
+                "{} syncs with the legacy engine, which has no file protection; protecting a file from sync replacement needs the new sync engine (protocol 2).",
+                command.workspace.name().as_str()
+            )
+        }
         // A legacy workspace has no runner to serve; this returns at once.
         Some(SyncAction::Runner) => crate::sync::v2::runner::run(&command.workspace, &cfg),
         None => {

@@ -175,6 +175,20 @@ pub(super) fn share_label(filename: &str) -> String {
     )
 }
 
+pub(super) fn protect_label(filename: &str) -> String {
+    format!(
+        "Protect '{}' from sync",
+        truncate_label_filename(filename, LABEL_MAX_FILENAME)
+    )
+}
+
+pub(super) fn stop_protecting_label(filename: &str) -> String {
+    format!(
+        "Stop protecting '{}'",
+        truncate_label_filename(filename, LABEL_MAX_FILENAME)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

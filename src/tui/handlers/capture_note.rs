@@ -25,7 +25,7 @@ pub(crate) fn handle_capture_note_key(app: &mut App, key: &crossterm::event::Key
         }
         KeyCode::Enter => {
             if let Some(path) = app.submit_capture_note() {
-                open_selection(&path);
+                open_selection(&path, app.edit_protection().as_ref());
             }
         }
         KeyCode::Char('u' | 'U') if ctrl => state.clear(),

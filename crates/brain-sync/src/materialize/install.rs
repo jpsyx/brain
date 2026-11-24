@@ -37,10 +37,10 @@ pub(super) enum Outcome {
     Deferred,
 }
 
-/// True when an editor protects the path (design 4.9). Nothing does until
-/// M5.8.
-pub(super) const fn protected(_path: &RelPath) -> bool {
-    false
+/// True when a live lease protects the path (design 4.9, plan unit M5.8).
+/// A process lease whose process is gone is removed here.
+pub(super) fn protected(ctx: &mut Ctx<'_>, path: &RelPath, now: i64) -> anyhow::Result<bool> {
+    ctx.leases.live(ctx.ledger, path, now)
 }
 
 /// One revalidated plan to install. `present` when a regular file matching

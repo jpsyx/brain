@@ -302,7 +302,8 @@ Shared across the app; a captive modal consumes all input.
   It is the **parent set of every command**: task commands, brain-directory
   commands, view switches, session commands, the workspace toggles
   (**Enable/Disable receiver**, **Disable/Enable daily triage alert**),
-  **Sync brain now**, **Show sync status**, **Review sync conflicts**, **Show
+  **Sync brain now**, **Show sync status**, **Review sync conflicts**,
+  **Protect file from sync**, **Stop protecting file**, **Show
   keyboard shortcuts**, and
   **Quit brain** are all listed no matter which view is showing. The set never
   changes with app state — only each row's wording does:
@@ -366,6 +367,19 @@ Enter the byte `0xd` for no-modifier, Ctrl, Shift, and Ctrl+Shift alike, so
 `REPORT_ALL_KEYS_AS_ESCAPE_CODES`, which stops the terminal sending text at all.
 `Alt+Enter` arrives as `ESC 0x0D` on every terminal — the same fact
 `keymap::enter_inserts_newline` already relies on for the brain-input modal.
+
+## Protecting a file from sync
+
+`Ctrl+P` always offers **Protect file from sync** and **Stop protecting
+file** (sync protocol 2), with contextual **Protect '<name>' from sync** and
+**Stop protecting '<name>'** labels for the highlighted search or file
+explorer file. Neither has a direct key, so the shortcut table has no row for
+them. With nothing highlighted each opens the entry target picker
+(**Protect which file from sync?**, **Stop protecting which file?**); a
+directory is refused. They run `brain sync protect` / `unprotect` for the file
+and flash the result; on a legacy workspace they flash that protection needs
+protocol 2. Opening a text file with `Enter` on a protocol 2 workspace
+protects it until its editor exits, with no extra key.
 
 ## Sharing from the command palette
 

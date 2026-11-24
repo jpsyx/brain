@@ -1,7 +1,9 @@
 //! The runner's inputs (plan unit M4.2): durable request rows and watcher
-//! hints. `Restore` and `Dismiss` are served at once, between steps.
+//! hints. `Restore` and `Dismiss` are served at once, between steps. And
+//! (M5.8) the leases that ended since the last look.
 
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use super::pass::Asks;
 use super::serve::Loop;
@@ -60,6 +62,24 @@ impl Loop<'_> {
         Ok(stops)
     }
 
+    /// Every [`LEASE_CHECK`], or at once when `force` is set, ends the
+    /// leases whose process is gone and the protection of unprotected
+    /// paths. The engine hints each such path. True when one ended.
+    pub(super) fn check_leases(
+        &mut self,
+        engine: &mut Engine,
+        force: bool,
+    ) -> anyhow::Result<bool> {
+        let due = self
+            .leases_checked
+            .is_none_or(|at| at.elapsed() >= LEASE_CHECK);
+        if !(force || due) {
+            return Ok(false);
+        }
+        self.leases_checked = Some(Instant::now());
+        Ok(!engine.check_leases()?.is_empty())
+    }
+
     pub(super) fn read_hints(&mut self, hints: &Receiver<Vec<RelPath>>) {
         while let Ok(paths) = hints.try_recv() {
             if !paths.is_empty() {
@@ -69,6 +89,9 @@ impl Loop<'_> {
         }
     }
 }
+
+/// How often the runner looks at every lease (plan unit M5.8).
+const LEASE_CHECK: Duration = Duration::from_secs(5);
 
 fn parse(row: &RequestRow) -> Result<(RequestKind, RequestArgs), String> {
     let kind = RequestKind::parse(&row.kind)

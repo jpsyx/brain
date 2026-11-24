@@ -2,12 +2,15 @@
 //! of `brain sync` (plan unit M5.2, design 4.10). Pure: every function takes
 //! the status, the time and a theme.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use brain_sync::TransferProgress;
 use brain_sync::client::{Phase, Status};
+use brain_sync::lease::LeaseOwner;
 use brain_sync::ledger::{PendingKind, PendingRow};
+use brain_sync::{RelPath, TransferProgress};
 
+use crate::sync::v2::lease::describe;
 use crate::theme::Theme;
 
 /// How many pending rows the status lists before it counts the rest.
@@ -170,14 +173,15 @@ pub fn render(workspace: &str, status: &Status, now_ms: i64, theme: Theme) -> St
         .iter()
         .partition(|row| row.kind == PendingKind::Protected);
     write_pending(&mut out, &pending, theme);
+    let protected = protections(&status.leases, &protected);
     if !protected.is_empty() {
         row(
             &mut out,
             "Protected",
             theme.value(&count(protected.len() as u64, "path")),
         );
-        for row in protected {
-            let _ = writeln!(out, "    {}", theme.accent(&row.path));
+        for (path, why) in protected {
+            let _ = writeln!(out, "    {}  {}", theme.accent(&path), theme.muted(&why));
         }
     }
     if status.conflicts > 0 {
@@ -208,6 +212,34 @@ pub fn render(workspace: &str, status: &Status, now_ms: i64, theme: Theme) -> St
         );
     }
     out
+}
+
+/// Each protected path with its owners in words, by path: every leased
+/// path, and every path whose `protected` row outlived its lease (the
+/// runner clears it at its next lease check).
+fn protections(leases: &[(RelPath, LeaseOwner)], waiting: &[&PendingRow]) -> Vec<(String, String)> {
+    let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (path, owner) in leases {
+        owners
+            .entry(path.to_string())
+            .or_default()
+            .push(describe(owner));
+    }
+    for row in waiting {
+        owners.entry(row.path.clone()).or_default();
+    }
+    owners
+        .into_iter()
+        .map(|(path, owners)| {
+            let held = waiting.iter().any(|row| row.path == path);
+            let why = match (owners.is_empty(), held) {
+                (true, _) => "protection ended; its change applies on the next pass".to_owned(),
+                (false, true) => format!("{} · a change waits", owners.join(", ")),
+                (false, false) => owners.join(", "),
+            };
+            (path, why)
+        })
+        .collect()
 }
 
 fn write_pending(out: &mut String, pending: &[&PendingRow], theme: Theme) {

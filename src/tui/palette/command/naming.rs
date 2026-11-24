@@ -18,7 +18,8 @@ use crate::tui::links::LinkKind;
 
 use super::labels::{
     copy_dir_path_label, copy_file_path_label, create_pdf_label, delete_label, explore_label,
-    open_dir_label, open_file_label, reveal_dir_label, share_label,
+    open_dir_label, open_file_label, protect_label, reveal_dir_label, share_label,
+    stop_protecting_label,
 };
 use super::{Command, EntryCommand, TaskCommand};
 use crate::tui::palette::context::{EntryContext, PaletteContext, TaskContext};
@@ -225,6 +226,8 @@ fn named_entry_label(command: EntryCommand, target: &EntryContext) -> String {
         EntryCommand::CopyDirPath => copy_dir_path_label(&target.dir_reldisplay),
         EntryCommand::CreatePdf => create_pdf_label(&target.filename),
         EntryCommand::Share => share_label(&target.filename),
+        EntryCommand::ProtectFromSync => protect_label(&target.filename),
+        EntryCommand::StopProtecting => stop_protecting_label(&target.filename),
         EntryCommand::Delete => delete_label(&target.filename),
     }
 }
@@ -238,6 +241,8 @@ const fn generic_entry_label(command: EntryCommand) -> &'static str {
         EntryCommand::CopyDirPath => "Copy a directory's path",
         EntryCommand::CreatePdf => "Create a PDF from a markdown file",
         EntryCommand::Share => "Share a file or directory",
+        EntryCommand::ProtectFromSync => "Protect file from sync",
+        EntryCommand::StopProtecting => "Stop protecting file",
         EntryCommand::Delete => "Delete a file or directory",
     }
 }
