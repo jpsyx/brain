@@ -10,14 +10,35 @@ mod commands;
 #[path = "sync_engine/conflicts.rs"]
 mod conflicts;
 
+#[path = "sync_engine/crash.rs"]
+mod crash;
+
+#[path = "sync_engine/held.rs"]
+mod held;
+
+#[path = "sync_engine/load.rs"]
+mod load;
+
+#[path = "sync_engine/never_blocks.rs"]
+mod never_blocks;
+
 #[path = "sync_engine/protect.rs"]
 mod protect;
+
+#[path = "sync_engine/r_cases.rs"]
+mod r_cases;
+
+#[path = "sync_engine/receiver.rs"]
+mod receiver;
 
 #[path = "sync_engine/setup.rs"]
 mod setup;
 
 #[path = "sync_engine/task_hints.rs"]
 mod task_hints;
+
+#[path = "sync_engine/tui.rs"]
+mod tui;
 
 use support::{WORKSPACE, World, assert_success, has_head, object_path};
 

@@ -39,7 +39,7 @@ fn setup_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 /// run only stages this workspace's ownership claim and asks to be run
 /// again, so a competing setup can stage its own (the identity stages are
 /// kept as they were); the second run elects the claim and goes on.
-fn setup(world: &World, mac: &Mac, extra: &[&str]) -> Output {
+pub fn setup(world: &World, mac: &Mac, extra: &[&str]) -> Output {
     let first = world.brain(mac, &setup_args(extra));
     if stderr(&first).contains("ownership claim staged") {
         return world.brain(mac, &setup_args(extra));
@@ -48,7 +48,7 @@ fn setup(world: &World, mac: &Mac, extra: &[&str]) -> Output {
 }
 
 /// Creates the fixture's bucket: a real bucket exists before setup runs.
-fn empty_bucket(world: &World) {
+pub fn empty_bucket(world: &World) {
     std::fs::create_dir_all(world.remote().join("fixture")).expect("the bucket");
 }
 

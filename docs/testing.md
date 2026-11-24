@@ -1609,6 +1609,7 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/sync_workspace_paths.rs` | Direct UUID separation for sync paths, concurrent cross-workspace locks, same-workspace serialization, journal reads, and current-state reads. |
 | `tests/sync_workspace_identity.rs` | Pure and compiled-binary remote manifest identity decisions, fail-closed mutation ordering across sync/repair/check, two-record cross-adoption refusal, absence of UUID workdir creation before identity, active-migration refusal before rclone, and gated real-rclone setup claim/publication/read-back. Unit barriers additionally prove two-phase late-claim election remains safe with a non-atomic canonical-copy fake. |
 | `tests/sync_trigger_workspace.rs` | Exact detached canonical argv plus expected workspace UUID, compiled bootstrap mismatch refusal, injected child launch, concurrent cross-workspace lock entry, and same-workspace coalescing/following with bounded channels. |
+| `tests/sync_engine.rs` + `tests/sync_engine/` | The v2 sync engine through the binary on two Macs sharing a local remote: commands, conflicts, protection, setup, task hints, R1 to R4 with controls, nothing waiting on a held transfer, and runner crashes (see "The sync engine through the binary" below). |
 | `tests/sync_local.rs` + `tests/sync_local/` | Gated real-rclone harness with focused transport, CSV merge, conflict, schema-transition, and multi-workspace modules; two concurrent local remotes use distinct production UUID-derived workdirs and CSV baselines, a mismatched remote manifest refuses before bisync, a wrong-typed present task schema refuses without publication, and a configured second legacy machine joins an already-current remote through the real coordinator, floors stale task/habit counters, allocates non-colliding IDs through the real mutators, then converges both machines and remote byte-for-byte. |
 | `tests/watch_local.rs` | Real watcher callbacks over temporary personal and family roots; dropping one joined worker leaves the peer live, with channel deadlines instead of sleeps. |
 | `tests/multi_workspace_acceptance.rs` + `tests/multi_workspace_acceptance/` | One hermetic personal-plus-family scenario covering selector/default policy, UUID caches and locks, one shared server, authenticated wife assignment through the real task script, deterministic display-ID reconciliation, disabled family triage, registered-frontend advisory capability parity, family unavailability, personal continuity, and final server shutdown. |
@@ -1671,6 +1672,55 @@ continuity, and shared-process exit after the final close.
 installed: both workspaces resync concurrently through their production
 `WorkspacePaths`, maintain separate workdirs and CSV baselines, and reject a
 remote UUID mismatch before any bisync workdir or remote content mutation.
+
+### The sync engine through the binary
+
+`tests/sync_engine.rs` runs the real `brain` binary against the v2 sync
+engine. Each submodule under `tests/sync_engine/` is one concern: the sync
+commands, conflicts, protection, setup and task hints of M5.1 to M5.9, and
+the system tests of M5.10: `r_cases` (R1 to R4 and their three controls, each
+ending with both Macs' trees equal), `never_blocks` (the flows of design 4.12
+with a transfer in flight) and `crash` (a runner killed mid-install and
+mid-upload). Every test skips with `skipping: rclone not on PATH` when
+`rclone` is missing.
+
+- **The world.** `support::World` is one temporary directory holding a
+  remote directory and a shim directory. `World::mac(name)` adds a Mac with
+  its own `HOME`, `XDG_CONFIG_HOME` and workspace root, a registry whose
+  `sync` block is bound to protocol 2, a workspace manifest, one user with a
+  persona and an empty task store. Every scenario uses two Macs of one world
+  and waits only through the binary, the file system and
+  `brain_sync::client::status`, with liveness limits of at least 30 s.
+  Dropping the world stops every runner. At most six worlds run at once
+  (`load::Turn`): each runs debug `brain` processes, runners and rclone
+  daemons, and a TUI's shared server must come up within 2 s, so one world
+  per test thread would load the machine far past a person's Mac.
+- **The alias shim.** An `rclone` script first on `PATH` turns the `BRAIN`
+  remote into an alias for the remote directory and turns cloning off, then
+  runs the real `rclone` (`REAL_RCLONE`). Production code has no test hook,
+  and runners and their daemons inherit the shim through the environment.
+- **A held transfer.** `held::hold_upload` writes a 4 MiB file and starts the
+  Mac's runner with `RCLONE_BWLIMIT=4k` through `brain sync --if-idle`, then
+  waits until the status shows that upload. At 4 KiB/s it needs about 1,000
+  s, so `held::assert_still_uploading` proves an action finished before the
+  transfer by order, never by elapsed time. The limit is one budget for both
+  directions of that Mac, so a test that downloads during the hold allows
+  for that with a longer liveness limit.
+- **The TUI.** `tui::Tui` opens the binary in a pseudoterminal
+  (`portable-pty`, already a dependency) and keeps its screen in a `vt100`
+  parser; `tui::Stub` makes a stub script the Mac's `claude_cmd` that records
+  each start and its arguments in a file, so a test sees the main session,
+  the daily-triage session (`/triage`) and a receiver run start.
+  `receiver` enables SMS for the workspace and posts a Twilio-signed message
+  to the shared server the TUI elected.
+
+Run the whole file, or one of its modules by name:
+
+```sh
+cargo test --test sync_engine
+cargo test --test sync_engine never_blocks::
+cargo test --test sync_engine r_cases::r4_concurrent_edits_keep_both_versions
+```
 
 `tests/*.rs` reach into the crate via `brain::module::Symbol` because
 `src/lib.rs` re-exports the modules. A binary-only crate has no library to

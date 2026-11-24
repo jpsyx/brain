@@ -3,10 +3,13 @@
 //! Every Mac has its own home, config and workspace root, and all of them
 //! share one remote directory. An `rclone` shim first on `PATH` turns the
 //! `BRAIN` remote into an alias for that directory, so production code needs
-//! no test hook. Runners and their daemons inherit the environment.
+//! no test hook. It also turns off cloning, so a copy into the remote moves
+//! bytes and a bandwidth limit holds it. Runners and their daemons inherit
+//! the environment.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -30,10 +33,19 @@ const POLL: Duration = Duration::from_millis(50);
 pub const TASKS_HEADER: &str = "task_uuid,task_id,task_name,task_type,status,waiting_since,priority,due_date,hard_deadline,start_date,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,blocked_by,defer_count,created_date,completed_date,last_touched,linear_issue,system_key\n";
 const HABITS_HEADER: &str = "task_uuid,task_id,task_name,status,priority,due_date,hard_deadline,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,ideal_time,recur_interval,recur_unit,created_date,completed_date,last_touched,system_key\n";
 
+/// Variables a test's own environment may carry that would steer the binary
+/// to another workspace.
+pub const UNSET: [&str; 3] = [
+    "BRAIN_WORKSPACE_ID",
+    "BRAIN_WORKSPACE",
+    "BRAIN_REQUIRE_WORKSPACE",
+];
+
 const SHIM: &str = r#"#!/bin/sh
 export RCLONE_CONFIG_BRAIN_TYPE=alias
 export RCLONE_CONFIG_BRAIN_REMOTE="$REMOTE_ROOT"
 unset RCLONE_CONFIG_BRAIN_ACCOUNT RCLONE_CONFIG_BRAIN_KEY
+export RCLONE_LOCAL_NO_CLONE=true
 exec "$REAL_RCLONE" "$@"
 "#;
 
@@ -44,6 +56,8 @@ pub struct World {
     real_rclone: PathBuf,
     /// Every Mac's state directory, so `Drop` can stop its runner.
     states: RefCell<Vec<PathBuf>>,
+    /// Released last, once every runner has stopped.
+    _turn: super::load::Turn,
 }
 
 /// One Mac's directories.
@@ -63,6 +77,7 @@ impl World {
             eprintln!("skipping: rclone not on PATH");
             return None;
         };
+        let turn = super::load::Turn::take();
         let dir = tempfile::tempdir().expect("a world directory");
         let remote = dir.path().join("remote");
         let shims = dir.path().join("bin");
@@ -79,6 +94,7 @@ impl World {
             shims,
             real_rclone,
             states: RefCell::new(Vec::new()),
+            _turn: turn,
         })
     }
 
@@ -197,40 +213,67 @@ impl World {
 
     /// Runs the binary as `mac` with extra environment.
     pub fn brain_with(&self, mac: &Mac, env: &[(&str, &str)], args: &[&str]) -> Output {
-        let path = format!(
-            "{}:{}",
-            self.shims.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        Command::new(env!("CARGO_BIN_EXE_brain"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+        for name in UNSET {
+            command.env_remove(name);
+        }
+        command
             .args(args)
-            .env("HOME", &mac.home)
-            .env("XDG_CONFIG_HOME", &mac.config)
-            .env("NO_COLOR", "1")
-            .env("REMOTE_ROOT", &self.remote)
-            .env("REAL_RCLONE", &self.real_rclone)
-            .env("PATH", path)
-            .env_remove("BRAIN_WORKSPACE_ID")
-            .env_remove("BRAIN_WORKSPACE")
-            .env_remove("BRAIN_REQUIRE_WORKSPACE")
+            .envs(self.environment(mac))
             .envs(env.iter().copied())
             .current_dir(&mac.home)
             .output()
             .expect("run brain")
     }
 
+    /// The environment every process run as `mac` gets, on top of the
+    /// test's own minus [`UNSET`].
+    pub fn environment(&self, mac: &Mac) -> Vec<(&'static str, OsString)> {
+        let mut path = self.shims.clone().into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+        vec![
+            ("HOME", mac.home.clone().into_os_string()),
+            ("XDG_CONFIG_HOME", mac.config.clone().into_os_string()),
+            ("NO_COLOR", "1".into()),
+            ("REMOTE_ROOT", self.remote.clone().into_os_string()),
+            ("REAL_RCLONE", self.real_rclone.clone().into_os_string()),
+            ("PATH", path),
+        ]
+    }
+
     /// Waits until `done`, or panics after 30 s naming `what` and listing
     /// the remote directory.
-    pub fn wait_until(&self, what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + LIVENESS;
-        while !done() {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting until {what}; the remote holds:\n{}",
-                listing(&self.remote).join("\n")
-            );
-            std::thread::sleep(POLL);
-        }
+    pub fn wait_until(&self, what: &str, done: impl FnMut() -> bool) {
+        self.wait_until_within(what, LIVENESS, done);
+    }
+
+    /// [`Self::wait_until`] with a longer limit, for work a throttle slows.
+    pub fn wait_until_within(&self, what: &str, limit: Duration, done: impl FnMut() -> bool) {
+        wait(what, limit, done, || listing(&self.remote).join("\n"));
+    }
+}
+
+/// Waits until `done`, or panics after 30 s naming `what` and showing
+/// `describe`.
+pub fn wait_until_or(what: &str, done: impl FnMut() -> bool, describe: impl Fn() -> String) {
+    wait(what, LIVENESS, done, describe);
+}
+
+fn wait(
+    what: &str,
+    limit: Duration,
+    mut done: impl FnMut() -> bool,
+    describe: impl Fn() -> String,
+) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting until {what}; seen:\n{}",
+            describe()
+        );
+        std::thread::sleep(POLL);
     }
 }
 
@@ -310,21 +353,30 @@ pub fn write(mac: &Mac, path: &str, bytes: &[u8]) {
     std::fs::write(full, bytes).expect("a workspace file");
 }
 
-/// Sets `key` in `mac`'s `sync` block.
-pub fn set_sync(mac: &Mac, key: &str, value: serde_json::Value) {
+/// Changes `mac`'s workspace record in its registry.
+pub fn edit_record(mac: &Mac, edit: impl FnOnce(&mut WorkspaceRecord)) {
     let path = mac.config.join("brain/env.json");
     let mut registry = RegistryStore::load_from(&path).expect("the registry");
     let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
-    let record = registry.workspaces.get_mut(&name).expect("the workspace");
+    edit(registry.workspaces.get_mut(&name).expect("the workspace"));
+    RegistryStore::from_path(path)
+        .replace(&registry)
+        .expect("the registry");
+}
+
+fn sync_object(record: &mut WorkspaceRecord) -> &mut serde_json::Map<String, serde_json::Value> {
     record
         .env
         .get_mut("sync")
         .and_then(serde_json::Value::as_object_mut)
         .expect("a sync block")
-        .insert(key.to_owned(), value);
-    RegistryStore::from_path(path)
-        .replace(&registry)
-        .expect("the registry");
+}
+
+/// Sets `key` in `mac`'s `sync` block.
+pub fn set_sync(mac: &Mac, key: &str, value: serde_json::Value) {
+    edit_record(mac, |record| {
+        sync_object(record).insert(key.to_owned(), value);
+    });
 }
 
 /// `mac`'s `sync` block as the registry holds it.
@@ -342,17 +394,7 @@ pub fn sync_block(mac: &Mac) -> serde_json::Value {
 /// Removes `key` from `mac`'s `sync` block: without `protocol`, a Mac is
 /// configured for the legacy engine and not yet bound.
 pub fn remove_sync(mac: &Mac, key: &str) {
-    let path = mac.config.join("brain/env.json");
-    let mut registry = RegistryStore::load_from(&path).expect("the registry");
-    let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
-    let record = registry.workspaces.get_mut(&name).expect("the workspace");
-    record
-        .env
-        .get_mut("sync")
-        .and_then(serde_json::Value::as_object_mut)
-        .expect("a sync block")
-        .remove(key);
-    RegistryStore::from_path(path)
-        .replace(&registry)
-        .expect("the registry");
+    edit_record(mac, |record| {
+        sync_object(record).remove(key);
+    });
 }
