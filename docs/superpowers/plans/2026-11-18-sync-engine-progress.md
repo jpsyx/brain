@@ -105,9 +105,30 @@ For the next milestone:
 - tests/status.rs and tests/runner_rows.rs take about 6 s each (they wait for the 5 s poll tier).
 
 ## M5 Brain integration
-Started: 2026-11-20 08:25 EST  Budget: 13 h (tripwire 19.5 h)
+Started: 2026-11-20 08:25 EST  Finished: 2026-11-24 EST  Budget: 13 h (tripwire 19.5 h)  Spent: about 9 h of agent work (wall clock about 4 days with pauses)
 | Unit | Commit | Note |
 | --- | --- | --- |
+| M5.1 | 53824a44 | selector, config, hidden runner, client; 0.111.0 |
+| M5.2 | 0ba001c6 | sync, status, repair, check; discover failure no longer fails the pass (M4 backlog fixed) |
+| M5.3 | c330dbbe | conflicts, restore, dismiss, resolve; skills branch on JSON version |
+| M5.4 | 0dd2f637 | TUI lease, footer, reload on apply_generation, triage gate, conflict overlay (model-level test, no PTY) |
+| M5.5 | 1be6a924 | task command hints; 5 s same-process spawn rule |
+| M5.6 | 16146829, 26ddce93 | quiet seam, hooks, guard test; unit review fix: durable skill-render marker, recovered installs reported, guard stronger |
+| M5.7 | 759989b6, 6b11ab66 | receiver; flake root cause was a product bug (requests.counts, schema step 9) |
+| M5.8 | 298f3654 | leases (schema step 10), protect/unprotect, editor registers a lease |
+| M5.9 | 4ec79513 | setup merges the sync block, binds v2, stop runner then Sync; migrate activation without lock |
+| M5.10 | 7fe81b13, 09e4500b | R cases, nothing-waits, crash tests in tests/sync_engine/; fix: follow waits while a started runner boots (up to 17 s) |
+| gate | 1b87a042, e0ce34a9 | AppServices owns one SyncEngineService; privacy guard wording |
+| review | 1029b7ba, 6daa23dc, 579c4e77, c1975db4, ff22b04c | no seeding before first contact, rollback keeps store exclude, TUI restarts a dead runner, stale-winner refusal, hook stops before lock release |
+Gate: cargo test --release --workspace --no-fail-fast (5,187 passed, 0 failed, 27 ignored, rclone present) and clippy -D warnings passed; legacy sync_local, sync_cli, sync_trigger_workspace, sync_repro unchanged and green. Earlier full runs showed load flakes that pass alone (status_read_only concurrent..., habits takeover, crash mid_install via the 2 s server limit, recovery random_times). Milestone review (opus xhigh): no Critical, 5 Important fixed, migrate finding left (plan rule); Minor to Backlog.
+4.12 rows: agent launch the_tui_opens_and_starts_its_agent_during_a_transfer; triage daily_triage_starts_during_a_transfer; reopen quitting_and_reopening_starts_the_agent_at_once; receiver a_receiver_run_starts_within_three_seconds_during_a_transfer and receiver_freshness_table; interrupted pull killing_the_runner_mid_install_needs_no_manual_sync and an_interrupted_legacy_receive_does_not_block_a_v2_workspace; startup refresh startup_refresh_does_not_wait; task commands a_task_command_completes_during_a_transfer; setup sync_setup_stops_the_runner_and_proceeds_during_a_transfer (migrate: M5.9 activation test); share share_is_not_refused_during_a_transfer. Guard: tests/sync_never_blocks.rs.
+Measured: no performance budget in M5. Binary tests hold a 4 MiB upload at 4 KiB/s (shim sets RCLONE_LOCAL_NO_CLONE); a runner can take up to 17 s to take the lock under load (Brain startup runs first).
+Contract changes: 5.4 (schema steps 9 requests.counts and 10 leases), 5.8 (SkipRules, Engine::on_settled, recovered installs in applied paths, request_repair, lease API, set_probe, check_leases, restore_seen, dismiss_seen, StepReport discover_error and repaired), 5.10 (runner_exiting, ConflictList and client::conflicts, served_counts, wait_starting, submit_with 5 s rule, Status leases, last_repair, last_pass, RequestArgs winner), scheduler PollFailed.
+For the next milestone:
+- Binding is by hand (sync.protocol = 2); M6 adds the migration, raises the legacy manifest minimum version (C21), and must handle the empty-root join (initialization now defers seeding to after first contact, but ensure_portable_access_mode and the managed AGENTS.md writer still write before contact).
+- brain workspace migrate on v2 still waits for a full Sync and copies the task-schema transition to the legacy remote (M8 reviews it).
+- Test world uses a shim alias remote; tests/sync_engine is about 2 min per run; keep at most six worlds at once.
+- Runner startup includes full Brain startup; a runner can outlive a deleted workspace, and a daemon can outlive a SIGKILLed runner.
 
 ## Backlog
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
@@ -123,3 +144,15 @@ Started: 2026-11-20 08:25 EST  Budget: 13 h (tripwire 19.5 h)
 - A file still being written is re-cloned and re-hashed every step (Changing retry bypasses the scheduler debounce); hand Changing paths back as a debounced LocalChange (found in M4 review)
 - A runner whose last successful step had transfers in flight and whose later steps fail forever stays busy (found in M4 review fix)
 - Flaky under load: workspace_capabilities frontend_lifecycle (skills install busy) and server_lifecycle recovery::published_elected_child_is_reaped_for_heartbeat_recovery_with_token_removed (found in M4 gate)
+- Generated hook files (.brain/hooks, .claude/settings.json, .codex/hooks.json, .opencode/plugins) may be captured by v2; check C8 excludes (found in M5.2)
+- Status shows backoff while only the poll backs off; attempt log marks a pass done after a discover failure; phases shorter than the follow poll are not printed (found in M5.2)
+- No command shows the content of a losing file version; guided restore picker untested at a real terminal; exit 1 after a recorded choice if the follow-up sync fails (found in M5.3)
+- Habits page edits through the shared server get no hint (found in M5.5)
+- Crash between an install commit and on_applied leaves a skill render unreported (found in M5.6)
+- Load flakes: late_revocation x2, setup locking, habits takeover (10 s server deadline), TUI 2 s server start, recovery random_times (rclone start) (found in M5.7 to M5 gate)
+- Lease check interval not configurable; brain sync protect runs full startup in the editor tab (found in M5.8)
+- Migrate under v2 writes the legacy remote; setup and migrate can overlap without a lock (found in M5.9)
+- Runner outliving its deleted workspace; daemons outliving SIGKILLed runners; rclone bwlimit is one shared budget (found in M5.10)
+- ensure_portable_access_mode and the managed AGENTS.md writer create portable files before first contact on a joining Mac (Important, found in M5 review fix)
+- M5 review Minor: repair copies and hashes missing objects synchronously in one pump; receiver freshness ignores downloads in flight; stale PID in the 5 s rule; guard scan bypassable via aliased imports; --winner on --dismiss only with one conflict; the overlay handles one choice at a time
+- cargo fmt drift in crates/brain-sync, src/skills/reconcile.rs, tests/brain_skill_contract/agenda.rs (found in M5.4)
