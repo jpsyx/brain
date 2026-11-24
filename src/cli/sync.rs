@@ -25,12 +25,16 @@ pub struct SyncArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SyncAction {
-    /// Configure the B2 bucket credentials and establish the baseline.
+    /// Configure the B2 bucket credentials and establish the baseline: bind
+    /// the workspace to the new sync engine and create or join its store.
+    /// Values not given as flags are asked for on a terminal.
     Setup {
         /// Adopt a nonempty manifestless remote only when this exactly matches
         /// the selected workspace UUID.
         #[arg(long, value_name = "WORKSPACE_UUID")]
         adopt_workspace_id: Option<String>,
+        #[command(flatten)]
+        credentials: SetupCredentials,
     },
     /// Repair sync metadata by recreating the marker and baseline.
     Repair,
@@ -102,6 +106,21 @@ pub enum SyncAction {
     /// when another process already does.
     #[command(name = "__runner", hide = true)]
     Runner,
+}
+
+/// The Backblaze values `brain sync setup` writes. Each one not given is
+/// asked for on a terminal, or taken from the existing `sync` block.
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetupCredentials {
+    /// The private B2 bucket to sync with.
+    #[arg(long, value_name = "NAME")]
+    pub b2_bucket: Option<String>,
+    /// The B2 application key's keyID.
+    #[arg(long, value_name = "ID")]
+    pub b2_key_id: Option<String>,
+    /// The B2 application key itself.
+    #[arg(long, value_name = "KEY")]
+    pub b2_app_key: Option<String>,
 }
 
 /// Which cell of a table or metadata document a conflict command means
@@ -268,7 +287,9 @@ mod tests {
         .expect("dedicated adoption authority flag");
 
         let Some(crate::cli::Cmd::Sync(SyncArgs {
-            action: Some(SyncAction::Setup { adopt_workspace_id }),
+            action: Some(SyncAction::Setup {
+                adopt_workspace_id, ..
+            }),
             ..
         })) = cli.command
         else {

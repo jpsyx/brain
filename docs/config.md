@@ -509,10 +509,11 @@ lands in.
 ### The `brain sync` command
 
 `brain sync` reads and drives the `sync` block above; the block itself is
-written by **`brain sync setup`** (interactive: bucket + credentials,
-validate the selected local manifest, verify or initialize remote workspace
-identity, explicitly adopt a nonempty manifestless target when requested,
-establish the baseline under the UUID sync lock), not by hand-editing
+written by **`brain sync setup`** (bucket + credentials as flags or asked
+for on a terminal, validate the selected local manifest, verify or initialize
+remote workspace identity, explicitly adopt a nonempty manifestless target
+when requested, then bind the block to the v2 engine and have the runner
+create or join the store), not by hand-editing
 `env.json` or `brain env set`. See [features.md](features.md) for the full
 command surface (`brain sync [--push|--pull] {setup|repair|status|conflicts|restore}`)
 and [integrations.md](integrations.md) for the rclone handoff.
@@ -532,10 +533,12 @@ malformed, incompatible, or present-but-unreadable manifests, and unreachable
 probes fail closed. Concurrent setup processes cannot share the selected
 workspace lock, and different workspace UUIDs targeting the same empty remote
 compete through remote claims; only the elected claimant may publish the
-canonical manifest. Setup keeps its local UUID lock through remote identity,
-task-schema preparation, and the complete initial baseline. It persists the
-candidate machine-local credentials only after the baseline is classified
-`Clean`; attention, abort, and transport-error outcomes leave them unsaved.
+canonical manifest. Setup then writes the block bound to the v2 engine, stops
+the workspace's live sync runner, and follows one sync through a fresh
+runner, which creates the store or joins it; when that sync fails, the
+previous block is written back and the new runner stopped. A workspace still
+on the legacy engine is rebound under its UUID sync lock; one already on the
+v2 engine takes no sync lock.
 All later sync and check invocations load the same selected record's config and
 repeat this identity gate before remote data work.
 
@@ -557,8 +560,13 @@ Brain ignores them.
 | `protocol` | absent | `2` syncs the workspace through the v2 engine (`src/sync/v2/`): a background runner per workspace serves sync requests, and no Brain command waits for it. Absent, or any other number, keeps the legacy `rclone bisync` engine. |
 | `v2_path` | `brain-sync-v2` | The v2 store's prefix inside the configured bucket/path (inside the crypt remote when crypt is on). |
 
-Until the automatic migration binds workspaces (plan milestone M6), only tests
-set `protocol`. Under protocol 2 the engine also reads `watch`, `debounce_ms`,
+`brain sync setup` binds a workspace: it sets `protocol` to `2`, sets
+`v2_path` to `brain-sync-v2` unless one is already set, and adds
+`/<v2_path>/**` to `exclude` once, so a legacy sync never treats the store as
+files. It merges its values into the existing block and keeps every key it
+does not own, unknown ones included. Until the automatic migration binds the
+other workspaces (plan milestone M6), nothing else sets `protocol`. Under
+protocol 2 the engine also reads `watch`, `debounce_ms`,
 `max_delete_percent`, `exclude` and `max_size` from the same block. Its
 machine-local state lives in `<workspace-cache>/sync-v2/`.
 

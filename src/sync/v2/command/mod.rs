@@ -5,17 +5,18 @@
 //! and read its status; none of them becomes the runner (C15). The conflict
 //! commands (M5.3) list from the read-only ledger and ask the runner to
 //! restore or dismiss. `protect` and `unprotect` (M5.8) write editor
-//! leases. Setup arrives in M5.9.
+//! leases. Setup (M5.9) creates or joins the store through the runner.
 
 mod check;
 pub mod conflicts;
 mod narrate;
 mod protect;
 mod repair;
+pub mod setup;
 mod status;
 mod sync;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use crate::cli::{SyncAction, SyncArgs};
 use crate::sync::config::SyncConfig;
@@ -28,8 +29,8 @@ pub use check::run as check;
 ///
 /// # Errors
 ///
-/// When the runner fails, a request fails, or the command is not served
-/// under protocol 2 yet.
+/// When the runner fails, a request fails, or setup could not create or
+/// join the store.
 pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Result<()> {
     let workspace = &command.workspace;
     match &args.action {
@@ -71,11 +72,12 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
             protect::protect(workspace, path.as_deref(), *owner_pid)
         }
         Some(SyncAction::Unprotect { path }) => protect::unprotect(workspace, path.as_deref()),
-        Some(SyncAction::Setup { .. }) => {
-            bail!(
-                "{} syncs with the new engine (protocol 2), which does not serve this sync command yet",
-                workspace.name().as_str()
-            )
+        Some(SyncAction::Setup {
+            adopt_workspace_id,
+            credentials,
+        }) => {
+            crate::logging::log("sync setup");
+            crate::sync::setup::run(command, adopt_workspace_id.as_deref(), credentials)
         }
     }
 }

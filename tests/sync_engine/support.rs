@@ -326,3 +326,33 @@ pub fn set_sync(mac: &Mac, key: &str, value: serde_json::Value) {
         .replace(&registry)
         .expect("the registry");
 }
+
+/// `mac`'s `sync` block as the registry holds it.
+pub fn sync_block(mac: &Mac) -> serde_json::Value {
+    let registry =
+        RegistryStore::load_from(&mac.config.join("brain/env.json")).expect("the registry");
+    let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
+    registry.workspaces[&name]
+        .env
+        .get("sync")
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Removes `key` from `mac`'s `sync` block: without `protocol`, a Mac is
+/// configured for the legacy engine and not yet bound.
+pub fn remove_sync(mac: &Mac, key: &str) {
+    let path = mac.config.join("brain/env.json");
+    let mut registry = RegistryStore::load_from(&path).expect("the registry");
+    let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
+    let record = registry.workspaces.get_mut(&name).expect("the workspace");
+    record
+        .env
+        .get_mut("sync")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("a sync block")
+        .remove(key);
+    RegistryStore::from_path(path)
+        .replace(&registry)
+        .expect("the registry");
+}

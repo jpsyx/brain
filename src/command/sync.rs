@@ -41,9 +41,12 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
         return crate::sync::v2::command::run(args, command, &cfg);
     }
     match &args.action {
-        Some(SyncAction::Setup { adopt_workspace_id }) => {
+        Some(SyncAction::Setup {
+            adopt_workspace_id,
+            credentials,
+        }) => {
             crate::logging::log("sync setup");
-            crate::sync::setup::run(command, adopt_workspace_id.as_deref())
+            crate::sync::setup::run(command, adopt_workspace_id.as_deref(), credentials)
         }
         Some(SyncAction::Repair) => {
             crate::logging::log("sync repair");

@@ -2214,6 +2214,21 @@ silently enabling cloud sync from a recovery command. The UX rule is that any
 sync command run before setup explains which prerequisite is missing and ends
 with the exact next command: `brain sync setup`.
 
+**Under the v2 engine (sync engine M5.9).** Setup still enables sync and
+keeps the identity stages (local manifest, remote manifest, claims,
+adoption), but it binds the workspace to protocol 2 and replaces the
+`RCLONE_TEST` marker and bisync baseline with one `Sync` request to a fresh
+runner, which creates the store or joins it. The runner reads the `sync`
+block from the registry, so the block is written before that request rather
+than after a clean baseline; a failed sync writes the previous block back
+and stops the runner it started, which keeps the old guarantee that a failed
+setup leaves the machine as it was. Setup merges into the existing block
+(clarification C10) instead of rewriting it, so `protocol`, `v2_path`, the
+tuning keys and keys a newer version added survive a re-run. A workspace
+already on protocol 2 takes no sync lock: setup stops its runner instead
+(design 4.12). Repair stays separate for the same reason as before: it never
+enables sync.
+
 ## Why syncs run in a detached process (never on a TUI thread), and how a running sync stays observable
 
 The original auto-sync layer ran the `on_start` and watcher syncs on **threads

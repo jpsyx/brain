@@ -5,9 +5,9 @@
 //! values to drive Backblaze sync. All fields are optional; an absent block ⇒
 //! sync disabled and brain behaves exactly as before.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SyncConfig {
     pub enabled: bool,
@@ -34,9 +34,11 @@ pub struct SyncConfig {
     pub debounce_ms: u64,
     /// The store protocol: absent (or anything but `2`) is the legacy
     /// engine, `2` the v2 engine (`src/sync/v2/`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
     /// The v2 store's prefix inside the remote root; absent means
     /// `brain-sync-v2`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub v2_path: Option<String>,
 }
 

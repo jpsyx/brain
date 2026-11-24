@@ -1,22 +1,25 @@
-//! `brain sync setup`: check rclone, collect the B2 bucket + credentials into
-//! the brain-env `sync` block, verify the remote workspace identity, and
-//! establish the baseline.
+//! `brain sync setup`.
+//!
+//! Check rclone, collect the B2 bucket + credentials into the brain-env
+//! `sync` block, verify the remote workspace identity, bind the workspace to
+//! the new sync engine, and create or join its store.
 //!
 //! Interactive on /dev/tty; only the input validation is pure and unit-tested.
 
 use std::fmt::Write as _;
+use std::io::IsTerminal as _;
 
 use anyhow::{Result, bail};
 
-use crate::sync::args::Direction;
 use crate::sync::config::SyncConfig;
 use crate::theme::Theme;
 use crate::workspace::{WorkspaceId, WorkspaceName};
 
 mod intro;
 mod sync_block;
+mod values;
 pub use intro::setup_intro;
-use sync_block::sync_block;
+use sync_block::{bind_v2, sync_block};
 
 /// Whether setup has enough authority to adopt a nonempty manifestless target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,11 +171,16 @@ pub fn validate(bucket: &str, key_id: &str, app_key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Interactive setup. Verifies the remote workspace identity, writes the
-/// `sync` block into brain env, and runs the initial baseline sync.
+/// `brain sync setup`.
+///
+/// Verifies the remote workspace identity, binds the workspace's `sync`
+/// block to the new engine, and has the runner create or join the store
+/// (plan unit M5.9). Values missing from `credentials` are asked for on a
+/// terminal, or taken from the existing block without one.
 pub fn run(
     command: &crate::workspace::CommandContext,
     adopt_workspace_id: Option<&str>,
+    credentials: &crate::cli::SetupCredentials,
 ) -> Result<()> {
     let theme = Theme::active();
     if !crate::sync::run::rclone_present() {
@@ -185,74 +193,63 @@ pub fn run(
     println!("{}", theme.heading("Brain sync setup"));
     println!("{}", setup_intro(theme));
 
-    if !ask_has_bucket(theme)? {
-        println!("{}", theme.heading("\nBackblaze bucket walkthrough"));
-        println!("\n{}", bucket_walkthrough());
-        prompt(
-            &theme.prompt("Press Enter once your bucket and application key are ready"),
-            "",
-        )?;
-    }
-
-    println!("\nEnter your bucket details (from the Backblaze console):");
+    let interactive = std::io::stdin().is_terminal();
+    let name = command.workspace.name();
     let existing = SyncConfig::load(command);
-    let bucket = prompt(&theme.prompt("B2 bucket name"), &existing.b2_bucket)?;
-    let key_id = prompt(&theme.prompt("B2 keyID"), &existing.b2_key_id)?;
-    let app_key = prompt(&theme.prompt("B2 applicationKey"), &existing.b2_app_key)?;
-    validate(&bucket, &key_id, &app_key)?;
+    let previous = crate::env::get_raw(command, "sync").unwrap_or_else(|| serde_json::json!({}));
+    let values = if interactive {
+        values::on_terminal(credentials, &existing, theme)?
+    } else {
+        values::without_terminal(credentials, &existing, name.as_str())?
+    };
+    validate(&values.bucket, &values.key_id, &values.app_key)?;
 
-    let block = sync_block(&bucket, &key_id, &app_key, &existing);
+    let mut block = sync_block(&values.bucket, &values.key_id, &values.app_key, &previous);
+    bind_v2(&mut block);
     let candidate: SyncConfig = serde_json::from_value(block.clone())?;
     let remote = crate::sync::remote::build_remote(&candidate);
     let root = command.workspace.root();
     let local_id = command.workspace.id();
     let adoption = adoption_authorization(local_id, adopt_workspace_id)?;
-    run_setup_stages(
-        command.workspace.paths(),
-        || {
-            println!("{}", theme.info("Validating the local workspace manifest…"));
-            println!("{}", theme.info("Probing the remote workspace identity…"));
-            crate::sync::identity::ensure_remote_identity_for_setup_with_authorization(
-                root,
-                local_id,
-                &remote,
-                |observed| {
-                    println!();
-                    println!(
-                        "{}",
-                        format_identity_summary(
-                            command.workspace.name(),
-                            local_id,
-                            &remote.arg,
-                            observed,
-                            theme,
-                        )
-                    );
-                    adoption_for_observation(local_id, adoption, observed, || {
-                        confirm_manifestless_adoption(theme, command.workspace.name(), local_id)
-                    })
-                },
-            )
-            .map(|_| ())
-        },
-        || crate::env::set_raw(command, "sync", block),
-        || {
-            println!(
-                "{}",
-                theme.info("Establishing the baseline (this may take a while)…")
-            );
-            prepare_current_schema_for_setup(command, &candidate)?;
-            let now = chrono::Utc::now();
-            let ts = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            let date = now.format("%Y-%m-%d").to_string();
-            crate::sync::command::sync_once(
-                &command.workspace,
-                &candidate,
-                Direction::Resync,
-                (&ts, &ts, &date),
-            )
-        },
-    )?;
+    let identity = || {
+        println!("{}", theme.info("Validating the local workspace manifest…"));
+        println!("{}", theme.info("Probing the remote workspace identity…"));
+        crate::sync::identity::ensure_remote_identity_for_setup_with_authorization(
+            root,
+            local_id,
+            &remote,
+            |observed| {
+                println!();
+                println!(
+                    "{}",
+                    format_identity_summary(name, local_id, &remote.arg, observed, theme)
+                );
+                adoption_for_observation(local_id, adoption, observed, || {
+                    if !interactive {
+                        bail!(
+                            "the remote holds files but no workspace manifest; adopt it for this workspace with `brain sync setup -w {} --adopt-workspace-id {local_id}`",
+                            name.as_str()
+                        );
+                    }
+                    confirm_manifestless_adoption(theme, name, local_id)
+                })
+            },
+        )
+        .map(|_| ())
+    };
+    // The runner reads the block from the registry, so the new engine's
+    // baseline writes it first and puts the previous one back on failure.
+    let baseline = || {
+        println!("{}", theme.info("Creating or joining the sync store…"));
+        crate::sync::v2::command::setup::establish_for(command, previous.clone(), block.clone())
+            .map(|()| crate::sync::verify::Outcome::Clean)
+    };
+    let paths = command.workspace.paths();
+    if crate::sync::v2::quiet::needs_quiet_for(&existing) {
+        run_setup_stages(paths, identity, || Ok(()), baseline)?;
+    } else {
+        run_unlocked_setup_stages(paths, identity, || Ok(()), baseline)?;
+    }
     println!("{}", theme.success("✓ sync configured."));
     Ok(())
 }
@@ -290,43 +287,8 @@ pub fn prepare_current_schema_for_setup_with_transport(
     Ok(true)
 }
 
-fn prepare_current_schema_for_setup(
-    command: &crate::workspace::CommandContext,
-    config: &SyncConfig,
-) -> Result<()> {
-    let owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&command.workspace)?;
-    let local = crate::tasks::schema::inspect_inactive(command.workspace.root())?;
-    if !local.current {
-        return Ok(());
-    }
-    let remote = crate::sync::remote::build_remote(config);
-    let verified = crate::sync::identity::require_remote_identity(
-        command.workspace.root(),
-        command.workspace.id(),
-        &remote,
-    )?;
-    let state = crate::sync::csv_sync::inspect_remote_task_state(
-        command.workspace.paths(),
-        verified.remote(),
-    )?;
-    let remote_status = crate::sync::csv_merge::remote_schema_status(state.schema.as_deref())?;
-    if remote_status == crate::sync::csv_merge::SchemaStatus::Current {
-        return Ok(());
-    }
-    let remote_csvs = crate::sync::csv_sync::classify_remote_csvs_for_setup(
-        command.workspace.paths(),
-        verified.remote(),
-        state.has_csvs,
-    )?;
-    if remote_csvs == crate::sync::csv_merge::RemoteCsvState::Legacy {
-        bail!(
-            "current local task schema cannot overwrite legacy remote task rows; run `{}` to reconcile the remote workspace first",
-            crate::workspace::suggest("workspace migrate")
-        );
-    }
-    crate::migration::publish_task_schema_transition_owned(command, config, &owner)
-}
-
+/// The setup stages of a workspace still on the legacy engine: under its
+/// sync lock, so no legacy sync runs while the workspace is rebound.
 fn run_setup_stages(
     paths: &crate::workspace::WorkspacePaths,
     identity: impl FnOnce() -> Result<()>,
@@ -336,6 +298,18 @@ fn run_setup_stages(
     let _guard = crate::sync::lock::try_acquire(&paths.sync_lock()).ok_or_else(|| {
         anyhow::anyhow!("another sync owns this workspace; retry setup after it finishes")
     })?;
+    run_unlocked_setup_stages(paths, identity, persist_credentials, baseline)
+}
+
+/// The setup stages in order: no migration in progress, the remote
+/// identity, the baseline, then the credentials once the baseline is clean.
+/// A workspace on the new engine takes no sync lock (design 4.12).
+fn run_unlocked_setup_stages(
+    paths: &crate::workspace::WorkspacePaths,
+    identity: impl FnOnce() -> Result<()>,
+    persist_credentials: impl FnOnce() -> Result<()>,
+    baseline: impl FnOnce() -> Result<crate::sync::verify::Outcome>,
+) -> Result<()> {
     crate::migration::require_no_active_rollout(paths)?;
     identity()?;
     match baseline()? {

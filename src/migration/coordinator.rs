@@ -21,7 +21,7 @@ pub(crate) fn run(
     explicit_workspace: bool,
     acknowledged_all_machines_updated: bool,
 ) -> Result<()> {
-    super::with_activation_lock(context.workspace.paths(), || {
+    super::activate_for(context, || {
         run_locked(
             context,
             explicit_workspace,
@@ -180,8 +180,19 @@ fn execute(
 ) -> Result<()> {
     if journal.remaining_steps().first() == Some(&Step::LegacySemanticSync) {
         let theme = crate::theme::Theme::active();
-        eprintln!("{}", theme.info(step_message(Step::LegacySemanticSync)));
-        crate::sync::command::run_legacy_migration_sync(context, sync_config)?;
+        match super::final_sync(sync_config) {
+            super::FinalSync::Legacy => {
+                eprintln!("{}", theme.info(step_message(Step::LegacySemanticSync)));
+                crate::sync::command::run_legacy_migration_sync(context, sync_config)?;
+            }
+            super::FinalSync::Engine => {
+                eprintln!(
+                    "{}",
+                    theme.info("Syncing the workspace through its sync runner first...")
+                );
+                crate::sync::v2::command::setup::sync_and_wait(&context.workspace)?;
+            }
+        }
         journal.record_completed(Step::LegacySemanticSync)?;
     }
 

@@ -473,7 +473,7 @@ management and reporting commands stay outside the persistent shell.
 | *(any ordinary command)* | Before running, Brain makes the selected workspace usable: it **creates the root directory** when this machine has never had it (`env.json` rides between machines, so registering a workspace on one registers it on all), writes the portable manifest from the UUID the registry already holds, pulls from the configured sync, and seeds PARA + the task/habit CSVs + ID counters when there is nothing to pull. See [Workspace setup on first use](#workspace-setup-on-first-use). |
 | `brain workspace list` | List every attached workspace in canonical-name order, including default, root, aliases, local-user readiness, receiver state, and portable access mode when present, **followed by each workspace's required/optional feature health**. Add `-w <name>` to report health for that one workspace only. A workspace that still needs setup renders a one-line note naming its repair command instead of failing the listing. |
 | `brain workspace {create\|attach\|rename\|alias add\|alias remove\|default\|remove\|repair\|migrate}` | Manage the schema-v2 registry, portable manifest, and coordinated legacy rollout. Omitted human values prompt on `/dev/tty`; every value also has a noninteractive flag or positional form. |
-| `brain sync [--push\|--pull] {setup [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve\|protect\|unprotect}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. Under protocol 2, `restore` and `conflicts --dismiss` choose a conflict's version instead, and `protect <path> [--owner-pid <pid>]` / `unprotect <path>` keep a file open in an editor from being replaced (see [Under protocol 2](#under-protocol-2-the-v2-engine)). |
+| `brain sync [--push\|--pull] {setup [--b2-bucket <name> --b2-key-id <id> --b2-app-key <key>] [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve\|protect\|unprotect}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record, which also binds it to the v2 engine. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. Under protocol 2, `restore` and `conflicts --dismiss` choose a conflict's version instead, and `protect <path> [--owner-pid <pid>]` / `unprotect <path>` keep a file open in an editor from being replaced (see [Under protocol 2](#under-protocol-2-the-v2-engine)). |
 | `brain share [<path>] [--expires <duration>] [--json]` | Create a temporary private-bucket download link. Relative paths use cwd; directories become filtered ZIPs. See [Temporary download links](#temporary-download-links). |
 | `brain check` | Read-only report of pending sync changes (what a `brain sync` would push/pull), via dry-run `rclone bisync` plus task/habit CSV baseline diffs (see below). |
 | `brain reindex [--projects\|--resources\|--tasks]` | Rebuild the derived lookup CSVs (`projects-lookup.csv`, `zotero-lookup.csv`) from the canonical `.METADATA.json` + `notes.md`, and re-apply the task/habit automation rules. Bare `brain reindex` does all three; the flags narrow it. This is the `/organize reindex` and `/todo reindex` operation (see below). |
@@ -1037,7 +1037,11 @@ the UUID lock and directs the user to resume `brain workspace migrate`.
   guide to creating one (private bucket, Default Encryption **enabled**, Object
   Lock **disabled**, and a bucket-scoped application key) and waits for you before
   continuing. Then it collects the B2 bucket + credentials (writes the `sync`
-  block into **brain env**, not brain config, see [config.md](config.md)). The
+  block into **brain env**, not brain config, see [config.md](config.md)).
+  `--b2-bucket`, `--b2-key-id` and `--b2-app-key` give those values as flags:
+  a value given as a flag is not asked for, and with all three no question is
+  asked. Without a terminal, a value not given comes from the existing `sync`
+  block, and setup fails naming the flags when one is still missing. The
   bucket must already exist and be reachable. Setup validates the selected
   workspace's existing local manifest and probes remote
   `.config/workspace.json`. It displays the local canonical workspace name and
@@ -1056,15 +1060,20 @@ the UUID lock and directs the user to resume `brain workspace migrate`.
   malformed, incompatible, and present-but-unreadable remote manifests remain
   hard refusals. Every authorized initialization or adoption publishes and
   verifies the manifest before credentials or any other remote data are written.
-  Setup holds the workspace UUID sync lock across that identity protocol,
-  any safe empty-remote task-schema transition, creation of the `RCLONE_TEST`
-  check-access marker on both sides, and the initial bisync baseline. It saves
-  the candidate credentials only after that baseline returns `Clean`;
-  `NeedsAttention`, `Aborted`, or transport failure leaves them unsaved. A
-  current but unconfigured local workspace may publish its current task CSVs,
-  baselines, and schema marker to an empty compatible remote before the first
-  baseline. It refuses to overwrite legacy remote CSVs. If a workspace
-  migration journal is active, setup refuses before remote identity work.
+  Setup then binds the workspace to the v2 engine (see
+  [Under protocol 2](#under-protocol-2-the-v2-engine)): it merges the
+  credentials into the existing `sync` block, keeping every other key, sets
+  `"protocol": 2` and `v2_path` (`brain-sync-v2` unless one is set), stops
+  the workspace's live sync runner so the next one reads the new block, and
+  follows one sync through a fresh runner, which creates the store in an
+  empty bucket or joins the one already there. When that sync fails (for
+  example because the store belongs to another workspace UUID, which the
+  error names along with this one), setup puts the previous `sync` block back
+  and stops the runner it started. A workspace still on the legacy engine is
+  rebound under its UUID sync lock, so no legacy sync runs meanwhile; a
+  workspace already on the v2 engine takes no sync lock and never fails with
+  "another sync owns this workspace". If a workspace migration journal is
+  active, setup refuses before remote identity work.
 - `brain sync repair` — (re-)establish the bisync baseline for a machine that
   already has `sync` env configured. A normal sync automatically performs this
   narrow repair when rclone reports a missing check-access marker, announcing
@@ -1277,16 +1286,22 @@ per machine you want to join it.
    application key/keyID (either from a bucket you already have, or the
    walkthrough from step 1), writes the `sync` block into that machine's
    `~/.config/brain/env.json` (see [`brain env`](#brain-env) above — this is
-   machine-local and never rides into the bucket itself), and establishes the
-   bisync baseline. On a brand-new machine with an empty selected root, that
-   initial baseline is effectively a full pull of everything already in the
-   bucket. If the selected target already contains legacy data but no workspace
-   manifest, review the identity summary and confirm the adoption. Automation
-   must pass `--adopt-workspace-id <UUID>` with the exact local UUID; `--yes`
-   alone is insufficient.
-3. **Verify the triggers.** Run `brain sync status` and confirm it reports
-   startup pull, five-minute periodic pull, change push, the two-hour receiver
-   freshness policy, and the last run.
+   machine-local and never rides into the bucket itself), binds it to the v2
+   engine (`"protocol": 2`), and has the workspace's sync runner create the
+   store in an empty bucket or join the one already there. A joining machine
+   whose files already match the store downloads nothing and reports no
+   conflicts; on a brand-new machine with an empty selected root, the join
+   brings down everything already in the bucket. Each value can be given as
+   a flag (`--b2-bucket`, `--b2-key-id`, `--b2-app-key`); without a terminal,
+   values not given as flags come from the existing `sync` block, and setup
+   names the flags when one is still missing. If the selected target already
+   contains legacy data but no workspace manifest, review the identity summary
+   and confirm the adoption. Automation must pass `--adopt-workspace-id <UUID>`
+   with the exact local UUID; `--yes` alone is insufficient. On a bucket with
+   no manifest yet, the first run stages this workspace's ownership claim and
+   asks to be run again; the second run elects it.
+3. **Verify the runner.** Run `brain sync status` and confirm it reports
+   protocol 2, the runner, and when it last checked the remote.
    Auto-sync is on by default the moment `brain sync setup` finishes — you
    don't need to flip anything else on.
 4. **Env auto-migration.** Before a valid schema-v2 registry exists, the legacy
@@ -1302,12 +1317,11 @@ per machine you want to join it.
      machine's next `brain sync` (or automatically, once the triggers above
      are live).
    - `tasks.csv` and `habits.csv` merge silently — editing or completing
-     different tasks on both machines never leaves behind a `(conflict …)`
-     copy of either file.
+     different tasks on both machines keeps both changes.
    - Editing the *same* prose file on both machines at once (before either
-     syncs) produces exactly one keep-both `(conflict …)` copy, which
-     `/brain-sync resolve-conflicts` merges back into the canonical file and
-     clears with `brain sync resolve`.
+     syncs) leaves the newer version current on both and the older one
+     listed by `brain sync conflicts`, to restore or dismiss (see
+     [Under protocol 2](#under-protocol-2-the-v2-engine)).
 
 Once these five steps check out, the machine is fully onboarded: sync runs
 itself from here via the triggers in the previous section.
@@ -1353,6 +1367,12 @@ and follows the request.
   (the first 10, then a count), protected paths with their owners, conflicts with the command
   that reviews them, and the transfers in flight. It is read-only: it starts
   no runner and creates no file.
+- `brain sync setup` stops a live runner, writes the new block, and follows
+  one sync through a fresh runner: the store's `format.json` is created in an
+  empty bucket, or checked to name this workspace when it is there. A
+  joining Mac whose files already match the store adopts them with no new
+  revision and no download. A store of another workspace UUID is refused,
+  naming both UUIDs, and the previous block is put back.
 - `brain sync repair` (and the hidden `init`) asks for a full pass followed by
   a remote consistency check: every stream's segments cover what this Mac
   read, this Mac's head is not behind its durable segments (it is written

@@ -36,6 +36,13 @@ fn remote_tasks_arg(remote_arg: &str) -> String {
 #[derive(Debug)]
 pub(crate) struct RemoteTaskState {
     pub(crate) schema: Option<String>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "setup's legacy CSV guard read it; the probe's tests still pin it until M8 retires the legacy engine"
+        )
+    )]
     pub(crate) has_csvs: bool,
 }
 
@@ -191,43 +198,6 @@ pub(crate) fn inspect_remote_task_state(
     })
 }
 
-/// Classify the remote's task CSVs by content for setup's initialization guard.
-///
-/// The cheap probe only learns whether CSV *files* exist, which says nothing
-/// about whether they hold legacy rows. Downloading them costs two rclone runs,
-/// so it happens only here, on the setup path, and only when files are present.
-pub(crate) fn classify_remote_csvs_for_setup(
-    paths: &crate::workspace::WorkspacePaths,
-    remote: &crate::sync::remote::Remote,
-    has_csvs: bool,
-) -> Result<crate::sync::csv_merge::RemoteCsvState, CsvSyncError> {
-    if !has_csvs {
-        return Ok(crate::sync::csv_merge::RemoteCsvState::Absent);
-    }
-    let staging = paths
-        .sync_dir()
-        .join("tmp")
-        .join(format!("csv-classify-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|error| {
-        CsvSyncError::LocalWrite(format!(
-            "creating remote task CSV staging directory {}: {error}",
-            staging.display()
-        ))
-    })?;
-    let downloaded = batch_download(remote, &staging, &CSVS.map(basename_of));
-    let read = |relative: &str| {
-        downloaded
-            .then(|| std::fs::read_to_string(staging.join(basename_of(relative))).ok())
-            .flatten()
-    };
-    let tasks = read(CSVS[0]);
-    let habits = read(CSVS[1]);
-    let _ = std::fs::remove_dir_all(&staging);
-    crate::sync::csv_merge::classify_remote_csvs(tasks.as_deref(), habits.as_deref())
-        .map_err(|error| CsvSyncError::Preflight(format!("remote task CSVs: {error:#}")))
-}
-
 pub(crate) fn fetch_remote_task_schema(
     paths: &crate::workspace::WorkspacePaths,
     remote: &crate::sync::remote::Remote,
@@ -347,7 +317,6 @@ fn write_all(path: &Path, text: &str) {
 mod transport;
 
 pub(crate) use transport::sync_csvs;
-use transport::{basename_of, batch_download};
 
 #[cfg(test)]
 mod tests;

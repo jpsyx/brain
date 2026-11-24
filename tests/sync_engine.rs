@@ -13,6 +13,9 @@ mod conflicts;
 #[path = "sync_engine/protect.rs"]
 mod protect;
 
+#[path = "sync_engine/setup.rs"]
+mod setup;
+
 #[path = "sync_engine/task_hints.rs"]
 mod task_hints;
 
