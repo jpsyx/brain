@@ -75,13 +75,17 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
             crate::logging::log(format!("sync conflicts json={json}"));
             crate::sync::command::print_conflicts(root, *json)
         }
-        Some(SyncAction::Conflicts { .. } | SyncAction::Restore { .. }) => {
-            anyhow::bail!(
-                "{} keeps conflicts as keep-both copies; restoring and dismissing need the new sync engine (protocol 2). Merge the copies, then clear them with `brain sync resolve -w {} <original>`.",
-                command.workspace.name().as_str(),
-                command.workspace.name().as_str()
-            )
-        }
+        Some(SyncAction::Conflicts {
+            dismiss: false,
+            all: false,
+            ..
+        }) => anyhow::bail!(legacy_conflicts_refusal(
+            command.workspace.name().as_str(),
+            true
+        )),
+        Some(SyncAction::Conflicts { .. } | SyncAction::Restore { .. }) => anyhow::bail!(
+            legacy_conflicts_refusal(command.workspace.name().as_str(), false)
+        ),
         Some(SyncAction::Resolve { originals }) => {
             crate::logging::log(format!("sync resolve originals={originals:?}"));
             crate::sync::command::resolve(root, &cfg, originals)
@@ -265,9 +269,43 @@ fn format_lock_progress(theme: crate::theme::Theme) -> String {
     theme.info("Acquiring the workspace sync lock…")
 }
 
+/// Why a legacy workspace refuses a protocol 2 conflict option: naming one
+/// conflict to list (`listing`), or restoring and dismissing. Pure.
+fn legacy_conflicts_refusal(workspace: &str, listing: bool) -> String {
+    if listing {
+        format!(
+            "{workspace} keeps conflicts as keep-both copies, listed together; naming one path or cell needs the new sync engine (protocol 2). `brain sync conflicts -w {workspace}` lists every copy."
+        )
+    } else {
+        format!(
+            "{workspace} keeps conflicts as keep-both copies; restoring and dismissing need the new sync engine (protocol 2). Merge the copies, then clear them with `brain sync resolve -w {workspace} <original>`."
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{format_lock_progress, reconcile_after_successful_repair};
+    use super::{
+        format_lock_progress, legacy_conflicts_refusal, reconcile_after_successful_repair,
+    };
+
+    #[test]
+    fn a_legacy_workspace_refuses_each_v2_conflict_option_with_its_own_reason() {
+        let listing = legacy_conflicts_refusal("family", true);
+        assert!(listing.contains("one path or cell"), "{listing}");
+        assert!(
+            listing.contains("`brain sync conflicts -w family`"),
+            "{listing}"
+        );
+        assert!(!listing.contains("restoring"), "{listing}");
+
+        let choosing = legacy_conflicts_refusal("family", false);
+        assert!(choosing.contains("restoring and dismissing"), "{choosing}");
+        assert!(
+            choosing.contains("`brain sync resolve -w family <original>`"),
+            "{choosing}"
+        );
+    }
 
     #[test]
     fn successful_repair_restores_missing_managed_triage_definitions() {

@@ -71,9 +71,9 @@ pub fn run(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<()> {
 fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> Result<()> {
     let config = config::engine_config(workspace, sync)?;
     let rules = SkipRules::new(&config);
-    // Declared before the engine, so the engine and its callbacks go first on
-    // every path. Dropping it waits for a skill render already running,
-    // never for a transfer.
+    // Owned by the engine once installed, so it stops when the runner loop
+    // drops the engine, before the lock is released. Dropping it waits for a
+    // skill render already running, never for a transfer.
     let hooks = super::hooks::Hooks::spawn(
         lock.state_dir(),
         super::hooks::SkillsReconciler(workspace.clone()),
@@ -93,7 +93,6 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
     }
     let options = RunOptions::new(sync.debounce(), stop);
     let reason = engine_runner::run(engine, lock, hints, &options)?;
-    drop(hooks);
     log(format!(
         "sync runner: {} exited ({reason:?})",
         workspace.name().as_str()

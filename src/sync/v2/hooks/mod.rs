@@ -123,12 +123,14 @@ impl Hooks {
         })
     }
 
-    /// Connects the engine's callbacks to this hook.
-    pub fn install(&self, engine: &mut Engine) {
+    /// Connects the engine's callbacks to this hook and gives the engine the
+    /// hook, so dropping the engine stops it. The runner drops its engine
+    /// before it releases the election lock, so a render still running ends
+    /// before a new runner can take the lock and read the mark (M5 review).
+    pub fn install(self, engine: &mut Engine) {
         let applied = self.notifier.clone();
         engine.on_applied(Box::new(move |paths: &[RelPath]| applied.applied(paths)));
-        let settled = self.notifier.clone();
-        engine.on_settled(Box::new(move || settled.settled()));
+        engine.on_settled(Box::new(move || self.settled()));
     }
 
     /// What the engine's `on_applied` reports.

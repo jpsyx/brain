@@ -185,7 +185,6 @@ fn an_install_recovered_at_open_is_rendered() {
     hooks.install(&mut b);
     settle(&mut b).expect("B settles");
     drop(b);
-    drop(hooks);
     assert_eq!(counting.count(), 1);
     assert!(!due(&b_config.state_dir));
 }
@@ -253,4 +252,59 @@ fn a_render_a_crash_left_running_is_due_at_the_next_start() {
     assert_eq!(next.count(), 1);
     assert!(!due(state.path()));
     assert!(!state.path().join("skills-render.running").exists());
+}
+
+/// Scenario 4 (M5 review): the runner drops its engine before it releases
+/// the election lock, and the hook goes with the engine it is installed in.
+/// So a render still running has finished before a new runner can take the
+/// lock and read the mark, and the two never both own `.running`.
+#[test]
+fn dropping_the_engine_waits_for_a_render_already_running() {
+    use brain_sync::testing::{ManualClock, MemoryRemote};
+    use brain_sync::{EngineConfig, WorkspaceId};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Slow(Arc<AtomicBool>);
+    impl Reconciler for Slow {
+        fn reconcile(&mut self) -> Result<()> {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("a directory");
+    let config = EngineConfig {
+        workspace: WorkspaceId(uuid::Uuid::new_v4()),
+        root: dir.path().join("root"),
+        state_dir: dir.path().join("state"),
+        staging_dir: dir.path().join("staging"),
+        hardware: "hw".to_owned(),
+        actor: "member".to_owned(),
+        excludes: Vec::new(),
+        max_size: None,
+        max_delete_percent: brain_sync::config::DEFAULT_MAX_DELETE_PERCENT,
+        large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
+    };
+    std::fs::create_dir_all(&config.root).expect("a root");
+    std::fs::create_dir_all(&config.state_dir).expect("a state directory");
+    Marker::new(&config.state_dir)
+        .set()
+        .expect("a render left due");
+    let finished = Arc::new(AtomicBool::new(false));
+    let hooks = Hooks::spawn(&config.state_dir, Slow(Arc::clone(&finished))).expect("the hook");
+    let mut engine = Engine::open(
+        config.clone(),
+        Box::new(MemoryRemote::new()),
+        Vec::new(),
+        Box::new(ManualClock::new(1_800_000_000_000)),
+    )
+    .expect("an engine");
+    hooks.install(&mut engine);
+
+    drop(engine);
+
+    assert!(finished.load(Ordering::SeqCst), "the render finished first");
+    assert!(!due(&config.state_dir));
+    assert!(!config.state_dir.join("skills-render.running").exists());
 }

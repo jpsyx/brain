@@ -1827,10 +1827,11 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   (pending or running). Installs that crash recovery finishes are reported
   by the engine's next step, so they reach the hook too. Nothing else runs
   there: the TUI reloads its tasks from the status's `apply_generation`.
-  The runner creates the hook before the engine, so the engine and its
-  callbacks are dropped first on every path, and dropping the hook stops
-  its thread after the events already sent, waiting only for a render
-  already running.
+  Installing the hook gives it to the engine's `on_settled` callback, so it
+  goes with the engine: the runner loop drops its engine before it releases
+  the election lock, and dropping the hook stops its thread after the events
+  already sent, waiting only for a render already running. A new runner
+  therefore never finds a `running` mark whose render is still going.
 - `quiet.rs` (plan unit M5.6, design D10 and 4.12) is the one question the
   rest of Brain may ask about sync and locks: `needs_quiet(workspace)` is
   true only for a legacy workspace (`needs_quiet_record` and
