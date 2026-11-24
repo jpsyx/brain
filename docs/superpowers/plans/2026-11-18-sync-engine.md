@@ -629,6 +629,8 @@ CREATE TABLE frontends (pid INTEGER PRIMARY KEY, heartbeat INTEGER NOT NULL);
 -- status keys: phase, error, backoff_until, started, last_check, last_publish,
 -- last_apply, exiting; and (M4.3) conflicts, apply_generation; and (M5.2) repair (JSON
 -- RepairReport of the last repair), last_pass (JSON PassCounts of the last pass that ended).
+-- M5.7 (schema step 9): requests.counts TEXT, the JSON PassCounts of the pass that served
+-- the request, set with done; NULL for a request served between steps or after a recheck.
 -- transfers.direction is 'up' or 'down'. The runner and clients
 -- open these tables through ledger::Board, which applies the schema and binds no identity.
 
@@ -985,6 +987,10 @@ pub fn conflicts(state_dir: &Path) -> Result<ConflictList>;
 // only while the holder is exiting, before it gives up silently.
 // M5.5: `submit` starts no runner for a state directory this process started one for less than
 // 5 s ago, so one command that submits twice (startup `Sync`, then the task-table hint) starts one.
+pub fn served_counts(state_dir: &Path, id: RequestId) -> Result<Option<PassCounts>>;
+// M5.7: what the pass that served `id` did, from `requests.counts`. `last_pass` is whatever pass
+// ended last, which a pass started by a hint may overwrite before the follower reads it, so
+// `brain sync` prints its summary from `served_counts` and falls back to `last_pass`.
 ```
 
 Nothing outside `crates/brain-sync` and `src/sync/v2/` names `runner.lock`, `RunnerLock` or `election`.

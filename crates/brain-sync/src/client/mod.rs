@@ -255,6 +255,22 @@ pub fn status(state_dir: &Path) -> anyhow::Result<Status> {
     ledger::status::read_only(state_dir, runner)
 }
 
+/// What the pass that served request `id` did (M5.7). `None` while it
+/// waits, and for a request served without a pass of its own. Unlike
+/// `Status::last_pass`, a later pass does not change it.
+///
+/// # Errors
+///
+/// When the ledger cannot be read or the stored counts cannot be parsed.
+pub fn served_counts(
+    state_dir: &Path,
+    id: RequestId,
+) -> anyhow::Result<Option<crate::runner::PassCounts>> {
+    let board = Board::open(state_dir)?;
+    let counts = board.request(id.0)?.and_then(|row| row.counts);
+    Ok(counts.as_deref().map(serde_json::from_str).transpose()?)
+}
+
 /// The open conflicts, as `Engine::conflicts` lists them, and the replica
 /// that reads them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

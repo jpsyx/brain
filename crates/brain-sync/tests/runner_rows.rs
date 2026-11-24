@@ -225,3 +225,29 @@ fn wait_calls_progress_each_time_the_status_changed() {
     stop_runner(space.state(), LIVENESS).unwrap();
     running.join().unwrap();
 }
+
+#[test]
+fn a_served_request_keeps_the_counts_of_its_own_pass() {
+    let remote = MemoryRemote::new();
+    let space = Space::new();
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    space.write("a.md", "served\n");
+    let id = space.enqueue(RequestKind::Sync, &RequestArgs::default());
+    space.wait_done(id);
+    let passes = space.attempts().len();
+
+    // A later pass that publishes nothing overwrites `last_pass`.
+    running.hint(&["missing.md"]);
+    wait_until(|| space.attempts().len() > passes);
+
+    let later = client::status(space.state()).unwrap().last_pass.unwrap();
+    assert_eq!(later.published, 0);
+    let own = client::served_counts(space.state(), id)
+        .unwrap()
+        .expect("the counts of the pass that served it");
+    assert_eq!(own.published, 1);
+    stop_runner(space.state(), LIVENESS).unwrap();
+    running.join().unwrap();
+}

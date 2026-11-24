@@ -38,6 +38,9 @@ pub struct RequestRow {
     /// [`DONE`] once served; otherwise the error of the last attempt that
     /// covered it, if one failed.
     pub outcome: Option<String>,
+    /// JSON `PassCounts` of the pass that served it (M5.7). `None` for a
+    /// request served between steps or after a later recheck.
+    pub counts: Option<String>,
 }
 
 /// One pass, or one failed step.
@@ -75,7 +78,7 @@ impl Board {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, kind, args, created, done, outcome FROM requests WHERE id = ?1",
+                "SELECT id, kind, args, created, done, outcome, counts FROM requests WHERE id = ?1",
                 [id],
                 request_row,
             )
@@ -85,7 +88,7 @@ impl Board {
     /// Requests newer than `after` that are not done, oldest first.
     pub fn open_requests(&self, after: i64) -> anyhow::Result<Vec<RequestRow>> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT id, kind, args, created, done, outcome FROM requests
+            "SELECT id, kind, args, created, done, outcome, counts FROM requests
              WHERE id > ?1 AND done IS NULL ORDER BY id",
         )?;
         let rows = statement.query_map([after], request_row)?;
@@ -108,6 +111,20 @@ impl Board {
             tx.execute(
                 "UPDATE requests SET done = ?2, outcome = ?3 WHERE id = ?1",
                 params![id, at, outcome],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks `ids` served by a pass at `at`, with the pass's `counts` (JSON
+    /// `PassCounts`), in one transaction.
+    pub fn finish_served(&mut self, ids: &[i64], at: i64, counts: &str) -> anyhow::Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE requests SET done = ?2, outcome = ?3, counts = ?4 WHERE id = ?1",
+                params![id, at, DONE, counts],
             )?;
         }
         tx.commit()?;
@@ -185,5 +202,6 @@ fn request_row(row: &Row<'_>) -> rusqlite::Result<RequestRow> {
         created: row.get(3)?,
         done: row.get(4)?,
         outcome: row.get(5)?,
+        counts: row.get(6)?,
     })
 }

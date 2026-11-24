@@ -10,6 +10,7 @@
 use std::time::{Duration, Instant};
 
 use brain_sync::client::{Phase, RequestKind, Status};
+use brain_sync::runner::PassCounts;
 
 use crate::sync::v2::status::{count, phase_text, size};
 
@@ -132,10 +133,11 @@ fn progress(status: &Status, upload: bool) -> Vec<String> {
         .collect()
 }
 
-/// The closing line of a request that is done.
+/// The closing line of a request that is done: what `served`, the pass that
+/// served it, did; without those counts, what the last pass did.
 #[must_use]
-pub fn summary(kind: RequestKind, status: &Status) -> String {
-    let counts = status.last_pass.unwrap_or_default();
+pub fn summary(kind: RequestKind, served: Option<PassCounts>, status: &Status) -> String {
+    let counts = served.or(status.last_pass).unwrap_or_default();
     let published = format!("published {}", count(counts.published as u64, "revision"));
     let applied = format!("applied {}", count(counts.applied as u64, "file"));
     let pending = format!("{} not syncing", count(status.pending.len() as u64, "path"));

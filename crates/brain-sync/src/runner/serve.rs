@@ -279,11 +279,11 @@ impl<'a> Loop<'a> {
             self.last_done = at;
             let counts = serde_json::to_string(&pass.counts)?;
             self.board
-                .report(&[(key::LAST_PASS, Some(counts))], None, wall)?;
+                .report(&[(key::LAST_PASS, Some(counts.clone()))], None, wall)?;
             let (failed, served): (Vec<i64>, Vec<i64>) = pass.covers.iter().partition(|id| {
                 pass.discover_error.is_some() && self.open.get(id).is_some_and(|asks| asks.discover)
             });
-            self.board.finish_requests(&served, at, DONE)?;
+            self.board.finish_served(&served, at, &counts)?;
             if let Some(error) = &pass.discover_error {
                 self.board.fail_requests(&failed, error)?;
                 self.awaiting.extend(&failed);

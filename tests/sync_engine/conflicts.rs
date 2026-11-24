@@ -27,7 +27,17 @@ fn listed(world: &World, mac: &Mac) -> Value {
     let output = sync(world, mac, &["conflicts", "--json"]);
     assert_success(&output, "brain sync conflicts --json");
     serde_json::from_str(&stdout(&output))
-        .unwrap_or_else(|error| panic!("not JSON ({error}):\n{}", stdout(&output)))
+        .unwrap_or_else(|error| panic!("not JSON ({error}):\n{}", streams(&output)))
+}
+
+/// Both streams and the exit status, so a failure is never reported empty.
+fn streams(output: &Output) -> String {
+    format!(
+        "{}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        stdout(output),
+        stderr(output)
+    )
 }
 
 fn conflicts(world: &World, mac: &Mac) -> Vec<Value> {
@@ -148,15 +158,14 @@ fn restore_without_a_terminal_and_without_a_revision_names_the_flags() {
 
     let output = sync(&world, c, &["restore", NOTE]);
 
-    assert!(!output.status.success(), "{}", stderr(&output));
-    let text = stderr(&output);
-    assert!(text.contains("--revision"), "{text}");
+    assert!(!output.status.success(), "{}", streams(&output));
+    assert!(stderr(&output).contains("--revision"), "{}", streams(&output));
     assert_eq!(read(c, NOTE), "from c\n");
     assert_eq!(conflicts(&world, c).len(), 1);
 
     let output = sync(&world, c, &["restore"]);
-    assert!(!output.status.success(), "{}", stderr(&output));
-    assert!(stderr(&output).contains("<PATH>"), "{}", stderr(&output));
+    assert!(!output.status.success(), "{}", streams(&output));
+    assert!(stderr(&output).contains("<PATH>"), "{}", streams(&output));
 }
 
 /// A task table holding one task whose priority is `priority`.

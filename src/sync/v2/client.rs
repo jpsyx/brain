@@ -129,6 +129,18 @@ pub fn follow(
     client::wait(&state_dir(workspace), id, timeout, progress)
 }
 
+/// What the pass that served request `id` did; `None` while it waits.
+///
+/// # Errors
+///
+/// When the ledger cannot be read.
+pub fn served_counts(
+    workspace: &WorkspaceContext,
+    id: RequestId,
+) -> Result<Option<brain_sync::runner::PassCounts>> {
+    client::served_counts(&state_dir(workspace), id)
+}
+
 /// Stops `workspace`'s runner, if one is alive.
 ///
 /// # Errors

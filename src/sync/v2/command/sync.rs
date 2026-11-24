@@ -78,8 +78,9 @@ pub fn run(workspace: &WorkspaceContext, ask: &Ask, if_idle: bool) -> Result<()>
     eprintln!("{}", theme.info(&narrator.start(name)));
     let id = client::submit(workspace, ask.kind, &ask.args)?;
     finish(workspace, id, ask.kind, &mut narrator)?;
+    let served = client::served_counts(workspace, id)?;
     let status = client::status(workspace)?;
-    eprintln!("{}", theme.success(&summary(ask.kind, &status)));
+    eprintln!("{}", theme.success(&summary(ask.kind, served, &status)));
     hints(workspace, &status, theme);
     Ok(())
 }

@@ -1264,7 +1264,11 @@ The runner stores the `RepairReport` as JSON in `status.repair`;
 **Pass counts** (M5.2). Each pass sums its steps' `captured`, `published`,
 `discovered` and applied paths (`runner::PassCounts`) and writes them as
 JSON to `status.last_pass` before it marks its requests done;
-`Status::last_pass` reads them, and `brain sync` prints them.
+`Status::last_pass` reads them. The same JSON goes into each served request's
+`requests.counts` column (schema step 9, M5.7) as it is marked done, and
+`client::served_counts` reads it back. `brain sync` prints the counts of the
+pass that served its own request: `last_pass` alone is not enough, because a
+pass a watcher hint starts right after may end before the follower reads it.
 
 **Applied-path hooks** (M5.6). `Engine::on_applied` gets each step's installed
 paths and `Engine::on_settled` each step that settled. An install that crash
@@ -1382,7 +1386,7 @@ doing and what it last did, from any process:
 | `pending` | Every `pending` row |
 | `conflicts` | The count the runner last wrote (see below) |
 | `transfers` | The running transfers; empty when no runner is alive |
-| `last_pass` | The counts of the last pass that ended (M5.2) |
+| `last_pass` | The counts of the last pass that ended (M5.2). For one request's counts use `client::served_counts`. |
 | `last_repair` | The report of the last repair (M5.2) |
 | `apply_generation` | Rises when the runner installed something: at most once a second during a pass, and at the end of a pass that installed since the last rise, however many paths. It continues across runners. Brain reloads when it changes. |
 

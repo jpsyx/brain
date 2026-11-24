@@ -109,15 +109,29 @@ fn the_summary_names_what_the_request_covered() {
     });
     done.conflicts = 1;
     assert_eq!(
-        summary(RequestKind::Sync, &done),
+        summary(RequestKind::Sync, None, &done),
         "Sync complete: published 1 revision, applied 2 files, 0 paths not syncing, 1 conflict."
     );
     assert_eq!(
-        summary(RequestKind::Publish, &done),
+        summary(RequestKind::Publish, None, &done),
         "Push complete: published 1 revision, 0 paths not syncing, 1 conflict."
     );
     assert_eq!(
-        summary(RequestKind::Discover, &done),
+        summary(RequestKind::Discover, None, &done),
         "Pull complete: applied 2 files, 0 paths not syncing, 1 conflict."
+    );
+}
+
+#[test]
+fn the_summary_reports_the_pass_that_served_the_request() {
+    let mut later = status(Phase::Idle, Vec::new());
+    later.last_pass = Some(PassCounts::default());
+    let served = PassCounts {
+        published: 1,
+        ..PassCounts::default()
+    };
+    assert_eq!(
+        summary(RequestKind::Sync, Some(served), &later),
+        "Sync complete: published 1 revision, applied 0 files, 0 paths not syncing, 0 conflicts."
     );
 }
