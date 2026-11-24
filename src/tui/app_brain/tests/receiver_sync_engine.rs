@@ -154,11 +154,14 @@ fn cleanup_submits_a_publish_and_survives_its_failure() {
             !cleanup_recorded(&app, first.job_id()),
             "failing={failing}: the cleanup finished instead of waiting for sync"
         );
-        assert_eq!(
-            job_state(&db, first.job_id()),
-            ReceiverJobState::AnswerReady
+        assert!(
+            job_state(&db, first.job_id()) == ReceiverJobState::AnswerReady,
+            "failing={failing}: the publish changed the durable job state"
         );
-        assert_eq!(transport.shutdowns(), 1);
+        assert!(
+            transport.shutdowns() == 1,
+            "failing={failing}: controller shutdown count was wrong"
+        );
     }
 }
 
