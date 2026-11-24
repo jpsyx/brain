@@ -44,6 +44,15 @@ impl TestReceiverSyncRuntime {
         u64::try_from(self.state.lock().unwrap().utc.timestamp_millis()).unwrap()
     }
 
+    pub(super) fn launches(&self) -> Vec<crate::sync::args::Direction> {
+        let state = self.state.lock().unwrap();
+        state
+            .launches
+            .iter()
+            .map(|(_, direction)| *direction)
+            .collect()
+    }
+
     pub(super) fn finish_pull(&self) {
         let mut state = self.state.lock().unwrap();
         state.journal_id = Some(state.journal_id.unwrap_or_default() + 1);

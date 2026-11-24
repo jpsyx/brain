@@ -13,7 +13,9 @@ use crate::tui::overlay::Overlay;
 use crate::tui::sync_engine::{SyncEngine, SyncHold};
 
 #[derive(Default)]
-struct FakeState {
+pub(super) struct FakeState {
+    /// Every submit fails while set.
+    pub(super) failing: bool,
     holds: usize,
     released: usize,
     submitted: Vec<(RequestKind, RequestArgs)>,
@@ -22,15 +24,19 @@ struct FakeState {
 }
 
 #[derive(Clone, Default)]
-struct FakeEngine(Arc<Mutex<FakeState>>);
+pub(super) struct FakeEngine(pub(super) Arc<Mutex<FakeState>>);
 
 impl FakeEngine {
-    fn kinds(&self) -> Vec<RequestKind> {
+    pub(super) fn kinds(&self) -> Vec<RequestKind> {
         let state = self.0.lock().unwrap();
         state.submitted.iter().map(|(kind, _)| *kind).collect()
     }
 
-    fn set_status(&self, status: Status) {
+    pub(super) fn submitted(&self) -> Vec<(RequestKind, RequestArgs)> {
+        self.0.lock().unwrap().submitted.clone()
+    }
+
+    pub(super) fn set_status(&self, status: Status) {
         self.0.lock().unwrap().status = Some(status);
     }
 }
@@ -57,7 +63,10 @@ impl SyncEngine for FakeEngine {
         kind: RequestKind,
         args: &RequestArgs,
     ) -> anyhow::Result<()> {
-        self.0.lock().unwrap().submitted.push((kind, args.clone()));
+        let mut state = self.0.lock().unwrap();
+        anyhow::ensure!(!state.failing, "the ledger is locked");
+        state.submitted.push((kind, args.clone()));
+        drop(state);
         Ok(())
     }
 
@@ -78,7 +87,7 @@ impl SyncEngine for FakeEngine {
     }
 }
 
-fn v2_app(temporary: &tempfile::TempDir) -> (App, FakeEngine) {
+pub(super) fn v2_app(temporary: &tempfile::TempDir) -> (App, FakeEngine) {
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(temporary, &cli, AgentKind::Claude);
     let engine = FakeEngine::default();
@@ -86,7 +95,7 @@ fn v2_app(temporary: &tempfile::TempDir) -> (App, FakeEngine) {
     (app, engine)
 }
 
-fn idle_status() -> Status {
+pub(super) fn idle_status() -> Status {
     let mut status = Status::unprepared(None);
     status.prepared = true;
     status.phase = Phase::Idle;

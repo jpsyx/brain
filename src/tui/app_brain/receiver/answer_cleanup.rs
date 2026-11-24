@@ -182,8 +182,12 @@ impl App {
         self.receiver.record_answer_cleanup_event(
             crate::tui::receiver::ReceiverAnswerCleanupEvent::TaskReload,
         );
-        let sync_configured =
-            crate::sync::config::SyncConfig::load(self.context.command()).is_configured();
+        let engine = self.services.sync_engine_bound();
+        if engine {
+            self.publish_after_receiver_answer(cleanup.job_id());
+        }
+        let sync_configured = !engine
+            && crate::sync::config::SyncConfig::load(self.context.command()).is_configured();
         if sync_configured
             && self
                 .services

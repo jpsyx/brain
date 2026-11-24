@@ -159,7 +159,11 @@ fn restore_without_a_terminal_and_without_a_revision_names_the_flags() {
     let output = sync(&world, c, &["restore", NOTE]);
 
     assert!(!output.status.success(), "{}", streams(&output));
-    assert!(stderr(&output).contains("--revision"), "{}", streams(&output));
+    assert!(
+        stderr(&output).contains("--revision"),
+        "{}",
+        streams(&output)
+    );
     assert_eq!(read(c, NOTE), "from c\n");
     assert_eq!(conflicts(&world, c).len(), 1);
 

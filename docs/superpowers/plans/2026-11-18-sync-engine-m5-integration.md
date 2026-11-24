@@ -328,6 +328,8 @@ exec "$REAL_RCLONE" "$@"
 | `cleanup_submits_a_publish_and_survives_its_failure` | |
 | `a_legacy_workspace_keeps_the_old_gate` | |
 
+- As built: "v2" in the TUI is `AppServices::sync_engine_bound`, as in M5.4. Dispatch calls the new `execute_receiver_freshness_effect(job)`, which runs the v2 effect (`src/tui/sync_engine/receiver.rs`) when bound and the unchanged legacy `execute_receiver_sync_freshness_effect` otherwise. The noted request (`EngineFreshnessRequest` in `ReceiverRuntime`) is keyed by job, so a run claimed after an abandoned one asks again. The pure `engine_freshness(requested_at, now, seen_check_ms, Option<&Status>)` treats an unreadable status as no check, so it waits for the limit; the submit-failure row of `receiver_freshness_table` is the App test `a_failed_discover_request_starts_the_run_at_once`, since the pure function sees no submit. Two more App tests cover the 3 s limit while applying and the full path to launch (`src/tui/app_brain/tests/receiver_sync_engine.rs`). The receipt decision is `receipt_mentions_sync(command, job_id)`, tested with a real registry and a `current.json` naming the live test process. Before this unit, a separate commit fixed the `sync_narrates_phases_and_exits_zero` flake as a product defect: `brain sync` printed `status.last_pass`, which a hint-started pass right after overwrote; the runner now stores each served request's counts in `requests.counts` (ledger schema step 9) and `brain sync` reads them with `client::served_counts` (contracts 5.4 and 5.10).
+
 **Commit:** `feat(sync): start receiver work on local state within three seconds`
 
 ---

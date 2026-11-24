@@ -1190,11 +1190,21 @@ interrupted by, the network.
   timer. Launch detection and retries are finite: brain polls at 250ms, allows
   five seconds for a pull to appear, and tries at most three launches before
   continuing with local state and a visible warning.
+  **Under protocol 2** there is no two-hour rule and no gate on a running sync.
+  When a live TUI claims a message, it asks the sync runner for one remote
+  check (a `Discover` request) and starts the work as soon as that check has
+  finished with nothing left to apply, or after three seconds, whichever comes
+  first, on whatever is on disk then. A request the runner cannot record starts
+  the work at once. No flash or footer line is shown; one log line says which
+  way it went.
 - **After receiver work.** A completed receiver turn immediately starts a
   push, so files or task rows created by the agent do not wait for the watcher.
   A request to add, create, capture, remember, or track a task is explicitly
   treated as task capture, unless the sender also asks Brain to perform it now.
-  Every successful downstream sync also reloads the live TUI's task state, so
+  Under protocol 2 the turn instead asks the runner to publish (a `Publish`
+  request with no paths, so it reconciles); a request that cannot be recorded
+  is logged and never holds up the cleanup, since the runner's own capture still
+  finds the changes. Every successful downstream sync also reloads the live TUI's task state, so
   newly pulled task rows appear without a manual refresh.
 
 All five are journalled like manual syncs and **coalesce** through a
@@ -2319,8 +2329,13 @@ acceptance, Brain sends “Started working on your request.” Launching a proce
 alone does not count. This works for Claude, Codex, OpenCode, and pi; `/new` and
 `/restart` retain their control responses without an agent-start notice.
 
-When cloud sync is configured, receiver dispatch also applies the two-hour
-freshness gate described above. The HTTP acknowledgement remains immediate,
+On a workspace bound to sync protocol 2 the receipt is always “Received. The
+message has been queued.” and never mentions sync, whatever a legacy sync record
+says: the message never waits for a sync.
+
+When legacy cloud sync is configured, receiver dispatch also applies the
+two-hour freshness gate described above (under protocol 2, the three-second
+remote check instead). The HTTP acknowledgement remains immediate,
 but stale local state is pulled before the queued message reaches the selected
 Claude, Codex, OpenCode, or pi frontend. Task-capture language is passed with an
 explicit instruction to create the task rather than perform it, unless the

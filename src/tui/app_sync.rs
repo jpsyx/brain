@@ -120,6 +120,20 @@ impl App {
         }
     }
 
+    /// Freshness for claimed run `job`: the v2 request-and-wait-three-seconds
+    /// effect on a v2 workspace, the legacy gate otherwise.
+    pub(crate) fn execute_receiver_freshness_effect(
+        &mut self,
+        job: crate::state::ReceiverJobId,
+    ) -> ReceiverEffectOutcome {
+        if self.services.sync_engine_bound() {
+            return self.execute_engine_freshness_effect(job);
+        }
+        self.execute_receiver_sync_freshness_effect()
+    }
+
+    /// The legacy gate: waits for a running sync, and pulls first when the
+    /// last pull is over two hours old.
     pub(crate) fn execute_receiver_sync_freshness_effect(&mut self) -> ReceiverEffectOutcome {
         let config = SyncConfig::load(self.context.command());
         if !config.is_configured() {

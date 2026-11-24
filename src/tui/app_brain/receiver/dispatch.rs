@@ -134,7 +134,7 @@ impl App {
             }
         }
         if !claimed.freshness_ready {
-            if self.execute_receiver_sync_freshness_effect()
+            if self.execute_receiver_freshness_effect(claimed.claim.job().id())
                 == crate::tui::receiver::ReceiverEffectOutcome::FreshnessPending
             {
                 self.receiver

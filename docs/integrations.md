@@ -2711,6 +2711,17 @@ outside-world touchpoints:
   status poll watches for successful downstream journal advancement and reloads
   task state automatically. A verified receiver completion starts a detached
   push before provider delivery. There is no exit sync.
+- **The receiver under protocol 2** (`src/tui/sync_engine/receiver.rs`, the
+  pure `engine_freshness` in `tui/receiver/runtime/sync.rs`). The live TUI's
+  freshness effect, for a claimed run, submits one `Discover` through the
+  injected `SyncEngine` and notes the request time and the status's
+  `last_check_ms`. It completes once `last_check_ms` has advanced and the phase
+  is not `Applying`, or 3 s after the request, or at once when the request
+  cannot be recorded; it shows nothing and logs one line. The noted request is
+  keyed by job, so a new claim asks again. Answer cleanup submits `Publish`
+  with no paths and finishes even when that fails. `sms_receipt` returns the
+  "queued" text for a v2 workspace without reading `current.json` or the
+  journal. Nothing here starts a legacy pull or push.
 
 ## The auto-rebuild
 

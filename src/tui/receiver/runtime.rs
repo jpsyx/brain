@@ -8,7 +8,9 @@ const MAX_ANSWER_CONTROLLER_CLEANUPS: usize = 8;
 
 mod sync;
 
-pub(crate) use sync::{SyncGateObservation, SyncGatePoll};
+pub(crate) use sync::{
+    EngineFreshness, EngineFreshnessRequest, SyncGateObservation, SyncGatePoll, engine_freshness,
+};
 
 #[cfg(test)]
 type BeforeObservationPersistenceHook = Box<dyn FnOnce(&[crate::agent::AgentObservationBoundary])>;
@@ -56,6 +58,8 @@ struct ReceiverSyncGate {
 pub(crate) struct ReceiverRuntime {
     enabled: bool,
     sync_gate: Option<ReceiverSyncGate>,
+    /// The v2 remote check the claimed run asked for (M5.7).
+    engine_freshness: Option<sync::EngineFreshnessRequest>,
     // This effect state is revalidated against durable ownership on later ticks.
     durable_run: DurableReceiverRun,
     // Cleanup is bounded separately so completed answers cannot block the next claim.
@@ -90,6 +94,7 @@ impl ReceiverRuntime {
         Self {
             enabled,
             sync_gate: None,
+            engine_freshness: None,
             durable_run: DurableReceiverRun::Idle,
             answer_controller_cleanups: std::collections::VecDeque::new(),
             #[cfg(test)]

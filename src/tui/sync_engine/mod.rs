@@ -7,6 +7,7 @@
 //! them directly and nothing in the shell waits for a sync.
 
 mod app;
+mod receiver;
 pub(crate) mod view;
 
 use anyhow::Result;

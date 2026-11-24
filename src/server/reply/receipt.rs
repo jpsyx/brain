@@ -20,7 +20,19 @@ pub(in crate::server) fn sms_receipt(
         actor: job.actor.clone(),
         registry_store,
     };
-    let configured = crate::sync::config::SyncConfig::load(&command).is_configured();
+    queued_sms_response(receipt_mentions_sync(&command, job.job_id))
+}
+
+/// Whether the receipt for job `job_id` says the message waits for a sync.
+/// Never for a v2 workspace: its receiver work starts within three seconds
+/// on local state (design 4.10). A legacy workspace says so while a sync
+/// runs, or when its last pull is over two hours old.
+fn receipt_mentions_sync(command: &crate::workspace::CommandContext, job_id: uuid::Uuid) -> bool {
+    let config = crate::sync::config::SyncConfig::load(command);
+    if crate::sync::v2::Protocol::of(&config) == crate::sync::v2::Protocol::V2 {
+        return false;
+    }
+    let configured = config.is_configured();
     let paths = command.workspace.paths();
     let running = configured && crate::sync::current::is_running(paths);
     let waiting_for_agent = configured
@@ -28,7 +40,7 @@ pub(in crate::server) fn sms_receipt(
         && crate::state::Db::receiver_waiting_for_agent_read_only(
             &paths.state_db(),
             command.workspace.id(),
-            job.job_id,
+            job_id,
         )
         .unwrap_or(true);
     let last_pull = if configured && !running && !waiting_for_agent {
@@ -40,13 +52,13 @@ pub(in crate::server) fn sms_receipt(
     } else {
         None
     };
-    queued_sms_response(waiting_for_sync(
+    waiting_for_sync(
         configured,
         running,
         waiting_for_agent,
         last_pull.as_deref(),
         chrono::Utc::now(),
-    ))
+    )
 }
 
 fn waiting_for_sync(
@@ -83,5 +95,74 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// A workspace whose `sync` block is `block`, with a legacy
+    /// `current.json` that names this live process as a running sync.
+    fn command_with_a_running_legacy_sync(
+        home: &std::path::Path,
+        block: serde_json::Value,
+    ) -> crate::workspace::CommandContext {
+        let root = home.join("family");
+        std::fs::create_dir_all(&root).expect("the root");
+        let id = crate::workspace::WorkspaceId::new();
+        let name = crate::workspace::WorkspaceName::parse("family").expect("a name");
+        let workspace =
+            crate::workspace::WorkspaceContext::new(home, id, name.clone(), &root, "pablo", home)
+                .expect("a context");
+        let store = crate::workspace::RegistryStore::from_path(home.join("config/brain/env.json"));
+        store
+            .replace(&crate::workspace::MachineRegistry {
+                schema_version: crate::workspace::REGISTRY_SCHEMA_VERSION,
+                default_workspace: name.clone(),
+                workspaces: std::collections::BTreeMap::from([(
+                    name,
+                    crate::workspace::WorkspaceRecord {
+                        workspace_id: id,
+                        root,
+                        aliases: std::collections::BTreeSet::new(),
+                        local_user_id: "pablo".to_owned(),
+                        receiver_enabled: true,
+                        env: serde_json::Map::from_iter([("sync".to_owned(), block)]),
+                    },
+                )]),
+                env: serde_json::Map::new(),
+            })
+            .expect("the registry");
+        let current = workspace.paths().sync_current_state();
+        std::fs::create_dir_all(current.parent().expect("a sync directory"))
+            .expect("the sync directory");
+        std::fs::write(
+            &current,
+            serde_json::to_string(&crate::sync::current::CurrentState {
+                pid: std::process::id(),
+                direction: "pull".to_owned(),
+                started_at: "2026-11-24T12:00:00Z".to_owned(),
+            })
+            .expect("a state record"),
+        )
+        .expect("current.json");
+        crate::workspace::CommandContext::for_test(std::sync::Arc::new(workspace), store, "pablo")
+    }
+
+    #[test]
+    fn the_receipt_never_mentions_sync_for_v2() {
+        let home = tempfile::tempdir().expect("a home");
+        let legacy = command_with_a_running_legacy_sync(
+            home.path(),
+            serde_json::json!({"enabled": true, "b2_bucket": "bucket"}),
+        );
+        assert!(
+            super::receipt_mentions_sync(&legacy, uuid::Uuid::new_v4()),
+            "the fixture's legacy sync reads as running"
+        );
+
+        let home = tempfile::tempdir().expect("a home");
+        let v2 = command_with_a_running_legacy_sync(
+            home.path(),
+            serde_json::json!({"enabled": true, "b2_bucket": "bucket", "protocol": 2}),
+        );
+
+        assert!(!super::receipt_mentions_sync(&v2, uuid::Uuid::new_v4()));
     }
 }

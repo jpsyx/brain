@@ -26,9 +26,12 @@ pub(crate) use run::{
     PreSpawnRecoveryCleanup, PreSpawnRecoveryOutcome, ReceiverAnswerControllerCleanup,
     ReceiverCleanupAuthority, ReceiverEffectOutcome, SpawnedRecoveryRun, SpawnedRecoveryStage,
 };
+pub(crate) use runtime::{
+    EngineFreshness, EngineFreshnessRequest, ReceiverRuntime, SyncGateObservation, SyncGatePoll,
+    engine_freshness,
+};
 #[cfg(test)]
 pub(crate) use runtime::{
     ReceiverAnswerCleanupEvent, ReceiverCleanupBoundary, ReceiverLaunchBoundary,
 };
-pub(crate) use runtime::{ReceiverRuntime, SyncGateObservation, SyncGatePoll};
 pub(crate) use session::{ReceiverRunIdentity, ReceiverSessionRegistration, ReceiverSessionStore};
