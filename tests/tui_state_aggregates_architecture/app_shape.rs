@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::support::{
     APP_COMPOSITION_FIELDS, BRAIN_FIELDS, CONTEXT_FIELDS, SERVICE_FIELDS, SHELL_FIELDS,
-    STATUS_FIELDS, TASK_FIELDS, extract_struct_body, field_declaration_count, field_is_private,
+    STATUS_FIELDS, SYNC_ENGINE_FIELDS, TASK_FIELDS, extract_struct_body, field_declaration_count, field_is_private,
     field_type, struct_field_names,
 };
 
@@ -43,6 +43,11 @@ fn app_is_an_eight_field_composition_root_with_one_owner_per_remaining_invariant
         ("src/tui/state/brain.rs", "BrainPanelState", BRAIN_FIELDS),
         ("src/tui/state/services.rs", "AppServices", SERVICE_FIELDS),
         ("src/tui/state/status.rs", "StatusState", STATUS_FIELDS),
+        (
+            "src/tui/state/services/sync_engine.rs",
+            "SyncEngineService",
+            SYNC_ENGINE_FIELDS,
+        ),
     ] {
         let source = std::fs::read_to_string(root.join(path)).expect("read focused state owner");
         let body = extract_struct_body(&source, owner).expect("focused state body");

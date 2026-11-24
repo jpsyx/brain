@@ -6,7 +6,7 @@ pub(super) mod syntax;
 
 pub(super) use constants::{
     APP_COMPOSITION_FIELDS, BRAIN_FIELDS, CONTEXT_FIELDS, SERVICE_FIELDS, SHELL_FIELDS,
-    STATUS_FIELDS, TASK_FIELDS, TASKS_STATE_API, TASKS_STATE_TYPES,
+    STATUS_FIELDS, SYNC_ENGINE_FIELDS, TASK_FIELDS, TASKS_STATE_API, TASKS_STATE_TYPES,
 };
 pub(super) use forwarders::{
     has_aliased_field_access, has_pure_direct_aggregate_forwarder, has_raw_aggregate_forwarder,

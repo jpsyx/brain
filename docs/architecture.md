@@ -2211,8 +2211,10 @@ TuiRuntime (process lifetime)
     ├── ShellState       main view, focus, layout, search, logs, and selected tab
     ├── Overlay          the one active cross-feature modal
     ├── AppServices      runners, state DB, session store, receiver intent refresh,
-    │                    sync effects, and bounded attachment staging
-    ├── StatusState      triage gate, live toggle, messages, and sync status
+    │                    sync effects, the v2 sync engine with its lease, and
+    │                    bounded attachment staging
+    ├── StatusState      triage gate, live toggle, messages, the receiver and
+    │                    sync standing warnings, and sync status
     └── ReceiverRuntime  enabled intent, freshness gate, and durable-run handle
 ```
 
@@ -2511,7 +2513,10 @@ refresh. With no startup sync, the check runs immediately as before.
 On a protocol 2 workspace (plan unit M5.4) the sync-services stage instead
 calls `App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
 `v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
-(`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production), submits one
+(`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production). One private
+`SyncEngineService` field (`tui/state/services/sync_engine.rs`) owns the
+engine, the bound flag and the held lease together, so a lease never outlives
+or bypasses the engine that issued it. Startup then submits one
 `Discover`, and arms the triage gate on `TriageGateBasis::Engine`. No legacy
 watcher, periodic puller or detached pull starts; the runner owns them. The
 `ReleaseSyncLease` shutdown stage drops the lease and starts nothing. Because

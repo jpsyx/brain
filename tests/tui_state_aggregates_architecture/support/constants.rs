@@ -169,8 +169,13 @@ pub(crate) const SERVICE_FIELDS: &[&str] = &[
     "receiver_start_execution",
     "receiver_start_active",
     "receiver_delivery_active",
+    "sync_engine",
     "receiver_recovery_commit_visible_error",
 ];
+
+/// The v2 engine, whether startup bound it, and the TUI's lease on it share one
+/// owner, so a lease can never outlive or bypass the engine it was taken from.
+pub(crate) const SYNC_ENGINE_FIELDS: &[&str] = &["engine", "bound", "lease"];
 
 pub(crate) const STATUS_FIELDS: &[&str] = &[
     "triage_day",
@@ -178,9 +183,14 @@ pub(crate) const STATUS_FIELDS: &[&str] = &[
     "skip_daily_triage_check",
     "flash",
     "error",
+    // The receiver and v2 sync warnings are the parts `persistent_warning`
+    // joins; only StatusState's setter rewrites the joined line.
+    "receiver_warning",
+    "sync_warning",
     "persistent_warning",
     "alert",
     "sync_status",
     "sync_status_next_poll",
     "last_seen_downstream_id",
+    "last_seen_apply_generation",
 ];
