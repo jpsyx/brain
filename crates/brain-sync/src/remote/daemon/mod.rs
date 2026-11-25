@@ -6,15 +6,17 @@
 
 mod http;
 mod jobs;
+mod legacy;
 mod rc;
 mod socket;
+mod spawn;
 mod verify;
 
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -24,9 +26,8 @@ use serde_json::{Value, json};
 
 use crate::remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
 use socket::{prepare_socket_dir, socket_path};
+use spawn::command;
 
-/// How long `start` waits for the first successful `rc/noop`.
-const READY: Duration = Duration::from_secs(10);
 /// How long a daemon may take to exit after `core/quit` (rclone waits
 /// 1.5 s): `drop` then kills its child, `start` stops waiting for a stale one.
 const QUIT: Duration = Duration::from_secs(3);
@@ -53,6 +54,8 @@ pub struct RcloneDaemon {
     child: Child,
     socket: PathBuf,
     fs: String,
+    /// The legacy root, when genesis may read it (M6.2).
+    legacy_fs: Option<String>,
     state_dir: PathBuf,
     lists: AtomicU64,
     /// Whether the v2 root has no hashes (crypt), asked once.
@@ -91,6 +94,7 @@ impl RcloneDaemon {
             child,
             socket,
             fs: spec.fs,
+            legacy_fs: spec.legacy_fs,
             state_dir,
             lists: AtomicU64::new(0),
             hashless: OnceLock::new(),
@@ -113,28 +117,6 @@ impl RcloneDaemon {
 
     fn call(&self, command: &str, body: &Value) -> Result<Value, http::Failure> {
         http::post(&self.socket, command, body)
-    }
-
-    fn wait_ready(&mut self) -> Result<(), RemoteError> {
-        let deadline = Instant::now() + READY;
-        loop {
-            if let Ok(Some(status)) = self.child.try_wait() {
-                return Err(RemoteError::Unavailable(format!(
-                    "rclone exited with {status} while starting; see {}",
-                    self.state_dir.join("rcd.log").display()
-                )));
-            }
-            if self.call("rc/noop", &json!({})).is_ok() {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(RemoteError::Unavailable(format!(
-                    "rclone did not answer within {READY:?}; see {}",
-                    self.state_dir.join("rcd.log").display()
-                )));
-            }
-            thread::sleep(POLL);
-        }
     }
 
     /// Starts an async rc call and returns its job.
@@ -181,25 +163,6 @@ impl RcloneDaemon {
             format!("{}/{sub}", self.fs)
         }
     }
-}
-
-/// The child's command line. Credentials travel only in its environment.
-fn command(spec: &DaemonSpec, socket: &Path, state_dir: &Path) -> Command {
-    let mut command = Command::new(&spec.rclone);
-    command
-        .arg("rcd")
-        .arg("--rc-addr")
-        .arg(format!("unix://{}", socket.display()))
-        .arg("--rc-no-auth")
-        .args(["--rc-job-expire-duration", "10m"])
-        .arg("--log-file")
-        .arg(state_dir.join("rcd.log"))
-        .args(["--log-level", "NOTICE"])
-        .envs(spec.env.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
 }
 
 fn split(path: &Path) -> Result<(String, String), RemoteError> {
@@ -353,6 +316,26 @@ impl Remote for RcloneDaemon {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| RemoteError::Other(format!("job/list: no executeId in {reply}")))
+    }
+
+    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError> {
+        self.legacy_list()
+    }
+
+    fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError> {
+        self.legacy_stat(legacy_key)
+    }
+
+    fn start_copy_from_legacy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError> {
+        self.legacy_copy(legacy_key, key)
+    }
+
+    fn start_get_legacy(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError> {
+        self.legacy_get(legacy_key, dest)
+    }
+
+    fn start_put_legacy(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError> {
+        self.legacy_put(src, legacy_key)
     }
 }
 

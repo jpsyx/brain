@@ -11,6 +11,7 @@ use brain_sync::ledger::{PendingKind, PendingRow};
 use brain_sync::{RelPath, TransferProgress};
 
 use crate::sync::v2::lease::describe;
+use crate::sync::v2::migrate::report::{self, Report};
 use crate::theme::Theme;
 
 /// How many pending rows the status lists before it counts the rest.
@@ -135,6 +136,19 @@ pub fn reason(row: &PendingRow) -> String {
 /// The whole `brain sync status` report for `workspace`.
 #[must_use]
 pub fn render(workspace: &str, status: &Status, now_ms: i64, theme: Theme) -> String {
+    render_with(workspace, status, None, now_ms, theme)
+}
+
+/// [`render`] with a `Migration` row after the phase when a migration
+/// report exists (M6.2).
+#[must_use]
+pub fn render_with(
+    workspace: &str,
+    status: &Status,
+    migration: Option<&Report>,
+    now_ms: i64,
+    theme: Theme,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -156,6 +170,13 @@ pub fn render(workspace: &str, status: &Status, now_ms: i64, theme: Theme) -> St
         _ => theme.value(&phase),
     };
     row(&mut out, "Phase", phase);
+    if let Some(migration) = migration {
+        row(
+            &mut out,
+            "Migration",
+            report::line(migration, now_ms, theme),
+        );
+    }
     for (label, at) in [
         ("Last check", status.last_check_ms),
         ("Last publish", status.last_publish_ms),

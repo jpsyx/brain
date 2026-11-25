@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::Counts;
+use super::legacy::{self, Legacy};
 use crate::remote::{JobId, JobState, PutMode, RemoteEntry, RemoteError};
 
 #[derive(Debug, Default)]
@@ -24,6 +25,10 @@ pub(super) struct Store {
     pub(super) corrupting: Vec<String>,
     pub(super) counts: Counts,
     pub(super) generation: u64,
+    /// The legacy tree beside the store (M6.2), by its own keys.
+    pub(super) legacy: BTreeMap<String, Legacy>,
+    /// How many of the next copies from the legacy tree fail.
+    pub(super) failing_copies: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +58,19 @@ pub(super) enum Work {
         gets: Vec<(String, PathBuf)>,
         batch: bool,
     },
+    /// A server-side copy from the legacy tree into the store.
+    Copy {
+        from: String,
+        to: String,
+    },
+    GetLegacy {
+        key: String,
+        dest: PathBuf,
+    },
+    PutLegacy {
+        key: String,
+        object: Object,
+    },
     Broken(String),
 }
 
@@ -68,6 +86,11 @@ impl Store {
                 .filter_map(|(key, _)| self.objects.get(key))
                 .map(|object| object.bytes.len() as u64)
                 .sum(),
+            Work::Copy { from: key, .. } | Work::GetLegacy { key, .. } => self
+                .legacy
+                .get(key)
+                .map_or(0, |legacy| legacy.object.bytes.len() as u64),
+            Work::PutLegacy { object, .. } => object.bytes.len() as u64,
             Work::Broken(_) => 0,
         };
         self.next_job += 1;
@@ -116,6 +139,12 @@ impl Store {
     pub(super) fn run(&mut self, work: &Work) -> Result<JobState, RemoteError> {
         match work {
             Work::Broken(text) => Ok(JobState::Failed(text.clone())),
+            Work::Copy { from, to } => legacy::copy(self, from, to),
+            Work::GetLegacy { key, dest } => Ok(legacy::get(self, key, dest)),
+            Work::PutLegacy { key, object } => {
+                legacy::put(self, key, object);
+                Ok(JobState::Done)
+            }
             Work::Get { gets, batch } => {
                 for (key, dest) in gets {
                     let Some(mut object) = self.objects.get(key).cloned() else {
@@ -179,7 +208,7 @@ pub(super) fn snapshot(src: &Path) -> Result<Object, String> {
     read().map_err(|error| format!("{}: {error}", src.display()))
 }
 
-fn download(object: &Object, dest: &Path) -> JobState {
+pub(super) fn download(object: &Object, dest: &Path) -> JobState {
     let write = || -> std::io::Result<()> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;

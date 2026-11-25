@@ -65,7 +65,7 @@ M6.1's commit bumps the minor version. That version is `SYNC_ENGINE_VERSION`.
 
 **Files:**
 - Create: `crates/brain-sync/src/genesis.rs`, `crates/brain-sync/tests/genesis.rs`, `src/sync/v2/migrate/{mod,genesis,report}.rs`
-- Modify: `crates/brain-sync/Cargo.toml` (`sha1 = "0.10"`), `crates/brain-sync/src/config.rs` (`EngineConfig::legacy_reuse`), `crates/brain-sync/src/ledger/schema.rs` (step 5: `blobs.sha1`, table `legacy_objects(path PRIMARY KEY, size, sha1, mod_time_ms)`), `crates/brain-sync/src/capture/stage.rs`, `crates/brain-sync/src/publish/mod.rs`, `crates/brain-sync/src/remote/mod.rs` and `daemon/` (`start_get_legacy`, `start_put_legacy`), `crates/brain-sync/src/testing/memory.rs` (a legacy namespace), `src/sync/v2/runner.rs`, `src/sync/v2/status.rs`
+- Modify: `crates/brain-sync/Cargo.toml` (`sha1 = "0.10"`), `crates/brain-sync/src/config.rs` (`EngineConfig::legacy_reuse`), `crates/brain-sync/src/ledger/schema.rs` (step 11, written as step 5 before M2 to M5 added steps: `blobs.sha1`, table `legacy_objects(path PRIMARY KEY, size, sha1, mod_time_ms)`), `crates/brain-sync/src/capture/stage.rs`, `crates/brain-sync/src/publish/mod.rs`, `crates/brain-sync/src/remote/mod.rs` and `daemon/` (`list_legacy`, `stat_legacy`, `start_copy_from_legacy`, `start_get_legacy`, `start_put_legacy`; `stat_legacy` was added for the mode choice), `crates/brain-sync/src/testing/memory.rs` (a legacy namespace), `src/sync/v2/runner.rs`, `src/sync/v2/status.rs`
 - Docs: `docs/sync-engine.md` ("Migration"), `docs/features.md`
 
 **Rules.**
@@ -85,7 +85,7 @@ M6.1's commit bumps the minor version. That version is `SYNC_ENGINE_VERSION`.
 4. Store the kept copy as `legacy-manifest.json` in the v2 root, immutably.
 5. Open the engine with `legacy_reuse` on.
 
-If the remote manifest already carries the raised minimum when step 2 runs, an earlier attempt got that far: use the copy in the state directory, and fail with a clear message when there is none.
+If the remote manifest already carries the raised minimum when step 2 runs, an earlier attempt got that far: use the copy in the state directory, or else the store's `legacy-manifest.json` (copied back into the state directory). With neither, no original exists anywhere: nothing is kept or saved and the store is built as a fresh one, without legacy reuse (corrected in M6.2: `brain sync setup` writes a manifest with its own version, at or above `SYNC_ENGINE_VERSION`, into an empty bucket before the first runner starts, so failing here failed every new setup; an older Brain refuses such a manifest already, and `down` refuses when no copy exists).
 
 *Genesis, the engine's part.*
 1. `format.json` is created by the ordinary store check.

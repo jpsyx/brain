@@ -4,9 +4,10 @@
 //! sync until it is idle, stopped or signalled.
 //!
 //! It takes the election lock or exits silently, starts the rclone daemon,
+//! chooses its migration mode and runs Brain's part of a genesis (M6.2),
 //! opens the engine with Brain's table adapters and applied-path hooks,
 //! watches the root when `sync.watch` is on, and runs the engine's runner
-//! loop. It writes to
+//! loop, rewriting the migration report while a genesis runs. It writes to
 //! Brain's log and never to stdout.
 
 use std::path::Path;
@@ -22,6 +23,7 @@ use brain_sync::remote::daemon::{RcloneDaemon, find_rclone};
 use brain_sync::runner::{self as engine_runner, RunOptions, RunnerLock, owner, try_lock};
 use brain_sync::{Engine, EngineConfig, RelPath, SkipRules, SystemClock};
 
+use super::migrate::{self, report::Reporter};
 use super::{Protocol, config, remote};
 use crate::logging::log;
 use crate::sync::config::SyncConfig;
@@ -78,7 +80,8 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
         lock.state_dir(),
         super::hooks::SkillsReconciler(workspace.clone()),
     )?;
-    let mut engine = open_engine(sync, &config, workspace)?;
+    let (mut engine, genesis) = open_engine(sync, &config, workspace)?;
+    let _report = genesis.then(|| Reporter::spawn(lock.state_dir()));
     hooks.install(&mut engine);
     let (hints_tx, hints) = mpsc::channel();
     let _watch = if sync.watch {
@@ -117,12 +120,15 @@ fn acquire(state_dir: &Path) -> Result<Option<RunnerLock>> {
     }
 }
 
+/// Starts the daemon, prepares the runner's migration mode and opens the
+/// engine. True with the engine when it opened with legacy reuse (genesis).
 fn open_engine(
     sync: &SyncConfig,
     config: &EngineConfig,
     workspace: &WorkspaceContext,
-) -> Result<Engine> {
+) -> Result<(Engine, bool)> {
     let rclone = find_rclone().context("rclone is not on PATH")?;
+    let name = workspace.name().as_str();
     let mut tries = 0;
     loop {
         tries += 1;
@@ -130,12 +136,18 @@ fn open_engine(
             RcloneDaemon::start(remote::daemon_spec(sync, &config.state_dir, rclone.clone()))
                 .context("starting the rclone daemon")
                 .and_then(|daemon| {
-                    Engine::open(
-                        config.clone(),
+                    let reuse = migrate::prepare(&daemon, &config.state_dir, workspace.id(), name)?;
+                    let config = EngineConfig {
+                        legacy_reuse: reuse,
+                        ..config.clone()
+                    };
+                    let engine = Engine::open(
+                        config,
                         Box::new(daemon),
                         super::table::adapters(workspace),
                         Box::new(SystemClock),
-                    )
+                    )?;
+                    Ok((engine, reuse))
                 });
         match opened {
             Ok(engine) => return Ok(engine),

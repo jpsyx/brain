@@ -37,6 +37,10 @@ pub struct EngineConfig {
     /// Files over this many bytes use the large transfer slots and are each
     /// captured as a revision of their own ([`DEFAULT_LARGE_THRESHOLD`]).
     pub large_threshold: u64,
+    /// Start a genesis (M6.2): on a ledger that never made contact, build
+    /// the store by copying what the legacy tree already holds. A genesis
+    /// that started resumes whatever this says, until it is done.
+    pub legacy_reuse: bool,
 }
 
 /// The local paths of contract 5.8.

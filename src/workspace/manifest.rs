@@ -169,6 +169,16 @@ impl WorkspaceManifest {
         &self.minimum_brain_version
     }
 
+    /// True when the minimum compatible Brain version is `version` or later.
+    /// False when either version is malformed.
+    #[must_use]
+    pub fn requires_at_least(&self, version: &str) -> bool {
+        matches!(
+            (parse_version(&self.minimum_brain_version), parse_version(version)),
+            (Some(minimum), Some(version)) if minimum >= version
+        )
+    }
+
     fn validate(&self, brain_version: &str) -> Result<(), ManifestError> {
         if self.schema_version != MANIFEST_SCHEMA_VERSION {
             return Err(ManifestError::UnsupportedSchema {
@@ -287,6 +297,20 @@ mod tests {
             .create_new(true)
             .open(path)
             .unwrap()
+    }
+
+    /// Plan unit M6.2: genesis tells a manifest it already raised.
+    #[test]
+    fn a_minimum_is_compared_with_a_version() {
+        let raised = WorkspaceManifest::parse(
+            br#"{"schema_version":1,"workspace_id":"8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b","receiver_ingress_id":"4f2b9d3e-7a1c-4e5f-8b6d-2c3a4b5c6d7e","minimum_brain_version":"0.112.0"}"#,
+            "0.112.0",
+        )
+        .unwrap();
+        assert!(raised.requires_at_least("0.112.0"));
+        assert!(raised.requires_at_least("0.111.9"));
+        assert!(!raised.requires_at_least("0.112.1"));
+        assert!(!raised.requires_at_least("not a version"));
     }
 
     /// Plan unit M6.1: genesis raises the legacy remote manifest's minimum so

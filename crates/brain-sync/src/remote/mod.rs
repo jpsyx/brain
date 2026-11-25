@@ -61,8 +61,14 @@ impl fmt::Display for RemoteError {
 
 impl std::error::Error for RemoteError {}
 
-/// A remote object store rooted at the v2 root. The legacy-tree methods of
-/// contract 5.6 arrive with the milestones that need them (M6, M8).
+/// What a remote without a legacy tree answers to the legacy-tree methods.
+fn no_legacy_tree() -> RemoteError {
+    RemoteError::Other("this remote has no legacy tree".to_owned())
+}
+
+/// A remote object store rooted at the v2 root, with the legacy tree beside
+/// it (M6). The legacy-tree methods fail on a remote that has none, which is
+/// what their default bodies do.
 pub trait Remote: Send {
     /// One level of files under `prefix`. A missing prefix is empty.
     fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, RemoteError>;
@@ -91,4 +97,38 @@ pub trait Remote: Send {
     /// Changes when the transport lost its jobs, for example after a daemon
     /// restart.
     fn generation(&self) -> Result<String, RemoteError>;
+
+    /// Every file of the legacy tree, recursively, with its SHA-1 where the
+    /// backend has one, keyed by its path relative to the legacy root. The
+    /// store's own prefix is left out. A missing legacy root is empty (M6).
+    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError> {
+        Err(no_legacy_tree())
+    }
+
+    /// One file of the legacy tree, `None` when it is absent (M6.2).
+    fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError> {
+        let _ = legacy_key;
+        Err(no_legacy_tree())
+    }
+
+    /// Starts a server-side copy of `legacy_key` to `key` in the store,
+    /// immutably. A remote without hashes cannot refuse different bytes of
+    /// the same size, so a caller must not rely on `Immutable` there (5.7).
+    fn start_copy_from_legacy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError> {
+        let _ = (legacy_key, key);
+        Err(no_legacy_tree())
+    }
+
+    /// Starts downloading `legacy_key` to the file `dest`.
+    fn start_get_legacy(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError> {
+        let _ = (legacy_key, dest);
+        Err(no_legacy_tree())
+    }
+
+    /// Starts uploading `src` to `legacy_key`, replacing what it holds. Only
+    /// genesis writes the legacy tree, and only its workspace manifest.
+    fn start_put_legacy(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError> {
+        let _ = (src, legacy_key);
+        Err(no_legacy_tree())
+    }
 }

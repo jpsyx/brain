@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use super::*;
 

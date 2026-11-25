@@ -1,6 +1,7 @@
 //! Staging a file's content as a blob: clone it into the staging directory,
 //! hash the clone while streaming, check the file did not change meanwhile,
-//! move the clone to `objects/<aa>/<hex>`.
+//! move the clone to `objects/<aa>/<hex>`. During genesis the same pass also
+//! takes the SHA-1 the legacy listing is matched by (M6.2).
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
@@ -8,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::Context;
+use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use crate::config::Paths;
@@ -60,8 +62,15 @@ pub(crate) fn lstat(path: &Path) -> anyhow::Result<Option<Metadata>> {
 
 /// The SHA-256 and length of a file, read in chunks.
 pub(crate) fn hash_file(path: &Path) -> io::Result<(Digest, u64)> {
+    hash_with(path, false).map(|(digest, len, _)| (digest, len))
+}
+
+/// The SHA-256 and length of a file, and its SHA-1 when `sha1` is set, all
+/// in one streaming read.
+fn hash_with(path: &Path, sha1: bool) -> io::Result<(Digest, u64, Option<[u8; 20]>)> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
+    let mut legacy = sha1.then(Sha1::new);
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut len = 0_u64;
     loop {
@@ -70,9 +79,13 @@ pub(crate) fn hash_file(path: &Path) -> io::Result<(Digest, u64)> {
             break;
         }
         hasher.update(&buffer[..read]);
+        if let Some(legacy) = legacy.as_mut() {
+            legacy.update(&buffer[..read]);
+        }
         len += read as u64;
     }
-    Ok((Digest(hasher.finalize().into()), len))
+    let sha1 = legacy.map(|legacy| legacy.finalize().into());
+    Ok((Digest(hasher.finalize().into()), len, sha1))
 }
 
 /// Moves `file`, whose digest is `digest`, to its staged place. When a copy
@@ -146,23 +159,36 @@ pub(crate) fn stage(
     before: &Metadata,
     after_clone: AfterClone<'_>,
 ) -> anyhow::Result<Staged> {
+    stage_with(paths, src, before, after_clone, false).map(|(staged, _)| staged)
+}
+
+/// [`stage`], also returning the content's SHA-1 when `sha1` is set and the
+/// file was staged (genesis, M6.2).
+pub(crate) fn stage_with(
+    paths: &Paths,
+    src: &Path,
+    before: &Metadata,
+    after_clone: AfterClone<'_>,
+    sha1: bool,
+) -> anyhow::Result<(Staged, Option<[u8; 20]>)> {
     let clone = paths.scratch_file("capture");
     match fs::copy(src, &clone) {
         Ok(_) => {}
         Err(error) => {
             let _ = fs::remove_file(&clone);
-            return Ok(if error.kind() == io::ErrorKind::NotFound {
+            let staged = if error.kind() == io::ErrorKind::NotFound {
                 Staged::Vanished
             } else {
                 Staged::Unreadable(format!("reading: {error}"))
-            });
+            };
+            return Ok((staged, None));
         }
     }
     if let Some(hook) = after_clone {
         hook(src);
     }
-    let hashed = hash_file(&clone).with_context(|| format!("hashing {}", clone.display()));
-    let (digest, len) = match hashed {
+    let hashed = hash_with(&clone, sha1).with_context(|| format!("hashing {}", clone.display()));
+    let (digest, len, sha1) = match hashed {
         Ok(hashed) => hashed,
         Err(error) => {
             let _ = fs::remove_file(&clone);
@@ -173,18 +199,36 @@ pub(crate) fn stage(
         .is_ok_and(|after| stable(&Fingerprint::of(before), &Fingerprint::of(&after), len));
     if !unchanged {
         fs::remove_file(&clone)?;
-        return Ok(Staged::Changing);
+        return Ok((Staged::Changing, None));
     }
     if let Err(error) = place(paths, &clone, &digest) {
         let _ = fs::remove_file(&clone);
         return Err(error);
     }
-    Ok(Staged::Done(digest, len))
+    Ok((Staged::Done(digest, len), sha1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_read_gives_both_digests() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let file = dir.path().join("f");
+        fs::write(&file, b"hello\n").expect("write");
+        let (sha256, len, sha1) = hash_with(&file, true).expect("hash");
+        assert_eq!(
+            sha256.to_string(),
+            "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+        );
+        assert_eq!(len, 6);
+        assert_eq!(
+            crate::genesis::hex(&sha1.expect("a SHA-1")),
+            "f572d396fae9206628714fb2ce00f72e94f2258f"
+        );
+        assert_eq!(hash_with(&file, false).expect("hash").2, None);
+    }
 
     fn print() -> Fingerprint {
         Fingerprint {

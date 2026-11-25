@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.112.1"
+version = "0.112.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -189,6 +189,7 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tempfile",
  "uuid",

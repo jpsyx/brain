@@ -49,9 +49,12 @@ impl Ledger {
         Ok(())
     }
 
+    /// Records `sha256`'s row. A SHA-1 genesis recorded for it is kept.
     pub fn put_blob(&mut self, sha256: Digest, blob: &Blob) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO blobs (sha256, len, staged, remote) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO blobs (sha256, len, staged, remote) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (sha256) DO UPDATE
+             SET len = excluded.len, staged = excluded.staged, remote = excluded.remote",
             params![sha256, signed(blob.len)?, blob.staged, blob.remote],
         )?;
         Ok(())

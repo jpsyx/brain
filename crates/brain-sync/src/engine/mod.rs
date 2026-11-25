@@ -5,6 +5,7 @@
 //! Paths a table adapter claims are documents (M3.2): captured and written
 //! as cells, never as files.
 
+mod choices;
 mod drive;
 mod leases;
 mod store;
@@ -20,12 +21,12 @@ use anyhow::{Context, bail};
 use crate::capture::{self, DeleteGuard, Policy, Scope};
 use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
-use crate::conflicts::{self, Conflict};
 use crate::discover::Discoverer;
+use crate::genesis::Genesis;
 use crate::lease::Leases;
 use crate::ledger::{Ledger, PendingKind, PendingRow};
 use crate::materialize::{self, Materializer};
-use crate::model::{RelPath, RevisionId, Target, WorkspaceId};
+use crate::model::{RelPath, WorkspaceId};
 use crate::publish::Publisher;
 use crate::remote::Remote;
 use crate::repair::Repair;
@@ -55,6 +56,8 @@ pub(crate) struct Ctx<'a> {
     pub guard: DeleteGuard,
     /// Which paths an editor protects (M5.8).
     pub leases: &'a mut Leases,
+    /// Whether the legacy tree is copied from (M6.2).
+    pub genesis: &'a mut Genesis,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -89,6 +92,7 @@ pub struct Engine {
     hooks: Hooks,
     transfers: Transfers,
     leases: Leases,
+    genesis: Genesis,
 }
 
 impl Engine {
@@ -125,6 +129,7 @@ impl Engine {
             );
         }
         let mut ledger = Ledger::open(&config.state_dir, config.workspace, &config.hardware)?;
+        let genesis = Genesis::open(&mut ledger, config.legacy_reuse, clock.now_ms())?;
         let policy = Policy::new(&config);
         ledger.set_policy(policy.fingerprint())?;
         // A refused exclude pattern is one row for the whole workspace.
@@ -156,6 +161,7 @@ impl Engine {
             hooks: Hooks::default(),
             transfers: Transfers::new(config.large_threshold),
             leases: Leases::default(),
+            genesis,
         };
         engine.recover()?;
         Ok(engine)
@@ -176,44 +182,6 @@ impl Engine {
     /// Every problem the engine reports per path, for status.
     pub fn pending(&self) -> anyhow::Result<Vec<PendingRow>> {
         self.ledger.pending()
-    }
-
-    /// Every open conflict: each target whose candidates hold two or more
-    /// distinct values, sorted by target.
-    pub fn conflicts(&self) -> anyhow::Result<Vec<Conflict>> {
-        conflicts::list(&self.ledger)
-    }
-
-    /// Makes the candidate `loser` of `target` current again: records a
-    /// local revision with its value that observes every candidate. Refuses
-    /// a revision that is not a current candidate.
-    pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> anyhow::Result<()> {
-        self.restore_seen(target, loser, None)
-    }
-
-    /// Keeps the winner of `target`: records a local revision with its value
-    /// that observes every candidate.
-    pub fn dismiss(&mut self, target: &Target) -> anyhow::Result<()> {
-        self.dismiss_seen(target, None)
-    }
-
-    /// [`Self::restore`] made against the winner `seen` (M5 review): refused,
-    /// recording nothing, when the conflict closed or its winner changed.
-    pub fn restore_seen(
-        &mut self,
-        target: &Target,
-        loser: &RevisionId,
-        seen: Option<&RevisionId>,
-    ) -> anyhow::Result<()> {
-        let now = self.clock.now_ms();
-        conflicts::choose(&mut self.ledger, &self.actor, now, target, Some(loser), seen)
-    }
-
-    /// [`Self::dismiss`] made against the winner `seen`, refused like
-    /// [`Self::restore_seen`].
-    pub fn dismiss_seen(&mut self, target: &Target, seen: Option<&RevisionId>) -> anyhow::Result<()> {
-        let now = self.clock.now_ms();
-        conflicts::choose(&mut self.ledger, &self.actor, now, target, None, seen)
     }
 
     /// Cancels every running transfer job. A later step starts what is
@@ -280,6 +248,7 @@ impl Engine {
                 confirmed: work.confirm_deletes,
             },
             leases: &mut self.leases,
+            genesis: &mut self.genesis,
         };
         // A remote that lost its jobs: every pump starts its work again.
         ctx.transfers.begin_step();
@@ -306,6 +275,9 @@ impl Engine {
         };
         if let Some(scope) = scope.filter(|_| contacted && work.capture != Capture::None) {
             let pass = capture::run(&mut ctx, &self.actor, &scope)?;
+            if matches!(scope, Scope::All(_)) {
+                ctx.genesis.captured(ctx.ledger, ctx.clock.now_ms())?;
+            }
             report.captured = pass.recorded;
             report.hashed = pass.hashed;
             self.want_reconcile = false;
@@ -315,6 +287,9 @@ impl Engine {
 
         if ready {
             report.published = self.publisher.pump(&mut ctx, work.publish)?;
+            let uploading = self.publisher.in_flight() > 0;
+            ctx.genesis
+                .finish(ctx.ledger, uploading, ctx.clock.now_ms())?;
             let start = self.want_discover && !self.discoverer.busy();
             self.want_discover &= !start;
             match discover(

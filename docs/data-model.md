@@ -2521,6 +2521,17 @@ volume, otherwise `<root>/.brain-sync-staging`). The machine identity it binds
 the ledger to is `IOPlatformUUID` on macOS, `/etc/machine-id` on Linux, or a
 UUID created once at `~/.cache/brain/machine-id`.
 
+**Migration state** (plan unit M6.2) sits in the same directory. Genesis
+keeps the legacy remote workspace manifest it found, unchanged, at
+`legacy-manifest.json` (mode 0600) before it raises the remote copy's
+minimum Brain version, and the runner writes `migration-report.json` while a
+genesis runs: `mode`, `started_ms`, `finished_ms`, `files`, `bytes`,
+`in_store`, `copied_by_hash`, `copied_by_time` and `uploaded` (each
+`{files, bytes}`), `pending` (counts by kind) and `legacy_listed`. The
+ledger's schema step 11 adds `blobs.sha1` and the `legacy_objects` listing,
+both dropped when genesis is done; its `meta` keeps the genesis phase, times
+and tallies.
+
 **Editor leases** (plan unit M5.8, `brain_sync::lease`, `src/sync/v2/lease.rs`)
 live in the ledger's `leases` table (schema step 10): one row per
 workspace-relative `path` and `owner`, with its `created` time. `owner` is

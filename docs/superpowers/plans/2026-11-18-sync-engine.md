@@ -641,11 +641,15 @@ CREATE TABLE leases (
 ) WITHOUT ROWID;
 -- <start> is `ps -o lstart= -p <pid>` with LC_ALL=C, words joined by single spaces.
 
--- M6, dropped again when genesis is done
+-- M6.2 (schema step 11; the unit text first said step 5), dropped again when genesis is done
+-- (meta.genesis = 'done' drops the table and the column; put_blob is an upsert that keeps sha1)
 ALTER TABLE blobs ADD COLUMN sha1 BLOB;
 CREATE TABLE legacy_objects (
   path TEXT PRIMARY KEY, size INTEGER NOT NULL, sha1 TEXT, mod_time_ms INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- meta keys (M6.2): genesis ('running' | 'captured' | 'done'), genesis_started,
+-- genesis_finished, genesis_listed, and genesis_copied_hash, genesis_copied_time,
+-- genesis_uploaded as '<objects> <bytes>'.
 ```
 
 Every write is one short transaction. No transaction stays open across a network call or a hash of file content. The engine never waits on the network while an adapter holds its store lock.
@@ -704,8 +708,10 @@ pub trait Remote: Send {
     /// Changes when the transport lost its jobs, for example after a daemon restart.
     fn generation(&self) -> Result<String, RemoteError>;
 
-    // M6: the legacy tree beside the v2 root.
-    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError>;          // recursive, with SHA-1 where the backend has it
+    // M6: the legacy tree beside the v2 root. Default bodies fail: a remote without one.
+    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError>;          // recursive, with SHA-1 where the backend has it;
+                                                                              // leaves out the store's prefix; a missing root is empty
+    fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError>;   // M6.2: Brain's mode choice
     fn start_copy_from_legacy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError>;
     fn start_get_legacy(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError>;
     fn start_put_legacy(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError>;
@@ -730,6 +736,9 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 | `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`. With no names, an async `rc/noop` instead. A listed name the source lacks is skipped and the job ends `Done` (verified on rclone 1.76, local and crypt). |
 | `start_copy_from_legacy` | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, immutable `_config` |
+| `list_legacy` (M6.2) | `operations/list` as an async job, polled with `job/status` until it ends (at most 10 min) | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. |
+| `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root |
+| `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 "job not found" is `NotFound`. |
 | `generation` | `job/list` | `executeId` |
@@ -775,7 +784,20 @@ pub struct EngineConfig {
     pub max_size: Option<u64>,       // M2
     pub max_delete_percent: u8,      // M2
     pub large_threshold: u64,        // 8 * 1024 * 1024 (M2)
+    pub legacy_reuse: bool,          // M6.2: start a genesis on a ledger that never made contact;
+                                     // an unfinished genesis resumes whatever this says
 }
+
+// genesis.rs (M6.2): read-only views for Brain, binding and creating nothing.
+pub enum GenesisState { None, Running, Done }
+pub struct Tally { pub files: u64, pub bytes: u64 }
+pub struct LedgerState { pub contacted: bool, pub genesis: GenesisState }
+pub struct Progress { pub state: GenesisState, pub started_ms: Option<i64>, pub finished_ms: Option<i64>,
+                      pub listed: Option<u64>, pub files: Tally, pub remote: Tally,
+                      pub copied_by_hash: Tally, pub copied_by_time: Tally, pub uploaded: Tally,
+                      pub pending: BTreeMap<String, u64> }   // files: distinct contents captured
+pub fn ledger_state(state_dir: &Path) -> Result<LedgerState>;
+pub fn progress(state_dir: &Path) -> Result<Option<Progress>>;   // None: no genesis ever ran
 
 // clock.rs
 pub trait Clock: Send { fn now_ms(&self) -> i64; }

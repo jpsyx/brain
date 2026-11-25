@@ -1847,14 +1847,30 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   orphan limit on a loaded machine.
 - `runner.rs` is the hidden `brain sync __runner` command. It takes the
   election lock or exits 0 silently (waiting up to 5 s only for a runner
-  that marked itself exiting), starts the rclone daemon, opens the engine
-  with `table::adapters`, starts the watcher when `sync.watch` is on (a hint
+  that marked itself exiting), starts the rclone daemon, runs
+  `migrate::prepare` (plan unit M6.2), opens the engine with
+  `table::adapters` and `legacy_reuse` when genesis runs, spawns
+  `migrate::report::Reporter` for a genesis, starts the watcher when `sync.watch` is on (a hint
   for a path that is not a regular file is matched as a directory, so a
   skipped directory's own path such as `.git` is dropped too, and a watcher
   overflow records a `Reconcile` request), installs `SIGTERM` and `SIGINT`
   flags with `signal-hook`, and runs `brain_sync::runner::run`. It writes to
   Brain's log and never to stdout. It connects the engine's `on_applied` and
   `on_settled` callbacks to `hooks.rs`.
+- `migrate/` (plan milestone M6) is what a runner does before its engine's
+  first pass. `mod.rs` chooses the mode: pure `from_ledger` (an unfinished
+  genesis resumes; a ledger that made contact or finished its genesis is
+  ordinary, read through `brain_sync::genesis::ledger_state`) and
+  `from_remote` (on a first contact, the store's `format.json` means join,
+  a legacy `.config/workspace.json` without it means genesis, neither a
+  fresh store). `genesis.rs` is Brain's part of a genesis over the daemon's
+  legacy-tree calls: keep the legacy remote manifest at
+  `<sync-v2>/legacy-manifest.json`, raise its minimum to
+  `SYNC_ENGINE_VERSION` and read it back, then save the kept copy in the
+  store, each step skipped when an earlier attempt did it. `report.rs` is
+  `migration-report.json`: the `Reporter` thread rewrites it every second
+  from `brain_sync::genesis::progress` while the runner serves, and
+  `brain sync status` renders its `Migration` row (`status::render_with`).
 - `hooks/` (plan unit M5.6) is what Brain does about installed paths. When
   an applied path is a skill source (a file under `.config/extensions/` or
   `.config/plugins/`, the directories `skills::reconcile::sources` names),
@@ -3194,6 +3210,10 @@ sibling so the two projects share a stack:
   engine its table adapters (`src/sync/v2/table/`). It adds no crate from
   outside the workspace: its own dependencies are already Brain's, except
   `rustix`, below.
+- `sha1` (0.10; in `crates/brain-sync` since M6.2): genesis matches a file
+  with its legacy copy by the SHA-1 that B2 and rclone list, taken in the
+  same streaming read as the file's SHA-256. Brain already depended on
+  `sha1` 0.10, so it adds no crate to the build.
 - `rustix` (1.x, `fs`, `process`; `crates/brain-sync` only): the sync engine
   installs a file by atomic exchange, which `std` cannot express.
   `rustix::fs::renameat_with` gives safe `EXCHANGE` and `NOREPLACE` renames

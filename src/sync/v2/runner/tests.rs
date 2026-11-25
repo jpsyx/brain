@@ -17,6 +17,7 @@ fn rules(root: &Path) -> SkipRules {
         max_size: None,
         max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: DEFAULT_LARGE_THRESHOLD,
+        legacy_reuse: false,
     })
 }
 

@@ -43,6 +43,7 @@ impl Engine {
                 confirmed: false,
             },
             leases: &mut self.leases,
+            genesis: &mut self.genesis,
         };
         let finished = materialize::recover(&mut ctx)?;
         materialize::sweep(&ctx)?;

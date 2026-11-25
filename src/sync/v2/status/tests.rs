@@ -159,3 +159,23 @@ fn protected_paths_list_their_owners() {
         );
     }
 }
+
+#[test]
+fn a_migration_report_adds_its_row_after_the_phase() {
+    let migration = crate::sync::v2::migrate::report::Report {
+        mode: "genesis".to_owned(),
+        started_ms: Some(NOW - 60_000),
+        files: 3,
+        ..crate::sync::v2::migrate::report::Report::default()
+    };
+    let shown = status(Phase::Publishing);
+    let text = render_with("family", &shown, Some(&migration), NOW, Theme::dark(false));
+    let phase = text.find("Phase").expect("a phase row");
+    let row = text.find("Migration").expect("a migration row");
+    assert!(phase < row, "{text}");
+    assert!(
+        text.contains("building the new store: 0 of 3 files in place"),
+        "{text}"
+    );
+    assert!(!render("family", &shown, NOW, Theme::dark(false)).contains("Migration"));
+}

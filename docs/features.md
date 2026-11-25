@@ -1332,7 +1332,19 @@ enabled and complete to the v2 engine on the next command, offline: it adds
 `"protocol": 2` and `v2_path`, and the store's `/<v2_path>/**` to `exclude`.
 The workspace's runner then builds the store from the legacy bucket, or joins
 the one another Mac built, as ordinary background sync work. Sync both Macs
-with the legacy engine before upgrading, so the join finds no differences. A
+with the legacy engine before upgrading, so the join finds no differences.
+Building the store (genesis) first raises the bucket's workspace manifest to
+require Brain 0.112.0, so a Mac still on an older Brain refuses to sync
+instead of mixing engines, and keeps the original manifest for a downgrade.
+It uploads nothing the bucket already holds: a file whose legacy copy has the
+same size and SHA-1 (or, without a SHA-1, the same modification time) is
+copied inside the bucket instead. Notes and tasks reach the store first;
+large files follow in their own lane. Nothing else in the legacy files is
+changed. A runner that stops part way resumes where it left off. While it
+runs, `brain sync status -w <workspace>` shows a `Migration` row with how
+many files are in place and how many were copied or uploaded, and a summary
+once the store is built; `<workspace-cache>/sync-v2/migration-report.json`
+holds the full report. A
 block that already has a `protocol` key keeps it, so `"protocol": 1` keeps a
 workspace on the legacy engine by hand (it still gains the exclude).
 Downgrading Brain below 0.112.0 reverses the binding: the installer stops each

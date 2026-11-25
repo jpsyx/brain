@@ -143,6 +143,7 @@ fn an_install_recovered_at_open_is_rendered() {
         max_size: None,
         max_delete_percent: brain_sync::config::DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
+        legacy_reuse: false,
     };
     let open = |config: &EngineConfig| {
         std::fs::create_dir_all(&config.root).expect("a root");
@@ -285,6 +286,7 @@ fn dropping_the_engine_waits_for_a_render_already_running() {
         max_size: None,
         max_delete_percent: brain_sync::config::DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
+        legacy_reuse: false,
     };
     std::fs::create_dir_all(&config.root).expect("a root");
     std::fs::create_dir_all(&config.state_dir).expect("a state directory");

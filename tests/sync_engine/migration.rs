@@ -1,8 +1,13 @@
 //! Migrating a Mac to the new engine (plan milestone M6) through the real
 //! binary: the startup binding and the installer's coordination with a live
-//! runner (unit M6.1).
+//! runner (unit M6.1), and genesis from a legacy-synced bucket (unit M6.2).
 
-use super::support::{WORKSPACE, World, assert_success, remove_sync, status, sync_block};
+use super::crash::{add_task, kill_runner};
+use super::legacy::{MANIFEST, genesis_done, legacy_root, legacy_synced, migration, tree};
+use super::support::{
+    Mac, WORKSPACE, World, assert_success, listing, object_path, remove_sync, status, stdout,
+    sync_block, wait_until_or,
+};
 
 #[test]
 fn the_installer_route_stops_a_live_runner() {
@@ -109,4 +114,172 @@ fn the_skills_refresh_route_stops_a_live_runner_before_its_guard() {
     assert!(!text.contains("Brain is active"), "{text}");
     assert!(text.contains("expected target digest"), "{text}");
     assert!(status(&mac).runner.is_none(), "the runner was stopped");
+}
+
+const NOTES: [(&str, &[u8]); 3] = [
+    ("notes/plan.md", b"# Plan\n\nShip the migration.\n"),
+    ("notes/ideas.md", b"# Ideas\n\nA garden.\n"),
+    ("projects/home/README.md", b"# Home\n"),
+];
+
+/// A file large enough that a 4 KiB/s throttle holds its copy for minutes.
+fn big_bytes() -> Vec<u8> {
+    (0..4 * 1024 * 1024)
+        .map(|n: usize| u8::try_from(n % 241).expect("below 241"))
+        .collect()
+}
+
+/// Queues a sync as `mac`, which starts its runner when none is alive.
+fn queue_sync(world: &World, mac: &Mac, env: &[(&str, &str)]) {
+    assert_success(
+        &world.brain_with(mac, env, &["-w", WORKSPACE, "sync", "--if-idle"]),
+        "brain sync --if-idle",
+    );
+}
+
+/// The paths where two trees differ.
+fn differences(a: &Mac, b: &Mac) -> Vec<String> {
+    let (left, right) = (tree(&a.root), tree(&b.root));
+    left.keys()
+        .chain(right.keys())
+        .filter(|path| left.get(*path) != right.get(*path))
+        .cloned()
+        .collect()
+}
+
+/// True while `mac`'s runner copies the big file into the store.
+fn copying_big(mac: &Mac) -> bool {
+    status(mac)
+        .transfers
+        .iter()
+        .any(|transfer| transfer.label == "big.bin" && transfer.total == Some(4 * 1024 * 1024))
+}
+
+#[test]
+fn genesis_of_a_legacy_synced_mac_uploads_nothing() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    legacy_synced(&world, &a, &NOTES);
+
+    queue_sync(&world, &a, &[]);
+
+    world.wait_until("a's genesis is done", || genesis_done(&a));
+    let report = migration(&a).expect("a report");
+    assert_eq!(report.mode, "genesis");
+    assert_eq!(report.uploaded.files, 0, "{report:?}");
+    assert!(
+        report.copied_by_hash.files >= NOTES.len() as u64,
+        "{report:?}"
+    );
+    assert_eq!(report.in_store.files, report.files, "{report:?}");
+    for (path, bytes) in NOTES {
+        assert!(object_path(&world.store(), bytes).is_file(), "{path}");
+    }
+
+    let c = world.mac("c");
+    std::fs::remove_dir_all(c.root.join("tasks")).expect("an empty root on c");
+    assert_success(&world.brain(&c, &["-w", WORKSPACE, "sync"]), "c joins");
+    assert_success(
+        &world.brain(&c, &["-w", WORKSPACE, "tasks", "today", "--no-tui"]),
+        "an ordinary command on c",
+    );
+    wait_until_or(
+        "c holds a's tree",
+        || status(&c).phase == brain_sync::client::Phase::Idle && differences(&a, &c).is_empty(),
+        || format!("differ at {:?}; c: {:?}", differences(&a, &c), status(&c)),
+    );
+}
+
+#[test]
+fn genesis_saves_and_raises_the_legacy_manifest() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    let original = legacy_synced(&world, &a, &NOTES);
+
+    queue_sync(&world, &a, &[]);
+
+    world.wait_until("a's genesis is done", || genesis_done(&a));
+    assert_eq!(
+        std::fs::read(a.state.join("legacy-manifest.json")).expect("the kept copy"),
+        original
+    );
+    assert_eq!(
+        std::fs::read(world.store().join("legacy-manifest.json")).expect("the store's copy"),
+        original
+    );
+    let remote: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(legacy_root(&world).join(MANIFEST)).expect("the remote manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        remote["minimum_brain_version"],
+        brain::startup_migration::SYNC_ENGINE_VERSION
+    );
+    let legacy: Vec<String> = listing(&legacy_root(&world))
+        .into_iter()
+        .filter(|path| !path.starts_with("brain-sync-v2/"))
+        .collect();
+    for (path, bytes) in NOTES {
+        assert!(legacy.iter().any(|listed| listed == path), "{path}");
+        assert_eq!(
+            std::fs::read(legacy_root(&world).join(path)).expect("legacy"),
+            bytes
+        );
+    }
+}
+
+#[test]
+fn genesis_survives_a_killed_runner() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    let big = big_bytes();
+    let mut files: Vec<(&str, &[u8])> = NOTES.to_vec();
+    files.push(("big.bin", &big));
+    legacy_synced(&world, &a, &files);
+    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "4k")]);
+    world.wait_until("the big file's copy is under way", || copying_big(&a));
+
+    kill_runner(&world, &a);
+    assert!(!genesis_done(&a), "killed half way");
+    add_task(&world, &a, "Water the ferns");
+
+    world.wait_until("the store completes", || genesis_done(&a));
+    assert_eq!(
+        std::fs::read(object_path(&world.store(), &big)).expect("the big object"),
+        big
+    );
+    for (_, bytes) in NOTES {
+        assert!(object_path(&world.store(), bytes).is_file());
+    }
+    let report = migration(&a).expect("a report");
+    assert_eq!(report.uploaded.files, 0, "{report:?}");
+    assert_eq!(report.in_store.files, report.files, "{report:?}");
+}
+
+#[test]
+fn status_shows_migration_progress() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    let big = big_bytes();
+    let mut files: Vec<(&str, &[u8])> = NOTES.to_vec();
+    files.push(("big.bin", &big));
+    legacy_synced(&world, &a, &files);
+    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "4k")]);
+    world.wait_until("the big file's copy is under way", || copying_big(&a));
+
+    let running = world.brain(&a, &["-w", WORKSPACE, "sync", "status"]);
+
+    assert_success(&running, "the status while genesis runs");
+    let text = stdout(&running);
+    assert!(text.contains("Migration"), "{text}");
+    assert!(text.contains("building the new store"), "{text}");
+
+    brain_sync::client::stop_runner(&a.state, super::support::LIVENESS).expect("the runner stops");
+    queue_sync(&world, &a, &[]);
+    world.wait_until("a's genesis is done", || genesis_done(&a));
+    let done = world.brain(&a, &["-w", WORKSPACE, "sync", "status"]);
+    assert_success(&done, "the status after genesis");
+    let text = stdout(&done);
+    assert!(text.contains("store built"), "{text}");
+    assert!(text.contains("0 uploaded"), "{text}");
 }

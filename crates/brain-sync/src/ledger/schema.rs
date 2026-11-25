@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 10] = [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10];
+const STEPS: [Step; 11] = [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -223,6 +223,19 @@ fn m10(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         "CREATE TABLE leases (
            path TEXT NOT NULL, owner TEXT NOT NULL,
            created INTEGER NOT NULL, PRIMARY KEY (path, owner)
+         ) WITHOUT ROWID;",
+    )
+}
+
+/// M6.2: genesis. Each blob's SHA-1, taken in capture's streaming pass, and
+/// the listing of the legacy tree, so a blob the legacy tree already holds
+/// is copied server-side. Genesis drops both when it is done
+/// (`Ledger::finish_genesis`).
+fn m11(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE blobs ADD COLUMN sha1 BLOB;
+         CREATE TABLE legacy_objects (
+           path TEXT PRIMARY KEY, size INTEGER NOT NULL, sha1 TEXT, mod_time_ms INTEGER NOT NULL
          ) WITHOUT ROWID;",
     )
 }

@@ -19,6 +19,9 @@ mod held;
 #[path = "sync_engine/initialize.rs"]
 mod initialize;
 
+#[path = "sync_engine/legacy.rs"]
+mod legacy;
+
 #[path = "sync_engine/load.rs"]
 mod load;
 

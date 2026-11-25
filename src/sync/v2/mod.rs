@@ -15,6 +15,7 @@ pub mod config;
 pub mod frontend;
 pub mod hooks;
 pub mod lease;
+pub mod migrate;
 pub mod quiet;
 pub mod remote;
 pub mod runner;

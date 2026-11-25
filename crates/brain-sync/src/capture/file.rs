@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::Metadata;
 
 use super::path::Observed;
-use super::stage::{Staged, Stat, stage};
+use super::stage::{Staged, Stat, stage_with};
 use super::{Examined, Found, set_entry, tombstone};
 use crate::engine::Ctx;
 use crate::ledger::{Blob, PendingKind};
@@ -133,8 +133,10 @@ fn read(
     meta: &Metadata,
 ) -> anyhow::Result<Result<Read, (PendingKind, String)>> {
     let full = path.under(&ctx.paths.root);
+    let genesis = ctx.genesis.active();
     let after_clone = ctx.hooks.after_clone.as_deref_mut();
-    let (sha256, len) = match stage(ctx.paths, &full, meta, after_clone)? {
+    let (staged, sha1) = stage_with(ctx.paths, &full, meta, after_clone, genesis)?;
+    let (sha256, len) = match staged {
         Staged::Done(sha256, len) => (sha256, len),
         Staged::Vanished | Staged::Changing => {
             return Ok(Err((
@@ -154,5 +156,8 @@ fn read(
             remote: before.is_some_and(|blob| blob.remote),
         },
     )?;
+    if let Some(sha1) = sha1 {
+        ctx.ledger.set_blob_sha1(sha256, &sha1)?;
+    }
     Ok(Ok((sha256, len, !before.is_some_and(|blob| blob.staged))))
 }

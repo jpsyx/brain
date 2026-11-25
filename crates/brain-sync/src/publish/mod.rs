@@ -4,6 +4,7 @@
 //! call harvests finished jobs, commits what they completed, and starts the
 //! next job. It never waits for one.
 
+mod available;
 mod blobs;
 pub(crate) mod head;
 mod own_head;
@@ -22,8 +23,8 @@ use crate::remote::{JobId, PutMode};
 use crate::staging;
 use crate::testing::CrashPoint;
 use crate::transfer::{Poll, Slot};
+pub(crate) use available::available;
 use blobs::Uploads;
-pub(crate) use blobs::available;
 use head::{Head, LISTED, SegmentRef};
 use own_head::OwnHead;
 use place::known;
@@ -64,6 +65,10 @@ impl Publisher {
         let published = self.harvest_head(ctx)?;
         self.harvest_segment(ctx)?;
         if start {
+            // Genesis lists the legacy tree once, before its first placement.
+            if ctx.genesis.unlisted() && !ctx.ledger.outbox()?.is_empty() {
+                ctx.genesis.list(ctx.ledger, ctx.remote)?;
+            }
             self.uploads.start(ctx)?;
             if self.segment.is_none()
                 && self.head.is_none()

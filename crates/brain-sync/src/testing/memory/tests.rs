@@ -79,7 +79,8 @@ fn clones_share_one_store_and_count_operations() {
         Counts {
             puts: 1,
             gets: 1,
-            lists: 1
+            lists: 1,
+            ..Counts::default()
         }
     );
 }

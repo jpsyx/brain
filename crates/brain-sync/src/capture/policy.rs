@@ -153,6 +153,7 @@ mod tests {
             max_size,
             max_delete_percent: 50,
             large_threshold: 1024,
+            legacy_reuse: false,
         }
     }
 

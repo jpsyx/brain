@@ -63,6 +63,7 @@ pub fn config(dir: &Path, workspace: WorkspaceId, hardware: &str) -> EngineConfi
         max_size: None,
         max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: DEFAULT_LARGE_THRESHOLD,
+        legacy_reuse: false,
     }
 }
 
@@ -91,7 +92,9 @@ impl Replica {
         Self::build(remote, workspace, hardware, |_| {}, tables)
     }
 
-    fn build(
+    /// A replica whose engine opens with the adapters `tables` makes and a
+    /// configuration `edit` adjusted.
+    pub fn build(
         remote: Box<dyn Remote>,
         workspace: WorkspaceId,
         hardware: &str,

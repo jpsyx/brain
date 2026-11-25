@@ -8,16 +8,21 @@
 //! it starts, not the size of the outbox. Once it has gone all the way round
 //! without starting anything, it rests until a job ends, a local revision is
 //! recorded, or a blob's retry time comes.
+//!
+//! During genesis (M6.2) a blob the legacy tree holds is copied server-side
+//! instead, alone in the small or large slot by its size. A copy never joins
+//! an upload batch, and a blob whose copy failed is uploaded.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
+use super::available::available;
 use super::place::known;
-use crate::capture::{Staged, Stat, lstat, stage};
 use crate::config::Paths;
 use crate::engine::Ctx;
+use crate::genesis::Source;
 use crate::layout;
-use crate::ledger::Blob;
+use crate::ledger::Route;
 use crate::model::{Digest, Target, Value};
 use crate::remote::{JobId, PutMode};
 use crate::testing::CrashPoint;
@@ -26,11 +31,27 @@ use crate::transfer::{Poll, Slot, fits_batch};
 /// The scan examines at most this many outbox blobs per step.
 const SCAN_LIMIT: usize = 1_000;
 
+/// What one blob job moves: a batch of uploads, or one blob, uploaded or
+/// copied from the legacy tree by `Route`.
+enum Moving {
+    Batch(Vec<Digest>),
+    One(Digest, Route),
+}
+
+impl Moving {
+    fn digests(&self) -> &[Digest] {
+        match self {
+            Self::Batch(digests) => digests,
+            Self::One(digest, _) => std::slice::from_ref(digest),
+        }
+    }
+}
+
 /// The publish pump's blob jobs and where its scan of the outbox stands.
 #[derive(Default)]
 pub(super) struct Uploads {
-    small: Option<(JobId, Vec<Digest>)>,
-    large: Option<(JobId, Digest)>,
+    small: Option<(JobId, Moving)>,
+    large: Option<(JobId, Moving)>,
     /// Outbox blobs that are neither remote, nor staged, nor recoverable,
     /// as the scan last found them.
     lost: BTreeSet<Digest>,
@@ -64,38 +85,35 @@ impl Uploads {
     }
 
     /// Records the blobs finished jobs made remote. A failed job's blobs wait
-    /// before they are tried again; a lost job's are tried at once.
+    /// before they are tried again, and a failed copy's blob is uploaded; a
+    /// lost job's are tried at once.
     pub fn harvest(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
-        let now = ctx.clock.now_ms();
-        if let Some((job, digests)) = self.small.take() {
-            let keys: Vec<String> = digests.iter().map(layout::object).collect();
+        for large in [false, true] {
+            let slot = if large {
+                &mut self.large
+            } else {
+                &mut self.small
+            };
+            let Some((job, moving)) = slot.take() else {
+                continue;
+            };
             match ctx.transfers.poll(ctx.remote, job) {
-                Poll::Running => self.small = Some((job, digests)),
-                Poll::Done => {
-                    ctx.hooks.crash(CrashPoint::AfterBlobPut)?;
-                    ctx.ledger.mark_remote(&digests)?;
-                    ctx.transfers.succeeded(keys.iter().map(String::as_str));
-                }
-                Poll::Failed(_) => ctx.transfers.failed(keys.iter().map(String::as_str), now),
+                Poll::Running => *slot = Some((job, moving)),
+                Poll::Done => done(ctx, &moving)?,
+                Poll::Failed(_) => match moving {
+                    Moving::One(digest, Route::CopiedByHash | Route::CopiedByTime) => {
+                        ctx.genesis.copy_failed(digest);
+                    }
+                    moving => {
+                        let keys: Vec<String> =
+                            moving.digests().iter().map(layout::object).collect();
+                        let now = ctx.clock.now_ms();
+                        ctx.transfers.failed(keys.iter().map(String::as_str), now);
+                    }
+                },
                 Poll::Lost => {}
             }
-            if self.small.is_none() {
-                self.wake();
-            }
-        }
-        if let Some((job, digest)) = self.large.take() {
-            let key = layout::object(&digest);
-            match ctx.transfers.poll(ctx.remote, job) {
-                Poll::Running => self.large = Some((job, digest)),
-                Poll::Done => {
-                    ctx.hooks.crash(CrashPoint::AfterBlobPut)?;
-                    ctx.ledger.mark_remote(&[digest])?;
-                    ctx.transfers.succeeded([key.as_str()]);
-                }
-                Poll::Failed(_) => ctx.transfers.failed([key.as_str()], now),
-                Poll::Lost => {}
-            }
-            if self.large.is_none() {
+            if slot.is_none() {
                 self.wake();
             }
         }
@@ -120,7 +138,8 @@ impl Uploads {
         }
         let mut small: Vec<Pending> = Vec::new();
         let mut small_bytes = 0_u64;
-        let mut large: Option<Pending> = None;
+        let mut small_copy: Option<(Pending, Source)> = None;
+        let mut large: Option<(Pending, Option<Source>)> = None;
         let mut examined = 0;
         'scan: while examined < SCAN_LIMIT && (want_small || want_large) {
             let (ord, skip) = self.cursor;
@@ -152,6 +171,19 @@ impl Uploads {
                 if self.running(digest) || ctx.ledger.blob(digest)?.is_some_and(|b| b.remote) {
                     continue;
                 }
+                if let Some(source) = ctx.genesis.source(ctx.ledger, digest, blob.len)? {
+                    self.lost.remove(&digest);
+                    if ctx.transfers.is_large(blob.len) {
+                        if want_large && large.is_none() {
+                            large = Some((blob, Some(source)));
+                            want_large = false;
+                        }
+                    } else if want_small && small.is_empty() {
+                        small_copy = Some((blob, source));
+                        want_small = false;
+                    }
+                    continue;
+                }
                 if !available(ctx, digest)? {
                     self.lost.insert(digest);
                     continue;
@@ -166,7 +198,7 @@ impl Uploads {
                 }
                 if ctx.transfers.is_large(blob.len) {
                     if want_large && large.is_none() {
-                        large = Some(blob);
+                        large = Some((blob, None));
                         want_large = false;
                     }
                 } else if want_small {
@@ -182,9 +214,11 @@ impl Uploads {
         }
         // The scan has moved past what it picked. A start that fails is the
         // step's error, and the next round must see those blobs again (M4.2).
-        let started = self
-            .start_small(ctx, &small)
-            .and_then(|small| Ok(self.start_large(ctx, large)? || small));
+        let started = match small_copy {
+            Some((blob, source)) => self.start_copy(ctx, Slot::SmallUp, &blob, &source),
+            None => self.start_small(ctx, &small),
+        }
+        .and_then(|small| Ok(self.start_large(ctx, large)? || small));
         if !matches!(started, Ok(false)) {
             self.wake();
         }
@@ -211,15 +245,50 @@ impl Uploads {
                     remote.start_put_objects(&paths.objects, &names)
                 })?;
         if let Some(job) = started {
-            self.small = Some((job, batch.iter().map(|blob| blob.digest).collect()));
+            let digests = batch.iter().map(|blob| blob.digest).collect();
+            self.small = Some((job, Moving::Batch(digests)));
         }
         Ok(started.is_some())
     }
 
-    fn start_large(&mut self, ctx: &mut Ctx<'_>, blob: Option<Pending>) -> anyhow::Result<bool> {
-        let Some(blob) = blob.filter(|_| self.large.is_none()) else {
+    /// Starts copying `blob` from the legacy tree in `slot`.
+    fn start_copy(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        slot: Slot,
+        blob: &Pending,
+        source: &Source,
+    ) -> anyhow::Result<bool> {
+        let digest = blob.digest;
+        let started = ctx.transfers.start(
+            ctx.remote,
+            slot,
+            label(&blob.target),
+            Some(blob.len),
+            |remote| remote.start_copy_from_legacy(&source.from, &layout::object(&digest)),
+        )?;
+        if let Some(job) = started {
+            let moving = Some((job, Moving::One(digest, source.route)));
+            if slot == Slot::LargeUp {
+                self.large = moving;
+            } else {
+                self.small = moving;
+            }
+        }
+        Ok(started.is_some())
+    }
+
+    fn start_large(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        pick: Option<(Pending, Option<Source>)>,
+    ) -> anyhow::Result<bool> {
+        let Some((blob, source)) = pick.filter(|_| self.large.is_none()) else {
             return Ok(false);
         };
+        if let Some(source) = source {
+            return self.start_copy(ctx, Slot::LargeUp, &blob, &source);
+        }
         let paths = ctx.paths;
         let digest = blob.digest;
         let started = ctx.transfers.start(
@@ -236,7 +305,7 @@ impl Uploads {
             },
         )?;
         if let Some(job) = started {
-            self.large = Some((job, digest));
+            self.large = Some((job, Moving::One(digest, Route::Uploaded)));
         }
         Ok(started.is_some())
     }
@@ -252,12 +321,30 @@ impl Uploads {
     }
 
     fn running(&self, digest: Digest) -> bool {
-        self.large.is_some_and(|(_, running)| running == digest)
-            || self
-                .small
-                .as_ref()
-                .is_some_and(|(_, batch)| batch.contains(&digest))
+        [&self.small, &self.large].into_iter().any(|slot| {
+            slot.as_ref()
+                .is_some_and(|(_, moving)| moving.digests().contains(&digest))
+        })
     }
+}
+
+/// A finished blob job: its blobs are remote, and genesis counts them.
+fn done(ctx: &mut Ctx<'_>, moving: &Moving) -> anyhow::Result<()> {
+    ctx.hooks.crash(CrashPoint::AfterBlobPut)?;
+    let digests = moving.digests();
+    ctx.ledger.mark_remote(digests)?;
+    let keys: Vec<String> = digests.iter().map(layout::object).collect();
+    ctx.transfers.succeeded(keys.iter().map(String::as_str));
+    let route = match moving {
+        Moving::Batch(_) => Route::Uploaded,
+        Moving::One(_, route) => *route,
+    };
+    let mut bytes = 0;
+    for digest in digests {
+        bytes += ctx.ledger.blob(*digest)?.map_or(0, |blob| blob.len);
+    }
+    ctx.genesis
+        .tally(ctx.ledger, route, digests.len() as u64, bytes)
 }
 
 /// The blobs of a revision's mutations, in order.
@@ -281,37 +368,4 @@ fn label(target: &Target) -> String {
         Target::File(path) => path.as_str().to_owned(),
         other => other.key(),
     }
-}
-
-/// True when a staged copy of `digest` exists, staging it again from a
-/// workspace file whose entry still has that digest and whose stat still
-/// matches when the copy was lost.
-pub(crate) fn available(ctx: &mut Ctx<'_>, digest: Digest) -> anyhow::Result<bool> {
-    let blob = ctx.ledger.blob(digest)?;
-    if blob.is_some_and(|blob| blob.staged) && ctx.paths.staged(&digest).is_file() {
-        return Ok(true);
-    }
-    for (path, entry) in ctx.ledger.entries_with(digest)? {
-        let full = path.under(&ctx.paths.root);
-        let Ok(Some(meta)) = lstat(&full) else {
-            continue;
-        };
-        if !meta.is_file() || !Stat::of(&meta).matches(&entry) {
-            continue;
-        }
-        if let Staged::Done(staged, len) = stage(ctx.paths, &full, &meta, None)? {
-            if staged == digest {
-                ctx.ledger.put_blob(
-                    digest,
-                    &Blob {
-                        len,
-                        staged: true,
-                        remote: blob.is_some_and(|blob| blob.remote),
-                    },
-                )?;
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }

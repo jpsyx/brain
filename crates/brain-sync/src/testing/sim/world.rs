@@ -111,6 +111,7 @@ impl World {
                 max_size: None,
                 max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
                 large_threshold: LARGE_THRESHOLD,
+                legacy_reuse: false,
             };
             fs::create_dir_all(&config.root).context("creating a replica root")?;
             let mut node = Node {

@@ -19,7 +19,7 @@ const FILES: usize = 200;
 
 /// Kills the runner the lock file names with `SIGKILL`, so it cleans up
 /// nothing, and waits until the lock is free.
-fn kill_runner(world: &World, mac: &Mac) {
+pub(super) fn kill_runner(world: &World, mac: &Mac) {
     let runner = status(mac).runner.expect("a runner holds the lock");
     kill(
         Pid::from_raw(i32::try_from(runner.pid).expect("a process ID")),
@@ -31,7 +31,7 @@ fn kill_runner(world: &World, mac: &Mac) {
     });
 }
 
-fn add_task(world: &World, mac: &Mac, name: &str) {
+pub(super) fn add_task(world: &World, mac: &Mac, name: &str) {
     assert_success(
         &world.brain(
             mac,

@@ -162,6 +162,14 @@ Version 8 (M4.2) adds the runner's tables: `requests`, `attempts`, `status`,
 Version 10 (M5.8) adds `leases`: one row per protected `path` and `owner`
 with its `created` time. See "Editor protection".
 
+Version 11 (M6.2) adds `blobs.sha1`, each blob's SHA-1 taken during genesis,
+and `legacy_objects` (`path`, `size`, `sha1`, `mod_time_ms`), the listing of
+the legacy tree. Genesis drops both when it is done, so they exist only while
+one runs. Its record stays in `meta`: `genesis` (`running`, `captured` or
+`done`), `genesis_started`, `genesis_finished`, `genesis_listed`, and
+`genesis_copied_hash`, `genesis_copied_time` and `genesis_uploaded`, each
+`<objects> <bytes>`. `put_blob` keeps a recorded SHA-1. See "Genesis (M6.2)".
+
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
 also stores its owning document path, so per-document queries use an index.
@@ -264,6 +272,10 @@ and closes, so no chunked decoding is needed.
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while it runs | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 `job not found` is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 `job not found` is `NotFound` |
 | `generation` | `job/list` | `executeId`, which changes when the daemon restarts |
+| `list_legacy` (M6.2) | `operations/list`, `_async: true`, then `job/status` until it ends | `fs` the legacy root, `opt` as `list` with `recurse: true`, and `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root, so its objects are never walked. The call polls the job every 100 ms for up to 10 minutes and reads `output.list`: rclone answers a listing only once it has walked the whole tree, which on a large bucket outlasts one call's 30 s read timeout. A failed listing whose error says `directory not found` is empty. |
+| `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root, the same `opt` as `stat` |
+| `start_copy_from_legacy` (M6.2) | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, the immutable `_config`. Not verified on a remote without hashes: genesis copies only what it matched, and an object's key names its SHA-256. |
+| `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | Between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}`. Only genesis writes the legacy tree, and only its workspace manifest. |
 
 Errors: a connection failure or timeout is `Unavailable`. Any rc error text
 containing `immutable file modified` is `Immutable`. Another HTTP 404 is
@@ -320,7 +332,8 @@ and staging directories, hardware ID and actor, the config carries `excludes`
 (rclone-style patterns), `max_size` (bytes, or none), `max_delete_percent`
 (the delete guard's percentage, `DEFAULT_MAX_DELETE_PERCENT` = 50) and
 `large_threshold` (bytes, `DEFAULT_LARGE_THRESHOLD` = 8 MiB; see
-"Transfers"). `Engine::open` creates the local
+"Transfers") and `legacy_reuse` (M6.2: start a genesis, see "Genesis
+(M6.2)"). `Engine::open` creates the local
 directories below and refuses a staging directory on another device than the
 workspace root. Table adapters join the signature in M3.
 
@@ -1565,6 +1578,80 @@ names another workspace and a bound block without a bucket or credentials
 (sync switched off still counts as reachable), fails the downgrade with
 nothing changed. A write that fails later leaves that workspace bound and
 names the workspaces already returned; running the downgrade again finishes.
+
+### Genesis (M6.2)
+
+The first runner of a ledger chooses its mode before its engine opens
+(`src/sync/v2/migrate/mod.rs`). The ledger decides first: an unfinished
+genesis resumes, and a ledger that made contact or finished its genesis is
+ordinary. On a first contact the remote decides:
+
+| `format.json` | Legacy `.config/workspace.json` | Mode |
+| --- | --- | --- |
+| absent | present | Genesis |
+| absent | absent | Fresh store: the engine creates `format.json` |
+| present | any | Join (M6.3) |
+
+**Brain's part** (`migrate/genesis.rs`), in the runner, before the engine
+opens. Each step is skipped when an earlier attempt did it:
+
+1. Legacy conflict copies are tidied (M6.4).
+2. The legacy remote manifest is fetched (`start_get_legacy`), checked to
+   belong to this workspace, and kept unchanged at
+   `<state_dir>/legacy-manifest.json`, mode 0600.
+3. It is written back with `minimum_brain_version` raised to
+   `SYNC_ENGINE_VERSION` (`start_put_legacy`), then read back. A Mac on an
+   older Brain now refuses to sync. Nothing is under the store's prefix yet.
+4. The kept copy is put at `legacy-manifest.json` in the store, immutably.
+
+A remote manifest whose minimum is already `SYNC_ENGINE_VERSION` or later
+needs no raise: an older Brain refuses it already. Its original is the copy
+this Mac kept, or else the store's `legacy-manifest.json`, taken back into
+the state directory. With neither, no original exists anywhere: nothing is
+kept or saved, and the engine opens without `legacy_reuse`, building a fresh
+store. `brain sync setup` writes such a manifest, with its own
+version, into an empty bucket before the first runner starts, and a state
+directory lost between steps 3 and 4 took the only copy, which failing would
+not bring back (`down` then refuses, as M6.1 says). A manifest of another
+workspace, or one this Brain cannot read, fails with nothing written.
+
+**The engine's part** (`crates/brain-sync/src/genesis.rs`), with
+`EngineConfig::legacy_reuse` set. A ledger that never made contact records
+`meta.genesis = running` when its engine opens; from then on every engine on
+that ledger resumes it, whatever the setting.
+
+1. The store check creates `format.json` as usual.
+2. Capture runs as usual, and the same streaming read that takes a file's
+   SHA-256 also takes its SHA-1, stored on the blob row. A reconcile capture
+   of the whole root that finishes moves `meta.genesis` to `captured`.
+3. Before the first placement, `list_legacy` runs once; the listing is kept
+   in `legacy_objects` and `meta.genesis_listed`, so a restart never lists
+   again.
+4. For each blob the remote lacks, a legacy file at a path whose entry holds
+   the blob matches when the sizes are equal and the SHA-1s are equal, or,
+   for a legacy file listed without a SHA-1 (crypt, a large B2 file), the
+   modification times are equal to the millisecond. A match is a
+   `start_copy_from_legacy` job, alone in the small or the large upload slot
+   by size, so a large copy never holds notes back. Anything else is
+   uploaded as usual. A failed copy is uploaded instead, at once.
+5. Tables have no blobs, so their revisions are placed as soon as the
+   listing is kept.
+6. Once the phase is `captured`, no blob job runs and the outbox is empty,
+   `meta.genesis` becomes `done`, `legacy_objects` is dropped and
+   `blobs.sha1` too.
+
+A crash resumes: a blob already remote is skipped, the listing is kept, and
+a copy in flight is started again. Nothing under the legacy root is written
+or deleted apart from `.config/workspace.json` in step 3.
+
+**Report.** While a genesis runs, the runner rewrites
+`<state_dir>/migration-report.json` every second from
+`brain_sync::genesis::progress` (`migrate/report.rs`): `mode`, `started_ms`,
+`finished_ms`, the distinct file contents captured (`files`, `bytes`), how
+many the store holds (`in_store`), `copied_by_hash`, `copied_by_time` and
+`uploaded` (files and bytes each), `pending` rows by kind, and
+`legacy_listed`. `brain sync status` shows one `Migration` row from it:
+progress while it runs, a summary once it is done.
 
 **Join must raise the manifest too (M6.3).** After a rollback the store and
 its `format.json` remain, so upgrading again is a join, not a genesis. Join
