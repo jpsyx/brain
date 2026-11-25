@@ -198,21 +198,25 @@ pub fn stop_all_at(state: &Path, timeout: Duration) -> Result<()> {
         client::stop_runner(state, deadline.saturating_duration_since(Instant::now()))?;
         // A runner lets go of the election lock before its process ends, and
         // the installer next takes the invocation lock that process holds.
-        wait_gone(runner.pid, deadline, &process_alive);
+        wait_gone(runner.pid, deadline, &process_alive)?;
     }
     Ok(())
 }
 
-/// Waits until process `pid` is gone or `deadline` passed. Returns whether
-/// it is gone.
-fn wait_gone(pid: u32, deadline: Instant, alive: &dyn Fn(u32) -> bool) -> bool {
+/// Waits until process `pid` is gone.
+///
+/// # Errors
+///
+/// When it is still alive at `deadline`.
+fn wait_gone(pid: u32, deadline: Instant, alive: &dyn Fn(u32) -> bool) -> Result<()> {
     while alive(pid) {
-        if Instant::now() >= deadline {
-            return false;
-        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "the stopped sync runner (process {pid}) did not exit"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
-    true
+    Ok(())
 }
 
 /// `workspace`'s sync status. Read-only: starts nothing, creates nothing.
@@ -393,24 +397,19 @@ mod tests {
     }
 
     #[test]
-    fn waiting_for_a_stopped_runner_ends_with_its_process_or_the_deadline() {
+    fn waiting_for_a_stopped_runner_ends_with_its_process_or_fails_at_the_deadline() {
         let polls = std::cell::Cell::new(0);
         let alive = |pid: u32| {
             assert_eq!(pid, 4242);
             polls.set(polls.get() + 1);
             polls.get() < 3
         };
-        assert!(wait_gone(
-            4242,
-            Instant::now() + Duration::from_secs(30),
-            &alive
-        ));
+        wait_gone(4242, Instant::now() + Duration::from_secs(30), &alive)
+            .expect("the process ended");
         assert_eq!(polls.get(), 3, "polled until the process was gone");
 
-        assert!(
-            !wait_gone(4242, Instant::now(), &|_| true),
-            "the deadline ends it"
-        );
+        let error = wait_gone(4242, Instant::now(), &|_| true).expect_err("still alive");
+        assert!(error.to_string().contains("4242"), "{error}");
     }
 
     #[test]

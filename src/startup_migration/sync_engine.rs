@@ -5,9 +5,9 @@
 //! legacy `sync` block gains `protocol` 2 and `v2_path`, and every complete
 //! block gains the store's exclude (C21). The heavy work, genesis or join, is
 //! ordinary runner work afterwards. `down` stops each bound workspace's
-//! runner, puts back the legacy workspace manifest genesis saved in the
-//! store, and removes the binding; the store's exclude and the local engine
-//! state are kept. The installer stops every runner before it takes its
+//! runner, puts back the legacy workspace manifest genesis saved (in the
+//! store, or else in the state directory), and removes the binding; the
+//! store's exclude and the local engine state are kept. The installer stops every runner before it takes its
 //! exclusive guard (C9), because a runner holds the shared invocation lock
 //! like any Brain process.
 
@@ -16,10 +16,10 @@ mod restore;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value;
 
-use crate::sync::config::{SyncConfig, SyncConfigInspection};
+use crate::sync::config::SyncConfig;
 use crate::sync::v2::{binding, client};
 use crate::theme::Theme;
 use crate::workspace::{
@@ -65,59 +65,84 @@ pub(super) fn down(home: &Path) -> Result<()> {
     for workspace in &bound {
         stop_runner(theme, &workspace.name, &workspace.state)?;
     }
-    // Every remote read before any write, and every remote write before the
-    // registry changes: an unreachable remote changes nothing anywhere.
-    let mut writes = Vec::new();
+    // Every remote read before any write: a remote that cannot be read
+    // changes nothing anywhere.
+    let mut plans = Vec::new();
     for workspace in &bound {
-        if let Some(sync) = &workspace.sync {
-            eprintln!(
-                "{}",
-                theme.info(&format!(
-                    "Reading the saved workspace manifest of {} from its sync store…",
-                    workspace.name.as_str()
-                ))
-            );
-            if let Some(write) = restore::plan(&workspace.name, workspace.id, sync)? {
-                writes.push((&workspace.name, write));
-            }
-        }
+        plans.push(plan(theme, workspace).map_err(|error| {
+            anyhow!("{error:#}\nNothing was changed; fix this and run the downgrade again.")
+        })?);
     }
-    for (name, write) in &writes {
+    // Then each workspace in turn: its manifest, then its binding, so a
+    // failure leaves every workspace either returned or still bound.
+    let mut returned: Vec<&str> = Vec::new();
+    for (workspace, write) in bound.iter().zip(plans) {
+        let name = workspace.name.as_str();
+        let result = write
+            .as_ref()
+            .map_or(Ok(()), |write| {
+                eprintln!(
+                    "{}",
+                    theme.info(&format!(
+                        "Restoring the remote workspace manifest of {name}…"
+                    ))
+                );
+                restore::apply(&workspace.name, write)
+            })
+            .and_then(|()| unbind(&store, &workspace.name));
+        if let Err(error) = result {
+            let already = if returned.is_empty() {
+                "none".to_owned()
+            } else {
+                returned.join(", ")
+            };
+            return Err(anyhow!(
+                "{error:#}\n{name} stays on the new sync engine; already returned: {already}. Run the downgrade again to finish."
+            ));
+        }
         eprintln!(
             "{}",
-            theme.info(&format!(
-                "Restoring the remote workspace manifest of {}…",
-                name.as_str()
-            ))
+            theme.success(&format!("✓ {name} is back on the legacy sync engine."))
         );
-        restore::apply(name, write)?;
+        returned.push(name);
     }
+    Ok(())
+}
+
+/// What `workspace`'s remote manifest needs. A bound block that cannot reach
+/// its remote is refused: genesis may have raised that manifest.
+fn plan(theme: Theme, workspace: &Bound) -> Result<Option<restore::Write>> {
+    let name = workspace.name.as_str();
+    let Some(sync) = &workspace.sync else {
+        bail!(
+            "{name}: the downgrade must restore the remote workspace manifest, and this workspace's sync block lacks the bucket or the credentials to reach it. Put `b2_bucket`, `b2_key_id` and `b2_app_key` back in it, or, if this workspace never synced, remove `protocol` from it by hand"
+        );
+    };
+    eprintln!(
+        "{}",
+        theme.info(&format!(
+            "Reading the saved workspace manifest of {name} from its sync store…"
+        ))
+    );
+    restore::plan(&workspace.name, workspace.id, &workspace.state, sync)
+}
+
+/// Removes `name`'s binding in its own registry transaction.
+fn unbind(store: &RegistryStore, name: &WorkspaceName) -> Result<()> {
     store
         .transaction(|transaction| -> Result<()> {
             let mut latest = transaction.load()?;
-            for workspace in &bound {
-                if let Some(block) = latest
-                    .workspaces
-                    .get_mut(&workspace.name)
-                    .and_then(|record| record.env.get_mut("sync"))
-                {
-                    binding::unbind(block);
-                }
+            if let Some(block) = latest
+                .workspaces
+                .get_mut(name)
+                .and_then(|record| record.env.get_mut("sync"))
+                && binding::unbind(block)
+            {
+                transaction.save(&latest)?;
             }
-            transaction.save(&latest)?;
             Ok(())
         })
-        .context("return the workspaces to the legacy sync engine")?;
-    for workspace in &bound {
-        eprintln!(
-            "{}",
-            theme.success(&format!(
-                "✓ {} is back on the legacy sync engine.",
-                workspace.name.as_str()
-            ))
-        );
-    }
-    Ok(())
+        .with_context(|| format!("return {} to the legacy sync engine", name.as_str()))
 }
 
 /// Stops the runner of every registered workspace that has engine state,
@@ -203,9 +228,13 @@ fn bound_workspaces(home: &Path, registry: &MachineRegistry) -> Vec<Bound> {
         .collect()
 }
 
+/// The block's remote settings when it names a bucket and its credentials,
+/// whether sync is enabled or not: a workspace switched off after genesis
+/// still has a raised manifest to put back.
 fn reachable(block: &Value) -> Option<SyncConfig> {
-    match SyncConfig::inspect_value(Some(block)) {
-        SyncConfigInspection::Ready(sync) => Some(*sync),
-        SyncConfigInspection::Off | SyncConfigInspection::Incomplete => None,
-    }
+    let sync = serde_json::from_value::<SyncConfig>(block.clone()).ok()?;
+    [&sync.b2_bucket, &sync.b2_key_id, &sync.b2_app_key]
+        .iter()
+        .all(|value| !value.trim().is_empty())
+        .then_some(sync)
 }

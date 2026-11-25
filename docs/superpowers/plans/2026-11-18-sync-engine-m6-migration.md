@@ -80,7 +80,7 @@ M6.1's commit bumps the minor version. That version is `SYNC_ENGINE_VERSION`.
 
 *Genesis, Brain's part* (`v2::migrate::genesis`), before the engine's first pass. Each step is skipped when already done:
 1. Clean up legacy conflict copies (M6.4).
-2. Fetch the legacy remote manifest and keep an unchanged copy in the state directory.
+2. Fetch the legacy remote manifest and keep an unchanged copy at `<state_dir>/legacy-manifest.json` (M6.1's `down` falls back to it when the store has none).
 3. Write the legacy remote manifest back with `minimum_brain_version` raised to `SYNC_ENGINE_VERSION`. A Mac on an older version now refuses to sync. Nothing has been written under the store's prefix yet, so no legacy sync can ever see a half-built store.
 4. Store the kept copy as `legacy-manifest.json` in the v2 root, immutably.
 5. Open the engine with `legacy_reuse` on.
@@ -134,6 +134,7 @@ A crash at any step resumes: blob rows already remote are skipped and the listin
 
 **Rules:**
 - Join is the engine's first-contact rule from M1.6: the first discover completes before the first capture, and capture adopts a local file whose bytes equal the remote winner.
+- Join also raises the legacy remote manifest's minimum to `SYNC_ENGINE_VERSION` when it is lower, after keeping an unchanged copy at `<state_dir>/legacy-manifest.json` and in the store when the store has none (found in the M6.1 review). After a rollback the store remains, so upgrading again is a join, and nothing else would raise the manifest again.
 - Before that first pass Brain runs the conflict-copy cleanup of M6.4. It changes nothing in the remote.
 - A path that exists remotely and not locally is installed. It is never treated as a deletion, because nothing was ever on disk for it in this ledger.
 - The report records: adopted, installed, published as new, and differing. For each differing path it records which side was newer. `brain sync status` shows the summary and points at `brain sync conflicts -w <workspace>` when any differ.

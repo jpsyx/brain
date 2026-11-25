@@ -6829,8 +6829,11 @@ the exclude and the local engine state. The legacy files, listings and
 baselines were never touched, so the older binary resumes where it stopped and
 sees edits made under v2 as ordinary local changes. `down` needs the network
 for that manifest and reads every bound workspace's remote before it writes
-any, so an unreachable remote leaves the whole machine as it was instead of
-half rolled back. A `protocol` key of any value is the user's choice and
+any, so a remote it cannot read leaves the whole machine as it was. A write
+that fails after others succeeded cannot be undone, so each workspace's
+binding goes only together with its own manifest: the failed workspace stays
+bound, the message names the ones already returned, and running the
+downgrade again finishes. A `protocol` key of any value is the user's choice and
 stays, which makes `"protocol": 1` the hand-set way to keep one workspace on
 the legacy engine.
 

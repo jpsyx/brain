@@ -577,11 +577,14 @@ one with no `protocol` key at all is bound the way setup binds it. A
 `protocol` key of any value is never changed, so `"protocol": 1` keeps a
 workspace on the legacy engine. A disabled or incomplete block is never
 touched. A downgrade below 0.112.0 stops each bound workspace's runner, writes
-the legacy workspace manifest saved in the store (`<v2_path>/legacy-manifest.json`)
-back to `.config/workspace.json` in the bucket unless it is already there, and
+the saved legacy workspace manifest (`<v2_path>/legacy-manifest.json` in the
+store, or else `<workspace-cache>/sync-v2/legacy-manifest.json`) back to
+`.config/workspace.json` in the bucket unless it is already there, and
 removes `protocol` and `v2_path`; the exclude and `<workspace-cache>/sync-v2/`
-stay. That downgrade needs the network and changes nothing, on any workspace,
-when a remote cannot be reached. Under
+stay. A bound block with sync switched off is restored the same way; one
+without a bucket or credentials refuses the downgrade. The downgrade needs the
+network: a remote it cannot read changes nothing, and a write that fails part
+way leaves that workspace bound and names the ones already returned. Under
 protocol 2 the engine also reads `watch`, `debounce_ms`,
 `max_delete_percent`, `exclude` and `max_size` from the same block. Its
 machine-local state lives in `<workspace-cache>/sync-v2/`.

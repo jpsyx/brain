@@ -30,6 +30,13 @@ case "$1" in
     done
     exit 0 ;;
   copyto)
+    case "$3" in
+      *"$FAKE_RCLONE_REFUSE_WRITE"*)
+        if [ -n "$FAKE_RCLONE_REFUSE_WRITE" ]; then
+          echo "Failed to copy: connection reset by peer" >&2
+          exit 1
+        fi ;;
+    esac
     target="$FAKE_RCLONE_REMOTE/${3#*:}"
     mkdir -p "$(dirname "$target")" && cp "$2" "$target" ;;
   *)
@@ -65,11 +72,8 @@ impl Machine {
         }
         let rclone = bin.join("rclone");
         std::fs::write(&rclone, FAKE_RCLONE).expect("the fake rclone");
-        std::fs::set_permissions(
-            &rclone,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .expect("an executable fake");
+        std::fs::set_permissions(&rclone, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("an executable fake");
         let mut records = serde_json::Map::new();
         let mut ids = BTreeMap::new();
         for (name, id, sync) in workspaces {
@@ -123,7 +127,11 @@ impl Machine {
     fn brain(&self, arguments: &[&str], extra: &[(&str, &str)]) -> Output {
         let path = format!("{}:/usr/bin:/bin", self.bin.display());
         let mut command = Command::new(BRAIN);
-        for name in ["BRAIN_WORKSPACE_ID", "BRAIN_WORKSPACE", "BRAIN_REQUIRE_WORKSPACE"] {
+        for name in [
+            "BRAIN_WORKSPACE_ID",
+            "BRAIN_WORKSPACE",
+            "BRAIN_REQUIRE_WORKSPACE",
+        ] {
             command.env_remove(name);
         }
         command
@@ -157,7 +165,13 @@ impl Machine {
     fn reconcile(&self) -> Output {
         let version = env!("CARGO_PKG_VERSION");
         self.brain(
-            &["__migrate", "--from-version", version, "--to-version", version],
+            &[
+                "__migrate",
+                "--from-version",
+                version,
+                "--to-version",
+                version,
+            ],
             &[],
         )
     }
@@ -251,16 +265,19 @@ const NORTH: &str = "3b7f2c1e-5d4a-4e8b-9c6f-0a1b2c3d4e5f";
 const SOUTH: &str = "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 const EAST: &str = "7d2e3f4a-5b6c-4d7e-9f8a-0b1c2d3e4f5a";
 const WEST: &str = "8e3f4a5b-6c7d-4e8f-a09b-1c2d3e4f5a6b";
+const CENTRE: &str = "9f4a5b6c-7d8e-4f9a-b0ac-2d3e4f5a6b7c";
 
 #[test]
 fn up_binds_only_complete_sync_blocks() {
     let disabled = json!({"enabled": false, "b2_bucket": BUCKET});
+    let switched_off = complete(BUCKET, &json!({"enabled": false}));
     let partial = json!({"enabled": true, "b2_bucket": BUCKET, "b2_key_id": "fixture-id"});
     let machine = Machine::new(&[
         ("north", NORTH, Some(complete(BUCKET, &json!({})))),
         ("south", SOUTH, None),
         ("east", EAST, Some(disabled.clone())),
         ("west", WEST, Some(partial.clone())),
+        ("centre", CENTRE, Some(switched_off.clone())),
     ]);
 
     assert_ok(&machine.upgrade(), "the upgrade");
@@ -272,6 +289,11 @@ fn up_binds_only_complete_sync_blocks() {
     assert_eq!(machine.sync("south"), Value::Null);
     assert_eq!(machine.sync("east"), disabled);
     assert_eq!(machine.sync("west"), partial);
+    assert_eq!(
+        machine.sync("centre"),
+        switched_off,
+        "complete but disabled"
+    );
 }
 
 #[test]
@@ -289,7 +311,11 @@ fn up_is_idempotent_and_keeps_other_keys() {
     assert_ok(&machine.reconcile(), "the first reconcile");
     assert_ok(&machine.reconcile(), "the second reconcile");
 
-    assert_eq!(machine.registry_bytes(), first, "a bound registry is left alone");
+    assert_eq!(
+        machine.registry_bytes(),
+        first,
+        "a bound registry is left alone"
+    );
     let north = machine.sync("north");
     assert_eq!(north["debounce_ms"], 200);
     assert_eq!(north["max_size"], "100M");
@@ -307,7 +333,11 @@ fn up_adds_the_store_exclude_exactly_once() {
             NORTH,
             Some(complete(BUCKET, &json!({"exclude": [STORE_EXCLUDE]}))),
         ),
-        ("south", SOUTH, Some(complete("pinned", &json!({"protocol": 1})))),
+        (
+            "south",
+            SOUTH,
+            Some(complete("pinned", &json!({"protocol": 1}))),
+        ),
     ]);
 
     assert_ok(&machine.upgrade(), "the upgrade");
@@ -327,12 +357,23 @@ fn up_adds_the_store_exclude_exactly_once() {
 #[test]
 fn up_leaves_an_explicit_protocol_alone() {
     let machine = Machine::new(&[
-        ("north", NORTH, Some(complete(BUCKET, &json!({"protocol": 1})))),
-        ("south", SOUTH, Some(complete("future", &json!({"protocol": 3})))),
+        (
+            "north",
+            NORTH,
+            Some(complete(BUCKET, &json!({"protocol": 1}))),
+        ),
+        (
+            "south",
+            SOUTH,
+            Some(complete("future", &json!({"protocol": 3}))),
+        ),
         (
             "east",
             EAST,
-            Some(complete("bound", &json!({"protocol": 2, "v2_path": "store"}))),
+            Some(complete(
+                "bound",
+                &json!({"protocol": 2, "v2_path": "store"}),
+            )),
         ),
     ]);
 
@@ -397,10 +438,8 @@ fn down_restores_the_saved_manifest() {
     );
     let calls = machine.calls();
     assert!(
-        calls
-            .iter()
-            .any(|call| call.starts_with("copyto ")
-                && call.contains("BRAIN:fixture/.config/workspace.json")),
+        calls.iter().any(|call| call.starts_with("copyto ")
+            && call.contains("BRAIN:fixture/.config/workspace.json")),
         "{calls:?}"
     );
     assert!(machine.sync("north").get("protocol").is_none());
@@ -431,6 +470,10 @@ fn down_makes_no_remote_write_when_nothing_was_saved() {
     ]);
     assert_ok(&machine.upgrade(), "the upgrade");
     machine.put("empty-store/brain-sync-v2/format.json", b"{}");
+    machine.put(
+        "no-store/.config/workspace.json",
+        &manifest(NORTH, "0.105.0"),
+    );
 
     let output = machine.downgrade(&[]);
 
@@ -486,4 +529,125 @@ fn down_refuses_a_saved_manifest_of_another_workspace() {
     assert!(!output.status.success(), "the downgrade must refuse");
     assert_eq!(machine.get("fixture/.config/workspace.json"), raised);
     assert_eq!(machine.sync("north")["protocol"], 2);
+}
+
+/// A block bound by hand or by setup: `protocol` 2 with its store path.
+fn bound(bucket: &str, extra: &Value) -> Value {
+    let mut block = complete(bucket, &json!({"protocol": 2, "v2_path": "brain-sync-v2"}));
+    for (key, value) in extra.as_object().expect("an object") {
+        block[key] = value.clone();
+    }
+    block
+}
+
+#[test]
+fn down_restores_the_manifest_of_a_disabled_workspace() {
+    let machine = Machine::new(&[(
+        "north",
+        NORTH,
+        Some(bound(BUCKET, &json!({"enabled": false}))),
+    )]);
+    let original = manifest(NORTH, "0.105.0");
+    machine.put("fixture/brain-sync-v2/legacy-manifest.json", &original);
+    machine.put(
+        "fixture/.config/workspace.json",
+        &manifest(NORTH, env!("CARGO_PKG_VERSION")),
+    );
+
+    assert_ok(&machine.downgrade(&[]), "the downgrade");
+
+    assert_eq!(machine.get("fixture/.config/workspace.json"), original);
+    let north = machine.sync("north");
+    assert!(north.get("protocol").is_none(), "{north}");
+    assert_eq!(north["enabled"], false);
+}
+
+#[test]
+fn down_refuses_a_bound_block_without_credentials() {
+    let block = json!({"enabled": true, "b2_bucket": BUCKET, "protocol": 2});
+    let machine = Machine::new(&[("north", NORTH, Some(block.clone()))]);
+
+    let output = machine.downgrade(&[]);
+
+    assert!(!output.status.success(), "the downgrade must refuse");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("north"), "{stderr}");
+    assert!(stderr.contains("credentials"), "{stderr}");
+    assert_eq!(machine.sync("north"), block, "nothing changed");
+}
+
+#[test]
+fn down_restores_the_copy_kept_in_the_state_directory() {
+    let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    let original = manifest(NORTH, "0.105.0");
+    std::fs::create_dir_all(machine.state("north")).expect("the state directory");
+    std::fs::write(
+        machine.state("north").join("legacy-manifest.json"),
+        &original,
+    )
+    .expect("the kept copy");
+    machine.put("fixture/brain-sync-v2/format.json", b"{}");
+    machine.put(
+        "fixture/.config/workspace.json",
+        &manifest(NORTH, env!("CARGO_PKG_VERSION")),
+    );
+
+    assert_ok(&machine.downgrade(&[]), "the downgrade");
+
+    assert_eq!(machine.get("fixture/.config/workspace.json"), original);
+    assert!(machine.sync("north").get("protocol").is_none());
+}
+
+#[test]
+fn down_refuses_a_raised_remote_manifest_with_no_saved_copy() {
+    let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    let raised = manifest(NORTH, env!("CARGO_PKG_VERSION"));
+    machine.put("fixture/.config/workspace.json", &raised);
+
+    let output = machine.downgrade(&[]);
+
+    assert!(!output.status.success(), "the downgrade must refuse");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("north"), "{stderr}");
+    assert!(stderr.contains("no saved copy"), "{stderr}");
+    assert_eq!(machine.get("fixture/.config/workspace.json"), raised);
+    assert_eq!(machine.sync("north")["protocol"], 2);
+}
+
+#[test]
+fn a_failed_write_keeps_its_workspace_bound_and_names_the_ones_returned() {
+    let machine = Machine::new(&[
+        ("north", NORTH, Some(complete("alpha-bucket", &json!({})))),
+        ("south", SOUTH, Some(complete("beta-bucket", &json!({})))),
+    ]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    for (bucket, id) in [("alpha-bucket", NORTH), ("beta-bucket", SOUTH)] {
+        machine.put(
+            &format!("{bucket}/brain-sync-v2/legacy-manifest.json"),
+            &manifest(id, "0.105.0"),
+        );
+        machine.put(
+            &format!("{bucket}/.config/workspace.json"),
+            &manifest(id, env!("CARGO_PKG_VERSION")),
+        );
+    }
+
+    let output = machine.downgrade(&[("FAKE_RCLONE_REFUSE_WRITE", "beta-bucket")]);
+
+    assert!(!output.status.success(), "the downgrade must fail");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("south stays on the new sync engine"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("already returned: north"), "{stderr}");
+    assert!(!stderr.contains("Nothing was changed"), "{stderr}");
+    assert!(machine.sync("north").get("protocol").is_none());
+    assert_eq!(
+        machine.get("alpha-bucket/.config/workspace.json"),
+        manifest(NORTH, "0.105.0")
+    );
+    assert_eq!(machine.sync("south")["protocol"], 2);
 }

@@ -627,14 +627,18 @@ bootstrap upgrades it. `SYNC_ENGINE_VERSION` (`"0.112.0"`) is the version the
 next unit's genesis raises the legacy remote manifest's minimum to. Its `down`
 stops each bound workspace's runner, then reads every bound workspace's saved
 manifest (`sync_engine/restore.rs`) before it writes any: the store's
-`legacy-manifest.json`, compared with the legacy root's
-`.config/workspace.json` and written back with `rclone copyto --ignore-times`
-and a read-back only when they differ. Absence is concluded only from a
-listing that succeeded; any unreachable remote fails the downgrade with
-nothing changed. A saved copy that is invalid or names another workspace is
-refused. Only after every remote write does one registry transaction remove
-`protocol` and `v2_path`; the store's exclude and the local `sync-v2` state
-stay. A bound block too incomplete to reach its remote is only unbound.
+`legacy-manifest.json`, or else the copy genesis keeps at
+`<sync-v2>/legacy-manifest.json`, compared with the legacy root's
+`.config/workspace.json`. Absence is concluded only from a listing that
+succeeded. A read failure, a saved copy that is invalid or names another
+workspace, a bound block without a bucket or credentials (a disabled one with
+them is restored like any other), and a remote manifest raised to
+`SYNC_ENGINE_VERSION` with no saved copy all fail the downgrade with nothing
+changed. Then each workspace in turn gets its copy written back (`rclone
+copyto --ignore-times` and a read-back, only when it differs) and its own
+registry transaction removing `protocol` and `v2_path`, so a later failure
+leaves that workspace bound and names the ones already returned. The store's
+exclude and the local `sync-v2` state stay.
 `run_installer` and the skills refresh route first stop the runner of every
 registered workspace that has a `sync-v2` state directory
 (`sync::v2::client::stop_all_at`), then take the exclusive invocation guard:
@@ -1833,9 +1837,9 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   `stop_runner` and read-only `status`. `runner_alive_at` and `stop_all_at`
   take a state directory, for callers outside `src/sync/` with no workspace
   context: `stop_all_at` stops the runner and any that took its place until
-  none holds the election lock, and waits (bounded) for each stopped
-  runner's process to end, since a runner lets go of the election lock
-  before it exits and the installer next needs the invocation lock that
+  none holds the election lock, and waits for each stopped runner's process
+  to end, failing at its deadline, since a runner lets go of the election
+  lock before it exits and the installer next needs the invocation lock that
   process still holds (C9). `follow` does not give up on a
   request for want of a runner while the runner process it started is still
   alive: a runner goes through Brain's whole start-up (migrations included)

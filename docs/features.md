@@ -1338,8 +1338,9 @@ workspace on the legacy engine by hand (it still gains the exclude).
 Downgrading Brain below 0.112.0 reverses the binding: the installer stops each
 runner, writes the legacy workspace manifest saved in the store back to the
 bucket, and removes `protocol` and `v2_path`; the exclude and the local
-engine state stay. The downgrade needs the network for that manifest and
-changes nothing when the remote cannot be reached. Upgrades and downgrades
+engine state stay. The downgrade needs the network for that manifest: a
+remote it cannot read changes nothing, and if a write fails part way the
+message names the workspaces already returned, so run it again to finish. Upgrades and downgrades
 apply to every Mac together: a Mac on v2 and a Mac on the legacy engine share
 no data path.
 
