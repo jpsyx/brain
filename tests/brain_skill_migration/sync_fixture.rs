@@ -23,7 +23,9 @@ impl Transfer {
         );
         let registry_path = fixture.home.join(".config/brain/env.json");
         let mut registry = read_json(&registry_path);
-        registry["workspaces"]["alpha"]["env"]["sync"] = json!({"enabled":true,"b2_bucket":"fixture","b2_path":"","b2_key_id":"fixture","b2_app_key":"fixture","watch":false});
+        // `protocol` 1 keeps this fixture on the legacy engine: from 0.112.0
+        // the startup migration binds an unpinned complete block to v2.
+        registry["workspaces"]["alpha"]["env"]["sync"] = json!({"enabled":true,"b2_bucket":"fixture","b2_path":"","b2_key_id":"fixture","b2_app_key":"fixture","watch":false,"protocol":1});
         write_json(&registry_path, &registry);
         let remote = fixture.temp.path().join("remote");
         std::fs::create_dir_all(remote.join(".config/extensions")).unwrap();

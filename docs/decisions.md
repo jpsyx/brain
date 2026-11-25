@@ -6806,3 +6806,35 @@ tables carry no cells, and the counters and schema document are not synced
 (C4), so task commands work on a joining machine immediately. Other per-command
 writers into the root (the portable access mode, the managed `AGENTS.md`) are
 not seeding and are not covered by this rule.
+
+## One owner cuts over, with rollback, and no mixed-version operation
+
+The move to the new sync engine is not run Mac by Mac with the two engines
+syncing side by side. The legacy engine compares listings of the whole
+bucket, and the new one writes a content-addressed store inside that bucket;
+nothing reconciles one with the other, so a Mac on each would each miss the
+other's edits. Instead the owner upgrades every Mac, and the upgrade itself
+does the binding (plan unit M6.1, design 5): a startup migration, offline and
+idempotent, sets `protocol` 2 on each complete legacy `sync` block, and the
+runner does the heavy work as ordinary background sync. Genesis raises the
+legacy remote manifest's minimum Brain version to `SYNC_ENGINE_VERSION` before
+it writes anything under the store's prefix, so a Mac still on an older Brain
+refuses to sync rather than mixing engines, and every block keeps the store's
+`/<v2_path>/**` excluded, so a legacy sync by any version never downloads the
+store as files.
+
+Rollback is the same act in reverse, and also applies to every Mac together.
+`down` puts back the manifest genesis saved, removes the binding, and keeps
+the exclude and the local engine state. The legacy files, listings and
+baselines were never touched, so the older binary resumes where it stopped and
+sees edits made under v2 as ordinary local changes. `down` needs the network
+for that manifest and reads every bound workspace's remote before it writes
+any, so an unreachable remote leaves the whole machine as it was instead of
+half rolled back. A `protocol` key of any value is the user's choice and
+stays, which makes `"protocol": 1` the hand-set way to keep one workspace on
+the legacy engine.
+
+The installer stops each runner before it takes its exclusive guard
+(clarification C9). A runner outlives the TUI by up to a minute and holds the
+shared invocation lock like any Brain process, so without this every install
+would be refused while one lived.

@@ -2474,7 +2474,7 @@ does nothing, with no watcher thread or startup sync).
 | `max_delete_percent` | `u8` | `50` | Bisync safety guard: the max percent of files a sync run may delete before aborting. |
 | `exclude` | `Vec<String>` | `[]` | Extra rclone exclude patterns, appended to the built-in excludes (e.g. `"**/test-data/**"`). |
 | `max_size` | `String` | `""` | Skip files larger than this rclone size string (e.g. `"100M"`); empty means no cap. |
-| `protocol` | `Option<u32>` | absent | The engine binding: `2` routes the workspace to the v2 engine (`sync::v2::Protocol::of` is `V2`); absent or any other number is the legacy engine. |
+| `protocol` | `Option<u32>` | absent | The engine binding: `2` routes the workspace to the v2 engine (`sync::v2::Protocol::of` is `V2`); absent or any other number is the legacy engine. From 0.112.0 the startup migration sets `2` on every enabled and complete block that has no `protocol` key and never changes an existing one (`sync::v2::binding::bind_ready`); a downgrade removes it again (`unbind`). |
 | `v2_path` | `Option<String>` | absent | The v2 store's prefix inside the remote root; absent or empty is `brain-sync-v2`. |
 
 Two derived predicates:

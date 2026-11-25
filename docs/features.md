@@ -1326,6 +1326,23 @@ per machine you want to join it.
 Once these five steps check out, the machine is fully onboarded: sync runs
 itself from here via the triggers in the previous section.
 
+**A machine already syncing with the legacy engine** needs no step at all.
+Installing Brain 0.112.0 or later binds every workspace whose `sync` block is
+enabled and complete to the v2 engine on the next command, offline: it adds
+`"protocol": 2` and `v2_path`, and the store's `/<v2_path>/**` to `exclude`.
+The workspace's runner then builds the store from the legacy bucket, or joins
+the one another Mac built, as ordinary background sync work. Sync both Macs
+with the legacy engine before upgrading, so the join finds no differences. A
+block that already has a `protocol` key keeps it, so `"protocol": 1` keeps a
+workspace on the legacy engine by hand (it still gains the exclude).
+Downgrading Brain below 0.112.0 reverses the binding: the installer stops each
+runner, writes the legacy workspace manifest saved in the store back to the
+bucket, and removes `protocol` and `v2_path`; the exclude and the local
+engine state stay. The downgrade needs the network for that manifest and
+changes nothing when the remote cannot be reached. Upgrades and downgrades
+apply to every Mac together: a Mac on v2 and a Mac on the legacy engine share
+no data path.
+
 **Optional: syncing your own env.json.** `brain` itself doesn't care how
 `~/.config/brain/env.json` gets onto a machine — it just reads a standard XDG
 config file. If you want to skip re-running `brain sync setup` by hand on
@@ -1336,7 +1353,8 @@ machines. This is entirely optional and outside brain's own sync mechanism.
 #### Under protocol 2 (the v2 engine)
 
 A workspace whose `sync` block says `"protocol": 2` (see
-[config.md](config.md)) syncs through a background runner per workspace
+[config.md](config.md); setup and, from 0.112.0, the startup migration bind
+it) syncs through a background runner per workspace
 (see [sync-engine.md](sync-engine.md)). `brain sync` never becomes that
 runner: it records a request, starts a detached runner when none is alive,
 and follows the request.

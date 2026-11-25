@@ -477,9 +477,9 @@ under construction: it knows files, tables and a remote object store, and
 nothing about tasks, the TUI, workspaces or Brain's configuration types.
 `brain` depends on it by path (see "Dependencies") and teaches it Brain's own
 stores through `src/sync/v2/` (see "`sync/v2/`"). Only a workspace whose
-`sync` block says `"protocol": 2` runs the engine; until the M6 migration binds
-one, that happens only in tests. See [sync-engine.md](sync-engine.md) for its
-boundary and test commands.
+`sync` block says `"protocol": 2` runs the engine; from 0.112.0 the startup
+migration binds every complete legacy block (see "`startup_migration/`"). See
+[sync-engine.md](sync-engine.md) for its boundary and test commands.
 
 ### `main.rs`
 The binary entry point is intentionally thin: parse, context-free help/version
@@ -617,6 +617,29 @@ directory there would invent the empty workspace root resolution refuses to
 invent. Its down operation removes the in-basket only when it is empty; an
 older binary ignores a directory it does not know about, which beats deleting
 the user’s captured material to make a rollback tidy.
+The 0.112.0 sync engine migration (`startup_migration/sync_engine.rs`, plan
+unit M6.1, design 5) binds workspaces to the new sync engine. Its `up` runs on
+every invocation, offline: it reads the registry without the lock and takes
+the registry transaction only when a block changes, applying
+`sync::v2::binding::bind_ready` to every record. An absent, damaged or
+older-schema registry is skipped, so a later invocation binds after
+bootstrap upgrades it. `SYNC_ENGINE_VERSION` (`"0.112.0"`) is the version the
+next unit's genesis raises the legacy remote manifest's minimum to. Its `down`
+stops each bound workspace's runner, then reads every bound workspace's saved
+manifest (`sync_engine/restore.rs`) before it writes any: the store's
+`legacy-manifest.json`, compared with the legacy root's
+`.config/workspace.json` and written back with `rclone copyto --ignore-times`
+and a read-back only when they differ. Absence is concluded only from a
+listing that succeeded; any unreachable remote fails the downgrade with
+nothing changed. A saved copy that is invalid or names another workspace is
+refused. Only after every remote write does one registry transaction remove
+`protocol` and `v2_path`; the store's exclude and the local `sync-v2` state
+stay. A bound block too incomplete to reach its remote is only unbound.
+`run_installer` and the skills refresh route first stop the runner of every
+registered workspace that has a `sync-v2` state directory
+(`sync::v2::client::stop_all_at`), then take the exclusive invocation guard:
+a runner holds the shared invocation lock like any Brain process, so an
+install would otherwise be refused while one lives (C9).
 The version stamp lives at
 `$XDG_CONFIG_HOME/brain/migrations/version` (falling back to
 `~/.config/brain/migrations/version`). Help and version exit before this module.
@@ -1785,9 +1808,18 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   directory as `/<dir>/**`, then the user's `exclude`), `max_size` parsed
   the legacy way, and an 8 MiB large-file threshold.
 - `remote.rs` builds the rclone daemon's `DaemonSpec` on
-  `sync::remote::build_remote`: the store lives at `<remote>/<v2_path>`
-  (`BRAINCRYPT:<v2_path>` under crypt), `v2_path` defaulting to
-  `brain-sync-v2`, and the legacy root is kept for M6.
+  `sync::remote::build_remote`: `roots` gives the store's root,
+  `<remote>/<v2_path>` (`BRAINCRYPT:<v2_path>` under crypt), `v2_path`
+  defaulting to `brain-sync-v2`, and the legacy root beside it; `join` names a
+  key inside either. The migration's downgrade reads the store's
+  `legacy-manifest.json` and writes the legacy root's `.config/workspace.json`
+  through the same roots.
+- `binding.rs` is the pure rule for the `sync` block keys that bind a
+  workspace: `bind` (setup's: `protocol` 2, `v2_path` kept or defaulted, the
+  store's `/<v2_path>/**` in `exclude` once), `bind_ready` (the startup
+  migration's: a complete block with no `protocol` key is bound, any complete
+  block gains the exclude, an explicit `protocol` of any value stays), and
+  `unbind` (the downgrade's: `protocol` and `v2_path` go, the exclude stays).
 - `client.rs` is what any Brain process does to the runner. `submit`
   records a durable request in the ledger, then starts a runner when none is
   alive (or the live one marked itself exiting), with the recipe of
@@ -1798,7 +1830,13 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   (the runner's own wait for an exiting predecessor) does not start another,
   so one command that submits twice starts one runner.
   `follow`, `stop` and `status` wrap the engine's `wait_starting`,
-  `stop_runner` and read-only `status`. `follow` does not give up on a
+  `stop_runner` and read-only `status`. `runner_alive_at` and `stop_all_at`
+  take a state directory, for callers outside `src/sync/` with no workspace
+  context: `stop_all_at` stops the runner and any that took its place until
+  none holds the election lock, and waits (bounded) for each stopped
+  runner's process to end, since a runner lets go of the election lock
+  before it exits and the installer next needs the invocation lock that
+  process still holds (C9). `follow` does not give up on a
   request for want of a runner while the runner process it started is still
   alive: a runner goes through Brain's whole start-up (migrations included)
   before it takes the lock, which can take longer than the engine's 5 s

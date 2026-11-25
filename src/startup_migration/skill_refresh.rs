@@ -20,6 +20,8 @@ use target::{Profile, Target};
 /// Refresh every available registered workspace with the actual target's output.
 /// This route deliberately runs before ordinary startup or selected bootstrap.
 pub fn refresh_workspace_skills(args: &RefreshWorkspaceSkillsArgs) -> Result<()> {
+    // A sync runner holds the shared invocation lock like any Brain process.
+    super::sync_engine::stop_runners(&super::home_dir()?)?;
     let installation = super::invocation::Guard::exclusive()?;
     let target = Target::validate(args)?;
     let replacement = replacement::Replacement::prepare(args, &target)?;

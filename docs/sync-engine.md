@@ -1534,6 +1534,28 @@ step reported and each quiescence round:
 SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture
 ```
 
+## Migration
+
+Plan milestone M6, design 5. A Mac moves to the engine by installing Brain
+0.112.0 (`SYNC_ENGINE_VERSION`) or later; nothing is run by hand.
+
+### Binding (M6.1)
+
+`src/startup_migration/sync_engine.rs` is an ordinary startup migration with
+`up` and `down`, and `src/sync/v2/binding.rs` holds its pure rules.
+
+| Step | What happens |
+| --- | --- |
+| `up`, every invocation | Each enabled and complete `sync` block gains `/<v2_path>/**` in `exclude` once. One with no `protocol` key also gains `protocol` 2 and `v2_path` (`brain-sync-v2` unless set). A `protocol` of any value stays, so `1` pins the legacy engine. Offline; the registry lock is taken only when a block changes. |
+| Next runner | Genesis or join, as ordinary runner work (M6.2, M6.3). |
+| `down`, a downgrade below 0.112.0 | Stops each bound workspace's runner; reads `<store>/legacy-manifest.json` and, when the legacy root's `.config/workspace.json` differs, writes it back (`copyto --ignore-times`, then a read-back); then removes `protocol` and `v2_path`. Every remote read and write happens before the registry changes. The exclude and `<cache>/sync-v2/` stay. |
+| Installer | `brain __migrate` and the skills refresh route stop every runner that has a `sync-v2` state directory before they take the exclusive invocation guard (C9). |
+
+`down` concludes that nothing was saved only from a store listing that
+succeeded (rclone exit 0 without the file, or 3/4 for a missing directory or
+file). Anything else, including a saved copy that is invalid or names another
+workspace, fails the downgrade for every workspace with nothing changed.
+
 ## Running the tests
 
 | Purpose | Command |

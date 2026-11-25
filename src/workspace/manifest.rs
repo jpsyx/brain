@@ -34,6 +34,34 @@ impl WorkspaceManifest {
         }
     }
 
+    /// A copy whose minimum compatible Brain version is `minimum`, which must
+    /// be an exact `major.minor.patch` no lower than the current minimum.
+    /// Nothing is persisted.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidMinimumBrainVersion` when `minimum` is malformed or lower.
+    pub fn with_minimum_brain_version(&self, minimum: &str) -> Result<Self, ManifestError> {
+        let invalid = || ManifestError::InvalidMinimumBrainVersion {
+            value: minimum.to_owned(),
+        };
+        let proposed = parse_version(minimum).ok_or_else(invalid)?;
+        if format!("{}.{}.{}", proposed.0, proposed.1, proposed.2) != minimum {
+            return Err(invalid());
+        }
+        let existing = parse_version(&self.minimum_brain_version).ok_or_else(|| {
+            ManifestError::InvalidMinimumBrainVersion {
+                value: self.minimum_brain_version.clone(),
+            }
+        })?;
+        if proposed < existing {
+            return Err(invalid());
+        }
+        let mut candidate = self.clone();
+        minimum.clone_into(&mut candidate.minimum_brain_version);
+        Ok(candidate)
+    }
+
     /// Parse and validate manifest bytes against one Brain version.
     pub fn parse(bytes: &[u8], brain_version: &str) -> Result<Self, ManifestError> {
         let manifest: Self =
@@ -259,6 +287,45 @@ mod tests {
             .create_new(true)
             .open(path)
             .unwrap()
+    }
+
+    /// Plan unit M6.1: genesis raises the legacy remote manifest's minimum so
+    /// a Mac still on an older Brain refuses to sync instead of mixing engines.
+    #[test]
+    fn raising_the_minimum_refuses_an_older_version() {
+        use crate::sync::identity::{RemoteIdentityDecision, check_remote_manifest_identity};
+        use crate::workspace::ManifestError;
+
+        let raised_to = crate::startup_migration::SYNC_ENGINE_VERSION;
+        let original = WorkspaceManifest::parse(
+            br#"{"schema_version":1,"workspace_id":"8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b","receiver_ingress_id":"4f2b9d3e-7a1c-4e5f-8b6d-2c3a4b5c6d7e","minimum_brain_version":"0.105.0"}"#,
+            "0.105.0",
+        )
+        .unwrap();
+
+        let raised = original.with_minimum_brain_version(raised_to).unwrap();
+
+        assert_eq!(raised.minimum_brain_version(), raised_to);
+        assert_eq!(raised.workspace_id(), original.workspace_id());
+        assert_eq!(raised.receiver_ingress_id(), original.receiver_ingress_id());
+        assert_eq!(original.minimum_brain_version(), "0.105.0", "a copy");
+        let bytes = serde_json::to_vec_pretty(&raised).unwrap();
+        assert!(matches!(
+            check_remote_manifest_identity(raised.workspace_id(), Some(&bytes), false, "0.111.19"),
+            RemoteIdentityDecision::RefuseInvalidManifest {
+                error: ManifestError::IncompatibleBrainVersion { .. }
+            }
+        ));
+        assert_eq!(
+            check_remote_manifest_identity(raised.workspace_id(), Some(&bytes), false, raised_to),
+            RemoteIdentityDecision::Proceed
+        );
+        assert!(
+            raised.with_minimum_brain_version("0.105.0").is_err(),
+            "never lowers"
+        );
+        assert!(raised.with_minimum_brain_version("v0.200").is_err());
+        assert!(raised.with_minimum_brain_version("0.200.00").is_err());
     }
 
     #[test]

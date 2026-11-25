@@ -22,6 +22,9 @@ mod initialize;
 #[path = "sync_engine/load.rs"]
 mod load;
 
+#[path = "sync_engine/migration.rs"]
+mod migration;
+
 #[path = "sync_engine/never_blocks.rs"]
 mod never_blocks;
 

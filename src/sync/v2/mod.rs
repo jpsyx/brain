@@ -8,6 +8,7 @@
 //! `"protocol": 2` syncs through this module, every other one through the
 //! legacy engine.
 
+pub mod binding;
 pub mod client;
 pub mod command;
 pub mod config;

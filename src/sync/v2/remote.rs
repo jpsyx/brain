@@ -9,10 +9,54 @@ use std::path::{Path, PathBuf};
 use brain_sync::remote::daemon::DaemonSpec;
 
 use crate::sync::config::SyncConfig;
-use crate::sync::remote::build_remote;
+use crate::sync::remote::{Remote, build_remote};
 
 /// The store's prefix when the `sync` block names none.
 pub const DEFAULT_V2_PATH: &str = "brain-sync-v2";
+
+/// The key, in the store, of the legacy workspace manifest genesis saved
+/// before it raised that manifest's minimum version (plan milestone M6).
+pub const LEGACY_MANIFEST: &str = "legacy-manifest.json";
+
+/// The legacy tree's portable workspace manifest, relative to its root.
+pub const WORKSPACE_MANIFEST: &str = ".config/workspace.json";
+
+/// A workspace's rclone remote and the two roots inside it.
+pub struct Roots {
+    /// The remote's `RCLONE_CONFIG_*` variables and legacy root argument.
+    pub remote: Remote,
+    /// The v2 store's root, for example `BRAIN:bucket/path/brain-sync-v2`.
+    pub store: String,
+    /// The legacy tree's root, for example `BRAIN:bucket/path`.
+    pub legacy: String,
+}
+
+/// Where `sync`'s store and legacy tree live.
+#[must_use]
+pub fn roots(sync: &SyncConfig) -> Roots {
+    let remote = build_remote(sync);
+    let path = v2_path(sync);
+    let (store, legacy) = if sync.crypt_enabled() {
+        (format!("BRAINCRYPT:{path}"), "BRAINCRYPT:".to_owned())
+    } else {
+        (format!("{}/{path}", remote.arg), remote.arg.clone())
+    };
+    Roots {
+        remote,
+        store,
+        legacy,
+    }
+}
+
+/// `key` inside the rclone root `fs`.
+#[must_use]
+pub fn join(fs: &str, key: &str) -> String {
+    if fs.ends_with(':') {
+        format!("{fs}{key}")
+    } else {
+        format!("{fs}/{key}")
+    }
+}
 
 /// The store's prefix inside the remote root, without slashes at its ends.
 #[must_use]
@@ -29,18 +73,16 @@ pub fn v2_path(sync: &SyncConfig) -> String {
 /// `state_dir`. The credentials stay in `env`, for the daemon only.
 #[must_use]
 pub fn daemon_spec(sync: &SyncConfig, state_dir: &Path, rclone: PathBuf) -> DaemonSpec {
-    let remote = build_remote(sync);
-    let path = v2_path(sync);
-    let (fs, legacy_fs) = if sync.crypt_enabled() {
-        (format!("BRAINCRYPT:{path}"), "BRAINCRYPT:".to_owned())
-    } else {
-        (format!("{}/{path}", remote.arg), remote.arg)
-    };
+    let Roots {
+        remote,
+        store,
+        legacy,
+    } = roots(sync);
     DaemonSpec {
         rclone,
         env: remote.env,
-        fs,
-        legacy_fs: Some(legacy_fs),
+        fs: store,
+        legacy_fs: Some(legacy),
         state_dir: state_dir.to_path_buf(),
     }
 }
@@ -80,6 +122,21 @@ mod tests {
         assert_eq!(spec.legacy_fs.as_deref(), Some("BRAINCRYPT:"));
         assert_eq!(spec.env, build_remote(&crypt).env);
         assert!(!spec.fs.contains("secret"));
+    }
+
+    #[test]
+    fn keys_join_a_root_with_or_without_a_path() {
+        assert_eq!(join("BRAINCRYPT:", "a/b.json"), "BRAINCRYPT:a/b.json");
+        assert_eq!(join("BRAIN:bucket", "a/b.json"), "BRAIN:bucket/a/b.json");
+        let crypt = roots(&sync(r#"{"b2_bucket":"bucket","crypt_password":"secret"}"#));
+        assert_eq!(
+            join(&crypt.store, LEGACY_MANIFEST),
+            "BRAINCRYPT:brain-sync-v2/legacy-manifest.json"
+        );
+        assert_eq!(
+            join(&crypt.legacy, WORKSPACE_MANIFEST),
+            "BRAINCRYPT:.config/workspace.json"
+        );
     }
 
     #[test]

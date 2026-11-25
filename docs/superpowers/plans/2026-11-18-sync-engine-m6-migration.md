@@ -37,7 +37,7 @@ M6.1's commit bumps the minor version. That version is `SYNC_ENGINE_VERSION`.
 
   If step 2 cannot reach the remote, `down` fails with a message that the downgrade needs the network to restore the remote workspace manifest, and changes nothing for that workspace. The local v2 state directory is kept.
 - **Installer.** `run_installer`, and the skills refresh route, first stop the runner of every registered workspace that has a `sync-v2` state directory, then take `invocation::Guard::exclusive()`. A runner holds the shared invocation lock like every ordinary process, so without this an install would be refused.
-- `WorkspaceManifest` gains `with_minimum_brain_version(&self, version: &str) -> Self` and an accessor. Validation is unchanged.
+- `WorkspaceManifest` gains `with_minimum_brain_version(&self, version: &str) -> Result<Self, ManifestError>` (as ported: refuses a malformed version and one lower than the current minimum) and an accessor. Validation is unchanged.
 
 **Tests:**
 

@@ -20,6 +20,7 @@ mod receiver_session_registration;
 mod receiver_unavailable_notice;
 mod setup;
 mod skill_refresh;
+mod sync_engine;
 mod task_deletion_skills;
 mod version;
 pub use skill_refresh::refresh_workspace_skills;
@@ -48,6 +49,10 @@ const PI_FRONTEND_VERSION: Version = Version::new(0, 91, 0);
 const CAPTURE_DIRECTORY_VERSION: Version = Version::new(0, 94, 0);
 const TASK_DELETION_SKILLS_VERSION: Version = Version::new(0, 102, 25);
 const BRAIN_SKILLS_VERSION: Version = Version::new(0, 106, 0);
+const SYNC_ENGINE: Version = Version::new(0, 112, 0);
+/// The first Brain that binds workspaces to the new sync engine (plan unit
+/// M6.1). Genesis raises the legacy remote manifest's minimum to it.
+pub const SYNC_ENGINE_VERSION: &str = "0.112.0";
 const PRE_MIGRATION_VERSION: Version = Version::new(0, 70, 0);
 
 struct Migration {
@@ -56,7 +61,7 @@ struct Migration {
     down: fn(&Path) -> Result<()>,
 }
 
-const MIGRATIONS: [Migration; 17] = [
+const MIGRATIONS: [Migration; 18] = [
     Migration {
         introduced: LIFECYCLE_VERSION,
         up: lifecycle::up,
@@ -142,6 +147,11 @@ const MIGRATIONS: [Migration; 17] = [
         up: brain_skills::up,
         down: brain_skills::down,
     },
+    Migration {
+        introduced: SYNC_ENGINE,
+        up: sync_engine::up,
+        down: sync_engine::down,
+    },
 ];
 
 /// Reconcile every migration owned by this binary before ordinary dispatch.
@@ -221,6 +231,7 @@ pub fn run_installer(args: &crate::cli::InternalMigrationArgs) -> Result<()> {
             || args.installer_refresh_protocol == Some(1),
         "this historical installer cannot complete the required skill refresh; use /path/to/current/install.sh --target-source /path/to/target-source"
     );
+    sync_engine::stop_runners(&home_dir()?)?;
     let _installation = invocation::Guard::exclusive()?;
     run_explicit(&args.from_version, &args.to_version)
 }
@@ -373,6 +384,18 @@ fn write_state(path: &Path, version: Version) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sync_engine_version_is_its_migration_boundary() {
+        assert_eq!(Version::parse(SYNC_ENGINE_VERSION).unwrap(), SYNC_ENGINE);
+        let before = Version::new(0, 111, 19);
+        let up = MIGRATIONS
+            .iter()
+            .filter(|migration| runs_on_upgrade(migration.introduced, before, SYNC_ENGINE))
+            .map(|migration| migration.introduced)
+            .collect::<Vec<_>>();
+        assert_eq!(up, vec![SYNC_ENGINE]);
+    }
 
     #[test]
     fn cleanup_fence_boundary_is_exactly_adjacent_to_0847() {

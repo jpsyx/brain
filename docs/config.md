@@ -567,8 +567,21 @@ Brain ignores them.
 `v2_path` to `brain-sync-v2` unless one is already set, and adds
 `/<v2_path>/**` to `exclude` once, so a legacy sync never treats the store as
 files. It merges its values into the existing block and keeps every key it
-does not own, unknown ones included. Until the automatic migration binds the
-other workspaces (plan milestone M6), nothing else sets `protocol`. Under
+does not own, unknown ones included.
+
+From 0.112.0 a startup migration binds the rest (plan unit M6.1). On every
+invocation, offline, each workspace whose block is enabled and complete
+(`enabled` true, `b2_bucket`, `b2_key_id`, `b2_app_key` and a `b2_path`
+string) gets `/<v2_path>/**` in `exclude` once, whatever its `protocol`, and
+one with no `protocol` key at all is bound the way setup binds it. A
+`protocol` key of any value is never changed, so `"protocol": 1` keeps a
+workspace on the legacy engine. A disabled or incomplete block is never
+touched. A downgrade below 0.112.0 stops each bound workspace's runner, writes
+the legacy workspace manifest saved in the store (`<v2_path>/legacy-manifest.json`)
+back to `.config/workspace.json` in the bucket unless it is already there, and
+removes `protocol` and `v2_path`; the exclude and `<workspace-cache>/sync-v2/`
+stay. That downgrade needs the network and changes nothing, on any workspace,
+when a remote cannot be reached. Under
 protocol 2 the engine also reads `watch`, `debounce_ms`,
 `max_delete_percent`, `exclude` and `max_size` from the same block. Its
 machine-local state lives in `<workspace-cache>/sync-v2/`.

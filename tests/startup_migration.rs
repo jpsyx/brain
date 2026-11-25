@@ -530,3 +530,9 @@ mod capture_directory {
 
     include!("startup_migration/capture_directory.rs");
 }
+
+mod sync_engine {
+    use super::*;
+
+    include!("startup_migration/sync_engine.rs");
+}

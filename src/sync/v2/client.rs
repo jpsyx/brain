@@ -171,6 +171,50 @@ pub fn stop(workspace: &WorkspaceContext, timeout: Duration) -> Result<()> {
     client::stop_runner(&state_dir(workspace), timeout)
 }
 
+/// True when a runner serves the state directory `state`. Read-only.
+///
+/// # Errors
+///
+/// When the lock cannot be probed.
+pub fn runner_alive_at(state: &Path) -> Result<bool> {
+    Ok(owner(state)?.is_some())
+}
+
+/// Stops the runner of the state directory `state`, and any runner that
+/// took its place, until none is alive or `timeout` passed (clarification
+/// C9: the installer must find no runner at all).
+///
+/// # Errors
+///
+/// When a runner is still alive after `timeout`.
+pub fn stop_all_at(state: &Path, timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    while let Some(runner) = owner(state)? {
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "the sync runner of {} did not stop",
+            state.display()
+        );
+        client::stop_runner(state, deadline.saturating_duration_since(Instant::now()))?;
+        // A runner lets go of the election lock before its process ends, and
+        // the installer next takes the invocation lock that process holds.
+        wait_gone(runner.pid, deadline, &process_alive);
+    }
+    Ok(())
+}
+
+/// Waits until process `pid` is gone or `deadline` passed. Returns whether
+/// it is gone.
+fn wait_gone(pid: u32, deadline: Instant, alive: &dyn Fn(u32) -> bool) -> bool {
+    while alive(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 /// `workspace`'s sync status. Read-only: starts nothing, creates nothing.
 ///
 /// # Errors
@@ -346,6 +390,27 @@ mod tests {
         assert!(runner_starting(&state, &|pid| pid == 4242));
         assert!(!runner_starting(&state, &|_| false), "its process is gone");
         assert!(!runner_starting(&home.path().join("other"), &|_| true));
+    }
+
+    #[test]
+    fn waiting_for_a_stopped_runner_ends_with_its_process_or_the_deadline() {
+        let polls = std::cell::Cell::new(0);
+        let alive = |pid: u32| {
+            assert_eq!(pid, 4242);
+            polls.set(polls.get() + 1);
+            polls.get() < 3
+        };
+        assert!(wait_gone(
+            4242,
+            Instant::now() + Duration::from_secs(30),
+            &alive
+        ));
+        assert_eq!(polls.get(), 3, "polled until the process was gone");
+
+        assert!(
+            !wait_gone(4242, Instant::now(), &|_| true),
+            "the deadline ends it"
+        );
     }
 
     #[test]

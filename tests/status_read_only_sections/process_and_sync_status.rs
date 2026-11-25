@@ -143,13 +143,17 @@ fn sync_status_reads_an_existing_wal_journal_without_mutating_it() {
     let mut registry: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&registry_path).expect("registry bytes"))
             .expect("registry JSON");
+    // A legacy workspace the startup migration leaves alone: pinned to
+    // protocol 1 and already excluding the store (plan unit M6.1).
     registry["workspaces"]["brain"]["env"]["sync"] = serde_json::json!({
         "enabled": true,
         "b2_bucket": "private-bucket",
         "b2_path": "",
         "b2_key_id": "private-key-id",
         "b2_app_key": "private-app-key",
-        "watch": false
+        "watch": false,
+        "protocol": 1,
+        "exclude": ["/brain-sync-v2/**"]
     });
     std::fs::write(
         &registry_path,

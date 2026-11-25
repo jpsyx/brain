@@ -10,7 +10,7 @@ use std::process::Output;
 use brain::workspace::{WorkspaceId, WorkspacePaths};
 
 use super::support::{
-    Mac, WORKSPACE, WORKSPACE_ID, World, assert_success, listing, object_path, remove_sync, status,
+    Mac, WORKSPACE, WORKSPACE_ID, World, assert_success, listing, object_path, set_sync, status,
     stderr, sync_block, write,
 };
 
@@ -47,6 +47,13 @@ pub fn setup(world: &World, mac: &Mac, extra: &[&str]) -> Output {
     first
 }
 
+/// Pins `mac` to the legacy engine. From 0.112.0 the startup migration binds
+/// a block with no `protocol` key, so `1` is what a legacy Mac looks like to
+/// setup.
+fn legacy(mac: &Mac) {
+    set_sync(mac, "protocol", serde_json::json!(1));
+}
+
 /// Creates the fixture's bucket: a real bucket exists before setup runs.
 pub fn empty_bucket(world: &World) {
     std::fs::create_dir_all(world.remote().join("fixture")).expect("the bucket");
@@ -70,7 +77,7 @@ fn setup_on_an_empty_remote_creates_the_store() {
     let Some(world) = World::new() else { return };
     empty_bucket(&world);
     let mac = world.mac("a");
-    remove_sync(&mac, "protocol");
+    legacy(&mac);
     write(&mac, "notes/plan.md", NOTE);
 
     let output = setup(&world, &mac, &[]);
@@ -97,7 +104,7 @@ fn setup_on_a_second_mac_joins_with_no_conflicts_and_no_downloads() {
     let a = world.mac("a");
     let b = world.mac("b");
     for mac in [&a, &b] {
-        remove_sync(mac, "protocol");
+        legacy(mac);
         write(mac, "notes/plan.md", NOTE);
         write(mac, "projects/home/README.md", b"# Home\n");
     }
@@ -150,7 +157,7 @@ fn setup_stops_a_live_runner_first() {
 fn setup_refuses_a_store_for_another_workspace() {
     let Some(world) = World::new() else { return };
     let mac = world.mac("a");
-    remove_sync(&mac, "protocol");
+    legacy(&mac);
     std::fs::create_dir_all(world.store()).expect("the store");
     std::fs::write(
         world.store().join("format.json"),
@@ -167,8 +174,8 @@ fn setup_refuses_a_store_for_another_workspace() {
     assert!(text.contains(OTHER_WORKSPACE_ID), "{text}");
     assert!(text.contains(WORKSPACE_ID), "{text}");
     let block = sync_block(&mac);
-    assert!(
-        block.get("protocol").is_none(),
+    assert_eq!(
+        block["protocol"], 1,
         "a refused setup leaves the block as it was"
     );
     assert_eq!(
