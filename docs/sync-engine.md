@@ -272,7 +272,7 @@ and closes, so no chunked decoding is needed.
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while it runs | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 `job not found` is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 `job not found` is `NotFound` |
 | `generation` | `job/list` | `executeId`, which changes when the daemon restarts |
-| `list_legacy` (M6.2) | `operations/list`, `_async: true`, then `job/status` until it ends | `fs` the legacy root, `opt` as `list` with `recurse: true`, and `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root, so its objects are never walked. The call polls the job every 100 ms for up to 10 minutes and reads `output.list`: rclone answers a listing only once it has walked the whole tree, which on a large bucket outlasts one call's 30 s read timeout. A failed listing whose error says `directory not found` is empty. |
+| `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; then, once `job` reports it `Done`, `job/status` | `fs` the legacy root, `opt` as `list` with `recurse: true`, and `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root, so its objects are never walked. A job, because rclone answers a listing only once it has walked the whole tree, which on a large bucket outlasts one call's 30 s read timeout. `legacy_listing` reads `output.list` from the finished job's status; a listing whose error says `directory not found` is empty. |
 | `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root, the same `opt` as `stat` |
 | `start_copy_from_legacy` (M6.2) | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, the immutable `_config`. Not verified on a remote without hashes: genesis copies only what it matched, and an object's key names its SHA-256. |
 | `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | Between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}`. Only genesis writes the legacy tree, and only its workspace manifest. |
@@ -1592,30 +1592,50 @@ ordinary. On a first contact the remote decides:
 | absent | absent | Fresh store: the engine creates `format.json` |
 | present | any | Join (M6.3) |
 
-**Brain's part** (`migrate/genesis.rs`), in the runner, before the engine
-opens. Each step is skipped when an earlier attempt did it:
+**Every runner start** (`migrate/manifest.rs`), whatever the mode and
+before the engine opens, makes the legacy remote manifest require the new
+engine (C21). A downgrade restores the original, and the store remains, so
+upgrading again is a join or an ordinary start, not a genesis: without this
+a Mac left on an older Brain could sync with the legacy engine beside a Mac
+on the new one. Each step is skipped when it is done:
 
-1. Legacy conflict copies are tidied (M6.4).
-2. The legacy remote manifest is fetched (`start_get_legacy`), checked to
-   belong to this workspace, and kept unchanged at
-   `<state_dir>/legacy-manifest.json`, mode 0600.
+1. The legacy remote manifest is fetched (`start_get_legacy`) and checked
+   to belong to this workspace. One whose minimum is `SYNC_ENGINE_VERSION`
+   or later is left alone: an older Brain refuses it already.
+2. Otherwise it is kept unchanged at `<state_dir>/legacy-manifest.json`,
+   mode 0600, when no copy is kept yet.
 3. It is written back with `minimum_brain_version` raised to
-   `SYNC_ENGINE_VERSION` (`start_put_legacy`), then read back. A Mac on an
-   older Brain now refuses to sync. Nothing is under the store's prefix yet.
-4. The kept copy is put at `legacy-manifest.json` in the store, immutably.
+   `SYNC_ENGINE_VERSION` (`start_put_legacy`), then read back. On a first
+   contact nothing is under the store's prefix yet.
+4. The kept copy is put at `legacy-manifest.json` in the store, immutably,
+   unless the store holds one: that is the first original, which a
+   downgrade prefers.
 
-A remote manifest whose minimum is already `SYNC_ENGINE_VERSION` or later
-needs no raise: an older Brain refuses it already. Its original is the copy
-this Mac kept, or else the store's `legacy-manifest.json`, taken back into
-the state directory. With neither, no original exists anywhere: nothing is
-kept or saved, and the engine opens without `legacy_reuse`, building a fresh
-store. `brain sync setup` writes such a manifest, with its own
-version, into an empty bucket before the first runner starts, and a state
-directory lost between steps 3 and 4 took the only copy, which failing would
-not bring back (`down` then refuses, as M6.1 says). A manifest of another
-workspace, or one this Brain cannot read, fails with nothing written.
+On a first contact a failure stops the runner with nothing written. On an
+established store (an ordinary start or a resumed genesis) a failure is
+logged and the runner goes on, so a Mac offline at start still captures;
+the next start raises it. A resumed genesis whose manifest had to be raised
+again was rolled back meanwhile: Brain drops its listing
+(`brain_sync::genesis::forget_listing`), and the engine lists the legacy
+tree again.
 
-**The engine's part** (`crates/brain-sync/src/genesis.rs`), with
+**Genesis, Brain's part** (`migrate/genesis.rs`). Legacy conflict copies
+are tidied first (M6.4). A manifest that step 1 found already raised needs
+its original: the copy this Mac kept, or else the store's
+`legacy-manifest.json`, taken back into the state directory. With neither,
+a legacy tree that holds nothing outside `.config/` is a bucket `brain sync
+setup` just wrote its manifest (and ownership claims) into, with its own
+version: nothing is kept or saved, and the engine opens without
+`legacy_reuse`, building a fresh store. A populated legacy tree means a
+migration lost the only copy of its original (a state directory lost
+between steps 3 and 4): the runner refuses, naming the path and saying to
+finish the migration on the Mac that started it, since nothing could roll
+it back (see `docs/decisions.md`). Telling the two apart lists the legacy
+tree, for at most two minutes; a tree that takes longer is populated. A
+manifest of another workspace, or one this Brain cannot read, fails with
+nothing written.
+
+**The engine's part** (`crates/brain-sync/src/genesis/`), with
 `EngineConfig::legacy_reuse` set. A ledger that never made contact records
 `meta.genesis = running` when its engine opens; from then on every engine on
 that ledger resumes it, whatever the setting.
@@ -1623,10 +1643,15 @@ that ledger resumes it, whatever the setting.
 1. The store check creates `format.json` as usual.
 2. Capture runs as usual, and the same streaming read that takes a file's
    SHA-256 also takes its SHA-1, stored on the blob row. A reconcile capture
-   of the whole root that finishes moves `meta.genesis` to `captured`.
-3. Before the first placement, `list_legacy` runs once; the listing is kept
-   in `legacy_objects` and `meta.genesis_listed`, so a restart never lists
-   again.
+   that read the whole root moves `meta.genesis` to `captured`; a pass that
+   could not list the root does not.
+3. Once the outbox holds something, `start_list_legacy` runs as a job in a
+   slot of its own, polled like any transfer, so a step never waits for it,
+   discover cycles go on, and a stop is answered at once. No blob is copied
+   or uploaded until the listing is kept in `legacy_objects` and
+   `meta.genesis_listed`, so a restart never lists again; revisions with no
+   blob are placed meanwhile. A failed listing is not the step's error: it
+   is tried again after a failed transfer's retry delay.
 4. For each blob the remote lacks, a legacy file at a path whose entry holds
    the blob matches when the sizes are equal and the SHA-1s are equal, or,
    for a legacy file listed without a SHA-1 (crypt, a large B2 file), the
@@ -1634,8 +1659,15 @@ that ledger resumes it, whatever the setting.
    `start_copy_from_legacy` job, alone in the small or the large upload slot
    by size, so a large copy never holds notes back. Anything else is
    uploaded as usual. A failed copy is uploaded instead, at once.
-5. Tables have no blobs, so their revisions are placed as soon as the
-   listing is kept.
+5. A finished copy counts as remote only once it is checked
+   (`genesis/check.rs`): the object `stat` shows has the blob's size, and
+   its SHA-1 when the remote lists one equals the blob's; without one to
+   compare, `stat_legacy` must show the source unchanged since its listing
+   (size, modification time, SHA-1). The legacy file may have changed
+   between its listing and its copy. A rejected copy's object is deleted,
+   again on each scan until it is gone, and the blob is uploaded. A crypt
+   remote shows neither SHA-1, so a source changed to the same size and
+   time is not caught there.
 6. Once the phase is `captured`, no blob job runs and the outbox is empty,
    `meta.genesis` becomes `done`, `legacy_objects` is dropped and
    `blobs.sha1` too.
@@ -1652,13 +1684,6 @@ many the store holds (`in_store`), `copied_by_hash`, `copied_by_time` and
 `uploaded` (files and bytes each), `pending` rows by kind, and
 `legacy_listed`. `brain sync status` shows one `Migration` row from it:
 progress while it runs, a summary once it is done.
-
-**Join must raise the manifest too (M6.3).** After a rollback the store and
-its `format.json` remain, so upgrading again is a join, not a genesis. Join
-must therefore also raise the legacy remote manifest's minimum to
-`SYNC_ENGINE_VERSION` when it is lower, keeping the unchanged copy first, or
-a Mac left on an older Brain could sync with the legacy engine beside a Mac
-on the new one.
 
 ## Running the tests
 

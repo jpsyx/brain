@@ -59,7 +59,8 @@ impl MemoryRemote {
     }
 }
 
-/// The key a job on the legacy tree holds, so a test can hold `legacy:`.
+/// The key a job on the legacy tree holds, so a test can hold `legacy:`. A
+/// listing holds `legacy:` itself.
 pub(super) fn key(legacy_key: &str) -> String {
     format!("legacy:{legacy_key}")
 }

@@ -275,7 +275,7 @@ impl Engine {
         };
         if let Some(scope) = scope.filter(|_| contacted && work.capture != Capture::None) {
             let pass = capture::run(&mut ctx, &self.actor, &scope)?;
-            if matches!(scope, Scope::All(_)) {
+            if pass.complete && matches!(scope, Scope::All(_)) {
                 ctx.genesis.captured(ctx.ledger, ctx.clock.now_ms())?;
             }
             report.captured = pass.recorded;

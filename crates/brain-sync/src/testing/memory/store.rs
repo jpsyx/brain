@@ -29,6 +29,8 @@ pub(super) struct Store {
     pub(super) legacy: BTreeMap<String, Legacy>,
     /// How many of the next copies from the legacy tree fail.
     pub(super) failing_copies: u32,
+    /// The entries of each finished legacy listing, by job.
+    pub(super) listings: BTreeMap<u64, Vec<RemoteEntry>>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +73,8 @@ pub(super) enum Work {
         key: String,
         object: Object,
     },
+    /// A listing of the legacy tree, taken when the job finishes.
+    ListLegacy,
     Broken(String),
 }
 
@@ -91,7 +95,7 @@ impl Store {
                 .get(key)
                 .map_or(0, |legacy| legacy.object.bytes.len() as u64),
             Work::PutLegacy { object, .. } => object.bytes.len() as u64,
-            Work::Broken(_) => 0,
+            Work::ListLegacy | Work::Broken(_) => 0,
         };
         self.next_job += 1;
         self.jobs.insert(
@@ -139,6 +143,7 @@ impl Store {
     pub(super) fn run(&mut self, work: &Work) -> Result<JobState, RemoteError> {
         match work {
             Work::Broken(text) => Ok(JobState::Failed(text.clone())),
+            Work::ListLegacy => Ok(JobState::Done),
             Work::Copy { from, to } => legacy::copy(self, from, to),
             Work::GetLegacy { key, dest } => Ok(legacy::get(self, key, dest)),
             Work::PutLegacy { key, object } => {

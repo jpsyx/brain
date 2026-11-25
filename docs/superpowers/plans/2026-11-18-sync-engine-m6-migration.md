@@ -85,7 +85,9 @@ M6.1's commit bumps the minor version. That version is `SYNC_ENGINE_VERSION`.
 4. Store the kept copy as `legacy-manifest.json` in the v2 root, immutably.
 5. Open the engine with `legacy_reuse` on.
 
-If the remote manifest already carries the raised minimum when step 2 runs, an earlier attempt got that far: use the copy in the state directory, or else the store's `legacy-manifest.json` (copied back into the state directory). With neither, no original exists anywhere: nothing is kept or saved and the store is built as a fresh one, without legacy reuse (corrected in M6.2: `brain sync setup` writes a manifest with its own version, at or above `SYNC_ENGINE_VERSION`, into an empty bucket before the first runner starts, so failing here failed every new setup; an older Brain refuses such a manifest already, and `down` refuses when no copy exists).
+If the remote manifest already carries the raised minimum when step 2 runs, an earlier attempt got that far: use the copy in the state directory, or else the store's `legacy-manifest.json` (copied back into the state directory). With neither, a legacy tree holding nothing outside `.config/` is a new setup: nothing is kept or saved and the store is built as a fresh one, without legacy reuse; a populated tree fails with a clear message (corrected in M6.2 and its unit review: `brain sync setup` writes a manifest with its own version, at or above `SYNC_ENGINE_VERSION`, into an empty bucket before the first runner starts, so failing here failed every new setup; an older Brain refuses such a manifest already, and `down` refuses when no copy exists).
+
+*Every runner start* (M6.2 unit review), whatever the mode: raise the legacy remote manifest to `SYNC_ENGINE_VERSION` when it is lower (steps 2 to 4 above, the store's copy saved only when the store has none), before the engine opens. This is also Join's raise (M6.3). A resumed genesis that had to raise it again drops its legacy listing so the engine lists again. On an established store a failure is logged and the runner goes on.
 
 *Genesis, the engine's part.*
 1. `format.json` is created by the ordinary store check.
@@ -134,7 +136,7 @@ A crash at any step resumes: blob rows already remote are skipped and the listin
 
 **Rules:**
 - Join is the engine's first-contact rule from M1.6: the first discover completes before the first capture, and capture adopts a local file whose bytes equal the remote winner.
-- Join also raises the legacy remote manifest's minimum to `SYNC_ENGINE_VERSION` when it is lower, after keeping an unchanged copy at `<state_dir>/legacy-manifest.json` and in the store when the store has none (found in the M6.1 review). After a rollback the store remains, so upgrading again is a join, and nothing else would raise the manifest again.
+- Join also raises the legacy remote manifest's minimum to `SYNC_ENGINE_VERSION` when it is lower, after keeping an unchanged copy at `<state_dir>/legacy-manifest.json` and in the store when the store has none (found in the M6.1 review). Done since the M6.2 unit review by `migrate::manifest::ensure_raised`, which every runner start runs. After a rollback the store remains, so upgrading again is a join, and nothing else would raise the manifest again.
 - Before that first pass Brain runs the conflict-copy cleanup of M6.4. It changes nothing in the remote.
 - A path that exists remotely and not locally is installed. It is never treated as a deletion, because nothing was ever on disk for it in this ledger.
 - The report records: adopted, installed, published as new, and differing. For each differing path it records which side was newer. `brain sync status` shows the summary and points at `brain sync conflicts -w <workspace>` when any differ.

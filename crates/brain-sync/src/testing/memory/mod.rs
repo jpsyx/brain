@@ -248,6 +248,11 @@ impl Remote for MemoryRemote {
                 total: Some(job.total),
             }),
             None if store.fails(&job) => Ok(JobState::Failed("injected job failure".to_owned())),
+            None if matches!(job.work, Work::ListLegacy) => {
+                let entries = legacy::list(&store);
+                store.listings.insert(id.0, entries);
+                Ok(JobState::Done)
+            }
             None => store.run(&job.work),
         };
         let finished = !matches!(state, Ok(JobState::Running { .. }));
@@ -270,12 +275,18 @@ impl Remote for MemoryRemote {
         Ok(format!("memory-{}", self.call()?.generation))
     }
 
-    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError> {
+    fn start_list_legacy(&self) -> Result<JobId, RemoteError> {
         let mut store = self.call()?;
         store.counts.legacy_lists += 1;
-        let entries = legacy::list(&store);
-        drop(store);
-        Ok(entries)
+        Ok(store.start(vec![legacy::key("")], Work::ListLegacy))
+    }
+
+    fn legacy_listing(&self, job: JobId) -> Result<Vec<RemoteEntry>, RemoteError> {
+        self.call()?
+            .listings
+            .get(&job.0)
+            .cloned()
+            .ok_or_else(|| RemoteError::NotFound(format!("listing {}", job.0)))
     }
 
     fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError> {

@@ -1,5 +1,6 @@
 //! Transfer slots (design D11, plan unit M2.5): control, small and large, for
-//! uploads and for downloads, one job each. Control carries `format.json`,
+//! uploads and for downloads, one job each, and one for a genesis's legacy
+//! listing (M6.2). Control carries `format.json`,
 //! heads and segments. Small carries blobs up to the large threshold, large
 //! one bigger blob at a time, so a multi-gigabyte transfer never delays a
 //! note.
@@ -39,6 +40,9 @@ pub(crate) enum Slot {
     ControlDown,
     SmallDown,
     LargeDown,
+    /// The legacy tree's listing during a genesis (M6.2), apart from the
+    /// control slot so discover cycles go on meanwhile.
+    Listing,
 }
 
 impl Slot {

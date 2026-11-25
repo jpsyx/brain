@@ -11,7 +11,9 @@
 //!
 //! During genesis (M6.2) a blob the legacy tree holds is copied server-side
 //! instead, alone in the small or large slot by its size. A copy never joins
-//! an upload batch, and a blob whose copy failed is uploaded.
+//! an upload batch. A finished copy counts only once genesis has checked the
+//! object it wrote; a blob whose copy failed or was rejected is uploaded,
+//! once a rejected copy's object is deleted.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -31,18 +33,26 @@ use crate::transfer::{Poll, Slot, fits_batch};
 /// The scan examines at most this many outbox blobs per step.
 const SCAN_LIMIT: usize = 1_000;
 
-/// What one blob job moves: a batch of uploads, or one blob, uploaded or
-/// copied from the legacy tree by `Route`.
+/// What one blob job moves: a batch of uploads, one large upload, or one
+/// blob copied from the legacy tree.
 enum Moving {
     Batch(Vec<Digest>),
-    One(Digest, Route),
+    Upload(Digest),
+    Copy(Digest, Source),
 }
 
 impl Moving {
     fn digests(&self) -> &[Digest] {
         match self {
             Self::Batch(digests) => digests,
-            Self::One(digest, _) => std::slice::from_ref(digest),
+            Self::Upload(digest) | Self::Copy(digest, _) => std::slice::from_ref(digest),
+        }
+    }
+
+    const fn route(&self) -> Route {
+        match self {
+            Self::Batch(_) | Self::Upload(_) => Route::Uploaded,
+            Self::Copy(_, source) => source.route,
         }
     }
 }
@@ -99,11 +109,13 @@ impl Uploads {
             };
             match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => *slot = Some((job, moving)),
-                Poll::Done => done(ctx, &moving)?,
-                Poll::Failed(_) => match moving {
-                    Moving::One(digest, Route::CopiedByHash | Route::CopiedByTime) => {
-                        ctx.genesis.copy_failed(digest);
+                Poll::Done => {
+                    if checked(ctx, &moving)? {
+                        done(ctx, &moving)?;
                     }
+                }
+                Poll::Failed(_) => match moving {
+                    Moving::Copy(digest, _) => ctx.genesis.copy_failed(digest),
                     moving => {
                         let keys: Vec<String> =
                             moving.digests().iter().map(layout::object).collect();
@@ -188,6 +200,9 @@ impl Uploads {
                     self.lost.insert(digest);
                     continue;
                 }
+                if !ctx.genesis.clean(ctx.remote, digest) {
+                    continue;
+                }
                 self.lost.remove(&digest);
                 let key = layout::object(&digest);
                 if !ctx.transfers.may_start(&key, now) {
@@ -268,7 +283,7 @@ impl Uploads {
             |remote| remote.start_copy_from_legacy(&source.from, &layout::object(&digest)),
         )?;
         if let Some(job) = started {
-            let moving = Some((job, Moving::One(digest, source.route)));
+            let moving = Some((job, Moving::Copy(digest, source.clone())));
             if slot == Slot::LargeUp {
                 self.large = moving;
             } else {
@@ -305,7 +320,7 @@ impl Uploads {
             },
         )?;
         if let Some(job) = started {
-            self.large = Some((job, Moving::One(digest, Route::Uploaded)));
+            self.large = Some((job, Moving::Upload(digest)));
         }
         Ok(started.is_some())
     }
@@ -328,6 +343,16 @@ impl Uploads {
     }
 }
 
+/// True unless `moving` is a copy whose object genesis rejected.
+fn checked(ctx: &mut Ctx<'_>, moving: &Moving) -> anyhow::Result<bool> {
+    let Moving::Copy(digest, source) = moving else {
+        return Ok(true);
+    };
+    let len = ctx.ledger.blob(*digest)?.map_or(0, |blob| blob.len);
+    ctx.genesis
+        .check_copy(ctx.ledger, ctx.remote, *digest, len, source)
+}
+
 /// A finished blob job: its blobs are remote, and genesis counts them.
 fn done(ctx: &mut Ctx<'_>, moving: &Moving) -> anyhow::Result<()> {
     ctx.hooks.crash(CrashPoint::AfterBlobPut)?;
@@ -335,10 +360,7 @@ fn done(ctx: &mut Ctx<'_>, moving: &Moving) -> anyhow::Result<()> {
     ctx.ledger.mark_remote(digests)?;
     let keys: Vec<String> = digests.iter().map(layout::object).collect();
     ctx.transfers.succeeded(keys.iter().map(String::as_str));
-    let route = match moving {
-        Moving::Batch(_) => Route::Uploaded,
-        Moving::One(_, route) => *route,
-    };
+    let route = moving.route();
     let mut bytes = 0;
     for digest in digests {
         bytes += ctx.ledger.blob(*digest)?.map_or(0, |blob| blob.len);

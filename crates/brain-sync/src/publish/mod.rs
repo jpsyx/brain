@@ -65,11 +65,16 @@ impl Publisher {
         let published = self.harvest_head(ctx)?;
         self.harvest_segment(ctx)?;
         if start {
-            // Genesis lists the legacy tree once, before its first placement.
+            // Genesis lists the legacy tree once, in the background, and no
+            // blob moves until the listing is kept.
             if ctx.genesis.unlisted() && !ctx.ledger.outbox()?.is_empty() {
-                ctx.genesis.list(ctx.ledger, ctx.remote)?;
+                let now = ctx.clock.now_ms();
+                ctx.genesis
+                    .list(ctx.ledger, ctx.remote, ctx.transfers, now)?;
             }
-            self.uploads.start(ctx)?;
+            if !ctx.genesis.unlisted() {
+                self.uploads.start(ctx)?;
+            }
             if self.segment.is_none()
                 && self.head.is_none()
                 && !ctx.ledger.outbox()?.is_empty()

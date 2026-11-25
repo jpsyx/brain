@@ -7,6 +7,7 @@ pub mod b2_measure;
 pub mod contract;
 pub mod example;
 pub mod forge;
+pub mod genesis;
 pub mod history;
 pub mod join;
 pub mod measure;

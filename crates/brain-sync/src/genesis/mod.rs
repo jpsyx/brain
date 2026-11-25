@@ -9,143 +9,49 @@
 //!
 //! 1. The store check creates `format.json` as usual.
 //! 2. Capture runs as usual and also takes each blob's SHA-1.
-//! 3. Before the first placement, the legacy tree is listed once and the
-//!    listing kept in `legacy_objects`.
+//! 3. The legacy tree is listed once, by a job in its own slot that a step
+//!    never waits for, and the listing kept in `legacy_objects`. No blob
+//!    moves until it is kept; a failed listing is tried again later.
 //! 4. A blob the remote lacks is copied server-side from a legacy file at a
 //!    path whose entry holds it, when the sizes are equal and the SHA-1s are
 //!    equal, or, for a legacy file listed without one, the modification
-//!    times are equal to the millisecond. Anything else is uploaded, and so
-//!    is a blob whose copy failed.
-//! 5. Once a reconcile capture of the whole root has finished and the outbox
-//!    is empty, genesis is done: the listing and the SHA-1 column are
-//!    dropped.
+//!    times are equal to the millisecond. A finished copy is checked before
+//!    its blob counts as remote (`check`); a bad one is deleted and the blob
+//!    uploaded. Anything else is uploaded, and so is a blob whose copy
+//!    failed.
+//! 5. Once a reconcile capture that read the whole root has finished and
+//!    the outbox is empty, genesis is done: the listing and the SHA-1 column
+//!    are dropped.
 //!
 //! The legacy tree is only read here. Brain's part, which raises the legacy
 //! workspace manifest's minimum version first, is in Brain.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+mod check;
+mod views;
 
-use crate::ledger::{GenesisPhase, Ledger, Route};
+use std::collections::BTreeSet;
+
+use crate::layout;
+use crate::ledger::{GenesisPhase, Ledger, LegacyObject, Route};
 use crate::model::Digest;
-use crate::remote::Remote;
+use crate::remote::{JobId, Remote};
+use crate::transfer::{Poll, Slot, Transfers};
+use check::Look;
 
-/// How a ledger's genesis stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GenesisState {
-    /// This ledger never ran one.
-    None,
-    Running,
-    Done,
-}
+pub use views::{
+    GenesisState, LedgerState, Progress, Tally, forget_listing, ledger_state, progress,
+};
 
-impl From<Option<GenesisPhase>> for GenesisState {
-    fn from(phase: Option<GenesisPhase>) -> Self {
-        match phase {
-            None => Self::None,
-            Some(GenesisPhase::Running | GenesisPhase::Captured) => Self::Running,
-            Some(GenesisPhase::Done) => Self::Done,
-        }
-    }
-}
+/// The listing's label in progress reports, and its key for retries.
+const LISTING: &str = "the legacy tree's listing";
 
-/// A number of objects and their bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Tally {
-    pub files: u64,
-    pub bytes: u64,
-}
-
-impl From<(u64, u64)> for Tally {
-    fn from((files, bytes): (u64, u64)) -> Self {
-        Self { files, bytes }
-    }
-}
-
-/// Where a genesis stands, read from the ledger without binding it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Progress {
-    pub state: GenesisState,
-    pub started_ms: Option<i64>,
-    pub finished_ms: Option<i64>,
-    /// How many files the listing of the legacy tree held, once listed.
-    pub listed: Option<u64>,
-    /// The distinct file contents capture recorded so far.
-    pub files: Tally,
-    /// Of those, the ones the remote holds.
-    pub remote: Tally,
-    pub copied_by_hash: Tally,
-    pub copied_by_time: Tally,
-    pub uploaded: Tally,
-    /// Pending rows by kind name.
-    pub pending: BTreeMap<String, u64>,
-}
-
-/// What a runner reads before it opens the engine, to choose its mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LedgerState {
-    /// The ledger's first discover cycle completed (C16).
-    pub contacted: bool,
-    pub genesis: GenesisState,
-}
-
-/// How far the ledger in `state_dir` is. Binds and creates nothing; a
-/// missing or unbound ledger has made no contact and run no genesis.
-///
-/// # Errors
-///
-/// When the ledger exists and cannot be read.
-pub fn ledger_state(state_dir: &Path) -> anyhow::Result<LedgerState> {
-    let Some(ledger) = Ledger::open_read_only(state_dir)? else {
-        return Ok(LedgerState {
-            contacted: false,
-            genesis: GenesisState::None,
-        });
-    };
-    Ok(LedgerState {
-        contacted: ledger.contacted()?,
-        genesis: ledger.genesis_phase()?.into(),
-    })
-}
-
-/// The progress of the genesis of the ledger in `state_dir`, `None` when it
-/// never ran one. Binds and creates nothing.
-///
-/// # Errors
-///
-/// When the ledger exists and cannot be read.
-pub fn progress(state_dir: &Path) -> anyhow::Result<Option<Progress>> {
-    let Some(ledger) = Ledger::open_read_only(state_dir)? else {
-        return Ok(None);
-    };
-    let Some(phase) = ledger.genesis_phase()? else {
-        return Ok(None);
-    };
-    let (started_ms, finished_ms) = ledger.genesis_times()?;
-    let (files, remote) = ledger.content_totals()?;
-    let mut pending: BTreeMap<String, u64> = BTreeMap::new();
-    for row in ledger.pending()? {
-        *pending.entry(row.kind.as_str().to_owned()).or_default() += 1;
-    }
-    Ok(Some(Progress {
-        state: Some(phase).into(),
-        started_ms,
-        finished_ms,
-        listed: ledger.legacy_listed()?,
-        files: files.into(),
-        remote: remote.into(),
-        copied_by_hash: ledger.genesis_tally(Route::CopiedByHash)?.into(),
-        copied_by_time: ledger.genesis_tally(Route::CopiedByTime)?.into(),
-        uploaded: ledger.genesis_tally(Route::Uploaded)?.into(),
-        pending,
-    }))
-}
-
-/// The legacy file a blob can be copied from, and how it matched.
+/// The legacy file a blob can be copied from, how it matched, and what the
+/// listing said of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub from: String,
     pub route: Route,
+    pub listed: LegacyObject,
 }
 
 /// The engine's genesis state for one session.
@@ -153,8 +59,12 @@ pub(crate) struct Source {
 pub(crate) struct Genesis {
     phase: Option<GenesisPhase>,
     listed: bool,
+    /// The listing job, while it runs.
+    listing: Option<JobId>,
     /// Blobs whose copy failed in this session: they are uploaded.
     failed: BTreeSet<Digest>,
+    /// Blobs whose rejected copy left an object that is not deleted yet.
+    spoiled: BTreeSet<Digest>,
 }
 
 impl Genesis {
@@ -198,12 +108,52 @@ impl Genesis {
         Ok(())
     }
 
-    /// Lists the legacy tree, once in the life of the genesis.
-    pub fn list(&mut self, ledger: &mut Ledger, remote: &dyn Remote) -> anyhow::Result<()> {
-        if self.unlisted() {
-            let entries = remote.list_legacy()?;
-            ledger.store_legacy_listing(&entries)?;
-            self.listed = true;
+    /// Advances the listing of the legacy tree, once in the life of the
+    /// genesis: starts its job when the slot is free and no retry waits, or
+    /// polls it and keeps its entries. Never waits for it. A failure of the
+    /// listing is not the step's error: it is tried again after the retry
+    /// delay of a failed transfer.
+    pub fn list(
+        &mut self,
+        ledger: &mut Ledger,
+        remote: &dyn Remote,
+        transfers: &mut Transfers,
+        now_ms: i64,
+    ) -> anyhow::Result<()> {
+        if !self.unlisted() {
+            return Ok(());
+        }
+        let Some(job) = self.listing else {
+            if transfers.may_start(LISTING, now_ms) {
+                let started =
+                    transfers.start(remote, Slot::Listing, LISTING.to_owned(), None, |remote| {
+                        remote.start_list_legacy()
+                    });
+                match started {
+                    Ok(job) => self.listing = job,
+                    Err(_) => transfers.failed([LISTING], now_ms),
+                }
+            }
+            return Ok(());
+        };
+        match transfers.poll(remote, job) {
+            Poll::Running => {}
+            Poll::Lost => self.listing = None,
+            Poll::Failed(_) => {
+                self.listing = None;
+                transfers.failed([LISTING], now_ms);
+            }
+            Poll::Done => {
+                self.listing = None;
+                match remote.legacy_listing(job) {
+                    Ok(entries) => {
+                        ledger.store_legacy_listing(&entries)?;
+                        self.listed = true;
+                        transfers.succeeded([LISTING]);
+                    }
+                    Err(_) => transfers.failed([LISTING], now_ms),
+                }
+            }
         }
         Ok(())
     }
@@ -238,6 +188,7 @@ impl Genesis {
             return Ok(Some(Source {
                 from: path.as_str().to_owned(),
                 route,
+                listed: legacy,
             }));
         }
         Ok(None)
@@ -246,6 +197,53 @@ impl Genesis {
     /// The copy of `digest` failed: it is uploaded instead.
     pub fn copy_failed(&mut self, digest: Digest) {
         self.failed.insert(digest);
+    }
+
+    /// Whether the object a finished copy of `digest` (`len` bytes) wrote
+    /// holds what was matched: its size, and its SHA-1 when the remote lists
+    /// one; otherwise the source must still be what the listing said. A
+    /// rejected copy's blob is uploaded, and an object it left is deleted
+    /// first (`clean`). Two direct calls at most.
+    pub fn check_copy(
+        &mut self,
+        ledger: &Ledger,
+        remote: &dyn Remote,
+        digest: Digest,
+        len: u64,
+        source: &Source,
+    ) -> anyhow::Result<bool> {
+        let dest = remote.stat(&layout::object(&digest))?;
+        let ours = ledger.blob_sha1(digest)?.map(|sha1| hex(&sha1));
+        let good = match check::destination(dest.as_ref(), len, ours.as_deref()) {
+            Look::Good => true,
+            Look::Bad => false,
+            Look::AskSource => {
+                let now = remote.stat_legacy(&source.from)?;
+                check::unchanged(now.as_ref(), &source.listed)
+            }
+        };
+        if !good {
+            self.failed.insert(digest);
+            if dest.is_some() {
+                self.spoiled.insert(digest);
+                self.clean(remote, digest);
+            }
+        }
+        Ok(good)
+    }
+
+    /// Deletes the object a rejected copy of `digest` left. True when none
+    /// is left, so its upload may start; a failed delete is tried again on
+    /// the next scan.
+    pub fn clean(&mut self, remote: &dyn Remote, digest: Digest) -> bool {
+        if !self.spoiled.contains(&digest) {
+            return true;
+        }
+        let deleted = remote.delete(&layout::object(&digest)).is_ok();
+        if deleted {
+            self.spoiled.remove(&digest);
+        }
+        deleted
     }
 
     /// Counts objects that reached the store during genesis.
@@ -274,6 +272,7 @@ impl Genesis {
             ledger.set_genesis_phase(GenesisPhase::Done, now_ms)?;
             self.phase = Some(GenesisPhase::Done);
             self.failed.clear();
+            self.spoiled.clear();
         }
         Ok(())
     }

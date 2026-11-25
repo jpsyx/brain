@@ -318,8 +318,12 @@ impl Remote for RcloneDaemon {
             .ok_or_else(|| RemoteError::Other(format!("job/list: no executeId in {reply}")))
     }
 
-    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError> {
+    fn start_list_legacy(&self) -> Result<JobId, RemoteError> {
         self.legacy_list()
+    }
+
+    fn legacy_listing(&self, job: JobId) -> Result<Vec<RemoteEntry>, RemoteError> {
+        self.legacy_listed(job)
     }
 
     fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError> {

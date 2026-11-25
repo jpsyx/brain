@@ -1863,11 +1863,14 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   ordinary, read through `brain_sync::genesis::ledger_state`) and
   `from_remote` (on a first contact, the store's `format.json` means join,
   a legacy `.config/workspace.json` without it means genesis, neither a
-  fresh store). `genesis.rs` is Brain's part of a genesis over the daemon's
-  legacy-tree calls: keep the legacy remote manifest at
-  `<sync-v2>/legacy-manifest.json`, raise its minimum to
+  fresh store). `manifest.rs` runs on every runner start, whatever the
+  mode, over the daemon's legacy-tree calls: keep the legacy remote
+  manifest at `<sync-v2>/legacy-manifest.json`, raise its minimum to
   `SYNC_ENGINE_VERSION` and read it back, then save the kept copy in the
-  store, each step skipped when an earlier attempt did it. `report.rs` is
+  store, each step skipped when done; a resumed genesis it had to raise
+  again drops its stale legacy listing. `genesis.rs` finds the original of
+  a manifest already raised (kept copy, else the store's), builds a fresh
+  store for a new setup's bucket, and refuses a populated one. `report.rs` is
   `migration-report.json`: the `Reporter` thread rewrites it every second
   from `brain_sync::genesis::progress` while the runner serves, and
   `brain sync status` renders its `Migration` row (`status::render_with`).

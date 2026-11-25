@@ -98,10 +98,18 @@ pub trait Remote: Send {
     /// restart.
     fn generation(&self) -> Result<String, RemoteError>;
 
-    /// Every file of the legacy tree, recursively, with its SHA-1 where the
-    /// backend has one, keyed by its path relative to the legacy root. The
-    /// store's own prefix is left out. A missing legacy root is empty (M6).
-    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError> {
+    /// Starts listing every file of the legacy tree, recursively, with its
+    /// SHA-1 where the backend has one, keyed by its path relative to the
+    /// legacy root. The store's own prefix is left out. A job: a large
+    /// bucket takes long to list, and a step never waits for it (M6.2).
+    fn start_list_legacy(&self) -> Result<JobId, RemoteError> {
+        Err(no_legacy_tree())
+    }
+
+    /// The entries of the listing job `job`, once `job()` reports it `Done`,
+    /// sorted by key. A missing legacy root is empty.
+    fn legacy_listing(&self, job: JobId) -> Result<Vec<RemoteEntry>, RemoteError> {
+        let _ = job;
         Err(no_legacy_tree())
     }
 

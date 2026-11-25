@@ -92,3 +92,31 @@ fn the_listing_and_the_tallies_are_kept_and_done_drops_the_listing() {
     ledger.put_blob(digest, &blob).unwrap();
     assert_eq!(ledger.blob(digest).unwrap(), Some(blob), "blobs still work");
 }
+
+#[test]
+fn a_listing_can_be_forgotten_without_binding_the_ledger() {
+    let (dir, mut ledger) = fresh();
+    ledger
+        .set_genesis_phase(GenesisPhase::Running, 100)
+        .unwrap();
+    let entry = RemoteEntry {
+        key: "a.md".to_owned(),
+        size: 3,
+        mod_time_ms: 50,
+        sha1: None,
+    };
+    ledger.store_legacy_listing(&[entry]).unwrap();
+    let state = dir.path().join("state");
+
+    super::super::Ledger::forget_legacy_listing(&state).unwrap();
+
+    assert_eq!(ledger.legacy_listed().unwrap(), None);
+    assert_eq!(ledger.legacy_object("a.md").unwrap(), None);
+    assert_eq!(ledger.genesis_phase().unwrap(), Some(GenesisPhase::Running));
+    let missing = tempfile::tempdir().unwrap();
+    super::super::Ledger::forget_legacy_listing(missing.path()).unwrap();
+    assert!(
+        !missing.path().join("ledger.db").exists(),
+        "nothing created"
+    );
+}

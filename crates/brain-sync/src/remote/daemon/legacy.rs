@@ -1,24 +1,19 @@
 //! The legacy tree beside the store (plan unit M6.2, contract 5.7): listed,
 //! read, copied from and, for its workspace manifest only, written.
 //!
-//! The listing runs as an async `operations/list` job that this call polls:
+//! The listing is an async `operations/list` job, polled like any transfer:
 //! rclone answers a listing only once it has walked the whole tree, which on
-//! a large bucket outlasts the 30 s read timeout of one rc call. The store's
-//! own prefix is excluded by a filter, so its objects are never walked.
+//! a large bucket outlasts the 30 s read timeout of one rc call, and a step
+//! never waits for it. Its entries are read from the finished job's
+//! `job/status` output. The store's own prefix is excluded by a filter, so
+//! its objects are never walked.
 
 use std::path::Path;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::{RcloneDaemon, jobs, rc, split};
 use crate::remote::{JobId, RemoteEntry, RemoteError};
-
-/// How long a listing of the legacy tree may take.
-const LIST_LIMIT: Duration = Duration::from_secs(600);
-/// How often the listing job is polled.
-const LIST_POLL: Duration = Duration::from_millis(100);
 
 impl RcloneDaemon {
     fn legacy_fs(&self) -> Result<&str, RemoteError> {
@@ -27,7 +22,7 @@ impl RcloneDaemon {
             .ok_or_else(|| RemoteError::Other("this daemon has no legacy root".to_owned()))
     }
 
-    pub(super) fn legacy_list(&self) -> Result<Vec<RemoteEntry>, RemoteError> {
+    pub(super) fn legacy_list(&self) -> Result<JobId, RemoteError> {
         let legacy = self.legacy_fs()?;
         let mut opt = rc::list_opt();
         opt["recurse"] = Value::Bool(true);
@@ -35,21 +30,19 @@ impl RcloneDaemon {
         if let Some(prefix) = store_prefix(legacy, &self.fs) {
             body["_filter"] = json!({"ExcludeRule": [format!("/{}/**", escape(&prefix))]});
         }
-        let job = self.start_job("operations/list", body)?;
-        let deadline = Instant::now() + LIST_LIMIT;
-        loop {
-            let status = self.rc_raw("job/status", &json!({"jobid": job.0}))?;
-            if jobs::finished(&status) {
-                return listed(&status);
-            }
-            if Instant::now() >= deadline {
-                let _ = self.rc_raw("job/stop", &json!({"jobid": job.0}));
-                return Err(RemoteError::Unavailable(format!(
-                    "listing the legacy tree took longer than {LIST_LIMIT:?}"
-                )));
-            }
-            thread::sleep(LIST_POLL);
+        self.start_job("operations/list", body)
+    }
+
+    /// The entries of a finished listing job.
+    pub(super) fn legacy_listed(&self, job: JobId) -> Result<Vec<RemoteEntry>, RemoteError> {
+        let status = self.rc_raw("job/status", &json!({"jobid": job.0}))?;
+        if !jobs::finished(&status) {
+            return Err(RemoteError::Other(format!(
+                "the legacy listing job {} has not finished",
+                job.0
+            )));
         }
+        listed(&status)
     }
 
     pub(super) fn legacy_stat(&self, key: &str) -> Result<Option<RemoteEntry>, RemoteError> {

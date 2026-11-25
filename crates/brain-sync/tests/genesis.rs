@@ -10,65 +10,17 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 
-use brain_sync::genesis::{self, GenesisState, Progress, Tally};
+use brain_sync::genesis::{self, GenesisState};
 use brain_sync::remote::Remote;
 use brain_sync::remote::daemon::{DaemonSpec, RcloneDaemon, find_rclone};
-use brain_sync::table::TableAdapter;
-use brain_sync::testing::{LineTable, MemoryRemote};
+use brain_sync::testing::MemoryRemote;
 use brain_sync::{Digest, Work, layout};
 use sha2::{Digest as _, Sha256};
-use support::replica::{Replica, T0, Tables, fetch, upload, wait_until, workspace};
-use support::slots::{THRESHOLD, large, object_key, step};
-use support::tables::{TABLE, base, fields, rel};
-
-/// A replica on `remote` that starts a genesis, with a 1 KiB threshold and
-/// a `LineTable` on [`TABLE`].
-fn first_mac(remote: Box<dyn Remote>) -> Replica {
-    let edit = |config: &mut brain_sync::EngineConfig| {
-        config.legacy_reuse = true;
-        config.large_threshold = THRESHOLD;
-    };
-    Replica::build(remote, workspace(1), "hw-a", edit, table())
-}
-
-fn table() -> Tables {
-    Arc::new(|| vec![Box::new(LineTable::new(rel(TABLE))) as Box<dyn TableAdapter>])
-}
-
-/// A note of its own content, distinct per `n`.
-fn note(n: usize) -> (String, String) {
-    (
-        format!("notes/{n:02}.md"),
-        format!("# Note {n}\n\nbody {n}\n"),
-    )
-}
-
-/// Writes `n` notes into `mac` and the identical files, with hashes, into
-/// the legacy tree.
-fn mirrored_notes(mac: &Replica, remote: &MemoryRemote, n: usize) {
-    for index in 0..n {
-        let (path, text) = note(index);
-        let at = T0 + i64::try_from(index).expect("a small index");
-        mac.write(&path, &text, at);
-        remote.seed_legacy(&path, text.as_bytes(), at);
-    }
-}
-
-fn progress(mac: &Replica) -> Progress {
-    genesis::progress(&mac.dir.path().join("state"))
-        .expect("read the progress")
-        .expect("a genesis ran")
-}
-
-const fn tally(files: u64, bytes: u64) -> Tally {
-    Tally { files, bytes }
-}
-
-fn holds(remote: &MemoryRemote, content: &str) -> bool {
-    remote.object(&object_key(content)).as_deref() == Some(content.as_bytes())
-}
+use support::genesis::{first_mac, holds, mirrored_notes, note, progress, table, tally};
+use support::replica::{Replica, T0, fetch, upload, wait_until, workspace};
+use support::slots::{large, object_key, step};
+use support::tables::{TABLE, base, fields};
 
 #[test]
 fn identical_legacy_files_are_copied_not_uploaded() {
@@ -342,7 +294,9 @@ fn the_daemon_reads_and_writes_the_legacy_tree() {
     assert_eq!(std::fs::read(&dest).expect("fetched"), b"{\"v\":1}\n");
 
     upload(&daemon, "format.json", b"{}");
-    let listed = daemon.list_legacy().expect("a listing");
+    let job = daemon.start_list_legacy().expect("a listing");
+    wait_for(&daemon, job);
+    let listed = daemon.legacy_listing(job).expect("the listing");
     let keys: Vec<&str> = listed.iter().map(|entry| entry.key.as_str()).collect();
     assert_eq!(keys, vec![manifest], "the store is left out");
     assert!(listed[0].sha1.is_some(), "a local remote has SHA-1");

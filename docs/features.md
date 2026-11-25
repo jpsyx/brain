@@ -1338,7 +1338,8 @@ require Brain 0.112.0, so a Mac still on an older Brain refuses to sync
 instead of mixing engines, and keeps the original manifest for a downgrade.
 It uploads nothing the bucket already holds: a file whose legacy copy has the
 same size and SHA-1 (or, without a SHA-1, the same modification time) is
-copied inside the bucket instead. Notes and tasks reach the store first;
+copied inside the bucket instead, and each copy is checked before it counts;
+one whose legacy file changed meanwhile is uploaded. Notes and tasks reach the store first;
 large files follow in their own lane. Nothing else in the legacy files is
 changed. A runner that stops part way resumes where it left off. While it
 runs, `brain sync status -w <workspace>` shows a `Migration` row with how
@@ -1350,7 +1351,8 @@ workspace on the legacy engine by hand (it still gains the exclude).
 Downgrading Brain below 0.112.0 reverses the binding: the installer stops each
 runner, writes the legacy workspace manifest saved in the store back to the
 bucket, and removes `protocol` and `v2_path`; the exclude and the local
-engine state stay. The downgrade needs the network for that manifest: a
+engine state stay. Upgrading again raises the bucket's manifest again on the
+runner's next start. The downgrade needs the network for that manifest: a
 remote it cannot read changes nothing, and if a write fails part way the
 message names the workspaces already returned, so run it again to finish. Upgrades and downgrades
 apply to every Mac together: a Mac on v2 and a Mac on the legacy engine share

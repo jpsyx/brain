@@ -4,10 +4,12 @@
 //! table are dropped when genesis is done; the `meta` keys stay as its
 //! record.
 
-use rusqlite::{OptionalExtension, params};
+use std::path::Path;
+
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::sql::{signed, unsigned};
-use super::{Ledger, get_meta, set_meta};
+use super::{FILE, Ledger, connect, get_meta, set_meta};
 use crate::model::Digest;
 use crate::remote::RemoteEntry;
 
@@ -160,6 +162,27 @@ impl Ledger {
             }
         }
         set_meta(&tx, LISTED, &entries.len().to_string())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drops the stored legacy listing of the ledger in `state_dir`, binding
+    /// no identity; nothing when there is no ledger or no listing.
+    pub fn forget_legacy_listing(state_dir: &Path) -> anyhow::Result<()> {
+        if !state_dir.join(FILE).is_file() {
+            return Ok(());
+        }
+        let mut conn = connect(state_dir)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [LISTED])?;
+        let listing: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_objects')",
+            [],
+            |row| row.get(0),
+        )?;
+        if listing {
+            tx.execute("DELETE FROM legacy_objects", [])?;
+        }
         tx.commit()?;
         Ok(())
     }

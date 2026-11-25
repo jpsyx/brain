@@ -1,43 +1,45 @@
 //! The runner's mode and genesis, Brain's part (plan unit M6.2), on the
-//! engine's in-memory remote with a legacy tree.
+//! engine's in-memory remote with a legacy tree. `rollback.rs` raises the
+//! manifest again after a downgrade, with a real engine.
+
+mod rollback;
 
 use brain_sync::genesis::{GenesisState, LedgerState};
 use brain_sync::remote::Remote;
 use brain_sync::testing::MemoryRemote;
 
-use super::genesis;
 use super::{Mode, from_ledger, from_remote, prepare};
 use crate::startup_migration::SYNC_ENGINE_VERSION;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST};
 use crate::workspace::{WorkspaceId, WorkspaceManifest};
 
-const ID: &str = "e806258e-491a-436d-9db4-a5ca9903e0d4";
+pub(super) const ID: &str = "e806258e-491a-436d-9db4-a5ca9903e0d4";
 const OTHER: &str = "0f6c2f0a-5b0d-4c8e-9d1a-2b3c4d5e6f70";
 
-fn id() -> WorkspaceId {
+pub(super) fn id() -> WorkspaceId {
     WorkspaceId::parse(ID).expect("a workspace UUID")
 }
 
 /// A legacy manifest as an older Brain wrote it.
-fn legacy_manifest(workspace: &str) -> Vec<u8> {
+pub(super) fn legacy_manifest(workspace: &str) -> Vec<u8> {
     format!(
         "{{\n  \"schema_version\": 1,\n  \"workspace_id\": \"{workspace}\",\n  \"receiver_ingress_id\": \"7a0c1d2e-3f40-4152-8637-48596a7b8c9d\",\n  \"minimum_brain_version\": \"0.108.3\"\n}}\n"
     )
     .into_bytes()
 }
 
-fn legacy_remote(manifest: &[u8]) -> MemoryRemote {
+pub(super) fn legacy_remote(manifest: &[u8]) -> MemoryRemote {
     let remote = MemoryRemote::new();
     remote.seed_legacy(WORKSPACE_MANIFEST, manifest, 1_763_500_000_000);
     remote.seed_legacy("notes/a.md", b"a note\n", 1_763_500_000_000);
     remote
 }
 
-fn store_copy(remote: &MemoryRemote) -> Option<Vec<u8>> {
+pub(super) fn store_copy(remote: &MemoryRemote) -> Option<Vec<u8>> {
     remote.object(LEGACY_MANIFEST)
 }
 
-fn remote_manifest(remote: &MemoryRemote) -> WorkspaceManifest {
+pub(super) fn remote_manifest(remote: &MemoryRemote) -> WorkspaceManifest {
     let bytes = remote.legacy()[WORKSPACE_MANIFEST].clone();
     WorkspaceManifest::parse(&bytes, env!("CARGO_PKG_VERSION")).expect("a valid manifest")
 }
@@ -103,11 +105,11 @@ fn a_raised_manifest_resumes_from_the_kept_copy() {
     let original = legacy_manifest(ID);
     let remote = legacy_remote(&original);
     let state = tempfile::tempdir().expect("a state directory");
-    assert!(genesis::prepare(&remote, state.path(), id()).expect("the first attempt"));
+    assert!(prepare(&remote, state.path(), id(), "family").expect("the first attempt"));
     remote.remove(LEGACY_MANIFEST);
     let raised = remote.legacy()[WORKSPACE_MANIFEST].clone();
 
-    assert!(genesis::prepare(&remote, state.path(), id()).expect("a later attempt"));
+    assert!(prepare(&remote, state.path(), id(), "family").expect("a later attempt"));
 
     assert_eq!(store_copy(&remote), Some(original.clone()));
     assert_eq!(remote.legacy()[WORKSPACE_MANIFEST], raised);
@@ -122,11 +124,11 @@ fn a_lost_kept_copy_is_taken_from_the_store() {
     let original = legacy_manifest(ID);
     let remote = legacy_remote(&original);
     let first = tempfile::tempdir().expect("a state directory");
-    assert!(genesis::prepare(&remote, first.path(), id()).expect("the first attempt"));
+    assert!(prepare(&remote, first.path(), id(), "family").expect("the first attempt"));
     let raised = remote.legacy()[WORKSPACE_MANIFEST].clone();
     let lost = tempfile::tempdir().expect("another state directory");
 
-    assert!(genesis::prepare(&remote, lost.path(), id()).expect("a later attempt"));
+    assert!(prepare(&remote, lost.path(), id(), "family").expect("a later attempt"));
 
     assert_eq!(
         std::fs::read(lost.path().join(LEGACY_MANIFEST)).expect("the kept copy"),
@@ -136,18 +138,26 @@ fn a_lost_kept_copy_is_taken_from_the_store() {
     assert_eq!(store_copy(&remote), Some(original));
 }
 
-/// `brain sync setup` on an empty bucket writes the manifest with its own
-/// version: an older Brain already refuses it, and there is no original, so
-/// nothing is migrated.
-#[test]
-fn a_manifest_that_already_requires_the_new_engine_is_left_as_it_is() {
-    let current = serde_json::to_vec_pretty(
+/// A manifest as this Brain writes it: its minimum already requires the
+/// new engine.
+fn current_manifest() -> Vec<u8> {
+    serde_json::to_vec_pretty(
         &WorkspaceManifest::new(id())
             .with_minimum_brain_version(env!("CARGO_PKG_VERSION"))
             .expect("this version"),
     )
-    .expect("JSON");
-    let remote = legacy_remote(&current);
+    .expect("JSON")
+}
+
+/// `brain sync setup` on an empty bucket writes the manifest with its own
+/// version, and maybe its ownership claims: an older Brain already refuses
+/// it, and there is no original, so nothing is migrated.
+#[test]
+fn a_new_setup_without_an_original_builds_a_fresh_store() {
+    let current = current_manifest();
+    let remote = MemoryRemote::new();
+    remote.seed_legacy(WORKSPACE_MANIFEST, &current, 1_763_500_000_000);
+    remote.seed_legacy(".config/workspace-claims/a.json", b"{}", 1_763_500_000_000);
     let state = tempfile::tempdir().expect("a state directory");
 
     let reuse = prepare(&remote, state.path(), id(), "family").expect("a fresh store");
@@ -160,6 +170,27 @@ fn a_manifest_that_already_requires_the_new_engine_is_left_as_it_is() {
     );
     assert_eq!(store_copy(&remote), None, "no original to save");
     assert!(!state.path().join(LEGACY_MANIFEST).exists());
+}
+
+/// A populated legacy tree whose manifest was raised by a migration whose
+/// original is lost: failing is the only way not to lose the rollback.
+#[test]
+fn a_populated_legacy_tree_without_an_original_fails_clearly() {
+    let current = current_manifest();
+    let remote = legacy_remote(&current);
+    let state = tempfile::tempdir().expect("a state directory");
+
+    let error = prepare(&remote, state.path(), id(), "family").expect_err("no original");
+
+    let text = format!("{error:#}");
+    assert!(text.contains("already requires"), "{text}");
+    assert!(text.contains(LEGACY_MANIFEST), "{text}");
+    assert!(
+        text.contains("finish the migration on the Mac that started it"),
+        "{text}"
+    );
+    assert_eq!(remote.legacy()[WORKSPACE_MANIFEST], current, "left alone");
+    assert_eq!(store_copy(&remote), None);
 }
 
 #[test]
@@ -186,11 +217,16 @@ fn a_store_or_an_empty_legacy_tree_prepares_nothing() {
     let joined = legacy_remote(&legacy_manifest(ID));
     put(&joined, brain_sync::layout::FORMAT, b"{}");
     assert!(!prepare(&joined, state.path(), id(), "family").expect("a join"));
-    assert_eq!(joined.legacy()[WORKSPACE_MANIFEST], legacy_manifest(ID));
+    assert_eq!(
+        remote_manifest(&joined).minimum_brain_version(),
+        SYNC_ENGINE_VERSION,
+        "a join raises the legacy manifest too"
+    );
+    assert_eq!(store_copy(&joined), Some(legacy_manifest(ID)));
 }
 
 /// Writes `bytes` at `key` in the store.
-fn put(remote: &MemoryRemote, key: &str, bytes: &[u8]) {
+pub(super) fn put(remote: &MemoryRemote, key: &str, bytes: &[u8]) {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let src = dir.path().join("put");
     std::fs::write(&src, bytes).expect("a file");

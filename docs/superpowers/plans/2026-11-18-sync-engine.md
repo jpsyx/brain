@@ -709,8 +709,10 @@ pub trait Remote: Send {
     fn generation(&self) -> Result<String, RemoteError>;
 
     // M6: the legacy tree beside the v2 root. Default bodies fail: a remote without one.
-    fn list_legacy(&self) -> Result<Vec<RemoteEntry>, RemoteError>;          // recursive, with SHA-1 where the backend has it;
-                                                                              // leaves out the store's prefix; a missing root is empty
+    // M6.2 review: the listing is a job a step never waits for (it replaced a blocking list_legacy).
+    fn start_list_legacy(&self) -> Result<JobId, RemoteError>;               // recursive, with SHA-1 where the backend has it;
+                                                                              // leaves out the store's prefix
+    fn legacy_listing(&self, job: JobId) -> Result<Vec<RemoteEntry>, RemoteError>;   // once job() says Done; a missing root is empty
     fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError>;   // M6.2: Brain's mode choice
     fn start_copy_from_legacy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError>;
     fn start_get_legacy(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError>;
@@ -736,7 +738,7 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 | `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`. With no names, an async `rc/noop` instead. A listed name the source lacks is skipped and the job ends `Done` (verified on rclone 1.76, local and crypt). |
 | `start_copy_from_legacy` | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, immutable `_config` |
-| `list_legacy` (M6.2) | `operations/list` as an async job, polled with `job/status` until it ends (at most 10 min) | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. |
+| `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are the finished job's `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. The engine runs it in its own transfer slot (`Slot::Listing`) and retries a failure after the usual delay. |
 | `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root |
 | `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
@@ -798,6 +800,10 @@ pub struct Progress { pub state: GenesisState, pub started_ms: Option<i64>, pub 
                       pub pending: BTreeMap<String, u64> }   // files: distinct contents captured
 pub fn ledger_state(state_dir: &Path) -> Result<LedgerState>;
 pub fn progress(state_dir: &Path) -> Result<Option<Progress>>;   // None: no genesis ever ran
+pub fn forget_listing(state_dir: &Path) -> Result<()>;           // M6.2 review: Brain drops a listing a rollback made stale
+// M6.2 review: a finished copy counts as remote only once `stat` of its object shows the blob's size and,
+// when listed, SHA-1, or else `stat_legacy` shows the source as listed; a rejected copy's object is deleted
+// and the blob uploaded. A capture pass that could not list the root never moves genesis to `captured`.
 
 // clock.rs
 pub trait Clock: Send { fn now_ms(&self) -> i64; }

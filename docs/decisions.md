@@ -6841,3 +6841,29 @@ The installer stops each runner before it takes its exclusive guard
 (clarification C9). A runner outlives the TUI by up to a minute and holds the
 shared invocation lock like any Brain process, so without this every install
 would be refused while one lived.
+
+## A genesis without its original manifest refuses a populated bucket
+
+Plan unit M6.2 (unit review). Genesis keeps the legacy workspace manifest
+unchanged, then raises its minimum Brain version so an older Brain refuses
+to sync, then saves the kept copy in the store; a downgrade puts that copy
+back. A runner can find the remote manifest already raised with no copy on
+this Mac and none in the store for two reasons:
+
+| Case | What the legacy tree holds | What the runner does |
+| --- | --- | --- |
+| `brain sync setup` wrote the manifest into an empty bucket, with its own version | Only `.config/` (the manifest, setup's ownership claims) | Builds a fresh store: there is no older original, and an older Brain refuses the manifest anyway |
+| A migration raised it and the state directory was lost before the store's copy was saved | A populated workspace | Refuses with a message naming the path, and says to finish the migration on the Mac that started it |
+
+Building a fresh store over a populated bucket would leave a workspace that
+no downgrade can return to the legacy engine, silently. Refusing keeps the
+choice with the owner, and the setup case, which every new workspace goes
+through, still works. Telling them apart lists the legacy tree once, for at
+most two minutes; a tree that takes longer to list is populated.
+
+Every runner start also raises a lowered manifest again, whatever the mode:
+a downgrade puts the original back and leaves the store, so upgrading again
+is a join or an ordinary start, and nothing else would raise it. On an
+established store a failure to check it is logged and the runner goes on,
+so a Mac that starts offline still captures; the next start raises it.
+

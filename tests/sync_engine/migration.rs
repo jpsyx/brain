@@ -283,3 +283,48 @@ fn status_shows_migration_progress() {
     assert!(text.contains("store built"), "{text}");
     assert!(text.contains("0 uploaded"), "{text}");
 }
+
+/// The legacy remote manifest's minimum Brain version.
+fn remote_minimum(world: &World) -> String {
+    std::fs::read(legacy_root(world).join(MANIFEST))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|manifest| {
+            manifest["minimum_brain_version"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn upgrading_again_after_a_downgrade_raises_the_manifest_again() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    let original = legacy_synced(&world, &a, &NOTES);
+    queue_sync(&world, &a, &[]);
+    world.wait_until("a's genesis is done", || genesis_done(&a));
+
+    let version = env!("CARGO_PKG_VERSION");
+    let down = [
+        "__migrate",
+        "--from-version",
+        version,
+        "--to-version",
+        "0.111.0",
+    ];
+    assert_success(&world.brain(&a, &down), "the downgrade");
+    assert_eq!(
+        std::fs::read(legacy_root(&world).join(MANIFEST)).expect("the remote manifest"),
+        original,
+        "the downgrade put the original back"
+    );
+    assert!(sync_block(&a).get("protocol").is_none(), "unbound");
+
+    queue_sync(&world, &a, &[]);
+
+    assert_eq!(sync_block(&a)["protocol"], 2, "bound again");
+    world.wait_until("the legacy manifest is raised again", || {
+        remote_minimum(&world) == brain::startup_migration::SYNC_ENGINE_VERSION
+    });
+}

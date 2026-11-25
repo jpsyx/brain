@@ -67,6 +67,9 @@ pub(crate) struct Pass {
     /// Paths that changed while they were read, or whose store was busy,
     /// to capture again.
     pub retry: Vec<RelPath>,
+    /// The pass looked at what its scope covers: false when the root could
+    /// not be listed, and nothing was known (M6.2 review).
+    pub complete: bool,
 }
 
 /// A local change capture found, with the index entry to store once its
@@ -231,6 +234,7 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, actor: &str, scope: &Scope<'_>) -> anyhow::
     }
     tombstone::report(ctx, matches!(scope, Scope::All(_)), held, now)?;
     report(ctx, scope, &clean, &problems, now)?;
+    pass.complete = true;
     Ok(pass)
 }
 
