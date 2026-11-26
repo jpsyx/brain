@@ -179,3 +179,38 @@ fn a_migration_report_adds_its_row_after_the_phase() {
     );
     assert!(!render("family", &shown, NOW, Theme::dark(false)).contains("Migration"));
 }
+
+#[test]
+fn a_join_that_found_differences_points_at_the_conflicts() {
+    use crate::sync::v2::migrate::report::{Joined, Report};
+    let migration = Report {
+        mode: "join".to_owned(),
+        started_ms: Some(NOW - 60_000),
+        finished_ms: Some(NOW - 30_000),
+        join: Some(Joined {
+            adopted: 9,
+            differing: std::collections::BTreeMap::from([(
+                "notes/a.md".to_owned(),
+                "remote".to_owned(),
+            )]),
+            ..Joined::default()
+        }),
+        ..Report::default()
+    };
+    let text = render_with(
+        "family",
+        &status(Phase::Idle),
+        Some(&migration),
+        NOW,
+        Theme::dark(false),
+    );
+    let row = text.find("Migration").expect("a migration row");
+    let hint = text
+        .find("review them with `brain sync conflicts -w family`")
+        .expect("a hint");
+    assert!(row < hint, "{text}");
+    assert!(
+        text.contains("joined the store 30 s ago: 9 adopted, 0 installed, 0 published as new, 1 differing (0 newer here, 1 newer in the store)"),
+        "{text}"
+    );
+}

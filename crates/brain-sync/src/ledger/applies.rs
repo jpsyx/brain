@@ -146,7 +146,8 @@ impl Ledger {
     /// `displaced` edit recorded as a local revision, the path's entry,
     /// `disk` the value, `shown` every candidate but the displaced edit, the
     /// journal row gone, and the target clean unless an edit was displaced,
-    /// in one transaction.
+    /// in one transaction. A file created where none was is a join's install
+    /// (M6.3).
     pub fn finish_apply(
         &mut self,
         path: &RelPath,
@@ -158,6 +159,9 @@ impl Ledger {
         let tx = self.write()?;
         if let Some(revision) = displaced {
             record_local_in(&tx, replica, revision)?;
+        }
+        if super::join::creates_file(&tx, path)? {
+            super::join::note_install_in(&tx, path)?;
         }
         materialize_in(&tx, path, value, entry, displaced.map(|revision| revision.id))?;
         tx.execute("DELETE FROM applies WHERE path = ?1", [path.as_str()])?;

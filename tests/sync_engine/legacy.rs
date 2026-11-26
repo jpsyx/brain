@@ -2,7 +2,8 @@
 //! mirrors its workspace with equal modification times, beside the legacy
 //! workspace manifest an older Brain wrote, and its `sync` block has no
 //! `protocol`, so the next command binds it and its first runner runs a
-//! genesis.
+//! genesis. A second such Mac (`legacy_peer`) holds the legacy tree, and
+//! its first runner joins the store genesis built (unit M6.3).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -63,23 +64,54 @@ pub fn legacy_synced(world: &World, mac: &Mac, files: &[(&str, &[u8])]) -> Vec<u
     manifest
 }
 
+/// The generated skill directories: each Mac renders its own, and the
+/// legacy engine never syncs them.
+const SKILL_OUTPUTS: [&str; 4] = [
+    ".agents/skills/",
+    ".claude/skills/",
+    ".codex/skills/",
+    ".opencode/skills/",
+];
+
+/// Makes `mac` a second Mac the legacy engine synced with the world's
+/// legacy tree: its root holds every legacy file the legacy engine syncs,
+/// with its modification time, but not the store or the remote workspace
+/// manifest. Its `sync` block has no `protocol`, so its next command binds
+/// it.
+pub fn legacy_peer(world: &World, mac: &Mac) {
+    remove_sync(mac, "protocol");
+    set_sync(mac, "watch", Value::Bool(false));
+    let legacy = legacy_root(world);
+    for path in listing(&legacy) {
+        if path.starts_with("brain-sync-v2/")
+            || path == MANIFEST
+            || SKILL_OUTPUTS.iter().any(|dir| path.starts_with(dir))
+        {
+            continue;
+        }
+        copy_with_time(&legacy.join(&path), &mac.root.join(&path));
+    }
+}
+
 /// Copies every file below `from` to the same path below `to`, with its
 /// modification time.
 fn mirror(from: &Path, to: &Path) {
     for path in listing(from) {
-        let source = from.join(&path);
-        let target = to.join(&path);
-        fs::create_dir_all(target.parent().expect("a parent")).expect("a directory");
-        fs::copy(&source, &target).expect("a mirrored file");
-        let modified = fs::metadata(&source)
-            .and_then(|metadata| metadata.modified())
-            .expect("a modification time");
-        File::options()
-            .write(true)
-            .open(&target)
-            .and_then(|file| file.set_modified(modified))
-            .expect("the same modification time");
+        copy_with_time(&from.join(&path), &to.join(&path));
     }
+}
+
+fn copy_with_time(source: &Path, target: &Path) {
+    fs::create_dir_all(target.parent().expect("a parent")).expect("a directory");
+    fs::copy(source, target).expect("a mirrored file");
+    let modified = fs::metadata(source)
+        .and_then(|metadata| metadata.modified())
+        .expect("a modification time");
+    File::options()
+        .write(true)
+        .open(target)
+        .and_then(|file| file.set_modified(modified))
+        .expect("the same modification time");
 }
 
 /// `mac`'s migration report, once the runner wrote one.
@@ -90,6 +122,11 @@ pub fn migration(mac: &Mac) -> Option<Report> {
 /// True once `mac`'s genesis is done.
 pub fn genesis_done(mac: &Mac) -> bool {
     migration(mac).is_some_and(|report| report.finished_ms.is_some())
+}
+
+/// True once `mac`'s join is done.
+pub fn join_done(mac: &Mac) -> bool {
+    migration(mac).is_some_and(|report| report.mode == "join" && report.finished_ms.is_some())
 }
 
 /// Files that are not synced by design: the workspace manifest and setup

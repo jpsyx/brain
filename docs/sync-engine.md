@@ -170,6 +170,13 @@ one runs. Its record stays in `meta`: `genesis` (`running`, `captured` or
 `genesis_copied_hash`, `genesis_copied_time` and `genesis_uploaded`, each
 `<objects> <bytes>`. `put_blob` keeps a recorded SHA-1. See "Genesis (M6.2)".
 
+Version 12 (M6.3) adds the record of a join: `join_paths` (`path`, `found`:
+`adopted`, `installed`, `published` or `differing`, and `newer`: `local` or
+`remote` for a difference) and `join_rows` (the target key of each table row
+only this replica held). `meta` holds `join` (`running`, `captured` or
+`done`), `join_started` and `join_finished`. All of it stays once the join is
+done. See "Join (M6.3)".
+
 Ids are stored as raw bytes. Targets are stored by their canonical JSON (the
 target key) and values as their canonical JSON. A row, field or meta target
 also stores its owning document path, so per-document queries use an index.
@@ -1620,7 +1627,7 @@ again was rolled back meanwhile: Brain drops its listing
 tree again.
 
 **Genesis, Brain's part** (`migrate/genesis.rs`). Legacy conflict copies
-are tidied first (M6.4). A manifest that step 1 found already raised needs
+are tidied first (`migrate/legacy_copies.rs`, a no-op until M6.4). A manifest that step 1 found already raised needs
 its original: the copy this Mac kept, or else the store's
 `legacy-manifest.json`, taken back into the state directory. With neither,
 a legacy tree that holds nothing outside `.config/` is a bucket `brain sync
@@ -1678,12 +1685,70 @@ or deleted apart from `.config/workspace.json` in step 3.
 
 **Report.** While a genesis runs, the runner rewrites
 `<state_dir>/migration-report.json` every second from
-`brain_sync::genesis::progress` (`migrate/report.rs`): `mode`, `started_ms`,
+`brain_sync::genesis::progress` (`migrate/report/`): `mode`, `started_ms`,
 `finished_ms`, the distinct file contents captured (`files`, `bytes`), how
 many the store holds (`in_store`), `copied_by_hash`, `copied_by_time` and
 `uploaded` (files and bytes each), `pending` rows by kind, and
 `legacy_listed`. `brain sync status` shows one `Migration` row from it:
 progress while it runs, a summary once it is done.
+
+### Join (M6.3)
+
+A first contact with a store whose `format.json` exists is a join: the
+second Mac of a migration, a Mac that lost its state directory, or a new Mac
+with an empty root. Brain's part is the conflict-copy cleanup
+(`legacy_copies::tidy`, the seam M6.4 fills in) and, like every start, the
+legacy manifest raise; after a genesis that raise finds the manifest already
+raised and writes nothing. A join changes nothing in the remote but its own
+publishes.
+
+The rest is the engine's first-contact rule (C16, contract 5.3): the first
+discover cycle completes before the first capture. Each path is then seen
+for the first time, by capture, or for a table by the guarded write's
+`decide`, which may come first:
+
+| Local path | Store | Outcome | Noted as |
+| --- | --- | --- | --- |
+| Same bytes, or the same cells | Has it | Adopted: no revision, no download | `adopted` |
+| Absent | Has it | Installed. Never read as a deletion: nothing was on disk for it in this ledger | `installed` |
+| Present | Knows nothing of it | Published as new | `published` |
+| Different bytes or cells | Has it, or deleted it | A candidate stamped with its modification time beside the store's: the newer wins and the other is a conflict loser, restorable on every Mac | `differing`, with `newer` |
+
+For a table, a cell that differs makes the table differing; it is newer
+locally only when every differing local cell wins. A row the store knows
+nothing of is published as new and noted in `join_rows`: a task deleted on
+the first Mac whose deletion never reached this one comes back, which the
+runbook's first step (sync both Macs with the legacy engine) prevents.
+Without a common base the engine cannot merge two field edits of one task:
+the newer table's cells win both, and the other edit is restorable.
+
+**When it runs** (`crates/brain-sync/src/join/`). The join starts just
+before the first discover cycle's completion is recorded, unless a genesis
+runs or the ledger knows no revision of another replica. Until it ends,
+capture and `decide` note each path they see for the first time (no `disk`
+value) before recording anything, keyed by path, so a crash in between
+notes it again; an install's commit notes a file or table it created where
+nothing was. It moves to `captured` with the first reconcile capture of the
+whole root, and to `done` at the end of the first step after that in which
+nothing waits to be captured, published, discovered or installed. Later work
+is not counted.
+
+**Report.** `migrate::prepare` says whether a genesis or a join is under
+way or may start (`Prepared::report`: a genesis that keeps its original, a
+resumed one, a first contact with a store, a join a stopped runner left
+unfinished), and only then does the runner start its reporter
+(`migrate/report/reporter.rs`). It writes `mode: "join"`, `started_ms`,
+`finished_ms` and `join`: `adopted`, `installed`, `published`, `differing`
+(path to `local` or `remote`) and `local_rows`, from
+`brain_sync::join::progress`, every second until the join is done, and stops
+early on a ledger that made contact with neither under way (a store that
+held no other replica's revisions). `brain sync status` shows the counts and, when
+any path differs, where to review the kept versions:
+
+```text
+  Migration     joined the store 5 min ago: 412 adopted, 0 installed, 1 published as new, 1 differing (0 newer here, 1 newer in the store)
+    both versions are kept; review them with `brain sync conflicts -w family`
+```
 
 ## Running the tests
 

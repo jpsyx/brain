@@ -8,12 +8,24 @@ use brain_sync::genesis::{GenesisState, LedgerState};
 use brain_sync::remote::Remote;
 use brain_sync::testing::MemoryRemote;
 
-use super::{Mode, from_ledger, from_remote, prepare};
+use super::{Mode, from_ledger, from_remote};
 use crate::startup_migration::SYNC_ENGINE_VERSION;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST};
 use crate::workspace::{WorkspaceId, WorkspaceManifest};
 
 pub(super) const ID: &str = "e806258e-491a-436d-9db4-a5ca9903e0d4";
+
+/// `migrate::prepare` for a workspace whose root is empty: whether the
+/// engine opens with legacy reuse.
+pub(super) fn prepare(
+    remote: &dyn Remote,
+    state: &std::path::Path,
+    workspace: WorkspaceId,
+    name: &str,
+) -> anyhow::Result<bool> {
+    let root = tempfile::tempdir().expect("a workspace root");
+    super::prepare(remote, root.path(), state, workspace, name).map(|prepared| prepared.legacy_reuse)
+}
 const OTHER: &str = "0f6c2f0a-5b0d-4c8e-9d1a-2b3c4d5e6f70";
 
 pub(super) fn id() -> WorkspaceId {
@@ -234,4 +246,38 @@ pub(super) fn put(remote: &MemoryRemote, key: &str, bytes: &[u8]) {
         .start_put(&src, key, brain_sync::PutMode::Overwrite)
         .expect("a put");
     assert_eq!(remote.job(job), Ok(brain_sync::JobState::Done));
+}
+
+/// The runner rewrites the migration report for a genesis and a join, and
+/// not for a fresh store, where none can start.
+#[test]
+fn a_join_reports_and_a_fresh_store_does_not() {
+    let root = tempfile::tempdir().expect("a workspace root");
+    let report = |remote: &MemoryRemote| {
+        let state = tempfile::tempdir().expect("a state directory");
+        super::prepare(remote, root.path(), state.path(), id(), "family").expect("prepared")
+    };
+    let joined = legacy_remote(&legacy_manifest(ID));
+    put(&joined, brain_sync::layout::FORMAT, b"{}");
+    assert_eq!(
+        report(&joined),
+        super::Prepared {
+            legacy_reuse: false,
+            report: true
+        }
+    );
+    assert_eq!(
+        report(&legacy_remote(&legacy_manifest(ID))),
+        super::Prepared {
+            legacy_reuse: true,
+            report: true
+        }
+    );
+    assert_eq!(
+        report(&MemoryRemote::new()),
+        super::Prepared {
+            legacy_reuse: false,
+            report: false
+        }
+    );
 }

@@ -133,13 +133,16 @@ A crash at any step resumes: blob rows already remote are skipped and the listin
 
 **Files:**
 - Modify: `src/sync/v2/migrate/{mod,report}.rs`, `tests/sync_engine/migration.rs`
+- As built: the engine records what a join found (`crates/brain-sync/src/join/`, `ledger/join.rs`, schema step 12, `tests/join_report.rs`); `report.rs` became `report/{mod,line,reporter,tests}.rs`; `migrate/legacy_copies.rs` holds the no-op `tidy` seam that M6.4 fills, called by genesis and join; the binary tests are in `tests/sync_engine/join.rs`.
 
 **Rules:**
 - Join is the engine's first-contact rule from M1.6: the first discover completes before the first capture, and capture adopts a local file whose bytes equal the remote winner.
 - Join also raises the legacy remote manifest's minimum to `SYNC_ENGINE_VERSION` when it is lower, after keeping an unchanged copy at `<state_dir>/legacy-manifest.json` and in the store when the store has none (found in the M6.1 review). Done since the M6.2 unit review by `migrate::manifest::ensure_raised`, which every runner start runs. After a rollback the store remains, so upgrading again is a join, and nothing else would raise the manifest again.
-- Before that first pass Brain runs the conflict-copy cleanup of M6.4. It changes nothing in the remote.
+- Before that first pass Brain runs the conflict-copy cleanup of M6.4 (`legacy_copies::tidy`, a no-op seam until M6.4). It changes nothing in the remote.
 - A path that exists remotely and not locally is installed. It is never treated as a deletion, because nothing was ever on disk for it in this ledger.
 - The report records: adopted, installed, published as new, and differing. For each differing path it records which side was newer. `brain sync status` shows the summary and points at `brain sync conflicts -w <workspace>` when any differ.
+- As built: the engine notes each path a join sees first (contract 5.4 step 12, 5.8 `join`), since only it knows whether a file was adopted or installed. A table counts as one path: differing when any cell differs from the store's winner, newer locally only when every such local cell wins. The join starts just before first contact is recorded (no genesis, a revision of another replica known) and is done at the end of the first quiet step after a whole-root capture. `migrate::prepare` returns `Prepared { legacy_reuse, report }`; the runner starts its reporter only when `report` is set (a genesis, a join, or a join a stopped runner left unfinished).
+- As built, "keeps both" in the last test: without a common base the engine cannot merge two field edits of one task, so the newer table's cells win both fields and the other Mac's edit is a restorable conflict loser. Both edits are kept, one current.
 - A task row that exists only on the joining Mac is published as new. If that task had been deleted on the first Mac and the deletion never reached this Mac through the legacy engine, it comes back. The runbook's first section prevents this by syncing both Macs with the legacy engine first. The report counts the rows that existed only locally so the owner can check.
 
 **Tests** (through the binary, after a genesis on Mac A):

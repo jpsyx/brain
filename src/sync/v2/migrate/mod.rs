@@ -10,8 +10,15 @@
 //! resumes. On a first contact the remote decides: a store's `format.json`
 //! means a join (M6.3), a legacy tree with a workspace manifest means a
 //! genesis, and neither means a fresh store the engine creates.
+//!
+//! A join needs nothing of Brain but the conflict-copy cleanup (M6.4): the
+//! engine discovers before it captures, adopts each local file that equals
+//! the store's, installs what is missing and records what it found, which
+//! `report` turns into the migration report. It changes nothing in the
+//! remote but its own publishes.
 
 pub mod genesis;
+pub mod legacy_copies;
 pub mod manifest;
 pub mod report;
 
@@ -19,6 +26,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use brain_sync::genesis::{GenesisState, LedgerState, forget_listing, ledger_state};
+use brain_sync::join::{self, JoinState};
 use brain_sync::remote::Remote;
 
 use crate::logging::log;
@@ -39,6 +47,25 @@ pub enum Mode {
     Genesis,
     /// A first contact with no store and no legacy workspace.
     Fresh,
+}
+
+/// How the runner opens its engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prepared {
+    /// A genesis that kept an original legacy manifest, or one that resumes.
+    pub legacy_reuse: bool,
+    /// A genesis or a join is under way or starts at first contact: the
+    /// runner rewrites the migration report.
+    pub report: bool,
+}
+
+impl Prepared {
+    const fn new(legacy_reuse: bool, report: bool) -> Self {
+        Self {
+            legacy_reuse,
+            report,
+        }
+    }
 }
 
 /// The mode the ledger alone decides, `None` when the remote must say.
@@ -62,10 +89,8 @@ pub const fn from_remote(format: bool, legacy_manifest: bool) -> Mode {
     }
 }
 
-/// Chooses the runner's mode, raises the legacy manifest, runs Brain's part.
-///
-/// True when the engine opens with legacy reuse: a genesis that kept an
-/// original legacy manifest, or one that resumes.
+/// Chooses the runner's mode, raises the legacy manifest, runs Brain's part
+/// for the workspace rooted at `root`, and says how the engine opens.
 ///
 /// # Errors
 ///
@@ -73,10 +98,11 @@ pub const fn from_remote(format: bool, legacy_manifest: bool) -> Mode {
 /// raise the legacy workspace manifest.
 pub fn prepare(
     remote: &dyn Remote,
+    root: &Path,
     state_dir: &Path,
     workspace: WorkspaceId,
     name: &str,
-) -> Result<bool> {
+) -> Result<Prepared> {
     let state = ledger_state(state_dir)?;
     let mode = if let Some(mode) = from_ledger(&state) {
         mode
@@ -105,17 +131,31 @@ pub fn prepare(
         Err(error) => return Err(error),
     };
     match mode {
-        Mode::Genesis => genesis::prepare(remote, state_dir, workspace, &raise),
+        Mode::Genesis => {
+            let reuse = genesis::prepare(remote, root, state_dir, workspace, &raise)?;
+            Ok(Prepared::new(reuse, reuse))
+        }
+        Mode::Join => {
+            legacy_copies::tidy(root, state_dir)?;
+            Ok(Prepared::new(false, true))
+        }
         Mode::Resume => {
             // A downgrade lowered it while the genesis was unfinished: the
             // legacy tree may have changed since it was listed.
             if raise == Raise::Raised {
                 forget_listing(state_dir)?;
             }
-            Ok(true)
+            Ok(Prepared::new(true, true))
         }
-        Mode::Ordinary | Mode::Join | Mode::Fresh => Ok(false),
+        // A join a stopped runner left unfinished goes on.
+        Mode::Ordinary => Ok(Prepared::new(false, joining(state_dir)?)),
+        Mode::Fresh => Ok(Prepared::new(false, false)),
     }
+}
+
+/// True while the ledger's join is unfinished.
+fn joining(state_dir: &Path) -> Result<bool> {
+    Ok(join::progress(state_dir)?.is_some_and(|progress| progress.state == JoinState::Running))
 }
 
 #[cfg(test)]

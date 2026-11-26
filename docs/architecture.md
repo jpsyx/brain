@@ -1850,7 +1850,8 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   that marked itself exiting), starts the rclone daemon, runs
   `migrate::prepare` (plan unit M6.2), opens the engine with
   `table::adapters` and `legacy_reuse` when genesis runs, spawns
-  `migrate::report::Reporter` for a genesis, starts the watcher when `sync.watch` is on (a hint
+  `migrate::report::Reporter` while a genesis or a join is under way or may
+  start (`migrate::Prepared`), starts the watcher when `sync.watch` is on (a hint
   for a path that is not a regular file is matched as a directory, so a
   skipped directory's own path such as `.git` is dropped too, and a watcher
   overflow records a `Reconcile` request), installs `SIGTERM` and `SIGINT`
@@ -1870,10 +1871,15 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   store, each step skipped when done; a resumed genesis it had to raise
   again drops its stale legacy listing. `genesis.rs` finds the original of
   a manifest already raised (kept copy, else the store's), builds a fresh
-  store for a new setup's bucket, and refuses a populated one. `report.rs` is
-  `migration-report.json`: the `Reporter` thread rewrites it every second
-  from `brain_sync::genesis::progress` while the runner serves, and
-  `brain sync status` renders its `Migration` row (`status::render_with`).
+  store for a new setup's bucket, and refuses a populated one. A join
+  (M6.3) needs no more of Brain. `legacy_copies.rs` is the conflict-copy
+  cleanup both a genesis and a join run first (a no-op seam until M6.4).
+  `report/` is `migration-report.json`: `mod.rs` its shape and file,
+  `reporter.rs` the `Reporter` thread that rewrites it every second from
+  `brain_sync::genesis::progress` or `brain_sync::join::progress` while the
+  runner serves, and `line.rs` the `Migration` row and, after a join that
+  found differences, the pointer at the conflicts that `brain sync status`
+  renders (`status::render_with`).
 - `hooks/` (plan unit M5.6) is what Brain does about installed paths. When
   an applied path is a skill source (a file under `.config/extensions/` or
   `.config/plugins/`, the directories `skills::reconcile::sources` names),

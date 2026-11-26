@@ -1345,7 +1345,19 @@ changed. A runner that stops part way resumes where it left off. While it
 runs, `brain sync status -w <workspace>` shows a `Migration` row with how
 many files are in place and how many were copied or uploaded, and a summary
 once the store is built; `<workspace-cache>/sync-v2/migration-report.json`
-holds the full report. A
+holds the full report.
+Joining the store on the second Mac changes nothing in the bucket but that
+Mac's own changes, and downloads nothing it already holds: a file with the
+same bytes as the store's is adopted as it is, a file only the store has is
+installed (never treated as deleted here), and a file only this Mac has is
+published as new. A file that differs keeps both versions: the one modified
+last is current on both Macs and the other can be restored. For the task
+table this happens per field, and a task only this Mac had comes back
+everywhere, even if the other Mac had deleted it; syncing with the legacy
+engine first avoids both. `brain sync status -w <workspace>` shows how many
+files were adopted, installed, published and found differing (and which side
+was newer), how many tasks existed only on this Mac, and, when any differ,
+points at `brain sync conflicts -w <workspace>`. A
 block that already has a `protocol` key keeps it, so `"protocol": 1` keeps a
 workspace on the legacy engine by hand (it still gains the exclude).
 Downgrading Brain below 0.112.0 reverses the binding: the installer stops each

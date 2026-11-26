@@ -44,6 +44,7 @@ impl Engine {
             },
             leases: &mut self.leases,
             genesis: &mut self.genesis,
+            join: &mut self.join,
         };
         let finished = materialize::recover(&mut ctx)?;
         materialize::sweep(&ctx)?;

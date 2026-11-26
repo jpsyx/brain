@@ -23,6 +23,7 @@ use crate::clock::Clock;
 use crate::config::{EngineConfig, Paths};
 use crate::discover::Discoverer;
 use crate::genesis::Genesis;
+use crate::join::Join;
 use crate::lease::Leases;
 use crate::ledger::{Ledger, PendingKind, PendingRow};
 use crate::materialize::{self, Materializer};
@@ -58,6 +59,8 @@ pub(crate) struct Ctx<'a> {
     pub leases: &'a mut Leases,
     /// Whether the legacy tree is copied from (M6.2).
     pub genesis: &'a mut Genesis,
+    /// Whether first sights are noted for a join (M6.3).
+    pub join: &'a mut Join,
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -93,6 +96,7 @@ pub struct Engine {
     transfers: Transfers,
     leases: Leases,
     genesis: Genesis,
+    join: Join,
 }
 
 impl Engine {
@@ -130,6 +134,7 @@ impl Engine {
         }
         let mut ledger = Ledger::open(&config.state_dir, config.workspace, &config.hardware)?;
         let genesis = Genesis::open(&mut ledger, config.legacy_reuse, clock.now_ms())?;
+        let join = Join::open(&ledger)?;
         let policy = Policy::new(&config);
         ledger.set_policy(policy.fingerprint())?;
         // A refused exclude pattern is one row for the whole workspace.
@@ -162,6 +167,7 @@ impl Engine {
             transfers: Transfers::new(config.large_threshold),
             leases: Leases::default(),
             genesis,
+            join,
         };
         engine.recover()?;
         Ok(engine)
@@ -249,6 +255,7 @@ impl Engine {
             },
             leases: &mut self.leases,
             genesis: &mut self.genesis,
+            join: &mut self.join,
         };
         // A remote that lost its jobs: every pump starts its work again.
         ctx.transfers.begin_step();
@@ -277,6 +284,7 @@ impl Engine {
             let pass = capture::run(&mut ctx, &self.actor, &scope)?;
             if pass.complete && matches!(scope, Scope::All(_)) {
                 ctx.genesis.captured(ctx.ledger, ctx.clock.now_ms())?;
+                ctx.join.captured(ctx.ledger, ctx.clock.now_ms())?;
             }
             report.captured = pass.recorded;
             report.hashed = pass.hashed;
@@ -302,6 +310,10 @@ impl Engine {
                     report.discovered = found.inserted;
                     report.checked = found.completed;
                     if found.completed && !contacted {
+                        // Before contact is recorded: a reader that sees
+                        // contact with no join knows none will start.
+                        let genesis = ctx.genesis.active();
+                        ctx.join.contact(ctx.ledger, genesis, ctx.clock.now_ms())?;
                         ctx.ledger.set_contacted()?;
                     }
                 }
@@ -361,6 +373,17 @@ impl Engine {
             && publish_done
             && discover_done
             && materialize_done;
+        if self.join.active() {
+            let quiet = ready
+                && !self.want_reconcile
+                && self.hints.is_empty()
+                && self.publisher.in_flight() == 0
+                && self.ledger.outbox()?.len() == report.deferred
+                && discover_done
+                && self.materializer.idle();
+            self.join
+                .finish(&mut self.ledger, quiet, self.clock.now_ms())?;
+        }
         if report.settled {
             if let Some(callback) = self.on_settled.as_mut() {
                 callback();

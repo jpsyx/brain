@@ -140,7 +140,8 @@ pub fn render(workspace: &str, status: &Status, now_ms: i64, theme: Theme) -> St
 }
 
 /// [`render`] with a `Migration` row after the phase when a migration
-/// report exists (M6.2).
+/// report exists (M6.2), and under it, after a join that found paths
+/// differing, where to review them (M6.3).
 #[must_use]
 pub fn render_with(
     workspace: &str,
@@ -176,6 +177,9 @@ pub fn render_with(
             "Migration",
             report::line(migration, now_ms, theme),
         );
+        if let Some(hint) = report::hint(migration, workspace, theme) {
+            let _ = writeln!(out, "    {hint}");
+        }
     }
     for (label, at) in [
         ("Last check", status.last_check_ms),

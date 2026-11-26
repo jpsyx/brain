@@ -6867,3 +6867,25 @@ is a join or an ordinary start, and nothing else would raise it. On an
 established store a failure to check it is logged and the runner goes on,
 so a Mac that starts offline still captures; the next start raises it.
 
+
+## The engine records what a join found
+
+Plan unit M6.3. A join's report says, for every path the second Mac held or
+lacked, whether it was adopted, installed, published as new or found
+differing, and which side was newer. Only the engine can tell an adopted
+file from an installed one: afterwards both are a file on disk equal to the
+store's winner. So the engine notes each path a join sees for the first time
+in its ledger (schema step 12), and Brain only turns the notes into
+`migration-report.json`.
+
+| Choice | Why |
+| --- | --- |
+| A join is any first contact with a store that holds another replica's revisions and no genesis running | The second Mac of a migration, a Mac that lost its state and a new empty Mac follow the same rule, and a fresh store's first Mac is not a join |
+| A note is written before the change it describes, keyed by path | A crash in between leaves the path unrecorded, so the next look notes it again; nothing is counted twice |
+| The join starts before first contact is recorded | The reporter stops on a contacted ledger with no migration, and must never see that between the two writes |
+| It ends at the first quiet step after a whole-root capture | Later edits and arrivals are ordinary sync work, not what the join found |
+
+A table counts as one path. With no common base, two field edits of one task
+made on different Macs cannot be merged: the newer table's cells win both
+fields and the other edit stays restorable as a conflict loser. The runbook's
+first step, syncing both Macs with the legacy engine, avoids it.

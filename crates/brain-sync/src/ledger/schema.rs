@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 type Step = fn(&Transaction<'_>) -> rusqlite::Result<()>;
 
-const STEPS: [Step; 11] = [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11];
+const STEPS: [Step; 12] = [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12];
 
 /// The schema version this engine writes.
 const VERSION: usize = STEPS.len();
@@ -237,5 +237,19 @@ fn m11(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          CREATE TABLE legacy_objects (
            path TEXT PRIMARY KEY, size INTEGER NOT NULL, sha1 TEXT, mod_time_ms INTEGER NOT NULL
          ) WITHOUT ROWID;",
+    )
+}
+
+/// M6.3: a join. What the first contact with a store holding revisions
+/// found at each path it saw first (`found`: adopted, installed, published
+/// or differing, with the newer side in `newer` for a difference), and the
+/// table rows only this replica held, by target key. Kept as the join's
+/// record once it is done.
+fn m12(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE join_paths (
+           path TEXT PRIMARY KEY, found TEXT NOT NULL, newer TEXT
+         ) WITHOUT ROWID;
+         CREATE TABLE join_rows (target TEXT PRIMARY KEY) WITHOUT ROWID;",
     )
 }

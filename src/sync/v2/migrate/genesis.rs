@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use brain_sync::remote::{JobState, Remote};
 
+use super::legacy_copies;
 use super::manifest::{Raise, fetch_saved, parse, read_kept, save_in_store, write_private};
 use crate::sync::v2::remote::LEGACY_MANIFEST;
 use crate::workspace::WorkspaceId;
@@ -36,10 +37,12 @@ const LIST_POLL: Duration = Duration::from_millis(100);
 /// requires the new engine and no original exists.
 pub fn prepare(
     remote: &dyn Remote,
+    root: &Path,
     state_dir: &Path,
     workspace: WorkspaceId,
     raise: &Raise,
 ) -> Result<bool> {
+    legacy_copies::tidy(root, state_dir)?;
     let minimum = match raise {
         Raise::Raised => return Ok(true),
         Raise::Absent => return Ok(false),

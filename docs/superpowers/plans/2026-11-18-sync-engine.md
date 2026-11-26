@@ -261,6 +261,7 @@ crates/brain-sync/
     repair.rs              remote consistency check (M5)
     preview.rs             `brain check`: stat-only walk against the read-only ledger (M5.2)
     genesis.rs             first-runner migration work (M6)
+    join/                  what a join found, and its read-only view for Brain (M6.3)
     engine.rs              Engine facade and step()
     testing/
       mod.rs
@@ -297,6 +298,7 @@ crates/brain-sync/
     scheduler.rs           M4
     runner.rs              M4
     genesis.rs             M6
+    join_report.rs         M6.3
 ```
 
 ### Brain
@@ -328,7 +330,8 @@ src/sync/v2/
     narrate.rs             phase lines and summary of a followed request (M5.2)
     retire_legacy.rs                                     (M8)
   migrate/
-    mod.rs  genesis.rs  legacy_copies.rs  report.rs      (M6)
+    mod.rs  genesis.rs  legacy_copies.rs  manifest.rs    (M6)
+    report/  mod.rs  line.rs  reporter.rs               (M6.2, split in M6.3)
 src/command/tasks/sync_hint.rs                           hint after task commands (M5)
 src/tui/sync_conflicts/                                  conflict review overlay (M5)
 src/tui/sync_engine/                                     TUI service seam, v2 actions, pure footer/gate (M5.4)
@@ -650,6 +653,16 @@ CREATE TABLE legacy_objects (
 -- meta keys (M6.2): genesis ('running' | 'captured' | 'done'), genesis_started,
 -- genesis_finished, genesis_listed, and genesis_copied_hash, genesis_copied_time,
 -- genesis_uploaded as '<objects> <bytes>'.
+
+-- M6.3 (schema step 12): what a join found, kept as its record once it is done
+CREATE TABLE join_paths (
+  path TEXT PRIMARY KEY, found TEXT NOT NULL, newer TEXT   -- found: adopted | installed |
+) WITHOUT ROWID;                                          -- published | differing; newer:
+                                                          -- local | remote, for differing
+CREATE TABLE join_rows (target TEXT PRIMARY KEY) WITHOUT ROWID;   -- table rows only here
+-- meta keys (M6.3): join ('running' | 'captured' | 'done'), join_started, join_finished.
+-- The join starts before meta.contacted is written, on a first contact with no genesis
+-- running and a revision of another replica known.
 ```
 
 Every write is one short transaction. No transaction stays open across a network call or a hash of file content. The engine never waits on the network while an adapter holds its store lock.
@@ -804,6 +817,17 @@ pub fn forget_listing(state_dir: &Path) -> Result<()>;           // M6.2 review:
 // M6.2 review: a finished copy counts as remote only once `stat` of its object shows the blob's size and,
 // when listed, SHA-1, or else `stat_legacy` shows the source as listed; a rejected copy's object is deleted
 // and the blob uploaded. A capture pass that could not list the root never moves genesis to `captured`.
+
+// join/ (M6.3): what a join found, read-only for Brain. A path seen first (no `disk` value) while the
+// join runs is noted before its change is recorded: by capture, by a document's `decide`, or (installed)
+// by the install's commit. Done at the end of the first step after a whole-root reconcile capture in
+// which nothing waits to be captured, published, discovered or installed.
+pub enum JoinState { Running, Done }
+pub enum Newer { Local, Remote }   // the side whose version wins; Newer::as_str/parse: "local" | "remote"
+pub struct JoinProgress { pub state: JoinState, pub started_ms: Option<i64>, pub finished_ms: Option<i64>,
+                          pub adopted: u64, pub installed: u64, pub published: u64,
+                          pub differing: BTreeMap<String, Newer>, pub local_rows: u64 }
+pub fn progress(state_dir: &Path) -> Result<Option<JoinProgress>>;   // None: no join ever ran
 
 // clock.rs
 pub trait Clock: Send { fn now_ms(&self) -> i64; }

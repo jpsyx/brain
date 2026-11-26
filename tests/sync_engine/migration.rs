@@ -1,6 +1,7 @@
 //! Migrating a Mac to the new engine (plan milestone M6) through the real
 //! binary: the startup binding and the installer's coordination with a live
 //! runner (unit M6.1), and genesis from a legacy-synced bucket (unit M6.2).
+//! A second Mac joining the store is in `join.rs` (unit M6.3).
 
 use super::crash::{add_task, kill_runner};
 use super::legacy::{MANIFEST, genesis_done, legacy_root, legacy_synced, migration, tree};
@@ -116,7 +117,7 @@ fn the_skills_refresh_route_stops_a_live_runner_before_its_guard() {
     assert!(status(&mac).runner.is_none(), "the runner was stopped");
 }
 
-const NOTES: [(&str, &[u8]); 3] = [
+pub(super) const NOTES: [(&str, &[u8]); 3] = [
     ("notes/plan.md", b"# Plan\n\nShip the migration.\n"),
     ("notes/ideas.md", b"# Ideas\n\nA garden.\n"),
     ("projects/home/README.md", b"# Home\n"),
@@ -130,7 +131,7 @@ fn big_bytes() -> Vec<u8> {
 }
 
 /// Queues a sync as `mac`, which starts its runner when none is alive.
-fn queue_sync(world: &World, mac: &Mac, env: &[(&str, &str)]) {
+pub(super) fn queue_sync(world: &World, mac: &Mac, env: &[(&str, &str)]) {
     assert_success(
         &world.brain_with(mac, env, &["-w", WORKSPACE, "sync", "--if-idle"]),
         "brain sync --if-idle",
@@ -138,7 +139,7 @@ fn queue_sync(world: &World, mac: &Mac, env: &[(&str, &str)]) {
 }
 
 /// The paths where two trees differ.
-fn differences(a: &Mac, b: &Mac) -> Vec<String> {
+pub(super) fn differences(a: &Mac, b: &Mac) -> Vec<String> {
     let (left, right) = (tree(&a.root), tree(&b.root));
     left.keys()
         .chain(right.keys())

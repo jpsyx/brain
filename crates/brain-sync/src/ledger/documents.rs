@@ -258,7 +258,8 @@ impl Ledger {
     /// candidates that delete it; then `edits`, the adapter's domain-rule
     /// changes, are recorded as local revisions; the file's entry is
     /// `entry`; nothing of the document stays dirty, and its journal row is
-    /// gone. One transaction.
+    /// gone. A document created where none was is a join's install (M6.3).
+    /// One transaction.
     pub fn finish_document(
         &mut self,
         doc: &RelPath,
@@ -292,6 +293,9 @@ impl Ledger {
             record_local_in(&tx, replica, revision)?;
         }
         set_entry(&tx, doc, entry)?;
+        if !written.is_empty() && super::join::creates_document(&tx, doc)? {
+            super::join::note_install_in(&tx, doc)?;
+        }
         tx.execute("DELETE FROM dirty WHERE doc = ?1", [doc.as_str()])?;
         tx.execute("DELETE FROM documents WHERE path = ?1", [doc.as_str()])?;
         tx.commit()?;

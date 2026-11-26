@@ -9,7 +9,8 @@ use super::path::Observed;
 use super::stage::{Staged, Stat, stage_with};
 use super::{Examined, Found, set_entry, tombstone};
 use crate::engine::Ctx;
-use crate::ledger::{Blob, PendingKind};
+use crate::join::newer;
+use crate::ledger::{Blob, JoinNote, PendingKind};
 use crate::model::{Digest, Mutation, RelPath, Target, Value};
 use crate::register::{clamp_at, winner};
 use crate::staging;
@@ -84,12 +85,20 @@ pub(super) fn examine(
     };
 
     let target = Target::File(path.clone());
-    if ctx.ledger.disk(&target)?.unwrap_or(Value::Deleted) == value {
+    let disk = ctx.ledger.disk(&target)?;
+    // A file this ledger never knew on disk is seen for the first time: a
+    // join notes what it found there (M6.3).
+    let first = disk.is_none();
+    if disk.unwrap_or(Value::Deleted) == value {
         set_entry(ctx, path, entry.as_ref())?;
         return discard(ctx, fresh_copy);
     }
     let candidates = ctx.ledger.candidates(&target)?;
-    if winner(&candidates).is_some_and(|winner| winner.value == value) {
+    let best = winner(&candidates);
+    if best.is_some_and(|winner| winner.value == value) {
+        if first {
+            ctx.join.note(ctx.ledger, path, JoinNote::Adopted, &[])?;
+        }
         ctx.ledger.adopt_file(path, &value, entry.as_ref())?;
         return discard(ctx, fresh_copy);
     }
@@ -98,6 +107,12 @@ pub(super) fn examine(
         ctx.ledger.newest_shown_at(&target)?,
         now,
     );
+    if first {
+        let note = best.map_or(JoinNote::Published, |best| {
+            JoinNote::Differing(newer(at, ctx.ledger.replica(), best))
+        });
+        ctx.join.note(ctx.ledger, path, note, &[])?;
+    }
     Ok(Examined::Change(Box::new(Found {
         mutation: Mutation {
             observed: ctx.ledger.shown(&target)?,

@@ -12,9 +12,8 @@ use brain_sync::testing::MemoryRemote;
 use brain_sync::{Digest, Engine, EngineConfig, SystemClock, Work, layout};
 use sha2::{Digest as _, Sha256};
 
-use super::{ID, id, legacy_manifest, legacy_remote, remote_manifest, store_copy};
+use super::{ID, id, legacy_manifest, legacy_remote, prepare, remote_manifest, store_copy};
 use crate::startup_migration::SYNC_ENGINE_VERSION;
-use crate::sync::v2::migrate::prepare;
 use crate::sync::v2::remote::WORKSPACE_MANIFEST;
 
 /// The note `legacy_remote` holds, at the same path in the workspace.
