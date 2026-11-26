@@ -30,6 +30,28 @@ pub fn hint(report: &Report, workspace: &str, theme: Theme) -> Option<String> {
     )))
 }
 
+/// The line under the row once the legacy conflict-copy cleanup found
+/// copies: counts only, the paths are in the report file.
+#[must_use]
+pub fn copies(report: &Report, theme: Theme) -> Option<String> {
+    let tidied = report.legacy_copies.as_ref()?;
+    let mut parts = Vec::new();
+    if tidied.removed > 0 {
+        parts.push(format!("{} removed as identical", tidied.removed));
+    }
+    if !tidied.kept.is_empty() {
+        parts.push(format!(
+            "{} kept as files (listed in {})",
+            tidied.kept.len(),
+            super::FILE
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(theme.muted(&format!("legacy conflict copies: {}", parts.join(", "))))
+}
+
 fn join_line(report: &Report, joined: &Joined, now_ms: i64, theme: Theme) -> String {
     let mut found = format!(
         "{} adopted, {} installed, {} published as new, {} differing",

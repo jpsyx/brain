@@ -1627,7 +1627,7 @@ again was rolled back meanwhile: Brain drops its listing
 tree again.
 
 **Genesis, Brain's part** (`migrate/genesis.rs`). Legacy conflict copies
-are tidied first (`migrate/legacy_copies.rs`, a no-op until M6.4). A manifest that step 1 found already raised needs
+are tidied first ([below](#legacy-conflict-copies-m64)). A manifest that step 1 found already raised needs
 its original: the copy this Mac kept, or else the store's
 `legacy-manifest.json`, taken back into the state directory. With neither,
 a legacy tree that holds nothing outside `.config/` is a bucket `brain sync
@@ -1688,8 +1688,8 @@ or deleted apart from `.config/workspace.json` in step 3.
 `brain_sync::genesis::progress` (`migrate/report/`): `mode`, `started_ms`,
 `finished_ms`, the distinct file contents captured (`files`, `bytes`), how
 many the store holds (`in_store`), `copied_by_hash`, `copied_by_time` and
-`uploaded` (files and bytes each), `pending` rows by kind, and
-`legacy_listed`. `brain sync status` shows one `Migration` row from it:
+`uploaded` (files and bytes each), `pending` rows by kind,
+`legacy_listed`, and `legacy_copies` (M6.4). `brain sync status` shows one `Migration` row from it:
 progress while it runs, a summary once it is done.
 
 ### Join (M6.3)
@@ -1697,7 +1697,7 @@ progress while it runs, a summary once it is done.
 A first contact with a store whose `format.json` exists is a join: the
 second Mac of a migration, a Mac that lost its state directory, or a new Mac
 with an empty root. Brain's part is the conflict-copy cleanup
-(`legacy_copies::tidy`, the seam M6.4 fills in) and, like every start, the
+([below](#legacy-conflict-copies-m64)) and, like every start, the
 legacy manifest raise; after a genesis that raise finds the manifest already
 raised and writes nothing. A join changes nothing in the remote but its own
 publishes.
@@ -1748,6 +1748,45 @@ any path differs, where to review the kept versions:
 ```text
   Migration     joined the store 5 min ago: 412 adopted, 0 installed, 1 published as new, 1 differing (0 newer here, 1 newer in the store)
     both versions are kept; review them with `brain sync conflicts -w family`
+```
+
+### Legacy conflict copies (M6.4)
+
+The legacy engine left the losing side of a conflict beside its original,
+as `name (conflict <host> <date>).ext` or rclone's raw
+`name.__brainconflict__<n>`, and excluded both forms from sync. v2 makes no
+conflict copies and no longer excludes those names (C8), so before a
+genesis or a join opens its engine, `migrate::legacy_copies::tidy` settles
+each one under the root, recognized by `crate::sync::conflicts`
+(`parse_conflict_name`, `marker_original`):
+
+| The copy | Outcome | Listed as |
+| --- | --- | --- |
+| Its original is a regular file beside it with the same bytes, read through to the last byte | Removed | counted in `removed` |
+| Its bytes differ from the original's | Kept as an ordinary file, which then syncs like any other | `differs` |
+| No regular file at the original's path (absent, a directory, a symlink) | Kept | `no_original` |
+| It or its original could not be read, changed while compared, or the copy could not be removed | Kept | `unreadable` |
+
+Nothing is removed unless that comparison found the bytes equal. The walk
+follows no symlink: a linked directory is not descended, a linked copy is
+not a copy, and a linked original is no original. Each file is opened and
+checked to be the file its `lstat` saw, so a link swapped in meanwhile is
+never read through.
+
+It runs once per ledger. `<state_dir>/legacy-copies.json` (mode 0600)
+records that it ran, with `removed` and `kept` (path to reason); every later
+start finds it and does nothing, so a copy made since, by hand or by a
+legacy sync after a rollback, is left alone. A crash before the record is
+written only repeats the walk, which removes nothing but identical copies.
+The cleanup reads and writes only the local root and the state directory,
+never the remote.
+
+The reporter copies the record into `migration-report.json` as
+`legacy_copies`, with each kept path, and `brain sync status` adds counts
+only, under the `Migration` row:
+
+```text
+    legacy conflict copies: 3 removed as identical, 2 kept as files (listed in migration-report.json)
 ```
 
 ## Running the tests

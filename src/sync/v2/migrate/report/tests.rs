@@ -136,6 +136,58 @@ fn a_join_report_keeps_each_differing_path_and_its_newer_side() {
 }
 
 #[test]
+fn kept_legacy_copies_are_listed_in_the_file_and_counted_in_status() {
+    use crate::sync::v2::migrate::legacy_copies::{Kept, Tidied};
+    let report = Report {
+        legacy_copies: Some(Tidied {
+            removed: 3,
+            kept: BTreeMap::from([
+                (
+                    "notes/a (conflict mac-b 2026-10-01).md".to_owned(),
+                    Kept::Differs,
+                ),
+                ("notes/b.md.__brainconflict__1".to_owned(), Kept::NoOriginal),
+            ]),
+        }),
+        ..running()
+    };
+    let dir = tempfile::tempdir().expect("a state directory");
+    write(dir.path(), &report).expect("written");
+    assert_eq!(read(dir.path()).expect("read"), Some(report.clone()));
+    let text = std::fs::read_to_string(dir.path().join(FILE)).expect("the file");
+    assert!(
+        text.contains("\"notes/a (conflict mac-b 2026-10-01).md\": \"differs\""),
+        "{text}"
+    );
+
+    let shown = copies(&report, Theme::dark(false)).expect("a line");
+    assert_eq!(
+        shown,
+        "legacy conflict copies: 3 removed as identical, 2 kept as files (listed in migration-report.json)"
+    );
+    assert!(!shown.contains("notes/"), "counts only: {shown}");
+    let only_removed = Report {
+        legacy_copies: Some(Tidied {
+            removed: 1,
+            kept: BTreeMap::new(),
+        }),
+        ..running()
+    };
+    assert_eq!(
+        copies(&only_removed, Theme::dark(false)).as_deref(),
+        Some("legacy conflict copies: 1 removed as identical")
+    );
+    let none_found = Report {
+        legacy_copies: Some(Tidied::default()),
+        ..running()
+    };
+    assert_eq!(copies(&none_found, Theme::dark(false)), None);
+    assert_eq!(copies(&running(), Theme::dark(false)), None);
+    let plain = serde_json::to_string(&running()).expect("JSON");
+    assert!(!plain.contains("legacy_copies"), "{plain}");
+}
+
+#[test]
 fn a_join_report_is_made_from_the_engine_view() {
     use brain_sync::join::{JoinProgress, JoinState, Newer};
     let progress = JoinProgress {

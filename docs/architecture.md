@@ -1872,14 +1872,19 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   again drops its stale legacy listing. `genesis.rs` finds the original of
   a manifest already raised (kept copy, else the store's), builds a fresh
   store for a new setup's bucket, and refuses a populated one. A join
-  (M6.3) needs no more of Brain. `legacy_copies.rs` is the conflict-copy
-  cleanup both a genesis and a join run first (a no-op seam until M6.4).
+  (M6.3) needs no more of Brain. `legacy_copies.rs` (M6.4) is the
+  conflict-copy cleanup both a genesis and a join run first, once per
+  ledger: it removes each legacy conflict copy (friendly or raw marker
+  name, through `crate::sync::conflicts`) whose original beside it holds
+  the same bytes, keeps every other one as an ordinary file, follows no
+  symlink, and records what it did in `<sync-v2>/legacy-copies.json`.
   `report/` is `migration-report.json`: `mod.rs` its shape and file,
   `reporter.rs` the `Reporter` thread that rewrites it every second from
-  `brain_sync::genesis::progress` or `brain_sync::join::progress` while the
-  runner serves, and `line.rs` the `Migration` row and, after a join that
-  found differences, the pointer at the conflicts that `brain sync status`
-  renders (`status::render_with`).
+  `brain_sync::genesis::progress` or `brain_sync::join::progress`, with the
+  cleanup's record, while the runner serves, and `line.rs` the `Migration`
+  row, after a join that found differences the pointer at the conflicts,
+  and the conflict-copy counts that `brain sync status` renders
+  (`status::render_with`).
 - `hooks/` (plan unit M5.6) is what Brain does about installed paths. When
   an applied path is a skill source (a file under `.config/extensions/` or
   `.config/plugins/`, the directories `skills::reconcile::sources` names),

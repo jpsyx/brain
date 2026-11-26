@@ -1,7 +1,7 @@
 //! Rewrites the migration report while the runner serves (plan units M6.2
 //! and M6.3): every second while a genesis or a join runs, and once more
-//! when the runner stops. Reads the ledger only; the runner never waits for
-//! it.
+//! when the runner stops. Reads the ledger, and the record of the legacy
+//! conflict-copy cleanup (M6.4); the runner never waits for it.
 
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -13,6 +13,7 @@ use brain_sync::genesis::{GenesisState, ledger_state, progress};
 use brain_sync::join::{self, JoinState};
 
 use super::{Report, write};
+use crate::sync::v2::migrate::legacy_copies;
 
 /// How often the runner rewrites the report while a migration runs.
 const EVERY: Duration = Duration::from_secs(1);
@@ -95,16 +96,23 @@ fn refresh(state_dir: &Path) -> bool {
 /// ledger records its first contact, so a contacted ledger with neither
 /// will never have one.
 fn look(state_dir: &Path) -> Result<Look> {
+    let tidied = || legacy_copies::read(state_dir);
     if let Some(progress) = progress(state_dir)? {
         return Ok(Look::Report {
             done: progress.state == GenesisState::Done,
-            report: Box::new(Report::of_genesis(&progress)),
+            report: Box::new(Report {
+                legacy_copies: tidied()?,
+                ..Report::of_genesis(&progress)
+            }),
         });
     }
     if let Some(progress) = join::progress(state_dir)? {
         return Ok(Look::Report {
             done: progress.state == JoinState::Done,
-            report: Box::new(Report::of_join(&progress)),
+            report: Box::new(Report {
+                legacy_copies: tidied()?,
+                ..Report::of_join(&progress)
+            }),
         });
     }
     Ok(if ledger_state(state_dir)?.contacted {

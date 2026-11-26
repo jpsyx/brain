@@ -2527,7 +2527,11 @@ keeps the legacy remote workspace manifest it found, unchanged, at
 minimum Brain version, and the runner writes `migration-report.json` while a
 genesis runs: `mode`, `started_ms`, `finished_ms`, `files`, `bytes`,
 `in_store`, `copied_by_hash`, `copied_by_time` and `uploaded` (each
-`{files, bytes}`), `pending` (counts by kind) and `legacy_listed`. The
+`{files, bytes}`), `pending` (counts by kind), `legacy_listed`, and, once
+the conflict-copy cleanup ran (M6.4), `legacy_copies`. That cleanup's own
+record is `legacy-copies.json` (mode 0600): `removed`, a count, and `kept`,
+each kept copy's root-relative path to `differs`, `no_original` or
+`unreadable`; its presence means the cleanup ran for this ledger. The
 ledger's schema step 11 adds `blobs.sha1` and the `legacy_objects` listing,
 both dropped when genesis is done; its `meta` keeps the genesis phase, times
 and tallies.

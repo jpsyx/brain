@@ -1,13 +1,16 @@
 //! Migrating a Mac to the new engine (plan milestone M6) through the real
 //! binary: the startup binding and the installer's coordination with a live
-//! runner (unit M6.1), and genesis from a legacy-synced bucket (unit M6.2).
-//! A second Mac joining the store is in `join.rs` (unit M6.3).
+//! runner (unit M6.1), genesis from a legacy-synced bucket (unit M6.2), and
+//! the legacy conflict copies it tidies first (unit M6.4). A second Mac
+//! joining the store is in `join.rs` (unit M6.3).
 
 use super::crash::{add_task, kill_runner};
-use super::legacy::{MANIFEST, genesis_done, legacy_root, legacy_synced, migration, tree};
+use super::legacy::{
+    MANIFEST, genesis_done, join_done, legacy_peer, legacy_root, legacy_synced, migration, tree,
+};
 use super::support::{
     Mac, WORKSPACE, World, assert_success, listing, object_path, remove_sync, status, stdout,
-    sync_block, wait_until_or,
+    sync_block, wait_until_or, write,
 };
 
 #[test]
@@ -328,4 +331,62 @@ fn upgrading_again_after_a_downgrade_raises_the_manifest_again() {
     world.wait_until("the legacy manifest is raised again", || {
         remote_minimum(&world) == brain::startup_migration::SYNC_ENGINE_VERSION
     });
+}
+
+#[test]
+fn differing_copies_reach_the_other_mac_as_files() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    legacy_synced(&world, &a, &NOTES);
+    // Copies the legacy engine kept on A alone: it never synced them.
+    let identical = "notes/plan (conflict mac-b 2026-10-01).md";
+    let differing = "notes/ideas (conflict mac-b 2026-10-02).md";
+    let orphan = "notes/old.md.__brainconflict__1";
+    write(&a, identical, NOTES[0].1);
+    write(&a, differing, b"# Ideas\n\nAn orchard.\n");
+    write(&a, orphan, b"An old note.\n");
+
+    queue_sync(&world, &a, &[]);
+    world.wait_until("a's genesis is done", || genesis_done(&a));
+
+    assert!(
+        !a.root.join(identical).exists(),
+        "the identical copy is removed"
+    );
+    let tidied = migration(&a)
+        .and_then(|report| report.legacy_copies)
+        .expect("the cleanup is in the report");
+    assert_eq!(tidied.removed, 1, "{tidied:?}");
+    assert_eq!(
+        tidied.kept.keys().map(String::as_str).collect::<Vec<_>>(),
+        [differing, orphan]
+    );
+    let shown = world.brain(&a, &["-w", WORKSPACE, "sync", "status"]);
+    assert_success(&shown, "brain sync status");
+    let text = stdout(&shown);
+    assert!(
+        text.contains("legacy conflict copies: 1 removed as identical, 2 kept as files"),
+        "{text}"
+    );
+    assert!(!text.contains(differing), "counts only: {text}");
+
+    let b = world.mac("b");
+    legacy_peer(&world, &b);
+    assert_success(&world.brain(&b, &["-w", WORKSPACE, "sync"]), "b joins");
+    world.wait_until("b's join is done", || join_done(&b));
+
+    assert_eq!(
+        std::fs::read(b.root.join(differing)).expect("the differing copy on b"),
+        b"# Ideas\n\nAn orchard.\n"
+    );
+    assert_eq!(
+        std::fs::read(b.root.join(orphan)).expect("the orphan copy on b"),
+        b"An old note.\n"
+    );
+    assert!(!b.root.join(identical).exists());
+    wait_until_or(
+        "both trees are equal",
+        || differences(&a, &b).is_empty(),
+        || format!("{:?}", differences(&a, &b)),
+    );
 }

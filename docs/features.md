@@ -1346,6 +1346,14 @@ runs, `brain sync status -w <workspace>` shows a `Migration` row with how
 many files are in place and how many were copied or uploaded, and a summary
 once the store is built; `<workspace-cache>/sync-v2/migration-report.json`
 holds the full report.
+Before building or joining the store, Brain tidies the conflict copies the
+legacy engine left (`name (conflict <host> <date>).ext` and
+`name.__brainconflict__<n>`), once per Mac: a copy whose original beside it
+holds exactly the same bytes is deleted, and every other copy, one that
+differs, has no original or cannot be read, is kept as an ordinary file
+that now syncs to the other Mac like any other. Nothing is deleted unless
+the comparison found the bytes equal, and symlinks are never followed. The
+`Migration` row counts both; the report lists each kept copy's path.
 Joining the store on the second Mac changes nothing in the bucket but that
 Mac's own changes, and downloads nothing it already holds: a file with the
 same bytes as the store's is adopted as it is, a file only the store has is

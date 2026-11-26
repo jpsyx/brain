@@ -173,6 +173,7 @@ A crash at any step resumes: blob rows already remote are skipped and the listin
 - A copy whose original exists and is byte-identical, compared by streaming both files, is deleted.
 - Every other copy is kept as an ordinary file and listed in the report. Under v2 those names are no longer excluded, so they sync like any file.
 - The cleanup runs once per ledger, before the first capture, and records that it ran.
+- As built: one walk that follows no symlink, recognizing a copy by `parse_conflict_name` or `marker_original` (`list_conflicts` knows only the friendly form and also lists directories and links; `copies_for_original` needs the original first). Only a regular file is a copy, and only a regular file is an original. Each file is opened and checked to be the file its `lstat` saw. A kept copy is noted `differs`, `no_original` or `unreadable` (it or its original could not be read, or it could not be removed). The record is `<state_dir>/legacy-copies.json` (`removed`, `kept`); the reporter copies it into the report as `legacy_copies`, and `brain sync status` adds a counts-only line under the `Migration` row (`report::copies`). Tests: `legacy_copies/tests.rs`, `migrate::tests::a_genesis_and_a_join_tidy_legacy_copies_first`, and the report and status lines.
 
 **Tests:**
 

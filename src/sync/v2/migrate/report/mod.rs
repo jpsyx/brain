@@ -1,4 +1,4 @@
-//! The migration report (plan units M6.2 and M6.3).
+//! The migration report (plan units M6.2, M6.3 and M6.4).
 //!
 //! `<state_dir>/migration-report.json` is rewritten by the runner while a
 //! genesis or a join advances; `brain sync status` shows a row from it
@@ -16,7 +16,8 @@ use brain_sync::genesis::{GenesisState, Progress, Tally};
 use brain_sync::join::{JoinProgress, JoinState};
 use serde::{Deserialize, Serialize};
 
-pub use line::{hint, line};
+use super::legacy_copies::Tidied;
+pub use line::{copies, hint, line};
 pub use reporter::Reporter;
 
 /// The report's file name in the engine's state directory.
@@ -53,6 +54,9 @@ pub struct Report {
     pub legacy_listed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub join: Option<Joined>,
+    /// What the legacy conflict-copy cleanup did, once it ran (M6.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_copies: Option<Tidied>,
 }
 
 /// What a join found: each path it saw first, by what it was.
@@ -100,6 +104,7 @@ impl Report {
             pending: progress.pending.clone(),
             legacy_listed: progress.listed,
             join: None,
+            legacy_copies: None,
         }
     }
 

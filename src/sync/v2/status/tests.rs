@@ -181,6 +181,37 @@ fn a_migration_report_adds_its_row_after_the_phase() {
 }
 
 #[test]
+fn legacy_conflict_copies_are_counted_under_the_migration_row() {
+    use crate::sync::v2::migrate::legacy_copies::{Kept, Tidied};
+    use crate::sync::v2::migrate::report::Report;
+    let migration = Report {
+        mode: "genesis".to_owned(),
+        started_ms: Some(NOW - 60_000),
+        legacy_copies: Some(Tidied {
+            removed: 2,
+            kept: std::collections::BTreeMap::from([(
+                "notes/a (conflict mac-b 2026-10-01).md".to_owned(),
+                Kept::Differs,
+            )]),
+        }),
+        ..Report::default()
+    };
+    let text = render_with(
+        "family",
+        &status(Phase::Publishing),
+        Some(&migration),
+        NOW,
+        Theme::dark(false),
+    );
+    let row = text.find("Migration").expect("a migration row");
+    let copies = text
+        .find("    legacy conflict copies: 2 removed as identical, 1 kept as files")
+        .expect("the copies line");
+    assert!(row < copies, "{text}");
+    assert!(!text.contains("notes/a"), "counts only: {text}");
+}
+
+#[test]
 fn a_join_that_found_differences_points_at_the_conflicts() {
     use crate::sync::v2::migrate::report::{Joined, Report};
     let migration = Report {

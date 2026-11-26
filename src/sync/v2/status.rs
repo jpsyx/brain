@@ -180,6 +180,9 @@ pub fn render_with(
         if let Some(hint) = report::hint(migration, workspace, theme) {
             let _ = writeln!(out, "    {hint}");
         }
+        if let Some(copies) = report::copies(migration, theme) {
+            let _ = writeln!(out, "    {copies}");
+        }
     }
     for (label, at) in [
         ("Last check", status.last_check_ms),

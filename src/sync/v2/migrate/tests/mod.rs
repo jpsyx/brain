@@ -248,6 +248,42 @@ pub(super) fn put(remote: &MemoryRemote, key: &str, bytes: &[u8]) {
     assert_eq!(remote.job(job), Ok(brain_sync::JobState::Done));
 }
 
+/// Both a genesis and a join tidy the legacy conflict copies before the
+/// engine opens, and the cleanup writes nothing to the remote.
+#[test]
+fn a_genesis_and_a_join_tidy_legacy_copies_first() {
+    let joined = legacy_remote(&legacy_manifest(ID));
+    put(&joined, brain_sync::layout::FORMAT, b"{}");
+    for remote in [legacy_remote(&legacy_manifest(ID)), joined] {
+        let root = tempfile::tempdir().expect("a workspace root");
+        let state = tempfile::tempdir().expect("a state directory");
+        std::fs::write(root.path().join("a.md"), b"a note\n").expect("an original");
+        let copy = root.path().join("a (conflict mac-b 2026-10-01).md");
+        std::fs::write(&copy, b"a note\n").expect("an identical copy");
+        let other = root.path().join("b (conflict mac-b 2026-10-01).md");
+        std::fs::write(&other, b"no original\n").expect("a copy without an original");
+
+        super::prepare(&remote, root.path(), state.path(), id(), "family").expect("prepared");
+
+        assert!(!copy.exists(), "the identical copy is removed");
+        assert!(other.is_file(), "the other copy is kept");
+        assert_eq!(
+            super::legacy_copies::read(state.path())
+                .expect("the record")
+                .map(|tidied| tidied.removed),
+            Some(1)
+        );
+        assert!(
+            !remote
+                .legacy()
+                .keys()
+                .chain(remote.keys().iter())
+                .any(|key| key.contains("(conflict ")),
+            "the cleanup writes nothing to the remote"
+        );
+    }
+}
+
 /// The runner rewrites the migration report for a genesis and a join, and
 /// not for a fresh store, where none can start.
 #[test]
