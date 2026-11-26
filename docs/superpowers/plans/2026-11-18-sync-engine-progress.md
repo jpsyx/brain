@@ -140,8 +140,8 @@ Started: 2026-11-25 12:15 EST  Finished: 2026-11-25 23:15 EST (except the real r
 | M6.4 | 348bdb53 | legacy copy cleanup, only byte-identical copies deleted, once per ledger |
 | M6.5 | a78fc521 | five rollback tests on two Macs (tests/sync_engine/rollback.rs) |
 | M6.6 | 88c08b76 | rehearsal test (ignored), passes on a synthetic root; real run NOT done |
-| review | 98bdc2cd, 2bc65607, 651fa789 | join merges tables against the legacy baseline, tests split, down keeps a custom store path, per-workspace down errors, Rollout order docs |
-Gate: cargo test --release --workspace --no-fail-fast (5,304 passed, 0 failed, 29 ignored, rclone present) and clippy -D warnings passed after the review fixes. Milestone review (opus xhigh): no Critical, 4 Important (1 fixed, 2 to 4 documented and in Backlog), 5 Minor (3 fixed, 2 to Backlog). OWNER GATE OPEN: the rehearsal on a clone of the real workspace has not run (needs the owner's go-ahead and path); the gate item "rehearsal passed and numbers recorded" is therefore incomplete.
+| review | 98bdc2cd, 2bc65607, 651fa789, bd75a544 | join merges tables against the legacy baseline, tests split, down keeps a custom store path, per-workspace down errors, Rollout order docs, portable files (access mode, AGENTS.md) held back until first contact on a joining Mac (the M5 backlog item) |
+Gate: cargo test --release --workspace --no-fail-fast (5,304 passed, 0 failed, 29 ignored, rclone present) and clippy -D warnings passed after the review fixes (commit bd75a544 came after: sync_engine 66/66, guards and clippy re-run, full workspace not re-run). Milestone review (opus xhigh): no Critical, 4 Important (1 fixed, 2 to 4 documented and in Backlog), 5 Minor (3 fixed, 2 to Backlog). OWNER GATE OPEN: the rehearsal on a clone of the real workspace has not run (needs the owner's go-ahead and path); the gate item "rehearsal passed and numbers recorded" is therefore incomplete.
 Measured, SYNTHETIC root only (2,001 files, 207 MiB, 512 MiB clone probe used 0 MiB): genesis 160.5 s, 1,990 copied server-side by hash, 0 by time, 13 uploaded (files the binary wrote itself), 0 pending; empty Mac joined in 5.3 s, clone Mac joined in 5.1 s with 2,006 adopted, 0 installed, 0 differing, 0 conflicts; no-change sync 0.1 s. Genesis copies one file per job, about 80 ms each, so a 100k-file workspace would take about 2.2 h of background work (nothing in Brain waits). Real numbers belong in docs/sync-engine.md "Rehearsal" after the owner's run.
 Contract changes: 5.4 (schema steps 11 genesis and 12 join), 5.6 (stat_legacy, start_list_legacy and legacy_listing replace list_legacy, Slot::Listing, forget_listing), 5.7 (listing as a background job), 5.8 (EngineConfig::legacy_reuse and join_base, genesis::ledger_state/progress, join::{JoinState, Newer, JoinProgress, progress}), WorkspaceManifest::with_minimum_brain_version returns Result.
 For the next milestone:
@@ -157,7 +157,7 @@ For the next milestone:
 - Offline re-upgrade leaves the legacy manifest unraised until the next runner start (found in M6 review)
 - Installer cannot stop a runner cleanly during prepare: SIGTERM handler installed late, 30 s then kill (found in M6 review)
 - Load flake: sync_engine genesis_of_a_legacy_synced_mac_uploads_nothing timed out once under load, passes alone (found in M6.3 fix)
-- Backlog items on ensure_portable_access_mode and the managed AGENTS.md writer before first contact: check M6 join covers it (found in M5 review)
+- A publish that collides with an incoming identical AGENTS.md fails the command and moves the synced copy aside (rare); brain sync setup writes the access mode before binding (found in M6 fix)
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
 - Plain-B2 upload latency varies 80 ms to over 1 s per 1 KB put; one crypt run had a 9 s two-replica median. Revisit if M7 budgets miss (found in M1)
 - Batch download via start_get_objects untested on real B2 (found in M2)
@@ -180,6 +180,5 @@ For the next milestone:
 - Lease check interval not configurable; brain sync protect runs full startup in the editor tab (found in M5.8)
 - Migrate under v2 writes the legacy remote; setup and migrate can overlap without a lock (found in M5.9)
 - Runner outliving its deleted workspace; daemons outliving SIGKILLed runners; rclone bwlimit is one shared budget (found in M5.10)
-- ensure_portable_access_mode and the managed AGENTS.md writer create portable files before first contact on a joining Mac (Important, found in M5 review fix)
 - M5 review Minor: repair copies and hashes missing objects synchronously in one pump; receiver freshness ignores downloads in flight; stale PID in the 5 s rule; guard scan bypassable via aliased imports; --winner on --dismiss only with one conflict; the overlay handles one choice at a time
 - cargo fmt drift in crates/brain-sync, src/skills/reconcile.rs, tests/brain_skill_contract/agenda.rs (found in M5.4)
