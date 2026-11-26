@@ -76,12 +76,23 @@ const SKILL_OUTPUTS: [&str; 4] = [
 /// Makes `mac` a second Mac the legacy engine synced with the world's
 /// legacy tree: its root holds every legacy file the legacy engine syncs,
 /// with its modification time, but not the store or the remote workspace
-/// manifest. Its `sync` block has no `protocol`, so its next command binds
-/// it.
+/// manifest, and its legacy CSV baselines hold the legacy task tables. Its
+/// `sync` block has no `protocol`, so its next command binds it.
 pub fn legacy_peer(world: &World, mac: &Mac) {
     remove_sync(mac, "protocol");
     set_sync(mac, "watch", Value::Bool(false));
     let legacy = legacy_root(world);
+    // The legacy engine's three-way merge base, as its last sync left it.
+    let baselines = mac
+        .state
+        .parent()
+        .expect("the workspace cache")
+        .join("sync/baselines");
+    fs::create_dir_all(&baselines).expect("the baseline directory");
+    for table in ["tasks.csv", "habits.csv"] {
+        fs::copy(legacy.join("tasks").join(table), baselines.join(table))
+            .expect("a legacy baseline");
+    }
     for path in listing(&legacy) {
         if path.starts_with("brain-sync-v2/")
             || path == MANIFEST

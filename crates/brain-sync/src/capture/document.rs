@@ -8,14 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
+use super::first_sight::{self, Sight};
 use super::path::Observed;
 use super::stage::{Fingerprint, Stat, hash_file, lstat, stable};
 use super::{Examined, set_entry};
 use crate::engine::Ctx;
-use crate::join::newer;
-use crate::ledger::{JoinNote, Newer, PendingKind};
+use crate::ledger::PendingKind;
 use crate::model::{Mutation, RelPath, Target, Value};
-use crate::register::{Candidate, clamp_at, winner};
+use crate::register::{clamp_at, winner};
 use crate::table::{self, Cells, TableAdapter, TableError};
 
 /// Compares one document with the index and its cells in `disk`.
@@ -107,11 +107,16 @@ pub(crate) fn changes(
     let visible = table::visible_rows(&candidates);
     if disk.is_empty() && ctx.join.active() {
         let sight = Sight {
+            doc,
             candidates: &candidates,
             visible: &visible,
-            at: clamp_at(edit_ms, None, now),
+            edit_ms,
+            now,
         };
-        first_sight(ctx, doc, &changed, &sight)?;
+        if let Some(base) = first_sight::base(ctx, &sight) {
+            return first_sight::merge(ctx, &sight, cells, &base);
+        }
+        first_sight::note(ctx, &sight, &changed)?;
     }
     let mut out = Vec::new();
     for (target, value) in changed {
@@ -139,61 +144,12 @@ pub(crate) fn changes(
     Ok(out)
 }
 
-/// What a document seen for the first time is compared with.
-struct Sight<'a> {
-    candidates: &'a BTreeMap<Target, Vec<Candidate>>,
-    visible: &'a BTreeSet<Target>,
-    /// The edit time its local cells are recorded at.
-    at: i64,
-}
-
-/// Notes what a join found in a document seen for the first time (M6.3),
-/// before anything of it is recorded: published as new when the store knew
-/// none of its cells; differing when a cell differs from what the store
-/// wants there, newer locally only when every such local cell wins;
-/// otherwise adopted. Its rows the store knew nothing of are noted too.
-fn first_sight(
-    ctx: &mut Ctx<'_>,
-    doc: &RelPath,
-    changed: &[(Target, Value)],
-    sight: &Sight<'_>,
-) -> anyhow::Result<()> {
-    let replica = ctx.ledger.replica();
-    let mut sides = BTreeSet::new();
-    let mut rows = Vec::new();
-    for (target, value) in changed {
-        if adopts(ctx, target, value, sight.visible)? {
-            continue;
-        }
-        let held = sight.candidates.get(target).map_or(&[][..], Vec::as_slice);
-        match winner(held) {
-            Some(best) => {
-                sides.insert(newer(sight.at, replica, best));
-            }
-            None if matches!(target, Target::Row { .. }) && *value == Value::Present => {
-                rows.push(target.clone());
-            }
-            None => {}
-        }
-    }
-    let note = if sight.candidates.is_empty() {
-        JoinNote::Published
-    } else if sides.contains(&Newer::Remote) {
-        JoinNote::Differing(Newer::Remote)
-    } else if sides.contains(&Newer::Local) {
-        JoinNote::Differing(Newer::Local)
-    } else {
-        JoinNote::Adopted
-    };
-    ctx.join.note(ctx.ledger, doc, note, &rows)
-}
-
 /// True when the captured `value` of `target` is what the document's
 /// candidates already want there, so it is adopted. A row's wanted value
 /// follows the row rule: a row a newer field edit keeps visible is wanted
 /// `Present` although its `Row` winner is `Deleted`, so deleting it again
 /// is a new tombstone. Any other cell is wanted at its winner's value.
-fn adopts(
+pub(super) fn adopts(
     ctx: &Ctx<'_>,
     target: &Target,
     value: &Value,

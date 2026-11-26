@@ -36,6 +36,7 @@ impl Rules {
             max_delete_percent: sync.max_delete_percent,
             large_threshold: LARGE_THRESHOLD,
             legacy_reuse: false,
+            join_base: None,
         };
         Self {
             skip: SkipRules::new(&config),

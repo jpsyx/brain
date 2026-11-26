@@ -50,6 +50,7 @@ pub fn engine_config(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<
         max_delete_percent: sync.max_delete_percent,
         large_threshold: LARGE_THRESHOLD,
         legacy_reuse: false,
+        join_base: None,
         root,
         state_dir,
     })

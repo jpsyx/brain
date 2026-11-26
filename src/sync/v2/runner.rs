@@ -141,11 +141,13 @@ fn open_engine(
                         &daemon,
                         workspace.root(),
                         &config.state_dir,
+                        &workspace.paths().sync_csv_baselines(),
                         workspace.id(),
                         name,
                     )?;
                     let config = EngineConfig {
                         legacy_reuse: prepared.legacy_reuse,
+                        join_base: prepared.join_base,
                         ..config.clone()
                     };
                     let engine = Engine::open(

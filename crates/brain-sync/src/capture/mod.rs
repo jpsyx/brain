@@ -13,6 +13,7 @@
 mod displaced;
 pub(crate) mod document;
 mod file;
+mod first_sight;
 mod glob;
 mod hints;
 mod path;

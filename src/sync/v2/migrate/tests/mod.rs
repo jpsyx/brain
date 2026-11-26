@@ -24,7 +24,9 @@ pub(super) fn prepare(
     name: &str,
 ) -> anyhow::Result<bool> {
     let root = tempfile::tempdir().expect("a workspace root");
-    super::prepare(remote, root.path(), state, workspace, name).map(|prepared| prepared.legacy_reuse)
+    let baselines = root.path().join("no-baselines");
+    super::prepare(remote, root.path(), state, &baselines, workspace, name)
+        .map(|prepared| prepared.legacy_reuse)
 }
 const OTHER: &str = "0f6c2f0a-5b0d-4c8e-9d1a-2b3c4d5e6f70";
 
@@ -263,7 +265,9 @@ fn a_genesis_and_a_join_tidy_legacy_copies_first() {
         let other = root.path().join("b (conflict mac-b 2026-10-01).md");
         std::fs::write(&other, b"no original\n").expect("a copy without an original");
 
-        super::prepare(&remote, root.path(), state.path(), id(), "family").expect("prepared");
+        let baselines = root.path().join("no-baselines");
+        super::prepare(&remote, root.path(), state.path(), &baselines, id(), "family")
+            .expect("prepared");
 
         assert!(!copy.exists(), "the identical copy is removed");
         assert!(other.is_file(), "the other copy is kept");
@@ -291,7 +295,9 @@ fn a_join_reports_and_a_fresh_store_does_not() {
     let root = tempfile::tempdir().expect("a workspace root");
     let report = |remote: &MemoryRemote| {
         let state = tempfile::tempdir().expect("a state directory");
-        super::prepare(remote, root.path(), state.path(), id(), "family").expect("prepared")
+        let baselines = root.path().join("no-baselines");
+        super::prepare(remote, root.path(), state.path(), &baselines, id(), "family")
+            .expect("prepared")
     };
     let joined = legacy_remote(&legacy_manifest(ID));
     put(&joined, brain_sync::layout::FORMAT, b"{}");
@@ -299,6 +305,7 @@ fn a_join_reports_and_a_fresh_store_does_not() {
         report(&joined),
         super::Prepared {
             legacy_reuse: false,
+            join_base: None,
             report: true
         }
     );
@@ -306,6 +313,7 @@ fn a_join_reports_and_a_fresh_store_does_not() {
         report(&legacy_remote(&legacy_manifest(ID))),
         super::Prepared {
             legacy_reuse: true,
+            join_base: None,
             report: true
         }
     );
@@ -313,7 +321,31 @@ fn a_join_reports_and_a_fresh_store_does_not() {
         report(&MemoryRemote::new()),
         super::Prepared {
             legacy_reuse: false,
+            join_base: None,
             report: false
         }
     );
+}
+
+/// A join merges its tables against the legacy engine's baselines, staged
+/// in the state directory; a later start of an unfinished join finds them.
+#[test]
+fn a_join_stages_the_legacy_baselines() {
+    let root = tempfile::tempdir().expect("a workspace root");
+    let state = tempfile::tempdir().expect("a state directory");
+    let baselines = root.path().join("baselines");
+    std::fs::create_dir_all(&baselines).expect("the baselines");
+    std::fs::write(baselines.join("tasks.csv"), "base\n").expect("a baseline");
+    let joined = legacy_remote(&legacy_manifest(ID));
+    put(&joined, brain_sync::layout::FORMAT, b"{}");
+
+    let prepared = super::prepare(&joined, root.path(), state.path(), &baselines, id(), "family")
+        .expect("prepared");
+
+    let base = prepared.join_base.expect("a staged base");
+    assert_eq!(
+        std::fs::read(base.join("tasks/tasks.csv")).expect("the staged baseline"),
+        b"base\n"
+    );
+    assert!(prepared.report && !prepared.legacy_reuse);
 }

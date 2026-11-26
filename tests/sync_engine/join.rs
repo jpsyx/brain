@@ -245,6 +245,21 @@ fn set_task_field(mac: &Mac, column: &str, value: &str) {
     std::fs::write(&path, lines.join("\n") + "\n").expect("the edited table");
 }
 
+/// `column` of the only task in `mac`'s table.
+fn task_field(mac: &Mac, column: &str) -> String {
+    let text = std::fs::read_to_string(mac.root.join("tasks/tasks.csv")).expect("the task table");
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let at = header
+        .iter()
+        .position(|name| *name == column)
+        .expect("the column");
+    lines.next().expect("a task").split(',').nth(at).unwrap_or_default().to_owned()
+}
+
+/// Each Mac changed a different field of one task since the last legacy
+/// sync, B's table last. B's legacy baseline tells its edit from the cells
+/// it merely still holds, so both edits survive on both Macs.
 #[test]
 fn join_with_different_task_fields_keeps_both() {
     let Some(world) = World::new() else { return };
@@ -254,10 +269,7 @@ fn join_with_different_task_fields_keeps_both() {
         set_task_field(b, "notes", "Use the big pot");
     });
 
-    assert!(
-        joined.differing.contains_key("tasks/tasks.csv"),
-        "{joined:?}"
-    );
+    assert!(joined.differing.is_empty(), "{joined:?}");
     sync(&world, &a);
     wait_until_or(
         "both task tables are equal",
@@ -265,9 +277,12 @@ fn join_with_different_task_fields_keeps_both() {
         || format!("{:?}", differences(&a, &b)),
     );
     for mac in [&a, &b] {
-        let listed = conflicts(&world, mac);
-        let versions = |field: &str| listed[&format!("tasks/tasks.csv{field}")].clone();
-        assert!(versions("priority").contains("p1"), "{listed:?}");
-        assert!(versions("notes").contains("Use the big pot"), "{listed:?}");
+        assert_eq!(task_field(mac, "priority"), "p1", "a's edit survives");
+        assert_eq!(
+            task_field(mac, "notes"),
+            "Use the big pot",
+            "b's edit survives"
+        );
+        assert!(conflicts(&world, mac).is_empty(), "nothing to review");
     }
 }

@@ -18,11 +18,12 @@
 //! remote but its own publishes.
 
 pub mod genesis;
+pub mod join_base;
 pub mod legacy_copies;
 pub mod manifest;
 pub mod report;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use brain_sync::genesis::{GenesisState, LedgerState, forget_listing, ledger_state};
@@ -50,10 +51,13 @@ pub enum Mode {
 }
 
 /// How the runner opens its engine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prepared {
     /// A genesis that kept an original legacy manifest, or one that resumes.
     pub legacy_reuse: bool,
+    /// The tables a join merges against (`join_base`), when the legacy
+    /// engine left a baseline.
+    pub join_base: Option<PathBuf>,
     /// A genesis or a join is under way or starts at first contact: the
     /// runner rewrites the migration report.
     pub report: bool,
@@ -63,7 +67,16 @@ impl Prepared {
     const fn new(legacy_reuse: bool, report: bool) -> Self {
         Self {
             legacy_reuse,
+            join_base: None,
             report,
+        }
+    }
+
+    fn joining(join_base: Option<PathBuf>) -> Self {
+        Self {
+            legacy_reuse: false,
+            join_base,
+            report: true,
         }
     }
 }
@@ -90,7 +103,8 @@ pub const fn from_remote(format: bool, legacy_manifest: bool) -> Mode {
 }
 
 /// Chooses the runner's mode, raises the legacy manifest, runs Brain's part
-/// for the workspace rooted at `root`, and says how the engine opens.
+/// for the workspace rooted at `root`, whose legacy CSV baselines are in
+/// `baselines`, and says how the engine opens.
 ///
 /// # Errors
 ///
@@ -100,6 +114,7 @@ pub fn prepare(
     remote: &dyn Remote,
     root: &Path,
     state_dir: &Path,
+    baselines: &Path,
     workspace: WorkspaceId,
     name: &str,
 ) -> Result<Prepared> {
@@ -137,7 +152,14 @@ pub fn prepare(
         }
         Mode::Join => {
             legacy_copies::tidy(root, state_dir)?;
-            Ok(Prepared::new(false, true))
+            // Without a base the join still runs, the newer table winning.
+            let base = join_base::stage(root, baselines, state_dir).unwrap_or_else(|error| {
+                log(format!(
+                    "sync runner: {name}: the legacy baselines could not be staged: {error:#}"
+                ));
+                None
+            });
+            Ok(Prepared::joining(base))
         }
         Mode::Resume => {
             // A downgrade lowered it while the genesis was unfinished: the
@@ -148,8 +170,10 @@ pub fn prepare(
             Ok(Prepared::new(true, true))
         }
         // A join a stopped runner left unfinished goes on.
-        Mode::Ordinary => Ok(Prepared::new(false, joining(state_dir)?)),
-        Mode::Fresh => Ok(Prepared::new(false, false)),
+        Mode::Ordinary if joining(state_dir)? => {
+            Ok(Prepared::joining(join_base::staged(state_dir)))
+        }
+        Mode::Ordinary | Mode::Fresh => Ok(Prepared::new(false, false)),
     }
 }
 

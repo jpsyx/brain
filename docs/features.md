@@ -1359,10 +1359,17 @@ Mac's own changes, and downloads nothing it already holds: a file with the
 same bytes as the store's is adopted as it is, a file only the store has is
 installed (never treated as deleted here), and a file only this Mac has is
 published as new. A file that differs keeps both versions: the one modified
-last is current on both Macs and the other can be restored. For the task
-table this happens per field, and a task only this Mac had comes back
-everywhere, even if the other Mac had deleted it; syncing with the legacy
-engine first avoids both. `brain sync status -w <workspace>` shows how many
+last is current on both Macs and the other can be restored. The task and
+habit tables are merged per field against the version both Macs last
+synced with the legacy engine (its baseline on this Mac): a field this Mac
+changed since then is kept, a field it did not change takes the other
+Mac's value, a task either Mac deleted since then stays deleted, and a task
+either Mac added is kept. Only a field both Macs changed keeps both
+versions, the newer one current. Without that baseline (a Mac that never
+synced with the legacy engine) every differing field counts as this Mac's,
+the table changed last wins it, and a task only this Mac had comes back
+even if the other Mac had deleted it; syncing with the legacy engine first
+avoids that. `brain sync status -w <workspace>` shows how many
 files were adopted, installed, published and found differing (and which side
 was newer), how many tasks existed only on this Mac, and, when any differ,
 points at `brain sync conflicts -w <workspace>`. A

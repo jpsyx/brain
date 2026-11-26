@@ -33,6 +33,7 @@ fn open(dir: &Path, remote: &MemoryRemote, legacy_reuse: bool) -> Engine {
         max_delete_percent: brain_sync::config::DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
         legacy_reuse,
+        join_base: None,
     };
     Engine::open(
         config,

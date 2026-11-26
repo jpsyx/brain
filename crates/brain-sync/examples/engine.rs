@@ -130,6 +130,7 @@ fn open(args: &Args) -> anyhow::Result<Engine> {
         max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
         large_threshold: DEFAULT_LARGE_THRESHOLD,
         legacy_reuse: false,
+        join_base: None,
     };
     Engine::open(config, Box::new(daemon), Vec::new(), Box::new(SystemClock))
 }

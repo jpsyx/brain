@@ -48,6 +48,7 @@ impl Mac {
             max_delete_percent: DEFAULT_MAX_DELETE_PERCENT,
             large_threshold: DEFAULT_LARGE_THRESHOLD,
             legacy_reuse: false,
+            join_base: None,
         };
         let clock = ManualClock::new(NOW_MS);
         let engine = Engine::open(

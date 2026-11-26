@@ -6885,7 +6885,14 @@ in its ledger (schema step 12), and Brain only turns the notes into
 | The join starts before first contact is recorded | The reporter stops on a contacted ledger with no migration, and must never see that between the two writes |
 | It ends at the first quiet step after a whole-root capture | Later edits and arrivals are ordinary sync work, not what the join found |
 
-A table counts as one path. With no common base, two field edits of one task
-made on different Macs cannot be merged: the newer table's cells win both
-fields and the other edit stays restorable as a conflict loser. The runbook's
-first step, syncing both Macs with the legacy engine, avoids it.
+A table counts as one path, and is merged against the legacy engine's CSV
+baseline when one exists (milestone review). Every cell of a table carries
+its file's one modification time, so without a base the table written last
+wins every differing cell: a Mac that edited one task after the other Mac
+had completed ten would revert all ten. The baseline is the three-way merge
+base the legacy engine kept, so a cell equal to it is no edit and takes the
+store's value, and an edit of a cell the store still holds at the base
+observes that version and supersedes it. Only a cell both Macs changed is a
+conflict, decided by time. Without a baseline the old rule stands, and the
+runbook's first step, syncing both Macs with the legacy engine, keeps the
+damage away.

@@ -801,6 +801,9 @@ pub struct EngineConfig {
     pub large_threshold: u64,        // 8 * 1024 * 1024 (M2)
     pub legacy_reuse: bool,          // M6.2: start a genesis on a ledger that never made contact;
                                      // an unfinished genesis resumes whatever this says
+    pub join_base: Option<PathBuf>,  // M6 review: a directory laid out like the root holding each table's
+                                     // last agreed version (Brain: the legacy CSV baselines); a join merges a
+                                     // table it sees first against it, read by the table's own adapter
 }
 
 // genesis.rs (M6.2): read-only views for Brain, binding and creating nothing.
@@ -818,6 +821,10 @@ pub fn forget_listing(state_dir: &Path) -> Result<()>;           // M6.2 review:
 // when listed, SHA-1, or else `stat_legacy` shows the source as listed; a rejected copy's object is deleted
 // and the blob uploaded. A capture pass that could not list the root never moves genesis to `captured`.
 
+// M6 review: with `join_base`, a table the store knows cells of is merged against its base at first sight:
+// a cell equal to the base is adopted as on disk (the store's value is written; a row the store lacks is
+// removed); an edit observes the store's candidates whose value is the base's, and a row's tombstone also
+// its base-equal field candidates; a deletion of a row gone everywhere records nothing. No base: unchanged.
 // join/ (M6.3): what a join found, read-only for Brain. A path seen first (no `disk` value) while the
 // join runs is noted before its change is recorded: by capture, by a document's `decide`, or (installed)
 // by the install's commit. Done at the end of the first step after a whole-root reconcile capture in

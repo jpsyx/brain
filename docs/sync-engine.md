@@ -1714,13 +1714,37 @@ for the first time, by capture, or for a table by the guarded write's
 | Present | Knows nothing of it | Published as new | `published` |
 | Different bytes or cells | Has it, or deleted it | A candidate stamped with its modification time beside the store's: the newer wins and the other is a conflict loser, restorable on every Mac | `differing`, with `newer` |
 
-For a table, a cell that differs makes the table differing; it is newer
-locally only when every differing local cell wins. A row the store knows
-nothing of is published as new and noted in `join_rows`: a task deleted on
-the first Mac whose deletion never reached this one comes back, which the
-runbook's first step (sync both Macs with the legacy engine) prevents.
-Without a common base the engine cannot merge two field edits of one task:
-the newer table's cells win both, and the other edit is restorable.
+**Tables against the legacy baseline** (milestone review). A table's cells
+all carry its file's one modification time, so without more the table
+written last would win every differing cell and quietly undo the other
+Mac's edits. On a first contact with a store, Brain stages the legacy
+engine's CSV baselines (`<workspace-cache>/sync/baselines/tasks.csv` and
+`habits.csv`, the three-way merge base its last sync left) as
+`<sync-v2>/join-base/`, laid out like the root with the root's
+`tasks/SCHEMA.json` (`migrate/join_base.rs`), and passes it as
+`EngineConfig::join_base`; a resumed join finds it there. For a table the
+store knows cells of, the engine reads the base with the table's own
+adapter (`capture/first_sight.rs`) and only the cells that differ from it
+are edits:
+
+| Local cell | Store's winner | Outcome |
+| --- | --- | --- |
+| Equals the base | Any, or none | Not an edit: adopted as what is on disk, so the store's value is written, and a row the store no longer has is removed |
+| Differs from the base | Equals the base | An edit observing the store's base-equal candidates: it supersedes them whatever the times |
+| Differs from the base | Differs from it too | A concurrent edit, the newer current and the other restorable |
+| Gone, its row in the base | Any | A tombstone observing the store's base-equal row and fields; a row already gone everywhere records nothing |
+
+A base the adapter cannot read (missing, not the current task schema)
+counts as none. Without a base every differing cell is an edit stamped with
+the file's modification time: the newer table wins each one, the other is
+restorable, and a row the store knows nothing of is published as new, so a
+task deleted on the first Mac whose deletion never reached this one comes
+back. The runbook's first step (sync both Macs with the legacy engine)
+prevents that. `.METADATA.json` documents have no legacy baseline.
+
+For a table, a cell both sides changed makes the table differing; it is
+newer locally only when every such local cell wins. A row only this replica
+added is published as new and noted in `join_rows`.
 
 **When it runs** (`crates/brain-sync/src/join/`). The join starts just
 before the first discover cycle's completion is recorded, unless a genesis

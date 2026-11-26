@@ -41,6 +41,13 @@ pub struct EngineConfig {
     /// the store by copying what the legacy tree already holds. A genesis
     /// that started resumes whatever this says, until it is done.
     pub legacy_reuse: bool,
+    /// A directory laid out like the workspace root holding, for each
+    /// table, the version this replica and the store last agreed on (M6.3
+    /// review; Brain: the legacy engine's CSV baselines). A join compares a
+    /// table it sees for the first time with it: only the cells that
+    /// differ from it are this replica's edits. `None`, or a table its
+    /// adapter cannot read there, leaves every differing cell an edit.
+    pub join_base: Option<PathBuf>,
 }
 
 /// The local paths of contract 5.8.
@@ -61,6 +68,8 @@ pub(crate) struct Paths {
     pub install: PathBuf,
     /// `<staging_dir>/displaced/`: files a deletion moved aside (M2).
     pub displaced: PathBuf,
+    /// The tables a join merges against ([`EngineConfig::join_base`]).
+    pub join_base: Option<PathBuf>,
 }
 
 impl Paths {
@@ -73,6 +82,7 @@ impl Paths {
             scratch: config.staging_dir.join("incoming"),
             install: config.staging_dir.join("install"),
             displaced: config.staging_dir.join("displaced"),
+            join_base: config.join_base.clone(),
         }
     }
 

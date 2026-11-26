@@ -180,6 +180,7 @@ mod tests {
             max_delete_percent: 50,
             large_threshold: 1024,
             legacy_reuse: false,
+            join_base: None,
         })
     }
 
