@@ -198,6 +198,8 @@ A crash at any step resumes: blob rows already remote are skipped and the listin
 
 **Rules:** tests only. The alias shim serves the legacy engine too, because it rewrites the `BRAIN` remote for every rclone invocation. `support.rs` gains `World::legacy_mac(name)`, a Mac with a complete legacy `sync` block and no `protocol` key, and a helper that runs the migration route: `brain __migrate --from-version <from> --to-version <to>`.
 
+As built: the tests are in `tests/sync_engine/rollback.rs` (`migration.rs` was near 400 lines), and the registry helpers moved from `support.rs` to `tests/sync_engine/registry.rs`, re-exported. The older Brain a downgrade returns to ignores `protocol`, but this binary binds a block without it at startup, so each legacy command pins `protocol = 1` for its own run and removes it afterwards; between commands the record has no `protocol`. The legacy Macs start from the M6.2 mirror fixture (`legacy_synced`), then each runs real legacy syncs (A, B, A) so both hold a bisync baseline. Upgrades and downgrades go through `World::migrate` (`0.111.0` to this version and back). The old-version test validates the raised remote manifest with `check_remote_manifest_identity` as `0.111.0`, the legacy engine's gate, since this binary cannot run as an older version.
+
 **Tests:**
 
 | Test | Scenario |

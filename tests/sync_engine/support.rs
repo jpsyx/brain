@@ -21,6 +21,8 @@ use brain::workspace::{
     WorkspaceManifest, WorkspaceName, WorkspaceRecord,
 };
 
+pub use super::registry::{edit_record, remove_sync, set_sync, sync_block};
+
 pub const WORKSPACE: &str = "family";
 pub const WORKSPACE_ID: &str = "e806258e-491a-436d-9db4-a5ca9903e0d4";
 /// The bucket the fixture's `sync` block names: the store lives at
@@ -206,6 +208,25 @@ impl World {
         mac
     }
 
+    /// A Mac with a complete legacy `sync` block and no `protocol` key, as
+    /// an older Brain leaves it: this binary's next command binds it. Its
+    /// watcher is off, so it syncs only when told to.
+    pub fn legacy_mac(&self, name: &str) -> Mac {
+        let mac = self.mac(name);
+        remove_sync(&mac, "protocol");
+        set_sync(&mac, "watch", serde_json::Value::Bool(false));
+        mac
+    }
+
+    /// Runs the installer's migration route as `mac`, from Brain `from` to
+    /// Brain `to`: an upgrade, a downgrade, or a reconcile when they match.
+    pub fn migrate(&self, mac: &Mac, from: &str, to: &str) -> Output {
+        self.brain(
+            mac,
+            &["__migrate", "--from-version", from, "--to-version", to],
+        )
+    }
+
     /// Runs the binary as `mac`.
     pub fn brain(&self, mac: &Mac, args: &[&str]) -> Output {
         self.brain_with(mac, &[], args)
@@ -351,50 +372,4 @@ pub fn write(mac: &Mac, path: &str, bytes: &[u8]) {
     let full = mac.root.join(path);
     std::fs::create_dir_all(full.parent().expect("a parent")).expect("a directory");
     std::fs::write(full, bytes).expect("a workspace file");
-}
-
-/// Changes `mac`'s workspace record in its registry.
-pub fn edit_record(mac: &Mac, edit: impl FnOnce(&mut WorkspaceRecord)) {
-    let path = mac.config.join("brain/env.json");
-    let mut registry = RegistryStore::load_from(&path).expect("the registry");
-    let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
-    edit(registry.workspaces.get_mut(&name).expect("the workspace"));
-    RegistryStore::from_path(path)
-        .replace(&registry)
-        .expect("the registry");
-}
-
-fn sync_object(record: &mut WorkspaceRecord) -> &mut serde_json::Map<String, serde_json::Value> {
-    record
-        .env
-        .get_mut("sync")
-        .and_then(serde_json::Value::as_object_mut)
-        .expect("a sync block")
-}
-
-/// Sets `key` in `mac`'s `sync` block.
-pub fn set_sync(mac: &Mac, key: &str, value: serde_json::Value) {
-    edit_record(mac, |record| {
-        sync_object(record).insert(key.to_owned(), value);
-    });
-}
-
-/// `mac`'s `sync` block as the registry holds it.
-pub fn sync_block(mac: &Mac) -> serde_json::Value {
-    let registry =
-        RegistryStore::load_from(&mac.config.join("brain/env.json")).expect("the registry");
-    let name = WorkspaceName::parse(WORKSPACE).expect("the workspace name");
-    registry.workspaces[&name]
-        .env
-        .get("sync")
-        .cloned()
-        .unwrap_or_default()
-}
-
-/// Removes `key` from `mac`'s `sync` block: without `protocol`, a Mac is
-/// configured for the legacy engine and not yet bound.
-pub fn remove_sync(mac: &Mac, key: &str) {
-    edit_record(mac, |record| {
-        sync_object(record).remove(key);
-    });
 }
