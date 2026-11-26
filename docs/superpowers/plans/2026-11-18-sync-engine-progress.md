@@ -130,7 +130,34 @@ For the next milestone:
 - Test world uses a shim alias remote; tests/sync_engine is about 2 min per run; keep at most six worlds at once.
 - Runner startup includes full Brain startup; a runner can outlive a deleted workspace, and a daemon can outlive a SIGKILLed runner.
 
+## M6 Migration
+Started: 2026-11-25 12:15 EST  Finished: 2026-11-25 23:15 EST (except the real rehearsal)  Budget: 9 h (tripwire 13.5 h)  Spent: about 6.5 h of agent work (wall clock 11 h, including a 5 h pause for a session limit)
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M6.1 | ff5d8bd1, af5b9b49 | binding up/down, store exclude, installer stops runners; 0.112.0; unit review: disabled block read before unbind, never unbind while the remote stays raised, truthful partial-failure text, stop_all waits, runner-stop tests |
+| M6.2 | 163cbf49, 2c7557ac | genesis with server-side copy, report, schema step 11; unit review: copy verified before mark_remote, manifest re-raised on every runner start, listing is a background job, populated tree with lost manifest fails, unreadable root never completes genesis |
+| M6.3 | 11d14e73 | join, report, schema step 12 (join_paths, join_rows) |
+| M6.4 | 348bdb53 | legacy copy cleanup, only byte-identical copies deleted, once per ledger |
+| M6.5 | a78fc521 | five rollback tests on two Macs (tests/sync_engine/rollback.rs) |
+| M6.6 | 88c08b76 | rehearsal test (ignored), passes on a synthetic root; real run NOT done |
+| review | 98bdc2cd, 2bc65607, 651fa789 | join merges tables against the legacy baseline, tests split, down keeps a custom store path, per-workspace down errors, Rollout order docs |
+Gate: cargo test --release --workspace --no-fail-fast (5,304 passed, 0 failed, 29 ignored, rclone present) and clippy -D warnings passed after the review fixes. Milestone review (opus xhigh): no Critical, 4 Important (1 fixed, 2 to 4 documented and in Backlog), 5 Minor (3 fixed, 2 to Backlog). OWNER GATE OPEN: the rehearsal on a clone of the real workspace has not run (needs the owner's go-ahead and path); the gate item "rehearsal passed and numbers recorded" is therefore incomplete.
+Measured, SYNTHETIC root only (2,001 files, 207 MiB, 512 MiB clone probe used 0 MiB): genesis 160.5 s, 1,990 copied server-side by hash, 0 by time, 13 uploaded (files the binary wrote itself), 0 pending; empty Mac joined in 5.3 s, clone Mac joined in 5.1 s with 2,006 adopted, 0 installed, 0 differing, 0 conflicts; no-change sync 0.1 s. Genesis copies one file per job, about 80 ms each, so a 100k-file workspace would take about 2.2 h of background work (nothing in Brain waits). Real numbers belong in docs/sync-engine.md "Rehearsal" after the owner's run.
+Contract changes: 5.4 (schema steps 11 genesis and 12 join), 5.6 (stat_legacy, start_list_legacy and legacy_listing replace list_legacy, Slot::Listing, forget_listing), 5.7 (listing as a background job), 5.8 (EngineConfig::legacy_reuse and join_base, genesis::ledger_state/progress, join::{JoinState, Newer, JoinProgress, progress}), WorkspaceManifest::with_minimum_brain_version returns Result.
+For the next milestone:
+- Owner must run the rehearsal: BRAIN_REHEARSAL_ROOT=<path> cargo test --release --test sync_engine rehearsal -- --ignored --nocapture --test-threads 1 (BRAIN_REHEARSAL_SHOW_PATHS, _SCRATCH and _LIMIT_MINUTES are optional). Record the numbers in docs/sync-engine.md "Rehearsal".
+- Genesis copies small files one per job (rclone 1.76 has job/batch); revisit if the real rehearsal is slow.
+- Rollout order is in docs/sync-engine.md: Mac A's genesis report must show done before Mac B upgrades; the M7.3 runbook must carry it.
+- M8 still reviews the migrate-under-v2 path from the M5 backlog.
+
 ## Backlog
+- Rolling back before the second Mac upgrades makes an old-Brain Mac download the store, since the C21 exclude is local (found in M6 review)
+- A 0.112+ Mac pinned to protocol 1 is not blocked by the raised minimum and can diverge from a v2 Mac (found in M6 review)
+- A join during genesis re-uploads, and both Macs can run genesis if B starts before format.json exists (found in M6 review)
+- Offline re-upgrade leaves the legacy manifest unraised until the next runner start (found in M6 review)
+- Installer cannot stop a runner cleanly during prepare: SIGTERM handler installed late, 30 s then kill (found in M6 review)
+- Load flake: sync_engine genesis_of_a_legacy_synced_mac_uploads_nothing timed out once under load, passes alone (found in M6.3 fix)
+- Backlog items on ensure_portable_access_mode and the managed AGENTS.md writer before first contact: check M6 join covers it (found in M5 review)
 - Flaky test status_read_only::concurrent_status_commands_preserve_an_active_generation_and_durable_state (skills refresh_failed under load) (found in M1)
 - Plain-B2 upload latency varies 80 ms to over 1 s per 1 KB put; one crypt run had a 9 s two-replica median. Revisit if M7 budgets miss (found in M1)
 - Batch download via start_get_objects untested on real B2 (found in M2)
