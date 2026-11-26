@@ -365,8 +365,11 @@ fn bootstrap_with_io_and_hook(
     } else {
         crate::access::AccessMode::WorkspaceOnly
     };
-    crate::access::ensure_portable_access_mode(&selected.record().root, access_mode)
-        .map_err(|error| anyhow!("validate portable workspace access mode: {error:#}"))?;
+    // A root on the new engine takes the remote's access mode first (C16).
+    if !crate::sync::v2::contact::awaiting(&provisional) {
+        crate::access::ensure_portable_access_mode(&selected.record().root, access_mode)
+            .map_err(|error| anyhow!("validate portable workspace access mode: {error:#}"))?;
+    }
     let manifest = WorkspaceManifest::load(&selected.record().root, env!("CARGO_PKG_VERSION"));
     let users = crate::users::UsersStore::load(&provisional);
     let action = readiness_action_with_users(

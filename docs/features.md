@@ -3097,6 +3097,17 @@ runner has completed its first remote check, nothing is downloading or
 installing, and no install waits for a missing object; the absent-only writes
 then add only what the remote lacks, and a `Sync` request publishes them.
 
+The access mode Brain adds to `.config/config.json` waits the same way on
+every root bound to the new engine: until the workspace's first remote check
+has completed, and while a join is still installing what the store holds,
+Brain neither creates nor changes it, and the first command after that adds
+it if the remote's config has none. On an empty root, the managed
+`AGENTS.md` the skill refresh writes also waits, until the seed above is
+written, so a joining Mac takes the other Mac's instructions instead of
+replacing them. An agent started in that window gets the same instructions,
+composed in memory and written nowhere, and the access mode reads as
+`unrestricted` until the remote's arrives.
+
 The `capture/` in-basket is the exception to the opt-outs below: it is
 ensured **unconditionally**, right after step 1, for every command that
 resolves a workspace. It is where the user puts things, so it exists from the

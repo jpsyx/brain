@@ -20,7 +20,7 @@ pub struct Sources {
 }
 
 /// What a sync did.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Report {
     pub installed: Vec<String>,
     /// Skills whose generated files and eligible frontend links were removed.

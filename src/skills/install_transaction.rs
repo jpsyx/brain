@@ -251,7 +251,8 @@ impl LockedInstall {
             let live = self.identity.root.join(&entry.live);
             ensure!(
                 snapshot::read(&live)? == entry.before,
-                "skills changed before replacement"
+                "skills changed before replacement: {}",
+                entry.live
             );
             if entry.before != Snapshot::Absent {
                 fs::rename(

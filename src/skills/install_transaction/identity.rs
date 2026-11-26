@@ -17,6 +17,10 @@ pub(crate) struct InstallIdentity {
     /// The workspace's sync needs a quiet workspace (`sync::v2::quiet`):
     /// only then do the sync questions below read the legacy lock and journal.
     quiet: bool,
+    /// An empty root joining the new engine is owed its seed
+    /// (`workspace::initialize::engine_seed`): the remote's `AGENTS.md` may
+    /// still be on its way, so the package is not published yet (C16).
+    awaiting_contact: bool,
 }
 
 /// What [`InstallIdentity::acquire_sync`] holds.
@@ -42,6 +46,16 @@ impl InstallIdentity {
     #[must_use]
     pub(crate) const fn with_quiet(mut self, quiet: bool) -> Self {
         self.quiet = quiet;
+        self
+    }
+    /// Whether the managed package, whose `AGENTS.md` is portable, waits
+    /// for an empty root's remote files (C16).
+    pub(crate) const fn awaits_contact(&self) -> bool {
+        self.awaiting_contact
+    }
+    #[must_use]
+    const fn with_awaiting_contact(mut self, awaiting: bool) -> Self {
+        self.awaiting_contact = awaiting;
         self
     }
     fn sync_lock(&self) -> PathBuf {
@@ -146,7 +160,12 @@ impl InstallIdentity {
             workspace.id(),
             workspace.paths().cache_dir(),
         )?
-        .with_quiet(crate::sync::v2::quiet::needs_quiet(workspace)))
+        .with_quiet(crate::sync::v2::quiet::needs_quiet(workspace))
+        .with_awaiting_contact(crate::sync::v2::contact::package_waits(
+            workspace.root(),
+            &workspace.paths().sync_v2_dir(),
+            crate::sync::v2::contact::awaiting(workspace),
+        )))
     }
     /// [`Self::registered`] for a registry record, whose `sync` block says
     /// whether the workspace needs quiet.
@@ -155,7 +174,8 @@ impl InstallIdentity {
         cache: &Path,
     ) -> Result<Self> {
         Ok(Self::registered(&record.root, record.workspace_id, cache)?
-            .with_quiet(crate::sync::v2::quiet::needs_quiet_record(record)))
+            .with_quiet(crate::sync::v2::quiet::needs_quiet_record(record))
+            .with_awaiting_contact(package_waits_record(record, &cache.join("sync-v2"))))
     }
     pub(crate) fn sandbox_with_cache(root: &Path, cache: &Path) -> Result<Self> {
         let root = fs::canonicalize(root)?;
@@ -183,6 +203,7 @@ impl InstallIdentity {
             workspace_id,
             portable: portable != snapshot::Snapshot::Absent,
             quiet: true,
+            awaiting_contact: false,
         })
     }
     pub(crate) fn sandbox(root: &Path) -> Result<Self> {
@@ -199,6 +220,7 @@ impl InstallIdentity {
         let store = crate::workspace::RegistryStore::real();
         let registry = crate::workspace::RegistryStore::load_readable(store.path())?;
         let mut quiet = true;
+        let mut awaiting = false;
         for record in registry.workspaces.values() {
             let same_root = record.root.canonicalize().ok().as_ref() == Some(&canonical);
             if same_root || record.workspace_id == manifest.workspace_id() {
@@ -207,11 +229,13 @@ impl InstallIdentity {
                     "sandbox workspace identity differs from registry"
                 );
                 quiet = crate::sync::v2::quiet::needs_quiet_record(record);
+                awaiting = package_waits_record(record, &paths.sync_v2_dir());
             }
         }
         Ok(
             Self::registered(&canonical, manifest.workspace_id(), paths.cache_dir())?
-                .with_quiet(quiet),
+                .with_quiet(quiet)
+                .with_awaiting_contact(awaiting),
         )
     }
 }
@@ -269,3 +293,12 @@ impl LockedInstall {
 
 #[cfg(test)]
 mod tests;
+
+/// [`crate::sync::v2::contact::package_waits`] for a registry record.
+fn package_waits_record(record: &crate::workspace::WorkspaceRecord, state_dir: &Path) -> bool {
+    crate::sync::v2::contact::package_waits(
+        &record.root,
+        state_dir,
+        crate::sync::v2::contact::awaiting_record(record, state_dir),
+    )
+}

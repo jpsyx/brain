@@ -61,6 +61,18 @@ pub(super) fn ensure_selected_registry_access_mode(
             } else {
                 crate::access::AccessMode::WorkspaceOnly
             };
+            // A root on the new engine takes the remote's access mode first (C16).
+            let awaiting = std::env::var_os("HOME").is_some_and(|home| {
+                let state = crate::workspace::WorkspacePaths::new(
+                    Path::new(&home),
+                    selected.record().workspace_id,
+                )
+                .sync_v2_dir();
+                crate::sync::v2::contact::awaiting_record(selected.record(), &state)
+            });
+            if awaiting {
+                return Ok(());
+            }
             crate::access::ensure_portable_access_mode(&selected.record().root, access_mode)
                 .map_err(|error| anyhow!("validate portable workspace access mode: {error:#}"))
         }

@@ -50,6 +50,14 @@ fn owed_path(workspace: &WorkspaceContext) -> PathBuf {
     workspace.paths().sync_v2_dir().join(OWED)
 }
 
+/// True while the empty root whose engine state is in `state_dir` is owed
+/// its seed: its remote files may still be on their way, so nothing Brain
+/// writes on its own may land there yet.
+#[must_use]
+pub(crate) fn owed_at(state_dir: &std::path::Path) -> bool {
+    state_dir.join(OWED).exists()
+}
+
 /// Records that `workspace`'s empty root is owed its seed.
 pub(super) fn owe(workspace: &WorkspaceContext) -> Result<()> {
     let path = owed_path(workspace);

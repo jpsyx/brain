@@ -17,6 +17,9 @@ pub(crate) fn prepare_launch(workspace: &WorkspaceContext) -> Result<PreparedWor
     let identity = InstallIdentity::workspace(workspace)?;
     let _sync = identity.acquire_sync()?;
     let mut locked = acquire_for_launch(&identity)?;
+    if identity.awaits_contact() {
+        return unpublished(workspace, &locked);
+    }
     synchronize_locked(
         &mut locked,
         &super::real_sources(workspace),
@@ -47,6 +50,33 @@ pub(crate) fn prepare_launch(workspace: &WorkspaceContext) -> Result<PreparedWor
     Ok(PreparedWorkspaceGeneration {
         instructions,
         extensions,
+    })
+}
+
+/// A launch while an empty root joining its sync waits for the remote's
+/// files (C16): the package, whose `AGENTS.md` is portable, is not
+/// published yet, so the instructions are composed in memory from what is
+/// on disk and written nowhere.
+fn unpublished(
+    workspace: &WorkspaceContext,
+    locked: &super::install_transaction::LockedInstall,
+) -> Result<PreparedWorkspaceGeneration> {
+    let compiled = super::install::compile_sources(&super::real_sources(workspace))?;
+    let existing = locked.read_package_file("AGENTS.md")?;
+    let prior = locked
+        .manifest()?
+        .and_then(|manifest| manifest.package)
+        .and_then(|package| package.instructions)
+        .map(|owned| owned.receipt);
+    let package = compiled.compose_package(existing.as_deref(), prior.as_ref())?;
+    Ok(PreparedWorkspaceGeneration {
+        instructions: package
+            .instructions
+            .context("composed instructions")?
+            .after,
+        extensions: package
+            .extension_snapshot
+            .context("composed extension snapshot")?,
     })
 }
 

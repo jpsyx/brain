@@ -226,6 +226,10 @@ pub(crate) fn synchronize_locked(
     mode: RefreshMode,
     legacy_machine: bool,
 ) -> Result<(bool, install::Report)> {
+    if locked.identity().awaits_contact() {
+        crate::logging::log("skills: the managed package waits for the first sync contact");
+        return Ok((false, install::Report::default()));
+    }
     let receive = locked.identity().receive_phase()?;
     anyhow::ensure!(
         receive != Some(crate::sync::journal::ReceivePhase::Receiving),

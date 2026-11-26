@@ -1702,6 +1702,25 @@ many the store holds (`in_store`), `copied_by_hash`, `copied_by_time` and
 `legacy_listed`, and `legacy_copies` (M6.4). `brain sync status` shows one `Migration` row from it:
 progress while it runs, a summary once it is done.
 
+### Portable files before first contact (M5 backlog, M6 review)
+
+`sync::v2::contact` answers whether Brain may write portable files of its
+own into a root yet. A workspace bound to the new engine with sync on
+waits while its ledger has not made first contact (C16) and while a join it
+started still installs (`brain_sync::join::progress` running); an
+unreadable ledger waits too.
+
+| Writer | Waits | While waiting |
+| --- | --- | --- |
+| The access mode (`access::ensure_portable_access_mode`, from workspace bootstrap and the registry-only bootstrap) | On every such root (`contact::awaiting`) | Skipped; a missing mode reads as `unrestricted`. The first command after that adds it when the remote's config has none. |
+| The managed package, whose `AGENTS.md` is portable (`InstallIdentity::awaits_contact`, `contact::package_waits`) | On an empty root only (M5's emptiness rule), from the first command until its owed seed is written (`workspace::initialize::engine_seed`: contact made, the runner idle, nothing left to install) | Not published (`skills::reconcile::synchronize_locked` returns unchanged). An agent launch composes the instructions and extension snapshot in memory from the root and the last receipt (`skills::generation`), writing nothing. The first refresh afterwards publishes, adopting the `AGENTS.md` the join installed. |
+
+A root that already holds a workspace publishes its package as before: it
+renders the same `AGENTS.md` as the other Mac, which the join adopts.
+Deferring that publish past contact made two Macs each create the file
+while the sync installed the other's identical copy, and the package
+transaction refused, then moved the installed copy aside on rollback.
+
 ### Join (M6.3)
 
 A first contact with a store whose `format.json` exists is a join: the

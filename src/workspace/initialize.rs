@@ -336,6 +336,7 @@ mod seed;
 
 #[cfg(test)]
 use seed::{contains_file, is_empty_workspace_inner};
+pub(crate) use engine_seed::owed_at as seed_owed_at;
 pub(crate) use seed::{initialize_if_empty, is_empty_workspace};
 use seed::{resolve_task_schema_document, seed_empty_workspace, seed_task_store};
 
