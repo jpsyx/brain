@@ -534,5 +534,23 @@ mod capture_directory {
 mod sync_engine {
     use super::*;
 
-    include!("startup_migration/sync_engine.rs");
+    include!("startup_migration/sync_engine/fixture.rs");
+
+    mod up {
+        use super::*;
+
+        include!("startup_migration/sync_engine/up.rs");
+    }
+
+    mod down {
+        use super::*;
+
+        include!("startup_migration/sync_engine/down.rs");
+    }
+
+    mod refusals {
+        use super::*;
+
+        include!("startup_migration/sync_engine/refusals.rs");
+    }
 }
