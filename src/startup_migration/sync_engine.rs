@@ -6,12 +6,16 @@
 //! block gains the store's exclude (C21). The heavy work, genesis or join, is
 //! ordinary runner work afterwards. `down` stops each bound workspace's
 //! runner, puts back the legacy workspace manifest genesis saved (in the
-//! store, or else in the state directory), and removes the binding; the
-//! store's exclude and the local engine state are kept. The installer stops every runner before it takes its
+//! store, or else in the state directory), records the store's path, and
+//! removes the binding; the store's exclude and the local engine state are
+//! kept, and the next `up` binds the same store again. Each workspace
+//! returns on its own: one that cannot stays bound and the others go on
+//! (M6 review). The installer stops every runner before it takes its
 //! exclusive guard (C9), because a runner holds the shared invocation lock
 //! like any Brain process.
 
 mod restore;
+mod store_path;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,14 +33,14 @@ use crate::workspace::{
 /// How long a runner gets to stop.
 const STOP_LIMIT: Duration = Duration::from_secs(30);
 
-pub(super) fn up(_home: &Path) -> Result<()> {
+pub(super) fn up(home: &Path) -> Result<()> {
     let store = RegistryStore::real();
     // Read without the lock first: every invocation runs this, and a bound
     // machine has nothing to write.
     let Some(mut preview) = registry(&store) else {
         return Ok(());
     };
-    if !bind_all(&mut preview) {
+    if !bind_all(home, &mut preview) {
         return Ok(());
     }
     store
@@ -44,7 +48,7 @@ pub(super) fn up(_home: &Path) -> Result<()> {
             let Ok(mut latest) = transaction.load() else {
                 return Ok(());
             };
-            if bind_all(&mut latest) {
+            if bind_all(home, &mut latest) {
                 transaction.save(&latest)?;
             }
             Ok(())
@@ -65,53 +69,67 @@ pub(super) fn down(home: &Path) -> Result<()> {
     for workspace in &bound {
         stop_runner(theme, &workspace.name, &workspace.state)?;
     }
-    // Every remote read before any write: a remote that cannot be read
-    // changes nothing anywhere.
-    let mut plans = Vec::new();
-    for workspace in &bound {
-        plans.push(plan(theme, workspace).map_err(|error| {
-            anyhow!("{error:#}\nNothing was changed; fix this and run the downgrade again.")
-        })?);
-    }
-    // Then each workspace in turn: its manifest, then its binding, so a
-    // failure leaves every workspace either returned or still bound.
     let mut returned: Vec<&str> = Vec::new();
-    for (workspace, write) in bound.iter().zip(plans) {
+    let mut failed: Vec<String> = Vec::new();
+    for workspace in &bound {
         let name = workspace.name.as_str();
-        let result = write
-            .as_ref()
-            .map_or(Ok(()), |write| {
+        match return_one(&store, theme, workspace) {
+            Ok(()) => {
                 eprintln!(
                     "{}",
-                    theme.info(&format!(
-                        "Restoring the remote workspace manifest of {name}…"
-                    ))
+                    theme.success(&format!("✓ {name} is back on the legacy sync engine."))
                 );
-                restore::apply(&workspace.name, write)
-            })
-            .and_then(|()| unbind(&store, &workspace.name));
-        if let Err(error) = result {
-            let already = if returned.is_empty() {
-                "none".to_owned()
-            } else {
-                returned.join(", ")
-            };
-            return Err(anyhow!(
-                "{error:#}\n{name} stays on the new sync engine; already returned: {already}. Run the downgrade again to finish."
-            ));
+                returned.push(name);
+            }
+            Err(error) => failed.push(format!("{error:#}\n{name} stays on the new sync engine.")),
         }
-        eprintln!(
-            "{}",
-            theme.success(&format!("✓ {name} is back on the legacy sync engine."))
-        );
-        returned.push(name);
     }
-    Ok(())
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let already = if returned.is_empty() {
+        "none".to_owned()
+    } else {
+        returned.join(", ")
+    };
+    Err(anyhow!(
+        "{}\nFix this and run the downgrade again; already returned: {already}.",
+        failed.join("\n")
+    ))
+}
+
+/// Returns one workspace to the legacy engine: its remote is read before
+/// anything of it is written, then its manifest goes back, its store's
+/// path is recorded, and its binding is removed. A failure leaves it bound.
+fn return_one(store: &RegistryStore, theme: Theme, workspace: &Bound) -> Result<()> {
+    let name = workspace.name.as_str();
+    match plan(theme, workspace)? {
+        restore::Restore::Nothing => {}
+        restore::Restore::NewEngineOnly => eprintln!(
+            "{}",
+            theme.warning(&format!(
+                "{name} was set up by the new sync engine and never synced by the legacy one: its remote stays as it is, and an older Brain cannot sync it."
+            ))
+        ),
+        restore::Restore::Write(write) => {
+            eprintln!(
+                "{}",
+                theme.info(&format!(
+                    "Restoring the remote workspace manifest of {name}…"
+                ))
+            );
+            restore::apply(&workspace.name, &write)?;
+        }
+    }
+    if let Some(path) = &workspace.store {
+        store_path::remember(&workspace.state, path)?;
+    }
+    unbind(store, &workspace.name)
 }
 
 /// What `workspace`'s remote manifest needs. A bound block that cannot reach
 /// its remote is refused: genesis may have raised that manifest.
-fn plan(theme: Theme, workspace: &Bound) -> Result<Option<restore::Write>> {
+fn plan(theme: Theme, workspace: &Bound) -> Result<restore::Restore> {
     let name = workspace.name.as_str();
     let Some(sync) = &workspace.sync else {
         bail!(
@@ -189,12 +207,14 @@ fn registry(store: &RegistryStore) -> Option<MachineRegistry> {
     }
 }
 
-/// Applies [`binding::bind_ready`] to every record. Returns whether any changed.
-fn bind_all(registry: &mut MachineRegistry) -> bool {
+/// Applies [`binding::bind_ready`] to every record, with the store a
+/// downgrade recorded for it. Returns whether any changed.
+fn bind_all(home: &Path, registry: &mut MachineRegistry) -> bool {
     let mut changed = false;
     for record in registry.workspaces.values_mut() {
         if let Some(block) = record.env.get_mut("sync") {
-            changed |= binding::bind_ready(block);
+            let state = WorkspacePaths::new(home, record.workspace_id).sync_v2_dir();
+            changed |= binding::bind_ready(block, store_path::recall(&state).as_deref());
         }
     }
     changed
@@ -207,6 +227,8 @@ struct Bound {
     state: PathBuf,
     /// The block's settings when it is complete enough to reach the remote.
     sync: Option<SyncConfig>,
+    /// The store it is bound to.
+    store: Option<String>,
 }
 
 fn bound_workspaces(home: &Path, registry: &MachineRegistry) -> Vec<Bound> {
@@ -223,6 +245,7 @@ fn bound_workspaces(home: &Path, registry: &MachineRegistry) -> Vec<Bound> {
                 id: record.workspace_id,
                 state: WorkspacePaths::new(home, record.workspace_id).sync_v2_dir(),
                 sync: reachable(block),
+                store: binding::bound_store(block),
             })
         })
         .collect()

@@ -50,12 +50,15 @@ fn down_refuses_a_bound_block_without_credentials() {
     assert_eq!(machine.sync("north"), block, "nothing changed");
 }
 
+/// A legacy tree the legacy engine synced, whose raised manifest lost its
+/// original: unbinding would leave an older Brain refused.
 #[test]
 fn down_refuses_a_raised_remote_manifest_with_no_saved_copy() {
     let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
     assert_ok(&machine.upgrade(), "the upgrade");
     let raised = manifest(NORTH, env!("CARGO_PKG_VERSION"));
     machine.put("fixture/.config/workspace.json", &raised);
+    machine.put("fixture/notes/plan.md", b"# Plan\n");
 
     let output = machine.downgrade(&[]);
 
@@ -102,3 +105,39 @@ fn a_failed_write_keeps_its_workspace_bound_and_names_the_ones_returned() {
     );
     assert_eq!(machine.sync("south")["protocol"], 2);
 }
+
+/// One workspace that cannot return does not hold back another that can;
+/// the failure names the workspace and says how to go on.
+#[test]
+fn a_workspace_that_cannot_return_does_not_hold_back_the_others() {
+    let machine = Machine::new(&[
+        ("north", NORTH, Some(complete(BUCKET, &json!({})))),
+        ("south", SOUTH, Some(complete("older", &json!({})))),
+    ]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    let raised = manifest(NORTH, env!("CARGO_PKG_VERSION"));
+    machine.put("fixture/.config/workspace.json", &raised);
+    machine.put("fixture/notes/plan.md", b"# Plan\n");
+    let original = manifest(SOUTH, "0.105.0");
+    machine.put("older/brain-sync-v2/legacy-manifest.json", &original);
+    machine.put(
+        "older/.config/workspace.json",
+        &manifest(SOUTH, env!("CARGO_PKG_VERSION")),
+    );
+
+    let output = machine.downgrade(&[]);
+
+    assert!(!output.status.success(), "the downgrade must fail");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("north stays on the new sync engine"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("already returned: south"), "{stderr}");
+    assert!(stderr.contains("run the downgrade again"), "{stderr}");
+    assert_eq!(machine.sync("north")["protocol"], 2);
+    assert_eq!(machine.get("fixture/.config/workspace.json"), raised);
+    assert!(machine.sync("south").get("protocol").is_none());
+    assert_eq!(machine.get("older/.config/workspace.json"), original);
+}
+

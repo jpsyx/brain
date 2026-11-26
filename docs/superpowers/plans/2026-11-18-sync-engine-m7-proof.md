@@ -107,6 +107,7 @@ The units of M5 and M6 already updated the docs they touched. This unit makes ea
 
 - Every command hint includes `-w <workspace>`.
 - Commands are taken from the code and the tests, and each was run against the system test harness before it was written down.
+- Sections 2, 4, 6 and 7 follow "Rollout order" in `docs/sync-engine.md` (M6 milestone review): Mac B upgrades only once Mac A's status shows the store built; a Mac on an older Brain stays refused until A rolls back; a Mac that never ran the new version has no store exclude, so upgrade it (or roll both back) before any legacy sync on an older Brain; `protocol = 1` is not blocked by the raised minimum and must never pin one Mac while another is on the new engine.
 
 **Steps:**
 

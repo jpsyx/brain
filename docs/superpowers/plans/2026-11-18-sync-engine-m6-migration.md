@@ -36,6 +36,8 @@ M6.1's commit bumps the minor version. That version is `SYNC_ENGINE_VERSION`.
   3. Remove `protocol` and `v2_path` from the block.
 
   If step 2 cannot reach the remote, `down` fails with a message that the downgrade needs the network to restore the remote workspace manifest, and changes nothing for that workspace. The local v2 state directory is kept.
+
+  As built after the milestone review: each workspace returns on its own, so one that fails stays bound while the others return, and the error names each with its reason and how to go on. Before step 3, `down` records the store's path in `<state_dir>/store-path`, and `up` binds a block with no `v2_path` to it. A workspace with no saved copy whose legacy root holds nothing but `.config/` and the store (set up under the new engine) is unbound with its remote untouched.
 - **Installer.** `run_installer`, and the skills refresh route, first stop the runner of every registered workspace that has a `sync-v2` state directory, then take `invocation::Guard::exclusive()`. A runner holds the shared invocation lock like every ordinary process, so without this an install would be refused.
 - `WorkspaceManifest` gains `with_minimum_brain_version(&self, version: &str) -> Result<Self, ManifestError>` (as ported: refuses a malformed version and one lower than the current minimum) and an accessor. Validation is unchanged.
 

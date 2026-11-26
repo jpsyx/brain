@@ -64,8 +64,10 @@ pub fn bind(block: &mut Value) {
 /// A block that is enabled and complete gains the store's exclude once
 /// whatever its `protocol`, and is bound as [`bind`] does when it has no
 /// `protocol` key at all: a `protocol` of any value, `1` included, is the
-/// user's and stays. Any other block is left alone.
-pub fn bind_ready(block: &mut Value) -> bool {
+/// user's and stays. Any other block is left alone. A block with no
+/// `v2_path` is bound to `remembered`, the store a downgrade unbound it
+/// from (M6 review), when there is one.
+pub fn bind_ready(block: &mut Value, remembered: Option<&str>) -> bool {
     if !matches!(
         SyncConfig::inspect_value(Some(block)),
         SyncConfigInspection::Ready(_)
@@ -78,8 +80,19 @@ pub fn bind_ready(block: &mut Value) -> bool {
     if map.contains_key(PROTOCOL) {
         return ensure_store_exclude(map);
     }
+    if let Some(path) = remembered.filter(|_| !map.contains_key(V2_PATH)) {
+        map.insert(V2_PATH.to_owned(), json!(path));
+    }
     bind(block);
     true
+}
+
+/// The store `block` is bound to, for a downgrade to remember.
+#[must_use]
+pub fn bound_store(block: &Value) -> Option<String> {
+    is_bound(block)
+        .then(|| block.as_object().map(store_path))
+        .flatten()
 }
 
 /// True when `block` selects the new engine.
@@ -120,33 +133,43 @@ mod tests {
     #[test]
     fn a_ready_block_without_a_protocol_is_bound_once() {
         let mut block = ready(&json!({"exclude": ["**/tmp/**"], "future": 1}));
-        assert!(bind_ready(&mut block));
+        assert!(bind_ready(&mut block, None));
         assert_eq!(block["protocol"], 2);
         assert_eq!(block["v2_path"], DEFAULT_V2_PATH);
         assert_eq!(block["exclude"], json!(["**/tmp/**", "/brain-sync-v2/**"]));
         assert_eq!(block["future"], 1);
         let bound = block.clone();
-        assert!(!bind_ready(&mut block), "binding twice changes nothing");
+        assert!(!bind_ready(&mut block, None), "binding twice changes nothing");
         assert_eq!(block, bound);
     }
 
     #[test]
     fn a_chosen_store_path_is_kept_and_normalized() {
         let mut block = ready(&json!({"v2_path": " /store/ "}));
-        assert!(bind_ready(&mut block));
+        assert!(bind_ready(&mut block, Some("remembered")));
+        assert_eq!(block["v2_path"], "store", "the block's own path wins");
+        assert_eq!(block["exclude"], json!(["/store/**"]));
+        assert_eq!(bound_store(&block).as_deref(), Some("store"));
+    }
+
+    #[test]
+    fn a_remembered_store_path_binds_a_block_without_one() {
+        let mut block = ready(&json!({"exclude": ["/store/**"]}));
+        assert!(bind_ready(&mut block, Some("store")));
         assert_eq!(block["v2_path"], "store");
         assert_eq!(block["exclude"], json!(["/store/**"]));
+        assert_eq!(bound_store(&ready(&json!({}))), None, "not bound");
     }
 
     #[test]
     fn an_explicit_protocol_only_gains_the_exclude() {
         for protocol in [json!(1), json!(2), json!(3), Value::Null] {
             let mut block = ready(&json!({"protocol": protocol}));
-            assert!(bind_ready(&mut block), "{protocol}");
+            assert!(bind_ready(&mut block, Some("store")), "{protocol}");
             assert_eq!(block["protocol"], protocol);
             assert!(block.get("v2_path").is_none());
             assert_eq!(block["exclude"], json!(["/brain-sync-v2/**"]));
-            assert!(!bind_ready(&mut block), "{protocol}");
+            assert!(!bind_ready(&mut block, None), "{protocol}");
         }
     }
 
@@ -161,7 +184,7 @@ mod tests {
             json!("not an object"),
         ] {
             let mut changed = block.clone();
-            assert!(!bind_ready(&mut changed), "{block}");
+            assert!(!bind_ready(&mut changed, None), "{block}");
             assert_eq!(changed, block);
         }
     }
@@ -169,7 +192,7 @@ mod tests {
     #[test]
     fn unbinding_keeps_the_exclude_and_every_other_key() {
         let mut block = ready(&json!({"debounce_ms": 200}));
-        bind_ready(&mut block);
+        bind_ready(&mut block, None);
         assert!(unbind(&mut block));
         assert!(block.get("protocol").is_none());
         assert!(block.get("v2_path").is_none());

@@ -26,7 +26,9 @@ case "$1" in
   lsf)
     [ -d "$path" ] || { echo "error listing: directory not found" >&2; exit 3; }
     for entry in "$path"/* "$path"/.[!.]*; do
-      if [ -f "$entry" ]; then basename "$entry"; fi
+      if [ -f "$entry" ]; then basename "$entry"
+      elif [ -d "$entry" ] && [ "$3" != "--files-only" ]; then echo "$(basename "$entry")/"
+      fi
     done
     exit 0 ;;
   copyto)

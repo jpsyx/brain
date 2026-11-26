@@ -1568,23 +1568,33 @@ Plan milestone M6, design 5. A Mac moves to the engine by installing Brain
 | --- | --- |
 | `up`, every invocation | Each enabled and complete `sync` block gains `/<v2_path>/**` in `exclude` once. One with no `protocol` key also gains `protocol` 2 and `v2_path` (`brain-sync-v2` unless set). A `protocol` of any value stays, so `1` pins the legacy engine. Offline; the registry lock is taken only when a block changes. |
 | Next runner | Genesis or join, as ordinary runner work (M6.2, M6.3). |
-| `down`, a downgrade below 0.112.0 | Stops each bound workspace's runner, enabled or not. Reads the saved legacy manifest, `<store>/legacy-manifest.json` or else `<state_dir>/legacy-manifest.json`, and the legacy root's `.config/workspace.json`, for every workspace before it writes anything. Then, workspace by workspace, writes the saved copy back when the remote differs (`copyto --ignore-times`, then a read-back) and removes that workspace's `protocol` and `v2_path`. The exclude and `<cache>/sync-v2/` stay. |
+| `down`, a downgrade below 0.112.0 | Stops each bound workspace's runner, enabled or not. Then, workspace by workspace: reads the saved legacy manifest, `<store>/legacy-manifest.json` or else `<state_dir>/legacy-manifest.json`, and the legacy root's `.config/workspace.json` before it writes anything of that workspace; writes the saved copy back when the remote differs (`copyto --ignore-times`, then a read-back); records the store's path in `<state_dir>/store-path`; and removes `protocol` and `v2_path`. The exclude and `<cache>/sync-v2/` stay. A workspace that fails stays bound and the others go on (M6 review). |
+| `up` after a downgrade | A block with no `v2_path` is bound to the path in `<state_dir>/store-path` when there is one, so the kept ledger, which marks blobs uploaded under that store, never points at another (M6 review). |
 | Installer | `brain __migrate` and the skills refresh route stop every runner that has a `sync-v2` state directory before they take the exclusive invocation guard (C9). |
 
 `<state_dir>/legacy-manifest.json` is the unchanged copy genesis keeps
 before it raises the remote manifest (M6.2); `down` uses it when the store
 has none, because genesis raises the manifest before it writes the store's
 copy. With neither copy, a remote manifest whose minimum is
-`SYNC_ENGINE_VERSION` or later refuses the downgrade: every downgrade target
-is older, so unbinding would leave an older Brain refused.
+`SYNC_ENGINE_VERSION` or later refuses that workspace's downgrade when the
+legacy engine synced its bucket: every downgrade target is older, so
+unbinding would leave an older Brain refused. The message says where the
+original is: the Mac that built the store keeps it at
+`sync-v2/legacy-manifest.json` in that workspace's cache. A legacy root
+whose top level (`rclone lsf`) holds nothing but `.config/` and the store is
+a bucket `brain sync setup` set up under the new engine (genesis's
+fresh-store rule): it has no original, so the workspace is unbound with its
+remote untouched, and a warning says an older Brain cannot sync it.
 
 `down` concludes that the store saved nothing only from a store listing that
 succeeded (rclone exit 0 without the file, or 3/4 for a missing directory or
 file). A failure while reading, including a saved copy that is invalid or
 names another workspace and a bound block without a bucket or credentials
-(sync switched off still counts as reachable), fails the downgrade with
-nothing changed. A write that fails later leaves that workspace bound and
-names the workspaces already returned; running the downgrade again finishes.
+(sync switched off still counts as reachable), changes nothing of that
+workspace, and a write that fails later leaves it bound too. Either way the
+other workspaces still return; the downgrade then fails, naming each
+workspace that stays on the new engine with its reason and the ones already
+returned, and says to fix it and run the downgrade again.
 
 ### Genesis (M6.2)
 
@@ -1812,6 +1822,29 @@ only, under the `Migration` row:
 ```text
     legacy conflict copies: 3 removed as identical, 2 kept as files (listed in migration-report.json)
 ```
+
+### Rollout order
+
+The migration is safe only in this order, which the cut-over runbook
+follows:
+
+1. Sync both Macs with the legacy engine until neither has anything to do.
+2. Upgrade Mac A, then wait until `brain sync status -w <workspace>` on A
+   shows the store built (genesis done) before upgrading Mac B. A Mac that
+   upgrades while genesis runs joins an unfinished store, and one that
+   starts before `format.json` exists runs a genesis of its own.
+3. Upgrade Mac B: it joins. Until it does, B is on an older Brain and the
+   raised remote manifest refuses its legacy syncs; it stays refused until
+   A rolls back.
+4. A rollback applies to both Macs. The store exclude is added by the new
+   version's `up` and kept by `down`, so a Mac that never ran the new
+   version has none: after A rolls back, its legacy sync would download the
+   store as files. Upgrade that Mac first, or roll both back, before running
+   legacy syncs on an older Brain.
+5. `"protocol": 1` pins a workspace to the legacy engine on a Mac running
+   Brain 0.112.0 or later, whose version the raised minimum does not block.
+   Never pin one Mac while another is on the new engine: the two engines
+   would sync the same bucket side by side.
 
 ## Rehearsal
 

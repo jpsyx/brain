@@ -150,3 +150,63 @@ fn down_restores_the_copy_kept_in_the_state_directory() {
     assert_eq!(machine.get("fixture/.config/workspace.json"), original);
     assert!(machine.sync("north").get("protocol").is_none());
 }
+
+/// A store path the user chose stays the workspace's across a downgrade:
+/// the ledger kept on this Mac marks its blobs uploaded there.
+#[test]
+fn a_chosen_store_path_survives_a_downgrade_and_the_next_upgrade() {
+    let machine = Machine::new(&[(
+        "north",
+        NORTH,
+        Some(complete(BUCKET, &json!({"v2_path": "store"}))),
+    )]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    assert_eq!(machine.sync("north")["v2_path"], "store");
+
+    assert_ok(&machine.downgrade(&[]), "the downgrade");
+    let north = machine.sync("north");
+    assert!(north.get("v2_path").is_none(), "unbound: {north}");
+    assert_ok(&machine.upgrade(), "the second upgrade");
+
+    let north = machine.sync("north");
+    assert_eq!(north["v2_path"], "store", "{north}");
+    assert_eq!(north["exclude"], json!(["/store/**"]));
+}
+
+/// `brain sync setup` under the new engine writes the remote manifest with
+/// its own version into a bucket the legacy engine never synced: there is
+/// no original to put back, and the workspace is simply unbound.
+#[test]
+fn down_unbinds_a_workspace_the_new_engine_set_up_and_leaves_its_remote() {
+    let machine = Machine::new(&[
+        ("north", NORTH, Some(complete(BUCKET, &json!({})))),
+        ("south", SOUTH, Some(complete("older", &json!({})))),
+    ]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    let current = manifest(NORTH, env!("CARGO_PKG_VERSION"));
+    machine.put("fixture/.config/workspace.json", &current);
+    machine.put("fixture/.config/workspace-claims/member.json", b"{}");
+    machine.put("fixture/brain-sync-v2/format.json", b"{}");
+    let original = manifest(SOUTH, "0.105.0");
+    machine.put("older/brain-sync-v2/legacy-manifest.json", &original);
+    machine.put(
+        "older/.config/workspace.json",
+        &manifest(SOUTH, env!("CARGO_PKG_VERSION")),
+    );
+
+    assert_ok(&machine.downgrade(&[]), "the downgrade");
+
+    assert!(machine.sync("north").get("protocol").is_none());
+    assert_eq!(machine.get("fixture/.config/workspace.json"), current);
+    assert!(
+        machine
+            .calls()
+            .iter()
+            .all(|call| !(call.starts_with("copyto ") && call.contains("BRAIN:fixture/"))),
+        "{:?}",
+        machine.calls()
+    );
+    assert!(machine.sync("south").get("protocol").is_none());
+    assert_eq!(machine.get("older/.config/workspace.json"), original);
+}
+

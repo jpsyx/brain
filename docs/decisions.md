@@ -6828,12 +6828,16 @@ Rollback is the same act in reverse, and also applies to every Mac together.
 the exclude and the local engine state. The legacy files, listings and
 baselines were never touched, so the older binary resumes where it stopped and
 sees edits made under v2 as ordinary local changes. `down` needs the network
-for that manifest and reads every bound workspace's remote before it writes
-any, so a remote it cannot read leaves the whole machine as it was. A write
-that fails after others succeeded cannot be undone, so each workspace's
-binding goes only together with its own manifest: the failed workspace stays
-bound, the message names the ones already returned, and running the
-downgrade again finishes. A `protocol` key of any value is the user's choice and
+for that manifest. Each workspace returns on its own (M6 milestone review):
+its remote is read before anything of it is written, and its binding goes
+only together with its own manifest, so a workspace that fails stays bound
+while the others return, and the message names each one left with its
+reason and the ones already returned; running the downgrade again finishes.
+One bad workspace no longer holds the whole machine on the new engine. A
+workspace `brain sync setup` created under the new engine has no legacy
+original, so it is unbound with its remote untouched. `down` also records
+the store's path in the kept state directory, and `up` binds to it again, so
+a kept ledger never meets a different store. A `protocol` key of any value is the user's choice and
 stays, which makes `"protocol": 1` the hand-set way to keep one workspace on
 the legacy engine.
 

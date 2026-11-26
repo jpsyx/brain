@@ -1378,12 +1378,18 @@ workspace on the legacy engine by hand (it still gains the exclude).
 Downgrading Brain below 0.112.0 reverses the binding: the installer stops each
 runner, writes the legacy workspace manifest saved in the store back to the
 bucket, and removes `protocol` and `v2_path`; the exclude and the local
-engine state stay. Upgrading again raises the bucket's manifest again on the
-runner's next start. The downgrade needs the network for that manifest: a
-remote it cannot read changes nothing, and if a write fails part way the
-message names the workspaces already returned, so run it again to finish. Upgrades and downgrades
-apply to every Mac together: a Mac on v2 and a Mac on the legacy engine share
-no data path.
+engine state stay, and upgrading again binds the same store and raises the
+bucket's manifest again on the runner's next start. A workspace that `brain
+sync setup` created under the new engine was never synced by the legacy one:
+it is unbound with its bucket untouched, and an older Brain cannot sync it.
+The downgrade needs the network for each manifest. Each workspace returns on
+its own: one whose remote cannot be read, or whose write fails, stays on the
+new engine and the others still return; the message names it with the
+reason and the workspaces already returned, so fix it and run the downgrade
+again. Upgrades and downgrades apply to every Mac together: a Mac on v2 and a
+Mac on the legacy engine share no data path. Upgrade the second Mac only once
+the first Mac's status shows the store built, and see "Rollout order" in
+`docs/sync-engine.md` before a rollback or a `"protocol": 1` pin.
 
 **Optional: syncing your own env.json.** `brain` itself doesn't care how
 `~/.config/brain/env.json` gets onto a machine — it just reads a standard XDG
