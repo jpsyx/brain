@@ -1789,6 +1789,74 @@ only, under the `Migration` row:
     legacy conflict copies: 3 removed as identical, 2 kept as files (listed in migration-report.json)
 ```
 
+## Rehearsal
+
+The rehearsal (M6.6, design 6) runs the whole migration on copy-on-write
+clones of a real workspace, against a local remote seeded the way the legacy
+engine left the bucket. It is the opt-in test
+`tests/sync_engine/rehearsal.rs`, with its helpers under
+`tests/sync_engine/rehearsal/`. The workspace is only read, through
+`cp -cR` clones; everything else lives in one scratch directory, removed at
+the end, also when the test fails.
+
+```sh
+BRAIN_REHEARSAL_ROOT=<workspace root> \
+  cargo test --release --test sync_engine rehearsal -- --ignored --nocapture --test-threads 1
+```
+
+Run it with `HOME` and `XDG_CONFIG_HOME` pointed at a scratch directory, as
+every manual run is (see "Running the tests"). Each Mac it builds has its
+own scratch home besides.
+
+| Variable | Meaning |
+| --- | --- |
+| `BRAIN_REHEARSAL_ROOT` | The workspace root to clone. Unset, the test returns at once with a note. |
+| `BRAIN_REHEARSAL_SCRATCH` | Where the scratch directory is made. Default: the system temp directory. It must be on the root's volume, or the test stops: clones work only within one volume. |
+| `BRAIN_REHEARSAL_LIMIT_MINUTES` | How long one phase may take before the test fails. Default 240. |
+| `BRAIN_REHEARSAL_SHOW_PATHS` | Set to show, in the terminal only, a failed command's output, a backoff's error and the paths where two trees differ. Each may name workspace files. |
+| `BRAIN_REHEARSAL_GENERATE` | For the companion test `rehearsal_generates_a_synthetic_root`: a new or empty directory to write a synthetic root into (2,000 invented small files across nested directories, a task store, project metadata, one 200 MiB file). Use it to try the rehearsal without real data. |
+
+What it does:
+
+1. **Preflight.** Copies a 512 MiB file through an rclone daemon between two
+   scratch directories and reads free space with `df -k` before and after.
+   If the copy used about its size, the remote does not clone, and the run
+   would need twice the workspace's size free: the test stops and says so.
+2. Clones the root to `mac-a/workspace` and `mac-b/workspace`, and to the
+   remote's legacy tree, beside a legacy workspace manifest whose minimum is
+   a Brain from before the new engine. Each Mac's registry holds a legacy
+   `sync` block (no `protocol`) for that tree, through the alias shim, which
+   here leaves rclone's cloning on.
+3. **Genesis.** Mac A runs an ordinary command, which binds it, then
+   `brain sync`. Records how long `brain sync` took, how long until the
+   report says done, and the report: contents and bytes, in the store,
+   copied server-side by hash and by time, uploaded, legacy files listed,
+   legacy conflict copies, pending by kind. Also how many synced files A's
+   own start-up wrote that the root lacks, which explains uploads.
+4. **A new Mac.** Mac C starts from a root holding only the workspace
+   manifest, runs a task command (which creates its empty task store; an
+   absent table is invalid, never empty, C19) and `brain sync`, and waits
+   until its join is done and its runner idle. Its tree must equal A's by
+   path, size and SHA-256, leaving out what the engine never syncs (the
+   built-in and configured excludes, Brain's own names, files over
+   `max_size`, links and non-UTF-8 names). A `.METADATA.json` whose bytes
+   differ but whose JSON is equal counts as equal and is reported apart:
+   key order and spacing are not synced, so a Mac that installs a document
+   writes it in the adapter's layout. No conflicts.
+5. **The second Mac.** Mac B, a clone like A, joins. Its report must say
+   everything adopted: 0 installed, 0 published, 0 differing, 0 task rows
+   only on B, and 0 conflicts.
+6. **No change.** `brain sync` on A again, with its duration.
+
+The output is counts and durations only, on lines starting `REHEARSAL`. No
+file name from the workspace is printed, logged or written to a file, with
+one exception: when a Mac has pending rows, their paths are printed to the
+terminal between `TERMINAL ONLY` markers, beside the counts by kind. Do not
+copy them anywhere.
+
+Its numbers on the real workspace are recorded under "Measured performance"
+once the owner has run it.
+
 ## Running the tests
 
 | Purpose | Command |
@@ -1805,6 +1873,7 @@ only, under the `Migration` row:
 | Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
 | Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
 | Scale and performance budgets (needs `rclone`; the 4 GB tests need 8 GB free) | `cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1` |
+| Migration rehearsal on clones of a workspace (needs `rclone`, APFS; see "Rehearsal") | `BRAIN_REHEARSAL_ROOT=<root> cargo test --release --test sync_engine rehearsal -- --ignored --nocapture --test-threads 1` |
 | Full suite | `cargo test --release --workspace` |
 | Lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |
 

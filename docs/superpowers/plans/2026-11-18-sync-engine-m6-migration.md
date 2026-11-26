@@ -237,6 +237,7 @@ As built: the tests are in `tests/sync_engine/rollback.rs` (`migration.rs` was n
   5. Mac B: join. The report must say: everything adopted, 0 installed, 0 differing, 0 conflicts.
   6. On A: `brain sync` again with no change. Record the duration.
 - The output is counts and durations only. No file name from the real workspace is printed, logged to the repository, or committed. Pending rows are reported as counts by kind. If any exist, their paths are shown to the owner in the terminal only.
+- As built: helpers in `tests/sync_engine/rehearsal/` (`scratch`, `macs`, `digest`, `record`, `synthetic`); `World::cloning_in` is a world whose shim leaves rclone's cloning on. Mac C runs a task command before `brain sync`, since an absent task table is invalid, never empty (C19), and stays so without one. A `.METADATA.json` whose bytes differ but whose JSON is equal counts as equal and is reported apart: key order and spacing are not synced, so an installing Mac writes the adapter's layout. `rehearsal_generates_a_synthetic_root` writes the synthetic root where `BRAIN_REHEARSAL_GENERATE` says. Failure output and differing paths show only with `BRAIN_REHEARSAL_SHOW_PATHS`.
 
 **Steps:**
 

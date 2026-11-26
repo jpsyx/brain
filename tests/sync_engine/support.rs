@@ -33,7 +33,7 @@ pub const LIVENESS: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 
 pub const TASKS_HEADER: &str = "task_uuid,task_id,task_name,task_type,status,waiting_since,priority,due_date,hard_deadline,start_date,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,blocked_by,defer_count,created_date,completed_date,last_touched,linear_issue,system_key\n";
-const HABITS_HEADER: &str = "task_uuid,task_id,task_name,status,priority,due_date,hard_deadline,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,ideal_time,recur_interval,recur_unit,created_date,completed_date,last_touched,system_key\n";
+pub const HABITS_HEADER: &str = "task_uuid,task_id,task_name,status,priority,due_date,hard_deadline,assigned_to,see_also,notes,project,energy_level,context,estimated_duration,ideal_time,recur_interval,recur_unit,created_date,completed_date,last_touched,system_key\n";
 
 /// Variables a test's own environment may carry that would steer the binary
 /// to another workspace.
@@ -75,19 +75,34 @@ impl World {
     /// A world with an empty remote, or `None` (after saying so) when
     /// `rclone` is not installed.
     pub fn new() -> Option<Self> {
+        Self::build(tempfile::tempdir, SHIM)
+    }
+
+    /// A world in a new directory under `parent` whose remote clones a
+    /// copy instead of moving its bytes, as rclone does by default on APFS
+    /// (the rehearsal, unit M6.6). `None` when `rclone` is not installed.
+    pub fn cloning_in(parent: &Path) -> Option<Self> {
+        let shim = SHIM.replace("export RCLONE_LOCAL_NO_CLONE=true\n", "");
+        Self::build(|| tempfile::tempdir_in(parent), &shim)
+    }
+
+    fn build(
+        dir: impl FnOnce() -> std::io::Result<tempfile::TempDir>,
+        shim_text: &str,
+    ) -> Option<Self> {
         let Some(real_rclone) = brain_sync::remote::daemon::find_rclone() else {
             eprintln!("skipping: rclone not on PATH");
             return None;
         };
         let turn = super::load::Turn::take();
-        let dir = tempfile::tempdir().expect("a world directory");
+        let dir = dir().expect("a world directory");
         let remote = dir.path().join("remote");
         let shims = dir.path().join("bin");
         for directory in [&remote, &shims] {
             std::fs::create_dir_all(directory).expect("a world directory");
         }
         let shim = shims.join("rclone");
-        std::fs::write(&shim, SHIM).expect("the rclone shim");
+        std::fs::write(&shim, shim_text).expect("the rclone shim");
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
             .expect("an executable shim");
         Some(Self {
@@ -98,6 +113,17 @@ impl World {
             states: RefCell::new(Vec::new()),
             _turn: turn,
         })
+    }
+
+    /// The world's own directory, removed when the world is dropped.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Stops the runner of `state` when the world is dropped, for a Mac
+    /// built outside [`Self::mac`].
+    pub fn track(&self, state: &Path) {
+        self.states.borrow_mut().push(state.to_path_buf());
     }
 
     /// The directory the `BRAIN` remote is an alias for.

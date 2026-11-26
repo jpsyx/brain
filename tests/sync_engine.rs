@@ -43,6 +43,9 @@ mod r_cases;
 #[path = "sync_engine/receiver.rs"]
 mod receiver;
 
+#[path = "sync_engine/rehearsal.rs"]
+mod rehearsal;
+
 #[path = "sync_engine/registry.rs"]
 mod registry;
 
