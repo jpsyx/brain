@@ -1,6 +1,7 @@
 //! The metadata adapter inside two engines that share a `MemoryRemote`:
-//! keys merge independently, a document's removal travels, and the derived
-//! `tasks` list never does.
+//! keys merge independently, a document's removal travels, and a project's
+//! derived `tasks` list never does, while another document's `tasks` key
+//! does.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -114,6 +115,27 @@ fn a_tasks_only_change_publishes_nothing() {
     assert_eq!(a.candidates(&meta(KITCHEN, "tasks")), 0);
     b.sync();
     assert_eq!(b.workspace.read(KITCHEN), before);
+}
+
+/// Plan unit M6.7b, RC1b: only a project's list is derived. Another
+/// document's `tasks` key reaches the other Mac and merges like any key.
+#[test]
+fn another_documents_tasks_key_travels_like_any_key() {
+    let (mut a, mut b) = pair();
+    let area = "{\n  \"name\": \"garden\",\n  \"tasks\": [\n    \"T9\"\n  ]\n}\n";
+    share(&mut a, &mut b, AREA, area);
+    assert_eq!(b.workspace.read(AREA).as_deref(), Some(area));
+    a.replace(AREA, "\"T9\"", "\"T9\", \"T10\"");
+    b.replace(AREA, "\"garden\"", "\"herbs\"");
+    settle(&mut a, &mut b);
+    for mac in [&a, &b] {
+        let held = cells(mac, AREA).expect("the document");
+        assert_eq!(
+            held.get(&meta(AREA, "tasks")),
+            Some(&text("[\"T9\",\"T10\"]"))
+        );
+        assert_eq!(held.get(&meta(AREA, "name")), Some(&text("\"herbs\"")));
+    }
 }
 
 #[test]

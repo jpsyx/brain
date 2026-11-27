@@ -1017,7 +1017,10 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
    the written one. A list that does not change leaves the file untouched;
    one that does replaces only the `tasks` value, keeping the top-level key
    order and every other value byte for byte (`ordered_json.rs`, which the
-   metadata adapter of M3.4 reuses). Steps 7 and 8 are derived local state:
+   metadata adapter of M3.4 reuses). A project document without a `tasks`
+   key gains one, empty or not, since Brain's own writers always give a
+   project one (M6.7b). A link on the way, to a project directory or to its
+   document, is never followed. Steps 7 and 8 are derived local state:
    a failure is logged and never reported as a failed write.
 
 The lock is released when `write` returns. Golden tests on invented fixtures
@@ -1027,23 +1030,29 @@ embedded newlines and non-ASCII text included.
 
 ### Brain's metadata documents
 
-Code: `src/sync/v2/table/metadata.rs`. Plan unit M3.4, design 4.2 (`Meta`),
-clarifications C2 and C3. `adapters(workspace)` returns this adapter beside
-the two table adapters.
+Code: `src/sync/v2/table/metadata.rs`. Plan units M3.4 and M6.7b, design
+4.2 (`Meta`), clarifications C2 and C3. `adapters(workspace)` returns this
+adapter beside the two table adapters.
 
 `MetadataTable::new(workspace)` claims every path whose file name is
-`.METADATA.json`: projects, archived projects, resources, anywhere.
+`.METADATA.json`: projects, archived projects, resources, anywhere. A
+**project document** is `projects/<name>/.METADATA.json` or
+`archive/projects/<name>/.METADATA.json`, and nothing deeper.
 
-**Cells.** Each top-level key except `tasks` is one `Meta { path, key }`
-cell whose text is `canonical_bytes` of the value (keys sorted at every
-depth, no whitespace), so two Macs that format a value differently hold the
-same cell. A value canonical JSON cannot hold (a fractional number such as
-Python's `1.0`, or an integer past 64 bits, contract 5.1) is kept verbatim:
-its cell text is the value's own bytes, never parsed into a number and
-printed again, so nothing is rounded. `tasks` is never a cell: each Mac
-regenerates a project's list from its own task tables, so a change to `tasks`
-alone never publishes anything. There is no presence cell (C2): a document
-exists while one of its keys has a `Text` winner. An absent file is no cells.
+**Cells.** Each top-level key is one `Meta { path, key }` cell, except a
+project document's `tasks`. The cell's text is `canonical_bytes` of the
+value (keys sorted at every depth, no whitespace), so two Macs that format a
+value differently hold the same cell. A value canonical JSON cannot hold (a
+fractional number such as Python's `1.0`, or an integer past 64 bits,
+contract 5.1) is kept verbatim: its cell text is the value's own bytes,
+never parsed into a number and printed again, so nothing is rounded. A
+project's `tasks` is never a cell: each Mac regenerates a project's list
+from its own task tables, so a change to that list alone never publishes
+anything. Any other document's `tasks` (an area's, a resource's) is a key
+like the others, synced and merged as one (M6.7b: it was lost when only
+project documents regenerate the key). There is no presence cell (C2): a
+document exists while one of its keys has a `Text` winner. An absent file
+is no cells.
 The file is `Invalid` when it is not one JSON object, or when a key repeats
 at any depth (a repeated key would otherwise be dropped without a word).
 Such a document is reported and never overwritten, like an invalid table.
@@ -1055,20 +1064,23 @@ Such a document is reported and never overwritten, like an invalid table.
 2. When `decide` returns the current cells, return without touching the file.
 3. When nothing is desired, remove the file, whatever its `tasks` list
    holds: a document exists only while a key has a `Text` winner (C2), and
-   `tasks` is derived, never a key the engine knows. Keeping the list would
-   leave a ghost of a deleted or archived project on every other Mac.
+   a project's `tasks` is derived, never a key the engine knows. Keeping the
+   list would leave a ghost of a deleted or archived project on every other
+   Mac.
 4. Otherwise lay the cells out on the file: its keys in their order, each
-   unchanged value byte for byte, undesired keys dropped, `tasks` kept where
-   it is, new keys appended sorted. A canonical cell text is written pretty;
-   a verbatim one (a text `canonical_bytes` refuses, with distinct keys at
-   every depth) is written as its own bytes, so reading the file back finds
-   the same text and the write echoes no mutation. Any other text, or a file
-   `read` would refuse, is `Invalid` and nothing is written. A `tasks` cell
-   from another Mac is ignored.
-5. For a project's document (`projects/<name>/.METADATA.json` or
-   `archive/projects/<name>/.METADATA.json`), regenerate `tasks` as a table
-   write does (step 8 above): from each valid table, keeping a listed ID
-   only while some table is absent or invalid and no valid table owns it.
+   unchanged value byte for byte, undesired keys dropped, a project's
+   `tasks` kept where it is, new keys appended sorted. A canonical cell text
+   is written pretty; a verbatim one (a text `canonical_bytes` refuses, with
+   distinct keys at every depth) is written as its own bytes, so reading the
+   file back finds the same text and the write echoes no mutation. Any other
+   text, or a file `read` would refuse, is `Invalid` and nothing is written.
+   A `tasks` cell of a project document from another Mac is ignored.
+5. For a project document, regenerate `tasks` as a table write does (step 8
+   above): from each valid table, keeping a listed ID only while some table
+   is absent or invalid and no valid table owns it. A document without a
+   list gains one, appended after its other keys, even when no task names
+   the project: a Mac that creates a project's document gives it `"tasks":
+   []`, as `brain project create` and the legacy sync do (M6.7b).
 6. Write pretty JSON with a trailing newline through
    `replace_if_unchanged` with the bytes step 1 read (a removal through
    `remove_if_unchanged`), only when the bytes differ: a save since that
@@ -1077,13 +1089,39 @@ Such a document is reported and never overwritten, like an invalid table.
    A write or a removal first sweeps the `.brain-sync-*.tmp` files a dead
    write left in the directory, as the table adapter does.
 
+**At runner start** (M6.7b). A Mac regenerates a list only after a table
+write or a write of the project's document, while a Mac that installs a
+project's document derives the list from its tables. A list left stale or
+missing on one Mac (by an older writer, by hand, or by a task command, which
+writes the table without touching the lists) would therefore stay there and
+nowhere else. So Brain's
+runner, once its engine has opened (after the document crash recovery) and
+before the runner loop, regenerates every project's list from both tables
+as they are on disk (`table::regenerate_project_lists`), as the legacy sync
+did on each sync. It takes the task-store lock with the adapters' 30 s
+bound; a busy store or a failure is logged and the next start or table
+write tries again. Only a document whose list differs is written, through
+`replace_if_unchanged` like any adapter write, and the write keeps the key
+order and every other value; its top-level pairs are written one per line
+indented two spaces, so a document laid out otherwise is laid out again
+only when its list changes. Since a project's `tasks` is no cell, the next
+capture publishes nothing for it. Links are never followed. A start that
+finds every list right writes nothing.
+
 Tests: `src/sync/v2/table/tests/metadata.rs`, `metadata_write.rs` and
-`metadata_numbers.rs` (the adapter alone) and `metadata_engine.rs` (two
-engines on a `MemoryRemote`: different keys merge, a removal travels, a newer
-key edit brings a removed document back with that key only, a resource merges
-like a project, a `tasks`-only edit publishes nothing, an archived project
-leaves no document behind, and verbatim numbers reach the other Mac with the
-same bytes).
+`metadata_numbers.rs` (the adapter alone), `projects.rs` and
+`projects_start.rs` (the lists after a table write and at start), and
+`metadata_engine.rs` (two engines on a `MemoryRemote`: different keys merge,
+a removal travels, a newer key edit brings a removed document back with that
+key only, a resource merges like a project, a project's `tasks`-only edit
+publishes nothing while an area's `tasks` travels and merges, an archived
+project leaves no document behind, and verbatim numbers reach the other Mac
+with the same bytes). `tests/sync_engine/fresh_join.rs` joins a new Mac to a
+genesis and checks the `tasks` family by JSON value: a project's empty list,
+an area's own `tasks`, and the genesis Mac's stale and missing lists
+regenerated at start. Its byte-identical check also needs the joined Mac's
+row order and metadata layout to match the genesis Mac's, and is ignored
+until the owner decides those.
 
 ## Conflicts
 

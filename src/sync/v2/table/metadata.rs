@@ -1,11 +1,12 @@
-//! The adapter of `.METADATA.json` documents (plan unit M3.4, design 4.2,
-//! clarifications C2 and C3).
+//! The adapter of `.METADATA.json` documents (plan units M3.4 and M6.7b,
+//! design 4.2, clarifications C2 and C3).
 //!
-//! Each top-level key except `tasks` is one `Meta` cell whose text is the
-//! value's canonical JSON. `tasks` is never a cell: each Mac regenerates a
-//! project's list from its own task tables. A write runs under the
-//! task-store lock, keeps the file's key order and every value it does not
-//! change byte for byte, and replaces the file atomically.
+//! Each top-level key is one `Meta` cell whose text is the value's
+//! canonical JSON, except a project document's `tasks`, which is never a
+//! cell: each Mac regenerates a project's list from its own task tables.
+//! Any other document's `tasks` is a key like the others. A write runs
+//! under the task-store lock, keeps the file's key order and every value it
+//! does not change byte for byte, and replaces the file atomically.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,8 +26,14 @@ use crate::workspace::WorkspaceContext;
 
 /// The file name the adapter claims, wherever it is.
 const FILE_NAME: &str = ".METADATA.json";
-/// The derived key, never a cell.
+/// The key a project document derives, never a cell there.
 const TASKS: &str = "tasks";
+
+/// True when `key` of the document at `path` is derived: a project's
+/// `tasks` list.
+fn derived(path: &RelPath, key: &str) -> bool {
+    key == TASKS && projects::is_project(path)
+}
 
 /// The adapter of every `.METADATA.json`.
 #[derive(Debug)]
@@ -80,7 +87,7 @@ impl TableAdapter for MetadataTable {
         }
         let desired = desired(path, &wanted);
         // Clarification C2: a document exists only while a key has a `Text`
-        // winner; `tasks` is derived, never one.
+        // winner; a project's `tasks` is derived, never one.
         if desired.is_empty() {
             atomic::remove(&file, base.bytes.as_deref())?;
             return Ok(Cells::new());
@@ -142,12 +149,12 @@ fn meta(path: &RelPath, key: &str) -> Target {
     }
 }
 
-/// One `Meta` cell per key except `tasks`, holding the value's canonical
-/// JSON.
+/// One `Meta` cell per key except a project's `tasks`, holding the value's
+/// canonical JSON.
 fn cells(path: &RelPath, pairs: &Pairs) -> Result<Cells, TableError> {
     let mut out = Cells::new();
     for (key, raw) in pairs {
-        if key != TASKS {
+        if !derived(path, key) {
             out.insert(meta(path, key), Value::Text(canonical(key, raw)?));
         }
     }
@@ -173,12 +180,14 @@ fn canonical(key: &str, raw: &RawValue) -> Result<String, TableError> {
 }
 
 /// The `Text` value of each of this document's `Meta` keys in `wanted`,
-/// except `tasks`, which is derived.
+/// except a project's `tasks`, which is derived.
 fn desired<'a>(path: &RelPath, wanted: &'a Cells) -> BTreeMap<&'a str, &'a str> {
     wanted
         .iter()
         .filter_map(|(target, value)| match (target, value) {
-            (Target::Meta { path: of, key }, Value::Text(text)) if of == path && key != TASKS => {
+            (Target::Meta { path: of, key }, Value::Text(text))
+                if of == path && !derived(path, key) =>
+            {
                 Some((key.as_str(), text.as_str()))
             }
             _ => None,
@@ -187,8 +196,8 @@ fn desired<'a>(path: &RelPath, wanted: &'a Cells) -> BTreeMap<&'a str, &'a str> 
 }
 
 /// `desired` laid out on `base`: its keys in their order, each unchanged
-/// value byte for byte, undesired keys dropped and `tasks` kept as it is,
-/// then new keys appended sorted.
+/// value byte for byte, undesired keys dropped and a project's `tasks` kept
+/// as it is, then new keys appended sorted.
 fn render(
     base: &Document,
     path: &RelPath,
@@ -196,7 +205,7 @@ fn render(
 ) -> Result<Pairs, TableError> {
     let mut out = Pairs::new();
     for (key, raw) in &base.pairs {
-        if key == TASKS {
+        if derived(path, key) {
             out.push((key.clone(), raw.clone()));
         } else if let Some(text) = desired.get(key.as_str()) {
             let unchanged =

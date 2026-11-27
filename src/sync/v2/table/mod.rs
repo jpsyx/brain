@@ -19,6 +19,8 @@ use brain_sync::table::TableAdapter;
 pub use csv::{CsvTable, TableKind};
 pub use metadata::MetadataTable;
 
+use crate::logging::log;
+use crate::tasks::store_lock::BOUNDED_TIMEOUT;
 use crate::workspace::WorkspaceContext;
 
 /// Every adapter of `workspace`: its task table, its habit table and its
@@ -30,6 +32,23 @@ pub fn adapters(workspace: &WorkspaceContext) -> Vec<Box<dyn TableAdapter>> {
         Box::new(CsvTable::habits(workspace)),
         Box::new(MetadataTable::new(workspace)),
     ]
+}
+
+/// Regenerates every project's `tasks` list from the task tables on disk.
+///
+/// Plan unit M6.7b: the runner calls it when it starts. The lists are
+/// derived local state: a failure, or a store busy past the adapters'
+/// bound, is logged, and the next start or table write tries again.
+pub fn regenerate_project_lists(workspace: &WorkspaceContext) {
+    match projects::regenerate_from_disk(workspace, BOUNDED_TIMEOUT) {
+        Ok(0) => {}
+        Ok(written) => log(format!(
+            "sync: regenerated {written} project task lists from the task tables"
+        )),
+        Err(error) => log(format!(
+            "sync: project task lists not regenerated at start: {error}"
+        )),
+    }
 }
 
 #[cfg(test)]

@@ -8,42 +8,82 @@ use std::time::Duration;
 
 use brain_sync::table::{Cells, TableAdapter, TableError};
 
-use super::metadata::{AREA, DOCUMENT, PAPER, adapter, edit, meta, read, write};
+use super::metadata::{AREA, DOCUMENT, KITCHEN, NESTED, PAPER, adapter, edit, meta, read, write};
 use super::{Ids, Workspace, rel, text};
 use crate::tasks::store_lock::TaskStoreOwner;
 
 #[test]
 fn nothing_desired_removes_the_document_whatever_its_task_list() {
     // Clarification C2: a document exists only while some key has a winner
-    // that is not `Deleted`, and `tasks` is not a key the engine knows.
+    // that is not `Deleted`, and a project's `tasks` is not a key the
+    // engine knows.
     for document in [
         "{\"name\": \"a\"}\n",
         "{\"name\": \"a\", \"tasks\": []}\n",
         DOCUMENT,
     ] {
-        let workspace = Workspace::new();
-        workspace.write(PAPER, document);
-        let written = write(&workspace, PAPER, |_| Cells::new()).expect("the write succeeds");
-        assert!(written.is_empty());
-        assert_eq!(workspace.read(PAPER), None, "{document:?}");
+        for path in [KITCHEN, PAPER] {
+            let workspace = Workspace::new();
+            workspace.write(path, document);
+            let written = write(&workspace, path, |_| Cells::new()).expect("the write succeeds");
+            assert!(written.is_empty());
+            assert_eq!(workspace.read(path), None, "{path}: {document:?}");
+        }
     }
 }
 
 #[test]
-fn a_tasks_cell_from_decide_is_ignored() {
+fn a_tasks_cell_of_a_project_from_decide_is_ignored() {
     let workspace = Workspace::new();
-    workspace.write(AREA, DOCUMENT);
-    let written = write(&workspace, AREA, |current| {
-        let mut wanted = edit(current, AREA, &[("status", Some("\"done\""))]);
-        wanted.insert(meta(AREA, "tasks"), text("[\"T9\"]"));
+    workspace.write(KITCHEN, DOCUMENT);
+    let written = write(&workspace, KITCHEN, |current| {
+        let mut wanted = edit(current, KITCHEN, &[("status", Some("\"done\""))]);
+        wanted.insert(meta(KITCHEN, "tasks"), text("[\"T9\"]"));
         wanted
     })
     .expect("the write succeeds");
-    assert!(!written.contains_key(&meta(AREA, "tasks")), "{written:?}");
-    assert_eq!(written.get(&meta(AREA, "status")), Some(&text("\"done\"")));
-    let file = workspace.read(AREA).expect("the file");
+    assert!(
+        !written.contains_key(&meta(KITCHEN, "tasks")),
+        "{written:?}"
+    );
+    assert_eq!(
+        written.get(&meta(KITCHEN, "status")),
+        Some(&text("\"done\""))
+    );
+    // Both tables are absent, so the listed IDs are kept as they are.
+    let file = workspace.read(KITCHEN).expect("the file");
     assert!(file.contains("\"tasks\": [\n    \"T1\"\n  ]"), "{file}");
     assert!(!file.contains("T9"), "{file}");
+}
+
+/// Plan unit M6.7b, RC1b: a document that is not a project's owns its
+/// `tasks` key, written and removed like any other key, in its place.
+#[test]
+fn a_tasks_cell_of_another_document_is_written_like_any_key() {
+    for path in [AREA, NESTED] {
+        let workspace = Workspace::new();
+        workspace.write(path, DOCUMENT);
+        let written = write(&workspace, path, |current| {
+            edit(current, path, &[("tasks", Some("[\"T9\"]"))])
+        })
+        .expect("the write succeeds");
+        assert_eq!(
+            written.get(&meta(path, "tasks")),
+            Some(&text("[\"T9\"]")),
+            "{path}"
+        );
+        assert_eq!(
+            workspace.read(path).as_deref(),
+            Some(DOCUMENT.replace("\"T1\"", "\"T9\"").as_str()),
+            "{path}"
+        );
+        write(&workspace, path, |current| {
+            edit(current, path, &[("tasks", None)])
+        })
+        .expect("the write succeeds");
+        let file = workspace.read(path).expect("the file");
+        assert!(!file.contains("\"tasks\""), "{path}: {file}");
+    }
 }
 
 #[test]

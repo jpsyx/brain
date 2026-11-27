@@ -6,9 +6,10 @@
 //! It takes the election lock or exits silently, starts the rclone daemon,
 //! chooses its migration mode and runs Brain's part of a genesis or a join
 //! (M6.2, M6.3), opens the engine with Brain's table adapters and
-//! applied-path hooks, watches the root when `sync.watch` is on, and runs
-//! the engine's runner loop, rewriting the migration report while a genesis
-//! or a join runs. It writes to Brain's log and never to stdout.
+//! applied-path hooks, regenerates the project task lists from the task
+//! tables (M6.7b), watches the root when `sync.watch` is on, and runs the
+//! engine's runner loop, rewriting the migration report while a genesis or
+//! a join runs. It writes to Brain's log and never to stdout.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -81,6 +82,9 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
         super::hooks::SkillsReconciler(workspace.clone()),
     )?;
     let (mut engine, report) = open_engine(sync, &config, workspace)?;
+    // After the engine's crash recovery, so a journaled document write is
+    // finished before a list in it changes.
+    super::table::regenerate_project_lists(workspace);
     let _report = report.then(|| Reporter::spawn(lock.state_dir()));
     hooks.install(&mut engine);
     let (hints_tx, hints) = mpsc::channel();

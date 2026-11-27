@@ -72,6 +72,22 @@ fn project_task_lists_are_regenerated_locally() {
     assert_eq!(tasks_of(&workspace, SHED), ["T4"]);
 }
 
+/// Plan unit M6.7b, RC1a: a project's document always carries a list, as
+/// Brain's own writers give it, even one no task names.
+#[test]
+fn a_project_without_a_list_gains_one_even_when_empty() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    workspace.write(HABITS_CSV, HABITS);
+    let bare = "projects/empty-bed/.METADATA.json";
+    workspace.write(bare, "{\n  \"name\": \"empty-bed\"\n}\n");
+    edit_tasks(&workspace);
+    assert_eq!(
+        workspace.read(bare).as_deref(),
+        Some("{\n  \"name\": \"empty-bed\",\n  \"tasks\": []\n}\n")
+    );
+}
+
 #[test]
 fn an_unchanged_task_list_leaves_the_file_untouched() {
     let workspace = Workspace::new();

@@ -1,7 +1,7 @@
 //! The project metadata adapter (plan unit M3.4): each top-level key of a
-//! `.METADATA.json` except `tasks` is a `Meta` cell holding the value's
-//! canonical JSON, and a write keeps the file's key order and every value it
-//! does not change byte for byte.
+//! `.METADATA.json`, except a project document's derived `tasks`, is a
+//! `Meta` cell holding the value's canonical JSON, and a write keeps the
+//! file's key order and every value it does not change byte for byte.
 
 use std::cell::Cell;
 
@@ -59,21 +59,35 @@ pub(super) fn edit(current: &Cells, path: &str, edits: &[(&str, Option<&str>)]) 
     out
 }
 
+/// A document below a project's directory that is not the project's own.
+pub(super) const NESTED: &str = "projects/kitchen-garden/notes/.METADATA.json";
+
 #[test]
-fn user_keys_are_cells_and_tasks_is_not() {
+fn user_keys_are_cells_and_only_a_projects_tasks_is_not() {
     let workspace = Workspace::new();
-    workspace.write(AREA, DOCUMENT);
-    let cells = read(&workspace, AREA)
-        .expect("a valid document")
-        .expect("a file");
-    let expected: Cells = [
-        (meta(AREA, "name"), text("\"kitchen-garden\"")),
-        (meta(AREA, "status"), text("\"in-progress\"")),
-        (meta(AREA, "links"), text("{\"alpha\":2,\"zeta\":1}")),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(cells, expected);
+    let user = |path: &str| -> Cells {
+        [
+            (meta(path, "name"), text("\"kitchen-garden\"")),
+            (meta(path, "status"), text("\"in-progress\"")),
+            (meta(path, "links"), text("{\"alpha\":2,\"zeta\":1}")),
+        ]
+        .into_iter()
+        .collect()
+    };
+    // A project's list is derived from the task tables, never a cell.
+    for path in [KITCHEN, "archive/projects/kitchen-garden/.METADATA.json"] {
+        workspace.write(path, DOCUMENT);
+        let cells = read(&workspace, path).expect("valid").expect("a file");
+        assert_eq!(cells, user(path), "{path}");
+    }
+    // Any other document's `tasks` is its own key, synced like the others.
+    for path in [AREA, PAPER, NESTED, ".METADATA.json"] {
+        workspace.write(path, DOCUMENT);
+        let cells = read(&workspace, path).expect("valid").expect("a file");
+        let mut expected = user(path);
+        expected.insert(meta(path, "tasks"), text("[\"T1\"]"));
+        assert_eq!(cells, expected, "{path}");
+    }
     assert!(
         read(&workspace, "areas/none/.METADATA.json")
             .expect("an absent file is no error")
@@ -213,6 +227,30 @@ fn a_project_write_regenerates_its_task_list() {
     let value: serde_json::Value =
         serde_json::from_str(&workspace.read(created).expect("created")).expect("JSON");
     assert_eq!(value["tasks"], serde_json::json!(["H1", "T1", "T2", "T3"]));
+}
+
+/// Plan unit M6.7b, RC1a: Brain's own writers always give a project a
+/// `tasks` list, so a Mac that creates a project's document does too, even
+/// when no task names the project.
+#[test]
+fn a_created_project_carries_a_list_even_when_no_task_names_it() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    workspace.write(HABITS_CSV, HABITS);
+    for path in [
+        "projects/empty-bed/.METADATA.json",
+        "archive/projects/empty-bed/.METADATA.json",
+    ] {
+        write(&workspace, path, |_| {
+            edit(&Cells::new(), path, &[("name", Some("\"empty-bed\""))])
+        })
+        .expect("the write succeeds");
+        assert_eq!(
+            workspace.read(path).as_deref(),
+            Some("{\n  \"name\": \"empty-bed\",\n  \"tasks\": []\n}\n"),
+            "{path}"
+        );
+    }
 }
 
 #[test]

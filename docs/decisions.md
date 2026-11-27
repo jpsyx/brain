@@ -6807,6 +6807,23 @@ tables carry no cells, and the counters and schema document are not synced
 writers into the root (the portable access mode, the managed `AGENTS.md`) are
 not seeding and are not covered by this rule.
 
+## Only a project's task list is derived, and every runner start derives it
+
+A project's `.METADATA.json` lists its tasks, and that list follows the task
+tables, so the new engine never syncs it: each Mac derives it (plan
+clarification C3). The rehearsal's new Mac showed three ways that left two
+Macs with different files (plan unit M6.7b). The engine skipped `tasks` in
+every document, but only project documents derive it, so an area's or a
+resource's own `tasks` key never travelled: now only a project document's
+`tasks` is derived and any other is an ordinary key. A Mac that creates a
+project's document left out an empty list, while `brain project create` and
+the legacy sync always write one: now every derivation gives a project
+document a list, empty or not. And a list was derived only after a table
+write, while a Mac installing the document derives it at once, so a list a
+person or an older writer left stale stayed on the Mac that held it: now the
+runner derives every list when it starts, as the legacy sync did on each
+sync, writing only a document whose list changed.
+
 ## One owner cuts over, with rollback, and no mixed-version operation
 
 The move to the new sync engine is not run Mac by Mac with the two engines

@@ -1,23 +1,27 @@
 //! The derived `tasks` list of each project's `.METADATA.json` (plan unit
-//! M3.3, step 8, and M3.4, step 5), regenerated after a table write and in
-//! every project document the metadata adapter writes.
+//! M3.3, step 8, M3.4, step 5, and M6.7b), regenerated after a table
+//! write, in every project document the metadata adapter writes, and when
+//! the runner starts.
 //!
 //! Both tables name projects. A list holds what each valid table says. While
 //! a table is absent or invalid its rows are unknown, never empty: a list
 //! keeps the listed IDs of that table's namespace as they are. A list that
 //! does not change leaves its file untouched, and a list that does replaces
-//! only the `tasks` value, keeping every other byte.
+//! only the `tasks` value, keeping every other value and the key order.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use brain_sync::RelPath;
+use brain_sync::table::TableError;
 
 use super::ordered_json::{Pairs, parse_object, pretty, render_object};
-use super::{TableKind, atomic, layout};
+use super::{TableKind, atomic, layout, owner};
 use crate::logging::log;
 use crate::sync::csv_merge::{Table, project_task_lists};
+use crate::workspace::WorkspaceContext;
 
 /// The display IDs each project name has in one table.
 type Lists = BTreeMap<String, Vec<String>>;
@@ -81,15 +85,40 @@ fn lists(root: &Path, kind: TableKind) -> Option<Lists> {
 /// Regenerates every project's list after `written`, `kind`'s table, was
 /// written. Failures are logged: the lists are derived local state.
 pub(super) fn regenerate(root: &Path, kind: TableKind, written: &Table) {
-    let sources = Sources::after_write(root, kind, written);
+    regenerate_all(root, &Sources::after_write(root, kind, written));
+}
+
+/// Plan unit M6.7b: regenerates every project's list from both tables as
+/// they are on disk, under the task-store lock, waiting at most `timeout`
+/// for it. The runner does this when it starts, as the legacy sync did on
+/// each sync: a Mac that installs a project's document derives its list, so
+/// a list left stale or missing here must not stay. Returns how many
+/// documents were written; only those whose list differs are.
+pub(super) fn regenerate_from_disk(
+    workspace: &WorkspaceContext,
+    timeout: Duration,
+) -> Result<usize, TableError> {
+    let _owner = owner::own(workspace, timeout)?;
+    let root = workspace.root();
+    Ok(regenerate_all(root, &Sources::load(root)))
+}
+
+/// Regenerates the list of every project document under `root` from
+/// `sources`, logging each failure. Returns how many documents were
+/// written.
+fn regenerate_all(root: &Path, sources: &Sources) -> usize {
+    let mut written = 0;
     for path in metadata_paths(root) {
-        if let Err(error) = regenerate_one(&path, &sources) {
-            log(format!(
+        match regenerate_one(&path, sources) {
+            Ok(true) => written += 1,
+            Ok(false) => {}
+            Err(error) => log(format!(
                 "sync: project task list of {} not regenerated: {error}",
                 path.display()
-            ));
+            )),
         }
     }
+    written
 }
 
 /// True when `path` is a project's document: `projects/<name>/.METADATA.json`
@@ -103,17 +132,27 @@ pub(super) fn is_project(path: &RelPath) -> bool {
 }
 
 /// Every `.METADATA.json` of a project under `projects/` or
-/// `archive/projects/`, in a stable order.
+/// `archive/projects/`, in a stable order. A link on the way, to a
+/// directory or to the document, is never followed: the engine never
+/// writes through one either.
 fn metadata_paths(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for base in ["projects", "archive/projects"] {
-        let Ok(entries) = fs::read_dir(root.join(base)) else {
+        let mut dir = root.to_path_buf();
+        if !base.split('/').all(|part| {
+            dir.push(part);
+            is_real(&dir, fs::Metadata::is_dir)
+        }) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         let mut paths: Vec<PathBuf> = entries
             .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .map(|entry| entry.path().join(".METADATA.json"))
-            .filter(|path| path.is_file())
+            .filter(|path| is_real(path, fs::Metadata::is_file))
             .collect();
         paths.sort();
         out.extend(paths);
@@ -121,19 +160,29 @@ fn metadata_paths(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn regenerate_one(path: &Path, sources: &Sources) -> Result<(), String> {
+/// True when `path` is not a link and `kind` holds for it.
+fn is_real(path: &Path, kind: fn(&fs::Metadata) -> bool) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| kind(&metadata))
+}
+
+/// Regenerates the list of the document at `path`. True when it was
+/// written: only a list that differs is.
+fn regenerate_one(path: &Path, sources: &Sources) -> Result<bool, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     let mut pairs = parse_object(&bytes).map_err(|error| error.to_string())?;
     if !update(&mut pairs, path, sources) {
-        return Ok(());
+        return Ok(false);
     }
-    atomic::replace(path, Some(&bytes), &render_object(&pairs)).map_err(|error| error.to_string())
+    atomic::replace(path, Some(&bytes), &render_object(&pairs))
+        .map(|()| true)
+        .map_err(|error| error.to_string())
 }
 
 /// Sets the `tasks` value of `pairs`, the document at `path`, to the list
 /// `sources` give its project. Returns false, leaving `pairs` as they are,
-/// when the list is unchanged, or absent and would be empty. A new list is
-/// appended after every other key.
+/// when the list is unchanged. A missing list is added, empty or not,
+/// after every other key: Brain's own writers always give a project one
+/// (plan unit M6.7b).
 pub(super) fn update(pairs: &mut Pairs, path: &Path, sources: &Sources) -> bool {
     let value = |key: &str| pairs.iter().find(|(name, _)| name == key).map(|(_, v)| v);
     let project = value("name")
@@ -146,10 +195,10 @@ pub(super) fn update(pairs: &mut Pairs, path: &Path, sources: &Sources) -> bool 
     let listed: Option<Vec<String>> =
         value("tasks").and_then(|tasks| serde_json::from_str(tasks.get()).ok());
     let wanted = sources.list(&project, listed.as_deref().unwrap_or_default());
-    let index = pairs.iter().position(|(name, _)| name == "tasks");
-    if listed.as_ref() == Some(&wanted) || (index.is_none() && wanted.is_empty()) {
+    if listed.as_ref() == Some(&wanted) {
         return false;
     }
+    let index = pairs.iter().position(|(name, _)| name == "tasks");
     let tasks = pretty(&serde_json::json!(wanted));
     match index {
         Some(index) => pairs[index].1 = tasks,

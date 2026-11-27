@@ -1849,7 +1849,9 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   election lock or exits 0 silently (waiting up to 5 s only for a runner
   that marked itself exiting), starts the rclone daemon, runs
   `migrate::prepare` (plan unit M6.2), opens the engine with
-  `table::adapters` and `legacy_reuse` when genesis runs, spawns
+  `table::adapters` and `legacy_reuse` when genesis runs, regenerates the
+  project task lists from the task tables
+  (`table::regenerate_project_lists`, plan unit M6.7b), spawns
   `migrate::report::Reporter` while a genesis or a join is under way or may
   start (`migrate::Prepared`), starts the watcher when `sync.watch` is on (a hint
   for a path that is not a regular file is matched as a directory, so a
@@ -1989,10 +1991,12 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   bytes, and lays desired cells back out on that order; `csv.rs` is the
   adapter itself; `rules.rs` applies the domain rules after a write;
   `MetadataTable::new(workspace)` (`metadata.rs`, plan unit M3.4) claims every
-  `.METADATA.json` and reads each top-level key except `tasks` as a `Meta`
-  cell holding the value's canonical JSON;
+  `.METADATA.json` and reads each top-level key, except a project
+  document's derived `tasks`, as a `Meta` cell holding the value's canonical
+  JSON;
   `projects.rs` regenerates each project's derived task list, after a table
-  write and in every project document the metadata adapter writes;
+  write, in every project document the metadata adapter writes, and when
+  the runner starts (`regenerate_project_lists`, plan unit M6.7b);
   `ordered_json.rs` reads a JSON object as ordered top-level pairs, each value
   kept byte for byte, and writes it back; `atomic.rs` replaces or removes a
   file through a sibling temporary file and a rename, sweeping the ones a
