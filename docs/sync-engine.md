@@ -2124,8 +2124,27 @@ size and content facets need the file on both sides.
 | `line endings` | Any other file: `differ` when the two hold another number of CRLF line ends, else `same` |
 | `newer` | Only for a join's differing paths: `here` (the joined Mac's version won) or `in the store` |
 
-Its numbers on the real workspace are recorded under "Measured performance"
-once the owner has run it.
+### Real workspace numbers
+
+One run on a copy-on-write clone of the owner's workspace (about 145 GB),
+at the commit that closed M6, on the same volume with the local alias shim as
+the bucket; nothing was uploaded. Counts and durations only.
+
+| Step | Result |
+| --- | --- |
+| Mac A's tree | 7,685 synced files, 148,755 MiB, 40 entries left out |
+| Genesis (Mac A) | `brain sync` returned after 1,251.8 s (the command waited for the pass), done 1,251.8 s after it started |
+| Contents in the store | 6,229 distinct, 145,871 MiB |
+| Server-side copies | 6,229 files by hash, 0 by time, 0 uploaded |
+| Legacy listing | 11,308 files; legacy conflict copies 0 removed, 5 kept |
+| Pending after genesis, Mac A | by kind: unsupported 9 |
+| Mac C (empty root) join | settled in 674.2 s: 11 adopted, 7,125 installed, 0 published, 0 differing; pending by kind: none |
+| Mac C against Mac A | 7,685 files compared, 0 only on either side, 0 differing, 548 equal in content but laid out differently (546 metadata documents, 2 task tables) |
+| Mac B (clone of A) join | `brain sync` returned after 404.7 s, joined in 405.7 s: 7,136 adopted, 0 installed, 0 published, 0 differing, 0 task rows only here, 0 conflicts; pending by kind: unsupported 9 |
+| No-change `brain sync` on A | 1.8 s |
+
+The first real run (before the fixes recorded in the M6 progress entry) found
+47 and then 2 differing files on Mac C; the second run above is the record.
 
 ## Running the tests
 

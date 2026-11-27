@@ -150,6 +150,25 @@ For the next milestone:
 - Rollout order is in docs/sync-engine.md: Mac A's genesis report must show done before Mac B upgrades; the M7.3 runbook must carry it.
 - M8 still reviews the migrate-under-v2 path from the M5 backlog.
 
+### M6 follow-up: real rehearsal (2026-11-27)
+The owner-approved rehearsal on a clone of the real workspace passed genesis and Mac C's join but Mac C's tree differed from A's (47 differing, 503 laid out differently). Numbers are in docs/sync-engine.md "Rehearsal"; no file name or content was recorded.
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M6.7a | ca25ba9 | non-identifying categorizer for differing paths; synthetic shapes; diagnosis: RC1 derived tasks array (never written when empty on a fresh Mac, a tasks key outside projects lost, stale list on A), RC2 fresh table rows in task_uuid order, RC3 metadata layout not synced |
+| M6.7b | 4a7eac70 | RC1 fix: tasks derived only in project documents, always written, regenerated at runner start; contract C3 changed |
+| M6.7c | b03b813c | owner decision R: layout-only differences (equal JSON, equal table cells) are reported apart as "layout only", not differing; no normalization, no layout wire target; evidence: no Brain code gives row, key or column order meaning |
+| M6.7b fix | 824e9288 | unit review: regeneration keeps the document's mtime (a rewrite had let a stale edit win), malformed tasks left alone, exact-case folder match |
+| M6.7d | 3f56ac0, 7f028a9, 079432e | second run found 2 differing: table rules renumbered a duplicate display ID the first Mac already held (now only rows one write brings together are reworked); managed AGENTS.md written before first contact because the startup binding ran after the skill refresh (bound_at_start); categorizer names columns and managed files from fixed lists |
+| M6.7d fix | 52e8e91 | unit review: rows without a display ID are never reworked, tests for held loser, triple group, habits, two-Mac convergence |
+Result: real rehearsal at 52e8e91 passed. Mac C vs A 0 differing, 548 layout only; Mac B 7,136 adopted, 0 installed, 0 published, 0 differing, 0 conflicts; no-change sync 1.8 s; genesis 1,251.8 s, 6,229 copied by hash, 0 uploaded.
+Gate: cargo test --release --workspace --no-fail-fast 5,360 passed, 1 failed (recovery killing_the_process_at_random_times_loses_nothing, known load flake, passes alone), 30 ignored; clippy -D warnings clean.
+Contract changes: C3 (tasks derived only in project documents, always present, regenerated at runner start); table rules (only rows brought together by one write are reworked, empty keys never); contact::awaiting uses bound_at_start; new brain-sync replace_if_unchanged_dated.
+Backlog added:
+- Agent lifecycle files (.claude/settings.json, .codex/hooks.json, .brain/hooks/*) are written before first contact on an empty root; a customised copy on A would make C's fresh copy win (owner decision A1 open, ignored test kept)
+- `brain sync` on a genesis or join waits for the whole pass (1,251.8 s on A, 404.7 s on B, 674 s for C); check this against the never-block rule
+- Fresh table row order and metadata layout differ on a joined Mac (decision R); `--sort defer` ties show in file order (add an ID tie-breaker)
+- A complete sync block without protocol added after 0.112 waits one run before binding; ledgers older than the area tasks fix never send an area's tasks key until the file is edited
+
 ## Backlog
 - Rolling back before the second Mac upgrades makes an old-Brain Mac download the store, since the C21 exclude is local (found in M6 review)
 - A 0.112+ Mac pinned to protocol 1 is not blocked by the raised minimum and can diverge from a v2 Mac (found in M6 review)
