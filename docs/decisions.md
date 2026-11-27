@@ -6966,3 +6966,28 @@ so every document read into a `Value` drops its key order anyway. Each
 (`tasks/view/sort.rs`) keeps tied tasks in file order, so two Macs can list
 ties differently. That display leak is a backlog item and is not changed
 here.
+
+## A table write reworks only the rows it brings together
+
+Plan unit M6.7d. The rehearsal's new Mac ended with a task table that
+differed from the first Mac's in a row's cells, at the same size. A
+synthetic join reproduced it: the first Mac's table held a display ID twice
+and two tasks without one, as Brain's own task writers leave them, and the
+joining Mac, writing every row it installed through the table adapter, ran
+the legacy merge's display-ID reconciliation over them. It gave the later
+duplicate and one ID-less task fresh IDs (`T3` became `T9`, the same
+length), recorded those as its own edits and published them. The first Mac
+kept its file until its next write. A second clone joining without a
+common base then met that edit as a conflict on a table it had not
+touched. The habit duplicate rule would do the same to an occurrence the
+first Mac held twice, removing a row.
+
+| Choice | Why |
+| --- | --- |
+| Reconciliation and the habit duplicate rule act only on a group holding a row the current file held with those cells and a row arriving with them | That is a collision this write creates: two Macs each gave a new row the next ID, or each spawned the same occurrence. The Macs whose own rows collide resolve it as before and publish the result; every other Mac receives it. |
+| A group whose rows all arrive together, or that the file already held, is written as it is | On a joining Mac every row arrives together, from a file another Mac wrote and keeps. Reworking it would make the two Macs differ for content nobody changed, and an edit nobody made would travel to every Mac. |
+| A duplicate a Mac holds on its own stays as it is | Brain's own task writers let it through and keep it; a sync write now changes only what the merge requires. A rule that should repair such a table belongs to a command a person runs, whose edit then syncs like any other. |
+
+This narrows an existing rule rather than adding one: a Mac whose own rows
+collide still renumbers exactly as the legacy merge did, references
+following the renumbered row.

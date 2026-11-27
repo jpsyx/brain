@@ -995,6 +995,17 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
    duplicate rule (habits only; the surviving row keeps its own `task_uuid`),
    display-ID reconciliation with a floor of the highest display number in
    the table or in `history.texts("task_id")`, then the relationship rewrite.
+   The first two act only on rows the write brings together (M6.7d,
+   `rules::brought_together`): a group of rows sharing a display ID, or a
+   habit's name and due date, is reworked only when it holds a row the file
+   already held with those cells and a row that arrives with them (a new
+   row, or one whose cells there changed). A group whose rows the file
+   already held is left as it is, and so is one whose rows all arrive
+   together, as every row does on a joining Mac: it came that way from the
+   Mac that wrote the file, which keeps it. Reworking it there made the two
+   Macs' tables differ and published an edit nobody made, which a third Mac
+   joining without a common base then met as a conflict. The Macs whose own
+   rows collide resolve a collision, and the others receive the result.
    A reference cell the file already held is resolved against the file's own
    IDs, and any other reference against the IDs that arrived with the write,
    so a reference follows the row it was written beside when two rows share a

@@ -17,7 +17,7 @@ use super::rehearsal::content::{Differences, compare_trees};
 use super::support::{Mac, TASKS_HEADER, WORKSPACE, World, assert_success, status, wait_until_or};
 
 /// A tree's synced files by path, with their bytes.
-type Files = BTreeMap<String, Vec<u8>>;
+pub(super) type Files = BTreeMap<String, Vec<u8>>;
 
 const TASKS: &str = "tasks/tasks.csv";
 
@@ -97,7 +97,7 @@ fn row(uuid: &str, id: &str, project: &str) -> String {
 }
 
 /// Five tasks whose file order is not their `task_uuid` order.
-fn tasks() -> String {
+pub(super) fn tasks() -> String {
     let mut table = TASKS_HEADER.to_owned();
     for (uuid, id, project) in [
         ("f0a1b2c3-0000-4000-8000-000000000001", "T1", "home__shed"),
@@ -113,8 +113,12 @@ fn tasks() -> String {
 
 /// Mac A after a genesis from `shapes` and the task table.
 fn genesis(world: &World, shapes: &[(&str, &str)]) -> Mac {
+    genesis_with(world, shapes, &tasks())
+}
+
+/// Mac A after a genesis from `shapes` and the task table `table`.
+pub(super) fn genesis_with(world: &World, shapes: &[(&str, &str)], table: &str) -> Mac {
     let a = world.mac("a");
-    let table = tasks();
     let mut files: Vec<(&str, &[u8])> = shapes
         .iter()
         .map(|(path, text)| (*path, text.as_bytes()))
@@ -128,7 +132,7 @@ fn genesis(world: &World, shapes: &[(&str, &str)]) -> Mac {
 }
 
 /// Mac C, an empty root that creates its task store, joins and settles.
-fn join_empty(world: &World) -> Mac {
+pub(super) fn join_empty(world: &World) -> Mac {
     let c = world.mac("c");
     std::fs::remove_dir_all(c.root.join("tasks")).expect("an empty root on c");
     assert_success(
@@ -152,7 +156,7 @@ fn join_empty(world: &World) -> Mac {
 }
 
 /// Every synced file of `mac` but the generated skill directories.
-fn synced(mac: &Mac) -> Files {
+pub(super) fn synced(mac: &Mac) -> Files {
     let mut files = tree(&mac.root);
     files.retain(|path, _| !GENERATED.iter().any(|dir| path.starts_with(dir)));
     files
@@ -223,11 +227,44 @@ fn the_genesis_mac_regenerates_stale_and_missing_lists_at_start() {
     same_json(&a, &c, &shapes.map(|(path, _)| path));
 }
 
+/// M6.7d (a): the genesis Mac's table holds a display ID twice and two
+/// tasks with none, as Brain's own task writers leave them. A new Mac
+/// installs those rows as they are: the domain rules act only on rows a
+/// write brings together, so it renumbers nothing and publishes nothing, and
+/// the genesis Mac's table is never rewritten for it.
+#[test]
+fn a_new_mac_keeps_the_display_ids_the_genesis_mac_holds() {
+    let Some(world) = World::new() else { return };
+    let mut table = tasks();
+    for (uuid, id) in [
+        ("d0a1b2c3-0000-4000-8000-000000000007", "T3"),
+        ("90a1b2c3-0000-4000-8000-000000000008", ""),
+        ("80a1b2c3-0000-4000-8000-000000000009", ""),
+    ] {
+        table.push_str(&row(uuid, id, "home__porch"));
+    }
+    let a = genesis_with(&world, &[], &table);
+
+    let c = join_empty(&world);
+
+    let differences = by_content(&synced(&a), &synced(&c));
+    assert!(
+        differences.equal_in_content(),
+        "C differs from A in content: {differences:?}\n-- C's table:\n{}",
+        String::from_utf8_lossy(&synced(&c)[TASKS])
+    );
+    assert_eq!(
+        status(&c).last_publish_ms,
+        None,
+        "C published nothing: it adopted or installed every file"
+    );
+}
+
 /// A change to one file's text.
 type Edit = fn(&str) -> String;
 
 /// The rehearsal's compare on two trees held in memory.
-fn by_content(left: &Files, right: &Files) -> Differences {
+pub(super) fn by_content(left: &Files, right: &Files) -> Differences {
     compare_trees(left, right, |path| {
         Some((left[path].clone(), right[path].clone()))
     })

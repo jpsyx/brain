@@ -243,3 +243,110 @@ fn relationships_follow_a_renumbered_id() {
     assert_eq!(cell(&written, &field(TASKS, 61, "blocked_by")), "T9");
     assert_eq!(read(&adapter, &workspace.root(), TASKS), written);
 }
+
+/// The cells of `content` as a table at `path`, read through a scratch
+/// workspace: what the store holds when another Mac wrote that file.
+fn cells_of(path: &str, content: &str) -> Cells {
+    let source = Workspace::new();
+    source.write(path, content);
+    let adapter = if path == TASKS {
+        source.tasks()
+    } else {
+        source.habits()
+    };
+    read(&adapter, &source.root(), path)
+}
+
+/// `content` with `extra` rows appended, each a copy of the line of fixture
+/// row `from` as row `n` with its first `from_id` replaced by `id`.
+fn plus_copies(content: &str, extra: &[(u32, u32, &str, &str)]) -> String {
+    let mut out = content.to_owned();
+    for (from, n, from_id, id) in extra {
+        let line = content
+            .lines()
+            .find(|line| line.starts_with(&uuid(*from)))
+            .expect("a fixture row");
+        let copied = line.replacen(&uuid(*from), &uuid(*n), 1).replacen(
+            &format!(",{from_id},"),
+            &format!(",{id},"),
+            1,
+        );
+        out.push_str(&copied);
+        out.push('\n');
+    }
+    out
+}
+
+/// M6.7d (a): a Mac that installs a table whose rows all arrive together, as
+/// a joining Mac does, writes the store's cells as they are. A display ID
+/// two of them share, or an empty one, came that way from the Mac that
+/// wrote the file, which keeps it; renumbering it here would make the two
+/// Macs differ and publish an edit no one made.
+#[test]
+fn a_duplicate_display_id_that_arrives_whole_is_written_as_it_is() {
+    let store = plus_copies(
+        TASKS_PLAIN,
+        &[(3, 50, "T3", "T3"), (3, 60, "T3", ""), (3, 61, "T3", "")],
+    );
+    let wanted = cells_of(TASKS, &store);
+    let workspace = Workspace::new();
+    let header = TASKS_PLAIN.lines().next().expect("a header");
+    workspace.write(TASKS, &format!("{header}\n"));
+    let adapter = workspace.tasks();
+    let written = write(&adapter, &workspace.root(), TASKS, &Ids(vec![]), |_| {
+        wanted.clone()
+    })
+    .expect("the write succeeds");
+    assert_eq!(written, wanted);
+    assert_eq!(read(&adapter, &workspace.root(), TASKS), wanted);
+    assert_eq!(
+        workspace.read("tasks/.tasks_next_id").as_deref(),
+        Some("4\n"),
+        "the counter still passes every display ID"
+    );
+}
+
+/// M6.7d (a): a write that brings no row together with another under one
+/// display ID leaves a duplicate the file already holds as it is.
+#[test]
+fn a_duplicate_display_id_the_file_holds_stays_through_an_unrelated_write() {
+    let workspace = Workspace::new();
+    workspace.write(
+        TASKS,
+        &plus_copies(
+            TASKS_PLAIN,
+            &[(3, 50, "T3", "T3"), (3, 60, "T3", ""), (3, 61, "T3", "")],
+        ),
+    );
+    let adapter = workspace.tasks();
+    let edit = |current: &Cells| with(current, &[(field(TASKS, 1, "notes"), text("n"))]);
+    let written = write(&adapter, &workspace.root(), TASKS, &Ids(vec![]), edit).expect("a write");
+    assert_eq!(cell(&written, &field(TASKS, 3, "task_id")), "T3");
+    assert_eq!(cell(&written, &field(TASKS, 50, "task_id")), "T3");
+    assert_eq!(cell(&written, &field(TASKS, 60, "task_id")), "");
+    assert_eq!(cell(&written, &field(TASKS, 61, "task_id")), "");
+    assert_eq!(cell(&written, &field(TASKS, 1, "notes")), "n");
+}
+
+/// M6.7d (a): the habit duplicate rule folds occurrences a write brings
+/// together; two the store already holds as one Mac wrote them arrive
+/// together on a joining Mac and are written as they are.
+#[test]
+fn habit_duplicates_that_arrive_whole_are_written_as_they_are() {
+    let store = plus_copies(HABITS, &[(21, 30, "H1", "H3")]);
+    let wanted = cells_of(HABITS_CSV, &store);
+    let workspace = Workspace::new();
+    let header = HABITS.lines().next().expect("a header");
+    workspace.write(HABITS_CSV, &format!("{header}\n"));
+    let adapter = workspace.habits();
+    let written = write(
+        &adapter,
+        &workspace.root(),
+        HABITS_CSV,
+        &Ids(vec![]),
+        |_| wanted.clone(),
+    )
+    .expect("the write succeeds");
+    assert_eq!(written, wanted);
+    assert_eq!(read(&adapter, &workspace.root(), HABITS_CSV), wanted);
+}

@@ -17,8 +17,9 @@ use crate::sync::csv_merge::{
 /// Applies, in order: the habit duplicate rule (habits only), display-ID
 /// reconciliation with a floor of the highest display number in `table` or
 /// in `history_ids`, and the relationship rewrite for every renumbered ID.
-/// `current` is the file before the write. Returns the highest display
-/// number seen, which the ID counter must pass.
+/// The first two act only on rows this write brings together
+/// ([`brought_together`]). `current` is the file before the write. Returns
+/// the highest display number seen, which the ID counter must pass.
 pub(super) fn apply(
     kind: TableKind,
     table: &mut Table,
@@ -33,12 +34,74 @@ pub(super) fn apply(
         .unwrap_or(0);
     let mut resolved = resolve_by_side(table, current);
     if kind == TableKind::Habits {
-        dedupe_habit_occurrences(&mut resolved);
+        brought_together(&mut resolved, current, &["task_name", "due_date"], |part| {
+            dedupe_habit_occurrences(part);
+        });
         keep_identities(&mut resolved);
     }
-    reconcile(&mut resolved, floor);
+    brought_together(&mut resolved, current, &["task_id"], |part| {
+        reconcile(part, floor);
+    });
     *table = emit_final_references(&resolved);
     floor.max(maximum_display_number(&[table]))
+}
+
+/// Applies `rule` to the rows that share their cells in `columns` with
+/// another row only because this write brings them together: groups holding
+/// a row the current file already held with those cells and a row that
+/// arrives with them (a new row, or one whose cells there changed). The rule
+/// then sees every row of such a group and nothing else.
+///
+/// Plan unit M6.7d: a group whose rows all arrive together came that way
+/// from the Mac that wrote the file, which keeps it as it is, as does one
+/// the file already held. Reworking either here would make this Mac's file
+/// differ from that Mac's and publish an edit nobody made; the Macs whose
+/// own rows collide resolve the collision, and the others receive it.
+fn brought_together(
+    table: &mut Table,
+    current: &Table,
+    columns: &[&str],
+    rule: impl FnOnce(&mut Table),
+) {
+    let key = |of: &Table, values: &[String]| -> Vec<String> {
+        columns
+            .iter()
+            .map(|column| value(of, values, column).to_owned())
+            .collect()
+    };
+    let mut sides: BTreeMap<Vec<String>, (bool, bool)> = BTreeMap::new();
+    for (row, values) in &table.rows {
+        let cells = key(table, values);
+        let held = current
+            .rows
+            .get(row)
+            .is_some_and(|before| key(current, before) == cells);
+        let side = sides.entry(cells).or_default();
+        if held {
+            side.0 = true;
+        } else {
+            side.1 = true;
+        }
+    }
+    let rows: BTreeMap<String, Vec<String>> = table
+        .rows
+        .iter()
+        .filter(|(_, values)| sides.get(&key(table, values)) == Some(&(true, true)))
+        .map(|(row, values)| (row.clone(), values.clone()))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    for row in rows.keys() {
+        table.rows.remove(row);
+    }
+    let mut part = Table {
+        header: table.header.clone(),
+        rows,
+        schema_status: table.schema_status,
+    };
+    rule(&mut part);
+    table.rows.extend(part.rows);
 }
 
 /// Sets each row's `task_uuid` cell to its key. The habit rule folds a
