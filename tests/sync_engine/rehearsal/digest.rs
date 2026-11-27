@@ -1,7 +1,8 @@
-//! Comparing two replicas' trees (plan unit M6.6) by path, size and
-//! SHA-256, leaving out what the engine never syncs: the configured and
-//! built-in excludes, Brain's own names, files over `max_size`, and
-//! anything that is not a regular file with a UTF-8 name.
+//! Comparing two replicas' trees (plan units M6.6 and M6.7c) by path, size
+//! and SHA-256, and by content where those differ, leaving out what the
+//! engine never syncs: the configured and built-in excludes, Brain's own
+//! names, files over `max_size`, and anything that is not a regular file
+//! with a UTF-8 name.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -11,6 +12,8 @@ use brain::sync::config::SyncConfig;
 use brain::sync::v2::config::{LARGE_THRESHOLD, excludes, max_size};
 use brain_sync::{EngineConfig, RelPath, SkipRules};
 use sha2::Digest as _;
+
+use super::content::{Differences, compare_trees};
 
 /// The paths capture leaves alone under one root.
 pub struct Rules {
@@ -156,56 +159,15 @@ pub fn changed_from(digest: &Digest, root: &Path) -> (u64, u64) {
     out
 }
 
-/// Where two digests disagree.
-#[derive(Default)]
-pub struct Differences {
-    pub only_left: Vec<String>,
-    pub only_right: Vec<String>,
-    pub differing: Vec<String>,
-    /// `.METADATA.json` documents whose bytes differ but whose JSON is
-    /// equal: the adapter writes a document it installs in its own layout,
-    /// since key order and spacing are not synced (design 4.6).
-    pub relaid: Vec<String>,
-}
-
-impl Differences {
-    pub fn is_empty(&self) -> bool {
-        self.only_left.is_empty() && self.only_right.is_empty() && self.differing.is_empty()
-    }
-}
-
 /// The paths where `left`, the digest of `left_root`, and `right`, of
-/// `right_root`, disagree.
+/// `right_root`, disagree by content (`content::compare_trees`): a pair
+/// whose size or hash differs is read from both roots and compared there.
 pub fn compare(
     (left, left_root): (&Digest, &Path),
     (right, right_root): (&Digest, &Path),
 ) -> Differences {
-    let mut out = Differences::default();
-    for (path, value) in &left.files {
-        match right.files.get(path) {
-            None => out.only_left.push(path.clone()),
-            Some(other) if other == value => {}
-            Some(_) if same_document(path, left_root, right_root) => out.relaid.push(path.clone()),
-            Some(_) => out.differing.push(path.clone()),
-        }
-    }
-    out.only_right = right
-        .files
-        .keys()
-        .filter(|path| !left.files.contains_key(*path))
-        .cloned()
-        .collect();
-    out
-}
-
-/// True when `path` is a `.METADATA.json` holding equal JSON under both
-/// roots.
-fn same_document(path: &str, left_root: &Path, right_root: &Path) -> bool {
-    let json = |root: &Path| {
-        std::fs::read(root.join(path))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    };
-    path.rsplit('/').next() == Some(".METADATA.json")
-        && json(left_root).is_some_and(|left| Some(left) == json(right_root))
+    compare_trees(&left.files, &right.files, |path| {
+        let read = |root: &Path| std::fs::read(root.join(path)).ok();
+        read(left_root).zip(read(right_root))
+    })
 }

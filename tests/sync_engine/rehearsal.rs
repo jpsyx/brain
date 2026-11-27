@@ -10,6 +10,8 @@
 
 #[path = "rehearsal/categorize.rs"]
 mod categorize;
+#[path = "rehearsal/content.rs"]
+pub mod content;
 #[path = "rehearsal/digest.rs"]
 mod digest;
 #[path = "rehearsal/macs.rs"]
@@ -84,7 +86,7 @@ fn rehearsal_migrates_a_clone_of_the_workspace() {
     let (_, took) = run(&world, &a, &SYNC, "a no-change brain sync on A");
     line(&format!("no-change brain sync on A: {}", secs(took)));
     pending("Mac A", &a);
-    line("done: C equals A, B joined with nothing installed, differing or conflicting");
+    line("done: C equals A in content, B joined with nothing installed, differing or conflicting");
 }
 
 /// Binds Mac A and runs its genesis. Returns how to find the paths it
@@ -112,7 +114,9 @@ fn genesis(world: &World, a: &Mac) -> impl Fn(&Mac) -> Rules {
     move |mac: &Mac| Rules::new(&block, &mac.root, &mac.state)
 }
 
-/// Mac C, an empty root, joins and settles; its tree must equal A's.
+/// Mac C, an empty root, joins and settles; its tree must equal A's in
+/// content. A metadata document or a claimed table laid out otherwise is
+/// counted as layout only (decision R, `content`).
 fn third_mac(
     world: &World,
     source: &Source,
@@ -151,17 +155,12 @@ fn third_mac(
     let right = digest(&c.root, &rules(&c));
     let differences = compare((left, &a.root), (&right, &c.root));
     line(&format!(
-        "Mac C against A: {} files compared, {} only on A, {} only on C, {} differing, \
-         {} metadata documents equal as JSON but laid out differently",
-        left.files.len(),
-        differences.only_left.len(),
-        differences.only_right.len(),
-        differences.differing.len(),
-        differences.relaid.len()
+        "Mac C against A: {}",
+        differences.summary(left.files.len())
     ));
     for (group, paths) in [
         ("differing", &differences.differing),
-        ("laid out differently", &differences.relaid),
+        ("layout only", &differences.layout_only),
         ("only on A", &differences.only_left),
         ("only on C", &differences.only_right),
     ] {
@@ -172,14 +171,14 @@ fn third_mac(
             &c.root,
         );
     }
-    let shown = !differences.is_empty() || !differences.relaid.is_empty();
+    let shown = !differences.equal_in_content() || !differences.layout_only.is_empty();
     if shown && std::env::var_os(SHOW_PATHS).is_some() {
         eprintln!("---- TERMINAL ONLY: where C and A differ ----");
         for (side, paths) in [
             ("only on A", &differences.only_left),
             ("only on C", &differences.only_right),
             ("differing", &differences.differing),
-            ("laid out differently", &differences.relaid),
+            ("layout only", &differences.layout_only),
         ] {
             for path in paths {
                 eprintln!("  {side} {path}");
@@ -187,8 +186,8 @@ fn third_mac(
         }
     }
     assert!(
-        differences.is_empty(),
-        "C's tree differs from A's; set {SHOW_PATHS}=1 to see where, in the terminal"
+        differences.equal_in_content(),
+        "C's tree differs from A's in content; set {SHOW_PATHS}=1 to see where, in the terminal"
     );
     assert_eq!(conflict_count(world, &c), 0, "C has no conflicts");
 }

@@ -6917,3 +6917,30 @@ observes that version and supersedes it. Only a cell both Macs changed is a
 conflict, decided by time. Without a baseline the old rule stands, and the
 runbook's first step, syncing both Macs with the legacy engine, keeps the
 damage away.
+
+## A joined Mac may lay out a table or a document differently
+
+Plan unit M6.7c, decision R. The rehearsal's new Mac ended with the same
+content as the first Mac but other bytes in two kinds of file: a task table
+whose rows it installed sorted by `task_uuid` where the first Mac's file
+had them in the order they were added (RC2), and `.METADATA.json`
+documents it wrote with sorted keys and two-space indentation where the
+first Mac's had Brain's struct order, the legacy sync's sorted order, or a
+hand-written layout (RC3). The owner chose to accept that, not to make
+every Mac write the same bytes.
+
+| Choice | Why |
+| --- | --- |
+| No existing file is rewritten, normalized or reordered, and no layout goes on the wire | Layout would be a new synced target that every edit could conflict on, for an order nothing reads. Rewriting files to one layout would touch every workspace's tables and documents once, on every Mac, for no change in content. |
+| Merging stays cell by cell, so layout never causes a conflict | A table's cells are keyed by `task_uuid` and column name, a document's by key with canonical values; two layouts of the same cells are one state, adopted on a join and untouched by later edits. |
+| The rehearsal and `fresh_join.rs` compare by content | A `.METADATA.json` pair is equal when its JSON values are; a claimed table pair when its columns and rows, as cells by column name, are the same multisets. Such pairs are counted apart as `layout only`; anything else, or a side that does not parse, still fails. |
+
+Row, key and column order carry no meaning in Brain. Tasks are looked up by
+`task_uuid` or display ID, never by position; the task loaders read each
+row by header name (`csv` with `has_headers` and serde `deserialize`, in
+`tasks/task/load.rs`); and `serde_json` is built without `preserve_order`,
+so every document read into a `Value` drops its key order anyway. Each
+`--sort` order breaks ties by ID except one: `--sort defer`
+(`tasks/view/sort.rs`) keeps tied tasks in file order, so two Macs can list
+ties differently. That display leak is a backlog item and is not changed
+here.

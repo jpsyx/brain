@@ -118,6 +118,34 @@ fn a_table_in_another_row_order_says_so() {
 }
 
 #[test]
+fn layout_only_pairs_are_split_by_kind_without_naming_them() {
+    let mut tally = Tally::default();
+    tally.add(
+        &format!("projects/{MARK}/.METADATA.json"),
+        Some(format!("{{\"title\": \"{MARK}\", \"name\": \"n\"}}").as_bytes()),
+        Some(format!("{{\n  \"name\": \"n\",\n  \"title\": \"{MARK}\"\n}}\n").as_bytes()),
+    );
+    tally.add(
+        "tasks/tasks.csv",
+        Some(format!("task_uuid,task_id\nb,{MARK}1\na,{MARK}2\n").as_bytes()),
+        Some(format!("task_uuid,task_id\na,{MARK}2\nb,{MARK}1\n").as_bytes()),
+    );
+    let lines = tally.lines("layout only");
+    for line in &lines {
+        assert!(!line.contains(MARK), "{line}");
+    }
+    for expected in [
+        "layout only by kind: claimed table 1, metadata document 1",
+        "layout only by table: row order differs",
+    ] {
+        assert!(
+            lines.iter().any(|line| line.starts_with(expected)),
+            "{expected}: {lines:?}"
+        );
+    }
+}
+
+#[test]
 fn sizes_fall_into_fixed_buckets() {
     assert_eq!(size_change(10, 10), "equal");
     assert_eq!(size_change(10, 20), "larger by under 1 KiB");

@@ -1,19 +1,25 @@
 //! A new Mac with an empty root joins the store a genesis built (plan units
-//! M6.7a and M6.7b, the rehearsal's third Mac). The shapes are the ones a
+//! M6.7a to M6.7c, the rehearsal's third Mac). The shapes are the ones a
 //! real workspace holds: project metadata in Brain's own layouts, with and
 //! without a derived `tasks` list, metadata written by hand, and a task
 //! table whose rows are not in `task_uuid` order.
 //!
-//! The focused tests check the `tasks` family (RC1) by JSON value, so key
-//! order and spacing do not count. The byte-identical test also needs the
-//! row order (RC2) and the metadata layout (RC3) to match, which wait on an
-//! owner decision.
+//! The focused tests check the `tasks` family (RC1) by JSON value. The
+//! whole-tree test compares by content with the rehearsal's compare: the
+//! new Mac's row order (RC2) and metadata layout (RC3) may differ from the
+//! genesis Mac's (decision R, M6.7c), its content may not.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::legacy::{genesis_done, join_done, legacy_synced, migration, tree};
 use super::migration::queue_sync;
+use super::rehearsal::content::{Differences, compare_trees};
 use super::support::{Mac, TASKS_HEADER, WORKSPACE, World, assert_success, status, wait_until_or};
+
+/// A tree's synced files by path, with their bytes.
+type Files = BTreeMap<String, Vec<u8>>;
+
+const TASKS: &str = "tasks/tasks.csv";
 
 /// A project as `brain project create` writes it (`project::model::save`):
 /// the `Metadata` struct's field order, with an empty `tasks` list.
@@ -113,7 +119,7 @@ fn genesis(world: &World, shapes: &[(&str, &str)]) -> Mac {
         .iter()
         .map(|(path, text)| (*path, text.as_bytes()))
         .collect();
-    files.push(("tasks/tasks.csv", table.as_bytes()));
+    files.push((TASKS, table.as_bytes()));
     files.push(("tasks/.tasks_next_id", b"7\n"));
     legacy_synced(world, &a, &files);
     queue_sync(world, &a, &[]);
@@ -146,7 +152,7 @@ fn join_empty(world: &World) -> Mac {
 }
 
 /// Every synced file of `mac` but the generated skill directories.
-fn synced(mac: &Mac) -> BTreeMap<String, Vec<u8>> {
+fn synced(mac: &Mac) -> Files {
     let mut files = tree(&mac.root);
     files.retain(|path, _| !GENERATED.iter().any(|dir| path.starts_with(dir)));
     files
@@ -217,40 +223,86 @@ fn the_genesis_mac_regenerates_stale_and_missing_lists_at_start() {
     same_json(&a, &c, &shapes.map(|(path, _)| path));
 }
 
+/// A change to one file's text.
+type Edit = fn(&str) -> String;
+
+/// The rehearsal's compare on two trees held in memory.
+fn by_content(left: &Files, right: &Files) -> Differences {
+    compare_trees(left, right, |path| {
+        Some((left[path].clone(), right[path].clone()))
+    })
+}
+
+/// RC2 and RC3, decision R: a new Mac may lay out a table or a metadata
+/// document differently from the genesis Mac (rows by `task_uuid`, keys in
+/// the adapter's order), since no Brain code gives row, key or column order
+/// meaning; it must hold the same files with the same content.
 #[test]
-#[ignore = "RC2/RC3 on hold, owner decision pending"]
-fn a_new_mac_ends_byte_identical_to_the_genesis_mac() {
+fn a_new_mac_ends_equal_in_content_to_the_genesis_mac() {
     let Some(world) = World::new() else { return };
     let a = genesis(&world, &SHAPES);
 
     let c = join_empty(&world);
 
     let (left, right) = (synced(&a), synced(&c));
-    let differing: BTreeSet<&String> = left
-        .keys()
-        .chain(right.keys())
-        .filter(|path| left.get(*path) != right.get(*path))
-        .collect();
-    let show = |files: &BTreeMap<String, Vec<u8>>, path: &str| {
+    let differences = by_content(&left, &right);
+    let show = |files: &Files, path: &str| {
         files.get(path).map_or_else(
             || "<absent>".to_owned(),
             |bytes| String::from_utf8_lossy(bytes).into_owned(),
         )
     };
-    let shown: Vec<String> = differing
-        .iter()
-        .map(|path| {
-            format!(
-                "{path}\n-- A:\n{}\n-- C:\n{}",
-                show(&left, path),
-                show(&right, path)
-            )
-        })
-        .collect();
+    let shown: Vec<String> = [
+        &differences.only_left,
+        &differences.only_right,
+        &differences.differing,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|path| {
+        format!(
+            "{path}\n-- A:\n{}\n-- C:\n{}",
+            show(&left, path),
+            show(&right, path)
+        )
+    })
+    .collect();
     assert!(
-        differing.is_empty(),
-        "C differs from A at {differing:?}; C's join: {:?}\n{}",
+        differences.equal_in_content(),
+        "C differs from A in content: {differences:?}; C's join: {:?}\n{}",
         migration(&c).and_then(|report| report.join),
         shown.join("\n")
     );
+    for laid_out in [TASKS, SHAPES[6].0] {
+        assert!(
+            differences.layout_only.iter().any(|path| path == laid_out),
+            "{laid_out} is laid out otherwise on C: {differences:?}"
+        );
+    }
+
+    // The compare is not blind to layout's neighbours: a changed cell, a
+    // changed JSON value and a duplicated row on C each still differ.
+    let shed = SHAPES[1].0;
+    let edits: [(&str, Edit); 3] = [
+        (TASKS, |text| {
+            text.replacen("Sort the shelf", "Sort the shelves", 1)
+        }),
+        (shed, |text| text.replacen("\"Shed\"", "\"Barn\"", 1)),
+        (TASKS, |text| {
+            let last = text.lines().last().expect("a row");
+            format!("{text}{last}\n")
+        }),
+    ];
+    for (path, edit) in edits {
+        let mut changed = right.clone();
+        let text = String::from_utf8(changed[path].clone()).expect("UTF-8");
+        let edited = edit(&text);
+        assert_ne!(edited, text, "the edit of {path} applies");
+        changed.insert(path.to_owned(), edited.into_bytes());
+        assert_eq!(
+            by_content(&left, &changed).differing,
+            [path],
+            "an edit of {path} on C"
+        );
+    }
 }

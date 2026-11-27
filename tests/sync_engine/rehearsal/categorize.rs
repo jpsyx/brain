@@ -10,6 +10,8 @@ use std::fmt;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 
+use super::content::{METADATA, TABLES};
+
 /// Top-level `.METADATA.json` keys Brain's schemas define: a project's
 /// (`project::model::Metadata`, the backlog purge's breadcrumb) and a
 /// resource's (`reindex::resources`).
@@ -37,9 +39,6 @@ const OTHER_KEY: &str = "other key";
 /// The extension classes counted by name; any other, or none, is "other".
 const EXTENSIONS: [&str; 3] = ["md", "json", "csv"];
 
-/// The task tables the table adapter claims.
-const TABLES: [&str; 2] = ["tasks/tasks.csv", "tasks/habits.csv"];
-const METADATA: &str = ".METADATA.json";
 const KEY_COLUMN: &str = "task_uuid";
 
 /// One category: a facet and a label within it.

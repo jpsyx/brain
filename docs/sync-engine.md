@@ -1119,9 +1119,11 @@ project leaves no document behind, and verbatim numbers reach the other Mac
 with the same bytes). `tests/sync_engine/fresh_join.rs` joins a new Mac to a
 genesis and checks the `tasks` family by JSON value: a project's empty list,
 an area's own `tasks`, and the genesis Mac's stale and missing lists
-regenerated at start. Its byte-identical check also needs the joined Mac's
-row order and metadata layout to match the genesis Mac's, and is ignored
-until the owner decides those.
+regenerated at start. It also checks that the joined Mac's whole tree
+equals the genesis Mac's in content with the rehearsal's compare, its row
+order and metadata layout aside (decision R, see [Join](#join-m63)), and
+that a changed cell, a changed JSON value or a duplicated row still
+differs.
 
 ## Conflicts
 
@@ -1813,6 +1815,24 @@ For a table, a cell both sides changed makes the table differing; it is
 newer locally only when every such local cell wins. A row only this replica
 added is published as new and noted in `join_rows`.
 
+**Layout** (M6.7c, decision R). A joined Mac may lay out a table or a
+metadata document differently from the first Mac. A Mac that installs rows
+it lacked appends them sorted by `task_uuid` (the table adapter's write,
+step 3), and one that installs a document writes its keys sorted, pretty,
+with a project's `tasks` last (the metadata adapter's write, steps 4 to 6),
+whatever row order, key order or spacing the first Mac's file has. Merging
+is cell by cell: a table's rows are keyed by `task_uuid` and its cells by
+column name, a document's cells by key with canonical values, so the same
+cells in another layout are adopted, never a conflict, and a later edit on
+either Mac publishes only the cells it changed. Nothing rewrites,
+normalizes or reorders an existing file to match another Mac, and the wire
+carries no layout. Row, key and column order carry no meaning in Brain (see
+`docs/decisions.md`), with one known display leak: a task view sorted with
+`--sort defer` keeps tied tasks in file order, so two Macs can list ties in
+another order (a backlog item, unchanged). The rehearsal and
+`tests/sync_engine/fresh_join.rs` therefore compare a joined Mac's tree by
+content ([Rehearsal](#rehearsal)).
+
 **When it runs** (`crates/brain-sync/src/join/`). The join starts just
 before the first discover cycle's completion is recorded, unless a genesis
 runs or the ledger knows no revision of another replica. Until it ends,
@@ -1927,7 +1947,7 @@ own scratch home besides.
 | `BRAIN_REHEARSAL_ROOT` | The workspace root to clone. Unset, the test returns at once with a note. |
 | `BRAIN_REHEARSAL_SCRATCH` | Where the scratch directory is made. Default: the system temp directory. It must be on the root's volume, or the test stops: clones work only within one volume. |
 | `BRAIN_REHEARSAL_LIMIT_MINUTES` | How long one phase may take before the test fails. Default 240. |
-| `BRAIN_REHEARSAL_SHOW_PATHS` | Set to show, in the terminal only, a failed command's output, a backoff's error and the paths where two trees differ. Each may name workspace files. |
+| `BRAIN_REHEARSAL_SHOW_PATHS` | Set to show, in the terminal only, a failed command's output, a backoff's error and the paths where two trees differ, layout-only pairs included. Each may name workspace files. |
 | `BRAIN_REHEARSAL_GENERATE` | For the companion test `rehearsal_generates_a_synthetic_root`: a new or empty directory to write a synthetic root into (2,000 invented small files across nested directories, a task store whose rows are not in `task_uuid` order, project and resource metadata in the layouts Brain's writers and people leave, one 200 MiB file). Use it to try the rehearsal without real data. |
 
 What it does:
@@ -1950,16 +1970,27 @@ What it does:
 4. **A new Mac.** Mac C starts from a root holding only the workspace
    manifest, runs a task command (which creates its empty task store; an
    absent table is invalid, never empty, C19) and `brain sync`, and waits
-   until its join is done and its runner idle. Its tree must equal A's by
-   path, size and SHA-256, leaving out what the engine never syncs (the
-   built-in and configured excludes, Brain's own names, files over
-   `max_size`, links and non-UTF-8 names). A `.METADATA.json` whose bytes
-   differ but whose JSON is equal counts as equal and is reported apart:
-   key order and spacing are not synced, so a Mac that installs a document
-   writes it in the adapter's layout. No conflicts. Each group of paths
-   where the trees disagree (differing, laid out differently, only on A,
-   only on C) is then described by category, one line per facet (see
-   below).
+   until its join is done and its runner idle. Its tree must equal A's in
+   content (`rehearsal/content.rs`), leaving out what the engine never
+   syncs (the built-in and configured excludes, Brain's own names, files
+   over `max_size`, links and non-UTF-8 names). Path, size and SHA-256
+   decide first. A pair whose bytes differ is equal in content, and counted
+   as `layout only`, only when it is a `.METADATA.json` whose JSON values
+   are equal (key order, spacing, escapes and the trailing newline aside)
+   or a claimed table (`tasks/tasks.csv`, `tasks/habits.csv`) with the same
+   columns and the same rows as cells by column name, in any row or column
+   order, a duplicated row counting twice. A side that does not parse (not
+   JSON, a repeated key, a ragged row, a repeated column) makes the pair
+   differ, and any other file must have the same bytes: a joined Mac may
+   lay those two kinds out otherwise ([Join](#join-m63)), never anything
+   else. The test asserts 0 differing and 0 only on either side; layout-only
+   pairs are allowed, and the record counts them:
+   `REHEARSAL Mac C against A: <n> files compared, <n> only on A, <n> only
+   on C, <n> differing, <n> layout only`. No conflicts. Each group of paths
+   where the trees disagree (differing, layout only, only on A, only on C)
+   is then described by category, one line per facet (see below); its
+   `kind` facet splits the layout-only pairs into metadata documents and
+   claimed tables.
 5. **The second Mac.** Mac B, a clone like A, joins. Its report must say
    everything adopted: 0 installed, 0 published, 0 differing, 0 task rows
    only on B, and 0 conflicts.
@@ -1970,7 +2001,8 @@ starting `REHEARSAL`. No file name from the workspace is printed, logged or
 written to a file, with one exception: when a Mac has pending rows, their
 paths are printed to the terminal between `TERMINAL ONLY` markers, beside
 the counts by kind. Do not copy them anywhere. `BRAIN_REHEARSAL_SHOW_PATHS`
-adds the paths where C and A disagree, also in the terminal only.
+adds the paths where C and A disagree, under `only on A`, `only on C`,
+`differing` and `layout only`, also in the terminal only.
 
 **Where C and A disagree, by category** (`rehearsal/categorize.rs`). For
 each non-empty group the record prints
