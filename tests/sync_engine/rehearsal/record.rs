@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use brain::sync::v2::migrate::report::{Count, Report};
 use brain_sync::client::Phase;
 
+use super::categorize::Tally;
 use super::macs::SHOW_PATHS;
 use crate::support::{Mac, status};
 
@@ -105,6 +107,21 @@ pub fn pending(who: &str, mac: &Mac) -> BTreeMap<&'static str, u64> {
         eprintln!("---- end of {who}'s pending paths ----");
     }
     by_kind
+}
+
+/// Prints what kinds of file `paths` are and what differs in them, as A's
+/// root (`left`) and C's (`right`) hold them: categories and counts only
+/// (`categorize`), never a path, a name, a key outside Brain's schemas, or
+/// content.
+pub fn categories(group: &str, paths: &[String], left: &Path, right: &Path) {
+    let mut tally = Tally::default();
+    for path in paths {
+        let read = |root: &Path| std::fs::read(root.join(path)).ok();
+        tally.add(path, read(left).as_deref(), read(right).as_deref());
+    }
+    for text in tally.lines(group) {
+        line(&format!("  {text}"));
+    }
 }
 
 /// Prints a genesis report's counts.

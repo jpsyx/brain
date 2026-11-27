@@ -8,6 +8,8 @@
 //! printed, except pending paths, in the terminal only. See "Rehearsal" in
 //! `docs/sync-engine.md`.
 
+#[path = "rehearsal/categorize.rs"]
+mod categorize;
 #[path = "rehearsal/digest.rs"]
 mod digest;
 #[path = "rehearsal/macs.rs"]
@@ -157,6 +159,19 @@ fn third_mac(
         differences.differing.len(),
         differences.relaid.len()
     ));
+    for (group, paths) in [
+        ("differing", &differences.differing),
+        ("laid out differently", &differences.relaid),
+        ("only on A", &differences.only_left),
+        ("only on C", &differences.only_right),
+    ] {
+        record::categories(
+            &format!("Mac C against A, {group}"),
+            paths,
+            &a.root,
+            &c.root,
+        );
+    }
     let shown = !differences.is_empty() || !differences.relaid.is_empty();
     if shown && std::env::var_os(SHOW_PATHS).is_some() {
         eprintln!("---- TERMINAL ONLY: where C and A differ ----");

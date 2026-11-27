@@ -1890,7 +1890,7 @@ own scratch home besides.
 | `BRAIN_REHEARSAL_SCRATCH` | Where the scratch directory is made. Default: the system temp directory. It must be on the root's volume, or the test stops: clones work only within one volume. |
 | `BRAIN_REHEARSAL_LIMIT_MINUTES` | How long one phase may take before the test fails. Default 240. |
 | `BRAIN_REHEARSAL_SHOW_PATHS` | Set to show, in the terminal only, a failed command's output, a backoff's error and the paths where two trees differ. Each may name workspace files. |
-| `BRAIN_REHEARSAL_GENERATE` | For the companion test `rehearsal_generates_a_synthetic_root`: a new or empty directory to write a synthetic root into (2,000 invented small files across nested directories, a task store, project metadata, one 200 MiB file). Use it to try the rehearsal without real data. |
+| `BRAIN_REHEARSAL_GENERATE` | For the companion test `rehearsal_generates_a_synthetic_root`: a new or empty directory to write a synthetic root into (2,000 invented small files across nested directories, a task store whose rows are not in `task_uuid` order, project and resource metadata in the layouts Brain's writers and people leave, one 200 MiB file). Use it to try the rehearsal without real data. |
 
 What it does:
 
@@ -1918,17 +1918,39 @@ What it does:
    `max_size`, links and non-UTF-8 names). A `.METADATA.json` whose bytes
    differ but whose JSON is equal counts as equal and is reported apart:
    key order and spacing are not synced, so a Mac that installs a document
-   writes it in the adapter's layout. No conflicts.
+   writes it in the adapter's layout. No conflicts. Each group of paths
+   where the trees disagree (differing, laid out differently, only on A,
+   only on C) is then described by category, one line per facet (see
+   below).
 5. **The second Mac.** Mac B, a clone like A, joins. Its report must say
    everything adopted: 0 installed, 0 published, 0 differing, 0 task rows
    only on B, and 0 conflicts.
 6. **No change.** `brain sync` on A again, with its duration.
 
-The output is counts and durations only, on lines starting `REHEARSAL`. No
-file name from the workspace is printed, logged or written to a file, with
-one exception: when a Mac has pending rows, their paths are printed to the
-terminal between `TERMINAL ONLY` markers, beside the counts by kind. Do not
-copy them anywhere.
+The output is counts, durations and fixed category labels only, on lines
+starting `REHEARSAL`. No file name from the workspace is printed, logged or
+written to a file, with one exception: when a Mac has pending rows, their
+paths are printed to the terminal between `TERMINAL ONLY` markers, beside
+the counts by kind. Do not copy them anywhere. `BRAIN_REHEARSAL_SHOW_PATHS`
+adds the paths where C and A disagree, also in the terminal only.
+
+**Where C and A disagree, by category** (`rehearsal/categorize.rs`). For
+each non-empty group the record prints
+`Mac C against A, <group> by <facet>: <label> <count>, ...`. Every label is
+a fixed string of the test, never text read from the workspace, so these
+lines are safe to copy into a report. A file counts once per label; the
+size and content facets need the file on both sides.
+
+| Facet | Labels |
+| --- | --- |
+| `kind` | `metadata document` (a `.METADATA.json`), `claimed table` (`tasks/tasks.csv`, `tasks/habits.csv`), `other file` |
+| `extension` | `md`, `json`, `csv`, or `other` for any other extension or none; an unknown extension is never printed |
+| `size on C` | `equal`; `smaller` or `larger` `by under 1 KiB`, `by under 64 KiB`, `by 64 KiB or more` |
+| `key only on A`, `key only on C`, `value differs` | A JSON document's top-level key, named only when Brain's project or resource schema defines it (`name`, `namespace`, `title`, `status`, `priority`, `due`, `directory`, `tasks`, `deleted_backlog_tasks`, `zotero_key`, `authors`, `year`, `item_type`, `type`, `collection`, `tags`, `attachments`); any other is `other key`. Values are never printed. |
+| `layout` | A JSON document's `key order differs`, `indentation differs`, `trailing newline differs`, or, when none of those and no key differs, `other spacing or escapes differ` |
+| `json` | `not one object on A or C` |
+| `table` | Rows compared by `task_uuid`: `same columns in another order`, `columns differ`, `rows only on A`, `rows only on C`, `a row's cells differ`, `row order differs`, or, when the parsed tables are equal, `quoting or line endings differ` |
+| `content` | Any other file: `differs only in whitespace` or `differs` |
 
 Its numbers on the real workspace are recorded under "Measured performance"
 once the owner has run it.

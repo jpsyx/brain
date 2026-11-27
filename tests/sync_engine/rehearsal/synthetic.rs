@@ -1,7 +1,9 @@
 //! A synthetic workspace root for trying the rehearsal (plan unit M6.6):
 //! 2,000 small files of invented content across nested directories, with a
-//! task store, project metadata and notes, plus one 200 MiB file of
-//! pseudo-random bytes. Written only where `BRAIN_REHEARSAL_GENERATE` says.
+//! task store whose rows are not in `task_uuid` order, metadata in the
+//! layouts Brain's writers and people leave (unit M6.7a) and notes, plus
+//! one 200 MiB file of pseudo-random bytes. Written only where
+//! `BRAIN_REHEARSAL_GENERATE` says.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -127,8 +129,10 @@ fn workspace(root: &Path, home: &Path) {
     .expect("the persona");
 }
 
-/// Twelve tasks, a third in each project, and each project's metadata
-/// listing them as Brain derives it.
+/// Twelve tasks with random `task_uuid`s, so the file's row order is not
+/// their order, a third in each project, and each project's metadata
+/// listing them as Brain derives it, in the layouts Brain's writers and
+/// people leave (see [`metadata`]).
 fn tasks(root: &Path, noise: &mut Noise) {
     let mut table = TASKS_HEADER.to_owned();
     let mut lists: [Vec<String>; 3] = Default::default();
@@ -140,7 +144,11 @@ fn tasks(root: &Path, noise: &mut Noise) {
             WORDS[noise.below(16)],
             WORDS[noise.below(16)]
         );
-        let uuid = format!("6f1d2c3b-4a59-4e8d-9c7b-{n:012}");
+        let mut bytes = [0; 16];
+        noise.fill(&mut bytes);
+        let uuid = uuid::Builder::from_random_bytes(bytes)
+            .into_uuid()
+            .to_string();
         let row: Vec<&str> = TASKS_HEADER
             .trim_end()
             .split(',')
@@ -164,23 +172,114 @@ fn tasks(root: &Path, noise: &mut Noise) {
     write(root, "tasks/habits.csv", HABITS_HEADER.as_bytes());
     write(root, "tasks/.tasks_next_id", b"13\n");
     write(root, "tasks/.habits_next_id", b"1\n");
-    for (project, mut ids) in PROJECTS.into_iter().zip(lists) {
+    let layouts = [Layout::Created, Layout::LegacySync, Layout::ByHand];
+    for ((project, mut ids), layout) in PROJECTS.into_iter().zip(lists).zip(layouts) {
         ids.sort();
-        let metadata = serde_json::json!({
-            "name": project,
-            "title": project.replace('-', " "),
-            "status": "active",
-            "tasks": ids,
-        });
-        let mut bytes = serde_json::to_vec_pretty(&metadata).expect("metadata");
-        bytes.push(b'\n');
-        write(root, &format!("projects/{project}/.METADATA.json"), &bytes);
-        let readme = format!("# {project}\n\nAn invented project.\n");
+        let path = format!("projects/{project}");
         write(
             root,
-            &format!("projects/{project}/README.md"),
-            readme.as_bytes(),
+            &format!("{path}/.METADATA.json"),
+            &project_metadata(project, &path, &ids, layout),
         );
+        let readme = format!("# {project}\n\nAn invented project.\n");
+        write(root, &format!("{path}/README.md"), readme.as_bytes());
+    }
+    metadata(root);
+}
+
+/// The layouts a project's `.METADATA.json` is found in.
+#[derive(Clone, Copy)]
+enum Layout {
+    /// `brain project create` (`project::model::save`): the struct's field
+    /// order, `tasks` always present.
+    Created,
+    /// The legacy sync's rewrite (`rewrite_project_metadata`): keys sorted,
+    /// `tasks` among them.
+    LegacySync,
+    /// By hand: four spaces, a unicode escape, no trailing newline.
+    ByHand,
+}
+
+/// A project record in the struct's field order.
+#[derive(serde::Serialize)]
+struct Created<'a> {
+    name: &'a str,
+    namespace: &'a str,
+    title: &'a str,
+    status: &'a str,
+    priority: &'a str,
+    due: &'a str,
+    directory: &'a str,
+    tasks: &'a [String],
+}
+
+fn project_metadata(name: &str, directory: &str, tasks: &[String], layout: Layout) -> Vec<u8> {
+    let title = name.replace('-', " ");
+    let mut text = match layout {
+        Layout::Created => serde_json::to_string_pretty(&Created {
+            name,
+            namespace: "home",
+            title: &title,
+            status: "in-progress",
+            priority: "p2",
+            due: "none",
+            directory,
+            tasks,
+        })
+        .expect("metadata"),
+        Layout::LegacySync => serde_json::to_string_pretty(&serde_json::json!({
+            "name": name,
+            "title": title,
+            "status": "in-progress",
+            "tasks": tasks,
+        }))
+        .expect("metadata"),
+        Layout::ByHand => {
+            let tasks = serde_json::to_string(tasks).expect("a list");
+            return format!(
+                "{{\n    \"title\": \"{title} caf\\u00e9\",\n    \"name\": \"{name}\",\n    \"tasks\": {tasks}\n}}"
+            )
+            .into_bytes();
+        }
+    };
+    text.push('\n');
+    text.into_bytes()
+}
+
+/// Metadata without linked tasks: projects as `brain project create`
+/// leaves them (an empty `tasks` list, active and archived), one with no
+/// `tasks` key, an area document that carries a `tasks` key of its own, and
+/// resource documents in insertion order and in the adapter's own layout.
+fn metadata(root: &Path) {
+    for (path, layout) in [
+        ("projects/paint-fence", Layout::Created),
+        ("archive/projects/old-car", Layout::Created),
+        ("archive/projects/tax-return", Layout::LegacySync),
+    ] {
+        let name = path.rsplit('/').next().expect("a name");
+        let bytes = project_metadata(name, path, &[], layout);
+        write(root, &format!("{path}/.METADATA.json"), &bytes);
+    }
+    let documents: [(&str, &str); 4] = [
+        (
+            "projects/plant-herbs",
+            "{\n  \"name\": \"plant-herbs\",\n  \"title\": \"plant herbs\"\n}\n",
+        ),
+        (
+            "areas/kitchen",
+            "{\n  \"name\": \"kitchen\",\n  \"tasks\": [\n    \"T2\"\n  ]\n}\n",
+        ),
+        (
+            "resources/travel",
+            "{\n  \"title\": \"Travel\",\n  \"type\": \"note\",\n  \"tags\": [\"maps\", \"trains\"]\n}\n",
+        ),
+        (
+            "resources/music",
+            "{\n  \"tags\": [\n    \"scales\"\n  ],\n  \"title\": \"Music\"\n}\n",
+        ),
+    ];
+    for (path, text) in documents {
+        write(root, &format!("{path}/.METADATA.json"), text.as_bytes());
     }
 }
 
