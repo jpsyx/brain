@@ -1,6 +1,8 @@
 //! The rehearsal's categorizer: what it tells apart, and that nothing it
 //! prints comes from the files it reads.
 
+use super::file::{bytes_bucket, differing_bytes};
+use super::table::rows_bucket;
 use super::{Tally, classify, size_change};
 
 /// Every string a test feeds in carries this marker, so a leak is found by
@@ -196,6 +198,16 @@ fn no_input_string_reaches_the_output() {
         None,
     );
     tally.add(&format!("{MARK}.json"), Some(b"[1]"), Some(MARK.as_bytes()));
+    tally.add(
+        "tasks/habits.csv",
+        Some(format!("task_uuid,{MARK}col\n{MARK}1,{MARK}x\n").as_bytes()),
+        Some(format!("task_uuid,{MARK}col\n{MARK}1,{MARK}y\n").as_bytes()),
+    );
+    tally.add(
+        &format!("{MARK}/{MARK}.md"),
+        Some(format!("{MARK}a\r\n").as_bytes()),
+        Some(format!("{MARK}b\n").as_bytes()),
+    );
     let lines = tally.lines("differing");
     assert!(!lines.is_empty());
     for line in &lines {
@@ -203,8 +215,109 @@ fn no_input_string_reaches_the_output() {
     }
     assert!(
         lines.contains(
-            &"differing by kind: claimed table 1, metadata document 1, other file 2".to_owned()
+            &"differing by kind: claimed table 2, metadata document 1, other file 3".to_owned()
         ),
         "{lines:?}"
+    );
+}
+
+/// M6.7d: a differing table names the columns that differ, when Brain's
+/// task or habit schema defines them, and how many rows differ.
+#[test]
+fn a_tables_differing_cells_name_schema_columns_and_count_rows() {
+    let left = format!("task_uuid,task_id,{MARK}col,notes\na,T1,x,n\nb,T2,y,n\nc,T3,z,n\n");
+    let right = format!("task_uuid,task_id,{MARK}col,notes\na,T9,x,n\nb,T2,w,n\nc,T3,z,n\n");
+    let found = labels("tasks/tasks.csv", &left, &right);
+    for expected in [
+        "table: a row's cells differ",
+        "column differs: task_id",
+        "column differs: other column",
+        "rows whose cells differ: 2 to 9",
+    ] {
+        assert!(
+            found.contains(&expected.to_owned()),
+            "{expected}: {found:?}"
+        );
+    }
+    assert!(!found.iter().any(|label| label.contains(MARK)), "{found:?}");
+    assert!(
+        !found.contains(&"column differs: notes".to_owned()),
+        "{found:?}"
+    );
+    let habits = labels(
+        "tasks/habits.csv",
+        "task_uuid,recur_unit\na,days\n",
+        "task_uuid,recur_unit\na,weeks\n",
+    );
+    for expected in ["column differs: recur_unit", "rows whose cells differ: 1"] {
+        assert!(
+            habits.contains(&expected.to_owned()),
+            "{expected}: {habits:?}"
+        );
+    }
+}
+
+#[test]
+fn differing_rows_and_bytes_fall_into_fixed_buckets() {
+    assert_eq!(rows_bucket(1), "1");
+    assert_eq!(rows_bucket(9), "2 to 9");
+    assert_eq!(rows_bucket(10), "10 to 99");
+    assert_eq!(rows_bucket(100), "100 or more");
+    assert_eq!(differing_bytes(b"abc", b"abd"), 1);
+    assert_eq!(differing_bytes(b"abc", b"abcde"), 2);
+    assert_eq!(bytes_bucket(1), "1");
+    assert_eq!(bytes_bucket(15), "under 16");
+    assert_eq!(bytes_bucket(16), "under 1 KiB");
+    assert_eq!(bytes_bucket(1024), "1 KiB or more");
+}
+
+/// M6.7d: another file is named only when Brain's writers give it a fixed
+/// name; a skill source is named by its directory's role; anything else
+/// is "other file". Its differing bytes and line endings are counted.
+#[test]
+fn another_file_is_named_only_when_brain_writes_it() {
+    let agents = labels("AGENTS.md", "# One\nrule a\n", "# One\nrule b\n");
+    for expected in [
+        "Brain-managed name: AGENTS.md",
+        "bytes that differ: 1",
+        "line endings: same",
+        "size on C: equal",
+        "content: differs",
+    ] {
+        assert!(
+            agents.contains(&expected.to_owned()),
+            "{expected}: {agents:?}"
+        );
+    }
+    let settings = labels(".claude/settings.json", "{\"a\": 1}", "{\"a\": 2}");
+    assert!(
+        settings.contains(&"Brain-managed name: .claude/settings.json".to_owned()),
+        "{settings:?}"
+    );
+    let source = labels(&format!(".config/extensions/{MARK}.md"), "a\n", "a\r\n");
+    for expected in [
+        "Brain-managed name: a skill extension source",
+        "line endings: differ",
+        "content: differs only in whitespace",
+    ] {
+        assert!(
+            source.contains(&expected.to_owned()),
+            "{expected}: {source:?}"
+        );
+    }
+    let other = labels(&format!("notes/{MARK}AGENTS.md"), "a", "b");
+    assert!(
+        other.contains(&"Brain-managed name: other file".to_owned()),
+        "{other:?}"
+    );
+    for found in [&agents, &settings, &source, &other] {
+        assert!(!found.iter().any(|label| label.contains(MARK)), "{found:?}");
+    }
+    let table = labels("tasks/tasks.csv", "task_uuid\na\n", "task_uuid\nb\n");
+    assert!(
+        !table
+            .iter()
+            .any(|label| label.starts_with("Brain-managed name")),
+        "a claimed table has its own facets: {table:?}"
     );
 }

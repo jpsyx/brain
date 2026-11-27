@@ -2020,7 +2020,7 @@ own scratch home besides.
 | `BRAIN_REHEARSAL_SCRATCH` | Where the scratch directory is made. Default: the system temp directory. It must be on the root's volume, or the test stops: clones work only within one volume. |
 | `BRAIN_REHEARSAL_LIMIT_MINUTES` | How long one phase may take before the test fails. Default 240. |
 | `BRAIN_REHEARSAL_SHOW_PATHS` | Set to show, in the terminal only, a failed command's output, a backoff's error and the paths where two trees differ, layout-only pairs included. Each may name workspace files. |
-| `BRAIN_REHEARSAL_GENERATE` | For the companion test `rehearsal_generates_a_synthetic_root`: a new or empty directory to write a synthetic root into (2,000 invented small files across nested directories, a task store whose rows are not in `task_uuid` order, project and resource metadata in the layouts Brain's writers and people leave, one 200 MiB file). Use it to try the rehearsal without real data. |
+| `BRAIN_REHEARSAL_GENERATE` | For the companion test `rehearsal_generates_a_synthetic_root`: a new or empty directory to write a synthetic root into (2,000 invented small files across nested directories, a task store whose rows are not in `task_uuid` order and that holds a display ID twice, two tasks without one and a habit occurrence twice, project and resource metadata in the layouts Brain's writers and people leave, the `AGENTS.md` an older Brain wrote, a `CLAUDE.md` and a skill extension source, one 200 MiB file). Use it to try the rehearsal without real data. |
 
 What it does:
 
@@ -2062,10 +2062,14 @@ What it does:
    where the trees disagree (differing, layout only, only on A, only on C)
    is then described by category, one line per facet (see below); its
    `kind` facet splits the layout-only pairs into metadata documents and
-   claimed tables.
+   claimed tables. The paths C's join noted as differing (a file C held
+   before it saw the store, beside another version there) are described
+   the same way, as `Mac C's join, differing by <facet>`, with a `newer`
+   facet (`here`, `in the store`) for the side whose version won.
 5. **The second Mac.** Mac B, a clone like A, joins. Its report must say
    everything adopted: 0 installed, 0 published, 0 differing, 0 task rows
-   only on B, and 0 conflicts.
+   only on B, and 0 conflicts. Any path its join noted as differing is
+   described as C's are.
 6. **No change.** `brain sync` on A again, with its duration.
 
 The output is counts, durations and fixed category labels only, on lines
@@ -2092,7 +2096,13 @@ size and content facets need the file on both sides.
 | `layout` | A JSON document's `key order differs`, `indentation differs`, `trailing newline differs`, or, when none of those and no key differs, `other spacing or escapes differ` |
 | `json` | `not one object on A or C` |
 | `table` | Rows compared by `task_uuid`: `same columns in another order`, `columns differ`, `rows only on A`, `rows only on C`, `a row's cells differ`, `row order differs`, or, when the parsed tables are equal, `quoting or line endings differ` |
-| `content` | Any other file: `differs only in whitespace` or `differs` |
+| `column differs` | For a table whose rows' cells differ, each column a differing cell is in, named only when it is a column of the task or habit header Brain writes (the test's `TASKS_HEADER` and `HABITS_HEADER`); any other is `other column` |
+| `rows whose cells differ` | How many rows both tables hold have other cells: `1`, `2 to 9`, `10 to 99`, `100 or more` |
+| `Brain-managed name` | Any other file: its path when Brain's own writers use that fixed name (`AGENTS.md`, `CLAUDE.md`, `.config/config.json`, `.config/users.json`, `.config/personalization.json`, `projects/projects-lookup.csv`, `resources/zotero-lookup.csv`, and the agent lifecycle files `.claude/settings.json`, `.codex/hooks.json`, `.opencode/plugins/brain.js`, `.brain/hooks/*` and `.claude/brain-hooks/*` by their exact names), `a skill extension source` (under `.config/extensions/`), `a skill plugin file` (under `.config/plugins/`), or `other file` (`rehearsal/categorize_file.rs`) |
+| `content` | Any other file that is not JSON: `differs only in whitespace` or `differs` |
+| `bytes that differ` | Any other file: the bytes that differ at the same offset plus the bytes one side has past the other's end, `1`, `under 16`, `under 1 KiB`, `1 KiB or more` |
+| `line endings` | Any other file: `differ` when the two hold another number of CRLF line ends, else `same` |
+| `newer` | Only for a join's differing paths: `here` (the joined Mac's version won) or `in the store` |
 
 Its numbers on the real workspace are recorded under "Measured performance"
 once the owner has run it.

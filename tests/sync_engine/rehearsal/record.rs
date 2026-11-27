@@ -124,6 +124,31 @@ pub fn categories(group: &str, paths: &[String], left: &Path, right: &Path) {
     }
 }
 
+/// Prints the paths `who`'s join noted as differing (path to the newer
+/// side, `local` or `remote`) as categories, as A's root (`left`) and the
+/// joined Mac's (`right`) hold them now, with how many were newer on each
+/// side (plan unit M6.7d). Counts and fixed labels only.
+pub fn join_differing(who: &str, differing: &BTreeMap<String, String>, left: &Path, right: &Path) {
+    if differing.is_empty() {
+        return;
+    }
+    let group = format!("{who}'s join, differing");
+    let mut newer = Tally::default();
+    for side in differing.values() {
+        let label = match side.as_str() {
+            "local" => "here",
+            "remote" => "in the store",
+            _ => "unknown",
+        };
+        newer.count("newer", label);
+    }
+    for text in newer.lines(&group) {
+        line(&format!("  {text}"));
+    }
+    let paths: Vec<String> = differing.keys().cloned().collect();
+    categories(&group, &paths, left, right);
+}
+
 /// Prints a genesis report's counts.
 pub fn genesis(report: &Report) {
     line(&format!(

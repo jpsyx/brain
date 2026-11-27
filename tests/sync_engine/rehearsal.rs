@@ -81,7 +81,7 @@ fn rehearsal_migrates_a_clone_of_the_workspace() {
         "Mac A: its start-up wrote {new} synced files the root lacks and resized {resized}"
     ));
     third_mac(&world, &source, &a, &left, &rules);
-    second_mac(&world, &b);
+    second_mac(&world, &a, &b);
 
     let (_, took) = run(&world, &a, &SYNC, "a no-change brain sync on A");
     line(&format!("no-change brain sync on A: {}", secs(took)));
@@ -149,6 +149,7 @@ fn third_mac(
             joined.published,
             joined.differing.len()
         ));
+        record::join_differing("Mac C", &joined.differing, &a.root, &c.root);
     }
     pending("Mac C", &c);
 
@@ -194,7 +195,7 @@ fn third_mac(
 
 /// Mac B, a clone like A, joins: everything adopted, nothing installed,
 /// published or differing, and no conflict.
-fn second_mac(world: &World, b: &Mac) {
+fn second_mac(world: &World, a: &Mac, b: &Mac) {
     let started = Instant::now();
     let (_, command) = run(world, b, &SYNC, "brain sync on B (join)");
     await_done("B's join is done", b, || join_done(b));
@@ -214,6 +215,7 @@ fn second_mac(world: &World, b: &Mac) {
         joined.differing.len(),
         joined.local_rows
     ));
+    record::join_differing("Mac B", &joined.differing, &a.root, &b.root);
     pending("Mac B", b);
     let conflicts = conflict_count(world, b);
     line(&format!("Mac B: {conflicts} conflicts"));

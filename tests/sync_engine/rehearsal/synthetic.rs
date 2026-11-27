@@ -1,8 +1,10 @@
 //! A synthetic workspace root for trying the rehearsal (plan unit M6.6):
 //! 2,000 small files of invented content across nested directories, with a
-//! task store whose rows are not in `task_uuid` order, metadata in the
-//! layouts Brain's writers and people leave (unit M6.7a) and notes, plus
-//! one 200 MiB file of pseudo-random bytes. Written only where
+//! task store whose rows are not in `task_uuid` order and that holds a
+//! display ID twice, tasks without one and a habit occurrence twice (unit
+//! M6.7d), metadata in the layouts Brain's writers and people leave (unit
+//! M6.7a), the instructions an older Brain wrote and notes, plus one
+//! 200 MiB file of pseudo-random bytes. Written only where
 //! `BRAIN_REHEARSAL_GENERATE` says.
 
 use std::fmt::Write as _;
@@ -64,6 +66,7 @@ pub fn generate(root: &Path) {
     workspace(root, home.path());
     let mut noise = Noise::new(0x00c0_ffee);
     tasks(root, &mut noise);
+    brain_files(root);
     for name in [
         ".DS_Store",
         "areas/.DS_Store",
@@ -132,7 +135,9 @@ fn workspace(root: &Path, home: &Path) {
 /// Twelve tasks with random `task_uuid`s, so the file's row order is not
 /// their order, a third in each project, and each project's metadata
 /// listing them as Brain derives it, in the layouts Brain's writers and
-/// people leave (see [`metadata`]).
+/// people leave (see [`metadata`]). Besides, as Brain's own task writers
+/// leave them (unit M6.7d): a second task with the display ID `T5`, two
+/// tasks with none, and a habit occurrence held twice.
 fn tasks(root: &Path, noise: &mut Noise) {
     let mut table = TASKS_HEADER.to_owned();
     let mut lists: [Vec<String>; 3] = Default::default();
@@ -144,34 +149,24 @@ fn tasks(root: &Path, noise: &mut Noise) {
             WORDS[noise.below(16)],
             WORDS[noise.below(16)]
         );
-        let mut bytes = [0; 16];
-        noise.fill(&mut bytes);
-        let uuid = uuid::Builder::from_random_bytes(bytes)
-            .into_uuid()
-            .to_string();
-        let row: Vec<&str> = TASKS_HEADER
-            .trim_end()
-            .split(',')
-            .map(|column| match column {
-                "task_uuid" => uuid.as_str(),
-                "task_id" => id.as_str(),
-                "task_name" => name.as_str(),
-                "task_type" => "personal",
-                "status" => "todo",
-                "priority" => "p2",
-                "project" => PROJECTS[project],
-                "created_date" | "last_touched" => "2026-11-01",
-                _ => "",
-            })
-            .collect();
-        table.push_str(&row.join(","));
-        table.push('\n');
+        table.push_str(&task(&random_uuid(noise), &id, &name, PROJECTS[project]));
         lists[project].push(id);
     }
+    for id in ["T5", "", ""] {
+        table.push_str(&task(&random_uuid(noise), id, "Tidy the porch", ""));
+    }
     write(root, "tasks/tasks.csv", table.as_bytes());
-    write(root, "tasks/habits.csv", HABITS_HEADER.as_bytes());
+    let mut habits = HABITS_HEADER.to_owned();
+    for (id, name, due) in [
+        ("H1", "Stretch", "2026-11-27"),
+        ("H2", "Stretch", "2026-11-27"),
+        ("H3", "Read a chapter", "2026-11-26"),
+    ] {
+        habits.push_str(&habit(&random_uuid(noise), id, name, due));
+    }
+    write(root, "tasks/habits.csv", habits.as_bytes());
     write(root, "tasks/.tasks_next_id", b"13\n");
-    write(root, "tasks/.habits_next_id", b"1\n");
+    write(root, "tasks/.habits_next_id", b"4\n");
     let layouts = [Layout::Created, Layout::LegacySync, Layout::ByHand];
     for ((project, mut ids), layout) in PROJECTS.into_iter().zip(lists).zip(layouts) {
         ids.sort();
@@ -281,6 +276,67 @@ fn metadata(root: &Path) {
     for (path, text) in documents {
         write(root, &format!("{path}/.METADATA.json"), text.as_bytes());
     }
+}
+
+fn random_uuid(noise: &mut Noise) -> String {
+    let mut bytes = [0; 16];
+    noise.fill(&mut bytes);
+    uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
+/// A task row in every column of the task header.
+fn task(uuid: &str, id: &str, name: &str, project: &str) -> String {
+    row(TASKS_HEADER, |column| match column {
+        "task_uuid" => uuid,
+        "task_id" => id,
+        "task_name" => name,
+        "task_type" => "personal",
+        "status" => "todo",
+        "priority" => "p2",
+        "project" => project,
+        "created_date" | "last_touched" => "2026-11-01",
+        _ => "",
+    })
+}
+
+/// A daily habit occurrence in every column of the habit header.
+fn habit(uuid: &str, id: &str, name: &str, due: &str) -> String {
+    row(HABITS_HEADER, |column| match column {
+        "task_uuid" => uuid,
+        "task_id" => id,
+        "task_name" => name,
+        "status" => "not_started",
+        "priority" => "p2",
+        "due_date" => due,
+        "recur_interval" => "1",
+        "recur_unit" => "days",
+        "created_date" | "last_touched" => "2026-11-01",
+        _ => "",
+    })
+}
+
+fn row<'a>(header: &str, cell: impl Fn(&str) -> &'a str) -> String {
+    let cells: Vec<&str> = header.trim_end().split(',').map(cell).collect();
+    format!("{}\n", cells.join(","))
+}
+
+/// The files a workspace an older Brain set up holds beside its notes: the
+/// instructions it wrote, a `CLAUDE.md` of the owner's, and a skill
+/// extension source.
+fn brain_files(root: &Path) {
+    write(
+        root,
+        "AGENTS.md",
+        include_bytes!("../../../templates/workspace/legacy/AGENTS-v0.105.3.md"),
+    );
+    write(root, "CLAUDE.md", b"Read AGENTS.md first.\n");
+    write(
+        root,
+        ".config/extensions/todo.md",
+        b"[todo:linear-backlog]\nKeep the shed list short.\n",
+    );
 }
 
 /// An invented note of 200 bytes to 8 KiB.
