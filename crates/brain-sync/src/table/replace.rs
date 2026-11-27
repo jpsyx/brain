@@ -13,6 +13,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
@@ -35,11 +36,42 @@ pub fn replace_if_unchanged(
     read: Option<&[u8]>,
     bytes: &[u8],
 ) -> Result<(), TableError> {
+    replace(path, read, bytes, None)
+}
+
+/// As [`replace_if_unchanged`], with the new file modified at `modified`.
+///
+/// For a write that is no edit of the document, such as a derived value
+/// regenerated: the engine dates an edit it captures in a document by the
+/// file's modification time, so the file keeps its own. The time is set
+/// before the swap, so the path never shows another.
+///
+/// # Errors
+///
+/// As [`replace_if_unchanged`].
+pub fn replace_if_unchanged_dated(
+    path: &Path,
+    read: Option<&[u8]>,
+    bytes: &[u8],
+    modified: SystemTime,
+) -> Result<(), TableError> {
+    replace(path, read, bytes, Some(modified))
+}
+
+fn replace(
+    path: &Path,
+    read: Option<&[u8]>,
+    bytes: &[u8],
+    modified: Option<SystemTime>,
+) -> Result<(), TableError> {
     let parent = parent(path)?;
     fs::create_dir_all(parent)?;
     let temp = sibling(parent);
     let staged = File::create(&temp).and_then(|mut file| {
         file.write_all(bytes)?;
+        if let Some(modified) = modified {
+            file.set_modified(modified)?;
+        }
         file.sync_all()?;
         file.metadata()
     });
@@ -163,6 +195,8 @@ fn sibling(parent: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
 
     fn left(dir: &Path) -> Vec<String> {
@@ -180,6 +214,21 @@ mod tests {
         let path = dir.path().join("t.txt");
         fs::write(&path, "old").unwrap();
         replace_if_unchanged(&path, Some(b"old"), b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(left(dir.path()), ["t.txt"]);
+    }
+
+    #[test]
+    fn a_dated_replace_gives_the_new_file_that_modification_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.txt");
+        let edited = SystemTime::UNIX_EPOCH + Duration::from_nanos(1_600_000_000_123_456_789);
+        fs::write(&path, "old").unwrap();
+        replace_if_unchanged_dated(&path, Some(b"old"), b"new", edited).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), edited);
+        let saved = replace_if_unchanged_dated(&path, Some(b"old"), b"newer", edited);
+        assert!(matches!(saved, Err(TableError::Busy)), "{saved:?}");
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(left(dir.path()), ["t.txt"]);
     }

@@ -1,7 +1,7 @@
 //! One Mac for engine-level tests: a workspace and an engine with every
 //! adapter Brain gives it, on a `MemoryRemote` the Macs share.
 
-use std::fs::{self, File};
+use std::fs;
 use std::time::{Duration, SystemTime};
 
 use brain_sync::config::{DEFAULT_LARGE_THRESHOLD, DEFAULT_MAX_DELETE_PERCENT};
@@ -99,11 +99,7 @@ impl Mac {
     pub(super) fn touch(&self, path: &str, ms: i64) {
         let at = SystemTime::UNIX_EPOCH
             + Duration::from_millis(u64::try_from(ms).expect("a time after the epoch"));
-        File::options()
-            .write(true)
-            .open(self.workspace.root().join(path))
-            .and_then(|file| file.set_modified(at))
-            .expect("set the modification time");
+        self.workspace.set_modified(path, at);
     }
 
     /// Removes the file at `path`.

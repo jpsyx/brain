@@ -872,7 +872,11 @@ Under the adapter's own store lock:
    `EXCHANGE` (`NOREPLACE` when the file was absent), and compares the file
    it displaced with the bytes read; when they differ (an editor saved after
    the read), it swaps the save back, unless the path was replaced again
-   since, and the write answers `Busy`. `remove_if_unchanged` moves the file
+   since, and the write answers `Busy`. `replace_if_unchanged_dated(path,
+   read, bytes, modified)` does the same with the temporary file's
+   modification time set to `modified` before the swap, for a write that is
+   no edit of the document (Brain's regenerated project lists, M6.7b
+   review). `remove_if_unchanged` moves the file
    aside, compares, and moves a save back the same way. The engine then
    writes the document on a later pump, and that write's `decide` captures
    the save first. Where the filesystem cannot exchange, the bytes are
@@ -1020,8 +1024,21 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
    metadata adapter of M3.4 reuses). A project document without a `tasks`
    key gains one, empty or not, since Brain's own writers always give a
    project one (M6.7b). A link on the way, to a project directory or to its
-   document, is never followed. Steps 7 and 8 are derived local state:
-   a failure is logged and never reported as a failed write.
+   document, is never followed. The folders and the document are found by
+   their names letter for letter, as `is_project` compares a path: on a
+   disk that ignores case, `Projects/<name>/.METADATA.json` is not a project
+   document and keeps its own `tasks` key. A `tasks` value that is not a
+   list of IDs (`["T1", 7]`, `"T1"`, `null`) was written by no Brain writer:
+   its document is left as it is and the skip logged, never emptied of the
+   IDs of a table that is unknown. A regenerated list is no edit of its
+   document: the file keeps its modification time, to the nanosecond
+   (`replace_if_unchanged_dated`), read with the bytes as one version (a
+   file that changes while it is read is skipped and logged). The engine
+   dates a key edit it captures in a document by that time, so a rewrite
+   dated now would make an older key edit saved beside a stale list, still
+   uncaptured, beat a newer edit from another Mac. Steps 7 and 8 are
+   derived local state: a failure is logged and never reported as a failed
+   write.
 
 The lock is released when `write` returns. Golden tests on invented fixtures
 (`tests/fixtures/sync_engine/`) check that an unchanged table is never
@@ -1037,7 +1054,8 @@ adapter beside the two table adapters.
 `MetadataTable::new(workspace)` claims every path whose file name is
 `.METADATA.json`: projects, archived projects, resources, anywhere. A
 **project document** is `projects/<name>/.METADATA.json` or
-`archive/projects/<name>/.METADATA.json`, and nothing deeper.
+`archive/projects/<name>/.METADATA.json`, letter for letter, and nothing
+deeper.
 
 **Cells.** Each top-level key is one `Meta { path, key }` cell, except a
 project document's `tasks`. The cell's text is `canonical_bytes` of the
@@ -1080,7 +1098,9 @@ Such a document is reported and never overwritten, like an invalid table.
    is absent or invalid and no valid table owns it. A document without a
    list gains one, appended after its other keys, even when no task names
    the project: a Mac that creates a project's document gives it `"tasks":
-   []`, as `brain project create` and the legacy sync do (M6.7b).
+   []`, as `brain project create` and the legacy sync do (M6.7b). A
+   `tasks` value that is not a list of IDs is kept as it is, and logged,
+   while the other keys are written.
 6. Write pretty JSON with a trailing newline through
    `replace_if_unchanged` with the bytes step 1 read (a removal through
    `remove_if_unchanged`), only when the bytes differ: a save since that
@@ -1106,11 +1126,29 @@ order and every other value; its top-level pairs are written one per line
 indented two spaces, so a document laid out otherwise is laid out again
 only when its list changes. Since a project's `tasks` is no cell, the next
 capture publishes nothing for it. Links are never followed. A start that
-finds every list right writes nothing.
+finds every list right writes nothing. A rewritten document keeps its
+modification time (step 8 above): the regeneration runs before the first
+capture, so a key edited while the runner was down, or a joining Mac's old
+document beside a stale list (a join has no common base for a metadata
+document, so the times alone decide), is still dated by its own save and
+loses to a newer edit from another Mac.
+
+**Known limit: a ledger older than M6.7b.** Before M6.7b the adapter
+skipped `tasks` in every document, so a ledger that captured an area's or a
+resource's document then holds its cells without `tasks`. Capture's stat
+gate sees an unchanged file and never reads it again, so that `tasks` key
+is published only once the file is next edited. Fixing it would take a
+ledger migration that re-reads every `.METADATA.json`. None is made: no v2
+ledger written before M6.7b outlives that change outside tests and
+rehearsals.
 
 Tests: `src/sync/v2/table/tests/metadata.rs`, `metadata_write.rs` and
 `metadata_numbers.rs` (the adapter alone), `projects.rs` and
-`projects_start.rs` (the lists after a table write and at start), and
+`projects_start.rs` (the lists after a table write and at start: the
+modification time kept, a malformed list left alone, a folder or document
+cased otherwise never written), `projects_edit_time.rs` (two engines: a
+joining Mac's older status beside a stale list, and a status edited while
+the runner was down, each lose to a newer status from the other Mac), and
 `metadata_engine.rs` (two engines on a `MemoryRemote`: different keys merge,
 a removal travels, a newer key edit brings a removed document back with that
 key only, a resource merges like a project, a project's `tasks`-only edit
@@ -1123,7 +1161,10 @@ regenerated at start. It also checks that the joined Mac's whole tree
 equals the genesis Mac's in content with the rehearsal's compare, its row
 order and metadata layout aside (decision R, see [Join](#join-m63)), and
 that a changed cell, a changed JSON value or a duplicated row still
-differs.
+differs. `tests/sync_engine/join.rs` joins a legacy Mac whose project
+document holds an old status beside a stale list through the real runner:
+the store's newer status is current on both Macs, and the join notes the
+document as newer remotely.
 
 ## Conflicts
 

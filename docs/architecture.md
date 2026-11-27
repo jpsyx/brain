@@ -1996,11 +1996,13 @@ and the legacy `sync/` above stays the shipping path until the cut-over.
   JSON;
   `projects.rs` regenerates each project's derived task list, after a table
   write, in every project document the metadata adapter writes, and when
-  the runner starts (`regenerate_project_lists`, plan unit M6.7b);
+  the runner starts (`regenerate_project_lists`, plan unit M6.7b), keeping
+  each rewritten document's modification time;
   `ordered_json.rs` reads a JSON object as ordered top-level pairs, each value
   kept byte for byte, and writes it back; `atomic.rs` replaces or removes a
   file through a sibling temporary file and a rename, sweeping the ones a
-  dead write left; `owner.rs` takes the task-store lock every write runs
+  dead write left, and can give the new file a set modification time;
+  `owner.rs` takes the task-store lock every write runs
   under.
   The adapter reuses the legacy merge's rules by calling them, never by
   copying them: `csv_merge::parse` and `validate_for_merge` for reading, the

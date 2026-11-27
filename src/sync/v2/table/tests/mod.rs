@@ -10,6 +10,7 @@ mod metadata_numbers;
 mod metadata_write;
 mod order;
 mod projects;
+mod projects_edit_time;
 mod projects_start;
 mod read;
 mod rules;
@@ -18,6 +19,7 @@ mod write;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use brain_sync::table::{Cells, TableAdapter, TableError, TableHistory};
 use brain_sync::{RelPath, Target, Value};
@@ -120,6 +122,20 @@ impl Workspace {
 
     pub(super) fn inode(&self, path: &str) -> u64 {
         fs::metadata(self.root().join(path)).expect("stat").ino()
+    }
+
+    pub(super) fn modified(&self, path: &str) -> SystemTime {
+        fs::metadata(self.root().join(path))
+            .and_then(|metadata| metadata.modified())
+            .expect("a modification time")
+    }
+
+    pub(super) fn set_modified(&self, path: &str, at: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(self.root().join(path))
+            .and_then(|file| file.set_modified(at))
+            .expect("set the modification time");
     }
 
     pub(super) fn tasks(&self) -> CsvTable {

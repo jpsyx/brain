@@ -3,8 +3,11 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::SystemTime;
 
-use brain_sync::table::{TableError, remove_if_unchanged, replace_if_unchanged};
+use brain_sync::table::{
+    TableError, remove_if_unchanged, replace_if_unchanged, replace_if_unchanged_dated,
+};
 
 const PREFIX: &str = ".brain-sync-";
 const SUFFIX: &str = ".tmp";
@@ -19,12 +22,30 @@ const SUFFIX: &str = ".tmp";
 /// left only by a write that died before it finished. Every caller holds the
 /// task-store lock, so no other write of ours is in flight there.
 pub(super) fn replace(path: &Path, read: Option<&[u8]>, bytes: &[u8]) -> Result<(), TableError> {
+    prepare(path)?;
+    replace_if_unchanged(path, read, bytes)
+}
+
+/// As [`replace`], with the new file modified at `modified`: for a write
+/// that is no edit of the document, which keeps the time of its last edit.
+pub(super) fn replace_dated(
+    path: &Path,
+    read: Option<&[u8]>,
+    bytes: &[u8],
+    modified: SystemTime,
+) -> Result<(), TableError> {
+    prepare(path)?;
+    replace_if_unchanged_dated(path, read, bytes, modified)
+}
+
+/// Creates `path`'s missing parents and sweeps its directory.
+fn prepare(path: &Path) -> Result<(), TableError> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other(format!("{} has no parent", path.display())))?;
     fs::create_dir_all(parent)?;
     sweep(parent);
-    replace_if_unchanged(path, read, bytes)
+    Ok(())
 }
 
 /// Removes `path`, which held `read`, after sweeping its directory as

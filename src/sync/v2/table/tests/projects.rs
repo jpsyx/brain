@@ -2,6 +2,8 @@
 //! after a table write: from both tables while both are valid; while the
 //! other one is absent or invalid, only the written table's own IDs change.
 
+use std::time::{Duration, SystemTime};
+
 use brain_sync::table::Cells;
 
 use super::rules::copy;
@@ -86,6 +88,24 @@ fn a_project_without_a_list_gains_one_even_when_empty() {
         workspace.read(bare).as_deref(),
         Some("{\n  \"name\": \"empty-bed\",\n  \"tasks\": []\n}\n")
     );
+}
+
+/// A list regenerated after a table write is no edit of its document: the
+/// file keeps the modification time the engine dates its key edits by.
+#[test]
+fn a_regenerated_list_keeps_the_documents_modification_time() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    workspace.write(HABITS_CSV, HABITS);
+    workspace.write(KITCHEN, &metadata(&["T1"]));
+    let edited = SystemTime::UNIX_EPOCH + Duration::from_nanos(1_600_000_000_123_456_789);
+    workspace.set_modified(KITCHEN, edited);
+    edit_tasks(&workspace);
+    assert_eq!(
+        workspace.read(KITCHEN),
+        Some(metadata(&["H1", "T1", "T2", "T3"]))
+    );
+    assert_eq!(workspace.modified(KITCHEN), edited);
 }
 
 #[test]

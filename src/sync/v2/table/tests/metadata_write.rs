@@ -56,6 +56,26 @@ fn a_tasks_cell_of_a_project_from_decide_is_ignored() {
     assert!(!file.contains("T9"), "{file}");
 }
 
+/// A project's `tasks` value that is not a list of IDs is kept as it is
+/// while the other keys are written: it is never emptied of what it lists.
+#[test]
+fn a_malformed_task_list_of_a_project_is_kept_as_it_is() {
+    for tasks in ["[\"T1\", 7]", "\"T1\"", "null"] {
+        let workspace = Workspace::new();
+        let document = format!("{{\n  \"status\": \"in-progress\",\n  \"tasks\": {tasks}\n}}\n");
+        workspace.write(KITCHEN, &document);
+        write(&workspace, KITCHEN, |current| {
+            edit(current, KITCHEN, &[("status", Some("\"done\""))])
+        })
+        .expect("the write succeeds");
+        assert_eq!(
+            workspace.read(KITCHEN),
+            Some(document.replace("in-progress", "done")),
+            "{tasks}"
+        );
+    }
+}
+
 /// Plan unit M6.7b, RC1b: a document that is not a project's owns its
 /// `tasks` key, written and removed like any other key, in its place.
 #[test]

@@ -18,7 +18,7 @@ use crate::register::{Candidate, winner};
 
 mod replace;
 
-pub use replace::{remove_if_unchanged, replace_if_unchanged};
+pub use replace::{remove_if_unchanged, replace_if_unchanged, replace_if_unchanged_dated};
 
 /// A document's content: one value per target.
 pub type Cells = BTreeMap<Target, Value>;

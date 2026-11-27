@@ -21,6 +21,7 @@ use serde_json::value::RawValue;
 
 use super::ordered_json::{Pairs, distinct_keys, parse_object, pretty, render_object};
 use super::{atomic, owner, projects};
+use crate::logging::log;
 use crate::tasks::store_lock::BOUNDED_TIMEOUT;
 use crate::workspace::WorkspaceContext;
 
@@ -93,8 +94,12 @@ impl TableAdapter for MetadataTable {
             return Ok(Cells::new());
         }
         let mut pairs = render(&base, path, &desired)?;
-        if projects::is_project(path) {
-            projects::update(&mut pairs, &file, &projects::Sources::load(root));
+        if projects::is_project(path)
+            && let Err(why) = projects::update(&mut pairs, &file, &projects::Sources::load(root))
+        {
+            log(format!(
+                "sync: the task list of {path} is not regenerated: {why}"
+            ));
         }
         let bytes = render_object(&pairs);
         // Values from another Mac must make a file `read` accepts.

@@ -6824,6 +6824,28 @@ person or an older writer left stale stayed on the Mac that held it: now the
 runner derives every list when it starts, as the legacy sync did on each
 sync, writing only a document whose list changed.
 
+The unit review added three rules. **A derived list is no edit, so its
+rewrite keeps the document's modification time.** The engine dates a key
+edit it captures in a document by that time, and the start-time
+regeneration runs before the first capture: a rewrite dated now made a
+status edited while the runner was down, or a joining Mac's old status
+beside a stale list (a join has no common base for a metadata document),
+beat a newer status from another Mac. Keeping the time was chosen over
+regenerating after the first capture because it also covers the rewrite
+after a table write, where an uncaptured key edit can sit beside the list,
+and it needs no hook in the engine's loop: the new file gets the old time
+before it is swapped in (`replace_if_unchanged_dated`, `std` only), read
+with the bytes as one version. **A `tasks` value that is not a list of IDs
+is left alone and logged**, since rebuilding it would drop the IDs of a
+table that is unknown. **A project document is the path Brain writes,
+letter for letter**: the regeneration matches folder and file names with
+the directory's own entries, so on a disk that ignores case it never
+writes a derived list into `Projects/`, whose documents sync their own
+`tasks` key. One limit is accepted: a ledger that captured an area's
+document before M6.7b sends its `tasks` key only once the file is next
+edited, and no such ledger outlives the change outside tests and
+rehearsals, so no ledger migration is made.
+
 ## One owner cuts over, with rollback, and no mixed-version operation
 
 The move to the new sync engine is not run Mac by Mac with the two engines

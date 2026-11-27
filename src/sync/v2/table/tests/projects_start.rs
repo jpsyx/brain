@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use brain_sync::table::TableError;
 
@@ -62,6 +62,79 @@ fn only_lists_that_differ_are_rewritten_at_start() {
         regenerate_from_disk(&workspace.context, WAIT).expect("the store is free"),
         0
     );
+}
+
+/// A regenerated list is no edit of the document: the engine dates a key
+/// edit it captures by the file's modification time, so a rewrite dated now
+/// would make an older key edit saved beside a stale list beat a newer one
+/// from another Mac. The file keeps its time, to the nanosecond.
+#[test]
+fn a_regenerated_list_keeps_the_documents_modification_time() {
+    let workspace = Workspace::new();
+    workspace.write(TASKS, TASKS_PLAIN);
+    workspace.write(
+        KITCHEN,
+        "{\"name\": \"kitchen-garden\", \"tasks\": [\"T44\"], \"status\": \"active\"}\n",
+    );
+    let edited = SystemTime::UNIX_EPOCH + Duration::from_nanos(1_600_000_000_123_456_789);
+    workspace.set_modified(KITCHEN, edited);
+
+    let written = regenerate_from_disk(&workspace.context, WAIT).expect("the store is free");
+
+    assert_eq!(written, 1);
+    let file = workspace.read(KITCHEN).expect("the document");
+    assert!(file.contains("\"T1\""), "{file}");
+    assert_eq!(workspace.modified(KITCHEN), edited);
+}
+
+/// A `tasks` value that is not a list of IDs is not one Brain wrote: the
+/// document is left as it is, never emptied of what it lists, and every
+/// other project's list is still regenerated.
+#[test]
+fn a_malformed_list_is_left_alone_and_the_others_are_regenerated() {
+    let workspace = Workspace::new();
+    // No habit table: the habit IDs a list holds are unknown.
+    workspace.write(TASKS, TASKS_PLAIN);
+    let mixed = "{\"name\": \"kitchen-garden\", \"tasks\": [\"H1\", 7]}\n";
+    let single = "{\"name\": \"old-shed\", \"tasks\": \"H1\"}\n";
+    workspace.write(KITCHEN, mixed);
+    workspace.write(BY_HAND, single);
+    workspace.write(BARE, "{\n  \"name\": \"empty-bed\"\n}\n");
+
+    let written = regenerate_from_disk(&workspace.context, WAIT).expect("the store is free");
+
+    assert_eq!(written, 1);
+    assert_eq!(workspace.read(KITCHEN).as_deref(), Some(mixed));
+    assert_eq!(workspace.read(BY_HAND).as_deref(), Some(single));
+    assert_eq!(
+        workspace.read(BARE).as_deref(),
+        Some("{\n  \"name\": \"empty-bed\",\n  \"tasks\": []\n}\n")
+    );
+}
+
+/// A project document is the path Brain writes, letter for letter, as the
+/// metadata adapter compares it. On a disk that ignores case, `projects/`
+/// also opens `Projects/`, whose documents own their `tasks` key and sync
+/// it, so the regeneration must not write a derived list there. On a disk
+/// that respects case these paths are other paths anyway.
+#[test]
+fn a_folder_or_document_cased_otherwise_is_never_regenerated() {
+    let stale = "{\"name\": \"kitchen-garden\", \"tasks\": []}\n";
+    for path in [
+        "Projects/kitchen-garden/.METADATA.json",
+        "archive/Projects/kitchen-garden/.METADATA.json",
+        "Archive/projects/kitchen-garden/.METADATA.json",
+        "projects/kitchen-garden/.metadata.json",
+    ] {
+        let workspace = Workspace::new();
+        workspace.write(TASKS, TASKS_PLAIN);
+        workspace.write(path, stale);
+
+        let written = regenerate_from_disk(&workspace.context, WAIT).expect("the store is free");
+
+        assert_eq!(written, 0, "{path}");
+        assert_eq!(workspace.read(path).as_deref(), Some(stale), "{path}");
+    }
 }
 
 #[test]

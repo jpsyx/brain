@@ -159,6 +159,45 @@ fn join_with_an_older_local_file_takes_the_remote() {
     }
 }
 
+const PROJECT: &str = "projects/home/.METADATA.json";
+
+/// The status of the project document on `mac`.
+fn project_status(mac: &Mac) -> serde_json::Value {
+    let bytes = std::fs::read(mac.root.join(PROJECT)).expect("the project document");
+    serde_json::from_slice::<serde_json::Value>(&bytes).expect("JSON")["status"].clone()
+}
+
+/// B holds the legacy project document, an old status beside a stale list
+/// (no task is T6); A set a newer status before its genesis. B's runner
+/// regenerates the list when it starts, before the join captures the
+/// document, and a metadata document has no common base: the times alone
+/// decide, so the regeneration must keep the document's time.
+#[test]
+fn join_with_an_older_stale_project_document_takes_the_remote_status() {
+    let Some(world) = World::new() else { return };
+    let legacy = b"{\n  \"name\": \"home\",\n  \"status\": \"in-progress\",\n  \"tasks\": [\n    \"T6\"\n  ]\n}\n";
+    let a = world.mac("a");
+    legacy_synced(&world, &a, &[(PROJECT, legacy.as_slice())]);
+    write(
+        &a,
+        PROJECT,
+        b"{\n  \"name\": \"home\",\n  \"status\": \"done\",\n  \"tasks\": []\n}\n",
+    );
+    queue_sync(&world, &a, &[]);
+    world.wait_until("a's genesis is done", || genesis_done(&a));
+
+    let (b, joined) = join_with(&world, |b| touch(b, PROJECT, 1_600_000_000));
+
+    assert_eq!(
+        joined.differing.get(PROJECT).map(String::as_str),
+        Some("remote"),
+        "{joined:?}"
+    );
+    assert_eq!(project_status(&b), "done");
+    sync(&world, &a);
+    assert_eq!(project_status(&a), "done");
+}
+
 /// A row of the task table with `name`, in every column of the header.
 fn task_row(uuid: &str, id: &str, name: &str) -> String {
     let row: Vec<&str> = TASKS_HEADER
