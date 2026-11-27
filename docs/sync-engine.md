@@ -1006,6 +1006,14 @@ canonical non-nil UUID, a column name is not ASCII letters, digits, `_` or
    Macs' tables differ and published an edit nobody made, which a third Mac
    joining without a common base then met as a conflict. The Macs whose own
    rows collide resolve a collision, and the others receive the result.
+   A row whose cells there are all empty, a task without a display ID or a
+   habit row with neither a name nor a due date, belongs to no group and is
+   never reworked (M6.7d review): grouping ID-less tasks under the empty ID
+   renumbered one the file held untouched whenever another arrived, and
+   every Mac receiving that row then published the edit. A group the write
+   does bring together is reworked whole, a duplicate the file already held
+   included, and a held reference to a display ID the file held twice names
+   the later UUID (`display_identities`), so it follows that row.
    A reference cell the file already held is resolved against the file's own
    IDs, and any other reference against the IDs that arrived with the write,
    so a reference follows the row it was written beside when two rows share a
@@ -1823,6 +1831,18 @@ entries, the empty root's fresh copy is a first sight that differs, dated
 now: it wins, and the owner's entries become a restorable conflict loser
 on every Mac. `tests/sync_engine/fresh_join_startup.rs` reproduces it
 (ignored until the owner decides whether these writers wait for contact).
+
+**Known limit: waiting can come before the binding** (M6.7d review).
+`bound_at_start` answers for a block the start binds, but only a start
+whose migration stamp already equals this binary's version reconciles every
+migration, the binding (0.112) among them. A start that upgrades from a
+stamp at 0.112 or later runs only the migrations introduced since. A
+complete block without `protocol` that a registry gains after the Mac's
+stamp passed 0.112 therefore waits through that start unbound, and the
+binding binds it at the next start, once the stamp records this version.
+The stamp is written best effort (`run_current_prepared`): while it cannot
+be written, every start upgrades again, the binding never runs, and the
+root keeps waiting.
 
 A root that already holds a workspace publishes its package as before: it
 renders the same `AGENTS.md` as the other Mac, which the join adopts.

@@ -6987,6 +6987,7 @@ first Mac held twice, removing a row.
 | Reconciliation and the habit duplicate rule act only on a group holding a row the current file held with those cells and a row arriving with them | That is a collision this write creates: two Macs each gave a new row the next ID, or each spawned the same occurrence. The Macs whose own rows collide resolve it as before and publish the result; every other Mac receives it. |
 | A group whose rows all arrive together, or that the file already held, is written as it is | On a joining Mac every row arrives together, from a file another Mac wrote and keeps. Reworking it would make the two Macs differ for content nobody changed, and an edit nobody made would travel to every Mac. |
 | A duplicate a Mac holds on its own stays as it is | Brain's own task writers let it through and keep it; a sync write now changes only what the merge requires. A rule that should repair such a table belongs to a command a person runs, whose edit then syncs like any other. |
+| A row whose grouping cells are all empty (no display ID; a habit row with neither name nor due date) belongs to no group | Empty is not a shared value. Grouping ID-less tasks under the empty ID renumbered a held, untouched one whenever another arrived, and every receiving Mac published that edit (M6.7d review). |
 
 This narrows an existing rule rather than adding one: a Mac whose own rows
 collide still renumbers exactly as the legacy merge did, references

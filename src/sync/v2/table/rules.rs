@@ -50,7 +50,10 @@ pub(super) fn apply(
 /// another row only because this write brings them together: groups holding
 /// a row the current file already held with those cells and a row that
 /// arrives with them (a new row, or one whose cells there changed). The rule
-/// then sees every row of such a group and nothing else.
+/// then sees every row of such a group and nothing else. A row whose cells
+/// in `columns` are all empty, a task without a display ID or a habit row
+/// with neither a name nor a due date, shares them with no row and is never
+/// reworked.
 ///
 /// Plan unit M6.7d: a group whose rows all arrive together came that way
 /// from the Mac that wrote the file, which keeps it as it is, as does one
@@ -72,6 +75,9 @@ fn brought_together(
     let mut sides: BTreeMap<Vec<String>, (bool, bool)> = BTreeMap::new();
     for (row, values) in &table.rows {
         let cells = key(table, values);
+        if cells.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
         let held = current
             .rows
             .get(row)

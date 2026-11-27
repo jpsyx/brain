@@ -1,6 +1,7 @@
 //! Tests of the task and habit table adapter (plan unit M3.3). The fixtures
 //! under `tests/fixtures/sync_engine/` hold invented content.
 
+mod brought_together;
 mod engine;
 mod golden;
 mod mac;
