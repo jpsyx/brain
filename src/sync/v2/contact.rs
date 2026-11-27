@@ -29,8 +29,8 @@ use crate::workspace::{WorkspaceContext, WorkspaceRecord};
 #[cfg(not(test))]
 #[must_use]
 pub fn awaiting(workspace: &WorkspaceContext) -> bool {
-    let config = super::sync_config_in(&crate::workspace::RegistryStore::real(), workspace);
-    awaiting_for(&config, &workspace.paths().sync_v2_dir())
+    let env = crate::env::load_map_for(&crate::workspace::RegistryStore::real(), workspace);
+    awaiting_block(env.get("sync"), &workspace.paths().sync_v2_dir())
 }
 
 /// Unit tests never read the machine registry, and no fixture waits.
@@ -46,12 +46,23 @@ pub fn awaiting_record(record: &WorkspaceRecord, state_dir: &Path) -> bool {
     if cfg!(test) {
         return false;
     }
-    let config: SyncConfig = record
-        .env
-        .get("sync")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
+    awaiting_block(record.env.get("sync"), state_dir)
+}
+
+/// [`awaiting_for`] for a registry record's raw `sync` block, which this
+/// binary's start-up may not have bound yet: a block it binds
+/// ([`super::binding::bound_at_start`]) is the new engine's already. The
+/// start-up migrations that write portable files, the skill refresh among
+/// them, run before the one that binds it, and saw a legacy workspace that
+/// never waits (plan unit M6.7d).
+fn awaiting_block(block: Option<&serde_json::Value>, state_dir: &Path) -> bool {
+    let Some(block) = block else {
+        return false;
+    };
+    let mut config: SyncConfig = serde_json::from_value(block.clone()).unwrap_or_default();
+    if super::binding::bound_at_start(block) {
+        config.protocol = Some(brain_sync::PROTOCOL);
+    }
     awaiting_for(&config, state_dir)
 }
 
@@ -113,5 +124,33 @@ mod tests {
             ..v2()
         };
         assert!(!awaiting_for(&off, state.path()), "sync is off");
+    }
+
+    /// M6.7d: the start-up migrations that write portable files run before
+    /// the one that binds a legacy block, so a block it binds waits as a
+    /// bound one does; a block pinned to the legacy engine never waits.
+    #[test]
+    fn a_block_the_start_binds_waits_before_it_is_bound() {
+        let state = tempfile::tempdir().expect("a state directory");
+        let block = |extra: serde_json::Value| {
+            let mut block = serde_json::json!({
+                "enabled": true, "b2_bucket": "fixture", "b2_path": "",
+                "b2_key_id": "fixture-id", "b2_app_key": "fixture-key",
+            });
+            for (key, value) in extra.as_object().expect("an object") {
+                block[key] = value.clone();
+            }
+            block
+        };
+        let legacy = block(serde_json::json!({}));
+        assert!(
+            awaiting_block(Some(&legacy), state.path()),
+            "bound at start"
+        );
+        let bound = block(serde_json::json!({"protocol": 2}));
+        assert!(awaiting_block(Some(&bound), state.path()), "bound");
+        let pinned = block(serde_json::json!({"protocol": 1}));
+        assert!(!awaiting_block(Some(&pinned), state.path()), "pinned");
+        assert!(!awaiting_block(None, state.path()), "no sync block");
     }
 }

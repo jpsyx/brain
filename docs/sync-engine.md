@@ -1800,12 +1800,29 @@ progress while it runs, a summary once it is done.
 own into a root yet. A workspace bound to the new engine with sync on
 waits while its ledger has not made first contact (C16) and while a join it
 started still installs (`brain_sync::join::progress` running); an
-unreadable ledger waits too.
+unreadable ledger waits too. A legacy `sync` block this binary's start-up
+binds (`binding::bound_at_start`: ready, with no `protocol` key) counts as
+bound already (M6.7d): the start-up migrations run in version order, so the
+skill refresh among them runs before the one that binds the block, and saw
+a legacy workspace, which never waits. On the rehearsal's new Mac it
+published `AGENTS.md` into the empty root, without the workspace's
+customizations, and the join kept that version over the store's.
 
 | Writer | Waits | While waiting |
 | --- | --- | --- |
 | The access mode (`access::ensure_portable_access_mode`, from workspace bootstrap and the registry-only bootstrap) | On every such root (`contact::awaiting`) | Skipped; a missing mode reads as `unrestricted`. The first command after that adds it when the remote's config has none. |
 | The managed package, whose `AGENTS.md` is portable (`InstallIdentity::awaits_contact`, `contact::package_waits`) | On an empty root only (M5's emptiness rule), from the first command until its owed seed is written (`workspace::initialize::engine_seed`: contact made, the runner idle, nothing left to install) | Not published (`skills::reconcile::synchronize_locked` returns unchanged). An agent launch composes the instructions and extension snapshot in memory from the root and the last receipt (`skills::generation`), writing nothing. The first refresh afterwards publishes, adopting the `AGENTS.md` the join installed. |
+
+**Known limit** (M6.7d, open). The agent lifecycle files every Brain start
+writes into the root (`.brain/hooks/*`, `.claude/brain-hooks/*`,
+`.claude/settings.json`, `.codex/hooks.json`, `.opencode/plugins/brain.js`)
+do not wait. A join adopts them when the other Mac's copies hold the same
+bytes, as they do when Brain wrote them alone. When the other Mac's
+`.claude/settings.json` or `.codex/hooks.json` also holds the owner's own
+entries, the empty root's fresh copy is a first sight that differs, dated
+now: it wins, and the owner's entries become a restorable conflict loser
+on every Mac. `tests/sync_engine/fresh_join_startup.rs` reproduces it
+(ignored until the owner decides whether these writers wait for contact).
 
 A root that already holds a workspace publishes its package as before: it
 renders the same `AGENTS.md` as the other Mac, which the join adopts.
@@ -1865,7 +1882,10 @@ prevents that. `.METADATA.json` documents have no legacy baseline.
 
 For a table, a cell both sides changed makes the table differing; it is
 newer locally only when every such local cell wins. A row only this replica
-added is published as new and noted in `join_rows`.
+added is published as new and noted in `join_rows`. On an empty root only
+what Brain wrote there before the join saw the store can be noted as
+differing: its task tables then hold a header and no cells, so they are
+never noted, and every other file arrives as an install (M6.7d).
 
 **Layout** (M6.7c, decision R). A joined Mac may lay out a table or a
 metadata document differently from the first Mac. A Mac that installs rows

@@ -101,6 +101,21 @@ pub fn is_bound(block: &Value) -> bool {
     block.get(PROTOCOL).and_then(Value::as_u64) == Some(u64::from(brain_sync::PROTOCOL))
 }
 
+/// True when `block` selects the new engine once this binary has started.
+///
+/// That is a bound block, or one [`bind_ready`] binds (ready, with no
+/// `protocol` key). A start-up writer that runs before the binding
+/// migration asks this rather than [`is_bound`] (plan unit M6.7d).
+#[must_use]
+pub fn bound_at_start(block: &Value) -> bool {
+    is_bound(block)
+        || (block.get(PROTOCOL).is_none()
+            && matches!(
+                SyncConfig::inspect_value(Some(block)),
+                SyncConfigInspection::Ready(_)
+            ))
+}
+
 /// Removes the binding, `protocol` and `v2_path`, from a bound block and
 /// keeps everything else, the store's exclude included. Returns whether the
 /// block changed.
@@ -139,7 +154,10 @@ mod tests {
         assert_eq!(block["exclude"], json!(["**/tmp/**", "/brain-sync-v2/**"]));
         assert_eq!(block["future"], 1);
         let bound = block.clone();
-        assert!(!bind_ready(&mut block, None), "binding twice changes nothing");
+        assert!(
+            !bind_ready(&mut block, None),
+            "binding twice changes nothing"
+        );
         assert_eq!(block, bound);
     }
 
@@ -186,6 +204,21 @@ mod tests {
             let mut changed = block.clone();
             assert!(!bind_ready(&mut changed, None), "{block}");
             assert_eq!(changed, block);
+        }
+    }
+
+    #[test]
+    fn a_block_the_start_binds_is_the_new_engines_at_start() {
+        assert!(bound_at_start(&ready(&json!({}))), "the start binds it");
+        assert!(bound_at_start(&ready(&json!({"protocol": 2}))), "bound");
+        for block in [
+            ready(&json!({"protocol": 1})),
+            ready(&json!({"protocol": null})),
+            ready(&json!({"enabled": false})),
+            json!({"enabled": true, "b2_bucket": "b"}),
+            json!({}),
+        ] {
+            assert!(!bound_at_start(&block), "{block}");
         }
     }
 

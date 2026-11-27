@@ -6991,3 +6991,22 @@ first Mac held twice, removing a row.
 This narrows an existing rule rather than adding one: a Mac whose own rows
 collide still renumbers exactly as the legacy merge did, references
 following the renumbered row.
+
+## A block the start binds already waits for first contact
+
+Plan unit M6.7d. The rehearsal's new Mac joined with one path differing and
+ended with its own `AGENTS.md`, not the first Mac's. Its registry held the
+`sync` block an older Brain wrote, as every Mac's does right after an
+upgrade. The start-up migrations run in the order their versions were
+introduced, so the skill refresh (0.102 and 0.106) runs before the
+migration that binds the block to the new engine (0.112). The refresh asked
+`contact` whether the empty root must wait, saw a legacy workspace, which
+never waits, and published `AGENTS.md` rendered without the customizations
+the store held. The join met that file as a local version newer than the
+store's, kept it, and would have sent it to every Mac.
+
+| Choice | Why |
+| --- | --- |
+| `contact` treats a block the start binds (`binding::bound_at_start`) as bound | It answers for the binary that is running, whose start-up binds that block before ordinary dispatch. Every writer that asks it, whatever its place among the migrations, now gets the answer the bound block will give. |
+| The migrations keep their version order | Reordering them would change `down`'s order on a rollback for every migration in between, to fix a question one module answers. |
+| A block pinned to `"protocol": 1`, or one not complete, still never waits | The start leaves those on the legacy engine (`bind_ready`). |

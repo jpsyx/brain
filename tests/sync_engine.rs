@@ -16,6 +16,9 @@ mod crash;
 #[path = "sync_engine/fresh_join.rs"]
 mod fresh_join;
 
+#[path = "sync_engine/fresh_join_startup.rs"]
+mod fresh_join_startup;
+
 #[path = "sync_engine/held.rs"]
 mod held;
 
