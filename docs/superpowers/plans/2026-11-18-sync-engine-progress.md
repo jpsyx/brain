@@ -169,7 +169,40 @@ Backlog added:
 - Fresh table row order and metadata layout differ on a joined Mac (decision R); `--sort defer` ties show in file order (add an ID tie-breaker)
 - A complete sync block without protocol added after 0.112 waits one run before binding; ledgers older than the area tasks fix never send an area's tasks key until the file is edited
 
+## M7 Proof and performance (HARD STOP at M7.1)
+Started: 2026-11-29 10:00 EST  Stopped: 2026-11-29 13:05 EST  Budget: 9 h (7 h plan + 2 h M7.0; tripwire 13.5 h)  Spent: 3.1 h
+| Unit | Commit | Note |
+| --- | --- | --- |
+| M7.0 | bf08b788 | E1: defer agent lifecycle files until first contact, regenerate only missing; fresh_join_startup enabled; held-transfer genesis usability tests; docs updated |
+| M7.1 | 1bd32f59 | real-B2 budget harness (plain + crypt), remote call/download accounting in attempts.detail, joined Discover + immediate last_check flush (receiver during 200 MB: 3.1 s -> 159/164 ms), short-slot polling, single-object copyfile, NoCheckDest, cached ledger statements; 12/13 Design 7 rows pass; HARD STOP on small-edit < 1.5 s due to B2 storage-pod upload latency |
+Gate: not run yet (stopped at M7.1 hard stop before M7.2, M7.3, M7.4). Per-unit checks passed: cargo test --test sync_engine (101/101 after M7.0), cargo test --release -p brain-sync, never_blocks (10/10), clippy --workspace --all-targets -D warnings clean, real-B2 prefix purge verified (0 leftover objects/versions).
+Measured on real B2 (2026-11-29, rclone v1.76.0, uplink 159.9 Mbps plain / 119.7 Mbps crypt, 6-file batch download verified):
+| Budget | Plain | Crypt |
+| --- | ---: | ---: |
+| Warm no-change sync (< 1 s) | 245 ms | 248 ms |
+| Cold no-change sync (< 2.5 s) | 1,080 ms | 1,184 ms |
+| Small edit, debounce to durable (< 1.5 s) | 3,247 ms (MISS) | 3,686 ms (MISS) |
+| Idle poll (1 call, 0 dl) | 1 call, 0 dl | 1 call, 0 dl |
+| Mac A -> Mac B, both in use (< 15 s) | 5.68 s | 5.63 s |
+| Task command overhead (< 20 ms, 0 rclone) | +1.2 ms, 0 | +0.7 ms, 0 |
+| Agent/triage during 200 MB upload | Pass | Pass |
+| Receiver during 200 MB upload (< 3 s) | 159 ms | 164 ms |
+| Small edit during 1 GB upload (< 3 s) | 1,121 ms | 1,210 ms |
+| Peak runner RSS during 1 GB (< 150 MB) | 16.4 MiB (daemon 76.5) | 16.2 MiB (daemon 668.7) |
+| Runner idle CPU, 60 s (< 0.5%) | 0.15% | 0.28% |
+| Reconcile 10k unchanged (M2.8, < 100 ms) | 81 ms, 0 reads | same |
+| Small edit with 50k revs (M2.8, ~none) | 0.44 vs 0.42 ms | same |
+Contract changes: RemoteCounts, AttemptDetail (attempts.detail JSON), client::attempts added in brain-sync; Engine::take_remote_counts; Remote::take_counts (default empty).
+Hard stop and options for the owner:
+- Cause: 12/13 Design 7 rows pass on both plain and crypt. Small edit (debounce to durable < 1.5 s) missed (3,247 ms plain, 3,686 ms crypt) due to bimodal B2 storage-pod b2_upload_file latency (~150-350 ms on fast pods vs ~800-1,100 ms on slow pods) across the protocol's 3 sequential puts (blob -> segment -> head). Bare RcloneDaemon micro-benchmark on the same day measured P = 3,101 ms plain (995+1111+993) and 2,248 ms crypt, while fast-pod edits during the 1 GB upload completed in 1,121 ms plain / 1,210 ms crypt (samples down to 489 ms).
+- Option A (recommended): Accept a recorded B2 pod-latency exception for this row (relax the B2 harness assertion to e.g. 5 s while keeping the local-daemon publish budget tight), then resume M7.2, M7.3, and M7.4.
+- Option B: Authorize a design change to cut 3 sequential puts to 2 (e.g. inline tiny blobs in segments) or change transport strategy, then re-measure M7.1 before M7.2-M7.4.
+- Option C: Drop the wall-clock assertion on B2 for this row (record B2 numbers only) and assert publish latency on local daemon only, then resume M7.2-M7.4.
+Remaining in M7: resolve hard stop, M7.2 (docs rewrite), M7.3 (cut-over runbook + Downloads PDF), pre-review full gate, M7.4 (final branch review + fix round + post-fix gate + soak + scale).
+
 ## Backlog
+- OWNER DECISION NEEDED (HARD STOP, M7.1): Small edit end-of-debounce to durable (< 1.5 s) missed on real B2 (3,247 ms plain, 3,686 ms crypt) due to bimodal B2 storage-pod latency across 3 sequential puts (blob -> segment -> head); choose Option A (accept B2 exception / relax B2 threshold), Option B (authorize design change such as inlining tiny blobs in segments), or Option C (assert publish latency on local daemon only) before resuming M7.2-M7.4.
+- OWNER DECISION NEEDED (M7.1): Configure a B2 bucket lifecycle rule on `<b2_path>/<v2_path>/heads/` (`daysFromUploadingToHiding: null`, `daysFromHidingToDeleting: 1`) to prune superseded `heads/<stream>.json` versions; bucket settings were left untouched.
 - Rolling back before the second Mac upgrades makes an old-Brain Mac download the store, since the C21 exclude is local (found in M6 review)
 - A 0.112+ Mac pinned to protocol 1 is not blocked by the raised minimum and can diverge from a v2 Mac (found in M6 review)
 - A join during genesis re-uploads, and both Macs can run genesis if B starts before format.json exists (found in M6 review)
