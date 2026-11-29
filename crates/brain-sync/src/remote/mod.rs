@@ -6,6 +6,33 @@ pub mod daemon;
 use std::fmt;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
+/// Cumulative remote operations started through a [`Remote`].
+///
+/// Local daemon queries (`job/status`, `core/stats`, `job/list`, `job/stop`)
+/// are not counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteCounts {
+    /// Remote calls started: lists, stats, deletes, uploads, downloads, and
+    /// server-side copies.
+    pub calls: u64,
+    /// Remote object downloads started.
+    pub downloads: u64,
+}
+
+impl RemoteCounts {
+    /// How many calls and downloads happened since `before`.
+    #[must_use]
+    pub const fn since(self, before: Self) -> Self {
+        Self {
+            calls: self.calls.saturating_sub(before.calls),
+            downloads: self.downloads.saturating_sub(before.downloads),
+        }
+    }
+}
+
 /// One object on the remote. `key` is relative to the v2 root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteEntry {
@@ -97,6 +124,11 @@ pub trait Remote: Send {
     /// Changes when the transport lost its jobs, for example after a daemon
     /// restart.
     fn generation(&self) -> Result<String, RemoteError>;
+
+    /// Cumulative remote calls and downloads started through this transport.
+    fn remote_counts(&self) -> RemoteCounts {
+        RemoteCounts::default()
+    }
 
     /// Starts listing every file of the legacy tree, recursively, with its
     /// SHA-1 where the backend has one, keyed by its path relative to the

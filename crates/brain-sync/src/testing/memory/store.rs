@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use super::Counts;
 use super::legacy::{self, Legacy};
-use crate::remote::{JobId, JobState, PutMode, RemoteEntry, RemoteError};
+use crate::remote::{JobId, JobState, PutMode, RemoteCounts, RemoteEntry, RemoteError};
 
 #[derive(Debug, Default)]
 pub(super) struct Store {
@@ -24,6 +24,7 @@ pub(super) struct Store {
     /// Key prefixes whose next get delivers spoiled bytes, one per entry.
     pub(super) corrupting: Vec<String>,
     pub(super) counts: Counts,
+    pub(super) remote_counts: RemoteCounts,
     pub(super) generation: u64,
     /// The legacy tree beside the store (M6.2), by its own keys.
     pub(super) legacy: BTreeMap<String, Legacy>,

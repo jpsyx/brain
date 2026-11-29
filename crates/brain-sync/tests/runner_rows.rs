@@ -266,11 +266,22 @@ fn a_served_request_keeps_the_counts_of_its_own_pass() {
     space.write("a.md", "served\n");
     let id = space.enqueue(RequestKind::Sync, &RequestArgs::default());
     space.wait_done(id);
-    let passes = space.attempts().len();
+    let passes = space
+        .attempts()
+        .iter()
+        .filter(|attempt| attempt.phase == "pass")
+        .count();
 
     // A later pass that publishes nothing overwrites `last_pass`.
     running.hint(&["missing.md"]);
-    wait_until(|| space.attempts().len() > passes);
+    wait_until(|| {
+        space
+            .attempts()
+            .iter()
+            .filter(|attempt| attempt.phase == "pass")
+            .count()
+            > passes
+    });
 
     let later = client::status(space.state()).unwrap().last_pass.unwrap();
     assert_eq!(later.published, 0);

@@ -26,8 +26,10 @@ pub(crate) const BATCH_BLOBS: usize = 500;
 /// ...and at most this many bytes, unless its one blob is bigger.
 pub(crate) const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 
-const FIRST_INTERVAL: Duration = Duration::from_millis(50);
-const MAX_INTERVAL: Duration = Duration::from_secs(1);
+const FIRST_SHORT_INTERVAL: Duration = Duration::from_millis(25);
+const MAX_SHORT_INTERVAL: Duration = Duration::from_millis(100);
+const FIRST_LARGE_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_LARGE_INTERVAL: Duration = Duration::from_secs(1);
 const FIRST_RETRY_MS: i64 = 1_000;
 const MAX_RETRY_MS: i64 = 60_000;
 
@@ -207,7 +209,7 @@ impl Transfers {
             Ok(JobState::Running { bytes, total }) => {
                 running.bytes = bytes;
                 running.total = total.or(running.total);
-                running.interval = next_interval(running.interval);
+                running.interval = next_interval(slot, running.interval);
                 running.next_poll = now + running.interval;
                 Poll::Running
             }
@@ -303,11 +305,25 @@ impl Transfers {
 }
 
 /// How long to wait after a poll that found the job running.
-fn next_interval(previous: Duration) -> Duration {
+///
+/// Control and small slots carry short jobs (tens of milliseconds to a couple
+/// of seconds), so capping their poll interval at 100 ms avoids adding
+/// hundreds of milliseconds of overshoot after a job finishes. Large slots and
+/// legacy listings back off to 1 s so long transfers do not accumulate daemon
+/// job entries.
+fn next_interval(slot: Slot, previous: Duration) -> Duration {
+    let (first, max) = match slot {
+        Slot::ControlUp | Slot::ControlDown | Slot::SmallUp | Slot::SmallDown => {
+            (FIRST_SHORT_INTERVAL, MAX_SHORT_INTERVAL)
+        }
+        Slot::LargeUp | Slot::LargeDown | Slot::Listing => {
+            (FIRST_LARGE_INTERVAL, MAX_LARGE_INTERVAL)
+        }
+    };
     if previous.is_zero() {
-        FIRST_INTERVAL
+        first
     } else {
-        (previous * 2).min(MAX_INTERVAL)
+        (previous * 2).min(max)
     }
 }
 
@@ -342,6 +358,35 @@ mod tests {
             vec![1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]
         );
         assert_eq!(retry_delay_ms(u32::MAX), 60_000);
+    }
+
+    #[test]
+    fn short_slots_cap_poll_interval_at_100_ms_while_large_slots_back_off_to_1_s() {
+        let step = |slot: Slot, n: usize| {
+            let mut interval = Duration::ZERO;
+            let mut out = Vec::new();
+            for _ in 0..n {
+                interval = next_interval(slot, interval);
+                out.push(interval.as_millis());
+            }
+            out
+        };
+        assert_eq!(step(Slot::ControlUp, 5), vec![25, 50, 100, 100, 100]);
+        assert_eq!(step(Slot::SmallUp, 5), vec![25, 50, 100, 100, 100]);
+        assert_eq!(step(Slot::ControlDown, 5), vec![25, 50, 100, 100, 100]);
+        assert_eq!(step(Slot::SmallDown, 5), vec![25, 50, 100, 100, 100]);
+        assert_eq!(
+            step(Slot::LargeUp, 7),
+            vec![50, 100, 200, 400, 800, 1_000, 1_000]
+        );
+        assert_eq!(
+            step(Slot::LargeDown, 7),
+            vec![50, 100, 200, 400, 800, 1_000, 1_000]
+        );
+        assert_eq!(
+            step(Slot::Listing, 7),
+            vec![50, 100, 200, 400, 800, 1_000, 1_000]
+        );
     }
 
     #[test]

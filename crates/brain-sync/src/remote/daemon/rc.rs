@@ -28,9 +28,10 @@ pub fn immutable() -> Value {
 }
 
 /// Without `IgnoreTimes` a copy skips a destination of the same size and time,
-/// even when its bytes differ.
+/// even when its bytes differ. `NoCheckDest` skips the extra destination stat
+/// round-trip before an unconditional overwrite or download.
 pub fn always() -> Value {
-    serde_json::json!({"IgnoreTimes": true})
+    serde_json::json!({"IgnoreTimes": true, "NoCheckDest": true})
 }
 
 /// The `opt` of `operations/list` and `operations/stat`.

@@ -208,7 +208,7 @@ fn requests_made_during_a_pass_coalesce() {
     }
     let passes = space.attempts()[before..]
         .iter()
-        .filter(|attempt| attempt.outcome.as_deref() == Some("done"))
+        .filter(|attempt| attempt.phase == "pass" && attempt.outcome.as_deref() == Some("done"))
         .count();
     assert!(passes <= 2, "{passes} passes served six requests");
     let done = |id: client::RequestId| space.board().request(id.0).unwrap().unwrap().done;
@@ -239,6 +239,95 @@ fn an_idle_poll_is_one_list_call_and_no_download() {
     assert_eq!(after.lists - before.lists, 1, "{before:?} then {after:?}");
     assert_eq!(after.gets, before.gets);
     assert_eq!(after.puts, before.puts);
+    let polls: Vec<_> = client::attempts(space.state())
+        .unwrap()
+        .into_iter()
+        .filter(|attempt| attempt.phase == "poll" && attempt.outcome.as_deref() == Some("done"))
+        .collect();
+    let poll = polls.last().expect("a recorded idle poll attempt");
+    let detail = poll.detail_counts().expect("attempt detail JSON");
+    assert_eq!(detail.calls, 1, "{detail:?}");
+    assert_eq!(detail.downloads, 0, "{detail:?}");
+    assert_eq!(detail.discovered, 0, "{detail:?}");
+    stop_runner(space.state(), LIVENESS).unwrap();
+    assert_eq!(running.join().unwrap(), ExitReason::Stopped);
+}
+
+#[test]
+fn a_joined_small_edit_during_a_held_upload_records_a_publish_attempt() {
+    let remote = MemoryRemote::new();
+    let mut space = Space::new();
+    space.config.large_threshold = 32;
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+
+    let large_body = "x".repeat(64);
+    let held_key = object_key(&large_body);
+    remote.hold(&held_key);
+    space.write("large.bin", &large_body);
+    let _large = space.enqueue(RequestKind::Publish, &publish());
+    wait_until(|| !space.board().transfers().unwrap().is_empty());
+
+    let before = client::attempts(space.state()).unwrap().len();
+    space.write("small.md", "small-edit\n");
+    running.hint(&["small.md"]);
+
+    wait_until(|| {
+        client::attempts(space.state())
+            .unwrap()
+            .into_iter()
+            .skip(before)
+            .any(|attempt| {
+                attempt.phase == "publish"
+                    && attempt.outcome.as_deref() == Some("done")
+                    && attempt
+                        .detail_counts()
+                        .is_some_and(|detail| detail.published >= 1)
+            })
+    });
+    assert!(
+        remote.object(&object_key("small-edit\n")).is_some(),
+        "the small edit published while the held upload stayed in flight"
+    );
+    remote.release(&held_key);
+    stop_runner(space.state(), LIVENESS).unwrap();
+    assert_eq!(running.join().unwrap(), ExitReason::Stopped);
+}
+
+#[test]
+fn a_discover_request_runs_during_a_held_upload() {
+    let remote = MemoryRemote::new();
+    let mut space = Space::new();
+    space.config.large_threshold = 32;
+    let mut other = Replica::new(Box::new(remote.clone()), workspace(4), "hw-other");
+    let _lease = hold_open(space.state()).unwrap();
+    let running = space.start(&remote);
+    space.wait_settled();
+    other.sync();
+
+    let large_body = "x".repeat(64);
+    let held_key = object_key(&large_body);
+    remote.hold(&held_key);
+    space.write("large.bin", &large_body);
+    let _large = space.enqueue(RequestKind::Publish, &publish());
+    wait_until(|| !space.board().transfers().unwrap().is_empty());
+
+    let checked_before = client::status(space.state()).unwrap().last_check_ms;
+    other.write("incoming.md", "arrived during upload\n", T0 + 10_000);
+    other.sync();
+    let _discover = space.enqueue(RequestKind::Discover, &RequestArgs::default());
+
+    wait_until(|| {
+        client::status(space.state()).unwrap().last_check_ms != checked_before
+            && std::fs::read_to_string(space.path("incoming.md")).ok().as_deref()
+                == Some("arrived during upload\n")
+    });
+    assert!(
+        !space.board().transfers().unwrap().is_empty(),
+        "the large upload is still held in flight"
+    );
+    remote.release(&held_key);
     stop_runner(space.state(), LIVENESS).unwrap();
     assert_eq!(running.join().unwrap(), ExitReason::Stopped);
 }

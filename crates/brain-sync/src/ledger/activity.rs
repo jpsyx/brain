@@ -64,11 +64,10 @@ impl Board {
 
     /// The frontends whose last heartbeat is at `since` or later.
     pub fn live_frontends(&self, since: i64) -> anyhow::Result<usize> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM frontends WHERE heartbeat >= ?1",
-            [since],
-            |row| row.get(0),
-        )?;
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM frontends WHERE heartbeat >= ?1")?;
+        let count: i64 = statement.query_row([since], |row| row.get(0))?;
         Ok(usize::try_from(count)?)
     }
 }

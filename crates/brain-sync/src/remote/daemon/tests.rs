@@ -166,3 +166,60 @@ fn starting_over_a_live_socket_quits_the_old_daemon() {
         Ok(serde_json::json!({}))
     );
 }
+
+#[test]
+fn remote_counts_tracks_remote_calls_and_downloads_not_local_queries() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let Some(spec) = spec(dir.path(), Vec::new()) else {
+        return;
+    };
+    fs::create_dir_all(&spec.fs).expect("remote dir");
+    let daemon = RcloneDaemon::start(spec).expect("start");
+    assert_eq!(daemon.remote_counts(), crate::remote::RemoteCounts::default());
+
+    let _ = daemon.generation().expect("generation");
+    assert_eq!(
+        daemon.remote_counts(),
+        crate::remote::RemoteCounts::default(),
+        "local daemon queries do not count as remote calls"
+    );
+
+    let _ = daemon.list("heads").expect("list");
+    assert_eq!(
+        daemon.remote_counts(),
+        crate::remote::RemoteCounts {
+            calls: 1,
+            downloads: 0,
+        }
+    );
+
+    let src = dir.path().join("src.txt");
+    fs::write(&src, b"hello").expect("write");
+    let job = daemon
+        .start_put(&src, "notes/hello.txt", PutMode::Overwrite)
+        .expect("put");
+    while matches!(daemon.job(job).expect("job"), JobState::Running { .. }) {
+        thread::sleep(POLL);
+    }
+    assert_eq!(
+        daemon.remote_counts(),
+        crate::remote::RemoteCounts {
+            calls: 2,
+            downloads: 0,
+        },
+        "job polls do not count as remote calls"
+    );
+
+    let dest = dir.path().join("got.txt");
+    let job = daemon.start_get("notes/hello.txt", &dest).expect("get");
+    while matches!(daemon.job(job).expect("job"), JobState::Running { .. }) {
+        thread::sleep(POLL);
+    }
+    assert_eq!(
+        daemon.remote_counts(),
+        crate::remote::RemoteCounts {
+            calls: 3,
+            downloads: 1,
+        }
+    );
+}

@@ -11,14 +11,51 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 
 use super::activity::{status_values, transfers};
 use super::leases::read_leases;
 use super::pending::{PendingRow, read_pending};
+use super::requests::{AttemptRow, read_attempts_from};
 use super::sql::unsigned;
 use super::{Board, FILE, get_meta};
 use crate::engine::TransferProgress;
-use crate::runner::RunnerInfo;
+use crate::remote::RemoteCounts;
+use crate::runner::{PassCounts, RunnerInfo};
+
+/// What one finished pass, poll, or mid-pass publish did on the remote
+/// (M7.1), stored as JSON in `attempts.detail`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AttemptDetail {
+    /// Remote calls started through the transport during this attempt.
+    pub calls: u64,
+    /// Remote object downloads started during this attempt.
+    pub downloads: u64,
+    /// Local revisions captured during this attempt.
+    pub captured: usize,
+    /// Revisions made durable on the remote during this attempt.
+    pub published: usize,
+    /// Remote revisions inserted during this attempt.
+    pub discovered: usize,
+    /// Paths installed or removed during this attempt.
+    pub applied: usize,
+}
+
+impl AttemptDetail {
+    /// Combines remote call counts with what the pass's steps did.
+    #[must_use]
+    pub const fn from_pass(remote: RemoteCounts, counts: PassCounts) -> Self {
+        Self {
+            calls: remote.calls,
+            downloads: remote.downloads,
+            captured: counts.captured,
+            published: counts.published,
+            discovered: counts.discovered,
+            applied: counts.applied,
+        }
+    }
+}
 
 /// The `status` keys the runner writes.
 pub(crate) mod key {
@@ -171,6 +208,26 @@ pub fn read_only(state_dir: &Path, runner: Option<RunnerInfo>) -> anyhow::Result
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
     read(&conn, runner)
+}
+
+/// Reads the kept `attempts` rows of the ledger in `state_dir` through a
+/// read-only connection, oldest first. A missing ledger or older schema
+/// returns an empty list; nothing is created.
+pub fn read_attempts(state_dir: &Path) -> anyhow::Result<Vec<AttemptRow>> {
+    let path = state_dir.join(FILE);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let tx = conn.unchecked_transaction()?;
+    if !tables(&tx)?.contains("attempts") {
+        return Ok(Vec::new());
+    }
+    read_attempts_from(&tx)
 }
 
 /// Reads the status in one read transaction. Tables an older schema lacks

@@ -27,6 +27,9 @@ impl Loop<'_> {
             .record_attempt(started, wall, phase, FAILED, Some(error))?;
         self.polling = false;
         self.start_poll = false;
+        self.pending_discover = false;
+        self.poll_started = None;
+        self.poll_counts = super::pass::PassCounts::default();
         self.discovered = 0;
         // Stepping resumes at the retry time while the pass's work waits or
         // transfers may still run. A failed poll with neither leaves the
@@ -50,6 +53,9 @@ impl Loop<'_> {
         self.feed(ScheduleEvent::PollFailed { now, jitter });
         self.polling = false;
         self.start_poll = false;
+        self.pending_discover = false;
+        self.poll_started = None;
+        self.poll_counts = super::pass::PassCounts::default();
         self.discovered = 0;
         match self.pass.as_mut() {
             Some(pass) => pass.discover_error = Some(error.to_owned()),

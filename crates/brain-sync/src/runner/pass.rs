@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{RequestArgs, RequestKind};
 use crate::engine::{Capture, StepReport, Work};
+use crate::remote::RemoteCounts;
 
 /// What one pass did (M5.2): stored as `status.last_pass` when it ends, so
 /// `brain sync` can say what its request did.
@@ -86,6 +87,12 @@ pub(super) struct Pass {
     pub covers: Vec<i64>,
     /// When it started, ms since the epoch.
     pub started_ms: i64,
+    /// Remote call counts when the pass started (M7.1).
+    pub remote_before: RemoteCounts,
+    /// When a capture joined this pass while transfers were in flight: its
+    /// capture start timestamp, remote counts before that step, and revisions
+    /// captured (M7.1). Cleared once its head put finishes.
+    pub joined_publish: Option<(i64, RemoteCounts, usize)>,
     /// The error of its last discover cycle, while no later one completed
     /// (M5.2): the requests that asked for a discover fail with it.
     pub discover_error: Option<String>,
@@ -95,13 +102,24 @@ pub(super) struct Pass {
     first: bool,
     /// Work that joined the running pass: the next step's capture.
     joined: Option<Capture>,
+    /// A discover request that joined the running pass (e.g. receiver
+    /// freshness during a large upload).
+    joined_discover: bool,
 }
 
 impl Pass {
-    pub fn start(reconcile: bool, asks: Asks, covers: Vec<i64>, started_ms: i64) -> Self {
+    pub fn start(
+        reconcile: bool,
+        asks: Asks,
+        covers: Vec<i64>,
+        started_ms: i64,
+        remote_before: RemoteCounts,
+    ) -> Self {
         Self {
             covers,
             started_ms,
+            remote_before,
+            joined_publish: None,
             discover_error: None,
             counts: PassCounts::default(),
             work: Work {
@@ -117,6 +135,7 @@ impl Pass {
             },
             first: true,
             joined: None,
+            joined_discover: false,
         }
     }
 
@@ -130,6 +149,13 @@ impl Pass {
         } else {
             Capture::Hints
         });
+    }
+
+    /// A discover request arrived while this pass runs: start a discover
+    /// cycle on the next step so callers such as the receiver do not wait
+    /// for a long transfer or for the next scheduled poll.
+    pub fn join_discover(&mut self) {
+        self.joined_discover = true;
     }
 
     /// True until the pass's first step ran: its capture.
@@ -146,7 +172,7 @@ impl Pass {
         }
         Work {
             capture: self.joined.take().unwrap_or(Capture::Hints),
-            discover: false,
+            discover: std::mem::take(&mut self.joined_discover),
             ..self.work
         }
     }
@@ -225,7 +251,7 @@ mod tests {
     #[test]
     fn a_pass_asks_once_then_follows_hints() {
         let asks = Asks::of(RequestKind::Sync, &RequestArgs::default());
-        let mut pass = Pass::start(false, asks, vec![1], 0);
+        let mut pass = Pass::start(false, asks, vec![1], 0, RemoteCounts::default());
         assert!(pass.capturing());
         let first = pass.next_work();
         assert_eq!(first.capture, Capture::Reconcile);
@@ -239,20 +265,31 @@ mod tests {
         assert_eq!(between.capture, Capture::Hints, "the engine's own hints");
         assert!(between.discover && between.publish && between.materialize);
 
-        let hinted = Pass::start(false, Asks::default(), Vec::new(), 0).next_work();
+        let hinted =
+            Pass::start(false, Asks::default(), Vec::new(), 0, RemoteCounts::default()).next_work();
         assert_eq!(hinted.capture, Capture::Hints);
         assert!(!hinted.discover);
     }
 
     #[test]
     fn a_reconcile_that_joins_a_pass_runs_on_its_next_step_once() {
-        let mut pass = Pass::start(false, Asks::default(), vec![7], 0);
+        let mut pass = Pass::start(false, Asks::default(), vec![7], 0, RemoteCounts::default());
         pass.next_work();
         pass.join(false);
         pass.join(true);
         pass.join(false);
         assert_eq!(pass.next_work().capture, Capture::Reconcile);
         assert_eq!(pass.next_work().capture, Capture::Hints);
+        assert_eq!(pass.covers, vec![7]);
+    }
+
+    #[test]
+    fn a_discover_that_joins_a_pass_runs_on_its_next_step_once() {
+        let mut pass = Pass::start(false, Asks::default(), vec![7], 0, RemoteCounts::default());
+        assert!(!pass.next_work().discover);
+        pass.join_discover();
+        assert!(pass.next_work().discover);
+        assert!(!pass.next_work().discover);
         assert_eq!(pass.covers, vec![7]);
     }
 }

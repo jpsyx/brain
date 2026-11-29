@@ -51,11 +51,18 @@ export RCLONE_LOCAL_NO_CLONE=true
 exec "$REAL_RCLONE" "$@"
 "#;
 
+enum Backend {
+    Local {
+        remote: PathBuf,
+        shims: PathBuf,
+        real_rclone: PathBuf,
+    },
+    B2(Box<super::b2::backend::B2Backend>),
+}
+
 pub struct World {
     dir: tempfile::TempDir,
-    remote: PathBuf,
-    shims: PathBuf,
-    real_rclone: PathBuf,
+    backend: Backend,
     /// Every Mac's state directory, so `Drop` can stop its runner.
     states: RefCell<Vec<PathBuf>>,
     /// Released last, once every runner has stopped.
@@ -86,6 +93,21 @@ impl World {
         Self::build(|| tempfile::tempdir_in(parent), &shim)
     }
 
+    /// A world backed by real Backblaze B2 under `sync-engine-tests/<run uuid>`
+    /// (plan unit M7.1), with no rclone shim. Returns `None` with a note when
+    /// `.env` or `rclone` is missing. Purges the run prefix on drop.
+    pub fn b2(crypt: bool) -> Option<Self> {
+        let dir = tempfile::tempdir().expect("a world directory");
+        let backend = super::b2::backend::B2Backend::new(dir.path(), crypt)?;
+        let turn = super::load::Turn::take();
+        Some(Self {
+            dir,
+            backend: Backend::B2(Box::new(backend)),
+            states: RefCell::new(Vec::new()),
+            _turn: turn,
+        })
+    }
+
     fn build(
         dir: impl FnOnce() -> std::io::Result<tempfile::TempDir>,
         shim_text: &str,
@@ -107,9 +129,11 @@ impl World {
             .expect("an executable shim");
         Some(Self {
             dir,
-            remote,
-            shims,
-            real_rclone,
+            backend: Backend::Local {
+                remote,
+                shims,
+                real_rclone,
+            },
             states: RefCell::new(Vec::new()),
             _turn: turn,
         })
@@ -128,12 +152,15 @@ impl World {
 
     /// The directory the `BRAIN` remote is an alias for.
     pub fn remote(&self) -> PathBuf {
-        self.remote.clone()
+        match &self.backend {
+            Backend::Local { remote, .. } => remote.clone(),
+            Backend::B2(_) => panic!("World::remote() is only for local worlds"),
+        }
     }
 
     /// The remote directory holding the v2 store.
     pub fn store(&self) -> PathBuf {
-        self.remote.join(BUCKET).join("brain-sync-v2")
+        self.remote().join(BUCKET).join("brain-sync-v2")
     }
 
     /// A Mac with a registry whose `sync` block is bound to protocol 2, a
@@ -200,9 +227,8 @@ impl World {
             std::fs::write(tasks.join(file), text).expect("a task store file");
         }
         let mut env = serde_json::Map::new();
-        env.insert(
-            "sync".to_owned(),
-            serde_json::json!({
+        let sync_value = match &self.backend {
+            Backend::Local { .. } => serde_json::json!({
                 "enabled": true,
                 "b2_bucket": BUCKET,
                 "b2_path": "",
@@ -211,7 +237,9 @@ impl World {
                 "protocol": 2,
                 "debounce_ms": 200,
             }),
-        );
+            Backend::B2(b2) => b2.sync_json(),
+        };
+        env.insert("sync".to_owned(), sync_value);
         RegistryStore::from_path(mac.config.join("brain/env.json"))
             .replace(&MachineRegistry {
                 schema_version: REGISTRY_SCHEMA_VERSION,
@@ -276,17 +304,25 @@ impl World {
     /// The environment every process run as `mac` gets, on top of the
     /// test's own minus [`UNSET`].
     pub fn environment(&self, mac: &Mac) -> Vec<(&'static str, OsString)> {
-        let mut path = self.shims.clone().into_os_string();
-        path.push(":");
-        path.push(std::env::var_os("PATH").unwrap_or_default());
-        vec![
+        let mut vars = vec![
             ("HOME", mac.home.clone().into_os_string()),
             ("XDG_CONFIG_HOME", mac.config.clone().into_os_string()),
             ("NO_COLOR", "1".into()),
-            ("REMOTE_ROOT", self.remote.clone().into_os_string()),
-            ("REAL_RCLONE", self.real_rclone.clone().into_os_string()),
-            ("PATH", path),
-        ]
+        ];
+        if let Backend::Local {
+            remote,
+            shims,
+            real_rclone,
+        } = &self.backend
+        {
+            let mut path = shims.clone().into_os_string();
+            path.push(":");
+            path.push(std::env::var_os("PATH").unwrap_or_default());
+            vars.push(("REMOTE_ROOT", remote.clone().into_os_string()));
+            vars.push(("REAL_RCLONE", real_rclone.clone().into_os_string()));
+            vars.push(("PATH", path));
+        }
+        vars
     }
 
     /// Waits until `done`, or panics after 30 s naming `what` and listing
@@ -297,7 +333,10 @@ impl World {
 
     /// [`Self::wait_until`] with a longer limit, for work a throttle slows.
     pub fn wait_until_within(&self, what: &str, limit: Duration, done: impl FnMut() -> bool) {
-        wait(what, limit, done, || listing(&self.remote).join("\n"));
+        wait(what, limit, done, || match &self.backend {
+            Backend::Local { remote, .. } => listing(remote).join("\n"),
+            Backend::B2(_) => "B2 remote (redacted)".to_owned(),
+        });
     }
 }
 
@@ -329,6 +368,22 @@ impl Drop for World {
         for state in self.states.borrow().iter() {
             if let Err(error) = brain_sync::client::stop_runner(state, Duration::from_secs(10)) {
                 eprintln!("stopping the runner of {}: {error:#}", state.display());
+            }
+        }
+        if let Backend::B2(b2) = &self.backend {
+            let outcome = b2.purge();
+            eprintln!(
+                "b2 world purge: {}",
+                outcome
+                    .as_ref()
+                    .map_or_else(|e| super::b2::backend::redact(e), |()| "clean".to_owned())
+            );
+            if let Err(error) = outcome {
+                assert!(
+                    std::thread::panicking(),
+                    "{}",
+                    super::b2::backend::redact(&error)
+                );
             }
         }
     }

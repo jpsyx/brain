@@ -8,6 +8,7 @@
 //! returns when a `Stop` request or the `stop` flag asks it to, or when the
 //! scheduler says it has been idle with no frontend for `idle_exit`.
 
+mod attempts;
 mod election;
 mod failure;
 pub(crate) mod pass;

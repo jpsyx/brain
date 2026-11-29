@@ -35,7 +35,7 @@ pub use conflicts::Conflict;
 pub use engine::{Capture, Engine, StepReport, TransferProgress, Work};
 pub use ledger::Ledger;
 pub use register::{Candidate, clamp_at, conflicted, winner};
-pub use remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
+pub use remote::{JobId, JobState, PutMode, Remote, RemoteCounts, RemoteEntry, RemoteError};
 pub use repair::RepairReport;
 
 pub use model::{

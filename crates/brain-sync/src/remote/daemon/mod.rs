@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
+use crate::remote::{JobId, JobState, PutMode, Remote, RemoteCounts, RemoteEntry, RemoteError};
 use socket::{prepare_socket_dir, socket_path};
 use spawn::command;
 
@@ -58,6 +58,10 @@ pub struct RcloneDaemon {
     legacy_fs: Option<String>,
     state_dir: PathBuf,
     lists: AtomicU64,
+    /// Cumulative remote calls started through this daemon (M7.1).
+    remote_calls: AtomicU64,
+    /// Cumulative remote downloads started through this daemon (M7.1).
+    remote_downloads: AtomicU64,
     /// Whether the v2 root has no hashes (crypt), asked once.
     hashless: OnceLock<bool>,
     verifier: verify::Verifier,
@@ -97,6 +101,8 @@ impl RcloneDaemon {
             legacy_fs: spec.legacy_fs,
             state_dir,
             lists: AtomicU64::new(0),
+            remote_calls: AtomicU64::new(0),
+            remote_downloads: AtomicU64::new(0),
             hashless: OnceLock::new(),
             verifier: verify::Verifier::default(),
         };
@@ -130,9 +136,19 @@ impl RcloneDaemon {
             .ok_or_else(|| RemoteError::Other(format!("{command}: no jobid in {reply}")))
     }
 
+    pub(super) fn count_call(&self) {
+        self.remote_calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn count_download(&self, count: u64) {
+        self.remote_calls.fetch_add(1, Ordering::Relaxed);
+        self.remote_downloads.fetch_add(count, Ordering::Relaxed);
+    }
+
     /// Starts copying `key` to the local file `dest`.
     fn start_get_into(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError> {
         let (dir, name) = split(dest)?;
+        self.count_download(1);
         self.start_job(
             "operations/copyfile",
             json!({"srcFs": self.fs, "srcRemote": key, "dstFs": dir, "dstRemote": name, "_config": rc::always()}),
@@ -216,6 +232,7 @@ fn utf8(path: &Path) -> Result<&str, RemoteError> {
 
 impl Remote for RcloneDaemon {
     fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, RemoteError> {
+        self.count_call();
         let body =
             json!({"fs": self.fs, "remote": prefix.trim_end_matches('/'), "opt": rc::list_opt()});
         let reply = match self.call("operations/list", &body) {
@@ -234,6 +251,7 @@ impl Remote for RcloneDaemon {
     }
 
     fn stat(&self, key: &str) -> Result<Option<RemoteEntry>, RemoteError> {
+        self.count_call();
         let body = json!({"fs": self.fs, "remote": key, "opt": rc::list_opt()});
         let reply = self.rc_raw("operations/stat", &body)?;
         match reply.get("item") {
@@ -243,6 +261,7 @@ impl Remote for RcloneDaemon {
     }
 
     fn delete(&self, key: &str) -> Result<(), RemoteError> {
+        self.count_call();
         match self.rc_raw(
             "operations/deletefile",
             &json!({"fs": self.fs, "remote": key}),
@@ -258,6 +277,7 @@ impl Remote for RcloneDaemon {
             PutMode::Immutable => (rc::immutable(), self.hashless()?),
             PutMode::Overwrite => (rc::always(), false),
         };
+        self.count_call();
         let job = self.start_job(
             "operations/copyfile",
             json!({"srcFs": dir, "srcRemote": name, "dstFs": self.fs, "dstRemote": key, "_config": config}),
@@ -278,7 +298,27 @@ impl Remote for RcloneDaemon {
         if names.is_empty() {
             return self.start_job("rc/noop", json!({}));
         }
+        // A single object reuses the cached root backend (`self.fs`) via
+        // `operations/copyfile` instead of opening a second backend at
+        // `self.fs/objects` through `sync/copy`. Objects are content-addressed
+        // by SHA-256, so no hashless verification is needed.
+        if let [name] = names {
+            let src = staging_objects.join(name);
+            let (dir, file) = split(&src)?;
+            self.count_call();
+            return self.start_job(
+                "operations/copyfile",
+                json!({
+                    "srcFs": dir,
+                    "srcRemote": file,
+                    "dstFs": self.fs,
+                    "dstRemote": format!("objects/{name}"),
+                    "_config": rc::immutable(),
+                }),
+            );
+        }
         let src = utf8(staging_objects)?;
+        self.count_call();
         self.copy_listed(src, &self.sub_fs("objects"), names, &rc::immutable())
     }
 
@@ -291,6 +331,7 @@ impl Remote for RcloneDaemon {
             return self.start_job("rc/noop", json!({}));
         }
         let into = utf8(dest)?;
+        self.count_download(names.len() as u64);
         self.copy_listed(&self.sub_fs("objects"), into, names, &json!({}))
     }
 
@@ -316,6 +357,13 @@ impl Remote for RcloneDaemon {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| RemoteError::Other(format!("job/list: no executeId in {reply}")))
+    }
+
+    fn remote_counts(&self) -> RemoteCounts {
+        RemoteCounts {
+            calls: self.remote_calls.load(Ordering::Relaxed),
+            downloads: self.remote_downloads.load(Ordering::Relaxed),
+        }
     }
 
     fn start_list_legacy(&self) -> Result<JobId, RemoteError> {

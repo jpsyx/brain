@@ -48,7 +48,7 @@ pub use outbox::OutboxRow;
 pub use pending::{PendingKind, PendingRow, Problems};
 pub use publish::{OwnSegment, Placement};
 pub use requests::{AttemptRow, Board, RequestRow};
-pub use status::{Phase, Status};
+pub use status::{AttemptDetail, Phase, Status};
 
 /// The database file inside the state directory.
 pub const FILE: &str = "ledger.db";

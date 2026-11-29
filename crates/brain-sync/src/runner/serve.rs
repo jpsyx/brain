@@ -8,7 +8,8 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::pass::{Asks, Pass, between_passes};
+use super::attempts::StepStart;
+use super::pass::{Asks, Pass, PassCounts, between_passes};
 use super::report::{Activity, Reporter, phase_of};
 use super::summary::Summary;
 use super::{ExitReason, RunOptions};
@@ -19,6 +20,7 @@ use crate::ledger::requests::DONE;
 use crate::ledger::status::key;
 use crate::ledger::{Board, Phase};
 use crate::model::RelPath;
+use crate::remote::RemoteCounts;
 use crate::scheduler::{ScheduleEvent, ScheduleState, schedule};
 use crate::testing::Crashed;
 
@@ -27,7 +29,7 @@ pub(super) const KEEP_DONE_MS: i64 = 24 * 60 * 60 * 1_000;
 /// A frontend whose heartbeat is older than this is dead.
 const FRONTEND_TTL_MS: i64 = 30_000;
 /// The longest sleep while a transfer is in flight.
-const IN_FLIGHT_TICK: Duration = Duration::from_millis(50);
+const IN_FLIGHT_TICK: Duration = Duration::from_millis(25);
 /// The largest jitter drawn; the scheduler caps it at a tenth of the interval.
 const JITTER_MS: u64 = 30_000;
 
@@ -49,6 +51,8 @@ pub(super) struct Loop<'a> {
     pub(super) polling: bool,
     /// Ask the engine for a discover cycle in the next step.
     pub(super) start_poll: bool,
+    /// A discover-asking request arrived while a pass was already running.
+    pub(super) pending_discover: bool,
     /// Revisions inserted since the last completed discover cycle.
     pub(super) discovered: usize,
     /// The last step did not settle.
@@ -67,6 +71,10 @@ pub(super) struct Loop<'a> {
     pub(super) rechecked: bool,
     /// When the leases were last checked (M5.8).
     pub(super) leases_checked: Option<Instant>,
+    /// Start timestamp and remote counts of a poll running outside a pass (M7.1).
+    pub(super) poll_started: Option<(i64, RemoteCounts)>,
+    /// Step counts accumulated by the current poll outside a pass (M7.1).
+    pub(super) poll_counts: PassCounts,
 }
 
 impl<'a> Loop<'a> {
@@ -83,6 +91,7 @@ impl<'a> Loop<'a> {
             pass: None,
             polling: false,
             start_poll: false,
+            pending_discover: false,
             discovered: 0,
             busy: false,
             in_flight: 0,
@@ -93,6 +102,8 @@ impl<'a> Loop<'a> {
             awaiting: Vec::new(),
             rechecked: false,
             leases_checked: None,
+            poll_started: None,
+            poll_counts: PassCounts::default(),
         }
     }
 
@@ -176,7 +187,12 @@ impl<'a> Loop<'a> {
             self.feed(ScheduleEvent::PassStarted { now, reconcile });
             if let Some(pass) = self.pass.as_mut() {
                 pass.join(reconcile);
+                if std::mem::take(&mut self.pending_discover) && !self.polling {
+                    pass.join_discover();
+                    self.polling = true;
+                }
             } else {
+                self.pending_discover = false;
                 let asks = self
                     .open
                     .values()
@@ -186,17 +202,36 @@ impl<'a> Loop<'a> {
                     engine.request_repair();
                 }
                 let covers = self.open.keys().copied().collect();
-                self.pass = Some(Pass::start(reconcile, asks, covers, SystemClock.now_ms()));
+                self.poll_started = None;
+                self.poll_counts = PassCounts::default();
+                self.pass = Some(Pass::start(
+                    reconcile,
+                    asks,
+                    covers,
+                    SystemClock.now_ms(),
+                    engine.remote_counts(),
+                ));
             }
+        } else if std::mem::take(&mut self.pending_discover)
+            && !self.polling
+            && let Some(pass) = self.pass.as_mut()
+        {
+            pass.join_discover();
+            self.polling = true;
         }
         if !self.polling && self.schedule.poll_due(now) {
             self.polling = true;
             self.start_poll = true;
+            if self.pass.is_none() {
+                self.poll_started = Some((SystemClock.now_ms(), engine.remote_counts()));
+                self.poll_counts = PassCounts::default();
+            }
         }
         Ok(())
     }
 
     fn step(&mut self, engine: &mut Engine) -> anyhow::Result<()> {
+        let was_first = self.pass.as_ref().is_some_and(Pass::capturing);
         let mut work = match self.pass.as_mut() {
             Some(pass) => {
                 if pass.capturing() {
@@ -209,8 +244,14 @@ impl<'a> Loop<'a> {
             None => between_passes(false),
         };
         work.discover |= std::mem::take(&mut self.start_poll);
+        let start = StepStart {
+            wall_ms: SystemClock.now_ms(),
+            remote: engine.remote_counts(),
+            was_first,
+        };
         match engine.step(&work) {
             Ok(report) => {
+                let remote_after = engine.remote_counts();
                 self.summary.note(&report);
                 // On a settled step, before the pass's requests are marked
                 // done, so a client that sees them done sees the new counts.
@@ -221,7 +262,7 @@ impl<'a> Loop<'a> {
                     report.settled,
                     SystemClock.now_ms(),
                 )?;
-                self.stepped(report)
+                self.stepped(report, start, remote_after)
             }
             Err(error) if error.chain().any(<dyn std::error::Error>::is::<Crashed>) => Err(error),
             Err(error) => {
@@ -233,12 +274,15 @@ impl<'a> Loop<'a> {
         }
     }
 
-    fn stepped(&mut self, report: StepReport) -> anyhow::Result<()> {
+    fn stepped(
+        &mut self,
+        report: StepReport,
+        start: StepStart,
+        remote_after: RemoteCounts,
+    ) -> anyhow::Result<()> {
         let now = self.now();
         let wall = SystemClock.now_ms();
-        if let Some(pass) = self.pass.as_mut() {
-            pass.counts.note(&report);
-        }
+        self.note_attempt_step(&report, start, remote_after, wall)?;
         self.reporter.recovered();
         self.in_flight = report.in_flight;
         self.reporter.transfers(report.transfers);
@@ -299,9 +343,10 @@ impl<'a> Loop<'a> {
             for id in &pass.covers {
                 self.open.remove(id);
             }
-            self.board
-                .record_attempt(pass.started_ms, wall, "pass", DONE, None)?;
+            self.record_pass_done(&pass, remote_after, wall)?;
             self.board.prune_requests(wall - KEEP_DONE_MS)?;
+        } else {
+            self.record_poll_done(remote_after, wall)?;
         }
         self.feed(ScheduleEvent::PassFinished { now });
         // Requests read during the pass joined its capture but are served

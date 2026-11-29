@@ -63,6 +63,9 @@ pub(super) struct Reporter {
     written_at: Option<Instant>,
     /// Something besides the phase changed since the last write.
     changed: bool,
+    /// `last_check` moved and must flush right away so a waiting receiver
+    /// freshness check sees it without waiting for `EVERY`.
+    urgent: bool,
     error: Option<String>,
     backoff_until: Option<i64>,
     last_check: Option<i64>,
@@ -78,6 +81,7 @@ impl Reporter {
             written_phase: None,
             written_at: None,
             changed: false,
+            urgent: false,
             error: None,
             backoff_until: None,
             last_check: None,
@@ -117,6 +121,7 @@ impl Reporter {
     pub fn checked(&mut self, at: i64) {
         self.last_check = Some(at);
         self.changed = true;
+        self.urgent = true;
     }
 
     pub fn published(&mut self, at: i64) {
@@ -153,7 +158,10 @@ impl Reporter {
         let due = self
             .written_at
             .is_none_or(|written| now.duration_since(written) >= EVERY);
-        if self.written_phase.as_ref() == Some(&self.phase) && !(self.changed && due) {
+        if self.written_phase.as_ref() == Some(&self.phase)
+            && !self.urgent
+            && !(self.changed && due)
+        {
             return Ok(());
         }
         let text = |value: Option<i64>| value.map(|ms| ms.to_string());
@@ -172,6 +180,7 @@ impl Reporter {
         self.written_phase = Some(self.phase.clone());
         self.written_at = Some(now);
         self.changed = false;
+        self.urgent = false;
         Ok(())
     }
 }
@@ -244,5 +253,24 @@ mod tests {
             }),
             Phase::Applying
         );
+    }
+
+    #[test]
+    fn checked_flushes_immediately_without_waiting_for_the_one_second_throttle() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let mut board = Board::open(dir.path()).expect("board");
+        let mut reporter = Reporter::new();
+        let t0 = Instant::now();
+        reporter.set_phase(Phase::Publishing);
+        reporter.flush(&mut board, t0, 1_000).expect("initial flush");
+
+        reporter.checked(1_050);
+        // Same phase, only 50 ms later (well within EVERY = 1 s): `last_check`
+        // must still flush immediately so a receiver freshness wait sees it.
+        reporter
+            .flush(&mut board, t0 + Duration::from_millis(50), 1_050)
+            .expect("flush after checked");
+        let values = board.status_values().expect("status");
+        assert_eq!(values.get(key::LAST_CHECK).map(String::as_str), Some("1050"));
     }
 }

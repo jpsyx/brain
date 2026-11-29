@@ -272,13 +272,14 @@ and closes, so no chunked decoding is needed.
 | `list` | `operations/list` | `fs`, `remote` the prefix, `opt: {filesOnly: true, showHash: true, hashTypes: ["sha1"]}`. One level. HTTP 404 `directory not found` is an empty list. Entries are sorted by key. |
 | `stat` | `operations/stat` | Same `opt`. `{"item": null}` is `None`. |
 | `delete` | `operations/deletefile` | HTTP 404 `object not found` is success |
-| `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. `Immutable` adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. `Overwrite` adds `_config: {IgnoreTimes: true}`. |
-| `start_put_objects` | `sync/copy` | `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, the immutable `_config`. With no names, an async `rc/noop` instead. |
-| `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination's directory (created by rclone), `_async: true`, `_config: {IgnoreTimes: true}` |
-| `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, the same list file as `start_put_objects`, `_async: true`. A listed name the remote lacks is skipped and the job still ends `Done` (checked on a local directory and a local crypt remote, rclone 1.76). With no names, an async `rc/noop` instead. (M2 review) |
+| `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. `Immutable` adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. `Overwrite` adds `_config: {IgnoreTimes: true, NoCheckDest: true}` (M7.1: skips a redundant destination stat before an unconditional head overwrite). |
+| `start_put_objects` | `operations/copyfile` (1 object) or `sync/copy` (2+) | A single object uses `operations/copyfile` on the cached `dstFs` with `dstRemote: "objects/<name>"`, avoiding a second backend instance (M7.1). Multiple objects use `sync/copy` with `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, and the immutable `_config`. With no names, an async `rc/noop` instead. |
+| `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination's directory (created by rclone), `_async: true`, `_config: {IgnoreTimes: true, NoCheckDest: true}` |
+| `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, the same list file as `start_put_objects`, `_async: true`. A listed name the remote lacks is skipped and the job still ends `Done` (checked on a local directory and a local crypt remote, rclone 1.76, and exercised on real B2 in M7.1). With no names, an async `rc/noop` instead. (M2 review) |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while it runs | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 `job not found` is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 `job not found` is `NotFound` |
 | `generation` | `job/list` | `executeId`, which changes when the daemon restarts |
+| `remote_counts` (M7.1) | local atomic counters | Cumulative remote calls (`list`, `stat`, `delete`, puts, gets, legacy calls) and downloads (`start_get`, `start_get_objects` object count, legacy gets, hashless verify downloads). Excludes local daemon calls (`job/status`, `core/stats`, `job/list`, `job/stop`, `rc/noop`, `operations/fsinfo`). |
 | `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; then, once `job` reports it `Done`, `job/status` | `fs` the legacy root, `opt` as `list` with `recurse: true`, and `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root, so its objects are never walked. A job, because rclone answers a listing only once it has walked the whole tree, which on a large bucket outlasts one call's 30 s read timeout. `legacy_listing` reads `output.list` from the finished job's status; a listing whose error says `directory not found` is empty. |
 | `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root, the same `opt` as `stat` |
 | `start_copy_from_legacy` (M6.2) | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, the immutable `_config`. Not verified on a remote without hashes: genesis copies only what it matched, and an object's key names its SHA-256. |
@@ -457,9 +458,12 @@ from `next_seq`; the ledger refuses a placement that skips or reuses one.
 Sequences therefore follow publish order, not capture order. A new placement
 starts only when the previous one's head is durable.
 
-**Polling.** A running job is polled at the next step, then at intervals that
-double from 50 ms to 1 s, since every poll of the daemon leaves a job entry
-behind for ten minutes. `StepReport::transfers` lists each running job with
+**Polling.** A running job is polled at the next step, then at doubling
+intervals, since every poll of the daemon leaves a job entry behind for ten
+minutes. Control and small slots (`ControlUp`, `ControlDown`, `SmallUp`,
+`SmallDown`) poll at 25 ms doubling to 100 ms so short control puts and small
+edits settle without polling lag (M7.1); large and listing slots (`LargeUp`,
+`LargeDown`, `Listing`) double from 50 ms to 1 s. `StepReport::transfers` lists each running job with
 its direction, label (the workspace path, `<n> files` for a batch, or the
 store key of a control object), bytes and total; `in_flight` counts them.
 The test hook `Hooks::unpaced_polls` (M3.5) polls every running job on every
@@ -1283,9 +1287,13 @@ A row is done when `done` is set; `outcome` is then `done`, or the error of
 a request that cannot be served (an unknown kind, unreadable arguments, a
 restore of a revision that is no longer a candidate). While a row waits,
 `outcome` holds the error of the last pass that covered it and failed. Done
-rows are deleted after 24 h. `attempts` records each finished pass and each
-failed step (`pass` or `poll`, `done` or `failed`, the error) and keeps its
-newest 200 rows. A pass's `done` stamp is later than the previous pass's,
+rows are deleted after 24 h. `attempts` records each finished pass, each
+poll outside a pass, each mid-pass joined `publish` whose head put finished
+while a larger transfer remained in flight (M7.1), and each failed step
+(`pass`, `poll`, or `publish`; `done` or `failed`), keeping its newest 200
+rows. Finished rows carry a JSON `AttemptDetail` in `detail` (`calls`,
+`downloads`, `captured`, `published`, `discovered`, `applied`), read via
+`client::attempts`. A pass's `done` stamp is later than the previous pass's,
 even within one millisecond.
 
 **The loop.** `runner::run(engine, lock, hints, options)` is one thread.
@@ -1302,11 +1310,13 @@ Each tick:
    `Engine::hint`. With no pass running, start one with the work every open
    request asks for. With one running, the new work joins it: its next step
    captures the hints, or reconciles, so a long transfer never holds up a new
-   edit. When a poll is due, ask for a discover cycle. Publish and
-   materialize are always on. A step between passes captures the hints the
-   engine raised itself, such as a path an install found changed (a local
-   edit the watcher missed), so it never waits for the next pass; the
-   runner's own hints still wait for the debounce (M4 review).
+   edit. A `Discover` request that arrives while a pass is running also joins
+   its next step (M7.1), so callers such as the receiver do not wait for a
+   long transfer or the next scheduled poll. When a poll is due, ask for a
+   discover cycle. Publish and materialize are always on. A step between passes
+   captures the hints the engine raised itself, such as a path an install found
+   changed (a local edit the watcher missed), so it never waits for the next
+   pass; the runner's own hints still wait for the debounce (M4 review).
 5. Step the engine while a pass or a poll runs, or while the last step did
    not settle and no backoff is pending. A pass is the span from the step
    that started it to the step that reports settled. It serves only the
@@ -1317,13 +1327,14 @@ Each tick:
    (5 s doubling to 300 s, `RunOptions::retry` in tests). Stepping, and the
    pass's work, resume at the retry time; transfers still running are then
    polled again.
-6. Write `status` and `transfers` when the phase changes, and at most once a
-   second otherwise (keys: `phase`, `error`, `backoff_until`, `started`,
-   `last_check`, `last_publish`, `last_apply`, `exiting`). A step that
-   settles, and during a pass a step after something was installed (at
-   most once a second), also writes `conflicts` and `apply_generation`
-   (see Status model); a settled step writes them before the pass's
-   requests are marked done.
+6. Write `status` and `transfers` when the phase changes or a discover cycle
+   finishes (`last_check` flushes immediately so freshness waiters wake
+   without a 1 s reporting delay, M7.1), and at most once a second otherwise
+   (keys: `phase`, `error`, `backoff_until`, `started`, `last_check`,
+   `last_publish`, `last_apply`, `exiting`). A step that settles, and during a
+   pass a step after something was installed (at most once a second), also
+   writes `conflicts` and `apply_generation` (see Status model); a settled step
+   writes them before the pass's requests are marked done.
 7. The runner exits when all of these hold. The scheduler's exit is due:
    no frontend is alive, no pass is active, and no work waits (no
    unprocessed change, no requested capture, no reconcile, including the
@@ -1339,7 +1350,7 @@ Each tick:
    which failed saw every change, so exiting could strand an edit until
    the next runner starts, and a retry every 300 s costs nothing.
 8. Sleep until the next deadline, at most `tick` (250 ms in production), or
-   50 ms while a transfer is in flight.
+   25 ms while a transfer is in flight (M7.1).
 
 `run` then drops the engine so the rclone daemon quits, and only then
 releases the lock, so a new runner never meets this one's daemon. A test `Crashed` error ends the run at once with no
@@ -2166,7 +2177,8 @@ The first real run (before the fixes recorded in the M6 progress entry) found
 | The runner as a process: kill and stop escalation (needs `rclone`, `python3`) | `cargo test -p brain-sync --test runner_process` |
 | Simulation soak, seeds 1 to 5,000 | `cargo test -p brain-sync --release --test simulation soak -- --ignored` |
 | Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
-| Real B2 (needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
+| Real B2 micro-benchmark (M1.8, needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
+| Real B2 performance budgets (M7.1, needs `.env`) | `cargo test --release --test sync_engine b2 -- --ignored --nocapture --test-threads 1` |
 | Scale and performance budgets (needs `rclone`; the 4 GB tests need 8 GB free) | `cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1` |
 | Migration rehearsal on clones of a workspace (needs `rclone`, APFS; see "Rehearsal") | `BRAIN_REHEARSAL_ROOT=<root> cargo test --release --test sync_engine rehearsal -- --ignored --nocapture --test-threads 1` |
 | Full suite | `cargo test --release --workspace` |
@@ -2191,6 +2203,88 @@ Tip: when piping `git diff` into `git apply`, use
 produces text `git apply` cannot read.
 
 ## Measured performance
+
+### Budgets on real B2 (M7.1)
+
+Measured on 2026-11-29 on an Apple M4 Max (`Mac16,5`, macOS 26.3.1, arm64) with
+rclone v1.76.0, by
+`cargo test --release --test sync_engine b2 -- --ignored --nocapture --test-threads 1`
+against the nonproduction B2 bucket under `sync-engine-tests/<run uuid>/` (purged
+on exit, verified 0 leftover object versions). Measured uplink from the 1 GiB
+uploads: 159.9 Mbps plain (53.7 s), 119.7 Mbps crypt (71.8 s). Each timed row is
+the median of five runs (twenty runs each for task command overhead). Engine
+durations come from `attempts` rows written by the runner; command latency wraps
+the process only where the budget is about the command. Batch download
+(`start_get_objects`) was exercised on real B2 by syncing 6 files from Mac A to
+Mac B in both modes.
+
+| Operation | Budget | Plain B2 | Crypt B2 | Legacy |
+| --- | --- | ---: | ---: | --- |
+| No-change `brain sync`, runner warm | Under 1 s | 245 ms | 248 ms | 7.2 s |
+| No-change `brain sync`, cold start | Under 2.5 s | 1,080 ms | 1,184 ms | 7.2 s |
+| Small edit: end of debounce to durable | Under 1.5 s | 3,247 ms (missed) | 3,686 ms (missed) | 23.8 s for a pull with changes, nine processes |
+| Idle poll | 1 call, 0 downloads | 1 call, 0 downloads (9 samples) | 1 call, 0 downloads (9 samples) | Full bidirectional listing |
+| Change on Mac A visible on Mac B, both in use | Under 15 s | 5.68 s | 5.63 s | Up to 5 min |
+| Sync overhead added to a local task command (20 runs) | Under 20 ms, zero rclone | +1.2 ms (37 vs 36 ms), 0 rclone | +0.7 ms (34 vs 34 ms), 0 rclone | Waits on the sync lock |
+| Starting an agent session or daily triage during a 200 MB upload | Completes during upload | Pass (during upload) | Pass (during upload) | Refused or queued until the sync ends |
+| Receiver run during a 200 MB upload | Starts within 3 s | 159 ms | 164 ms | Waits for the whole sync |
+| Small edit while a 1 GB upload is in flight | Under 3 s | 1,121 ms | 1,210 ms | Queued behind the transfer |
+| Peak memory during a 1 GB upload (runner / daemon) | Under 150 MB | 16.4 MiB runner (76.5 MiB daemon) | 16.2 MiB runner (668.7 MiB daemon) | Not applicable |
+| Runner idle CPU (60 s, frontend lease) | Under 0.5 percent | 0.15 % (0.18 % daemon) | 0.28 % (0.28 % daemon) | One-second tree walk |
+| Reconcile scan, 10,000 unchanged files (M2.8) | Under 100 ms, zero file reads | 81 ms, 0 files read | Same (local reconcile) | Not applicable |
+| Cost of one small edit with 50,000 revisions of history (M2.8) | Same as with none | 0.44 ms vs 0.42 ms | Same (local ledger) | Not applicable |
+
+**Fixes landed in M7.1.** On the first real-B2 pass, the receiver run during a
+200 MB upload missed the 3 s budget (3,128 ms plain, 3,090 ms crypt) because
+`Discover` requests did not join an active pass and `Reporter::checked()` waited
+up to 1 s to flush `last_check`. Joining `Discover` onto an active pass and
+flushing `last_check` immediately cut receiver start time to 159 ms plain and
+164 ms crypt (pinned without timing in `crates/brain-sync/tests/runner.rs`).
+M7.1 also capped short-slot job polling at 25 to 100 ms with a 25 ms in-flight
+runner tick, routed single-object `start_put_objects` through `operations/copyfile`
+on the cached remote fs, added `NoCheckDest: true` on unconditional overwrites
+and downloads, and switched hot ledger queries (`live_frontends`, `record_attempt`)
+to cached prepared statements.
+
+**Why "Small edit: end of debounce to durable" missed 1.5 s.** Twelve of the
+thirteen Design 7 rows pass with margin on both plain and encrypted B2. The only
+missed row is `Small edit: end of debounce to durable` (3,247 ms plain, samples
+`[5097, 4834, 3247, 2891, 3031]`; 3,686 ms crypt, samples
+`[1066, 2069, 3698, 3904, 3686]`). A same-day run of the bare `RcloneDaemon`
+micro-benchmark (`crates/brain-sync/tests/b2.rs::measure`, with no runner or
+watcher) measured `start_put_objects` (1 blob) at 995 ms, segment put at
+1,111 ms, and head put at 993 ms (sum `P = 3,101 ms` plain; `2,248 ms` crypt:
+624 + 788 + 836 ms). By contrast, in the same harness run, the identical
+three-put publish path during the 1 GB upload (on a fresh daemon assigned a
+faster B2 storage pod) completed in 1,121 ms plain (`[3230, 2122, 580, 1121, 489]`)
+and 1,210 ms crypt (`[620, 1848, 1210, 1223, 994]`). Backblaze B2's
+`b2_upload_file` commit latency is bimodal by assigned storage pod (~150 to
+350 ms per 1 KB upload on fast pods vs ~800 to 1,100 ms on slow pods). Because
+the v2 protocol requires three sequential puts (`blob -> segment -> head`) to
+preserve durability invariants, meeting 1.5 s reliably across slow B2 pods is
+not achievable without a design change (for example, inlining tiny blobs in
+segments or changing transport strategy) or an owner-accepted B2 budget
+exception.
+
+**Backblaze B2 head-version retention (owner decision; bucket settings unchanged).**
+Every publish overwrites `<b2_path>/<v2_path>/heads/<stream>.json`. With B2's
+default bucket versioning, each overwrite keeps the superseded head as a hidden
+prior file version, so head versions accumulate over time (while `objects/` and
+`logs/` are immutable and never overwritten). To prune superseded head versions
+without touching the current head or immutable store objects, configure a B2
+bucket lifecycle rule on the heads prefix:
+
+```json
+{
+  "fileNamePrefix": "<b2_path>/<v2_path>/heads/",
+  "daysFromUploadingToHiding": null,
+  "daysFromHidingToDeleting": 1
+}
+```
+
+For the default `v2_path`, the prefix is `<b2_path>/brain-sync-v2/heads/`.
+Bucket settings were not modified; enabling this rule is recorded as an owner
+decision in the backlog.
 
 ### Scale harness (M2.8)
 

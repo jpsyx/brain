@@ -43,18 +43,34 @@ pub struct RequestRow {
     pub counts: Option<String>,
 }
 
-/// One pass, or one failed step.
+/// One pass, poll, mid-pass publish, or failed step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRow {
     pub id: i64,
     pub started: i64,
     pub finished: Option<i64>,
-    /// What the runner was doing: `pass`, or the phase a failed step was in.
+    /// What the runner was doing: `pass`, `poll`, `publish`, or the phase a
+    /// failed step was in.
     pub phase: String,
     /// [`DONE`] or [`FAILED`].
     pub outcome: Option<String>,
-    /// The error of a failed attempt.
+    /// JSON [`super::status::AttemptDetail`] for a finished attempt, or the
+    /// error of a failed attempt.
     pub detail: Option<String>,
+}
+
+impl AttemptRow {
+    /// Parses `detail` as [`super::status::AttemptDetail`] when the attempt
+    /// ended [`DONE`].
+    #[must_use]
+    pub fn detail_counts(&self) -> Option<super::status::AttemptDetail> {
+        if self.outcome.as_deref() != Some(DONE) {
+            return None;
+        }
+        self.detail
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+    }
 }
 
 impl Board {
@@ -162,36 +178,40 @@ impl Board {
         detail: Option<&str>,
     ) -> anyhow::Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO attempts (started, finished, phase, outcome, detail)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![started, finished, phase, outcome, detail],
-        )?;
-        tx.execute(
+        )?
+        .execute(params![started, finished, phase, outcome, detail])?;
+        tx.prepare_cached(
             "DELETE FROM attempts WHERE id <= (SELECT MAX(id) FROM attempts) - ?1",
-            [KEEP_ATTEMPTS],
-        )?;
+        )?
+        .execute([KEEP_ATTEMPTS])?;
         tx.commit()?;
         Ok(())
     }
 
     /// Every kept attempt, oldest first.
     pub fn attempts(&self) -> anyhow::Result<Vec<AttemptRow>> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, started, finished, phase, outcome, detail FROM attempts ORDER BY id",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(AttemptRow {
-                id: row.get(0)?,
-                started: row.get(1)?,
-                finished: row.get(2)?,
-                phase: row.get(3)?,
-                outcome: row.get(4)?,
-                detail: row.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        read_attempts_from(&self.conn)
     }
+}
+
+pub(super) fn read_attempts_from(conn: &Connection) -> anyhow::Result<Vec<AttemptRow>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT id, started, finished, phase, outcome, detail FROM attempts ORDER BY id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(AttemptRow {
+            id: row.get(0)?,
+            started: row.get(1)?,
+            finished: row.get(2)?,
+            phase: row.get(3)?,
+            outcome: row.get(4)?,
+            detail: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn request_row(row: &Row<'_>) -> rusqlite::Result<RequestRow> {

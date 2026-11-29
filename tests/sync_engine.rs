@@ -4,6 +4,9 @@
 #[path = "sync_engine/support.rs"]
 mod support;
 
+#[path = "sync_engine/b2.rs"]
+mod b2;
+
 #[path = "sync_engine/commands.rs"]
 mod commands;
 

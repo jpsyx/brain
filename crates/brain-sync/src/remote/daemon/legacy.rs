@@ -30,6 +30,7 @@ impl RcloneDaemon {
         if let Some(prefix) = store_prefix(legacy, &self.fs) {
             body["_filter"] = json!({"ExcludeRule": [format!("/{}/**", escape(&prefix))]});
         }
+        self.count_call();
         self.start_job("operations/list", body)
     }
 
@@ -47,6 +48,7 @@ impl RcloneDaemon {
 
     pub(super) fn legacy_stat(&self, key: &str) -> Result<Option<RemoteEntry>, RemoteError> {
         let body = json!({"fs": self.legacy_fs()?, "remote": key, "opt": rc::list_opt()});
+        self.count_call();
         let reply = self.rc_raw("operations/stat", &body)?;
         match reply.get("item") {
             None | Some(Value::Null) => Ok(None),
@@ -57,10 +59,12 @@ impl RcloneDaemon {
     /// Not verified on a remote without hashes: an object's key names its
     /// SHA-256, and genesis copies only what it matched.
     pub(super) fn legacy_copy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError> {
+        let legacy = self.legacy_fs()?;
+        self.count_call();
         self.start_job(
             "operations/copyfile",
             json!({
-                "srcFs": self.legacy_fs()?, "srcRemote": legacy_key,
+                "srcFs": legacy, "srcRemote": legacy_key,
                 "dstFs": self.fs, "dstRemote": key, "_config": rc::immutable(),
             }),
         )
@@ -68,10 +72,12 @@ impl RcloneDaemon {
 
     pub(super) fn legacy_get(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError> {
         let (dir, name) = split(dest)?;
+        let legacy = self.legacy_fs()?;
+        self.count_download(1);
         self.start_job(
             "operations/copyfile",
             json!({
-                "srcFs": self.legacy_fs()?, "srcRemote": legacy_key,
+                "srcFs": legacy, "srcRemote": legacy_key,
                 "dstFs": dir, "dstRemote": name, "_config": rc::always(),
             }),
         )
@@ -79,11 +85,13 @@ impl RcloneDaemon {
 
     pub(super) fn legacy_put(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError> {
         let (dir, name) = split(src)?;
+        let legacy = self.legacy_fs()?;
+        self.count_call();
         self.start_job(
             "operations/copyfile",
             json!({
                 "srcFs": dir, "srcRemote": name,
-                "dstFs": self.legacy_fs()?, "dstRemote": legacy_key, "_config": rc::always(),
+                "dstFs": legacy, "dstRemote": legacy_key, "_config": rc::always(),
             }),
         )
     }

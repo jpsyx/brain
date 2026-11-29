@@ -10,7 +10,7 @@ mod store;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
+use crate::remote::{JobId, JobState, PutMode, Remote, RemoteCounts, RemoteEntry, RemoteError};
 use store::{Job, Store, Work, entry, snapshot};
 
 /// An in-memory remote. See the module documentation.
@@ -138,6 +138,7 @@ impl Remote for MemoryRemote {
     fn list(&self, prefix: &str) -> Result<Vec<RemoteEntry>, RemoteError> {
         let mut store = self.call()?;
         store.counts.lists += 1;
+        store.remote_counts.calls += 1;
         let listed = prefix.trim_end_matches('/');
         if let Some((_, left)) = store
             .failing_lists
@@ -163,15 +164,16 @@ impl Remote for MemoryRemote {
     }
 
     fn stat(&self, key: &str) -> Result<Option<RemoteEntry>, RemoteError> {
-        Ok(self
-            .call()?
-            .objects
-            .get(key)
-            .map(|object| entry(key, object)))
+        let mut store = self.call()?;
+        store.remote_counts.calls += 1;
+        Ok(store.objects.get(key).map(|object| entry(key, object)))
     }
 
     fn delete(&self, key: &str) -> Result<(), RemoteError> {
-        self.call()?.objects.remove(key);
+        let mut store = self.call()?;
+        store.remote_counts.calls += 1;
+        store.objects.remove(key);
+        drop(store);
         Ok(())
     }
 
@@ -179,6 +181,7 @@ impl Remote for MemoryRemote {
         let mut store = self.call()?;
         store.counts.puts += 1;
         store.counts.object_puts += u64::from(key.starts_with("objects/"));
+        store.remote_counts.calls += 1;
         let work = match snapshot(src) {
             Ok(object) => Work::Put {
                 writes: vec![(key.to_owned(), object)],
@@ -197,6 +200,9 @@ impl Remote for MemoryRemote {
         let mut store = self.call()?;
         store.counts.puts += names.len() as u64;
         store.counts.object_puts += names.len() as u64;
+        if !names.is_empty() {
+            store.remote_counts.calls += 1;
+        }
         let keys: Vec<String> = names.iter().map(|name| format!("objects/{name}")).collect();
         let writes: Result<Vec<_>, String> = names
             .iter()
@@ -218,6 +224,8 @@ impl Remote for MemoryRemote {
     fn start_get(&self, key: &str, dest: &Path) -> Result<JobId, RemoteError> {
         let mut store = self.call()?;
         store.counts.gets += 1;
+        store.remote_counts.calls += 1;
+        store.remote_counts.downloads += 1;
         let work = Work::Get {
             gets: vec![(key.to_owned(), dest.to_path_buf())],
             batch: false,
@@ -228,6 +236,10 @@ impl Remote for MemoryRemote {
     fn start_get_objects(&self, dest: &Path, names: &[String]) -> Result<JobId, RemoteError> {
         let mut store = self.call()?;
         store.counts.gets += names.len() as u64;
+        if !names.is_empty() {
+            store.remote_counts.calls += 1;
+            store.remote_counts.downloads += names.len() as u64;
+        }
         let gets: Vec<(String, std::path::PathBuf)> = names
             .iter()
             .map(|name| (format!("objects/{name}"), dest.join(name)))
@@ -275,9 +287,14 @@ impl Remote for MemoryRemote {
         Ok(format!("memory-{}", self.call()?.generation))
     }
 
+    fn remote_counts(&self) -> RemoteCounts {
+        self.lock().remote_counts
+    }
+
     fn start_list_legacy(&self) -> Result<JobId, RemoteError> {
         let mut store = self.call()?;
         store.counts.legacy_lists += 1;
+        store.remote_counts.calls += 1;
         Ok(store.start(vec![legacy::key("")], Work::ListLegacy))
     }
 
@@ -290,27 +307,37 @@ impl Remote for MemoryRemote {
     }
 
     fn stat_legacy(&self, legacy_key: &str) -> Result<Option<RemoteEntry>, RemoteError> {
-        Ok(legacy::stat(&*self.call()?, legacy_key))
+        let mut store = self.call()?;
+        store.remote_counts.calls += 1;
+        let found = legacy::stat(&store, legacy_key);
+        drop(store);
+        Ok(found)
     }
 
     fn start_copy_from_legacy(&self, legacy_key: &str, key: &str) -> Result<JobId, RemoteError> {
+        let mut store = self.call()?;
+        store.remote_counts.calls += 1;
         let work = Work::Copy {
             from: legacy_key.to_owned(),
             to: key.to_owned(),
         };
-        Ok(self.call()?.start(vec![key.to_owned()], work))
+        Ok(store.start(vec![key.to_owned()], work))
     }
 
     fn start_get_legacy(&self, legacy_key: &str, dest: &Path) -> Result<JobId, RemoteError> {
+        let mut store = self.call()?;
+        store.remote_counts.calls += 1;
+        store.remote_counts.downloads += 1;
         let work = Work::GetLegacy {
             key: legacy_key.to_owned(),
             dest: dest.to_path_buf(),
         };
-        Ok(self.call()?.start(vec![legacy::key(legacy_key)], work))
+        Ok(store.start(vec![legacy::key(legacy_key)], work))
     }
 
     fn start_put_legacy(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError> {
         let mut store = self.call()?;
+        store.remote_counts.calls += 1;
         let work = match snapshot(src) {
             Ok(object) => Work::PutLegacy {
                 key: legacy_key.to_owned(),

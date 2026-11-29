@@ -12,7 +12,7 @@
 mod lease;
 mod stop;
 
-pub use crate::ledger::{Phase, Status};
+pub use crate::ledger::{AttemptDetail, AttemptRow, Phase, Status};
 pub use lease::{FrontendLease, hold_open};
 pub use stop::stop_runner;
 
@@ -273,6 +273,12 @@ fn exiting(board: &Board, info: &RunnerInfo) -> anyhow::Result<bool> {
 pub fn status(state_dir: &Path) -> anyhow::Result<Status> {
     let runner = owner(state_dir)?;
     ledger::status::read_only(state_dir, runner)
+}
+
+/// The runner's kept `attempts` rows, oldest first, read-only (M7.1).
+/// Creates nothing and starts no runner.
+pub fn attempts(state_dir: &Path) -> anyhow::Result<Vec<AttemptRow>> {
+    ledger::status::read_attempts(state_dir)
 }
 
 /// What the pass that served request `id` did (M5.7). `None` while it

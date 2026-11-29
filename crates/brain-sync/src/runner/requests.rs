@@ -52,6 +52,9 @@ impl Loop<'_> {
                     let asks = Asks::of(kind, &args);
                     self.open.insert(row.id, asks);
                     self.buffered.extend(args.paths);
+                    if asks.discover && self.pass.is_some() {
+                        self.pending_discover = true;
+                    }
                     self.feed(ScheduleEvent::Requested {
                         now: self.now(),
                         reconcile: asks.reconcile,

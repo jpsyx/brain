@@ -179,6 +179,12 @@ impl Engine {
         &self.ledger
     }
 
+    /// Cumulative remote calls and downloads started through the transport.
+    #[must_use]
+    pub fn remote_counts(&self) -> crate::remote::RemoteCounts {
+        self.remote.remote_counts()
+    }
+
     /// Paths to capture on the next step that captures.
     pub fn hint(&mut self, paths: &[RelPath]) -> anyhow::Result<()> {
         self.hints.extend(paths.iter().cloned());
