@@ -6,11 +6,13 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use super::held::{assert_still_uploading, hold_upload};
+use super::legacy::{genesis_done, legacy_synced, migration};
+use super::migration::{NOTES, big_bytes, copying_big, queue_sync};
 use super::receiver;
 use super::setup::{empty_bucket, setup};
 use super::support::{
-    Mac, WORKSPACE, WORKSPACE_ID, World, assert_success, set_sync, status, stderr, wait_until_or,
-    write,
+    Mac, WORKSPACE, WORKSPACE_ID, World, assert_success, object_path, set_sync, status, stderr,
+    wait_until_or, write,
 };
 use super::tui::{Stub, Tui};
 
@@ -277,3 +279,100 @@ const NOTE: &[u8] = b"# Small\n\nFrom b.\n";
 /// take: a few times what they take, and a small part of the upload's
 /// 1,000 s.
 const SHARED_THROTTLE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// True while `mac`'s migration report shows an unfinished genesis and the
+/// throttled `big.bin` copy is in flight.
+fn genesis_copying(mac: &Mac) -> bool {
+    copying_big(mac)
+        && migration(mac)
+            .is_some_and(|report| report.mode == "genesis" && report.finished_ms.is_none())
+}
+
+/// Panics unless `mac`'s held genesis is still copying `big` and its object
+/// has not arrived in the store yet: `what` completed before genesis did.
+fn assert_genesis_in_flight(world: &World, mac: &Mac, big: &[u8], what: &str) {
+    let copying = copying_big(mac);
+    let done = genesis_done(mac);
+    let arrived = object_path(&world.store(), big).exists();
+    assert!(
+        copying && !done && !arrived,
+        "{what} finished only after the held genesis (copying {copying}, done {done}, arrived {arrived}); status: {:?}; report: {:?}",
+        status(mac),
+        migration(mac),
+    );
+}
+
+#[test]
+fn the_tui_opens_and_starts_its_agent_during_a_genesis() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    let big = big_bytes();
+    let mut files: Vec<(&str, &[u8])> = NOTES.to_vec();
+    files.push(("big.bin", &big));
+    legacy_synced(&world, &a, &files);
+    let stub = Stub::install(&a);
+
+    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "4k")]);
+    wait_until_or(
+        "the held genesis copy is under way",
+        || genesis_copying(&a),
+        || format!("status: {:?}; report: {:?}", status(&a), migration(&a)),
+    );
+
+    let tui = open_with_agent(&world, &a, &stub);
+    assert_genesis_in_flight(&world, &a, &big, "opening the TUI and starting its agent");
+    tui.quit();
+    assert_genesis_in_flight(&world, &a, &big, "quitting the TUI during genesis");
+
+    let reopened = open_with_agent(&world, &a, &stub);
+    assert_genesis_in_flight(
+        &world,
+        &a,
+        &big,
+        "reopening the TUI and starting its agent during genesis",
+    );
+    reopened.quit();
+}
+
+#[test]
+fn opening_the_tui_starts_a_genesis_while_its_agent_stays_usable() {
+    let Some(world) = World::new() else { return };
+    let a = world.mac("a");
+    let big = big_bytes();
+    let mut files: Vec<(&str, &[u8])> = NOTES.to_vec();
+    files.push(("big.bin", &big));
+    legacy_synced(&world, &a, &files);
+    let stub = Stub::install(&a);
+
+    // Opening Brain directly binds the legacy block, starts genesis in the
+    // background, and launches the agent without waiting for the store build.
+    let tui = Tui::open_with(&world, &a, &[("RCLONE_BWLIMIT", "4k")], &[]);
+    wait_until_or(
+        "the stub agent starts",
+        || !stub.starts().is_empty(),
+        || tui.screen(),
+    );
+    wait_until_or(
+        "opening the TUI starts the held genesis copy",
+        || genesis_copying(&a),
+        || {
+            format!(
+                "status: {:?}; report: {:?}\n{}",
+                status(&a),
+                migration(&a),
+                tui.screen()
+            )
+        },
+    );
+    assert_genesis_in_flight(&world, &a, &big, "opening the TUI to start genesis");
+    tui.quit();
+
+    let reopened = open_with_agent(&world, &a, &stub);
+    assert_genesis_in_flight(
+        &world,
+        &a,
+        &big,
+        "starting a fresh agent session while the TUI-started genesis runs",
+    );
+    reopened.quit();
+}

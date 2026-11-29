@@ -1680,14 +1680,14 @@ engine. Each submodule under `tests/sync_engine/` is one concern: the sync
 commands, conflicts, protection, setup and task hints of M5.1 to M5.9, and
 the system tests of M5.10: `r_cases` (R1 to R4 and their three controls, each
 ending with both Macs' trees equal), `never_blocks` (the flows of design 4.12
-with a transfer in flight) and `crash` (a runner killed mid-install and
-mid-upload). Every test skips with `skipping: rclone not on PATH` when
+with a transfer or genesis in flight) and `crash` (a runner killed mid-install
+and mid-upload). Every test skips with `skipping: rclone not on PATH` when
 `rclone` is missing. `fresh_join.rs` and `fresh_join_startup.rs` join a new
 Mac with an empty root to a store a genesis built and compare its tree with
-the first Mac's by content (M6.7a to M6.7d); one test there is ignored on
-purpose: it reproduces an open issue (the agent lifecycle files a new Mac
-writes before first contact) and fails until the owner decides it, so run
-it with `--include-ignored` to see it.
+the first Mac's by content (M6.7a to M6.7d, M7.0), verifying that neither
+`AGENTS.md` nor the agent lifecycle files are written before first contact,
+customized copies installed from the store survive with no conflict, and
+missing lifecycle files are regenerated once contact completes.
 
 - **The world.** `support::World` is one temporary directory holding a
   remote directory and a shim directory. `World::mac(name)` adds a Mac with

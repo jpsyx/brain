@@ -147,8 +147,13 @@ impl RuntimeBuilder {
 
     fn acquire_workspace_boundary(&mut self) -> Result<Guard> {
         let workspace = &self.launch()?.command_context.workspace;
-        let singleton =
-            acquire_singleton_then_refresh(workspace, crate::command::server::refresh_agent_hooks)?;
+        let singleton = acquire_singleton_then_refresh(workspace, |root| {
+            if crate::sync::v2::contact::awaiting(workspace) {
+                Ok(())
+            } else {
+                crate::command::server::refresh_agent_hooks(root)
+            }
+        })?;
         self.lifecycle
             .record_acquired(AcquisitionStage::WorkspaceSingleton)?;
         Ok(singleton)

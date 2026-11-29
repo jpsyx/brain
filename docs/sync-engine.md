@@ -1802,7 +1802,18 @@ many the store holds (`in_store`), `copied_by_hash`, `copied_by_time` and
 `legacy_listed`, and `legacy_copies` (M6.4). `brain sync status` shows one `Migration` row from it:
 progress while it runs, a summary once it is done.
 
-### Portable files before first contact (M5 backlog, M6 review)
+**Usability during genesis (M7.0).** Opening the TUI and launching an agent
+session stay usable while a genesis is in flight, whether the genesis was
+already running or opening Brain itself started it.
+`tests/sync_engine/never_blocks.rs` pins both paths
+(`the_tui_opens_and_starts_its_agent_during_a_genesis` and
+`opening_the_tui_starts_a_genesis_while_its_agent_stays_usable`) using the
+held-transfer technique of M5.10 (a 4 MiB file copied at 4 KiB/s): the TUI
+opens, launches its stub agent, quits, and reopens with a fresh agent session
+while the genesis copy is still in flight and the object has not arrived in
+the store yet.
+
+### Portable files before first contact (M5 backlog, M6 review, M7.0)
 
 `sync::v2::contact` answers whether Brain may write portable files of its
 own into a root yet. A workspace bound to the new engine with sync on
@@ -1811,26 +1822,21 @@ started still installs (`brain_sync::join::progress` running); an
 unreadable ledger waits too. A legacy `sync` block this binary's start-up
 binds (`binding::bound_at_start`: ready, with no `protocol` key) counts as
 bound already (M6.7d): the start-up migrations run in version order, so the
-skill refresh among them runs before the one that binds the block, and saw
-a legacy workspace, which never waits. On the rehearsal's new Mac it
-published `AGENTS.md` into the empty root, without the workspace's
-customizations, and the join kept that version over the store's.
+lifecycle and skill migrations among them run before the one that binds the
+block, and otherwise saw a legacy workspace, which never waits.
 
 | Writer | Waits | While waiting |
 | --- | --- | --- |
 | The access mode (`access::ensure_portable_access_mode`, from workspace bootstrap and the registry-only bootstrap) | On every such root (`contact::awaiting`) | Skipped; a missing mode reads as `unrestricted`. The first command after that adds it when the remote's config has none. |
 | The managed package, whose `AGENTS.md` is portable (`InstallIdentity::awaits_contact`, `contact::package_waits`) | On an empty root only (M5's emptiness rule), from the first command until its owed seed is written (`workspace::initialize::engine_seed`: contact made, the runner idle, nothing left to install) | Not published (`skills::reconcile::synchronize_locked` returns unchanged). An agent launch composes the instructions and extension snapshot in memory from the root and the last receipt (`skills::generation`), writing nothing. The first refresh afterwards publishes, adopting the `AGENTS.md` the join installed. |
+| Agent lifecycle files (`.claude/settings.json`, `.claude/brain-hooks/*`, `.codex/hooks.json`, `.brain/hooks/*`, `.opencode/plugins/brain.js`), from `startup_migration::lifecycle`, `startup_migration::receiver_lifecycle_observation`, `tui::runtime::builder`, and `tui::app_actions::triage` | On every such root (`contact::awaiting` / `contact::awaiting_record`, including blocks `bound_at_start`) | Skipped; nothing is written before first contact or while a join installs. Once first contact and any join complete, Brain regenerates only what is missing (`startup_migration::install_missing_workspace_hooks` right after `brain sync` completes first contact, and normal reconciliation on subsequent commands). Customized copies installed from the store survive with no conflict: existing static files are not overwritten during post-contact missing-only regeneration, and existing `.claude/settings.json` / `.codex/hooks.json` files that already carry Brain's hooks keep their exact bytes, formatting, and hook order. |
 
-**Known limit** (M6.7d, open). The agent lifecycle files every Brain start
-writes into the root (`.brain/hooks/*`, `.claude/brain-hooks/*`,
-`.claude/settings.json`, `.codex/hooks.json`, `.opencode/plugins/brain.js`)
-do not wait. A join adopts them when the other Mac's copies hold the same
-bytes, as they do when Brain wrote them alone. When the other Mac's
-`.claude/settings.json` or `.codex/hooks.json` also holds the owner's own
-entries, the empty root's fresh copy is a first sight that differs, dated
-now: it wins, and the owner's entries become a restorable conflict loser
-on every Mac. `tests/sync_engine/fresh_join_startup.rs` reproduces it
-(ignored until the owner decides whether these writers wait for contact).
+`tests/sync_engine/fresh_join_startup.rs` pins both the `AGENTS.md` rule and
+the agent lifecycle rule (E1): a joining Mac writes none of the lifecycle
+files before first contact (via CLI or TUI), keeps customized copies of
+`.claude/settings.json` and `.codex/hooks.json` installed from the store
+with no differing path and no conflict, and regenerates any lifecycle files
+the store lacked once contact completes.
 
 **Known limit: waiting can come before the binding** (M6.7d review).
 `bound_at_start` answers for a block the start binds, but only a start

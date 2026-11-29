@@ -21,7 +21,7 @@ const SEEDED: [&str; 2] = [
 
 /// An `rclone` whose daemon (`rclone rcd`) stands still for 6 s, under the
 /// daemon's 10 s start limit, before it runs; direct calls run at once.
-fn slow_daemon(dir: &Path, real: &Path) -> PathBuf {
+pub(super) fn slow_daemon(dir: &Path, real: &Path) -> PathBuf {
     let script = dir.join("slow-daemon-rclone");
     std::fs::write(
         &script,

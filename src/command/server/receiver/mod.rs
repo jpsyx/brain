@@ -22,6 +22,12 @@ pub(crate) fn refresh_agent_hooks(root: &std::path::Path) -> Result<()> {
     hooks::install(root)
 }
 
+/// Regenerate only missing lifecycle hooks for one configured workspace
+/// without overwriting existing copies installed from sync.
+pub(crate) fn refresh_missing_agent_hooks(root: &std::path::Path) -> Result<()> {
+    hooks::install_missing(root)
+}
+
 pub(crate) use hooks::{update_json_file, write_workspace_artifact};
 
 pub fn run_receiver(

@@ -23,6 +23,7 @@ mod skill_refresh;
 mod sync_engine;
 mod task_deletion_skills;
 mod version;
+pub(crate) use lifecycle::install_missing_workspace_hooks;
 pub use skill_refresh::refresh_workspace_skills;
 
 use std::io::Write;

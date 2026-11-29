@@ -86,7 +86,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
     remove_global_json_hooks(&home.join(".claude/settings.json"))?;
     remove_global_json_hooks(&home.join(".codex/hooks.json"))?;
     remove_global_opencode_plugins(home)?;
-    install_workspace_hooks()
+    install_workspace_hooks(home)
 }
 
 pub(super) fn down(home: &Path) -> Result<()> {
@@ -179,18 +179,59 @@ fn remove_global_opencode_plugins(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install_workspace_hooks() -> Result<()> {
-    for root in workspace_roots() {
+const ACTIVE_SESSION_SHIMS: [(&str, &str); 4] = [
+    (
+        ".claude/brain-hooks/claude_session_start_hook.py",
+        SESSION_START_SHIM,
+    ),
+    (
+        ".claude/brain-hooks/agent_session_start_hook.py",
+        SESSION_START_SHIM,
+    ),
+    (".claude/brain-hooks/claude_stop_hook.py", SESSION_STOP_SHIM),
+    (
+        ".claude/brain-hooks/agent_turn_complete_hook.py",
+        SESSION_STOP_SHIM,
+    ),
+];
+
+fn install_workspace_hooks(home: &Path) -> Result<()> {
+    for root in ready_workspace_roots(home) {
         crate::command::server::refresh_agent_hooks(&root)
             .with_context(|| format!("install workspace hooks in {}", root.display()))?;
-        install_active_session_shims(&root)?;
+        install_active_session_shims(&root, false)?;
     }
     Ok(())
 }
 
+/// Regenerate only missing agent lifecycle files in `root` after first contact
+/// completes, preserving customized copies the join installed from the store.
+pub(crate) fn install_missing_workspace_hooks(root: &Path) -> Result<()> {
+    crate::command::server::refresh_missing_agent_hooks(root)
+        .with_context(|| format!("install missing workspace hooks in {}", root.display()))?;
+    install_active_session_shims(root, true)
+}
+
+pub(super) fn ready_workspace_roots(home: &Path) -> Vec<PathBuf> {
+    ready_workspace_roots_from(
+        home,
+        &crate::workspace::RegistryStore::real(),
+        crate::sync::v2::contact::awaiting_record,
+    )
+}
+
 pub(super) fn workspace_roots() -> Vec<PathBuf> {
-    let path = crate::workspace::RegistryStore::real().path().to_path_buf();
-    let registry = match crate::workspace::RegistryStore::load_readable(&path) {
+    ready_workspace_roots_from(Path::new(""), &crate::workspace::RegistryStore::real(), |_, _| {
+        false
+    })
+}
+
+fn ready_workspace_roots_from(
+    home: &Path,
+    store: &crate::workspace::RegistryStore,
+    awaiting: impl Fn(&crate::workspace::WorkspaceRecord, &Path) -> bool,
+) -> Vec<PathBuf> {
+    let registry = match crate::workspace::RegistryStore::load_readable(store.path()) {
         Ok(registry) => registry,
         Err(crate::workspace::RegistryError::Io {
             kind: std::io::ErrorKind::NotFound,
@@ -210,27 +251,23 @@ pub(super) fn workspace_roots() -> Vec<PathBuf> {
     registry
         .workspaces
         .values()
-        .filter(|record| record.root.is_dir())
+        .filter(|record| {
+            if !record.root.is_dir() {
+                return false;
+            }
+            let state =
+                crate::workspace::WorkspacePaths::new(home, record.workspace_id).sync_v2_dir();
+            !awaiting(record, &state)
+        })
         .map(|record| record.root.clone())
         .collect()
 }
 
-fn install_active_session_shims(root: &Path) -> Result<()> {
-    for (relative, contents) in [
-        (
-            ".claude/brain-hooks/claude_session_start_hook.py",
-            SESSION_START_SHIM,
-        ),
-        (
-            ".claude/brain-hooks/agent_session_start_hook.py",
-            SESSION_START_SHIM,
-        ),
-        (".claude/brain-hooks/claude_stop_hook.py", SESSION_STOP_SHIM),
-        (
-            ".claude/brain-hooks/agent_turn_complete_hook.py",
-            SESSION_STOP_SHIM,
-        ),
-    ] {
+fn install_active_session_shims(root: &Path, missing_only: bool) -> Result<()> {
+    for (relative, contents) in ACTIVE_SESSION_SHIMS {
+        if missing_only && std::fs::symlink_metadata(root.join(relative)).is_ok() {
+            continue;
+        }
         crate::command::server::write_agent_workspace_artifact(
             root,
             Path::new(relative),
@@ -401,5 +438,91 @@ mod tests {
             "python3 /opt/user/agent_session_stop_hook.py"
         ));
         assert!(!is_brain_hook_command("python3 /tmp/unrelated.py"));
+    }
+
+    #[test]
+    fn ready_workspace_roots_skips_workspaces_awaiting_first_contact() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        let bound_root = temp.path().join("bound-awaiting");
+        let legacy_root = temp.path().join("legacy-bound-at-start");
+        let pinned_root = temp.path().join("pinned-legacy");
+        let local_root = temp.path().join("no-sync");
+        for root in [&bound_root, &legacy_root, &pinned_root, &local_root] {
+            std::fs::create_dir_all(root).expect("workspace root");
+        }
+        let store = crate::workspace::RegistryStore::from_path(temp.path().join("env.json"));
+        let sync_block = |extra: serde_json::Value| {
+            let mut block = serde_json::json!({
+                "enabled": true,
+                "b2_bucket": "fixture",
+                "b2_path": "",
+                "b2_key_id": "fixture-id",
+                "b2_app_key": "fixture-key",
+            });
+            for (key, value) in extra.as_object().expect("object") {
+                block[key] = value.clone();
+            }
+            block
+        };
+        let registry = serde_json::json!({
+            "schema_version": 4,
+            "default_workspace": "local",
+            "workspaces": {
+                "bound": {
+                    "workspace_id": crate::workspace::WorkspaceId::new(),
+                    "root": bound_root,
+                    "local_user_id": "member",
+                    "env": { "sync": sync_block(serde_json::json!({"protocol": 2})) }
+                },
+                "legacy": {
+                    "workspace_id": crate::workspace::WorkspaceId::new(),
+                    "root": legacy_root,
+                    "local_user_id": "member",
+                    "env": { "sync": sync_block(serde_json::json!({})) }
+                },
+                "pinned": {
+                    "workspace_id": crate::workspace::WorkspaceId::new(),
+                    "root": pinned_root,
+                    "local_user_id": "member",
+                    "env": { "sync": sync_block(serde_json::json!({"protocol": 1})) }
+                },
+                "local": {
+                    "workspace_id": crate::workspace::WorkspaceId::new(),
+                    "root": local_root,
+                    "local_user_id": "member"
+                }
+            }
+        });
+        std::fs::write(store.path(), serde_json::to_vec(&registry).expect("json"))
+            .expect("write registry");
+
+        let mut ready = ready_workspace_roots_from(&home, &store, |record, state| {
+            crate::sync::v2::contact::awaiting_block(record.env.get("sync"), state)
+        });
+        ready.sort();
+
+        let mut expected = vec![local_root, pinned_root];
+        expected.sort();
+        assert_eq!(ready, expected);
+    }
+
+    #[test]
+    fn install_missing_active_session_shims_keeps_existing_and_writes_missing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let existing = root.join(".claude/brain-hooks/claude_stop_hook.py");
+        std::fs::create_dir_all(existing.parent().unwrap()).expect("parent");
+        std::fs::write(&existing, "# custom copy from store\n").expect("write existing");
+
+        install_active_session_shims(root, true).expect("install missing shims");
+
+        assert_eq!(
+            std::fs::read_to_string(&existing).expect("read existing"),
+            "# custom copy from store\n"
+        );
+        for (relative, _) in ACTIVE_SESSION_SHIMS {
+            assert!(root.join(relative).is_file(), "{relative} must exist");
+        }
     }
 }

@@ -49,6 +49,9 @@ fn refresh_after_successful_startup_sync(
 /// Installation only writes on a real difference, so the common case where the
 /// pull changed nothing touches no mtimes and triggers no push.
 fn reinstall_lifecycle_after_pull(workspace: &crate::workspace::WorkspaceContext) {
+    if crate::sync::v2::contact::awaiting(workspace) {
+        return;
+    }
     if let Err(error) = crate::command::server::refresh_agent_hooks(workspace.root()) {
         crate::logging::log(format!(
             "reinstalling lifecycle artifacts after a pull failed: {error:#}"

@@ -8,8 +8,8 @@ const PREVIOUS_OPENCODE_PLUGIN: &str = include_str!("assets/opencode_brain_plugi
 const CLAUDE_OBSERVATION_COMMAND: &str = r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py""#;
 const CODEX_OBSERVATION_COMMAND: &str = r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py""#;
 
-pub(super) fn up(_home: &Path) -> Result<()> {
-    for root in super::lifecycle::workspace_roots() {
+pub(super) fn up(home: &Path) -> Result<()> {
+    for root in super::lifecycle::ready_workspace_roots(home) {
         crate::command::server::refresh_agent_hooks(&root).with_context(|| {
             format!(
                 "install receiver observation producers in {}",

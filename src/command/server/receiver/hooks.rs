@@ -4,6 +4,36 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+fn has_exact_managed_hook<Command: AsRef<str>>(
+    list: &[serde_json::Value],
+    managed_commands: &[Command],
+    command: &str,
+) -> bool {
+    let mut canonical_count = 0_usize;
+    for entry in list {
+        let Some(items) = entry.get("hooks").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let Some(candidate) = item.get("command").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if candidate == command {
+                if item.get("type").and_then(serde_json::Value::as_str) != Some("command") {
+                    return false;
+                }
+                canonical_count += 1;
+            } else if managed_commands
+                .iter()
+                .any(|managed| candidate == managed.as_ref())
+            {
+                return false;
+            }
+        }
+    }
+    canonical_count == 1
+}
+
 fn replace_entry<Command: AsRef<str>>(
     settings: &mut serde_json::Value,
     event: &str,
@@ -21,6 +51,9 @@ fn replace_entry<Command: AsRef<str>>(
         .entry(event)
         .or_insert_with(|| serde_json::json!([]));
     let list = events.as_array_mut().expect("hook event is an array");
+    if has_exact_managed_hook(list, managed_commands, command) {
+        return;
+    }
     list.retain_mut(|entry| {
         let Some(items) = entry
             .get_mut("hooks")
@@ -142,6 +175,15 @@ use artifact::needs_rewrite;
 pub(crate) use artifact::write_workspace_artifact;
 use artifact::{resolve_confined_write_destination, write_static_file};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallPolicy {
+    /// Reconcile every Brain-owned static artifact and hook entry.
+    Reconcile,
+    /// Only create missing static artifacts; merge missing Brain hooks into
+    /// JSON settings without overwriting existing copies.
+    MissingOnly,
+}
+
 pub(super) fn install(root: &Path) -> Result<()> {
     let home = std::path::PathBuf::from(
         std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
@@ -149,8 +191,19 @@ pub(super) fn install(root: &Path) -> Result<()> {
     install_for_home(root, &home)
 }
 
+pub(super) fn install_missing(root: &Path) -> Result<()> {
+    let home = std::path::PathBuf::from(
+        std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
+    );
+    install_missing_for_home(root, &home)
+}
+
 fn install_for_home(root: &Path, home: &Path) -> Result<()> {
     install_for_home_with(root, home, |_| Ok(()))
+}
+
+fn install_missing_for_home(root: &Path, home: &Path) -> Result<()> {
+    install_for_home_with_policy(root, home, InstallPolicy::MissingOnly, |_| Ok(()))
 }
 
 pub(crate) fn lifecycle_installations() -> Vec<crate::agent::LifecycleInstallation> {
@@ -170,11 +223,26 @@ pub(super) enum LifecycleInstallStep {
 pub(super) fn install_for_home_with(
     root: &Path,
     home: &Path,
+    after_step: impl FnMut(LifecycleInstallStep) -> Result<()>,
+) -> Result<()> {
+    install_for_home_with_policy(root, home, InstallPolicy::Reconcile, after_step)
+}
+
+fn install_for_home_with_policy(
+    root: &Path,
+    home: &Path,
+    policy: InstallPolicy,
     mut after_step: impl FnMut(LifecycleInstallStep) -> Result<()>,
 ) -> Result<()> {
     for installation in lifecycle_installations() {
         let path = installation.path(root, home);
         let payload = installation.payload();
+        if policy == InstallPolicy::MissingOnly
+            && matches!(payload, crate::agent::LifecyclePayload::StaticFile { .. })
+            && std::fs::symlink_metadata(&path).is_ok()
+        {
+            continue;
+        }
         let static_destination = match payload {
             crate::agent::LifecyclePayload::StaticFile { .. } => {
                 Some(resolve_confined_write_destination(&path, root)?)

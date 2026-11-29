@@ -72,13 +72,18 @@ pub(super) fn update_json_file_with_temporary_and_lock(
                 .with_context(|| format!("parse hook settings {}", path.display()))?,
             None => serde_json::json!({}),
         };
+        let original = settings.clone();
         mutation(&mut settings);
+        // Reinstallation is idempotent on disk: settings that already say what
+        // this Brain wants keep their exact bytes and mtime (including custom
+        // formatting or key order), so the workspace watcher has nothing to
+        // push. See `needs_rewrite`.
+        if existing.is_some() && settings == original {
+            return Ok(());
+        }
         let mut bytes = serde_json::to_vec_pretty(&settings)
             .with_context(|| format!("serialize hook settings {}", path.display()))?;
         bytes.push(b'\n');
-        // Reinstallation is idempotent on disk: settings that already say what
-        // this Brain would write keep their mtime, so the workspace watcher has
-        // nothing to push. See `needs_rewrite`.
         if existing.as_deref() == Some(bytes.as_slice()) {
             return Ok(());
         }

@@ -253,3 +253,80 @@ fn workspace_static_artifact_rejects_a_parent_symlink_outside_the_workspace() {
         .file_type()
         .is_symlink());
 }
+
+#[test]
+fn install_preserves_custom_formatting_and_hook_order_when_hooks_already_match() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("family");
+    let home = temp.path().join("home");
+    let settings_path = root.join(".claude/settings.json");
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    // Four-space indentation, non-sorted top-level keys, and a user hook after Brain's.
+    let custom = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\\\"\"}]},\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"python3 /opt/user/custom.py\"}]}\n        ],\n        \"Stop\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\\\"\"}]}\n        ],\n        \"UserPromptSubmit\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}\n        ],\n        \"PostToolUse\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}\n        ]\n    }\n}\n";
+    std::fs::write(&settings_path, custom).unwrap();
+
+    install_for_home(&root, &home).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).unwrap(),
+        custom,
+        "settings that already carry Brain's hooks must keep their exact bytes"
+    );
+}
+
+#[test]
+fn install_missing_keeps_existing_files_and_regenerates_only_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("family");
+    let home = temp.path().join("home");
+    let settings_path = root.join(".claude/settings.json");
+    let plugin_path = root.join(".opencode/plugins/brain.js");
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
+    let custom_settings = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\\\"\"}]}],\n        \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\\\"\"}]}],\n        \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}],\n        \"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}]\n    }\n}\n";
+    let custom_plugin = "// customized plugin from the store\n";
+    std::fs::write(&settings_path, custom_settings).unwrap();
+    std::fs::write(&plugin_path, custom_plugin).unwrap();
+
+    install_missing_for_home(&root, &home).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).unwrap(),
+        custom_settings,
+        "existing customized .claude/settings.json must stay untouched"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&plugin_path).unwrap(),
+        custom_plugin,
+        "existing static plugin from the store must stay untouched"
+    );
+    assert!(root.join(".codex/hooks.json").is_file());
+    assert!(root.join(".brain/hooks/agent_session_start_hook.py").is_file());
+    assert!(root.join(".brain/hooks/agent_session_stop_hook.py").is_file());
+    assert!(root.join(".brain/hooks/receiver_observation_bridge.py").is_file());
+    assert!(root.join(".brain/hooks/pi_brain_extension.ts").is_file());
+}
+
+#[test]
+fn install_missing_merges_hooks_into_owner_settings_without_dropping_owner_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("family");
+    let home = temp.path().join("home");
+    let settings_path = root.join(".claude/settings.json");
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings_path,
+        "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls)\"\n    ]\n  }\n}\n",
+    )
+    .unwrap();
+
+    install_missing_for_home(&root, &home).unwrap();
+
+    let merged: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(merged["permissions"]["allow"][0], "Bash(ls)");
+    assert!(merged["hooks"]["SessionStart"].is_array());
+    assert!(merged["hooks"]["Stop"].is_array());
+    assert!(merged["hooks"]["UserPromptSubmit"].is_array());
+    assert!(merged["hooks"]["PostToolUse"].is_array());
+}

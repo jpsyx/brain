@@ -75,9 +75,19 @@ pub fn run(workspace: &WorkspaceContext, ask: &Ask, if_idle: bool) -> Result<()>
         );
         return Ok(());
     }
+    let was_awaiting = crate::sync::v2::contact::awaiting(workspace);
     eprintln!("{}", theme.info(&narrator.start(name)));
     let id = client::submit(workspace, ask.kind, &ask.args)?;
     finish(workspace, id, ask.kind, &mut narrator)?;
+    if was_awaiting
+        && !crate::sync::v2::contact::awaiting(workspace)
+        && let Err(error) =
+            crate::startup_migration::install_missing_workspace_hooks(workspace.root())
+    {
+        crate::logging::log(format!(
+            "sync v2: installing missing lifecycle hooks after first contact failed: {error:#}"
+        ));
+    }
     let served = client::served_counts(workspace, id)?;
     let status = client::status(workspace)?;
     eprintln!("{}", theme.success(&summary(ask.kind, served, &status)));

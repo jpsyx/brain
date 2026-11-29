@@ -5,9 +5,9 @@ use std::process::{Command, Stdio};
 use serde_json::json;
 
 use super::{
-    claude_project_dir_command, install_for_home, lifecycle_installations, portable_root_command,
-    replace_entry,
-    update_json_file, update_json_file_with_temporary,
+    claude_project_dir_command, install_for_home, install_missing_for_home,
+    lifecycle_installations, portable_root_command, replace_entry, update_json_file,
+    update_json_file_with_temporary,
 };
 
 fn configured_command(path: &Path, event: &str) -> String {

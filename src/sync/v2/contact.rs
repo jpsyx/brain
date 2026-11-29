@@ -1,15 +1,18 @@
 //! Whether Brain may write portable files of its own into a root on the new
-//! engine yet (M5 backlog, M6 milestone review, clarification C16).
+//! engine yet (M5 backlog, M6 milestone review, clarification C16, decision E1).
 //!
 //! Brain writes a few portable files on its own: the access mode in
-//! `.config/config.json` and the managed `AGENTS.md`. Written into a root
-//! whose ledger has not seen the remote, each would be captured as a local
-//! version beside the remote's and, being newer, win on every Mac. So until
-//! the ledger completed its first discover cycle, and while a join it
-//! started still installs what the store holds, the access mode is left
-//! alone and written on a later command. Existing files are never touched
-//! before then either; the writer is idempotent and only adds what is
-//! missing, so afterwards it adds only what the remote lacked.
+//! `.config/config.json`, the managed `AGENTS.md`, and the agent lifecycle
+//! files (`.claude/settings.json`, `.claude/brain-hooks/*`,
+//! `.codex/hooks.json`, `.brain/hooks/*`, `.opencode/plugins/brain.js`).
+//! Written into a root whose ledger has not seen the remote, each would be
+//! captured as a local version beside the remote's and, being newer, win on
+//! every Mac. So until the ledger completed its first discover cycle, and
+//! while a join it started still installs what the store holds, these writers
+//! wait and write on a later command (or right after `brain sync` completes
+//! first contact). Existing files are never touched before then either;
+//! afterwards Brain adds only what the remote lacked without overwriting
+//! customized copies the join installed.
 //!
 //! The managed package waits for an empty root only (see [`package_waits`]):
 //! a root that already holds a workspace renders the same `AGENTS.md` as
@@ -55,7 +58,7 @@ pub fn awaiting_record(record: &WorkspaceRecord, state_dir: &Path) -> bool {
 /// start-up migrations that write portable files, the skill refresh among
 /// them, run before the one that binds it, and saw a legacy workspace that
 /// never waits (plan unit M6.7d).
-fn awaiting_block(block: Option<&serde_json::Value>, state_dir: &Path) -> bool {
+pub(crate) fn awaiting_block(block: Option<&serde_json::Value>, state_dir: &Path) -> bool {
     let Some(block) = block else {
         return false;
     };

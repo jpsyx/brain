@@ -7011,3 +7011,20 @@ store's, kept it, and would have sent it to every Mac.
 | `contact` treats a block the start binds (`binding::bound_at_start`) as bound | It answers for the binary that is running, whose start-up binds that block before ordinary dispatch. Every writer that asks it, whatever its place among the migrations, now gets the answer the bound block will give. |
 | The migrations keep their version order | Reordering them would change `down`'s order on a rollback for every migration in between, to fix a question one module answers. |
 | A block pinned to `"protocol": 1`, or one not complete, still never waits | The start leaves those on the legacy engine (`bind_ready`). |
+
+## Agent lifecycle files wait for first contact and regenerate only what is missing
+
+Plan unit M7.0, owner decision E1. Every Brain start and TUI launch previously
+wrote the agent lifecycle files (`.claude/settings.json`,
+`.claude/brain-hooks/*`, `.codex/hooks.json`, `.brain/hooks/*`,
+`.opencode/plugins/brain.js`) immediately into the workspace root. On a joining
+Mac whose root had not yet seen the store, that fresh `.claude/settings.json`
+or `.codex/hooks.json` was dated now and won the join over a customized copy in
+the store, turning the owner's own permissions or hooks into a conflict loser
+on every Mac.
+
+| Choice | Why |
+| --- | --- |
+| Every automatic lifecycle writer checks `sync::v2::contact::awaiting` (or `awaiting_record`, including `bound_at_start`) and skips while true | Startup migrations (`lifecycle`, `receiver_lifecycle_observation`), TUI workspace startup (`tui::runtime::builder`), and post-sync triage refresh (`tui::app_actions::triage`) all defer until first contact and any join have finished installing. |
+| Right after `brain sync` completes first contact, `install_missing_workspace_hooks` regenerates only missing files | Existing static files installed from the store are skipped, and existing `.claude/settings.json` / `.codex/hooks.json` files merge only missing Brain hook entries without overwriting owner keys. |
+| `hooks::json` skips rewriting when the parsed JSON value did not change, and `replace_entry` keeps an already-canonical hook in place | Store copies that already carry Brain's hooks keep their exact bytes, custom indentation, key order, and hook order across later reconciliations, so no spurious edits or publishes occur. |

@@ -127,7 +127,7 @@ pub(super) const NOTES: [(&str, &[u8]); 3] = [
 ];
 
 /// A file large enough that a 4 KiB/s throttle holds its copy for minutes.
-fn big_bytes() -> Vec<u8> {
+pub(super) fn big_bytes() -> Vec<u8> {
     (0..4 * 1024 * 1024)
         .map(|n: usize| u8::try_from(n % 241).expect("below 241"))
         .collect()
@@ -152,7 +152,7 @@ pub(super) fn differences(a: &Mac, b: &Mac) -> Vec<String> {
 }
 
 /// True while `mac`'s runner copies the big file into the store.
-fn copying_big(mac: &Mac) -> bool {
+pub(super) fn copying_big(mac: &Mac) -> bool {
     status(mac)
         .transfers
         .iter()
