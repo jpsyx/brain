@@ -473,9 +473,9 @@ management and reporting commands stay outside the persistent shell.
 | *(any ordinary command)* | Before running, Brain makes the selected workspace usable: it **creates the root directory** when this machine has never had it (`env.json` rides between machines, so registering a workspace on one registers it on all), writes the portable manifest from the UUID the registry already holds, pulls from the configured sync, and seeds PARA + the task/habit CSVs + ID counters when there is nothing to pull. See [Workspace setup on first use](#workspace-setup-on-first-use). |
 | `brain workspace list` | List every attached workspace in canonical-name order, including default, root, aliases, local-user readiness, receiver state, and portable access mode when present, **followed by each workspace's required/optional feature health**. Add `-w <name>` to report health for that one workspace only. A workspace that still needs setup renders a one-line note naming its repair command instead of failing the listing. |
 | `brain workspace {create\|attach\|rename\|alias add\|alias remove\|default\|remove\|repair\|migrate}` | Manage the schema-v2 registry, portable manifest, and coordinated legacy rollout. Omitted human values prompt on `/dev/tty`; every value also has a noninteractive flag or positional form. |
-| `brain sync [--push\|--pull] {setup [--b2-bucket <name> --b2-key-id <id> --b2-app-key <key>] [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve\|protect\|unprotect}` | Manually sync the selected workspace root to its private Backblaze B2 target via `rclone bisync` (see below). Opt-in per workspace: does nothing until `brain sync setup` configures that record, which also binds it to the v2 engine. Setup's dedicated UUID flag is the noninteractive authority for adopting a nonempty manifestless target. `conflicts` takes `--json` for structured output; `resolve <original>...` deletes resolved conflict copies, locally and on the remote. Under protocol 2, `restore` and `conflicts --dismiss` choose a conflict's version instead, and `protect <path> [--owner-pid <pid>]` / `unprotect <path>` keep a file open in an editor from being replaced (see [Under protocol 2](#under-protocol-2-the-v2-engine)). |
+| `brain sync [--push\|--pull] {setup [--b2-bucket <name> --b2-key-id <id> --b2-app-key <key>] [--adopt-workspace-id <UUID>]\|repair\|status\|conflicts\|restore\|resolve\|protect\|unprotect}` | Sync the selected workspace root to its private Backblaze B2 target through the workspace's sync runner. Opt-in per workspace: `setup` configures the record and binds it to the v2 engine, and until then the command only says sync is not set up. `--push` and `--pull` ask for one half of a pass. `conflicts --json` prints structured output, and `restore` and `conflicts --dismiss` choose a conflict's version. `protect <path> [--owner-pid <pid>]` and `unprotect <path>` keep a file open in an editor from being replaced. See [`brain sync`](#brain-sync). |
 | `brain share [<path>] [--expires <duration>] [--json]` | Create a temporary private-bucket download link. Relative paths use cwd; directories become filtered ZIPs. See [Temporary download links](#temporary-download-links). |
-| `brain check` | Read-only report of pending sync changes (what a `brain sync` would push/pull), via dry-run `rclone bisync` plus task/habit CSV baseline diffs (see below). |
+| `brain check` | Read-only preview of what a `brain sync` would publish, delete and apply, from the sync ledger's index. It contacts no remote. See [`brain check`](#brain-check). |
 | `brain reindex [--projects\|--resources\|--tasks]` | Rebuild the derived lookup CSVs (`projects-lookup.csv`, `zotero-lookup.csv`) from the canonical `.METADATA.json` + `notes.md`, and re-apply the task/habit automation rules. Bare `brain reindex` does all three; the flags narrow it. This is the `/organize reindex` and `/todo reindex` operation (see below). |
 | `brain persona [show\|list\|get\|set\|edit]` | Read or change one workspace member's persona (identity + tag styles), keyed by portable user ID. Bare `brain persona` runs onboarding when the person at this machine has nothing set, else shows their current values (see below). `brain personalize` is a hidden alias. |
 | `brain skills sync [--root <dir>]` | Render + install bundled skills into the selected brain root's `.agents/skills`, then link them into that root's `.claude/skills`, `.codex/skills`, and `.opencode/skills`, and prune skills brain rendered before but no longer produces. `--root` selects a sandbox workspace (see below). |
@@ -735,9 +735,11 @@ delegated task values.
   genuinely predate the current schema still refuse, naming
   `brain workspace migrate` as the remedy. Whether the remote is legacy is
   decided by what its CSVs contain, never by whether CSV files exist.
-- A machine opening a workspace it has never had gets its **task store seeded
-  before the first sync** (both CSVs, both id counters, and the schema document),
-  because the sync's CSV lane reads them and bisync excludes them. The schema
+- A machine opening a workspace it has never had gets its **task store seeded**
+  (both CSVs, both id counters, and the schema document). Under the legacy
+  engine the seed came before the first sync. Under protocol 2 it waits for
+  first contact with the store (see "On the new sync engine" under
+  [Workspace setup on first use](#workspace-setup-on-first-use)). The schema
   document is taken from the remote when it has one, so a customized workspace
   schema reaches every machine; Brain's canonical document is the fallback.
 - A machine opening a workspace it has never had, whose remote is already synced,
@@ -1006,702 +1008,163 @@ Output is LF-terminated, matching brain's other CSVs. This is the operation the
 
 ### `brain sync`
 
-Manual, bidirectional cross-machine sync of the selected workspace root to a
-private Backblaze B2 bucket, via `rclone bisync`. Sync
-is **opt-in**: with no configured `sync` block (see [config.md](config.md)),
-`brain sync`, `brain sync repair`, `brain sync status`, and `brain check` print a
-plain explanation that cloud sync is not set up yet and end with the exact next
-command: `brain sync setup`. These commands create the configured brain root on
-demand if it does not exist yet; `brain env` does not create it because env
-configuration lives outside the brain root.
+Cross-machine sync of the selected workspace root through a private Backblaze B2 bucket. Brain's own engine (`crates/brain-sync`, see [sync-engine.md](sync-engine.md)) syncs it: every change is a revision, the newest edit is current on every Mac, and the versions it beat stay restorable. One background runner per workspace does the work. The commands ask that runner and report what it did.
 
-During a configured run, sync prints the current phase as it proceeds: the
-workspace-scoped lock, local manifest validation, remote identity probe,
-comparison and selected direction, rclone's live file progress, task/habit CSV
-merge, and journal write. If `rclone` is missing, it stops before remote work
-and prints two clearly labeled installation choices: the Homebrew command
-(`brew install rclone`) or the official installer command.
-If a rollout journal is active, ordinary sync refuses immediately after taking
-the UUID lock and directs the user to resume `brain workspace migrate`.
+Sync is **opt-in**. With no configured `sync` block (see [config.md](config.md)), `brain sync`, `status` and `check` print that cloud sync is not set up yet, and name `brain sync setup` as the next command. `brain sync repair` says it only repairs an existing setup, and names `brain sync setup` too.
 
-- `brain sync` (bare) — bidirectional sync; a same-file conflict is resolved
-  by newest edit.
-- `brain sync --push` — upload local additions and edits with a one-way,
-  non-deleting `rclone copy --update`. It never downloads remote-only files;
-  deletions reconcile during a later bidirectional or pull-biased sync.
-- `brain sync --pull` — biases this run remote-wins on a same-file conflict.
-- `brain sync setup` — the first command for a machine that has not enabled
-  cloud sync yet. It says that it is enabling cloud sync on this machine, then
-  runs a guided walkthrough. It first asks *"do you already have
-  a Backblaze private bucket to connect to?"*; answering no prints a step-by-step
-  guide to creating one (private bucket, Default Encryption **enabled**, Object
-  Lock **disabled**, and a bucket-scoped application key) and waits for you before
-  continuing. Then it collects the B2 bucket + credentials (writes the `sync`
-  block into **brain env**, not brain config, see [config.md](config.md)).
-  `--b2-bucket`, `--b2-key-id` and `--b2-app-key` give those values as flags:
-  a value given as a flag is not asked for, and with all three no question is
-  asked. Without a terminal, a value not given comes from the existing `sync`
-  block, and setup fails naming the flags when one is still missing. The
-  bucket must already exist and be reachable. Setup validates the selected
-  workspace's existing local manifest and probes remote
-  `.config/workspace.json`. It displays the local canonical workspace name and
-  UUID, configured remote target, observed remote status, and remote UUID when
-  a compatible manifest supplied one. A matching identity proceeds; an empty
-  remote first receives an append-only exact-manifest claim under the selected
-  UUID. Publishing a new claim is a staging attempt only: setup stops before
-  canonical publication or credential persistence and asks the user to retry.
-  A retry enumerates and validates the durable claim set, deterministically
-  elects one UUID, and only the winner may publish and read back the canonical
-  manifest. This two-phase rule remains safe when object copy is not atomic and
-  a lower competing UUID arrives after another claim. A nonempty
-  manifestless remote requires an explicit `y`/`yes` confirmation, or
-  `--adopt-workspace-id <UUID>` with the exact selected UUID for noninteractive
-  authorization. A generic `--yes` does not authorize adoption. Mismatched,
-  malformed, incompatible, and present-but-unreadable remote manifests remain
-  hard refusals. Every authorized initialization or adoption publishes and
-  verifies the manifest before credentials or any other remote data are written.
-  Setup then binds the workspace to the v2 engine (see
-  [Under protocol 2](#under-protocol-2-the-v2-engine)): it merges the
-  credentials into the existing `sync` block, keeping every other key, sets
-  `"protocol": 2` and `v2_path` (`brain-sync-v2` unless one is set), stops
-  the workspace's live sync runner so the next one reads the new block, and
-  follows one sync through a fresh runner, which creates the store in an
-  empty bucket or joins the one already there. When that sync fails (for
-  example because the store belongs to another workspace UUID, which the
-  error names along with this one), setup puts the previous `sync` block back
-  and stops the runner it started. A workspace still on the legacy engine is
-  rebound under its UUID sync lock, so no legacy sync runs meanwhile; a
-  workspace already on the v2 engine takes no sync lock and never fails with
-  "another sync owns this workspace". If a workspace migration journal is
-  active, setup refuses before remote identity work.
-- `brain sync repair` — (re-)establish the bisync baseline for a machine that
-  already has `sync` env configured. A normal sync automatically performs this
-  narrow repair when rclone reports a missing check-access marker, announcing
-  that it is running the repair and why. Use this command directly for an
-  explicit repair or when rclone reports another baseline problem. It
-  recreates the `RCLONE_TEST` marker on both sides before the resync. It does
-  **not** collect Backblaze credentials or enable cloud sync; if it is run
-  before setup, brain explains that `brain sync setup` must come first.
-- `brain sync status` — if a sync is running right now (in a detached
-  background process or another shell), a `syncing now: <dir> · started … ·
-  pid …` line first; then the last completed run (from the local sync
-  journal), the startup-pull/change-push/message-pull policy (with the
-  watcher's debounce window shown as `(3000ms debounce)`), and the count of
-  open conflicts.
-- `brain sync conflicts` — list open conflict copies using the same strict
-  friendly-name parser as the structured form. `--json` emits those same
-  groups as JSON (one object per canonical original, its
-  `original_exists` flag, and its `copies` with `host`/`date`/`modified`/
-  `bytes`) instead of the themed line-list — meant for agents/skills to
-  consume, e.g. the `/brain-sync resolve-conflicts` skill.
-- `brain sync resolve <original> [...]` — after you've merged a conflict back
-  into its canonical file, safely delete that original's leftover conflict
-  copies (never the canonical itself). Refuses (and deletes nothing) if the
-  named original doesn't exist — merge into it first. Bare `brain sync
-  resolve` (no arguments) drops into an interactive picker over the currently
-  open conflict groups. Deletion only: it never runs a sync itself.
-  - **Both sides.** rclone writes the losing copy on the local root *and* the
-    remote, and both conflict-name patterns are sync excludes, so a normal
-    `brain sync` can neither remove the remote object nor bring it down.
-    `resolve` therefore also deletes that original's loser objects from the
-    remote (matching rclone's raw `<original>.__brainconflict__<N>` names,
-    which only the local side ever gets renamed away from), reporting them as
-    `(removed 1 copy, 1 remote object)`. It still never runs a sync, and never
-    touches anything but that original's losers. With no remote configured, or
-    no `rclone` installed, it quietly stays local-only. A remote it *cannot
-    reach* is reported as `could not check the remote` rather than passed off
-    as clean.
-  - Because the remote half is independent of the local half, resolving an
-    original whose local copy is already gone still collects the remote orphan
-    (`resolved X (no local copies, 1 remote object)`) — which is how a conflict
-    resolved by an older brain, or by another machine, gets cleaned up.
-  - *Caveat:* a conflict copy is recognized purely by its
-    `name (conflict <host> <YYYY-MM-DD>).ext` shape, so a genuine file you
-    happened to name exactly that way is indistinguishable from a real
-    conflict copy — `conflicts`/`resolve` would treat it as one. Don't hand-name
-    files in that pattern.
+| Command | What it does |
+| --- | --- |
+| `brain sync` | Asks the runner for a full pass: check local changes, publish them, check the remote, install what arrived. It follows the request and prints one line per phase on stderr. |
+| `brain sync --push` | Asks for the local half only: check local changes and publish them. |
+| `brain sync --pull` | Asks for the remote half only: check the remote and install what arrived. |
+| `brain sync --if-idle` | Records the request and returns at once. The background triggers use it. |
+| `brain sync --confirm-deletes` | Publishes the deletions the delete guard held back. |
+| `brain sync setup` | Checks the bucket identity, saves the credentials, binds the workspace to the v2 engine, and follows one sync that creates the store or joins it. |
+| `brain sync status` | Read-only report of the runner, its phase, the last check, publish and install, revisions waiting to publish, paths not syncing, protected paths, conflicts and transfers. |
+| `brain check` | Read-only preview of what the next sync would publish, delete and apply. |
+| `brain sync repair` | A full pass, then a remote consistency check. It uploads again any object this Mac still holds and the remote lacks. |
+| `brain sync conflicts` | Lists the conflicts. `--json` prints them as a versioned document, and `--dismiss` keeps the current versions. |
+| `brain sync restore` | Makes a version that lost a conflict current again, on every Mac. |
+| `brain sync resolve` | Walks each open conflict on a terminal, offering restore or dismiss. With paths, it dismisses those paths' conflicts. |
+| `brain sync protect` and `unprotect` | Keep incoming changes away from a file while you edit it. See [Editor protection](#editor-protection). |
 
-Like `config`/`env`/`persona`/`skills`, `sync` is dispatched **before**
-the `markdown-to-pdf` prerequisite gate, so it always works even when that
-tool is missing.
+Every value has a flag. A value that is missing is asked for in a guided picker on a terminal. Without a terminal the command fails and names the flag, so an agent never guesses.
 
-**Live progress.** A running sync is no longer a silent block. Before any slow
-work begins, brain prints the sync mode, local root, remote target, and the
-plain-English plan. It then announces lock coordination, local manifest
-validation, the remote identity probe, safety-marker check, rclone handoff,
-task/habit CSV merge, and journal write before each phase starts. During the
-rclone phase, file progress streams to the terminal live, with a one-line
-update roughly every 10 seconds (files/bytes transferred, percent complete,
-transfer rate and ETA). This is useful on the first sync of a large brain,
-which can take a while.
+#### Setup
 
-Every sync (foreground or background) mirrors that same progress to a machine-
-local log (`<workspace-cache>/sync/current.log`) and records a small `current.json`
-"a sync is in progress" marker while it runs. That is how a background sync
-stays observable without ever printing to a terminal: `brain sync status` reads
-the marker, and a `brain sync` run started while another sync is already going
-**attaches and follows** that live log to completion instead of starting a
-second sync or erroring (Ctrl-C stops watching; the sync keeps running).
-The marker, log, journal, lock, rclone workdir, and task/habit baselines all
-belong to the selected workspace UUID. A status or follower invocation cannot
-read another workspace's current run or history, and two different workspaces
-may hold their sync locks concurrently.
+`brain sync setup` connects this machine to a bucket. It asks for the bucket name, the key ID and the application key, or takes them from the flags `--b2-bucket`, `--b2-key-id` and `--b2-app-key`. A value given as a flag is not asked for. Without a terminal, a value not given comes from the existing `sync` block, and setup names the flags when one is still missing. The bucket must already exist. If you do not have one, setup prints the steps: a private bucket, Default Encryption enabled, Object Lock disabled, and a bucket-scoped application key. It waits for you before it continues.
 
-**Never renders into the TUI.** Automatic syncs run in a **separate detached
-process**, never on a thread inside the persistent shell, so their output can
-never bleed over the TUI. (This is also why quitting the shell can't interrupt a
-sync — see below.)
+Before it saves anything, setup compares the workspace's UUID with the remote manifest:
 
-**Crash-safe / resumable.** brain owns rclone's bisync working directory
-(`<workspace-cache>/sync/bisync`) rather than leaving it at rclone's default. Since
-brain's workspace lock already serializes that workspace's syncs, any leftover rclone lock
-file in that workdir is necessarily from a dead, interrupted run (a quit shell,
-a powered-off machine), so brain reaps it before each run. If an interrupted run
-left the baseline listings unusable, the next sync detects it and self-heals
-with a one-time resync automatically — you never have to know a sync was
-interrupted, and turning off the machine mid-sync never leaves a stuck state.
+| Remote | Result |
+| --- | --- |
+| Empty | The manifest is published under this workspace's UUID, read back and verified. |
+| Holds the manifest of this workspace | Setup proceeds. |
+| Holds files but no manifest | Setup asks you to confirm the adoption. Automation passes `--adopt-workspace-id <UUID>` with the exact UUID. `--yes` alone does not authorize it. |
+| Holds another workspace's manifest, or one that cannot be read | Setup refuses. |
 
-**Automatic sync (startup pull / periodic pull / change push / receiver
-freshness / receiver completion push).** A configured shell checks for remote
-changes every five minutes in addition to reacting to local and receiver
-events. There is no exit sync.
+Setup then writes the `sync` block bound to the v2 engine (`"protocol": 2`), stops the workspace's live runner, and follows one sync through a fresh runner. The runner creates the store in an empty bucket, or joins the store already there. A joining Mac whose files already match the store adopts them, with no new revision and no download. If that sync fails, the previous block goes back. A store that belongs to another workspace UUID is refused, naming both UUIDs.
 
-Every trigger below spawns a **detached background `brain sync` process** (with
-the canonical `--workspace <workspace>` plus `--if-idle`, so changing the machine
-default cannot redirect it and an alias is never propagated). The child also
-carries the selected UUID in `BRAIN_WORKSPACE_ID`; bootstrap refuses to run if
-that expected UUID disagrees with the selected registry record. None runs a
-sync on a thread inside the shell. The shell never waits on, and can never be
-interrupted by, the network.
+#### Progress and status
 
-- **On start.** Opening any sync-configured shell always kicks a pull-biased
-  background sync so local state catches up with the remote. The first frame
-  renders immediately, while the footer shows that sync is active.
-- **Every five minutes while open.** Each sync-configured shell starts a small
-  timer that launches a pull-biased background sync every five minutes. The
-  workspace lock coalesces timers from multiple shells, so a long-running main
-  or receiver TUI cannot remain stale indefinitely.
-- **Live watcher (`sync.watch`).** While the shell is open, a filesystem
-  watcher starts a one-way, non-deleting upload after edits under the brain
-  root settle (`debounce_ms`, default 3000ms). A burst coalesces into one push.
-  It does not download remote files, write task CSV merges back locally, or
-  advance the downstream freshness timestamp, so it cannot create a
-  self-triggering sync loop. Each live TUI owns one watcher for its immutable
-  workspace context. Closing it stops only that watcher, without affecting a
-  peer workspace's watcher.
-- **Before receiver work.** Before an inbound SMS/email starts LLM work, brain
-  checks the latest successful downstream journal row. If it is more than two
-  hours old (or missing), brain queues the message, starts a pull, shows
-  `syncing brain before receiver message` in the footer, and dispatches only
-  after that sync completes. This gate lives at the exact live TUI job-consumption
-  boundary, so it delays only that workspace's queued job; the shared server
-  does not own it. This is a threshold check at message time, not a two-hour
-  timer. Launch detection and retries are finite: brain polls at 250ms, allows
-  five seconds for a pull to appear, and tries at most three launches before
-  continuing with local state and a visible warning.
-  **Under protocol 2** there is no two-hour rule and no gate on a running sync.
-  When a live TUI claims a message, it asks the sync runner for one remote
-  check (a `Discover` request) and starts the work as soon as that check has
-  finished with nothing left to apply, or after three seconds, whichever comes
-  first, on whatever is on disk then. A request the runner cannot record starts
-  the work at once. No flash or footer line is shown; one log line says which
-  way it went.
-- **After receiver work.** A completed receiver turn immediately starts a
-  push, so files or task rows created by the agent do not wait for the watcher.
-  A request to add, create, capture, remember, or track a task is explicitly
-  treated as task capture, unless the sender also asks Brain to perform it now.
-  Under protocol 2 the turn instead asks the runner to publish (a `Publish`
-  request with no paths, so it reconciles); a request that cannot be recorded
-  is logged and never holds up the cleanup, since the runner's own capture still
-  finds the changes. Every successful downstream sync also reloads the live TUI's task state, so
-  newly pulled task rows appear without a manual refresh.
+A sync prints one line as each phase begins, then one summary. Stdout stays empty.
 
-All five are journalled like manual syncs and **coalesce** through a
-workspace-UUID lock: concurrent triggers (startup + watcher + receiver gate + a second shell + a
-manual `brain sync`) never run two rclone syncs for the same workspace at once.
-Different workspaces may sync concurrently. A redundant background
-trigger exits silently; a user-run `brain sync` instead *follows* the in-flight
-one. All are best-effort: a held lock, an unconfigured brain, or a spawn
-failure never crashes the shell. With no configured `sync` block, no automatic
-sync runs. `brain sync status` and the command palette's **Show sync status**
-action report whether a sync is active.
+```
+Checking local changes in family…
+Uploading 3 files (14.2 KB)…
+Checking the remote…
+Applying 2 files (3.1 KB)…
+Sync complete: published 1 revision, applied 2 files, 0 paths not syncing, 0 conflicts.
+```
 
-**The daily-triage nudge waits for the startup sync.** Today's triage may have
-been done or skipped on another machine, and that only reaches this machine's
-`habits.csv` once the startup sync lands. So on a sync-configured machine,
-brain does **not** show the triage modal at open: the shell is usable
-immediately, with no modal to dismiss. It waits for the startup sync to finish,
-reloads the synced tasks/habits, and only *then* shows the "run today's triage?"
-modal — and only if triage is still not done for today. If another machine
-already handled it, no modal ever appears. If Help, a palette, or another
-captive overlay is open when the sync finishes, Brain keeps the refreshed
-decision pending and shows the triage modal as soon as that overlay closes.
-With sync unconfigured, the check runs immediately at open as before. Under
-protocol 2 the wait is bounded: the nudge is evaluated once a remote check that
-finished after the shell opened has nothing left to apply, or after five
-seconds, whichever comes first (see "Under protocol 2" above).
+During a long transfer it prints a progress line at most every 10 seconds. `brain sync --push` ends with `Push complete:` and `brain sync --pull` with `Pull complete:`. A phase too short to be seen between two status reads is not printed.
 
-**The nudge never waits for the sync.** It is evaluated as soon as the shell
-opens, so on a sync-configured workspace it appears immediately rather than after
-a pull completes. The post-sync refresh then *reconciles* it: if the synced habits
-show today's triage was already completed (on another machine, or by someone else
-on a shared workspace) while the nudge is still on screen, Brain withdraws it and
-flashes "daily triage was already done on another machine" instead of leaving a
-question that has already been answered. If the sync instead reveals outstanding
-triage and no nudge is up, it raises one.
+When a pass fails, the command prints the error and says the runner keeps retrying in the background. It exits 1. The change still arrives once the remote is reachable, with no further command. Ctrl-C stops the following, never the sync.
 
-**Opting out.** Setting `enable_daily_triage_check=false`
-(`brain config set enable_daily_triage_check=false`, portable config that rides
-the workspace to every machine) suppresses only the alert. Every shell launched
-against the workspace starts with the nudge disabled until the value is set back
-to `true`. Brain still arms the post-sync refresh gate, then
-strictly reloads portable config, reconciles managed triage policy, and reloads
-the task tables after a clean startup sync; it skips only the modal check. The
-modal cannot open while suppression remains enabled for the running process.
-Mid-session, the command palette's **Disable/Enable daily triage
-alert** toggle flips the same state *and saves it*, so a long-running TUI that
-spans several days can suppress or restore the nudge without a restart, and the
-answer sticks. A failed config write is reported and the running session still
-honors the flip. If the
-palette restores the alert while startup sync is still pending, Brain defers
-the check until synced config, managed policy, and tasks have refreshed. To
-disable the nudge permanently instead, clear the `daily_triage_name_pattern`
-config variable.
+`brain sync status` prints the protocol, whether a runner is alive, its phase, when it last checked the remote, published and installed, the revisions waiting to publish, each path that is not syncing with its reason (the first 10, then a count), the protected paths with their owners, the conflicts with the command that reviews them, and the transfers in flight. It starts no runner and creates no file.
+
+`brain check` prints what the next sync would do, from the ledger and a stat-only walk of the root. It contacts no remote, so it says when the remote was last checked. Each list shows 20 paths, then a count:
+
+```
+What a sync of family would do
+  Last checked the remote 10 min ago; what arrived since is not known yet.
+  Would publish  22 paths
+  Would delete   nothing
+  Would apply    nothing
+```
+
+#### Conflicts
+
+When two Macs change the same file, task field, row or metadata key without seeing each other's change, the newest version is current on every Mac. The others stay restorable. No conflict copy file is written, and nothing needs merging by hand. A conflict is listed until someone restores a version or dismisses it.
+
+- `brain sync conflicts [<path>] [--row <key> [--field <name>] | --key <name>]` lists each conflict: its path, the row and field or key for a cell, the current version with its time and Mac, and each restorable version with its 12-digit revision id.
+- `brain sync conflicts --json` prints `{"version":2,"conflicts":[…]}`. See [data-model.md](data-model.md#conflicts-json).
+- `brain sync restore <path> [--revision <id>] [--row <key> --field <name>] [--key <name>]` makes a losing version current again on every Mac. The revision is a full id or a unique prefix. It can be omitted when the conflict has one restorable version.
+- `brain sync conflicts --dismiss <path>` keeps the current versions and closes the conflict on every Mac. `--dismiss --all` closes every conflict.
+- Restore and dismiss are requests that the runner serves, so only one process writes revisions. The command then follows a sync, so it returns once the chosen version is on disk here and published.
+- Each choice names the current version it was made against. The runner refuses it, and changes nothing, when another version became current since, and says to review again. A script passes the winner's revision with `--winner <id>`.
+
+#### Editor protection
+
+A file open in an editor is never replaced by an incoming change. Its own edits still capture and publish. The incoming change waits as a `protected` path in `brain sync status`. Once the protection ends, the newer version is current and the other stays restorable.
+
+- `brain sync protect <path> [--owner-pid <pid>]` protects one file. The path is relative to the workspace root, and an absolute path inside it works too. With `--owner-pid`, the protection lasts while that process runs. The process is judged by its start time, so a reused process ID never keeps it. Without it, the protection lasts until `brain sync unprotect <path>`, which applies the waiting change.
+- A text file that the TUI opens in a new iTerm2 tab protects itself. The tab runs `brain -w <workspace> sync protect --owner-pid $$ <file>` and then starts the editor with the same process ID, so the protection ends when the editor exits. A file handed to the system opener is not protected.
+- The palette's **Protect file from sync** and **Stop protecting file** act on the highlighted file, or ask which file first.
+
+#### In the TUI
+
+The shell holds the runner open while it runs, and asks for one remote check as it opens. Quitting drops that hold, and the runner exits on its own once it is idle. The shell never waits for a sync.
+
+- The footer reads the runner's status at most every 500 ms: `↻ syncing: <phase>` while a pass runs, `⚠ sync retrying: <error>` for a retrying pass, `⚠ 2 sync conflicts` for open conflicts, and `⚠ 1 file not syncing` for paths that are not syncing. Protected paths are not counted.
+- If the runner is not alive while revisions wait to publish or the task tables changed, the footer warns `⚠ sync stopped with 3 changes waiting` and the shell records one `Sync` request, at most every 30 s.
+- The task tables reload whenever the runner installed something, so newly pulled rows appear without a manual refresh.
+- **Sync brain now** records a `Sync` request and returns. **Show sync status** shows the `brain sync status` report.
+- **Review sync conflicts** opens an overlay of the conflicts. `j` and `k` move, `Enter` shows the versions, `r` restores a version, `d` keeps the current one, and `Esc` closes. A choice is recorded as the same request as `brain sync restore` or `brain sync conflicts --dismiss`. The overlay takes no further choice until the runner has served it. A refused choice keeps the conflict and shows the reason.
+
+#### When sync runs
+
+Nothing runs a sync on a thread of the TUI or of a command. Each trigger submits a request, and the workspace's runner serves it. Requests are durable. Several made during one pass are served together by the next.
+
+- **On open.** Opening a sync-configured shell submits a `Sync` request. The first frame renders at once.
+- **While open.** The runner checks the remote on an adaptive schedule: every 5 s for the first 2 minutes after the last activity, every 15 s until 15 minutes, every 60 s until an hour, then every 5 minutes. It reconciles the whole root once an hour while a shell is open.
+- **Local edits.** The runner watches the root with the operating system's file events (FSEvents on macOS). Edits under the root settle for `debounce_ms` (default 3000 ms) before they are captured. A burst is one capture, and a capture never waits for a transfer already in flight. `watch=false` turns the watcher off, and the remote is still checked on the schedule above.
+- **Receiver messages.** Before a message starts agent work, the shell asks for one remote check and starts the work when that check finishes with nothing left to apply, or after 3 seconds, whichever comes first. Work then runs on what is on disk.
+- **After receiver work.** A completed receiver turn asks the runner to publish, so files and task rows the agent created do not wait for the next pass.
+- **After a task command.** A task command enqueues one publish request with the two task tables as hints.
+- **Exit.** The runner exits after 60 seconds with no shell open, no pass running and no work waiting.
+
+**Nothing waits for sync.** Skill installs, agent launches, shares, startup refreshes and receiver work never take a workspace lock for sync, and never wait for a transfer. `brain sync` and `brain sync setup` are the deliberate exceptions: each follows the request it makes and prints its progress, and Ctrl-C stops only the following. The only wait is a bounded decision: the daily-triage nudge and a receiver message can wait up to 5 s or 3 s for a remote check, then go on with local state. Agent launches may wait for the skills install lock, which is held only for local re-renders. Editor protection is the only thing that holds an incoming change back, and only for the file the person is editing.
+
+**Deletions.** A pass that would delete more than 10 files or rows, and more than `max_delete_percent` (default 50) of the live files and rows, holds its deletions back. The workspace then shows a `delete_guard` row in `brain sync status` with the number held. `brain sync --confirm-deletes` publishes them.
+
+**The daily-triage nudge.** On a sync-configured shell the nudge is decided once a remote check that finished after the shell opened has nothing left to apply, or after 5 seconds, whichever comes first. If another Mac already did today's triage, the nudge does not appear. If the synced habits show today's triage already done while the nudge is on screen, Brain withdraws the nudge and says so in a flash. Setting `enable_daily_triage_check=false` silences the alert for every shell on the workspace.
+
+#### Legacy engine
+
+The legacy `rclone bisync` engine remains only for a workspace pinned with `"protocol": 1`, and for rollback to an older Brain, until it is retired (plan M8). Under protocol 1 the legacy commands, the two-way bisync and its conflict copies work as they did before. Nothing new is built for it. Pinning one Mac to protocol 1 while another Mac runs the new engine is unsafe, because the two engines would sync the same bucket side by side (see [Rollout order](sync-engine.md#rollout-order)).
 
 #### Migrating a machine to sync
 
-A short runbook for bringing sync online: once for a new bucket, then once
-per machine you want to join it.
+A short runbook for bringing sync online: once for a new bucket, then once per machine you want to join it.
 
-1. **One-time: create the bucket.** Before the first machine can connect,
-   someone creates a private Backblaze B2 bucket to sync to — Default
-   Encryption **enabled** (B2 manages the keys), Object Lock **disabled**, and
-   a bucket-scoped application key. This step happens in the Backblaze
-   console, outside brain; if you tell `brain sync setup` (below) you don't
-   have a bucket yet, it walks you through creating one and waits for you to
-   finish before continuing.
-2. **Per machine: `brain sync setup`.** On every machine you want on sync —
-   including the one that just made the bucket — run `brain sync setup`. It
-   confirms `rclone` is installed, collects the B2 bucket name and the
-   application key/keyID (either from a bucket you already have, or the
-   walkthrough from step 1), writes the `sync` block into that machine's
-   `~/.config/brain/env.json` (see [`brain env`](#brain-env) above — this is
-   machine-local and never rides into the bucket itself), binds it to the v2
-   engine (`"protocol": 2`), and has the workspace's sync runner create the
-   store in an empty bucket or join the one already there. A joining machine
-   whose files already match the store downloads nothing and reports no
-   conflicts; on a brand-new machine with an empty selected root, the join
-   brings down everything already in the bucket. Each value can be given as
-   a flag (`--b2-bucket`, `--b2-key-id`, `--b2-app-key`); without a terminal,
-   values not given as flags come from the existing `sync` block, and setup
-   names the flags when one is still missing. If the selected target already
-   contains legacy data but no workspace manifest, review the identity summary
-   and confirm the adoption. Automation must pass `--adopt-workspace-id <UUID>`
-   with the exact local UUID; `--yes` alone is insufficient. On a bucket with
-   no manifest yet, the first run stages this workspace's ownership claim and
-   asks to be run again; the second run elects it.
-3. **Verify the runner.** Run `brain sync status` and confirm it reports
-   protocol 2, the runner, and when it last checked the remote.
-   Auto-sync is on by default the moment `brain sync setup` finishes — you
-   don't need to flip anything else on.
-4. **Env auto-migration.** Before a valid schema-v2 registry exists, the legacy
-   `~/.config/brain-root` pointer and
-   `config.json`'s `markdown_to_pdf_path` are migrated into
-   `~/.config/brain/env.json` during the one-time migration path. Once the
-   registry is valid, ordinary commands never consult legacy root/config input.
-   Migration is a no-op on a brand-new machine with no legacy pointer or config —
-   see [`brain env`](#brain-env) above. No manual step needed; it happens
-   quietly, before `sync setup` even starts.
-5. **Confirm it actually works, across two machines:**
-   - An edit, add, or delete on machine A shows up on machine B after each
-     machine's next `brain sync` (or automatically, once the triggers above
-     are live).
-   - `tasks.csv` and `habits.csv` merge silently — editing or completing
-     different tasks on both machines keeps both changes.
-   - Editing the *same* prose file on both machines at once (before either
-     syncs) leaves the newer version current on both and the older one
-     listed by `brain sync conflicts`, to restore or dismiss (see
-     [Under protocol 2](#under-protocol-2-the-v2-engine)).
+1. **One-time: create the bucket.** Create a private Backblaze B2 bucket with Default Encryption **enabled** (B2 manages the keys), Object Lock **disabled**, and a bucket-scoped application key. This happens in the Backblaze console. If you run `brain sync setup` without a bucket, it walks you through the same steps and waits.
+2. **Per machine: `brain sync setup`.** Run it on every machine you want on sync, including the one that made the bucket. It writes the `sync` block into that machine's `~/.config/brain/env.json` (see [`brain env`](#brain-env)). The block is machine-local and never goes into the bucket.
+3. **Verify the runner.** Run `brain sync status` and confirm that it reports protocol 2, the runner, and when it last checked the remote. Automatic sync is on as soon as setup finishes.
+4. **Confirm across two machines.**
+   - An edit, add or delete on machine A shows up on machine B within a few seconds of the runner's next check, with no command.
+   - Editing the same prose file on both machines at once leaves the newer version current on both, and the older one is listed by `brain sync conflicts`.
+   - Tasks edited on both machines merge per field, so both changes survive.
+5. **Optional: syncing your own env.json.** `brain` reads `~/.config/brain/env.json` like any XDG config file. You may keep that file in your own private dotfiles to skip setup on a new machine. This is outside Brain's sync.
 
-Once these five steps check out, the machine is fully onboarded: sync runs
-itself from here via the triggers in the previous section.
+**A machine already syncing with the legacy engine** needs no step at all. Installing Brain 0.112.0 or later binds every workspace whose `sync` block is enabled and complete, on the next command, offline. It adds `"protocol": 2` and `v2_path`, and the store's `/<v2_path>/**` to `exclude`. The runner then builds the store from the legacy bucket, or joins the one another Mac built, as ordinary background work. Sync both Macs with the legacy engine before upgrading, so the join finds no differences.
 
-**A machine already syncing with the legacy engine** needs no step at all.
-Installing Brain 0.112.0 or later binds every workspace whose `sync` block is
-enabled and complete to the v2 engine on the next command, offline: it adds
-`"protocol": 2` and `v2_path`, and the store's `/<v2_path>/**` to `exclude`.
-The workspace's runner then builds the store from the legacy bucket, or joins
-the one another Mac built, as ordinary background sync work. Sync both Macs
-with the legacy engine before upgrading, so the join finds no differences.
-Building the store (genesis) first raises the bucket's workspace manifest to
-require Brain 0.112.0, so a Mac still on an older Brain refuses to sync
-instead of mixing engines, and keeps the original manifest for a downgrade.
-It uploads nothing the bucket already holds: a file whose legacy copy has the
-same size and SHA-1 (or, without a SHA-1, the same modification time) is
-copied inside the bucket instead, and each copy is checked before it counts;
-one whose legacy file changed meanwhile is uploaded. Notes and tasks reach the store first;
-large files follow in their own lane. Nothing else in the legacy files is
-changed. A runner that stops part way resumes where it left off. While it
-runs, `brain sync status -w <workspace>` shows a `Migration` row with how
-many files are in place and how many were copied or uploaded, and a summary
-once the store is built; `<workspace-cache>/sync-v2/migration-report.json`
-holds the full report.
-Before building or joining the store, Brain tidies the conflict copies the
-legacy engine left (`name (conflict <host> <date>).ext` and
-`name.__brainconflict__<n>`), once per Mac: a copy whose original beside it
-holds exactly the same bytes is deleted, and every other copy, one that
-differs, has no original or cannot be read, is kept as an ordinary file
-that now syncs to the other Mac like any other. Nothing is deleted unless
-the comparison found the bytes equal, and symlinks are never followed. The
-`Migration` row counts both; the report lists each kept copy's path.
-Joining the store on the second Mac changes nothing in the bucket but that
-Mac's own changes, and downloads nothing it already holds: a file with the
-same bytes as the store's is adopted as it is, a file only the store has is
-installed (never treated as deleted here), and a file only this Mac has is
-published as new. A file that differs keeps both versions: the one modified
-last is current on both Macs and the other can be restored. The task and
-habit tables are merged per field against the version both Macs last
-synced with the legacy engine (its baseline on this Mac): a field this Mac
-changed since then is kept, a field it did not change takes the other
-Mac's value, a task either Mac deleted since then stays deleted, and a task
-either Mac added is kept. Only a field both Macs changed keeps both
-versions, the newer one current. Without that baseline (a Mac that never
-synced with the legacy engine) every differing field counts as this Mac's,
-the table changed last wins it, and a task only this Mac had comes back
-even if the other Mac had deleted it; syncing with the legacy engine first
-avoids that. `brain sync status -w <workspace>` shows how many
-files were adopted, installed, published and found differing (and which side
-was newer), how many tasks existed only on this Mac, and, when any differ,
-points at `brain sync conflicts -w <workspace>`. A
-block that already has a `protocol` key keeps it, so `"protocol": 1` keeps a
-workspace on the legacy engine by hand (it still gains the exclude).
-Downgrading Brain below 0.112.0 reverses the binding: the installer stops each
-runner, writes the legacy workspace manifest saved in the store back to the
-bucket, and removes `protocol` and `v2_path`; the exclude and the local
-engine state stay, and upgrading again binds the same store and raises the
-bucket's manifest again on the runner's next start. A workspace that `brain
-sync setup` created under the new engine was never synced by the legacy one:
-it is unbound with its bucket untouched, and an older Brain cannot sync it.
-The downgrade needs the network for each manifest. Each workspace returns on
-its own: one whose remote cannot be read, or whose write fails, stays on the
-new engine and the others still return; the message names it with the
-reason and the workspaces already returned, so fix it and run the downgrade
-again. Upgrades and downgrades apply to every Mac together: a Mac on v2 and a
-Mac on the legacy engine share no data path. Upgrade the second Mac only once
-the first Mac's status shows the store built, and see "Rollout order" in
-`docs/sync-engine.md` before a rollback or a `"protocol": 1` pin.
+Building the store first raises the bucket's workspace manifest to require Brain 0.112.0. A Mac on an older Brain then refuses to sync rather than mixing engines, and the original manifest is kept for a downgrade. The build uploads nothing the bucket already holds: a file whose legacy copy has the same size and SHA-1 (or, without a SHA-1, the same modification time) is copied inside the bucket, and each copy is checked. Notes and tasks reach the store first, and large files follow in their own lane. A runner that stops part way resumes where it left off.
 
-**Optional: syncing your own env.json.** `brain` itself doesn't care how
-`~/.config/brain/env.json` gets onto a machine — it just reads a standard XDG
-config file. If you want to skip re-running `brain sync setup` by hand on
-every new machine, you can track that file privately in your own dotfiles
-repo (or similar) and let it carry your bucket + credentials across your
-machines. This is entirely optional and outside brain's own sync mechanism.
+Before building or joining the store, Brain tidies the conflict copies the legacy engine left (`name (conflict <host> <date>).ext` and `name.__brainconflict__<n>`). A copy whose original holds exactly the same bytes is deleted. Every other copy is kept as an ordinary file that syncs like any other. Symlinks are never followed.
 
-#### Under protocol 2 (the v2 engine)
+Joining on the second Mac changes nothing in the bucket except that Mac's own changes. A file with the same bytes as the store's is adopted as it is. A file only the store has is installed, and never treated as deleted. A file only this Mac has is published as new. A file that differs keeps both versions: the one modified last is current on both Macs, and the other can be restored. Task and habit tables merge per field against the version both Macs last synced with the legacy engine. Without that baseline, every differing field counts as this Mac's, so sync with the legacy engine first.
 
-A workspace whose `sync` block says `"protocol": 2` (see
-[config.md](config.md); setup and, from 0.112.0, the startup migration bind
-it) syncs through a background runner per workspace
-(see [sync-engine.md](sync-engine.md)). `brain sync` never becomes that
-runner: it records a request, starts a detached runner when none is alive,
-and follows the request.
+While it runs, `brain sync status -w <workspace>` shows a `Migration` row with how many files are in place, how many were copied or uploaded, and a summary once the store is built. `<workspace-cache>/sync-v2/migration-report.json` holds the full report. It also shows how many files were adopted, installed, published and found differing, and points at `brain sync conflicts` when any differ.
 
-- `brain sync` asks for a full pass: a stat-only check of local changes,
-  publish, a check of the remote, and installs. `--push` asks for the local
-  half only (check local changes and publish), `--pull` for the remote half
-  only (check the remote and install). Neither direction ever overrides
-  newest-wins; the runner keeps checking the remote in the background
-  either way.
-- `--if-idle` records the request and returns at once; the runner carries it
-  out in the background. Requests always coalesce.
-- `--confirm-deletes` publishes the deletions the delete guard held back (a
-  pass that would delete more than ten files or rows and more than
-  `max_delete_percent` of the workspace).
-- It prints one themed line on stderr as each phase begins (checking local
-  changes, uploading with a file count and size, checking the remote,
-  applying with a count), a progress line at most every 10 s during a long
-  transfer, then a summary: revisions published, files applied, paths not
-  syncing, conflicts. Stdout stays empty.
-- It exits 0 when the request is done. When a pass fails it prints the error
-  and that the runner keeps retrying in the background, and exits 1; the
-  change still arrives once the remote is reachable, with no further command.
-  Ctrl-C stops the following, never the sync.
-- `brain sync status` prints the protocol, whether a runner is alive, its
-  phase, how long ago it last checked the remote, published and applied,
-  revisions waiting to publish, each path that is not syncing with its reason
-  (the first 10, then a count), protected paths with their owners, conflicts with the command
-  that reviews them, and the transfers in flight. It is read-only: it starts
-  no runner and creates no file.
-- `brain sync setup` stops a live runner, writes the new block, and follows
-  one sync through a fresh runner: the store's `format.json` is created in an
-  empty bucket, or checked to name this workspace when it is there. A
-  joining Mac whose files already match the store adopts them with no new
-  revision and no download. A store of another workspace UUID is refused,
-  naming both UUIDs, and the previous block is put back, still excluding
-  the store's prefix so a legacy sync never downloads it.
-- `brain sync repair` (and the hidden `init`) asks for a full pass followed by
-  a remote consistency check: every stream's segments cover what this Mac
-  read, this Mac's head is not behind its durable segments (it is written
-  again when it is), and every current file's object exists. A missing object
-  whose bytes are on this Mac is uploaded again; any other is reported with
-  the hint to run repair on a Mac that still has the file.
-- **Conflicts.** When two Macs change the same file, task field, row or
-  metadata key without seeing each other's change, the newest version is
-  current on every Mac and the others stay restorable. No conflict files are
-  written. Every value below has a flag; a missing one is asked for in a
-  guided picker on a terminal, and without a terminal the command fails and
-  names the flag.
-  - `brain sync conflicts [<path>] [--row <key> [--field <name>] | --key
-    <name>]` lists each conflict: its path, and for a cell its row and field
-    or key; the current version with its time and Mac; each restorable
-    version with a 12-digit revision id. It reads the ledger read-only.
-  - `brain sync conflicts --json` prints `{"version":2,"conflicts":[…]}` (see
-    [data-model.md](data-model.md)); the legacy output is a bare array, so a
-    reader branches on `version`.
-  - `brain sync restore <path> [--revision <id>] [--row <key> --field <name>]
-    [--key <name>]` makes a losing version current again on every Mac. The
-    revision is a full id or a unique prefix, and may be omitted when the
-    conflict has one restorable version. With values missing on a terminal it
-    lets you choose the conflict and the version, then confirm.
-  - `brain sync conflicts --dismiss <path>` (with the same cell flags) keeps
-    the current versions and closes the conflicts on every Mac; `--dismiss
-    --all` closes every one; `--dismiss` alone picks one on a terminal.
-  - `brain sync resolve` walks each conflict on a terminal, offering restore
-    or dismiss, then asks to apply the choices. `brain sync resolve <path>…`
-    dismisses those paths' conflicts.
-  - Restoring and dismissing are requests the runner serves, so only one
-    process writes revisions. The command then follows a sync, so it returns
-    once the chosen version is on disk here and published, and reports the
-    conflicts left.
-  - Each choice names the current version it was made against, and the
-    runner refuses it, changing nothing, when the conflict closed or another
-    version became current since (`the current version of <path> changed since
-    it was reviewed …`). The command fills that in from its own listing; a
-    script that reviewed `conflicts --json` first passes the winner's revision
-    with `--winner <id>` (full or a unique prefix) on `restore`, or on
-    `conflicts --dismiss` naming one conflict, so its choice is checked
-    against what it reviewed.
-- **In the TUI.** The shell holds the runner open for as long as it runs
-  and asks for one remote check as it opens; it starts no legacy watcher,
-  periodic pull or startup pull, because the runner owns those jobs. Quitting
-  drops that hold and starts nothing; the runner exits on its own once idle.
-  The footer reads the runner's status at most every 500 ms: `↻ syncing:
-  <phase>` (with a file count and size when known) while a pass runs, and a
-  standing warning for a retrying pass (`⚠ sync retrying: <error>`), open
-  conflicts (`⚠ 2 sync conflicts`) and paths that are not syncing (`⚠ 1 file
-  not syncing`; paths protected while open in an editor are not counted).
-  Idle with nothing to report shows nothing. While the shell holds the runner
-  open one should always be alive; when none is (it crashed, or failed to
-  start) and revisions wait to publish or the shell's task tables changed
-  since the last read, the footer warns `⚠ sync stopped with 3 changes
-  waiting` and the shell records one `Sync` request, which starts a runner
-  (naming the task tables after an edit), at most every 30 s.
-  The task tables reload whenever
-  the runner installed something (its apply generation rose), which can
-  happen during a long upload. **Sync brain now** records a `Sync` request
-  and returns; **Show sync status** shows the `brain sync status` report,
-  re-read every frame. **Review sync conflicts** opens a captive overlay
-  listing each conflict: `j`/`k` move, `Enter` shows its versions, `r`
-  restores another version (at once when there is only one), `d` keeps the
-  current version, `Esc` closes (or goes back from the versions). A choice
-  records the same `Restore` or `Dismiss` request as `brain sync restore` and
-  `brain sync conflicts --dismiss`, naming the current version on screen,
-  then a `Sync`, and returns without waiting. The overlay says the choice is
-  waiting for the sync runner and takes no other choice until the runner has
-  served it: a served choice drops its conflict (the overlay closes when none
-  is left), and a refused one, for example because another version became
-  current meanwhile, keeps the conflict, shows the reason at the top and
-  re-reads the list. A long list scrolls with the selection. On a legacy workspace
-  the row points at `brain sync resolve`. The daily-triage nudge waits for a
-  remote check that finished after the shell opened with nothing left to
-  apply, or five seconds, whichever comes first.
-- **Editor protection.** A file open in an editor is never replaced by an
-  incoming change. Its own edits still capture and publish as usual; the
-  incoming change waits as a `protected` path in `brain sync status` and is
-  resolved once the protection ends: the newer version is current and the
-  other stays restorable as a conflict.
-  - `brain sync protect <path> [--owner-pid <pid>]` protects one file. The
-    path is relative to the workspace root (an absolute path inside it works
-    too). With `--owner-pid` the protection lasts while that process runs,
-    judged by its start time so a reused process ID never keeps it; without
-    it, until `brain sync unprotect <path>`, which then asks the runner to
-    apply the waiting change. Without a path on a terminal each asks for one;
-    without a terminal it fails and names the argument. A legacy workspace
-    refuses both.
-  - On a protocol 2 workspace, a text file the TUI opens in a new iTerm2 tab
-    protects itself: the tab's shell runs `brain -w <workspace> sync protect
-    --owner-pid $$ <file>`, then `exec`s the editor with the same process ID,
-    so the protection ends when the editor exits (the tab closes with it).
-    The runner looks at every process protection every 5 s and before each
-    pass. A file handed to the system opener is not protected.
-  - The palette's **Protect file from sync** and **Stop protecting file** act
-    on the highlighted brain-directory file, or ask which file first.
-  - `brain sync status` lists each protected path with its owner (`protected
-    by hand`, `open in an editor (pid N)`) and whether a change waits for it.
-- `setup` is not served under protocol 2 yet (plan unit M5.9).
+Downgrading Brain below 0.112.0 reverses the binding. The installer stops each runner, writes the legacy workspace manifest saved in the store back to the bucket, and removes `protocol` and `v2_path`. The exclude and the local engine state stay, and upgrading again binds the same store. A workspace that `brain sync setup` created under the new engine was never synced by the legacy one. It is unbound with its bucket untouched, and an older Brain cannot sync it. Each workspace returns on its own, and the message names any that stays on the new engine, with the reason.
+
+Upgrades and downgrades apply to every Mac together. A Mac on v2 and a Mac on the legacy engine share no data path. Upgrade the second Mac only once the first Mac's status shows the store built. See "Rollout order" in [sync-engine.md](sync-engine.md#rollout-order) before a rollback or a `"protocol": 1` pin.
 
 ### `brain check`
 
-A read-only report of what a plain `brain sync` would do, without doing it.
-Runs the same `rclone bisync` argv as `brain sync` (bare, `Direction::Both`)
-but with `--dry-run` appended, so the normal file lane transfers and writes
-nothing. Detected file changes are classified and grouped exactly like the
-live sync's detection phase. Before doing remote work, it prints the phase it
-is entering: first the rclone dry-run for regular files, then the task/habit
-CSV baseline check.
+A read-only preview of what the next `brain sync` would do. It compares the root with the sync ledger's index in one stat-only walk, so it reads no file's content and contacts no remote. It records nothing and starts no runner.
 
-Because `tasks/tasks.csv` and `tasks/habits.csv` are excluded from bisync,
-`check` also performs a read-only CSV pass: it compares the cached CSV
-baseline with the local CSV for rows to push, fetches the remote CSV with
-`rclone copyto` into a temp file, and compares that remote text with the same
-baseline for rows to pull. CSV summaries show row deltas as `+A ~C -D rows`
-(added, changed, deleted), and a failed remote CSV fetch becomes a warning
-instead of a false clean report. If this machine's CSV baseline is missing,
-`check` avoids the confusing "everything pushes and pulls" preview: identical
-local/remote CSVs report cleanly, and when both sides are non-empty it treats
-the remote CSV as a provisional snapshot for local row deltas. The command
-never writes local CSVs, remote CSVs, or baselines. It resolves the active task
-schema once from `tasks/SCHEMA.json`: inactive workspaces compare by `task_id`,
-while active schema-v2 workspaces compare by `task_uuid`. Malformed schema
-metadata, CSV records, or duplicate active identities produce a themed warning
-that names the baseline/local/remote generation and CSV instead of panicking or
-claiming the workspace is in sync.
+- **Would publish** lists the paths whose `lstat` differs from the index, or that the index lacks. A new file, or an edit, would publish.
+- **Would delete** lists the tracked paths that are gone from disk. They would publish as deletions.
+- **Would apply** lists the paths whose current winner, from the ledger, differs from what is on disk. Those would be installed.
+- The line under the heading says when the remote was last checked. Anything that arrived since is not known yet.
 
-- Nothing pending on either side: a single `✓ In sync — nothing to push or
-  pull.` line.
-- Otherwise: a `Changes to push (N):` and/or `Changes to pull (M):` heading
-  (only for the side(s) that have pending changes), each followed by grouped
-  file summaries (e.g. `2 changes in notes/`) and CSV row summaries
-  (e.g. `tasks.csv: +2 ~1 -0 rows`), then a suggestion line naming the right
-  follow-up (`brain sync` to push, to pull, or to push and pull). When CSV row
-  summaries are present, the report says they are comparisons against this
-  machine's cached baseline, not proof that another machine made the change;
-  `brain sync` still merges `tasks.csv`/`habits.csv` by id and refreshes the
-  baseline.
+Each list shows 20 paths, then a count. When nothing differs, every list says `nothing`. Like `sync`, `check` is dispatched before the `markdown-to-pdf` prerequisite gate.
 
-Like `sync`, `check` is dispatched before the `markdown-to-pdf` prerequisite
-gate and needs no configuration beyond what `brain sync setup` already wrote;
-run against an unconfigured or baseline-less brain, it prints the same
-"not configured" / "no baseline yet" guidance as `brain sync` instead of
-erroring.
+Generated skills stay on their own machine. Sync excludes the workspace-root `.agents/skills`, `.claude/skills`, `.codex/skills` and `.opencode/skills` trees, and their edits do not trigger uploads. Portable customizations in `.config/extensions` and `.config/plugins` still sync, including nested assets. Each machine rebuilds its generated skills from those sources.
 
-**Auto-resume (never-miss guarantee).** If rclone reports a missing prior
-baseline listing, brain never reports the run as done. It announces the
-condition and makes one internal resync attempt before continuing. This is
-based on rclone's listing error, not on a missing-rclone run: when rclone is
-not installed, brain exits before invoking it and records no sync attempt. If
-the resync reports a missing check-access marker, the normal sync then
-automatically runs the narrow marker repair and announces that recovery.
-
-**Deletions propagate both ways.** `rclone bisync` mirrors deletes as well as
-edits: deleting a file locally removes it from the B2 bucket on the next
-sync, and removes it from every other machine the next time *that* machine
-syncs. This is guarded by the `--max-delete` safety check (see
-[integrations.md](integrations.md)) so a wiped or never-initialized side
-can't wipe out the other; short of tripping that guard, delete is a real,
-bidirectional operation, not just a local one.
-
-**Generated skills stay on their own machine.** Sync and automatic uploads
-exclude the workspace-root `.agents/skills`, `.claude/skills`, `.codex/skills`,
-and `.opencode/skills` trees. Their edits do not trigger uploads. Portable
-customizations in `.config/extensions` and `.config/plugins` continue to sync,
-including nested assets; Brain rebuilds each machine's generated skills from
-those sources. Old cloud copies remain untouched and cannot replace local
-builds. Handwritten skills placed directly in the generated trees also remain
-local; use `.config/plugins` for portable skill sources.
-
-Existing sync baselines are updated automatically by removing only generated
-skill entries. Brain retains the original cached listings under
-`<workspace-cache>/sync/bisync/skill-output-backups/` before replacing them.
-Ordinary note deletion and conflict history remain intact, without a full
-resync or a weaker deletion guard. `brain check` filters a disposable copy,
-leaving the live listings unchanged.
-
-**Selective sync (optional, off by default).** `sync.exclude` (extra rclone
-exclude patterns) and `sync.max_size` (skip files above a size cap) let you
-keep large or unwanted paths out of the bucket entirely — e.g. bulky media or
-scratch data under a resources directory. Both default to empty, so an
-unconfigured brain syncs everything, unchanged from before; see
-[config.md](config.md) / [data-model.md](data-model.md) for the fields.
-
-**Keep-both conflicts.** When the same file changed on both sides, rclone
-doesn't drop the losing edit: it keeps that copy, and brain renames it to
-`name (conflict <host> <date>).ext` alongside the winner, so nothing is
-silently lost. Conflict copies are themselves excluded from sync, so they
-don't fan out to every machine. `brain sync conflicts` lists them (`--json`
-for the structured, agent-consumable form); the `/brain-sync
-resolve-conflicts` skill reads that JSON, merges each group into its
-canonical file, then clears the copies with `brain sync resolve <original>`.
-
-**Task CSVs merge by their active schema identity, with no conflict copies.** `tasks/tasks.csv` and
-`tasks/habits.csv` don't go through the keep-both path above at all. Brain
-also excludes `tasks/SCHEMA.json`, so the generic file lane cannot advertise a
-new merge identity ahead of its CSVs and baselines. Brain reconciles the CSVs
-itself with a
-three-way merge (a cached local baseline + your local copy + the remote
-copy), writing the merged result back to both sides. Two machines that each
-add, complete, delete, or edit different fields on the same task converge
-cleanly, so neither file ever produces a `(conflict …)` copy. A side that
-marks a task `status=done` always wins that row's status and completed date;
-a same-field disagreement otherwise resolves by whichever side's
-`last_touched` is more recent. Both `tasks.csv` and `habits.csv` carry that
-column; legacy rows without a parseable timestamp fall back to a deterministic
-tiebreak, journalled as a soft conflict. After the id-keyed merge, habit rows
-get one more guarantee: a recurring habit's next occurrence is a brand-new
-row, so if the same occurrence is spawned independently on two machines
-before they sync, the two spawns carry different `task_uuid`s and merge as
-two unrelated "added" rows — the id-keyed merge has no way to see they're the
-same occurrence. A dedup pass collapses any rows sharing the same habit name
-and due date back down to one, folding their fields through the same
-done-wins and last-touched rules described above, so a sync never leaves
-duplicate habit occurrences behind. This never fires on `tasks.csv`, whose
-schema carries no recurrence columns. Legacy tables remain keyed by
-`task_id`; schema-v2 tables are aligned by column name and keyed by immutable
-`task_uuid`. Before reading or merging either remote CSV, Brain fetches and
-validates the remote `tasks/SCHEMA.json`. A missing marker or the recognized
-pre-v2 marker (with `tasks_csv` and `habits_csv` keyed by `task_id`) means
-legacy. Every other present marker must be valid JSON with a typed, supported
-schema version and the UUID merge key; malformed, incomplete, wrong-typed,
-incompatible, or newer metadata, and a legacy/current mismatch,
-refuse the whole lane before publication. A compatibility writer adding or populating that column does not
-activate UUID merge identity before `tasks/SCHEMA.json` does so. If distinct
-UUIDs claim the same `T###` or `H###`, the smaller
-UUID keeps it and the other rows receive deterministic IDs above the greatest
-number visible on either side. `blocked_by` chains and project metadata task
-lists are rewritten to the final labels; composite `see_also` values are too,
-including space-separated and punctuation-wrapped task IDs, without changing
-URLs or longer identifiers that merely contain the same characters.
-Current-schema output uses one full canonical order for known task columns and
-sorts declared forward-compatible columns lexically, so independently migrated
-or merged machines serialize byte-stably. Unsupported schema versions, missing identity columns,
-legacy rows without `task_id`, or undeclared unknown columns refuse the whole
-task/habit operation before any CSV, baseline, metadata, remote, or counter
-write. See [data-model.md](data-model.md)
-for the merge rules and
-[integrations.md](integrations.md) for the transport.
-
-When a configured legacy machine migrates after another machine has already
-published schema v2, the migration coordinator uses a dedicated pre-authority
-join. It runs the generic rclone lane without the ordinary task CSV lane, then
-reconciles the legacy baseline, local legacy rows, and current remote rows by
-`task_id` without publishing. Matching rows retain the remote `task_uuid`;
-local-only rows receive their deterministic migration UUID during the next
-journaled cutover step. Before that join step completes, both local counters
-are max-merged with any usable remote counters and floored beyond the exact
-joined task and habit display IDs. Missing or malformed counters fall back to
-those floors. Replay is byte-stable, the bridge never publishes CSVs or
-counters, and schema-last publication remains the only point that can expose
-the joined current generation remotely.
-
-The two id counters (`tasks/.tasks_next_id`, `tasks/.habits_next_id`) that say
-which id to hand out next are also excluded from bisync and reconciled
-separately: take the highest local/remote counter, then raise it beyond the
-greatest display ID in the reconciled tables. Push-only sync also applies that
-floor locally before another task or habit can be allocated. Neither machine
-ever re-hands-out an id the other already used, so there are no id collisions
-regardless of which machine synced last.
-
+**Selective sync (optional, off by default).** `sync.exclude` (extra exclude patterns) and `sync.max_size` (skip files above a size cap) keep large or unwanted paths out of the bucket. Both default to empty, so a workspace with sync configured syncs everything. See [config.md](config.md).
 **Doctor.** `brain tasks doctor` prints one themed report for the selected
 workspace. It validates the UUID-scoped session DB and every registry-declared
 lifecycle artifact independently. Hook events must contain the current
@@ -1723,14 +1186,6 @@ creates cache, journal, or skill-render state. Hook repair names the exact
 installer and selected root.
 
 
-**Under protocol 2**, `brain check` compares the workspace with the engine's
-index instead of running rclone: a stat-only walk names the paths that would
-publish (their `lstat` differs from the index, or the index lacks them) and
-the tracked paths that are gone (they would publish as deletions), and the
-read-only ledger names the paths whose current winner differs from what is
-on disk (they would apply). It names how long ago the runner last checked
-the remote, since anything that arrived later is not known yet. It hashes
-nothing, records nothing, starts no runner and touches no remote.
 ### `brain persona`
 
 Reads and writes **personas** — content *about the people using this
@@ -2462,9 +1917,9 @@ On a workspace bound to sync protocol 2 the receipt is always “Received. The
 message has been queued.” and never mentions sync, whatever a legacy sync record
 says: the message never waits for a sync.
 
-When legacy cloud sync is configured, receiver dispatch also applies the
-two-hour freshness gate described above (under protocol 2, the three-second
-remote check instead). The HTTP acknowledgement remains immediate,
+On a protocol 1 workspace, receiver dispatch also applies the two-hour freshness
+gate described above (under protocol 2, one remote check bounded at three
+seconds). The HTTP acknowledgement remains immediate,
 but stale local state is pulled before the queued message reaches the selected
 Claude, Codex, OpenCode, or pi frontend. Task-capture language is passed with an
 explicit instruction to create the task rather than perform it, unless the
@@ -3067,15 +2522,14 @@ runs before readiness for every ordinary command and is idempotent:
    record already carries, so joining a machine needs no
    `brain workspace repair --manifest`. Never written over one that already
    exists, so a manifest that just arrived over sync stays authoritative.
-3. **The configured sync**, when there is one. The direction is decided once:
+3. **The configured sync**, when there is one. Under protocol 2 the command submits a `Sync` request to the workspace's runner and returns, and the runner creates or joins the store. Under the legacy engine (a `"protocol": 1` pin only) the direction was decided once:
    - **This machine has never synced this workspace** → a full **both-ways**
      establish. Content created before sync was configured has never been
      uploaded, and a pull-only run would strand it locally forever.
    - **Already established, but the root is empty** → **pull**; the remote is
      the source of truth.
-   - **Otherwise** → nothing extra. The ordinary startup pull and the
-     change-triggered push own the steady state, so this costs two filesystem
-     checks per command once a workspace is established.
+   - **Otherwise** → nothing extra. The startup pull and the change-triggered
+     push own the steady state.
 4. **PARA and the task tables**, when the root is still empty afterwards:
    `capture/`, `projects/`, `areas/`, `resources/`, `archive/`, `tasks/`,
    `tasks.csv` and `habits.csv` with their headers, both ID counters at `1`,
@@ -3122,27 +2576,7 @@ effect.
 
 ### What `brain sync` reports
 
-Sync output names the step, **what it found**, and **what it decided** — a step
-name alone leaves a long pause ambiguous between "working" and "nothing to do":
-
-```
-Probing the remote workspace identity…
-  found: remote belongs to this workspace (dfbc1768-…) → proceeding
-Starting rclone sync; live file progress follows…
-  found: no files differed between this machine and the remote
-Merging task and habit CSVs by row id…
-  found: no task or habit rows differed
-```
-
-A run that moved files reports the counts (`found: 3 file(s) transferred`); a
-failed one names the error count and the verdict (`→ the run is not clean`); a
-phase that is skipped says why (`decision: skipping the task/habit merge — the
-file sync aborted, so its result cannot be trusted`). The same lines are what the
-palette's **Show sync status** modal tails.
-
-
-Under protocol 2 the lines name the runner's phases as they begin, then one
-summary:
+Sync output names the phase it is in, in the order the phases run, and then one summary. Each line says what is happening, so a long transfer is never mistaken for a hang:
 
 ```
 Checking local changes in family…
@@ -3152,9 +2586,8 @@ Applying 2 files (3.1 KB)…
 Sync complete: published 1 revision, applied 2 files, 0 paths not syncing, 0 conflicts.
 ```
 
-A phase too short to be seen between two looks at the status (they are
-100 ms apart) is not printed; the lines that are printed always keep this
-order.
+A `--push` ends with `Push complete:` and a `--pull` with `Pull complete:`. A phase too short to be seen between two status reads is not printed, and the lines that are printed always keep this order. The palette's **Show sync status** modal shows the same report as `brain sync status`.
+
 ### Which workspace a command acts on
 
 In precedence order:
@@ -3614,25 +3047,16 @@ portable contract preserves a deliberately narrowed list even on another machine
 An absent receipt alone never expands access. Missing roots remain pending and
 one failed root does not prevent repair attempts on the others.
 
-A pull records its in-progress state before receiving portable files. If Brain
-stops after instructions arrive but before their sources, ordinary commands and
-launches refuse the incomplete generation. `brain sync --pull -w <workspace>`
-or `brain sync repair -w <workspace>` finishes one verified receive before startup
-resumes. Repair retains its existing baseline safeguards. Failed recovery remains
-retryable. A completed receive whose instructions and sources disagree is a
+Under the legacy engine, which only a `"protocol": 1` pin still runs, a pull records its in-progress state before receiving portable files. If Brain
+stops after instructions arrive but before their sources, ordinary commands and launches refuse the incomplete generation until
+`brain sync repair -w <workspace>` finishes one verified receive. A completed receive whose instructions and sources disagree is a
 reported conflict, with evidence retained and no automatic repeated pull.
-Its diagnostic identifies the actual repair target, such as an invalid extension
-or a local receipt write failure, without exposing source contents or parser output.
 
-A workspace on sync protocol 2 has none of the waits above. Its skill installs,
-agent launches, startup refreshes, `brain share` and queued skill sessions never
-take the workspace sync lock or wait for a running sync, and there is no
-interrupted-receive state: each file is installed atomically and the runner
-resumes its own installs. When the runner installs extension or plugin sources
-from another Mac, it re-renders the skill package once that pass settles, in the
-background and under the skills install lock only. A launch that lands while
-such a re-render runs waits for it (up to 30 seconds), never for a transfer,
-and is never refused because of sync.
+A workspace on sync protocol 2 has no receive state at all. Its skill installs, agent launches, startup refreshes, `brain share` and
+queued skill sessions never take the workspace sync lock or wait for a running sync. Each file is installed atomically, and the runner
+resumes its own installs. When the runner installs extension or plugin sources from another Mac, it re-renders the skill package once
+that pass settles, in the background and under the skills install lock only. A launch that lands while such a re-render runs waits
+for it (up to 30 seconds), never for a transfer, and is never refused because of sync.
 
 A generated-only AGENTS document is setup infrastructure: empty-root PARA and
 task initialization still run, and the initial configured pull precedes PARA

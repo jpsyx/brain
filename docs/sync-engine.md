@@ -3,7 +3,7 @@
 The engine in `crates/brain-sync`. Design: `docs/superpowers/specs/2026-11-18-sync-engine-design.md`.
 
 ## Status
-Under construction on `feat/sync-engine`. Legacy sync still ships. See the plan's progress file.
+Shipped. From Brain 0.112.0, the startup migration binds every workspace whose `sync` block is enabled and complete to this engine, unless the block pins `"protocol": 1`. The first runner then builds or joins the store. The legacy `rclone bisync` engine stays only for a workspace pinned with `"protocol": 1` and for rollback, until it is retired (plan M8).
 
 ## Crate boundary
 

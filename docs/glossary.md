@@ -117,3 +117,18 @@ These are deliberately distinct and use different modifiers:
 
 **Pending skill start**: an accepted skill-session request waiting for workspace sync
 ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
+
+## Sync vocabulary (protocol 2)
+
+| Plain English | What it means | Code / storage |
+| --- | --- | --- |
+| **runner** | The one background process per workspace that serves sync: it captures local changes, publishes them, checks the remote, and installs what arrived. It exits when idle. Commands ask it; none of them is it. | `brain sync __runner` (hidden), `sync::v2::runner`, `brain_sync::runner`; lock `<workspace-cache>/sync-v2/runner.lock` |
+| **store** | The workspace's data in the B2 bucket, under `brain-sync-v2`: immutable objects, revision segments, one head per Mac, and `format.json`. Every Mac of the workspace reads and writes the same store. | `<b2_path>/<v2_path>` in the bucket; `brain_sync::layout` |
+| **revision** | One recorded change: the files, rows or fields it sets, each naming the revisions it replaces. Revisions are immutable and identified by a hash of their content. | `brain_sync::Revision`; segments under `logs/` in the store |
+| **winner** | The version that is current on every Mac for a file, row, field or metadata key: the newest edit, with ties broken by Mac and then revision id. | `brain_sync::winner` |
+| **conflict** | A target whose versions differ, so that more than one is still a candidate. The newest is current, and the others are listed as restorable. No copy file is written. | `brain sync conflicts`; `brain_sync::Conflict` |
+| **restorable version** | A losing version of a conflict. Restoring it makes it current on every Mac. Dismissing a conflict keeps the current version and closes it. | `brain sync restore`, `brain sync conflicts --dismiss` |
+| **protected file** | A file that is open in an editor, so incoming changes to it wait. Its own edits still sync. | `brain sync protect`; `sync::v2::lease`; `brain_sync::lease` |
+| **not syncing (pending path)** | A path the engine could not sync, with its reason, such as an unsupported file, an unreadable file, or a held deletion. It is listed by `brain sync status` and is retried. | `pending` table in the ledger |
+| **ledger** | The machine-local database of one workspace: known revisions, what the disk shows, the outbox, requests and status. It is never synced. | `<workspace-cache>/sync-v2/ledger.db`; `brain_sync::Ledger` |
+| **sync request** | A row that asks the runner for work: a full pass, a publish, a remote check, a repair, a restore, or a dismiss. Requests are durable, so a runner started later serves them. | `requests` table; `sync::v2::client::submit` |

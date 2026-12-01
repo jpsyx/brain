@@ -202,7 +202,7 @@ rule applies across the large runtime families:
 | Workspace startup | `workspace/{bootstrap,initialize}.rs` | `bootstrap/selection.rs` owns selector precedence; `initialize/seed.rs` owns empty-workspace detection and seeding |
 | Shared HTTP server | `server/mod.rs` | `server/request.rs` owns request dispatch; `workspace_route/loader.rs` owns verified context loading; `lifecycle/table/mutation.rs` owns lease mutations; `receiver/http/email/fetch.rs` owns Resend retrieval and parsing |
 | Durable receiver state | `state/receiver/` | `identity.rs` owns logical conversation identity; `job_state.rs` owns lifecycle transitions; `recovery_policy.rs`, `delivery_policy.rs`, and `fallback.rs` own the clock-injected recovery, provider retry, and frozen-authority fallback decisions; `schema.rs` owns the receiver schema coordinator and the thin `schema/delivery.rs` coordinator delegates v12 contract, repair, legacy-notice, fallback-success, index, cleanup, and downgrade work to focused modules under `schema/delivery/`; `model/delivery/` owns validated immutable envelopes and redacted status; `store/response_intent.rs` freezes semantic notices and acknowledgements; `store/completion/` owns the atomic final-answer transaction; `store/control.rs` owns atomic `/new`, `/restart`, dropped-job notice, and acknowledgement transactions; `store/delivery/{claim,decode,result,status}.rs` own generic exact response claims, typed row decoding, result CAS, and content-free counts; the thin `store/delivery/reconciliation.rs` coordinator delegates semantic repair and retry/requeue work to focused children; `store/answer_cleanup.rs` owns post-answer cleanup; `store/reconciliation.rs` and `store/claim/` own recovery repair and FIFO selection; `store/session.rs` owns exact receiver registration and release |
-| Sync | `sync/{csv_sync,identity,setup}.rs` and `sync/command/reporting.rs` | `csv_sync/transport.rs`, `identity/probe.rs`, `setup/prompt.rs`, and `command/reporting/findings.rs` isolate external transport, probing, terminal input, and formatting |
+| Sync engine | `crates/brain-sync` (capture, publish, discover, materialize, runner, scheduler) and `sync/v2/` (Brain's table adapters, runner client, commands) | The engine receives paths and two traits, `Remote` and `TableAdapter`, and never reads Brain's config. `remote/daemon/` isolates the rclone daemon, and `sync/v2/table/owner.rs` holds the task-store lock. The legacy `sync/csv_sync`, `sync/command/reporting.rs` and `sync/run/` remain for protocol 1 only |
 | TUI | `tui/runtime/mod.rs` and focused state/coordinator modules | `runtime/builder.rs` owns ordered startup acquisition and application assembly; `runtime/mod.rs` owns process-lifetime execution and resources; `state/tasks.rs` owns task-list view, query, selection, and layout state; `state/shell.rs` owns main-view, focus, search, logs, layout, and active-tab navigation, with `state/shell/tree.rs` holding its brain-directory sub-view surface; `runtime/tick.rs` owns the sole recurring receiver-consumer call; `runtime/shutdown.rs` pins acquisition and teardown state; `runtime/terminal.rs` owns `/dev/tty`, ratatui, and terminal-mode restoration; `receiver/runtime.rs` owns bounded effects for the durably authorized run, never endpoint or queue authority; `app_brain/launch/session.rs` owns Main selection and prompt queueing; `app_manual_session/launch.rs` owns shared Manual launch; `app_actions/triage/decision.rs` owns pure triage decisions; `palette/command/catalog.rs` owns the command catalog |
 | Live receiver runtime | `tui/receiver/{planning,runtime,run,session,failure,attachments}.rs` and `tui/app_brain/receiver/` | The runtime retains only one transient agent effect plus bounded cleanup effects, revalidated against the state DB across ticks. `app_brain/receiver/dispatch.rs` advances the generic durable delivery lane before recovery and ordinary dispatch, then performs a reconciliation-only pass afterward. `control.rs` applies durable control transactions without provider calls. `tui/state/services/receiver_delivery.rs` is the sole nonblocking provider executor facade. Provider formatting and credential access remain under `server/`. No process-local inbound queue, endpoint, warm-panel lease, or reply handoff remains. |
 | Structured env | `env/vars/mod.rs` | `env/vars/path.rs` owns dotted-path traversal and flattening |
@@ -473,10 +473,10 @@ plain `cargo test` and `cargo clippy` at the root cover the engine too, while
 crates share `unsafe_code = "forbid"` and the clippy `pedantic` + `nursery`
 set. The root manifest is the single version source; the engine crate stays at
 `0.0.0` with `publish = false`. `brain-sync` is the offline-first sync engine
-under construction: it knows files, tables and a remote object store, and
-nothing about tasks, the TUI, workspaces or Brain's configuration types.
+that Brain 0.112.0 and later ship. It knows files, tables and a remote object
+store, and nothing about tasks, the TUI, workspaces or Brain's configuration types.
 `brain` depends on it by path (see "Dependencies") and teaches it Brain's own
-stores through `src/sync/v2/` (see "`sync/v2/`"). Only a workspace whose
+stores through `src/sync/v2/` (see "`sync/`"). Only a workspace whose
 `sync` block says `"protocol": 2` runs the engine; from 0.112.0 the startup
 migration binds every complete legacy block (see "`startup_migration/`"). See
 [sync-engine.md](sync-engine.md) for its boundary and test commands.
@@ -1511,516 +1511,115 @@ keys read elsewhere (e.g. `agenda_dir`, `skills_auto_sync`, or brain-env values
 in the separate `env.json`) are ignored here.
 
 ### `sync/`
-`brain sync`: manual, bidirectional cross-machine sync of the brain root to a
-private Backblaze B2 bucket via `rclone bisync`, dispatched in
-`src/command/sync.rs`
-**before** the `markdown-to-pdf` prerequisite gate (like `config`/`env`/
-`persona`/`skills`). The data flow per run is **lock → refuse an active
-rollout → build → prove remote identity → materialize runtime state → run →
-post-pass → verify → journal**: `config` (`SyncConfig`, parsed from the brain-env `sync`
-block) feeds `remote::build_remote` (the B2 remote as `RCLONE_CONFIG_*` env
-vars, never on argv) and `args::bisync_args` (the full `rclone bisync` argv:
-conflict resolution bias for the direction, keep-both flags, `--max-delete`,
-default excludes (including machine-local dependency trees, Python
-bytecode, and workspace-root generated skill trees), `--check-access --check-filename RCLONE_TEST`, plus
-`--stats 10s --stats-one-line` for live progress and `--resilient --recover`
-for resumability). Before any remote or portable mutation,
-`identity/` validates the selected root's existing portable manifest, probes
-the remote `.config/workspace.json` through rclone, and returns a private
-`VerifiedRemote` capability only when its UUID and schema match. The
-check-access, bisync, CSV, and counter lanes require that capability. The
-UUID-scoped rclone workdir is not created and stale rclone locks are not reaped
-until this identity proof succeeds. `identity/claim.rs` owns setup's
-append-only `.config/workspace-claims/<uuid>.json` protocol. Concurrent setup
-processes publish exact manifest claims under distinct names. A new claim
-stages one attempt and returns; retry enumerates and validates the durable set,
-elects the lowest UUID deterministically, and re-probes the canonical
-manifest, and publish it with immutable-copy defense. A losing claimant
-refuses without replacing `.config/workspace.json`;
-`check_access.rs` creates/repairs the root-level marker on
-local + remote before resync runs; `run::run_rclone` checks for the external
-`rclone` executable before spawning it, then streams its stderr live to the terminal while
-capturing it, and parses the capture into transferred/deleted/error counts
-and an abort reason; if that abort is an incomplete baseline
-(`AbortKind::PriorListingMissing`) and this run wasn't already a resync,
-`command::sync_once` auto-resumes with one internal `Direction::Resync` retry
-before continuing (journalled as such) — see [decisions.md](decisions.md);
-`conflicts::rename_markers` (the post-pass) renames any rclone-left conflict
-marker (`<original>.__brainconflict__<N>`) to the friendly
-`name (conflict <host> <date>).ext`; `verify::classify` turns the parsed
-outcome + the count of copies renamed + any leftover markers into `Clean` /
-`NeedsAttention` / `Aborted` (a run that created any conflict copy is
-`NeedsAttention` even after the markers are renamed away); and
-`journal::Journal` records the run into the
-SQLite journal at `<workspace-cache>/sync/journal.db` (table `sync_runs`,
-machine-local, never synced). `command::sync_once` is the thin orchestrator
-that runs this whole pipeline; `command::print_status`/`print_conflicts` back
-`brain sync status`/`brain sync conflicts`. `command::resolve` backs `brain
-sync resolve`: local deletes plus, in `command::resolve_remote`, the remote
-half — an `rclone lsf` of the original's own remote directory, matched with
-`conflicts::remote_losers_for_original`, then one `rclone deletefile` per
-loser. Its rclone shell is an injected runner closure, so the decision logic is
-tested without the network. `resolve` runs no bisync and writes no journal
-entry. `setup.rs` is `brain sync setup`'s
-interactive flow (collect bucket + credentials, validate the local manifest,
-probe the remote identity, display the local canonical name/UUID plus configured
-target and observed remote status/UUID, and publish and read back the exact
-existing local manifest for an empty remote or an explicitly authorized
-nonempty manifestless remote). Interactive authorization is an explicit yes;
-noninteractive authorization is the exact selected UUID in
-`--adopt-workspace-id`. Setup holds the selected workspace's UUID-scoped sync
-lock across identity election, safe empty-remote task-schema preparation,
-check-access marker bootstrap, and the baseline
-`sync_once(Direction::Resync)`. Only `Clean` persists the candidate `sync`
-block; attention, abort, and transport failures leave credentials unsaved. The verified
-manifest boundary completes before setup writes baseline data.
-Mismatched, malformed,
-incompatible, and present-but-unreadable remote manifests fail closed. Ordinary
-and internal identity gates have no adoption authority and remain nonprompting.
-`brain sync repair` reruns just
-that resync on an already configured machine, mainly as the recovery path for
-rclone's own "prior listings missing" guard. See
-[integrations.md](integrations.md) for the rclone handoff detail and
-[data-model.md](data-model.md) for the `sync` config fields and the journal
-schema. `rclone` is an external dependency (not a Cargo crate): a soft
-prerequisite, checked only when `brain sync` actually runs, never a startup
-gate (`brain tasks doctor` reports its presence/version informationally).
+The sync engine is the `brain-sync` crate, described above. `src/sync/v2/` is
+Brain's side of it, and it is the only sync path a workspace on protocol 2
+runs. This module keeps three kinds of code: the pieces both engines share,
+the legacy `rclone bisync` engine that still serves a workspace pinned with
+`"protocol": 1` and a rollback to an older Brain, and the cut-over
+bookkeeping. The legacy part is retired with the legacy engine (plan M8).
 
-`WorkspacePaths` is the sole UUID-derived path authority for this pipeline.
-Lock, journal, current state/log, rclone workdir, temporary transport files, and
-CSV baseline callers receive the selected workspace's paths or an explicit
-path derived from them. Sync runtime code never reopens the workspace registry,
-resolves a global brain root, or consults HOME for a convenience path.
-The gated local transport harness exercises two matching local remotes
-concurrently with two production `WorkspacePaths`; it also probes a mismatched
-remote manifest before constructing a bisync run. The hermetic rollout
-acceptance test composes this path contract with shared-server, actor/task,
-merge, triage, and `AgentController` seams without adding a production-only
-acceptance branch.
+| Group | Modules | Role |
+| --- | --- | --- |
+| Shared | `config.rs` (the `sync` block), `remote.rs` (`build_remote`: the B2 remote as `RCLONE_CONFIG_*` environment variables, never argv), `args.rs` (the default `EXCLUDES`), `skill_outputs.rs` (generated skill directories), `trigger.rs` (the detached-process recipe the runner is started with) | Protocol 2 imports these. |
+| Shared | `identity/`, `setup/`, `csv_merge/remote_csvs.rs` | Remote workspace identity and `brain sync setup`. Setup checks the remote identity, binds the block, has the runner create or join the store, and classifies the remote task CSVs before it writes. |
+| Shared | `csv_merge/` table shape and domain rules, `csv_sync::TASK_SCHEMA`, `counters.rs`, `conflicts/` (the name parser) | The table adapters parse task CSVs with the same table shape and domain rules, apply the id counter rules, and tidy the legacy conflict copies during migration. |
+| Legacy | `run/` (the `rclone bisync` handoff), `csv_sync/` except `TASK_SCHEMA` (three-way merge and transport), `csv_merge/merge.rs`, `journal/` and `journal.rs`, `lock.rs`, `check_access.rs`, `check/`, `watch.rs`, `periodic.rs`, `freshness.rs`, `progress/`, `current.rs`, `follow.rs`, `verify.rs`, `command/` (the protocol 1 dispatch) | Only protocol 1 and rollback use these. Protocol 2 reaches `lock` and `journal` only through `v2::quiet`, which answers "not needed" for a v2 workspace. |
 
-`check.rs` backs `brain check`, a **read-only** sibling of `sync_once`: it
-first passes the same remote identity gate, then builds the same
-`Direction::Both` argv via `args::bisync_args` and appends
-`--dry-run`, runs it through `run::run_rclone_capture` (a quiet, non-streaming
-counterpart to `run::run_rclone` — no live terminal output, just `(exit_ok,
-combined_output)`), then classifies the captured detection-phase lines with
-`progress::classify_change`/`Side` (the same parser `progress.rs` already
-exposed for a future live file-list). It then runs the CSV lane's read-only
-counterpart in `check/csv.rs`: `check::collect_csv_pending_with_fetch` reads the cached
-`csv_sync::baseline_path` text and the local task/habit CSVs, fetches each
-remote CSV through `csv_sync::remote_csv_arg` + rclone `copyto`, and compares
-both sides to the baseline with UUID-aware, name-aligned
-`csv_merge::parse`-backed row diffs. The pure
-`check::format_report` receives both the file path lists and the CSV row
-counts for the themed summary. The command prints default progress before the
-rclone dry-run and before the CSV baseline pass. No journal entry, no conflict post-pass, no
-baseline mutation: it never calls `rclone bisync` without `--dry-run`, and
-its CSV pass never writes local files, remotes, or baselines.
+Dispatch happens in `src/command/sync.rs` and `src/command/dispatch.rs`. A
+workspace on protocol 2 goes to `sync::v2::command`. Any other workspace goes
+to the legacy `command/` path. `brain check` is routed the same way.
 
-`skill_outputs.rs` defines the four workspace-root generated skill directories
-shared by the argument builders, watcher, and baseline reconciliation. Before
-an ordinary bisync, `sync_once` filters only those records from existing rclone
-v1 active/recovery listings while holding the workspace sync lock. It validates
-all listings first, durably backs up their original bytes, then replaces each
-changed file atomically. Partial replacement is retryable without resetting
-user-content baselines. Unknown formats and nonregular listings refuse before
-replacement. `brain check` uses a private disposable filtered copy instead;
-absolute watcher events become workspace-relative before the shared predicate.
+Two rules keep the legacy code from reaching protocol 2 work. The legacy
+engine runs only when `Protocol::of` says so, and the shell starts none of the
+legacy triggers (startup pull, periodic pull, legacy watcher) for a v2 workspace.
+The `tests/sync_never_blocks.rs` guard keeps new code from naming the legacy
+lock outside `src/sync/`.
 
-**The auto-sync trigger layer** (`lock.rs`/`watch.rs`/`periodic.rs`/`trigger.rs`, wired
-into the shell lifecycle and receiver dispatch) makes sync automatic while keeping the pure/impure
-split. The **pure** cores carry the decisions and the tests; the thin shells do
-the IO/threads/`Command`:
-
-- `lock.rs` — one advisory sync lock per workspace UUID at
-  `<workspace-cache>/sync/sync.lock` (a PID file beside the journal). Pure
-  `is_stale(owner_alive, age, cap)` decides reap-ability (dead owner or
-  heartbeat mtime past the cap); `try_acquire(path)` is the atomic
-  (`create_new`/O_EXCL) thin IO shell returning `Option<Guard>` (`None` when a
-  live, fresh sync holds it), and `Guard` owns a heartbeat thread that refreshes
-  the lockfile mtime until drop. Drop stops the heartbeat and removes the file
-  only if it still holds our PID. It wraps **all** sync entry points, including
-  the manual command path in `src/command/sync.rs`, closing a pre-existing
-  concurrent-`brain sync` race.
-- `watch.rs` — the pure `Debouncer` (a clock-injected quiescence state machine:
-  `on_event`/`time_until_fire`/`poll`) and the pure `is_watch_relevant(path)`
-  exclude predicate, plus the thin `notify` shell `spawn_watcher_with` (owns the
-  platform watcher, the mpsc event channel, and the debounce loop) and
-  `spawn_watcher` (the real auto-sync watcher). `WatcherHandle` owns an explicit
-  stop sender and worker join handle. Dropping one TUI's handle stops and joins
-  only that workspace's watcher; a peer workspace's watcher keeps running. On
-  fire it spawns a detached
-  `Direction::Push` run. That direction uses a one-way, non-deleting rclone
-  copy; its CSV/counter pass reads remote state only to build a safe upload and
-  never writes local state, so the push cannot re-arm its own watcher.
-- `periodic.rs`: the live-shell five-minute pull timer. Its owned handle uses
-  a stop channel plus a joined worker, so closing one shell stops its timer
-  promptly. Each tick launches the same detached pull path as startup, and the
-  workspace lock coalesces overlapping timers and manual work.
-- `trigger.rs`: the single shell-facing entry point. The pure request builder
-  pins the canonical selector and expected UUID; the injected
-  `DetachedSyncRunner` boundary makes child launch observable in tests.
-  `spawn_detached_sync(workspace, dir)` spawns the current exe as
-  `brain --workspace <canonical-name> sync [--pull|--push] --if-idle`, fully
-  detached (`process_group(0)` + null stdio), with `BRAIN_WORKSPACE_ID` set to
-  the selected UUID. Bootstrap compares that expected UUID with the record
-  selected by `--workspace` and refuses a mismatch. Automatic startup,
-  periodic, watcher, receiver-freshness, and receiver completion triggers go
-  through it, for two reasons: a sync in a
-  separate process can never write over the TUI, and a detached child in its own
-  process group outlives the shell / terminal close. `--if-idle` makes a
-  redundant trigger coalesce (exit silently) rather than follow. There is no
-  in-process sync path anymore (the old `run_locked_sync`/`sync_in_background`
-  are gone). The parent moves each `Child` into a small waiter thread so a
-  completed background sync is reaped and cannot accumulate as a zombie.
-- `current.rs` — the in-flight sync's UUID-scoped observable state, so a
-  detached background sync stays observable. `Reporter` is the single output sink of a run: each
-  line is appended to `<workspace-cache>/sync/current.log` and echoed to the
-  process's own stderr (the terminal for a foreground run, `/dev/null` for a
-  detached one). `begin` writes the `current.json` record (pid + direction +
-  start); `Drop` removes it. Pure `running(state, owner_alive)` +
-  `is_running()` gate on the record existing *and* its owner PID being alive, so
-  a hard-killed sync's stale record never reads as live.
-- `follow.rs` — when a user-run `brain sync` finds the lock held, it attaches
-  instead of erroring: `follow_until_done` tails `current.log` (pure
-  `appended(content, offset)` splits off each new tail, handling a truncated
-  log) to the terminal until `is_running()` goes false, then prints the final
-  journal outcome. Ctrl-C stops only the follower.
-- `freshness.rs` — the pure two-hour threshold for deciding whether a receiver
-  message needs a downstream pull, plus the shared 250ms status-poll, five-second
-  launch-grace, and three-attempt bounds. `journal::latest_downstream_completion`
-  deliberately ignores push-only and aborted rows. `tui/app_sync.rs` consumes
-  an injected runtime for monotonic/UTC clocks, journal/current-state reads, and
-  detached launches, so the finite retry and completion decisions are tested
-  without wall-clock sleeps.
-- `config.rs` carries `debounce_ms` (default 3000) and
-  `debounce() -> Duration`; `command::format_triggers` renders the startup,
-  five-minute periodic, change-push, and message-pull policies in
-  `brain sync status`.
-
-**The `TuiRuntime` lifecycle seam** separates ordered startup acquisition and
-application assembly in `src/tui/runtime/builder.rs` from process-lifetime
-execution and teardown ownership in `src/tui/runtime/mod.rs`. The builder's
-sync-services stage calls
-`trigger::spawn_detached_sync(Pull)` whenever sync is configured and retains a
-`periodic::spawn_periodic_puller` handle plus a `watch::spawn_watcher` handle
-(when `watch_effective()`). Orderly shutdown drops that TUI's timer and watcher,
-which explicitly stop and join only their workers, and performs no exit sync.
-`ReceiverRuntime` owns the receiver freshness-gate state and its
-observation-driven pure poll transition. `AppServices` owns the injected sync
-adapter that reads clocks, journals, and current process state and launches
-children, plus the one bounded receiver-attachment coordinator. Attachment
-staging runs outside the event-loop thread; each pending tick renews the exact
-claim, and a result is usable only after a fresh clock read and exact-owner
-renewal. Generation mismatches, lost or expired ownership, and disabled intent
-discard the result and clean any local files without advancing the job.
-One cancellation authority follows every sequential provider child, including
-Resend access refresh and media download. It publishes one process group at a
-time, closes the cancel-before-publication race, and kills and reaps that group
-on receiver shutdown. Each successful file is atomically renamed from `.part`;
-the worker result and prepared run transfer one owning directory guard, so an
-unread result or any rollback removes the exact job directory.
-The later capability-plan, frontend-probe, resume-validation, registration,
-spawn, and tab-allocation boundaries use the same semantic owner gate: each
-effect is followed by a new injected-clock observation and exact renewal before
-the next effect can begin. Ordinary continued-message resume validation
-false/error and exact resume registration rejection choose a portable Fresh
-plan only after that renewal;
-lost or deferred ownership stops the attempt instead. Failure cleanup completes before the coordinator
-samples the observation supplied to the exact-owner retry CAS. Losing or
-expiring the claim therefore permits local resource cleanup but no durable job
-or retry mutation.
-While receiver processing is enabled, the sole receiver tick first reconciles
-the oldest durable blocker and executes its exact cleanup effect. It reconciles
-and advances semantic response deliveries, applies durable `/restart` controls,
-rechecks delivery work, advances the already-held local run, and, if still idle, claims a due
-accepted-work recovery before ordinary FIFO work. A restarted App may
-acknowledge an absent cleanup tab only when the exact registration and session
-lock still match and the recorded PID is proved dead. A live matching PID from
-another TUI blocks acknowledgement. A claimed ordinary job passes the
-sync-freshness gate, and `/new` completes before any ordinary agent launch.
-Disabling receiver intent skips reconciliation, delivery work, restart scans,
-and new claims. An already-claimed run continues renewal, freshness, and
-durable control handling, but no ordinary or recovery process may launch until
-intent is enabled again. A genuinely active controller continues completion,
-child-exit, and cleanup management. A terminal
-artifact becomes durable only
-when one immediate state transaction proves that the exact session validated
-from the artifact is still the locked `completed` lifecycle-native
-registration, persists the exact binding, transcript, immutable outbox, and
-cleanup authority, moves the live owner's launch to `answer-ready`, and clears
-the agent claim. A mismatch, concurrent
-SessionStart rotation, or database error rolls back and leaves the run and
-artifact available for the next tick. There is no second process-local cursor,
-interactive-panel handoff, activity sample, or socket poll.
-`tui/app_sync.rs` passes freshness observations into the runtime and owns the
-cross-feature sync launch, task reload, footer, and warning effects at the exact queued-job
-consumption boundary. It
-queues stale inbound work behind a pull and reloads tasks before dispatch. It
-also reloads tasks whenever a new successful downstream journal row appears.
-The receiver answer path commits transcript, binding, immutable outbox, and
-cleanup authority before shutting down the controller and durably opening the
-exact-instance cleanup fence. Session release and private artifact removal then
-retry independently; task reload and the best-effort immediate push wait for
-both. Provider delivery is a later outbox operation. The
-shared server does not own this gate. All paths are gated and best-effort; an
-unconfigured brain gets no watcher or automatic sync.
-
-**The C5 conflict enumerator + resolver** builds on `conflicts.rs` to give
-agents (not just humans) a way to close out a keep-both conflict. Still pure
-where it can be:
-
-- `conflicts.rs` gains `parse_conflict_name` (the strict inverse of
-  `conflict_name`: friendly name → `ParsedConflict { original, host, date }`,
-  or `None` on anything that isn't the exact grammar), `group_conflicts`
-  (folds flat `list_conflicts` output into `ConflictGroup`/`ParsedCopy`,
-  sorted for deterministic output), and `copies_for_original` (the copies
-  belonging to one canonical original, used by `resolve`).
-- `command/mod.rs` gains `conflict_display_paths`, which renders the human
-  line-list from the same strict groups, and `conflicts_json`, a pure builder
-  (fs metadata and existence checks injected as closures) that renders
-  `&[ConflictGroup]` into the `serde_json::Value` array `brain sync conflicts
-  --json` prints — see [data-model.md](data-model.md) for the exact shape.
-- `command/resolve.rs` backs `brain sync resolve <original> [...]`: the pure
-  `resolve_decision` classifies each original as `Delete(copies)` /
-  `CanonicalMissing` / `NoCopies`, and the thin shell around it deletes the
-  copies (never the canonical file) and never touches rclone or the journal.
-  Bare `brain sync resolve` (no args) drops into an interactive picker over
-  the open conflict groups.
-
-Together these back the `/brain-sync resolve-conflicts` skill: it reads
-`conflicts --json`, merges each group into its canonical file, deletes the
-copies via `resolve`, then runs one ordinary `brain sync`. See
-[integrations.md](integrations.md) for that contract in full.
+`rclone` is an external command, not a Cargo crate. Protocol 2 starts one
+`rclone rcd` daemon per workspace runner. The legacy engine runs
+`rclone bisync` through `run/`. Neither is a startup gate: a missing `rclone`
+stops only the sync that needs it.
 
 ### `sync/v2/`
-Brain's side of the v2 sync engine (`crates/brain-sync`, plan unit M3.3 on),
-and the only Brain code that talks to the engine. `Protocol::of(&SyncConfig)`
-(`mod.rs`) is the selector: `V2` exactly when the workspace's `sync` block says
-`"protocol": 2`, `Legacy` otherwise; `protocol_of_workspace` reads the same
-block from the machine registry. A legacy workspace never reaches this module,
-and the legacy `sync/` above stays the shipping path until the cut-over.
+Brain's side of the v2 engine. It teaches `brain-sync` about Brain's own
+stores (the task tables, the project lists, the metadata documents), and it is
+the only Brain code that talks to the engine. `Protocol::of(&SyncConfig)`
+(`mod.rs`) selects the engine: `V2` exactly when the `sync` block says
+`"protocol": 2`, `Legacy` otherwise.
 
-- `config.rs` builds the engine's `EngineConfig` for one workspace: the state
-  directory `WorkspacePaths::sync_v2_dir()` (`<workspace-cache>/sync-v2`), the
-  staging directory `<state>/staging` when it is on the root's device and
-  `<root>/.brain-sync-staging` otherwise (clarification C12), the machine
-  identity (`IOPlatformUUID` from `ioreg` on macOS, `/etc/machine-id` on
-  Linux, otherwise a UUID created once at `~/.cache/brain/machine-id`), the
-  C8 exclude list (the legacy `sync::args::EXCLUDES` without the two
-  conflict-copy patterns and the two task CSVs, each generated skill
-  directory as `/<dir>/**`, then the user's `exclude`), `max_size` parsed
-  the legacy way, and an 8 MiB large-file threshold.
-- `remote.rs` builds the rclone daemon's `DaemonSpec` on
-  `sync::remote::build_remote`: `roots` gives the store's root,
-  `<remote>/<v2_path>` (`BRAINCRYPT:<v2_path>` under crypt), `v2_path`
-  defaulting to `brain-sync-v2`, and the legacy root beside it; `join` names a
-  key inside either. The migration's downgrade reads the store's
-  `legacy-manifest.json` and writes the legacy root's `.config/workspace.json`
-  through the same roots.
-- `binding.rs` is the pure rule for the `sync` block keys that bind a
-  workspace: `bind` (setup's: `protocol` 2, `v2_path` kept or defaulted, the
-  store's `/<v2_path>/**` in `exclude` once), `bind_ready` (the startup
-  migration's: a complete block with no `protocol` key is bound, any complete
-  block gains the exclude, an explicit `protocol` of any value stays), and
-  `unbind` (the downgrade's: `protocol` and `v2_path` go, the exclude stays).
-- `client.rs` is what any Brain process does to the runner. `submit`
-  records a durable request in the ledger, then starts a runner when none is
-  alive (or the live one marked itself exiting), with the recipe of
-  `sync::trigger::spawn_detached_sync`: `current_exe() --workspace <name>
-  sync __runner`, `BRAIN_WORKSPACE_ID` and `BRAIN_REQUIRE_WORKSPACE=1`, null
-  stdio and its own process group. It never waits for the runner to appear.
-  A process that started a runner for a state directory less than 5 s ago
-  (the runner's own wait for an exiting predecessor) does not start another,
-  so one command that submits twice starts one runner.
-  `follow`, `stop` and `status` wrap the engine's `wait_starting`,
-  `stop_runner` and read-only `status`. `runner_alive_at` and `stop_all_at`
-  take a state directory, for callers outside `src/sync/` with no workspace
-  context: `stop_all_at` stops the runner and any that took its place until
-  none holds the election lock, and waits for each stopped runner's process
-  to end, failing at its deadline, since a runner lets go of the election
-  lock before it exits and the installer next needs the invocation lock that
-  process still holds (C9). `follow` does not give up on a
-  request for want of a runner while the runner process it started is still
-  alive: a runner goes through Brain's whole start-up (migrations included)
-  before it takes the lock, which can take longer than the engine's 5 s
-  orphan limit on a loaded machine.
+- `config.rs` builds the engine's `EngineConfig` for one workspace. Its state
+  directory is `WorkspacePaths::sync_v2_dir()` (`<workspace-cache>/sync-v2`).
+  Its staging directory is `<state>/staging` when that is on the root's
+  device, and `<root>/.brain-sync-staging` otherwise. The machine identity is
+  `IOPlatformUUID` from `ioreg` on macOS, `/etc/machine-id` on Linux, or a UUID
+  created once under `~/.cache/brain/`. The exclude list is the legacy
+  `EXCLUDES` without the two conflict-copy patterns and the two task CSVs, plus
+  each generated skill directory as `/<dir>/**`, plus the user's `exclude`.
+  `max_size` is parsed as before, and files above 8 MiB are large.
+- `remote.rs` builds the daemon's `DaemonSpec` from `sync::remote::build_remote`.
+  The store's root is `<remote>/<v2_path>` (`BRAINCRYPT:<v2_path>` under crypt),
+  with `v2_path` defaulting to `brain-sync-v2`. The legacy root sits beside it,
+  and the downgrade uses both.
+- `binding.rs` holds the pure rules for the `sync` block keys that bind a
+  workspace. `bind` is setup's: `protocol` 2, `v2_path` kept or defaulted, and
+  the store's exclude added once. `bind_ready` is the startup migration's: a
+  complete block with no `protocol` key is bound, every complete block gains
+  the exclude, and an explicit `protocol` of any value stays. `unbind` is the
+  downgrade's: it removes `protocol` and `v2_path` and keeps the exclude.
+- `client.rs` is what any Brain process does to the runner. `submit` records a
+  request row in the ledger, then starts a detached runner when none is alive
+  or the live one is exiting. `status`, `served_counts` and `follow` read the
+  runner's rows. A request never waits for the runner, except when a caller
+  follows it on purpose, as `brain sync` does.
 - `runner.rs` is the hidden `brain sync __runner` command. It takes the
-  election lock or exits 0 silently (waiting up to 5 s only for a runner
-  that marked itself exiting), starts the rclone daemon, runs
-  `migrate::prepare` (plan unit M6.2), opens the engine with
-  `table::adapters` and `legacy_reuse` when genesis runs, regenerates the
-  project task lists from the task tables
-  (`table::regenerate_project_lists`, plan unit M6.7b), spawns
-  `migrate::report::Reporter` while a genesis or a join is under way or may
-  start (`migrate::Prepared`), starts the watcher when `sync.watch` is on (a hint
-  for a path that is not a regular file is matched as a directory, so a
-  skipped directory's own path such as `.git` is dropped too, and a watcher
-  overflow records a `Reconcile` request), installs `SIGTERM` and `SIGINT`
-  flags with `signal-hook`, and runs `brain_sync::runner::run`. It writes to
-  Brain's log and never to stdout. It connects the engine's `on_applied` and
-  `on_settled` callbacks to `hooks.rs`.
-- `migrate/` (plan milestone M6) is what a runner does before its engine's
-  first pass. `mod.rs` chooses the mode: pure `from_ledger` (an unfinished
-  genesis resumes; a ledger that made contact or finished its genesis is
-  ordinary, read through `brain_sync::genesis::ledger_state`) and
-  `from_remote` (on a first contact, the store's `format.json` means join,
-  a legacy `.config/workspace.json` without it means genesis, neither a
-  fresh store). `manifest.rs` runs on every runner start, whatever the
-  mode, over the daemon's legacy-tree calls: keep the legacy remote
-  manifest at `<sync-v2>/legacy-manifest.json`, raise its minimum to
-  `SYNC_ENGINE_VERSION` and read it back, then save the kept copy in the
-  store, each step skipped when done; a resumed genesis it had to raise
-  again drops its stale legacy listing. `genesis.rs` finds the original of
-  a manifest already raised (kept copy, else the store's), builds a fresh
-  store for a new setup's bucket, and refuses a populated one. A join
-  (M6.3) needs no more of Brain. `legacy_copies.rs` (M6.4) is the
-  conflict-copy cleanup both a genesis and a join run first, once per
-  ledger: it removes each legacy conflict copy (friendly or raw marker
-  name, through `crate::sync::conflicts`) whose original beside it holds
-  the same bytes, keeps every other one as an ordinary file, follows no
-  symlink, and records what it did in `<sync-v2>/legacy-copies.json`.
-  `report/` is `migration-report.json`: `mod.rs` its shape and file,
-  `reporter.rs` the `Reporter` thread that rewrites it every second from
-  `brain_sync::genesis::progress` or `brain_sync::join::progress`, with the
-  cleanup's record, while the runner serves, and `line.rs` the `Migration`
-  row, after a join that found differences the pointer at the conflicts,
-  and the conflict-copy counts that `brain sync status` renders
-  (`status::render_with`).
-- `hooks/` (plan unit M5.6) is what Brain does about installed paths. When
-  an applied path is a skill source (a file under `.config/extensions/` or
-  `.config/plugins/`, the directories `skills::reconcile::sources` names),
-  the `on_applied` callback writes a durable mark,
-  `<sync-v2>/skills-render.pending` (`hooks/marker.rs`); everything else
-  goes to the hook's own thread, so the runner loop never waits. That
-  thread runs `skills::reconcile::after_receive`, under the skills install
-  lock only, once per settled step while a render is due, renaming the mark
-  to `skills-render.running` meanwhile. Success removes it; a failure (a
-  lock timeout, an IO error) puts it back, so the next settled pass retries.
-  A new runner renders at start when a stopped or crashed one left a mark
-  (pending or running). Installs that crash recovery finishes are reported
-  by the engine's next step, so they reach the hook too. Nothing else runs
-  there: the TUI reloads its tasks from the status's `apply_generation`.
-  Installing the hook gives it to the engine's `on_settled` callback, so it
-  goes with the engine: the runner loop drops its engine before it releases
-  the election lock, and dropping the hook stops its thread after the events
-  already sent, waiting only for a render already running. A new runner
-  therefore never finds a `running` mark whose render is still going.
-- `quiet.rs` (plan unit M5.6, design D10 and 4.12) is the one question the
-  rest of Brain may ask about sync and locks: `needs_quiet(workspace)` is
-  true only for a legacy workspace (`needs_quiet_record` and
-  `needs_quiet_for` ask the same of a registry record or a loaded `sync`
-  block). Every former user of the legacy workspace sync lock asks it first
-  and, for a v2 workspace, takes no lock, reads no receive journal and waits
-  for nothing. `InstallIdentity` carries the answer: its `acquire_sync`
-  returns `SyncHold::Empty`, and `sync_active`, `receive_phase` and
-  `clear_receive` answer "no", "none" and "done" without reading the legacy
-  files, so the skill installs, launches, startup refreshes and installer
-  refreshes built on it stop waiting with no edit of their own. An agent
-  launch (`skills::generation::prepare_launch` and `render_capabilities`,
-  through `reconcile::acquire_for_launch`) waits for a busy skills install
-  lock with the bounded wait, logged rather than printed, instead of
-  failing (clarification C20); a legacy workspace keeps the immediate
-  refusal. `startup_migration::receive` finds no interrupted receive to
-  recover, `share::workflow::run_with` takes no sync lock, and the TUI
-  starts a queued skill session at once. `tests/sync_never_blocks.rs` scans
-  `src/`: nothing outside `src/sync/` names the runner's election lock, and
-  only a fixed list of legacy call sites names the legacy lock; M8 empties
-  the list.
-- `frontend.rs`: `Lease::hold(workspace)` wraps the engine's
-  `client::hold_open`, so the runner stays alive while a frontend holds it.
-  The TUI holds one for its lifetime (plan unit M5.4, see "Startup and
-  shutdown").
-- `command/` is `brain sync` for a protocol 2 workspace.
-  `command::sync::run` routes there for a v2 workspace; the hidden runner
-  subcommand on a legacy workspace returns at once, with nothing to serve.
-  Since M5.2 it serves `brain sync` (`sync.rs`: `Sync`, `--push` as
-  `Publish`, `--pull` as `Discover`, `--if-idle`, `--confirm-deletes`),
-  `status` (`status.rs`, read-only), `repair`/`init` (`repair.rs`, a
-  `Repair` request and its report) and, from `command::dispatch`,
-  `brain check` (`check.rs`, the engine's `preview` over the read-only
-  ledger). `narrate.rs` turns the statuses a followed request reads into
-  phase lines and the summary; `src/sync/v2/status.rs` renders a `Status` as
-  text for `brain sync status`. Since M5.3 `conflicts/` serves `brain sync
-  conflicts [--json]`, `restore`, `conflicts --dismiss` and `resolve`: it
-  lists from the engine's read-only `client::conflicts`, picks the conflict
-  and version in pure `select.rs` (a missing value without a terminal is an
-  error naming its flag), renders in pure `view.rs`, asks on `/dev/tty` in
-  the thin `guide.rs`, and records each choice as a `Restore` or `Dismiss`
-  request, naming the winner it was made against (`--winner` checks a
-  caller's own reviewed winner first, `select::reviewed`), followed by one
-  `Sync`. Since M5.8 `protect.rs` serves `brain sync
-  protect [--owner-pid]` and `unprotect` over `src/sync/v2/lease.rs`, which
-  turns a path argument into a workspace-relative path, records a manual or
-  process lease through `brain_sync::lease`, and after `unprotect` submits a
-  `Publish` naming the path so the held change applies. Setup is refused
-  until M5.9.
-- A v2 workspace's one-time startup sync (`command::sync::run_startup_sync`,
-  reached from workspace initialization) submits a `Sync` request and
-  returns at once, so the command that set the workspace up starts the
-  runner without waiting for it. Initialization counts a v2 workspace as
-  synced once its engine ledger exists.
-- **How a task change reaches the remote** (plan unit M5.5, clarification
-  C6). A task, backlog or habit command that may write the task tables ends
-  with `command::tasks::sync_hint::after_command`. For a v2 workspace it
-  submits one `Publish` request whose paths are `tasks/tasks.csv` and
-  `tasks/habits.csv`, then returns the command's own result unchanged: a
-  failure to submit is logged and never changes the output or exit status.
-  The command records the request in the local ledger and, when no runner
-  serves the workspace, starts one detached; it makes no network call and
-  never waits for the runner or its daemon. The runner captures the hinted
-  tables through the table adapters, publishes, and other Macs' runners
-  apply it on their next poll. The hint is the path that works with the
-  watcher off; the watcher and the stat-only reconcile find everything else.
-  Commands that hint: `brain tasks complete`, `add`, `set`, `remove`,
-  `defer`, `touch`, `assign`, `lint --fix`, `streak mark|unmark`; `brain
-  backlog park|restore|purge|dedupe` (not `--dry-run`); `brain habits
-  revive|skip|defer|cleanup|complete-managed-triage`. Read-only commands,
-  the TUI (which holds a frontend lease) and the agenda commands, which
-  write no table, do not. On first contact the same invocation's startup
-  `Sync` comes first; the hint still matters, since that pass may capture
-  before the command writes, and both share one runner. Legacy workspaces
-  get no hint and keep relying on the legacy watcher.
-
-- `table/` holds the table adapters the engine opens with
-  (`brain_sync::table::TableAdapter`); `adapters(workspace)` returns all
-  three. `CsvTable::tasks(workspace)` claims
-  `tasks/tasks.csv` and `CsvTable::habits(workspace)` claims
-  `tasks/habits.csv`. `layout.rs` reads a table into cells (a `Row` per
-  `task_uuid`, a `Field` per other column) beside the file's own row order and
-  bytes, and lays desired cells back out on that order; `csv.rs` is the
-  adapter itself; `rules.rs` applies the domain rules after a write;
-  `MetadataTable::new(workspace)` (`metadata.rs`, plan unit M3.4) claims every
-  `.METADATA.json` and reads each top-level key, except a project
-  document's derived `tasks`, as a `Meta` cell holding the value's canonical
-  JSON;
-  `projects.rs` regenerates each project's derived task list, after a table
-  write, in every project document the metadata adapter writes, and when
-  the runner starts (`regenerate_project_lists`, plan unit M6.7b), keeping
-  each rewritten document's modification time;
-  `ordered_json.rs` reads a JSON object as ordered top-level pairs, each value
-  kept byte for byte, and writes it back; `atomic.rs` replaces or removes a
-  file through a sibling temporary file and a rename, sweeping the ones a
-  dead write left, and can give the new file a set modification time;
-  `owner.rs` takes the task-store lock every write runs
-  under.
-  The adapter reuses the legacy merge's rules by calling them, never by
-  copying them: `csv_merge::parse` and `validate_for_merge` for reading, the
-  habit duplicate rule, display-ID `reconcile`, the relationship rewrite,
-  `counters::reconcile_counter_value` and `project_task_lists`. It
-  holds no ledger handle, makes no network call, and takes the task-store lock
-  (`TaskStoreOwner`) only inside `write`. See
-  [sync-engine.md](sync-engine.md), "Brain's task tables" and "Brain's
-  metadata documents".
-- `watch.rs` (plan unit M4.4) is the v2 watcher. `spawn(root, skipped,
-  hints, overflow)` watches the canonical root recursively with
-  `notify::RecommendedWatcher`, the native backend (FSEvents on macOS), and
-  sends the runner batches of workspace-relative `RelPath` hints. Unlike the
-  legacy watcher above, it does not poll on macOS: FSEvents can drop events,
-  but the v2 runner's stat-only reconcile (at start, on an explicit sync,
-  after an overflow, and hourly while a TUI is open) finds any change a
-  dropped event hid, so a missed hint only delays a capture. See
-  [sync-engine.md](sync-engine.md), "Watcher".
+  election lock, or exits silently when another runner holds it. It starts the
+  rclone daemon, chooses the migration mode and runs Brain's part of a genesis
+  or a join, opens the engine with the table adapters, regenerates the project
+  task lists, watches the root when `sync.watch` is on, and runs the engine's
+  runner loop. It writes to Brain's log and never to stdout.
+- `migrate/` is what a runner does before its engine's first pass. It raises
+  the legacy remote manifest so an older Brain refuses the bucket. It chooses
+  the mode: ordinary, resume, join, genesis or fresh. `genesis.rs` builds the
+  store from the legacy tree, `join_base.rs` supplies the tables a join merges
+  against, and `legacy_copies.rs` removes the legacy conflict copies that are
+  identical to their originals. `report/` writes `migration-report.json`, and
+  `manifest.rs` keeps the original legacy manifest. See
+  [sync-engine.md](sync-engine.md#migration).
+- `table/` holds the table adapters the engine opens with. `csv.rs` adapts one
+  task CSV, `metadata.rs` adapts `.METADATA.json` documents, `projects.rs`
+  derives each project's `tasks` list, `rules.rs` applies the task store's
+  domain rules before a write, and `owner.rs` is the task-store lock that
+  every adapter write runs under. `atomic.rs` replaces a workspace file in one
+  step. See [sync-engine.md](sync-engine.md#documents-and-adapters).
+- `hooks/` is what Brain does about the paths the runner installed. A durable
+  marker records that a skill re-render is due, and the runner's applied-path
+  callback runs it after a settled pass, under the skills install lock only.
+- `contact.rs` answers whether Brain may write its own portable files into a
+  root that has not yet met the store. It waits for first contact, so a joining
+  Mac never publishes defaults over the store's files. See
+  [decisions.md](decisions.md).
+- `quiet.rs` is the one question the rest of Brain may ask about sync and
+  locks: whether the workspace needs a quiet root. A v2 workspace answers no,
+  and every former user of the legacy workspace lock takes nothing and waits
+  for nothing.
+- `frontend.rs` is a frontend's hold on the runner. The TUI holds one while it
+  is open, so the runner stays alive for the shell.
+- `watch.rs` is the v2 watcher. It uses native file events, and it sends the
+  changed paths to the runner as hints. The scheduler owns the debounce.
+- `lease.rs` is editor protection: a `protect` lease per file, and the
+  runner's check of each owner process. `command/protect.rs` writes the lease.
+- `status.rs` formats `brain sync status`, and the phase lines of a request.
+- `command/` is `brain sync` for a protocol 2 workspace. `sync.rs` submits
+  `Sync`, `Publish` (for `--push`) or `Discover` (for `--pull`) and follows it.
+  `status.rs`, `repair.rs`, `check.rs`, `setup.rs` and `protect.rs` serve the
+  other commands. `conflicts/` lists conflicts from the read-only ledger and
+  submits `Restore` and `Dismiss` requests. `narrate.rs` prints the phase lines.
+  `brain sync` never becomes the runner. It only records a request, starts a
+  runner when none is alive, and follows the request.
+- The shell's sync behavior lives in `src/tui/sync_engine/`. It submits the
+  open-time `Discover`, the post-receiver `Publish`, and the requests of the
+  conflict overlay. It reads the runner's status for the footer, and it
+  reloads the task tables when the apply generation rises.
 
 ### `migration/`
 
@@ -2199,7 +1798,7 @@ before canonical commit.
 native writer. Existing-owner entry points verify and recover without acquiring
 again. Project create/set/archive retain ownership through derived reindex;
 task reindex threads that same owner through managed-triage reconciliation.
-The sync caller owns the sync lock first, then the task-store owner spans file
+On the legacy engine (protocol 1), the sync caller owns the sync lock first, then the task-store owner spans file
 bisync (including project metadata), CSV merge, upload, and counter writes.
 For offline migration, assignment preparation acquires and recovers ownership
 before reading either CSV, then carries that same owner with its prepared
@@ -2591,7 +2190,7 @@ decides resolution). `enable_daily_triage_check=false` disables only the final a
 the same gate still performs the strict config, managed-policy, and task-table
 refresh. With no startup sync, the check runs immediately as before.
 
-On a protocol 2 workspace (plan unit M5.4) the sync-services stage instead
+On a protocol 2 workspace the sync-services stage instead
 calls `App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
 `v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
 (`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production). One private
@@ -3286,12 +2885,14 @@ pin event-loop routing without adding a parser to the shipped binary. The
 former receiver-queue guard's direct `proc-macro2` dependency is gone with that
 obsolete in-memory consumer boundary.
 
-`brain sync` also depends on **`rclone`**, but as an external command it
-shells out to (`src/sync/run.rs`), not a Cargo crate: brain builds the argv
-and an env-var-only remote config and lets the user's own `rclone` install do
-the transfer. It's a soft prerequisite (checked only when `brain sync` runs;
-see [integrations.md](integrations.md)), unlike the hard `markdown-to-pdf`
-gate.
+`brain sync` also depends on **`rclone`**, but as an external command, not a
+Cargo crate. A protocol 2 workspace starts one `rclone rcd` daemon per runner
+(`crates/brain-sync/src/remote/daemon/`) and drives it over a private unix
+socket. The legacy engine runs `rclone bisync` (`src/sync/run/`). Either way
+the user's own `rclone` install does the transfer, with its remote configured
+only through environment variables. It's a soft prerequisite, checked only
+when a sync needs it (see [integrations.md](integrations.md)), unlike the hard
+`markdown-to-pdf` gate.
 
 ### `share/` and `tui/share/`
 

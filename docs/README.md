@@ -47,8 +47,9 @@ The code is the source-of-truth for *how*. They must agree on *what*.
 
 **[sync-engine.md](sync-engine.md)** describes the offline-first sync engine
 in `crates/brain-sync`, a second crate in the Cargo workspace: its crate
-boundary, wire format, ledger, and test commands. It is **under construction**
-and legacy `src/sync/` still ships.
+boundary, wire format, ledger, and test commands. It is shipped, and it runs
+every sync-configured workspace. Legacy `src/sync/` remains only for a
+`"protocol": 1` pin and rollback.
 
 **[pigeon.md](pigeon.md)** describes Pigeon, brain's own agent harness on pi.
 It is a **work in progress** in `pigeon/` and is not part of the binary yet.
@@ -63,7 +64,7 @@ reasoning behind a fix, but trust the numbered docs for current behavior.
 ```
 Cargo.toml       : the brain package plus the Cargo workspace (default members: both crates)
 crates/
-  brain-sync/    : the offline-first sync engine (under construction; see sync-engine.md)
+  brain-sync/    : the offline-first sync engine (see sync-engine.md)
 src/
   main.rs        : entry point, workspace bootstrap, and command dispatch
   lib.rs         — public re-exports for integration tests

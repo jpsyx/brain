@@ -388,10 +388,9 @@ against the selected UUID. A mismatch, malformed manifest, incompatible schema,
 or unreadable manifest fails closed. Setup can initialize an empty remote. A
 nonempty manifestless remote requires explicit interactive confirmation or
 `--adopt-workspace-id <exact-selected-uuid>`; `--yes` alone is never ownership
-authority. Locks, journals, current state, rclone workdirs, semantic CSV
-baselines, freshness, and watcher state are all derived from the workspace UUID,
-so different workspaces may sync concurrently while one workspace stays
-serialized.
+authority. Machine-local sync state, the ledger, the runner lock and the staging area,
+is derived from the workspace UUID, so different workspaces may sync
+concurrently while each one keeps a single runner.
 
 ## 3. Configuration
 

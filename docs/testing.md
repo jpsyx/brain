@@ -1207,7 +1207,7 @@ first move is a failing test that reproduces it, *then* the fix.
   Injected parent handoff cleanup failure after publication proves waiter
   ownership transfers first, the cleanup error remains visible, and later
   retained- and removed-token SIGKILL recovery still replaces the generation.
-- **Automatic sync safety.** `sync/args.rs` proves watcher pushes use one-way,
+- **Automatic sync safety (legacy engine).** `sync/args.rs` proves watcher pushes use one-way,
   non-deleting copy arguments; CSV/counter tests prove push-only reconciliation
   does not write remote-only state locally. UUID collision tests prove stable
   winners, mirror-order convergence, idempotence, composite dependency
@@ -1216,7 +1216,7 @@ first move is a failing test that reproduces it, *then* the fix.
   regeneration, whole-operation schema refusal, retryable metadata
   publication, and task/habit counter floors through the real allocator. The
   CSV integration regression verifies an unchanged second pass performs no remote write.
-  `tests/sync_repro.rs` additionally preserves four opt-in known-bug
+  On the legacy engine, `tests/sync_repro.rs` additionally preserves four opt-in known-bug
   expectations: an uploaded Markdown ancestor replacing a later local edit,
   equal-date CSV edits losing to an earlier upload, overlapping machine
   snapshots losing independent fields, and an external editor save overwritten
@@ -1608,9 +1608,10 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/workspace_runtime_isolation.rs` + `tests/workspace_runtime_isolation/` | Two-workspace portable-store, env-identity, default-change, state, lock, response, and sync-runtime isolation, split by concern with shared fixture support. |
 | `tests/sync_workspace_paths.rs` | Direct UUID separation for sync paths, concurrent cross-workspace locks, same-workspace serialization, journal reads, and current-state reads. |
 | `tests/sync_workspace_identity.rs` | Pure and compiled-binary remote manifest identity decisions, fail-closed mutation ordering across sync/repair/check, two-record cross-adoption refusal, absence of UUID workdir creation before identity, active-migration refusal before rclone, and gated real-rclone setup claim/publication/read-back. Unit barriers additionally prove two-phase late-claim election remains safe with a non-atomic canonical-copy fake. |
-| `tests/sync_trigger_workspace.rs` | Exact detached canonical argv plus expected workspace UUID, compiled bootstrap mismatch refusal, injected child launch, concurrent cross-workspace lock entry, and same-workspace coalescing/following with bounded channels. |
+| `tests/sync_trigger_workspace.rs` | Legacy engine and the shared detached-runner recipe. Exact detached canonical argv plus expected workspace UUID, compiled bootstrap mismatch refusal, injected child launch, concurrent cross-workspace lock entry, and same-workspace coalescing/following with bounded channels. |
 | `tests/sync_engine.rs` + `tests/sync_engine/` | The v2 sync engine through the binary on two Macs sharing a local remote: commands, conflicts, protection, setup, task hints, R1 to R4 with controls, nothing waiting on a held transfer, and runner crashes (see "The sync engine through the binary" below). |
-| `tests/sync_local.rs` + `tests/sync_local/` | Gated real-rclone harness with focused transport, CSV merge, conflict, schema-transition, and multi-workspace modules; two concurrent local remotes use distinct production UUID-derived workdirs and CSV baselines, a mismatched remote manifest refuses before bisync, a wrong-typed present task schema refuses without publication, and a configured second legacy machine joins an already-current remote through the real coordinator, floors stale task/habit counters, allocates non-colliding IDs through the real mutators, then converges both machines and remote byte-for-byte. |
+| `tests/sync_local.rs` + `tests/sync_local/` | Legacy engine. Gated real-rclone harness with focused transport, CSV merge, conflict, schema-transition, and multi-workspace modules; two concurrent local remotes use distinct production UUID-derived workdirs and CSV baselines, a mismatched remote manifest refuses before bisync, a wrong-typed present task schema refuses without publication, and a configured second legacy machine joins an already-current remote through the real coordinator, floors stale task/habit counters, allocates non-colliding IDs through the real mutators, then converges both machines and remote byte-for-byte. |
+| `tests/sync_never_blocks.rs` | Source guard: no code outside `src/sync/` takes, tests or waits on the legacy sync lock, except the listed legacy call sites that ask `sync::v2::quiet` first. The runner's election lock stays inside `src/sync/`. |
 | `tests/watch_local.rs` | Real watcher callbacks over temporary personal and family roots; dropping one joined worker leaves the peer live, with channel deadlines instead of sleeps. |
 | `tests/multi_workspace_acceptance.rs` + `tests/multi_workspace_acceptance/` | One hermetic personal-plus-family scenario covering selector/default policy, UUID caches and locks, one shared server, authenticated wife assignment through the real task script, deterministic display-ID reconciliation, disabled family triage, registered-frontend advisory capability parity, family unavailability, personal continuity, and final server shutdown. |
 | `tests/workspace_docs.rs` | Stable clap-to-doc workspace commands, selector spellings, storage locations, obsolete root-write rejection, and honest access-language invariants. |
@@ -1673,7 +1674,45 @@ installed: both workspaces resync concurrently through their production
 `WorkspacePaths`, maintain separate workdirs and CSV baselines, and reject a
 remote UUID mismatch before any bisync workdir or remote content mutation.
 
+### The sync engine: crate, simulation and harnesses
+
+The engine's tests live in `crates/brain-sync`. They run without building Brain
+(`cargo test -p brain-sync`), and the commands for each file are in
+[sync-engine.md](sync-engine.md#running-the-tests). Each integration file under
+`crates/brain-sync/tests/` covers one concern:
+
+| Concern | Files | What they pin |
+| --- | --- | --- |
+| Registers and convergence | `converge`, `conflicts`, `tables`, `table_rows`, `table_columns`, `table_safety`, `table_pumps` | Every delivery order reaches the same winner. Conflicts list the losers, and restore and dismiss record the right revision. Table rows and fields follow the row rule. |
+| Capture and publish | `capture`, `segments`, `pipeline`, `staging`, `transfers`, `transfer_jobs`, `exchange`, `deferred` | Stat-gated capture, segment cut points, the publish order, the guarded exchange, and transfers as daemon jobs with small and large slots. |
+| Deletes and guards | `delete_guard`, `preview` | The delete guard holds back more than ten entities and more than the configured percent, and `brain check` previews the same decisions without writing. |
+| Crash recovery | `recovery`, `recovered_applied`, `publish_recovery`, `discover_failure` | A killed pass resumes from its journals, and a failed discover leaves the other streams alone. |
+| Genesis, join and repair | `genesis`, `genesis_checks`, `join`, `join_base`, `join_report`, `repair` | The migration's modes, the join's per-file outcomes, and the repair report. |
+| Runner and requests | `runner`, `runner_rows`, `runner_process`, `scheduler`, `leases`, `status` | Request rows and their outcomes, the election lock, the scheduler's timing, editor leases, and the status model. `runner_process` kills and stops a real runner process. It needs `rclone` and `python3`. |
+| Remote contract | `remote_contract`, `daemon_local`, `smoke` | The `Remote` trait's contract, pinned for the in-memory remote and the real daemon on a local directory. |
+| Simulation | `simulation` | A seeded model of several replicas with random delivery, failures and restarts, checked against the reference reducer. |
+| Scale | `scale` | The 4 GB and 100,000-file budgets of design section 7. |
+
+**Simulation.** `simulation` checks the causal model with random histories. Its
+soak runs seeds 1 to 5,000 and is opt-in. A failing seed replays alone with
+`SIM_SEED=<n>`, so a failure is always reproducible from its number.
+
+**Opt-in harnesses.** None of these runs by default. Each one names what it
+needs, and each skips with a note when that is missing.
+
+| Harness | Needs | Notes |
+| --- | --- | --- |
+| Real B2 (`crates/brain-sync/tests/b2.rs`, and the performance budgets in `tests/sync_engine/b2.rs`) | Three values in the worktree's `.env`: `BRAIN_DEV_B2_BUCKET`, `BRAIN_DEV_B2_KEY_ID` and `BRAIN_DEV_B2_APP_KEY`, for a nonproduction bucket | Each run writes only under `sync-engine-tests/<run uuid>/` and purges that prefix when it ends, also when an assertion fails. The panic hook redacts the credentials from every message. |
+| Scale (`crates/brain-sync/tests/scale.rs`) | `rclone`, and 8 GB free for the 4 GB tests | Run one at a time, with `--test-threads 1`. |
+| Migration rehearsal (`tests/sync_engine/rehearsal.rs`) | `rclone`, APFS for the copy-on-write clones, and `BRAIN_REHEARSAL_ROOT` set to a workspace root | The real workspace is only read, through `cp -cR` clones. `BRAIN_REHEARSAL_SCRATCH` names the scratch directory when the default is on another volume. `BRAIN_REHEARSAL_LIMIT_MINUTES` caps the run. `RCLONE_LOCAL_NO_CLONE` must not be set. |
+| Synthetic rehearsal root (`BRAIN_REHEARSAL_GENERATE`) | A new or empty directory | Writes a made-up workspace for the rehearsal to read. It holds no real data. |
+
+Every harness runs with `HOME` and `XDG_CONFIG_HOME` set to a scratch
+directory, as every manual run does. The owner's real workspace is read only by
+the rehearsal, and it is never uploaded.
+
 ### The sync engine through the binary
+
 
 `tests/sync_engine.rs` runs the real `brain` binary against the v2 sync
 engine. Each submodule under `tests/sync_engine/` is one concern: the sync

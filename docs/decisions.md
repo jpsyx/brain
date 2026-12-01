@@ -1240,6 +1240,8 @@ full record.
 
 ## C2/§19 — `brain sync`'s rclone transport: env-var creds, `--max-delete` + `--check-access`, bisync over a custom merge
 
+> **Superseded** under protocol 2 by [One rclone daemon per workspace runner](#one-rclone-daemon-per-workspace-runner).
+
 C1 shipped only a parse-only `SyncConfig`; C2 is the first phase that actually
 moves bytes. The choices below are the ones a future phase (a triggers/watch
 phase, or a conflict-resolve UI) needs to keep, not accidentally "simplify."
@@ -1389,6 +1391,8 @@ the "no auto-resync" rule to that one case; see below for why
 
 ## Brain sync progress, resume, and selective sync (built on C2, pre-C3)
 
+> **Superseded** under protocol 2 by [Nothing in Brain waits for a sync](#nothing-in-brain-waits-for-a-sync).
+
 Built on top of C2 after a real first sync on a 144 GB brain surfaced three
 gaps: a long baseline looked like a silent hang, an interrupted sync had no
 easy resume path, and there was no way to keep giant non-note files out of
@@ -1455,6 +1459,8 @@ unconfigured brain keeps syncing everything exactly as C2 shipped it — this
 is an available knob, not a behavior change.
 
 ## C3 — id-keyed CSV semantic merge for tasks/habits (over keep-both)
+
+> **Superseded** under protocol 2 by [Revisions with a causal order, and the newest edit wins](#revisions-with-a-causal-order-and-the-newest-edit-wins); field registers replace the three-way merge.
 
 **Why id-keyed 3-way merge instead of keep-both, for these two files only.**
 Keep-both (the C2 default for every other file) is the right call for prose:
@@ -1595,6 +1601,8 @@ makes the preview less misleading.
 
 ## C4: live-shell auto-sync (`notify`, periodic pulls, freshness gates, and the sync lock)
 
+> **Superseded** under protocol 2 by [Nothing in Brain waits for a sync](#nothing-in-brain-waits-for-a-sync); the triggers are requests to the runner.
+
 C4 makes sync automatic. The durable choices below are the ones a later phase
 (such as a standalone daemon) should keep rather than "simplify."
 
@@ -1702,6 +1710,8 @@ Keeping one path authority prevents a default-workspace change or convenience
 HOME lookup from redirecting observation or transport state across workspaces.
 
 ## C5 — structured conflict list + brain-side deleter for agent-driven resolution
+
+> **Superseded** under protocol 2 by [Sync conflicts: newest wins, the loser is restorable, no conflict files](#sync-conflicts-newest-wins-the-loser-is-restorable-no-conflict-files).
 
 C4 made syncing itself automatic; C5 closes the remaining manual step —
 resolving a keep-both conflict — for an agent rather than only a human at the
@@ -2202,6 +2212,8 @@ directory and the log file with the system `open`.
 
 ## Why sync setup/repair are explicit separate states
 
+> **Superseded** under protocol 2 by [Sync is a background service, not a mode](#sync-is-a-background-service-not-a-mode); setup binds the store and repair is a runner request.
+
 `brain sync setup` is the only command that enables cloud sync on a machine: it
 collects Backblaze credentials, creates the `RCLONE_TEST` guard marker, and
 establishes the first baseline. One UUID sync-lock guard spans remote ownership
@@ -2233,6 +2245,8 @@ already on protocol 2 takes no sync lock: setup stops its runner instead
 enables sync.
 
 ## Why syncs run in a detached process (never on a TUI thread), and how a running sync stays observable
+
+> **Superseded** for the legacy lock by [Sync is a background service, not a mode](#sync-is-a-background-service-not-a-mode); the runner is a detached process too.
 
 The original auto-sync layer ran the `on_start` and watcher syncs on **threads
 inside the TUI process**. Two failures fell out of that, both reported from the
@@ -2285,6 +2299,8 @@ launch attempts.
 
 ## Why brain owns the rclone bisync workdir, and reaps its lock
 
+> **Superseded** under protocol 2 by [One rclone daemon per workspace runner](#one-rclone-daemon-per-workspace-runner); there is no bisync workdir.
+
 An interrupted `bisync` (a quit shell, a powered-off machine) can leave rclone's
 workdir with a stale lock file or half-written listings that wedge the next run.
 brain now pins that workdir with `--workdir <workspace-cache>/sync/bisync`
@@ -2304,6 +2320,8 @@ instead of leaving it at rclone's HOME-dependent default. Two payoffs:
   concurrent-run bug.)
 
 ## Why the id counters are max-merged and floored by emitted IDs
+
+> **Superseded** under protocol 2 by [Revisions with a causal order, and the newest edit wins](#revisions-with-a-causal-order-and-the-newest-edit-wins); the counters are not synced.
 
 `tasks/.tasks_next_id` and `tasks/.habits_next_id` hold the next integer id to
 hand out for a new task / habit. They used to ride the normal bisync lane, which
@@ -2336,6 +2354,8 @@ legacy CSV or counter generation. A crash before both writes leaves the step
 unrecorded, and replay converges to the same values.
 
 ## Why the daily-triage nudge waits for the startup sync
+
+> **Superseded** under protocol 2 by [Nothing in Brain waits for a sync](#nothing-in-brain-waits-for-a-sync); the nudge waits at most 5 seconds.
 
 The triage nudge asks "today's triage isn't done — run it now?" based on whether
 today's `Morning Triage` habit is completed in `habits.csv`. But that file is
@@ -4218,6 +4238,8 @@ verification rather than riding along with an exclude fix.
 
 ## The task store must exist before the first sync, not after it
 
+> **Superseded** under protocol 2 by [A root joining the new sync engine is seeded after first contact](#a-root-joining-the-new-sync-engine-is-seeded-after-first-contact).
+
 Root initialization seeded the PARA skeleton and both task CSVs *after* the
 startup sync, on the reasoning that a sync which pulls content makes seeding
 unnecessary. That reasoning does not hold for the task store: `tasks/tasks.csv`,
@@ -4431,6 +4453,8 @@ This is also what makes a live log worth reading, which is what the palette's
 
 ## The sync-log modal shows only a running sync
 
+> **Superseded** under protocol 2 by [Sync is a background service, not a mode](#sync-is-a-background-service-not-a-mode); the modal shows the runner's status.
+
 `Show sync status` used to set a one-line flash ("syncing now (pull)"), which
 answered whether a sync was running but not what it was doing. It is now a modal
 over the running sync's `current.log`, re-read every frame so it tails rather
@@ -4538,6 +4562,8 @@ broken.
 
 ## rclone marches per directory, which is why sync was slow
 
+> **Superseded** under protocol 2 by [One rclone daemon per workspace runner](#one-rclone-daemon-per-workspace-runner).
+
 A no-change `brain sync` took 19.4 s, of which an equivalent dry-run bisync was
 17 s. The first guess — that per-process rclone authentication dominated — was
 wrong, and an early measurement made it look like `--fast-list` did not help:
@@ -4569,6 +4595,8 @@ benchmarked. `lsf` and `bisync` enumerate differently, and testing the cheap one
 answered a question nobody had asked.
 
 ## The daily-triage nudge shows immediately and is withdrawn if the sync disproves it
+
+> **Superseded** under protocol 2 by [Nothing in Brain waits for a sync](#nothing-in-brain-waits-for-a-sync); the nudge waits at most 5 seconds for one remote check.
 
 The nudge used to wait for the startup sync, so on a sync-configured workspace it
 appeared some seconds into the session — after the point where you have started
@@ -7028,3 +7056,87 @@ on every Mac.
 | Every automatic lifecycle writer checks `sync::v2::contact::awaiting` (or `awaiting_record`, including `bound_at_start`) and skips while true | Startup migrations (`lifecycle`, `receiver_lifecycle_observation`), TUI workspace startup (`tui::runtime::builder`), and post-sync triage refresh (`tui::app_actions::triage`) all defer until first contact and any join have finished installing. |
 | Right after `brain sync` completes first contact, `install_missing_workspace_hooks` regenerates only missing files | Existing static files installed from the store are skipped, and existing `.claude/settings.json` / `.codex/hooks.json` files merge only missing Brain hook entries without overwriting owner keys. |
 | `hooks::json` skips rewriting when the parsed JSON value did not change, and `replace_entry` keeps an already-canonical hook in place | Store copies that already carry Brain's hooks keep their exact bytes, custom indentation, key order, and hook order across later reconciliations, so no spurious edits or publishes occur. |
+
+## B2 is the only sync infrastructure
+
+Sync between Macs needs one place that every Mac can reach and that holds the
+data across machines. The design compared a metadata server and a notify
+relay with B2 alone (design D1). A server buys about ten seconds of
+propagation latency and a simpler merge model, and costs a second
+infrastructure with its own failures, its own backups and its own auth.
+
+| Choice | Why |
+| --- | --- |
+| The workspace's existing private B2 bucket holds the store, under a reserved prefix (`brain-sync-v2`) | No new bucket, no new credentials, and server-side copy reuses bytes the bucket already holds (design D6). |
+| No Brain server, relay, or peer-to-peer link | Correctness rests on immutable objects and the causal log, so a Mac that is offline only waits to catch up. |
+| Each Mac talks to B2 only through its own `rclone` daemon | One transport, one set of credentials, and nothing else to run or bill. |
+
+Consequence: propagation takes the runner's polling interval (5 to 15 seconds while in use) rather than about one second.
+
+## Revisions with a causal order, and the newest edit wins
+
+Concurrent edits must converge on every Mac without anyone merging them, and
+nothing may be lost. A three-way merge per file type could not give that for
+every file, and keep-both copies made each Mac grow files that someone had to
+merge by hand.
+
+| Rule | Effect |
+| --- | --- |
+| Every change is a revision. Each mutation names the revisions it replaces (`observed`) | A target's candidates are the mutations that no known mutation observed. |
+| A target with two or more distinct candidate values is in conflict | Equal values are not a conflict. The bytes saved on two Macs are one value. |
+| The current value is the candidate with the newest `(at, replica, revision id)` | Every Mac picks the same winner, whatever order it heard the revisions in. |
+| The losers stay in the ledger as restorable versions | Nothing is lost while a conflict waits, and a person or an agent can restore one. |
+| Each mutation carries its own edit time, and a restore is clamped above the candidates it replaces | A later choice always wins over the versions it saw. |
+
+Consequence: the candidates match a reference reducer for every delivery
+order, which the tests check for every permutation of hand-built histories
+and for random ones. Task tables merge per field, and a row is shown by the
+row rule in `docs/sync-engine.md`. The integer id counters are not synced. Each
+Mac raises its own counter past the highest display ID it has seen.
+
+## The sync engine is its own crate
+
+The engine has to be correct for files, tables and a remote object store
+without knowing about tasks, the TUI or Brain's config. A separate crate makes
+that boundary a compiler error rather than a convention (design D3).
+
+| Choice | Why |
+| --- | --- |
+| `crates/brain-sync` depends only on `std`, `rusqlite`, `serde`, `serde_json`, `sha2`, `sha1`, `uuid`, `anyhow` and `rustix` | Nothing that can pull Brain's types in. `rustix` gives an atomic exchange without `unsafe`. |
+| It receives plain paths, IDs and two traits, `Remote` and `TableAdapter` | Brain teaches it its own stores through `src/sync/v2/`, and that module is the only Brain code that talks to the engine. |
+| It keeps version `0.0.0` and `publish = false` | The root manifest stays the single version source. |
+
+Consequence: the engine's tests run with `cargo test -p brain-sync`, without building Brain,
+and a change that leaks a Brain type into the engine fails to compile.
+
+## One rclone daemon per workspace runner
+
+The legacy engine started rclone for each step, and paid authentication and listing costs each time. One long-lived `rclone rcd` process per runner
+authenticates once and runs every transfer as a job (design D5, D11).
+
+| Choice | Why |
+| --- | --- |
+| One daemon per runner, on a private unix socket in a directory with mode 0700 | Authenticates once. The socket is per state directory, so two workspaces never share one. |
+| Every upload and download is a daemon job, polled by the runner | Starting a transfer never waits for it. Small and large files use separate slots, so a 4 GB upload does not delay a note. |
+| Credentials go only into the daemon's environment | Never in argv, a config file, or a log line. |
+| A leftover daemon from a crashed runner is asked to quit before a new one starts | An orphan would keep the socket path, so the next start replaces it. |
+
+Consequence: the runner is the only process that talks to rclone, and the
+commands that a person types never do.
+
+## Nothing in Brain waits for a sync
+
+A sync that can take minutes must not hold up a command, a screen, an agent
+launch or a receiver reply. The legacy engine held a workspace lock for the
+whole run, and every one of those surfaces queued behind it. The rule is now
+stated for all of them (design D10, section 4.12).
+
+| Surface | What it does now |
+| --- | --- |
+| Commands, TUI, shares, startup refreshes | Submit a request to the runner and return. Nothing takes a sync lock. `brain sync` and `brain sync setup` follow the request they make on purpose, and Ctrl-C stops only the following. |
+| Agent launches, skill installs | Wait only for the local skills install lock, and only for a local re-render. Never for a transfer. |
+| A receiver message | Asks for one remote check and starts after it finishes with nothing left to apply, or after 3 seconds. |
+| The daily-triage nudge | Is decided after one remote check, or after 5 seconds. |
+| Editor protection | Holds back an incoming change for one file, while someone edits it. Nothing else waits. |
+
+Consequence: each command returns at once. A sync that is not done shows its phase in `brain sync status` and in the shell's footer.

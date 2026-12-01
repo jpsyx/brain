@@ -2086,7 +2086,7 @@ or a blob is decided by `open_target::is_textlike`. On a non-iTerm2 terminal
 the editor path falls back to `open <file>`. Nothing is emitted to stdout; the
 shell stays up throughout.
 
-**Editor protection (sync protocol 2, plan unit M5.8).** On a workspace the
+**Editor protection (sync protocol 2).** On a workspace the
 v2 engine syncs, the TUI passes `open_in_editor_tab` an
 `open_target::EditProtection` (its own binary from `current_exe` and the
 workspace name, from `App::edit_protection`), and the tab runs:
@@ -2174,571 +2174,121 @@ POSIX file "<path>"` (the path escaped for the AppleScript literal). Finder's
 - **Best-effort.** A failed `osascript` is swallowed (like the PDF path) so a
   denied automation permission can't tear the shell down.
 
-## Handoff: `rclone` + Backblaze B2 (`brain sync`)
+## Handoff: `rclone` daemon + Backblaze B2 (`brain sync`)
 
-`brain sync` (`src/sync/`) manually syncs the brain root to a private B2
-bucket by shelling out to `rclone bisync`. It's a handoff like
-`markdown-to-pdf`: brain doesn't reimplement transfer or conflict resolution,
-it drives an existing tool and manages the surrounding safety and
-bookkeeping.
+`brain sync` moves a workspace through a private Backblaze B2 bucket by
+shelling out to `rclone`. This is a handoff, like `markdown-to-pdf`: Brain does
+not reimplement the transfer. It runs one `rclone rcd` daemon per workspace
+runner and drives it over a private socket. Brain owns everything above the
+transfer: the revisions, the ledger, the conflict rules and the store layout.
+The design is in [sync-engine.md](sync-engine.md).
 
-The selected `WorkspacePaths` value is the only source for machine-local sync
-locations. Production lock, journal, current-state, follow, rclone-workdir,
-temporary-file, and CSV-baseline paths are either taken from it directly or
-passed as an explicit derivation. No sync handoff consults HOME or a global
-brain-root lookup.
+Every machine-local location comes from the selected `WorkspacePaths`: the
+state directory `<workspace-cache>/sync-v2/`, the ledger, the runner lock, the
+staging directory and the daemon's log. No sync handoff reads `HOME` or a
+global root lookup.
 
-- **Credentials never touch argv or rclone config.** `src/sync/remote.rs`
-  (`build_remote`) turns the brain-env `sync` block (`b2_bucket`, `b2_path`,
-  `b2_key_id`, `b2_app_key`) into `RCLONE_CONFIG_BRAIN_*` environment
-  variables (`_TYPE`/`_ACCOUNT`/`_KEY`) passed to the rclone child process,
-  plus a `BRAIN:<bucket>[/<path>]` remote argument that carries no secret.
-  If `sync.crypt_password` is set, the same builder appends a second
-  env-defined remote, `BRAINCRYPT`, with
-  `RCLONE_CONFIG_BRAINCRYPT_TYPE=crypt`,
-  `RCLONE_CONFIG_BRAINCRYPT_REMOTE=<BRAIN arg>`, and the optional crypt
-  password/salt/filename settings from the `sync` block, then returns
-  `BRAINCRYPT:` as the argv target. There is no persisted `rclone.conf`
-  anywhere: remotes are reconstructed from brain env on every invocation, and
-  because credentials ride in the child's environment rather than its argv,
-  they never show up in `ps` output.
+- **Credentials never touch argv or an rclone config file.** `src/sync/remote.rs`
+  (`build_remote`) turns the `sync` block (`b2_bucket`, `b2_path`, `b2_key_id`,
+  `b2_app_key`) into `RCLONE_CONFIG_BRAIN_*` environment variables. The runner
+  gives them to its daemon's environment and nowhere else. The remote itself is
+  `BRAIN:<bucket>[/<path>]`, which carries no secret.
 - **`rclone crypt` is optional and password escrow is external.** Crypt is off
-  when `sync.crypt_password` is empty. To enable it, store rclone-obscured
-  values in the machine-local `sync` block (`rclone obscure <passphrase>` for
-  `crypt_password`, and optionally a different obscured salt for
-  `crypt_password2`). `crypt_filename_encryption` can override rclone's default
-  filename mode, and `crypt_directory_name_encryption=false` leaves directory
-  names readable. brain does not generate, remember, recover, or sync the
-  original passphrases; losing them means existing encrypted remote data cannot
-  be decrypted.
-- **Progress is narrated as work happens.** `command::format_sync_plan` prints
-  only the mode, local root, and remote target. `sync_once` then prints a phase
-  line describing the comparison and direction before marker repair and the
-  rclone process, followed by a task/habit CSV merge phase. If a normal sync
-  receives a check-access marker failure, it announces and runs the equivalent
-  narrow `brain sync repair` flow automatically. These are default user-facing
-  progress lines, separate from `--verbose` debug logging.
-  A clean explicit repair also reapplies the selected workspace's managed
-  triage invariant. Failed, aborted, coalesced, and ordinary sync runs do not.
-- **rclone is an external prerequisite.** Brain checks that the executable can
-  start before touching the remote. When it is missing, sync stops with an
-  install guide with two explicit choices: Homebrew users can run `brew install
-  rclone`, or everyone else can use rclone's official installer command. Brain
-  does not bundle rclone, keeping its release, signing, and architecture
-  updates independent from the transport's upstream releases.
-- **The bisync argv is built once** by `src/sync/args.rs`
-  (`bisync_args`): direction (`brain sync` / `--push` / `--pull` / `brain
-  sync repair`) maps to rclone's `--conflict-resolve` (`newer` / `path1` /
-  `path2`), plus `--conflict-loser pathname` + `--conflict-suffix
-  __brainconflict__` (the keep-both mechanics — see [features.md](features.md)
-  and [data-model.md](data-model.md)), `--max-delete <percent>`, `-v` (so
-  rclone emits the `Transferred:`/`Deleted:`/`Errors:` summary block the parser
-  reads — at default verbosity rclone prints no summary and every count parses
-  as 0), `--stats 10s --stats-one-line` (periodic one-line progress instead of
-  rclone's default one-shot summary), `--resilient --recover` (so an
-  interrupted run can resume on the next invocation without forcing a full
-  `--resync`), `--check-access --check-filename RCLONE_TEST`, and default
-  excludes (`.git/**`, `.DS_Store`, `.cache/**`, the remote identity manifest
-  `.config/workspace.json`, setup claims `.config/workspace-claims/**`, Python
-  bytecode (`__pycache__/**`, `*.pyc`), workspace-root generated skill trees
-  (`/.agents/skills/**`, `/.claude/skills/**`, `/.codex/skills/**`,
-  `/.opencode/skills/**`), task
-  schema metadata `tasks/SCHEMA.json`, friendly conflict copies `*(conflict *)*`, raw
-  markers `*.__brainconflict__*`, and every in-root transaction artifact:
-  journals plus their staged/backup/restore scratch (`.brain-*`, and the
-  `.<live-name>.brain-triage-…` siblings) and transaction locks
-  (`*.transaction.lock`)) plus any
-  user-configured `sync.exclude` patterns and an optional `sync.max_size` cap
-  (`--max-size`, omitted when unset).
-  `src/sync/run.rs` (`run_rclone`) spawns `rclone` with that argv and the
-  env-var remote, and parses its captured stderr into transferred / deleted /
-  error counts plus an abort reason.
-- **Generated-skill exclusions preserve existing sync history.** Plain rclone
-  `--exclude` changes do not have the filter-file checksum guard. Brain removes
-  only newly excluded generated-skill records from its cached v1 listings before
-  bisync can mistake them for deletions. Original listings are retained under
-  `sync/bisync/skill-output-backups/`; active and recovery listings are replaced
-  atomically after all backups are durable. The normal deletion limit and
-  keep-both conflict behavior still apply to user files. Read-only checks use
-  a temporary filtered copy; plugin and extension sources still transfer.
-- **Remote ownership is proved before remote data work.**
-  `src/sync/identity/mod.rs` strictly loads the selected root's existing
-  `.config/workspace.json`, requires its UUID to equal the selected
-  `WorkspaceId`, and probes the same path under the `build_remote` target with
-  `rclone cat`. Matching compatible bytes produce a private `VerifiedRemote`
-  capability required by the check-access, bisync, semantic CSV, and counter
-  lanes. Mismatch, malformed JSON, incompatible schema, and a missing manifest
-  on a nonempty remote all refuse before those lanes can mutate anything.
-  Setup alone may initialize a demonstrably empty remote. Before canonical
-  publication, `src/sync/identity/claim.rs` writes the exact manifest as an
-  append-only `.config/workspace-claims/<uuid>.json` object with immutable-copy
-  defense, verifies it by `cat`, strictly enumerates and validates the claims,
-  and elects the lowest UUID. Setup then re-probes `.config/workspace.json`;
-  only the elected claimant may publish and read back the canonical bytes.
-  Claims are excluded from ordinary transfer, and claim-only targets remain
-  retryable. An unreachable probe never guesses that the remote is empty.
-  Existing local manifest bytes are validation input, never rewritten by setup
-  or transfer, and cross-workspace adoption is not implicit. Bisync workdir
-  creation and stale-lock reaping happen only after this identity gate.
-  Because that gate *reads* the local manifest, a machine that has never had the
-  workspace obtains one first: `src/sync/identity/adopt.rs` reads the remote
-  manifest, refuses any whose UUID differs from the registry record, and writes
-  it locally so `receiver_ingress_id` matches its peers. This is the only lane
-  that copies the manifest remote → local; every other identity write publishes
-  local → remote, and bisync excludes the manifest entirely, so minting locally
-  on a joining machine would fork portable identity irreparably. All three
-  identity lanes share one remote-read rule in `src/sync/identity/read.rs`: a
-  successful read with no bytes means absent, because `rclone cat` of a missing
-  object exits 0 on B2.
-- **Progress streams live instead of blocking silently.** `run_rclone`
-  inherits its own stdout for the child (`Stdio::inherit()`) and pipes only
-  stderr (`Stdio::piped()`) — rclone writes its logs/stats to stderr. That
-  pipe is read line-by-line on the main thread: each line is echoed to
-  brain's stderr as it arrives *and* appended to a capture buffer, so the
-  user watching the terminal sees rclone's live output while brain still gets
-  a full transcript to parse into a `RunOutcome` once the child exits. No
-  extra thread and no deadlock risk: there's exactly one pipe, and it's
-  drained continuously rather than buffered up front. The periodic one-liner
-  that makes this worth watching (`--stats 10s --stats-one-line`, e.g.
-  `Transferred: 12.3G / 144G, 9%, 5.2 MByte/s, ETA 6h`) comes from
-  `args::bisync_args`, alongside `--resilient --recover` (below).
-- **`--max-delete` and `--check-access` are both active guards.**
-  `max_delete_percent` (from `sync.max_delete_percent` in the brain-env `sync`
-  block, default 50) aborts a run that would delete more than that share of
-  files, without propagating the deletes. rclone's own safety abort ("too many
-  deletes") is mapped by `src/sync/verify.rs` to an `Aborted` outcome pointing
-  at `brain sync repair` if the deletes were intentional. `--check-access
-  --check-filename RCLONE_TEST` is the path
-  symmetry guard: rclone aborts unless both sync roots contain the marker.
-  `src/sync/check_access.rs` owns that lifecycle. `brain sync setup` and
-  `brain sync repair` write `<brain-root>/RCLONE_TEST`, copy it to the remote
-  root with `rclone copyto`, and then run the resync. Normal `brain sync`,
-  `--push`, and `--pull` do not silently repair missing markers; if the guard
-  fails, `src/sync/run.rs` classifies it as `AbortKind::CheckAccess` and
-  `verify.rs` tells the user to run `brain sync repair`.
-- **rclone's own empty-directory guard.** Independently of brain's
-  `--max-delete` guard, `rclone bisync` refuses to run at all when one side's
-  prior listing has gone fully empty ("cannot find prior Path1 or Path2
-  listings" / "must run --resync to recover") — its own protection against
-  treating a wiped or never-initialized side as "delete everything on the
-  other side." `src/sync/run.rs` recognizes this wording as
-  `AbortKind::PriorListingMissing`. Historically that meant surfacing a
-  pointer at **`brain sync repair`** for the human to re-run with `--resync`;
-  as of the progress/resume work, `command::sync_once` handles the common
-  case (an interrupted or killed `--resync`) itself: `should_auto_resync`
-  (pure) says yes whenever the abort is `PriorListingMissing` **and** the run
-  that just aborted wasn't already a resync (so it retries exactly once,
-  never loops), `sync_once` re-runs bisync as `Direction::Resync`, and the
-  journal note records "auto-resumed after interrupted baseline". `brain
-  sync repair` still exists for restoring the guard marker and baseline on an
-  already configured machine, but you no longer have to reach for it after a
-  Ctrl-C mid-sync — the next plain `brain sync` resumes on its own.
-- **Never journal `clean` for an interrupted or errored run.** This is what
-  makes auto-resume safe rather than merely convenient: `verify::classify`
-  only ever returns `Clean` on a full, zero-error rclone exit, so an
-  interrupted run (even one that transferred most of its files before dying)
-  always comes back `NeedsAttention`/`Aborted` and gets auto-resumed (or
-  surfaced) on the next invocation — brain never tells you a sync finished
-  when it didn't, so nothing in scope is silently left un-synced.
-- **Deletions propagate bidirectionally, by design.** `rclone bisync`
-  mirrors deletes exactly like edits: removing a file on one machine deletes
-  it from the B2 bucket on that machine's next sync, and deletes it from
-  every other machine on *that* machine's next sync — there is no
-  local-only delete. The only brake on this is the `--max-delete` guard
-  above; short of tripping it, a delete is real and bidirectional. B2 itself
-  keeps prior file versions after a delete (its own object versioning)
-  unless a bucket lifecycle rule is configured to prune them, so a delete
-  synced by brain is not necessarily unrecoverable at the B2 layer — but
-  brain does not manage or rely on that; treat `--max-delete` as the only
-  safety net brain provides.
-- **The setup flow.** `brain sync setup` (`src/sync/setup.rs`) checks
-  `rclone` is on `PATH`, then acts as a guided walkthrough: it asks whether you
-  already have a bucket (`ask_has_bucket` / pure `parse_yes_no`), and if not
-  prints `bucket_walkthrough()` — the step-by-step Backblaze bucket + app-key
-  guide (private, Default Encryption on, Object Lock off) whose coverage of the
-  critical settings is unit-tested — and pauses. It clearly says this enables
-  cloud sync on this machine, then prompts on `/dev/tty`
-  for the bucket + B2 key id + application key (pre-filled with any existing
-  values), validates them, validates the local manifest, and probes the remote
-  identity before persistence. It prints the local canonical name and UUID,
-  configured target, observed status, and a compatible remote manifest's UUID.
-  A matching identity proceeds. Setup publishes and reads back the exact local
-  manifest when the reachable remote has no files. For a nonempty manifestless
-  target, setup requires either an explicit interactive confirmation or the
-  exact selected UUID through `--adopt-workspace-id`; a generic `--yes` is not
-  accepted. Mismatched, malformed, incompatible, or present-but-unreadable
-  manifests remain hard refusals. A newly published ownership claim stages the
-  attempt and returns before canonical publication; a retry elects from the
-  durable claim set. The UUID-scoped sync lock covers remote claim election,
-  manifest publication/read-back, any safe empty-remote task-schema transition,
-  marker bootstrap, and the complete initial baseline. Setup runs one
-  `Direction::Resync` sync, requires its result to be `Clean`, and only then
-  writes the `sync` block into brain env (`crate::env::set_raw`, **not** brain
-  config, see [config.md](config.md)). `NeedsAttention`, `Aborted`, and
-  transport errors leave the candidate credentials unsaved. An active workspace
-  migration journal refuses setup before remote identity work. It never creates a bucket
-  or treats an unreachable probe as a new bucket. If the existing `sync`
-  block contains crypt fields, setup preserves them when refreshing bucket
-  credentials. `brain sync repair` reruns just that last step (check-access marker
-  bootstrap + resync), so it is the recovery path for the empty-directory guard
-  above. It requires the `sync`
-  block to already exist; if the user runs it first, brain explains that repair
-  only repairs an existing setup and ends with `brain sync setup`.
-- **The journal.** Every run (whichever direction, including `setup`'s
-  initial baseline) is classified — `Clean` / `NeedsAttention` / `Aborted` —
-  by `src/sync/verify.rs` and recorded by `src/sync/journal.rs` into a SQLite
-  journal at **`<workspace-cache>/sync/journal.db`** (table `sync_runs`, WAL like
-  the state DB). It's machine-local and **never synced** (it lives outside
-  the brain root, like the rest of brain env), so each machine's sync history
-  stays its own. `brain sync status` reads the most recent row plus the
-  configured trigger flags and the open-conflict count; see
-  [data-model.md](data-model.md) for the row schema.
-  Status opens the journal through an immutable read-only URI, preventing an
-  observational read from checkpointing WAL state. It first renders cloud-sync
-  and watcher requirement health from the raw
-  selected record, so a partial or malformed block is `incomplete`, not
-  silently `off`. That local status does not cache or claim a remote identity;
-  setup and every data-moving sync/repair/check operation still probe the
-  remote manifest and require the selected workspace UUID immediately before
-  transport.
-- **Conflicts, on disk.** rclone leaves the losing side of a same-file
-  conflict named `<original>.__brainconflict__<N>` (literal dot + suffix +
-  trailing integer, e.g. `one.md.__brainconflict__1`), on both sides; a
-  post-pass (`src/sync/conflicts.rs`, `rename_markers`, matching via
-  `is_marker`) renames it to the friendly `name (conflict <host> <date>).ext`
-  right after the rclone run. Both the friendly (`*(conflict *)*`) and raw
-  (`*.__brainconflict__*`) patterns are default excludes above, so neither gets
-  synced around on a later run — which also means the remote's copy of the
-  marker is invisible to every later sync, and only `brain sync resolve` can
-  remove it. Because the rename leaves zero leftover markers,
-  `sync_once` also feeds the *count of copies renamed* into `verify::classify`
-  so the run is still reported `NeedsAttention` (journalled `conflicts=N`) — a
-  real conflict is never masked as clean. `brain sync conflicts` lists what's
-  still open; resolving a group is the agent-driven flow described next.
-- **The conflict-resolution contract for agents (C5).** `brain sync conflicts`
-  re-derives `ConflictGroup`/`ParsedCopy` from the on-disk friendly names via
-  `conflicts::parse_conflict_name` + `conflicts::group_conflicts`, so the
-  themed human list and `--json` agree on which files are real conflict copies.
-  `--json` is the structured enumerator the `/brain-sync resolve-conflicts`
-  skill (and any other agent) consumes: `command::conflicts_json` renders each
-  group as `{ "original", "original_exists", "copies": [{ "path", "host",
-  "date", "modified", "bytes" }] }` (paths relative to the brain root;
-  `modified`/`bytes` are `null` when the file's metadata can't be read).
-  `brain sync resolve <original> [...]` is the matching brain-side deleter: it
-  looks up that original's copies via `conflicts::copies_for_original` and
-  deletes them (never the canonical file itself), refusing outright
-  (`ResolveDecision::CanonicalMissing` in `src/sync/command/resolve.rs`) if the
-  canonical original doesn't exist on disk — the skill must merge into it
-  first. Resolving also clears the **remote** losers for that original
-  (`src/sync/command/resolve_remote.rs`): rclone's marker lands on both sides
-  but only the local root is renamed, and both conflict patterns are bisync
-  excludes, so nothing else can ever collect that remote object.
-  `conflicts::remote_losers_for_original` matches it by *either* naming form
-  (raw `<original>.<MARKER><N>` or friendly), the lane lists just the
-  original's own remote directory (`rclone lsf --files-only`) and removes each
-  loser with `rclone deletefile` — one object at a time, never `delete`, which
-  would take a directory and recurse. `resolve` therefore does invoke `rclone`,
-  but never bisync and never the journal: it is still deletion only, so the
-  skill runs one ordinary `brain sync` afterward to push the merged canonical
-  out. A missing remote config or absent `rclone` degrades to the old
-  local-only behavior; an unreachable remote is reported as such rather than
-  as a clean one, so a silent listing failure can't read as "nothing there."
-- **The two task CSVs and their schema marker skip bisync entirely.**
-  `tasks/tasks.csv` and `tasks/habits.csv` are added to `args::bisync_args`'s
-  default excludes alongside `tasks/SCHEMA.json` (`src/sync/args.rs`), so the
-  generic lane cannot publish merge semantics ahead of data and baselines. Lane-A bisync never touches the CSVs;
-  line-based bisync would happily let one machine's edit clobber another's on
-  structured, id-keyed data. Instead `command::sync_once` runs a dedicated
-  step (`crate::sync::csv_sync::sync_csvs`) once bisync itself hasn't aborted.
-  After the sync lock, it acquires and recovers the workspace task-store owner
-  before file bisync starts, retaining it through CSV publication and dependent
-  counter reconciliation. This also protects active and archived project metadata
-  in the file lane. Batched uploads preserve each workspace-relative path under
-  the remote workspace root; metadata files from different projects cannot
-  collide in staging. For each CSV it reads the cached baseline
-  (`csv_sync::baseline_path`,
-  `<workspace-cache>/sync/baselines/{tasks.csv,habits.csv}`, machine-local and
-  never synced), the local file, and the remote copy (fetched with `rclone
-  copyto <remote> <tmp>`, over the same env-var `BRAIN:` remote bisync uses);
-  fetches and preflights both local and remote `tasks/SCHEMA.json` plus the base, local, and remote generations
-  of both CSVs, then merges with the pure 3-way merge in
-  `crate::sync::csv_merge`. Any preflight failure aborts this whole lane before
-  CSVs, baselines, project metadata, remote objects, or counters change.
-  Nonempty legacy input must contain and remains keyed by `task_id`, even when
-  compatibility writers have added `task_uuid` and populated it for new rows;
-  only matching active `tasks/SCHEMA.json` schema v2 metadata makes input name-aligned and
-  keyed by immutable `task_uuid`. Only an absent remote marker is legacy.
-  Every present marker must parse as a complete supported protocol declaration
-  with an integer version and `task_uuid` merge key; malformed, incomplete,
-  wrong-typed, incompatible, newer, and legacy/current mismatch states fail
-  before either remote CSV is read or any publication occurs. Current output
-  orders all known fields canonically and declared forward-compatible fields
-  lexically. The
-  inactive task-schema helper is never called by sync; see
-  [data-model.md](data-model.md) for the rules. Habit rows also dedup by
-  `(task_name, due_date)` right after the row union, so a habit occurrence
-  spawned independently on two machines before they sync collapses to one
-  instead of leaving a duplicate row behind; see
-  [data-model.md](data-model.md) for the fold rules. Distinct UUIDs that claim one
-  display ID are renumbered deterministically, side-specific `blocked_by` and
-  bounded task references in free-text `see_also` are resolved through UUIDs;
-  URL spans and non-reference text remain byte-preserved. Final project reverse links are
-  staged from CSV `project` fields before repo-relative `.METADATA.json` paths
-  are copied to the configured remote. Every authoritative metadata file is
-  republished, even when its local bytes were already current, so retry heals
-  a previous partial remote publication. Local metadata write failures surface
-  as local-write errors, while callback failures identify remote publication.
-  The operation writes the merged CSV
-  back to the local file, pushes it to the remote with another `rclone
-  copyto`, then overwrites the baseline with the same merged text. A missing
-  baseline (first run on a machine) means every row reads as newly added, so
-  the first CSV sync is a safe union of both sides rather than a guess. The
-  bundled task/habit writers stamp `last_touched` on every row mutation, so
-  same-field CSV conflicts normally resolve by row recency on both tables. The
-  merge outcome (added/merged/deleted/soft-conflict counts) is folded into the
-  sync journal's `note` column as a `csv: +A ~M -D` segment (see
-  [data-model.md](data-model.md)); a typed CSV-lane failure stops sync and
-  prevents counter reconciliation. The step is skipped entirely when the
-  bisync run aborted. See [decisions.md](decisions.md) for why this file pair
-  gets a semantic merge instead of keep-both.
-- **The two id counters are max-merged and floored out-of-band, right after the CSVs.**
-  `tasks/.tasks_next_id` and `tasks/.habits_next_id` hold the next integer id to
-  hand out. They're excluded from bisync too, because bisync's newer-mtime rule
-  would let a machine with a *lower* counter that wrote more recently win, and it
-  would then re-hand-out ids the other machine already assigned. Instead
-  `command::sync_once` calls `crate::sync::counters::sync_counters`: for each
-  counter it fetches the remote value (same `rclone copyto` transport), reads
-  the local value, and applies the corresponding floor returned by the CSV
-  operation. It does not fetch the remote CSVs a second time. The resulting
-  value is `max(local, remote, reconciled_max + 1)`. Push-only sync also writes
-  the reconciled floor locally. The floor prevents a
-  normal writer from reissuing a display label created by collision
-  reconciliation. Missing or garbage counter values are treated as absent.
-- **`brain check` has a read-only CSV lane too.** Since those two CSVs are
-  excluded from dry-run bisync, `src/sync/check.rs` reads the same cached
-  baselines, reads the local CSVs, fetches each remote CSV with `rclone copyto`
-  into a temp file, and reports row-level `+A ~C -D` push/pull deltas. It never
-  writes local files, remotes, or baselines; if a remote CSV cannot be fetched,
-  the local row diff is still shown and the remote side is reported as
-  unchecked. When the cached baseline is missing, the preview avoids
-  double-counting: identical local/remote CSVs are clean, and when both sides
-  are non-empty and differ, the remote CSV is used as a provisional snapshot
-  for local row deltas. The report explicitly says CSV rows are baseline diffs,
-  not provenance, and that `brain sync` will merge by immutable identity after
-  schema migration. The lane resolves `tasks/SCHEMA.json` once, uses `task_id`
-  while migration is inactive and `task_uuid` only for active schema v2, then
-  parses baseline, local, and remote generations through one fallible boundary.
-  Invalid metadata, malformed records, and duplicate active identities render a
-  warning naming the generation and relative CSV; they never panic or emit a
-  false clean result.
-- **Task-schema activation is an explicit coordinated operation.**
-  `brain workspace migrate` owns the last legacy semantic sync, remote identity
-  and all-machines gates, portable backups, resumable journal, task UUID
-  activation, derived rebuild, and final verification. Ordinary startup,
-  readiness, and sync never activate it. The UUID-scoped journal is
-  `<workspace-cache>/migrations/multi-workspace-v1.json`; its original retained
-  backup stays below `<workspace-cache>/migration-backups/`. When sync is
-  configured, the first journaled step uses the existing legacy semantic sync
-  before task UUID identity becomes authoritative. When another machine has
-  already published schema v2, that step runs generic rclone without ordinary
-  task reconciliation, then `migration::legacy_join` fetches both remote CSVs
-  with `rclone copyto` and performs a local-only, `task_id`-keyed bridge. It
-  preserves remote UUIDs for matching rows, then fetches both remote counters
-  and atomically floors the local task and habit counters to
-  `max(local, remote, joined_max + 1)`. Missing or malformed counters are
-  absent inputs, so the joined tables still establish a safe floor. The bridge
-  is safe to replay before local activation and has no remote publication
-  path. The coordinator immediately
-  reloads portable config, users, and both assignment CSVs after that sync;
-  newly pulled sender mappings and managed-triage policy are therefore
-  preflighted before backup or mutation. The coordinator takes the UUID sync
-  lock before rollout discovery, planning, or journal creation and retains it
-  through verification. The transition publishes both
-  current CSVs, durably writes the exact local baselines, then publishes
-  `tasks/SCHEMA.json` last. Every step is atomically recorded, so rerun validates
-  the workspace/plan and resumes the same backup. Ordinary sync and setup
-  refuse while that journal remains active.
-  Failure reports the exact resume command and is resume-only at every
-  journaled step, including ambiguous remote publication before its journal
-  record. Success removes the active journal but keeps
-  the backup.
-  Shared-server control, TUI lease recovery, public opaque-ingress routing,
-  authenticated actor resolution, durable job admission, TUI durable dispatch,
-  and response delivery are now active. Receiver answer completion proves and
-  stores its exact lifecycle-native binding in the same immediate transaction
-  that proves the artifact-validated session remains locked and completed,
-  appends the transcript, inserts the final-answer outbox and cleanup rows,
-  moves the live launch to `answer-ready`, and releases agent ownership.
-  Accepted malformed recipient or provider email lineage instead commits the
-  same durable boundary as a terminal `invalid-request` outcome, so restart
-  replay cannot rerun completed agent work. Provider serialization and SQLite
-  failures remain rollback errors.
-  Rollback retains the active run and artifact for a later tick; cleanup begins
-  only after that transaction commits and provider delivery remains a later
-  outbox operation.
-- **rclone is a soft prerequisite, not a startup gate.** Unlike
-  `markdown-to-pdf`, a missing `rclone` never blocks `brain` from starting —
-  `brain sync` itself just fails when it tries to spawn `rclone` and can't.
-  `brain tasks doctor` (`src/tasks/doctor.rs`) reports rclone/sync health as
-  one informational line (`rclone ✓ <version> · sync configured` or `rclone ✗
-  not installed · sync off`), which never affects the doctor's overall
-  pass/fail.
-  The explicit workspace migration coordinator runs as one prepared operation
-  before mandatory managed-skill compatibility, so legacy identity can be
-  established through this complete workflow. Mapping refusal precedes its
-  journal and portable identity writes. A subsequent compatibility failure
-  leaves completed local rollout intact, returns nonzero and preserves the
-  old machine migration stamp; the command is never dispatched again.
+  when `sync.crypt_password` is empty. When it is set, `build_remote` adds a
+  second env-defined remote, `BRAINCRYPT`, layered over the B2 remote. The
+  values must be rclone-obscured (`rclone obscure <passphrase>`). Brain does not
+  generate, remember, recover or sync the original passphrases. Losing them
+  means the encrypted remote data cannot be decrypted.
+- **One daemon per runner.** The runner starts
+  `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-duration 10m --log-file <state_dir>/rcd.log --log-level NOTICE`
+  and waits up to 10 s for a successful `rc/noop`. The socket is
+  `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, in a directory created with mode
+  0700. A leftover daemon from a crashed runner is asked to quit before a new
+  one starts. Dropping the daemon sends `core/quit`, waits up to 3 s, then kills
+  it. Code: `crates/brain-sync/src/remote/daemon/`.
+- **Transfers are jobs; listings are calls.** Every upload and download is a
+  daemon job. Starting it never waits, and the runner polls the job. `list`,
+  `stat` and `delete` are direct calls with a 30 s timeout.
+- **Brain drives the daemon, and commands never do.** `brain sync` submits
+  `Sync` (`--push` submits `Publish`, `--pull` submits `Discover`) and follows
+  the request. `brain sync repair` submits `Repair`, which reconciles and then
+  checks the remote with one direct call per step: each stream's `logs/`, this
+  Mac's head, and one `objects/<aa>` listing per prefix. It uploads again a
+  missing object whose bytes this Mac still has. `brain check` opens the ledger
+  read-only and walks the root with `lstat`, with no rclone call. Code:
+  `src/sync/v2/command/`.
+- **A failed remote check does not fail the pass.** A listing error ends the
+  check. Publishing and installs go on, and only the remote check backs off
+  (5 s, doubling to 300 s). Requests that asked for the check fail until a later
+  one succeeds, then are marked done.
 
-### Under protocol 2: the runner's rclone daemon
+### The store on B2
 
-A workspace bound to protocol 2 does not run `rclone bisync`. Its runner
-(`brain sync __runner`, `src/sync/v2/runner.rs`) starts one long-lived
-`rclone rcd` on a private unix socket, with the same `BRAIN:` or
-`BRAINCRYPT:` remote `build_remote` describes in the daemon's environment
-only, and drives it as JSON over HTTP (`crates/brain-sync/src/remote/daemon/`).
-Every upload and download is an rclone job the runner polls; listings and
-stats are direct calls with a 30 s timeout. Commands never talk to rclone:
-`brain sync`, `status`, `repair` and `brain check` (`src/sync/v2/command/`)
-write request rows and read the status rows of the engine's ledger
-(`<workspace-cache>/sync-v2/ledger.db`). The store lives under
-`<bucket>/<b2_path>/<v2_path>` beside the legacy tree.
+The store is a prefix inside the configured bucket path, `<b2_path>/<v2_path>`
+(`brain-sync-v2` unless `v2_path` is set). Under crypt, the same keys sit
+inside the encrypted remote. The legacy root's files sit beside it, in the same
+bucket.
 
-- **`brain sync`** submits `Sync` (`--push`: `Publish`, `--pull`: `Discover`)
-  and follows it; `--if-idle` submits and returns.
-- **`brain sync repair`** submits `Repair`: the runner reconciles, then
-  checks the remote with one direct call per step (each stream's `logs/`,
-  this Mac's head, one `objects/<aa>` listing per prefix) and uploads again a
-  missing object whose bytes it has. The report is the status row `repair`.
-- **`brain check`** opens the ledger read-only and walks the root with `lstat`
-  only; it makes no rclone call.
-- **A failed discover** (a listing error) ends that check without failing the
-  pass: publishing and installs go on, only the remote check backs off (5 s
-  doubling to 300 s), and the requests that asked for a check fail until a
-  later one succeeds, then are marked done.
+| Key | Holds | Written |
+| --- | --- | --- |
+| `format.json` | `protocol`, the workspace UUID, required features, the creating replica | Once, never overwritten |
+| `objects/<first two hex>/<64 hex>` | File content, named by its SHA-256 | Immutably |
+| `logs/<stream>/<first>-<last>.<hex>.jsonl` | A segment: one revision per line | Immutably |
+| `heads/<stream>.json` | The stream's last sequence and its 64 newest segments | Overwritten, by the stream's owner only |
 
-## Auto-sync triggers (startup, periodic, change, and receiver)
+A genesis also keeps the original legacy manifest as `legacy-manifest.json`
+in the store, so a downgrade can put it back. The full layout and the publish
+order are in [sync-engine.md](sync-engine.md#remote-layout).
 
-The auto-sync layer (`src/sync/{lock,watch,periodic,trigger,freshness,current,follow}.rs`,
-wired into `src/tui/runtime/builder.rs`, `src/tui/runtime/mod.rs`, and
-`src/tui/app_sync.rs`) drives the
-rclone handoff automatically. Every automatic trigger runs the sync in a
-**detached background process**, never on a thread inside the shell, so a sync
-can neither write over the TUI nor be killed when the shell quits. Its own
-outside-world touchpoints:
+### Protocol 1 (legacy)
 
-- **The workspace sync lock** (`src/sync/lock.rs`) is a generation-tagged owner file at
-  `<workspace-cache>/sync/sync.lock` (beside the sync journal, machine-local
-  cache). Brain writes and syncs the complete PID plus random generation in a
-  same-directory pending file, takes an advisory file lock, and atomically
-  hard-links that inode into visibility. Only one sync runs at a time across every trigger
-  for that UUID (the extras skip rather than queue), while different
-  workspaces may sync concurrently. `Guard` owns a heartbeat thread that refreshes the lockfile mtime
-  while the sync is still running. A later acquire advisory-locks the exact
-  observed inode before reaping it when either
-  the owner PID is dead (the same `server::lifecycle::pid_alive` `kill -0`
-  probe the server uses) or the heartbeat mtime is older than the stale cap;
-  that closes the SIGKILL + PID-recycle wedge. `Guard` stops the heartbeat and
-  removes the file on drop, but only if it still holds **our generation**, so a Guard
-  whose lock was reaped out from under it (a crash-recovery race) never deletes
-  the new owner's lock. A missing or garbage lockfile reads as stale/reapable.
-  The manual `run_sync` in `command/sync.rs` takes this lock too, closing a pre-existing
-  concurrent-`brain sync` race.
-- **The detached sync spawn** (`trigger::spawn_detached_sync(workspace, dir)`) is the one
-  entry point the startup, periodic, watcher, receiver-freshness, and receiver
-  completion triggers use. It
-  spawns the current exe as
-  `brain --workspace <canonical-name> sync [--pull|--push] --if-idle` fully
-  detached, with `BRAIN_WORKSPACE_ID=<selected UUID>` as a defense-in-depth
-  expectation. Bootstrap compares that environment value to the registry UUID
-  selected by `--workspace` and refuses the command on malformed or mismatched
-  input. `detached_sync_request` is the pure argv/environment builder and
-  `DetachedSyncRunner` is the injected launch boundary used by concurrency
-  tests. The real runner uses `process_group(0)` (its own process group, so it outlives the
-  parent and survives terminal close) plus stdin/stdout/stderr all set to
-  `Stdio::null()`, mirroring how `src/server/lifecycle.rs` spawns the server
-  daemon, and needing no `unsafe`. Each child acquires the sync lock itself;
-  `--if-idle` makes it exit silently when a sync is already running (coalesce),
-  as opposed to a user-run `brain sync`, which *follows* the in-flight one.
-  The owning TUI moves the `Child` into a waiter thread; `wait()` reaps it when
-  complete, preventing the defunct-process accumulation seen with dropped
-  child handles.
-- **The in-flight state files** (`src/sync/current.rs`) let a detached sync stay
-  observable without printing to any terminal. A running sync's `Reporter`
-  appends every progress line to `<workspace-cache>/sync/current.log` (and echoes
-  to its own stderr — the terminal for a foreground run, `/dev/null` for a
-  detached one) and writes a `current.json` record (pid + direction + start)
-  that it removes on drop. `brain sync status` reads that record (validated
-  against `server::lifecycle::pid_alive`) to show `syncing now …`; a user-run
-  `brain sync` that finds the lock held calls `follow::follow_until_done`, which
-  tails `current.log` to the terminal until the run ends (`src/sync/follow.rs`).
-- **The brain-owned bisync workdir** (`run::bisync_workdir` →
-  `<workspace-cache>/sync/bisync`, passed as `--workdir` by `args::bisync_args`)
-  fixes rclone's bisync state location so it is deterministic and its lock files
-  are reapable. Because brain's own lock already serializes all syncs,
-  `run::reap_stale_bisync_locks` removes any `*.lck` there before each run — it
-  is necessarily from a dead, interrupted run (`.lst` baselines are preserved).
-  An interrupted run that left the baseline unusable is detected by
-  `parse_outcome` (the `--resync`/"cannot find prior"/critical-error family →
-  `AbortKind::PriorListingMissing`) and self-healed by the existing one-time
-  auto-resync in `command::sync_once`.
-- **The gated two-workspace transport check** (`tests/sync_local.rs`) runs two
-  local remotes concurrently with separate workspace UUIDs and production
-  `WorkspacePaths`. It verifies distinct rclone workdirs and semantic CSV
-  baselines, then presents one workspace with the other's remote manifest and
-  proves refusal occurs before a bisync workdir or remote content write. It
-  never reads a configured production remote.
-- **The watcher's exclude set** (`watch::is_watch_relevant`, a pure path
-  predicate) mirrors the bisync filter (see `args::bisync_args`'s default
-  excludes above): a changed path under `.git`, `.cache`, `node_modules`, or
-  `__pycache__`, a `.pyc` file, a `.DS_Store`, an
-  existing friendly conflict copy (`*(conflict *)*`), or a transaction
-  journal/scratch/lock (`.brain-*`, `*.brain-triage-*`, `*.transaction.lock`)
-  never triggers a sync.
-  So a VCS write, a cache churn, a conflict copy fanning in from another
-  machine, or a `brain user` edit mid-transaction can't kick the watcher;
-  mid-transaction is precisely when a push would carry a half-applied group. The watcher runs `notify` recursively over the
-  brain root; when relevant changes settle for the `debounce_ms` window it
-  spawns a detached `brain sync --push`. Push uses `rclone copy --update`, so
-  it cannot download files or delete remote-only paths. Task CSV and counter
-  merges preserve remote rows/maximum values in the upload without writing
-  those values locally. This removes the prior sync-write feedback loop. The
-  debounce loop accepts an injected clock in tests. Its handle owns an explicit
-  stop signal and worker join, so dropping one TUI stops only that workspace's
-  watcher while peer workspace watchers remain live.
-- **The periodic puller** (`sync/periodic.rs`) owns a five-minute
-  `recv_timeout` loop for each sync-configured live shell. Every timeout starts
-  a detached pull. Dropping its handle signals and joins the worker immediately;
-  the workspace lock coalesces ticks from peer shells or an active sync.
-- **The receiver freshness gate** (`sync/freshness.rs`,
-  `tui/receiver/runtime/sync.rs`, and `tui/app_sync.rs`) reads the newest
-  successful downstream journal row at the
-  live TUI's queued-job consumption boundary, not in shared-server dispatch.
-  Before SMS/email dispatch, a missing row or age over two hours starts
-  `brain sync --pull` and holds the message queue until a newer journal row
-  appears. The footer polls `current.json` every 250ms and displays the active
-  direction. `ReceiverRuntime` owns the gate attempt and deadline state; its
-  pure transition consumes caller-supplied clock, journal, and running-process
-  observations. The tick exposes that transition as the sync-freshness effect.
-  The `AppServices`-owned injected sync adapter performs those reads and the
-  detached child launch outside the receiver module, then App returns readiness
-  through the runtime's semantic gate operations. The production policy gives a
-  launched pull five seconds to appear and permits at most three attempts; if
-  none starts, the TUI warns and processes the job with local state. The same
-  status poll watches for successful downstream journal advancement and reloads
-  task state automatically. A verified receiver completion starts a detached
-  push before provider delivery. There is no exit sync.
-- **The receiver under protocol 2** (`src/tui/sync_engine/receiver.rs`, the
-  pure `engine_freshness` in `tui/receiver/runtime/sync.rs`). The live TUI's
-  freshness effect, for a claimed run, submits one `Discover` through the
-  injected `SyncEngine` and notes the request time and the status's
-  `last_check_ms`. It completes once `last_check_ms` has advanced and the phase
-  is not `Applying`, or 3 s after the request, or at once when the request
-  cannot be recorded; it shows nothing and logs one line. The noted request is
-  keyed by job, so a new claim asks again. Answer cleanup submits `Publish`
-  with no paths and finishes even when that fails. `sms_receipt` returns the
-  "queued" text for a v2 workspace without reading `current.json` or the
-  journal. Nothing here starts a legacy pull or push.
+A workspace pinned with `"protocol": 1` still runs the legacy handoff. It
+builds one `rclone bisync` argv in `src/sync/args.rs`, adds `--max-delete` and
+`--check-access` as guards, and writes the losing side of a same-file change as
+a `(conflict …)` copy. Its code is in `src/sync/run/`. It is retired with the
+legacy engine (plan M8). Nothing new is built for it.
+
+## Auto-sync triggers (runner requests)
+
+Automatic sync is a set of requests to the workspace's runner. No trigger
+runs a sync on a thread of the shell or of a command, and no trigger waits for
+one. The shell reads the runner's status to draw the footer, and the runner
+decides when to capture, poll, reconcile, retry and exit.
+
+| Trigger | Request | Where |
+| --- | --- | --- |
+| A sync-configured shell opens | `Sync` from the startup path, and one `Discover` as the shell opens | `src/command/sync.rs` (`run_startup_sync`), `src/tui/sync_engine/app.rs` |
+| The shell holds the runner open | A frontend hold, kept alive by a heartbeat while the shell runs. It starts no runner | `src/sync/v2/frontend.rs`, `client::hold_open` |
+| Edits under the root | The watcher's changed paths, as hints, captured after `debounce_ms` | `src/sync/v2/watch.rs`, `sync.debounce()` |
+| Remote changes | The runner's own poll: every 5 s for 2 minutes after the last activity, 15 s until 15 minutes, 60 s until an hour, then 5 minutes | `crates/brain-sync/src/scheduler.rs` |
+| A shell is open | A full reconcile of the root once an hour | `crates/brain-sync/src/scheduler.rs` |
+| A receiver message is claimed | One `Discover`, served before the work starts or after 3 s | `src/tui/receiver/runtime/sync.rs` |
+| A receiver turn completes | `Publish`, with no paths, which reconciles | `src/tui/sync_engine/receiver.rs` |
+| A task command completes | `Publish`, with the two task tables as hints | `src/command/tasks/sync_hint.rs` |
+| The runner was not alive while work waited | One `Sync`, at most every 30 s | `src/tui/sync_engine/view.rs`, `src/tui/sync_engine/app.rs` |
+
+A failed pass backs off, 5 s doubling to 300 s, and the requests on it wait for
+the next pass. Requests are durable rows in the ledger, so a request made while
+a runner is down is served by the next runner that starts.
+
+**Starting and coalescing.** `client::submit` writes the request row, then
+starts a detached `brain sync __runner` process when no runner is alive. It
+starts a new one when the live runner is marked as exiting, and that new
+runner waits up to 5 s for the old one to leave the lock. A second runner
+that finds the lock held
+exits silently. `brain sync --if-idle` submits and returns at once,
+which is how the background callers use it.
+
+**Exit.** A runner exits 60 seconds after nothing holds it, nothing is
+running, and no work waits. A `Stop` row or a signal ends it sooner. Its
+rclone daemon quits with it.
+
+**Protocol 1 (legacy).** A `"protocol": 1` workspace keeps the legacy triggers:
+a pull at startup, a pull every five minutes while the shell is open, a push
+after `debounce_ms` of watcher activity, a receiver gate that pulls when the
+last successful sync is more than two hours old, and a push after each receiver
+turn. Those triggers spawn a detached `brain sync --if-idle` and coalesce on
+the workspace's lock. They are retired with the legacy engine (plan M8).
 
 ## The auto-rebuild
 
@@ -2884,10 +2434,11 @@ extension inputs together, then runs the existing Task8 instruction validation
 on those captured bytes. Frontend probes and adapters run after publication locks
 are released. Claude, Codex, OpenCode and pi render selected bundled and machine
 skills from that same extension snapshot; trusted actor/access/channel policy
-is supplied separately. A pending receive blocks these launch paths, including
-receiver recovery and manual/skill sessions.
+is supplied separately. On protocol 1, a pending receive blocks these launch paths, including
+receiver recovery and manual/skill sessions. A protocol 2 workspace has no
+receive state, so nothing blocks a launch on sync.
 
-Portable receive uses the existing sync lock before managed installation. After
+On a protocol 1 workspace, portable receive uses the legacy sync lock before managed installation. After
 a successful verified pull and task merge, sync calls the shared locked package
 coordinator directly. An interrupted receive normally resumes through explicit
 `brain sync --pull -w <workspace>` or `brain sync repair -w <workspace>` after

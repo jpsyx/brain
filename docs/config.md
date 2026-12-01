@@ -394,7 +394,7 @@ workspace.
 | `default_agent_frontend` | workspace record | `claude` | Frontend the brain panel launches on **this machine** when no `--claude` / `--codex` / `--open-code` / `--pi` flag is passed. Exactly one of `claude`, `codex`, `opencode`, `pi`; `brain env set` also accepts the flag's `open-code` spelling and stores it canonically, and rejects any other value. Machine-local because a machine that has only one frontend installed must not be dragged onto another by a peer machine. An unreadable stored value falls back to `claude` rather than failing the command. |
 | `skill_sessions` | workspace record | *(unset → daily triage only)* | The **skill sessions** this machine offers in the command palette: a JSON array of `{title, prompt, command_label}`. Each runs its prompt in its own brain-panel tab and closes when the run signals completion; while it runs, its palette row disappears. `prompt` is required, `title` defaults to it, `command_label` defaults to `Run <title>`. Daily triage is **builtin** (offered while `enable_daily_triage_check` is on) and is neither listed nor removable here. Machine-local because a definition names a skill that must actually be installed on *this* machine. `brain env set skill_sessions` with no value opens an add/edit/delete walkthrough. See [features.md](features.md) and [data-model.md](data-model.md). |
 | `agent_capabilities` | workspace record | *(unset)* | Machine-local MCP commands, arguments, URLs, credentials, and non-bundled skill paths for this selected workspace. Logical allowlists stay in portable brain config. Credential descendants are redacted from `brain env list`. |
-| `sync` | workspace record | *(absent → disabled)* | Backblaze B2 cross-machine sync config: `enabled`, `b2_bucket`, `b2_path`, `b2_key_id`, `b2_app_key`, optional `rclone crypt` fields (`crypt_password`, `crypt_password2`, `crypt_filename_encryption`, `crypt_directory_name_encryption`), `watch`, `debounce_ms`, `max_delete_percent`, `exclude`, `max_size`, and the v2 engine binding (`protocol`, `v2_path`). Drives manual sync plus mandatory startup and five-minute live-shell pulls, change-triggered pushes, and receiver completion pushes. Written by **`brain sync setup`**, not raw `brain env set`. See [data-model.md](data-model.md) for the field-by-field schema. |
+| `sync` | workspace record | *(absent → disabled)* | Backblaze B2 cross-machine sync config: `enabled`, `b2_bucket`, `b2_path`, `b2_key_id`, `b2_app_key`, optional `rclone crypt` fields (`crypt_password`, `crypt_password2`, `crypt_filename_encryption`, `crypt_directory_name_encryption`), `watch`, `debounce_ms`, `max_delete_percent`, `exclude`, `max_size`, and the v2 engine binding (`protocol`, `v2_path`). Drives the workspace's sync runner: sync requests, the remote check schedule, local capture, and the task and receiver triggers. Written by **`brain sync setup`**, not raw `brain env set`. See [data-model.md](data-model.md) for the field-by-field schema. |
 
 Named Manual sessions are runtime state, not `skill_sessions` definitions or
 config/env toggles. Their titles, order, and native-session mappings live in the
@@ -569,7 +569,7 @@ Brain ignores them.
 files. It merges its values into the existing block and keeps every key it
 does not own, unknown ones included.
 
-From 0.112.0 a startup migration binds the rest (plan unit M6.1). On every
+From 0.112.0 a startup migration binds the rest. On every
 invocation, offline, each workspace whose block is enabled and complete
 (`enabled` true, `b2_bucket`, `b2_key_id`, `b2_app_key` and a `b2_path`
 string) gets `/<v2_path>/**` in `exclude` once, whatever its `protocol`, and
@@ -590,7 +590,7 @@ protocol 2 the engine also reads `watch`, `debounce_ms`,
 machine-local state lives in `<workspace-cache>/sync-v2/`.
 
 Under protocol 2 the `brain sync` command family is served by the
-workspace's runner (see [features.md](features.md#under-protocol-2-the-v2-engine)):
+workspace's runner (see [features.md](features.md#brain-sync)):
 `brain sync [--push|--pull] [--if-idle] [--confirm-deletes]`,
 `brain sync status` (read-only) and `brain sync repair` submit requests and
 read the runner's status. Every value is a flag; none of these commands
@@ -604,37 +604,36 @@ even when that tool is missing.
 
 #### Auto-sync triggers (`watch` / `debounce_ms`)
 
-Two `sync`-block fields tune automatic change pushes. They are **brain env**
-fields (machine-local, in `~/.config/brain/env.json`, never synced). The startup
-pull always runs whenever sync is configured. A machine with no `sync` block
-runs neither startup pulls nor a filesystem watcher.
+Two `sync`-block fields tune automatic change capture. They are **brain env**
+fields (machine-local, in `~/.config/brain/env.json`, never synced). A machine
+with no `sync` block runs no runner, no watcher and no remote check.
 
 | Field | Default | What it does | Disable with |
 | --- | --- | --- | --- |
-| `watch` | `true` | Watch the brain tree while the shell is open (native events where reliable; a one-second polling backend on macOS). After edits settle, it performs a one-way, non-deleting upload and does not download remote files. | `watch=false` |
-| `debounce_ms` | `3000` | The watcher's quiescence window (ms): a sync fires once changes settle for this long, so a burst of edits coalesces into one sync. | lower/raise the number |
+| `watch` | `true` | The runner watches the root with native file events (FSEvents on macOS). Local edits are captured and published after the debounce. | `watch=false` |
+| `debounce_ms` | `3000` | The quiet time, in milliseconds, after the last local change before it is captured. A burst of edits is one capture. A capture never waits longer than 30 s for a burst that keeps going. | lower or raise the number |
 
 `SyncConfig::watch_effective()` folds `is_configured()` into `watch`, so the
-watcher is on only when sync is actually configured *and* `watch` isn't
-explicitly `false`. These flags live in the `sync` block written by
-`brain sync setup`; `brain sync status` shows startup-pull, the fixed
-five-minute periodic pull, change-push, the debounce window, and the receiver's
-two-hour message-pull policy.
+watcher is on only when sync is actually configured and `watch` is not
+explicitly `false`. The watcher's events are hints. A missed event is still
+found by the runner's own check, so a change never depends on the watcher alone.
 
-The five-minute pull interval is a fixed live-shell policy rather than another
-config field. Remote changes are also pulled at startup or immediately before
-an inbound SMS/email is dispatched when the most recent successful downstream
-sync is more than two hours old. There is no exit sync. Legacy `on_start`,
-`on_exit`, and `idle_pull_secs` keys in an existing JSON object remain ignored.
-See [features.md](features.md) for the user-facing behavior and
-[data-model.md](data-model.md) for the schema.
+The runner checks the remote on its own schedule, with no field to set. It polls
+every 5 s for 2 minutes after the last activity, every 15 s until 15 minutes,
+every 60 s until an hour, and every 5 minutes after that. While a shell is open
+it reconciles the whole root once an hour. The runner, its requests and its exit
+are described in [integrations.md](integrations.md#auto-sync-triggers-runner-requests).
+
+Protocol 1 keeps the legacy triggers, the startup pull and the five-minute pull,
+and `watch` and `debounce_ms` push after an edit settles. Legacy `on_start`,
+`on_exit` and `idle_pull_secs` keys in an existing JSON object remain ignored.
 
 **`rclone` is a soft prerequisite, not a startup gate.** Unlike
 `markdown-to-pdf`, brain never blocks startup or any command on `rclone`
-being installed — a missing `rclone` just makes `brain sync` itself fail when
-it tries to spawn it. `brain tasks doctor` reports rclone's presence/version
-and whether sync is configured as one informational line; an unconfigured (or
-rclone-less) sync is a normal, healthy state.
+being installed. A sync that needs `rclone` says so when it runs.
+`brain tasks doctor` reports rclone's presence and version, and whether sync is
+configured, as one informational line. An unconfigured sync, or a machine without
+rclone, is a normal, healthy state.
 
 ### Structural workspace root and legacy back-compat
 
@@ -969,11 +968,10 @@ The IO-touching wrappers are thin; the decisions worth testing are pure:
   migration `plan` (legacy pointer→record `root`, config→env `markdown_to_pdf_path`
   relocation), and the store round-trip.
 - `sync::config` units — `SyncConfig` field defaults, `is_configured`,
-  `watch_effective`; plus `sync::args` (the bisync argv per direction),
-  `sync::remote` (creds land only in env, never the arg), `sync::run` (parsing
-  rclone's transferred/deleted/error/abort output), `sync::verify` (outcome
-  classification), `sync::conflicts` (friendly-name rewriting), and
-  `sync::command` (hostname, direction/label mapping, status formatting). See
+  `watch_effective`; `sync::v2::binding` (the rules that bind a block) and
+  `sync::v2::config` (excludes and staging); `sync::remote` (creds land only in
+  env, never the arg). The legacy `sync::args`, `sync::run`, `sync::verify`,
+  `sync::conflicts` and `sync::command` units cover protocol 1. See
   [data-model.md](data-model.md).
 - `paths::parse_root_key` — reading the legacy flat or schema-default record
   root during compatibility migration.

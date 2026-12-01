@@ -494,13 +494,14 @@ state; watchdog expiry remains a separate mutation.
 ├── migrations/
 │   └── multi-workspace-v1.json
 ├── migration-backups/
-└── sync/
-    ├── sync.lock
-    ├── journal.db
-    ├── current.json
-    ├── current.log
-    ├── bisync/
-    └── baselines/
+├── sync/                 legacy engine (protocol 1)
+│   ├── sync.lock
+│   ├── journal.db
+│   ├── current.json
+│   ├── current.log
+│   ├── bisync/
+│   └── baselines/
+└── sync-v2/              protocol 2: ledger.db, runner.lock, staging/, rcd.log
 ```
 
 Its state database, transaction/TUI locks, inbox, responses,
@@ -2427,36 +2428,30 @@ setup flow remains the preferred way to create or validate the complete block.
 ## Sync config (`sync/`, the `sync` block in `env.json`)
 
 `sync::SyncConfig` (`src/sync/config.rs`) is a typed view of the `sync` object
-nested under the selected workspace record's `env`. As of C2, `brain sync`
-reads it to drive `rclone bisync` reconciliation and one-way `rclone copy`
-uploads (see
-[integrations.md](integrations.md) and [architecture.md](architecture.md)); as
-of C4 a configured sync always starts with a pull-biased background sync, and
-the `watch` flag controls a debounced filesystem watcher while the shell is
-open. `debounce_ms` sets the watcher's quiescence window. An absent
-`sync` block parses to all defaults, so
-sync reads as fully disabled and brain behaves exactly as if the key didn't
-exist (`brain sync` prints "sync is not configured — run `brain sync setup`" and
-does nothing, with no watcher thread or startup sync).
+nested under the selected workspace record's `env`. Both engines read it. The
+protocol 2 engine builds its configuration from it in `src/sync/v2/config.rs`,
+and the rclone daemon's remote comes from the same `b2_*` and `crypt_*` fields
+(see [integrations.md](integrations.md)). An absent `sync` block parses to all
+defaults, so sync reads as disabled and Brain behaves as if the key did not
+exist.
 
-**Machine-local runtime state** (never synced) lives beside the journal under
-`<workspace-cache>/sync/`:
+**Machine-local state** (never synced) lives under `<workspace-cache>/sync-v2/`:
 
-- `current.json` — the [`current::CurrentState`] record of the sync in progress
-  right now: `{ pid: u32, direction: String, started_at: String }`. Written
-  when a run starts, removed when it ends (or when its `Reporter` drops). Its
-  presence, validated against `pid`'s liveness, is how `brain sync status` and a
-  following `brain sync` know a sync is underway; a hard-killed run's leftover
-  record reads as not-running.
-- `current.log` — the in-progress run's progress lines, appended live so a
-  following `brain sync` can tail them and `brain sync status` stays honest.
-  Truncated at the start of each run.
-- `bisync/`: the brain-owned rclone bisync workdir (`--workdir`), with `.lst`
-  baseline listings, and any `.lck` lock file (reaped before each run while
-  brain holds its own sync lock, since it can only be from a dead run).
-- `baselines/`: the selected workspace's semantic task and habit CSV
-  snapshots. They never overlap another UUID's baselines and never enter the
-  portable workspace.
+- `ledger.db`: the sync ledger. See [Sync ledger](#sync-ledger).
+- `runner.lock`: the election lock that names the workspace's runner process.
+- `rcd.log`: the log of the rclone daemon the runner starts.
+- `staging/`: staged blobs and downloads in flight. It sits on the workspace's
+  volume; `<root>/.brain-sync-staging` is used when the cache is on another
+  device.
+- `migration-report.json`, `legacy-manifest.json`, `legacy-copies.json`,
+  `store-path` and `join-base/`: the records of the migration. Their meaning is
+  in [sync-engine.md](sync-engine.md#migration).
+- `workspace-seed.owed`: present while a root that has not met the store still
+  owes its first-run seed.
+
+Protocol 1 keeps its own runtime files under `<workspace-cache>/sync/`. They
+are described in [Sync journal (legacy only)](#sync-journal-legacy-only) and
+[Sync lock (legacy only)](#sync-lock-legacy-only).
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2469,9 +2464,9 @@ does nothing, with no watcher thread or startup sync).
 | `crypt_password2` | `String` | `""` | Optional rclone-obscured crypt salt. Used only when `crypt_password` is non-empty. |
 | `crypt_filename_encryption` | `String` | `""` | Optional rclone crypt filename mode override (empty uses rclone's default, `standard`). |
 | `crypt_directory_name_encryption` | `bool` | `true` | Whether rclone crypt encrypts directory names. |
-| `watch` | `bool` | `true` | Run the debounced filesystem watcher while the shell is open. Its automatic push is a one-way, non-deleting upload. See `watch_effective` below. |
-| `debounce_ms` | `u64` | `3000` | The watcher's quiescence window in milliseconds: a sync fires once changes under the brain root settle for this long. `debounce()` maps it to a `Duration`. |
-| `max_delete_percent` | `u8` | `50` | Bisync safety guard: the max percent of files a sync run may delete before aborting. |
+| `watch` | `bool` | `true` | Run the watcher while the runner serves the workspace. It uses native file events (FSEvents on macOS). Edits settle for `debounce_ms` before they are captured. `watch=false` turns the watcher off, and the remote is still checked on schedule. |
+| `debounce_ms` | `u64` | `3000` | The quiet time in milliseconds after the last local change before it is captured and published. A burst that keeps going is captured at the latest after 30 s. `debounce()` maps it to a `Duration`. |
+| `max_delete_percent` | `u8` | `50` | Delete guard. A pass that would delete more than 10 files or rows, and more than this percent of the live files and rows, holds its deletions back until `brain sync --confirm-deletes`. Under protocol 1 the same number bounds the bisync deletions. |
 | `exclude` | `Vec<String>` | `[]` | Extra rclone exclude patterns, appended to the built-in excludes (e.g. `"**/test-data/**"`). |
 | `max_size` | `String` | `""` | Skip files larger than this rclone size string (e.g. `"100M"`); empty means no cap. |
 | `protocol` | `Option<u32>` | absent | The engine binding: `2` routes the workspace to the v2 engine (`sync::v2::Protocol::of` is `V2`); absent or any other number is the legacy engine. From 0.112.0 the startup migration sets `2` on every enabled and complete block that has no `protocol` key and never changes an existing one (`sync::v2::binding::bind_ready`); a downgrade removes it again (`unbind`). |
@@ -2493,10 +2488,7 @@ Two derived predicates:
 Generated workspace skills (`.agents/skills`) and their `.claude/skills`,
 `.codex/skills`, and `.opencode/skills` frontend trees are machine-local outputs,
 excluded only at the workspace root. Their portable inputs remain
-`.config/extensions` and `.config/plugins`. The rclone baseline cache retains
-original v1 listing backups under `sync/bisync/skill-output-backups/<id>/` when
-removing generated-skill records; all user-file baseline records remain
-byte-identical. Preview listings are temporary and never replace the live cache.
+`.config/extensions` and `.config/plugins`. On protocol 1, the rclone baseline cache keeps the original listing backups under `sync/bisync/skill-output-backups/<id>/` when it removes generated-skill records. Protocol 2 keeps no listing baseline, so there is nothing to update.
 
 The sync transport executable is not part of this data model. `brain sync`
 checks for external `rclone` before invoking the configured remote.
@@ -2521,7 +2513,7 @@ volume, otherwise `<root>/.brain-sync-staging`). The machine identity it binds
 the ledger to is `IOPlatformUUID` on macOS, `/etc/machine-id` on Linux, or a
 UUID created once at `~/.cache/brain/machine-id`.
 
-**Migration state** (plan unit M6.2) sits in the same directory. Genesis
+**Migration state** sits in the same directory. Genesis
 keeps the legacy remote workspace manifest it found, unchanged, at
 `legacy-manifest.json` (mode 0600) before it raises the remote copy's
 minimum Brain version, and the runner writes `migration-report.json` while a
@@ -2536,7 +2528,7 @@ ledger's schema step 11 adds `blobs.sha1` and the `legacy_objects` listing,
 both dropped when genesis is done; its `meta` keeps the genesis phase, times
 and tallies.
 
-**Editor leases** (plan unit M5.8, `brain_sync::lease`, `src/sync/v2/lease.rs`)
+**Editor leases** (`brain_sync::lease`, `src/sync/v2/lease.rs`)
 live in the ledger's `leases` table (schema step 10): one row per
 workspace-relative `path` and `owner`, with its `created` time. `owner` is
 `manual` (from `brain sync protect <path>` or the palette, removed by
@@ -2548,6 +2540,50 @@ engine installs nothing over it and records a `protected` pending row; the
 row clears when the lease ends and the held change is resolved.
 `Status::leases` lists every lease for `brain sync status`, even before an
 engine has opened the ledger.
+
+## Sync ledger
+
+The ledger is the engine's local database for one workspace on one machine:
+`<workspace-cache>/sync-v2/ledger.db`. It is SQLite, opened in WAL mode with a
+5 s busy timeout. It is never synced. Brain reads it only through the engine's client functions, which write requests into it and read its status.
+
+| What it holds | Tables |
+| --- | --- |
+| Known revisions and their mutations, with the candidates each target still has | `revisions`, `mutations`, `candidates`, `observed` |
+| What the disk shows, and which revisions it was written from | `disk`, `shown`, `dirty` |
+| Local revisions waiting to publish, and this stream's segments | `outbox`, `own_segments`, `cursors`, `blobs` |
+| Paths that are not syncing, and why, and the writes in flight | `pending`, `applies`, `documents` |
+| Editor protection | `leases` |
+| Requests from Brain, the attempts that served them, the runner's status and transfers | `requests`, `attempts`, `status`, `transfers`, `frontends` |
+
+A ledger whose schema is newer than the engine's is refused. Each change is one short transaction, and no transaction
+spans a network call or a read of a workspace file. The full schema, its
+versions, and the rules for a copied state directory are in
+[sync-engine.md](sync-engine.md#ledger). The runner's requests, attempts and
+status are in [sync-engine.md](sync-engine.md#runner) and
+[sync-engine.md](sync-engine.md#status-model).
+
+## Sync store layout
+
+The store is the remote prefix `<b2_path>/<v2_path>`. Its keys are relative to
+that prefix, and only the runner that owns a stream writes its head.
+
+| Key | Holds | Written |
+| --- | --- | --- |
+| `format.json` | Protocol, workspace UUID, required features, creating replica | Once, never overwritten |
+| `objects/<first two hex>/<64 hex>` | File content, named by its SHA-256 | Immutably |
+| `logs/<stream>/<first>-<last>.<hex>.jsonl` | A segment: one revision per line | Immutably |
+| `heads/<stream>.json` | The stream's last sequence and its 64 newest segments | Overwritten by the stream's owner |
+| `legacy-manifest.json` | The legacy workspace manifest, kept by genesis for a downgrade | Once |
+
+```json
+{"protocol":2,"workspace":"<uuid>","required":[],"created_by":"<replica uuid>","created_at":1763500000000}
+```
+
+A revision holds at most 1,000 mutations, and a segment at most 5,000. Publish
+order is blobs, then the segments, then one head, so a crash leaves nothing
+visible that is incomplete. The full layout is in
+[sync-engine.md](sync-engine.md#remote-layout).
 
 ## Remote workspace identity (`sync/identity/`)
 
@@ -2563,15 +2599,14 @@ initialization live at `.config/workspace-claims/<workspace-uuid>.json`. They
 contain the claimant's exact manifest bytes and are append-only setup metadata;
 claim paths alone do not make the target nonempty for setup retry.
 
-Ordinary sync, push, pull, repair, and `brain check` accept only the matching
-outcome. Setup first publishes and reads back its UUID-named claim. A newly
+Ordinary sync, push, pull, repair, and `brain check` accept only the matching outcome on protocol 1. On protocol 2 the store's `format.json` names the workspace UUID, and the engine refuses a store that names another one. Setup first publishes and reads back its UUID-named claim. A newly
 published claim ends that attempt without canonical publication. A retry
 strictly enumerates and validates all claim names and the elected claim
 contents, and elects the lexically lowest UUID. It then re-probes the canonical manifest;
 only the winner may publish the selected root's exact existing manifest bytes
 to an empty remote, using immutable-copy defense, and must read them back and
 revalidate before saving the
-candidate sync block or writing check markers, CSVs, counters, or bisync data.
+candidate sync block or writing check markers, CSVs, counters, or legacy bisync data.
 The local manifest is immutable validation input in this flow and is excluded
 from ordinary rclone transfer. A remote that already contains data but lacks a
 manifest is never adopted implicitly. Setup displays the local canonical name
@@ -2584,7 +2619,9 @@ internal server paths cannot supply adoption authority or prompt. Registry
 records, machine-local env credentials, and UUID-derived runtime state remain
 outside the portable remote.
 
-## Sync journal (`src/sync/journal.rs`, `<workspace-cache>/sync/journal.db`)
+## Sync journal (legacy only)
+
+**Legacy only.** Code `src/sync/journal.rs`; file `<workspace-cache>/sync/journal.db`. Protocol 1 records each run here. Protocol 2 records its attempts in the ledger instead (see [Runner](sync-engine.md#runner)), and it never reads this file.
 
 Every `brain sync` run (including `setup`'s initial baseline) is recorded into
 a SQLite journal, machine-local and **never synced** (it lives under the
@@ -2634,7 +2671,9 @@ resync (see [integrations.md](integrations.md) and
 [decisions.md](decisions.md) for why this one abort kind is safe to
 auto-retry while others are not).
 
-## Sync lock (`src/sync/lock.rs`, `<workspace-cache>/sync/sync.lock`)
+## Sync lock (legacy only)
+
+**Legacy only.** Code `src/sync/lock.rs`; file `<workspace-cache>/sync/sync.lock`. Protocol 2 takes no workspace sync lock. Its runner election lock is `<workspace-cache>/sync-v2/runner.lock`, which only elects the runner.
 
 The advisory lock is one file per workspace UUID (beside that workspace's sync
 journal, machine-local and never synced). Different workspaces may sync
@@ -2651,7 +2690,9 @@ the stale cap, or an unreadable/garbage file) is reaped and re-taken. See
 [integrations.md](integrations.md) for how every sync trigger coalesces through
 it.
 
-## Check-access marker (`RCLONE_TEST`)
+## Check-access marker (legacy only)
+
+**Legacy only.** Protocol 2 writes no marker and needs none.
 
 rclone's `--check-access` guard requires a marker file named `RCLONE_TEST` at
 both sync roots. brain owns that marker lifecycle through
@@ -2663,7 +2704,9 @@ is missing on either side, rclone aborts and brain automatically announces and
 runs the narrow `brain sync repair` flow. An explicit repair remains available
 when the automatic recovery cannot complete.
 
-## Conflict-copy naming (`src/sync/conflicts.rs`)
+## Conflict-copy naming (legacy only)
+
+**Legacy only.** Code `src/sync/conflicts.rs`. Protocol 1 writes a `(conflict <host> <date>).ext` copy for each losing side. Protocol 2 writes no copy. Its losers stay in the ledger and are restorable (see [Conflicts JSON](#conflicts-json)). The name parser is still used to tidy the copies the legacy engine left behind during migration.
 
 `rclone bisync` is configured (`args::bisync_args`) to keep, not drop, the
 losing side of a same-file conflict, marking it with a `__brainconflict__`
@@ -2701,7 +2744,46 @@ that original's losers among `paths` under *either* naming form — sorted, and
 never the original itself. That is the matcher the remote half of `brain sync
 resolve` runs against a remote listing.
 
-## Conflict grouping + `conflicts --json` (C5, `src/sync/conflicts.rs`, `src/sync/command/mod.rs`)
+## Conflicts JSON
+
+
+`brain sync conflicts --json` under protocol 2 (`src/sync/v2/command/conflicts/`) prints a versioned document, described below. Protocol 1 prints a bare array of groups; see [Legacy shape (protocol 1)](#legacy-shape-protocol-1).
+
+
+A v2 workspace has no conflict copies. A conflict is a target (a file, a task
+row or field, or a metadata key) whose candidates hold two or more values;
+the engine's `Conflict { target, winner, losers }` lists it (contract 5.3),
+and `brain_sync::client::conflicts(state_dir)` reads the list from the ledger
+read-only, with the reading Mac's replica so the listing can say "this Mac".
+`brain sync conflicts --json` prints:
+
+```json
+{"version":2,"conflicts":[{"path":"notes/a.md","target":{"file":"notes/a.md"},
+  "winner":{"revision":"<64 hex>","replica":"<uuid>","at":1763500000000,"deleted":false},
+  "losers":[{"revision":"<64 hex>","replica":"<uuid>","at":1763499990000,"deleted":false}]}]}
+```
+
+`path` is the file, or the document holding the cell. `target` is the wire
+target (`file`, `row`, `field` or `meta`, contract 5.1). Losers come newest
+first. `at` is the version's edit time in milliseconds. A cell's versions
+also carry `"text"`, its value; a row's versions are a kept row (`deleted:
+false`) or a deletion. The legacy output is a bare array, so the
+`/brain-sync resolve-conflicts` skill branches on `version`. Restoring a
+loser and dismissing are `Restore` and `Dismiss` requests whose `args` carry
+the `target` (and for a restore the `revision`), served by the runner. They
+also carry `winner`, the revision that was current when the choice was made;
+the runner refuses the request, recording nothing, when the conflict closed or
+its winner is another revision. `winner` is optional on the wire, so a request
+without it acts on whatever is current.
+
+Machine-local build outputs are not workspace data. The file lane excludes
+dependency trees and Python bytecode (`node_modules/**`, `__pycache__/**`, and
+`*.pyc`), and the change watcher applies the same classification.
+
+### Legacy shape (protocol 1)
+
+**Legacy only.** The protocol 1 grouping of `conflict` copies, from `src/sync/conflicts.rs` and `src/sync/command/mod.rs`.
+
 
 `parse_conflict_name` is the strict inverse of the friendly-name builder
 above: given a path, it recovers a `ParsedConflict { original, host, date }`,
@@ -2755,39 +2837,9 @@ No groups at all serializes as `[]`. This is the shape the `/brain-sync
 resolve-conflicts` skill parses; see [integrations.md](integrations.md) for
 the resolve side of the contract.
 
-### Under protocol 2 (`src/sync/v2/command/conflicts/`)
+## CSV semantic merge (legacy only)
 
-A v2 workspace has no conflict copies. A conflict is a target (a file, a task
-row or field, or a metadata key) whose candidates hold two or more values;
-the engine's `Conflict { target, winner, losers }` lists it (contract 5.3),
-and `brain_sync::client::conflicts(state_dir)` reads the list from the ledger
-read-only, with the reading Mac's replica so the listing can say "this Mac".
-`brain sync conflicts --json` prints:
-
-```json
-{"version":2,"conflicts":[{"path":"notes/a.md","target":{"file":"notes/a.md"},
-  "winner":{"revision":"<64 hex>","replica":"<uuid>","at":1763500000000,"deleted":false},
-  "losers":[{"revision":"<64 hex>","replica":"<uuid>","at":1763499990000,"deleted":false}]}]}
-```
-
-`path` is the file, or the document holding the cell. `target` is the wire
-target (`file`, `row`, `field` or `meta`, contract 5.1). Losers come newest
-first. `at` is the version's edit time in milliseconds. A cell's versions
-also carry `"text"`, its value; a row's versions are a kept row (`deleted:
-false`) or a deletion. The legacy output is a bare array, so the
-`/brain-sync resolve-conflicts` skill branches on `version`. Restoring a
-loser and dismissing are `Restore` and `Dismiss` requests whose `args` carry
-the `target` (and for a restore the `revision`), served by the runner. They
-also carry `winner`, the revision that was current when the choice was made;
-the runner refuses the request, recording nothing, when the conflict closed or
-its winner is another revision. `winner` is optional on the wire, so a request
-without it acts on whatever is current.
-
-Machine-local build outputs are not workspace data. The file lane excludes
-dependency trees and Python bytecode (`node_modules/**`, `__pycache__/**`, and
-`*.pyc`), and the change watcher applies the same classification.
-
-## CSV semantic merge (`src/sync/csv_merge/`, `src/sync/csv_sync/`)
+**Legacy only.** Code `src/sync/csv_merge/` and `src/sync/csv_sync/`. Protocol 1 merges the two task CSVs three ways. Protocol 2 does not use that merge. Its table adapters parse the same CSVs with the same table shape and domain rules, and merge each field by its own register (see [sync-engine.md](sync-engine.md#documents-and-adapters)). The parser and the domain rules live in `csv_merge/` and are shared; the three-way `merge.rs` is not.
 
 `tasks/tasks.csv` and `tasks/habits.csv` are excluded from the bisync file
 lane (`args::bisync_args`'s default excludes) and reconciled instead by a
@@ -2817,9 +2869,7 @@ no `.config/workspace.json` and a configured remote takes the remote's manifest
 `workspace_id` matches the registry record, and writes it locally, so
 `receiver_ingress_id` stays identical across machines. Minting from the registry
 UUID is the fallback only when the remote carries no manifest either. This runs
-*before* the first sync, because the sync's identity gate reads the manifest. It
-matters because the manifest is excluded from bisync, so a locally minted one
-would fork portable identity with nothing able to reconcile it.
+*before* the first sync, because the sync's identity gate reads the manifest. It matters because a locally minted manifest would fork portable identity with nothing able to reconcile it.
 
 Whether a remote is *legacy* is decided by what its task CSVs contain, not by
 whether CSV files exist: `classify_remote_csvs`
@@ -2955,8 +3005,7 @@ counter reconciliation does not fetch either remote CSV again. Push-only sync
 still advances the local counters to those floors before the next allocation.
 The gated two-workspace local transport test runs baseline publication for two
 UUIDs concurrently and asserts both path and byte ownership remain separate.
-Its mismatch case leaves the selected workspace's workdir absent, which pins
-the remote-manifest gate ahead of both bisync state and portable mutation.
+Its mismatch case leaves the selected workspace's workdir absent, which pins the remote-manifest gate ahead of both legacy bisync state and portable mutation.
 
 **Journal note.** `command::format_csv_note` folds the `Report` from both
 CSVs into one segment appended to the sync journal's `note` column (see
