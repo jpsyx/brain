@@ -2222,7 +2222,7 @@ Mac B in both modes.
 | --- | --- | ---: | ---: | --- |
 | No-change `brain sync`, runner warm | Under 1 s | 245 ms | 248 ms | 7.2 s |
 | No-change `brain sync`, cold start | Under 2.5 s | 1,080 ms | 1,184 ms | 7.2 s |
-| Small edit: end of debounce to durable | Under 1.5 s | 3,247 ms (missed) | 3,686 ms (missed) | 23.8 s for a pull with changes, nine processes |
+| Small edit: end of debounce to durable | Under 1.5 s | 3,247 ms (accepted exception) | 3,686 ms (accepted exception) | 23.8 s for a pull with changes, nine processes |
 | Idle poll | 1 call, 0 downloads | 1 call, 0 downloads (9 samples) | 1 call, 0 downloads (9 samples) | Full bidirectional listing |
 | Change on Mac A visible on Mac B, both in use | Under 15 s | 5.68 s | 5.63 s | Up to 5 min |
 | Sync overhead added to a local task command (20 runs) | Under 20 ms, zero rclone | +1.2 ms (37 vs 36 ms), 0 rclone | +0.7 ms (34 vs 34 ms), 0 rclone | Waits on the sync lock |
@@ -2265,6 +2265,17 @@ preserve durability invariants, meeting 1.5 s reliably across slow B2 pods is
 not achievable without a design change (for example, inlining tiny blobs in
 segments or changing transport strategy) or an owner-accepted B2 budget
 exception.
+
+**Recorded exception (owner decision, 2026-12-01).** The owner accepted a B2
+pod-latency exception for this row. The real-B2 harness
+(`tests/sync_engine/b2/measure.rs`) now asserts under 5 s instead of 1.5 s and
+still prints the measured value. The 1.5 s design budget stands for a fast pod.
+Measured: 3,247 ms plain and 3,686 ms crypt. Cause: three sequential puts
+(blob, segment, head) at about 1 s each on a slow B2 storage pod. The other
+twelve rows keep their budgets, including the 3 s small edit during a 1 GB
+upload. Uploading the blob and the segment in parallel, with the head still
+last and no format change, is recorded in the progress file backlog as a
+follow-up for the final review, not a blocker.
 
 **Backblaze B2 head-version retention (owner decision; bucket settings unchanged).**
 Every publish overwrites `<b2_path>/<v2_path>/heads/<stream>.json`. With B2's

@@ -410,9 +410,12 @@ pub fn assert_budgets(plain: &ModeReport, crypt: &ModeReport) {
         if report.cold_sync >= Duration::from_millis(2_500) {
             misses.push(format!("{m}: cold sync {} ms >= 2500 ms", ms(report.cold_sync)));
         }
-        if report.small_edit_durable >= Duration::from_millis(1_500) {
+        // Owner-accepted exception (2026-12-01): three sequential B2 puts cost
+        // up to about 1 s each on slow storage pods, so the 1.5 s design budget
+        // is relaxed to 5 s here. The row still prints the measured value.
+        if report.small_edit_durable >= Duration::from_millis(5_000) {
             misses.push(format!(
-                "{m}: small edit durable {} ms >= 1500 ms",
+                "{m}: small edit durable {} ms >= 5000 ms (accepted B2 exception; design budget 1500 ms)",
                 ms(report.small_edit_durable)
             ));
         }
