@@ -69,6 +69,11 @@ pub enum SyncAction {
         /// still current.
         #[arg(long, value_name = "ID", requires = "dismiss")]
         winner: Option<String>,
+        /// With `--dismiss` of one conflict: another version you reviewed
+        /// (its revision id or a unique prefix); repeat it for each one.
+        /// Nothing changes unless they are still exactly the other versions.
+        #[arg(long = "loser", value_name = "ID", requires = "dismiss")]
+        losers: Vec<String>,
     },
     /// Make a version that lost a conflict current again, on every Mac
     /// (protocol 2). With values missing on a terminal, pick interactively.
@@ -85,6 +90,11 @@ pub enum SyncAction {
         /// prefix). Nothing changes unless it is still current.
         #[arg(long, value_name = "ID")]
         winner: Option<String>,
+        /// Another version you reviewed (its revision id or a unique
+        /// prefix); repeat it for each one. Nothing changes unless they are
+        /// still exactly the other versions.
+        #[arg(long = "loser", value_name = "ID")]
+        losers: Vec<String>,
     },
     /// Delete the resolved conflict copies for one or more canonical originals
     /// (after you have merged into them). With no argument, pick interactively.
@@ -259,9 +269,37 @@ mod tests {
             panic!("expected conflicts");
         };
         assert_eq!(cell.meta_key.as_deref(), Some("title"));
+        for argv in [
+            &[
+                "brain", "sync", "restore", "a.md", "--winner", "aa", "--loser", "11", "--loser",
+                "12",
+            ][..],
+            &[
+                "brain",
+                "sync",
+                "conflicts",
+                "--dismiss",
+                "a.md",
+                "--winner",
+                "aa",
+                "--loser",
+                "11",
+                "--loser",
+                "12",
+            ],
+        ] {
+            let (SyncAction::Restore { winner, losers, .. }
+            | SyncAction::Conflicts { winner, losers, .. }) = action(argv)
+            else {
+                panic!("expected restore or conflicts");
+            };
+            assert_eq!(winner.as_deref(), Some("aa"));
+            assert_eq!(losers, ["11", "12"]);
+        }
 
         for refused in [
             &["brain", "sync", "conflicts", "--all"][..],
+            &["brain", "sync", "conflicts", "--loser", "11"],
             &["brain", "sync", "conflicts", "--json", "--dismiss"],
             &["brain", "sync", "conflicts", "--dismiss", "--all", "a.md"],
             &["brain", "sync", "restore", "t.csv", "--field", "f"],

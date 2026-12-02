@@ -1293,7 +1293,21 @@ look at the losers and pick one.
 | `Engine::dismiss(target)` | Records a local revision with the winner's value that observes every candidate. |
 
 Restore and dismiss record nothing when the target is no longer in conflict,
-so a repeated request is harmless. Neither touches the workspace: the revision
+so a repeated request is harmless.
+
+`Engine::restore_seen(target, loser, seen)` and `Engine::dismiss_seen(target,
+seen)` make the same choices against a reviewed conflict, `Seen { winner,
+losers }` (M5 review, M7.6); `restore` and `dismiss` pass `Seen::default()`,
+which checks nothing. Each part given must still hold when the choice is
+served: the conflict is open, its listed winner is `seen.winner`, and its
+listed losers are exactly `seen.losers`, as a set. Otherwise the call records
+nothing and fails with the typed `ConflictChanged` (`Closed`, `Winner`, or
+`Losers { added, gone }`), whose message ends `review it again`. The loser
+set matters on its own: a version from a third Mac that arrives after the
+review and loses to the same winner would otherwise be observed by the
+choice and leave the conflict without anyone seeing it.
+
+Neither touches the workspace: the revision
 goes through the outbox like any capture, resolve then sees a single candidate,
 and materialize writes its value on every replica, fetching a restored blob
 only now (lazy fetch). Unlike a capture, the disk value and the shown set stay
@@ -1357,7 +1371,9 @@ close-on-exec, so the rclone daemon never inherits it. The lock only decides
 which process is the runner; nothing else asks about it (design 4.12).
 
 **Request rows.** `client::enqueue(state_dir, kind, args)` inserts one row
-into `requests`; `args` is JSON, `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null,"runner":null}`.
+into `requests`; `args` is JSON, `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null,"winner":null,"losers":null,"runner":null}`.
+Every field is optional and a field the runner does not know is ignored, so a
+new optional field reaches an older runner harmlessly.
 Client functions open the ledger with every schema step applied and bind no
 identity, so they work before any engine has opened it, and they never start
 an engine or touch the remote.
@@ -1369,12 +1385,13 @@ an engine or touch the remote.
 | `Discover` | Discover and materialize |
 | `Reconcile` | Reconcile capture and publish |
 | `Repair` | As `Sync`; M5.2 adds its remote check |
-| `Restore`, `Dismiss` | Served between steps by `Engine::restore` / `Engine::dismiss`; a pass then publishes the revision |
+| `Restore`, `Dismiss` | Served between steps by `Engine::restore_seen` / `Engine::dismiss_seen`, checked against the request's `winner` and `losers` (see Conflicts); a pass then publishes the revision |
 | `Stop` | Ends the runner. `runner` names the start time (`RunnerInfo::started_ms`) of the runner it is meant for; another runner marks it done and goes on. Without it, it stops whichever runner reads it. |
 
 A row is done when `done` is set; `outcome` is then `done`, or the error of
 a request that cannot be served (an unknown kind, unreadable arguments, a
-restore of a revision that is no longer a candidate). While a row waits,
+restore of a revision that is no longer a candidate, a choice whose conflict
+changed since it was reviewed). While a row waits,
 `outcome` holds the error of the last pass that covered it and failed. Done
 rows are deleted after 24 h. `attempts` records each finished pass, each
 poll outside a pass, each mid-pass joined `publish` whose head put finished

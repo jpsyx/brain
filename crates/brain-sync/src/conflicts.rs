@@ -20,6 +20,7 @@
 //!   never observed: each such edit's revision is a loser, as `Present`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use anyhow::{Context, bail};
 
@@ -196,6 +197,112 @@ fn conflict_of(
     Ok((found, fields))
 }
 
+/// What a choice was made against: the conflict as its reviewer saw it
+/// (M5 review, M7.6). A part left `None` is not checked; the default checks
+/// nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The listed winner.
+    pub winner: Option<RevisionId>,
+    /// Every listed loser.
+    pub losers: Option<Vec<RevisionId>>,
+}
+
+/// Why a choice made against a [`Seen`] conflict was refused. Nothing was
+/// recorded; the caller lists the conflicts and decides again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConflictChanged {
+    /// The target is no longer in conflict.
+    Closed { target: Target },
+    /// Another version became current.
+    Winner {
+        target: Target,
+        seen: RevisionId,
+        now: RevisionId,
+    },
+    /// The other versions are not the ones reviewed: `added` arrived since
+    /// and `gone` left.
+    Losers {
+        target: Target,
+        added: Vec<RevisionId>,
+        gone: Vec<RevisionId>,
+    },
+}
+
+impl fmt::Display for ConflictChanged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed { target } => write!(
+                f,
+                "{} is no longer in conflict; list the conflicts again",
+                target.key()
+            ),
+            Self::Winner { target, seen, now } => write!(
+                f,
+                "the current version of {} changed since it was reviewed (it was revision {seen}, it is now {now}); review it again",
+                target.key()
+            ),
+            Self::Losers {
+                target,
+                added,
+                gone,
+            } => {
+                let ids = |revs: &[RevisionId]| {
+                    revs.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let mut what = Vec::new();
+                if !added.is_empty() {
+                    what.push(format!("new: {}", ids(added)));
+                }
+                if !gone.is_empty() {
+                    what.push(format!("gone: {}", ids(gone)));
+                }
+                write!(
+                    f,
+                    "the other versions of {} changed since it was reviewed ({}); review it again",
+                    target.key(),
+                    what.join("; ")
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConflictChanged {}
+
+/// The refusal a choice made against `seen` meets when [`list`] shows
+/// `found` on `target` now, or `None` when `seen` still holds.
+fn changed(target: &Target, found: Option<&Conflict>, seen: &Seen) -> Option<ConflictChanged> {
+    if seen.winner.is_none() && seen.losers.is_none() {
+        return None;
+    }
+    let Some(found) = found else {
+        return Some(ConflictChanged::Closed {
+            target: target.clone(),
+        });
+    };
+    if let Some(winner) = seen.winner.filter(|winner| *winner != found.winner.rev) {
+        return Some(ConflictChanged::Winner {
+            target: target.clone(),
+            seen: winner,
+            now: found.winner.rev,
+        });
+    }
+    let was: BTreeSet<RevisionId> = seen.losers.iter().flatten().copied().collect();
+    let now: BTreeSet<RevisionId> = found.losers.iter().map(|loser| loser.rev).collect();
+    if seen.losers.is_none() || was == now {
+        return None;
+    }
+    Some(ConflictChanged::Losers {
+        target: target.clone(),
+        added: now.difference(&was).copied().collect(),
+        gone: was.difference(&now).copied().collect(),
+    })
+}
+
 /// Records a local revision that gives `target` the value of the candidate
 /// `chosen` (the listed winner when `None`) and observes every candidate,
 /// every listed loser, and for a row every candidate of its fields, so a
@@ -204,32 +311,22 @@ fn conflict_of(
 /// conflict. Records nothing when [`list`] shows no conflict on the target,
 /// as for a field of a row the row rule hides.
 ///
-/// `seen` is the winner the choice was made against (M5 review). With one,
-/// the choice is refused when the conflict closed or another version became
-/// current since, so a choice never acts on a state nobody reviewed.
+/// `seen` is the conflict the choice was made against (M5 review, M7.6).
+/// The choice is refused with [`ConflictChanged`] when the conflict closed,
+/// another version became current, or the other versions are not the ones
+/// seen, so a choice never acts on a state nobody reviewed.
 pub(crate) fn choose(
     ledger: &mut Ledger,
     actor: &str,
     now_ms: i64,
     target: &Target,
     chosen: Option<&RevisionId>,
-    seen: Option<&RevisionId>,
+    seen: &Seen,
 ) -> anyhow::Result<()> {
     let candidates = ledger.candidates(target)?;
     let (found, fields) = conflict_of(ledger, target)?;
-    if let Some(seen) = seen {
-        match &found {
-            None => bail!(
-                "{} is no longer in conflict; list the conflicts again",
-                target.key()
-            ),
-            Some(found) if found.winner.rev != *seen => bail!(
-                "the current version of {} changed since it was reviewed (it was revision {seen}, it is now {}); review it again",
-                target.key(),
-                found.winner.rev
-            ),
-            Some(_) => {}
-        }
+    if let Some(refused) = changed(target, found.as_ref(), seen) {
+        return Err(refused.into());
     }
     let listed: Vec<&Candidate> = found
         .iter()
@@ -304,5 +401,49 @@ mod tests {
         let found = conflict(&file("a.md"), &all).expect("a conflict");
         assert_eq!(found.winner, all[1]);
         assert_eq!(found.losers, [all[2].clone(), all[0].clone()]);
+    }
+
+    #[test]
+    fn a_choice_is_refused_unless_the_versions_seen_are_the_versions_listed() {
+        let target = file("a.md");
+        let all = [
+            candidate(1, 1, 10, "old"),
+            candidate(2, 2, 30, "new"),
+            candidate(3, 3, 20, "mid"),
+        ];
+        let found = conflict(&target, &all).expect("a conflict");
+        let rev = |n: u8| RevisionId(Digest([n; 32]));
+        let seen = |losers: Option<Vec<RevisionId>>| Seen {
+            winner: Some(rev(2)),
+            losers,
+        };
+
+        assert_eq!(changed(&target, None, &Seen::default()), None);
+        assert_eq!(changed(&target, Some(&found), &seen(None)), None);
+        assert_eq!(
+            changed(&target, Some(&found), &seen(Some(vec![rev(1), rev(3)]))),
+            None,
+            "the order of the losers does not matter"
+        );
+        assert_eq!(
+            changed(&target, Some(&found), &seen(Some(vec![rev(1), rev(4)]))),
+            Some(ConflictChanged::Losers {
+                target: target.clone(),
+                added: vec![rev(3)],
+                gone: vec![rev(4)],
+            })
+        );
+        let refused = changed(&target, Some(&found), &seen(Some(vec![rev(1)])))
+            .expect("a new loser")
+            .to_string();
+        assert!(
+            refused.contains(&format!("new: {}", rev(3)))
+                && refused.contains("changed since it was reviewed"),
+            "{refused}"
+        );
+        assert_eq!(
+            changed(&target, None, &seen(Some(vec![rev(1)]))),
+            Some(ConflictChanged::Closed { target })
+        );
     }
 }

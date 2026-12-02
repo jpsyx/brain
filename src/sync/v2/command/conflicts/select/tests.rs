@@ -114,7 +114,7 @@ fn missing_values_name_the_flags_that_supply_them() {
 }
 
 #[test]
-fn a_choice_becomes_the_request_the_runner_serves_with_the_winner_it_saw() {
+fn a_choice_becomes_the_request_the_runner_serves_with_the_versions_it_saw() {
     let conflict = file("notes/a.md", 1);
     let target = conflict.target.clone();
     let (kind, args) = Choice::restore(&conflict, revision(0x11)).request();
@@ -122,11 +122,13 @@ fn a_choice_becomes_the_request_the_runner_serves_with_the_winner_it_saw() {
     assert_eq!(args.target.as_ref(), Some(&target));
     assert_eq!(args.revision, Some(revision(0x11)));
     assert_eq!(args.winner, Some(revision(0xaa)));
+    assert_eq!(args.losers, Some(vec![revision(0x11)]));
     let (kind, args) = Choice::dismiss(&conflict).request();
     assert_eq!(kind, RequestKind::Dismiss);
     assert_eq!(args.target, Some(target));
     assert_eq!(args.revision, None);
     assert_eq!(args.winner, Some(revision(0xaa)));
+    assert_eq!(args.losers, Some(vec![revision(0x11)]));
 }
 
 #[test]
@@ -134,13 +136,48 @@ fn a_reviewed_winner_must_still_be_current() {
     let conflict = file("notes/a.md", 1);
     let current = revision(0xaa).to_string();
 
-    reviewed(&conflict, None).expect("no winner given");
-    reviewed(&conflict, Some(&current)).expect("the full id");
-    reviewed(&conflict, Some(&current[..8].to_ascii_uppercase())).expect("a prefix");
-    let stale = reviewed(&conflict, Some(&revision(0x11).to_string()[..12]))
+    reviewed(&conflict, None, &[]).expect("no winner given");
+    reviewed(&conflict, Some(&current), &[]).expect("the full id");
+    reviewed(&conflict, Some(&current[..8].to_ascii_uppercase()), &[]).expect("a prefix");
+    let stale = reviewed(&conflict, Some(&revision(0x11).to_string()[..12]), &[])
         .expect_err("another version")
         .to_string();
     assert!(stale.contains("changed since it was reviewed"), "{stale}");
     assert!(stale.contains(&current[..12]), "{stale}");
-    assert!(reviewed(&conflict, Some(" ")).is_err(), "an empty id");
+    assert!(reviewed(&conflict, Some(" "), &[]).is_err(), "an empty id");
+}
+
+#[test]
+fn the_reviewed_losers_must_still_be_the_other_versions() {
+    let conflict = file("notes/a.md", 2);
+    let id = |byte: u8| revision(byte).to_string();
+
+    reviewed(&conflict, None, &[]).expect("no loser given");
+    reviewed(
+        &conflict,
+        None,
+        &[id(0x12), id(0x11)[..8].to_ascii_uppercase()],
+    )
+    .expect("every loser, in any order, full or by prefix");
+    let late = reviewed(&conflict, None, &[id(0x11)])
+        .expect_err("a version arrived")
+        .to_string();
+    assert!(late.contains("changed since it was reviewed"), "{late}");
+    assert!(late.contains("new: 121212121212"), "{late}");
+    let gone = reviewed(
+        &conflict,
+        None,
+        &[id(0x11), id(0x12), id(0x13)[..12].to_owned()],
+    )
+    .expect_err("a version left")
+    .to_string();
+    assert!(gone.contains("gone: 131313131313"), "{gone}");
+    let ambiguous = reviewed(&conflict, None, &["1".to_owned()])
+        .expect_err("a prefix of two versions")
+        .to_string();
+    assert!(ambiguous.contains("give more of it"), "{ambiguous}");
+    assert!(
+        reviewed(&conflict, None, &[" ".to_owned()]).is_err(),
+        "an empty id"
+    );
 }

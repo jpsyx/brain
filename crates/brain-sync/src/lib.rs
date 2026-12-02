@@ -31,7 +31,7 @@ mod transfer;
 pub use capture::SkipRules;
 pub use clock::{Clock, SystemClock};
 pub use config::EngineConfig;
-pub use conflicts::Conflict;
+pub use conflicts::{Conflict, ConflictChanged, Seen};
 pub use engine::{Capture, Engine, StepReport, TransferProgress, Work};
 pub use ledger::Ledger;
 pub use register::{Candidate, clamp_at, conflicted, winner};

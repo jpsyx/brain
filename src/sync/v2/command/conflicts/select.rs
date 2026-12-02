@@ -4,6 +4,8 @@
 //! picker, and a value that is missing without a terminal becomes an error
 //! that names the flag supplying it.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Error, Result, anyhow, bail};
 use brain_sync::client::{RequestArgs, RequestKind};
 use brain_sync::{Conflict, RevisionId, Target};
@@ -11,8 +13,9 @@ use brain_sync::{Conflict, RevisionId, Target};
 use super::view::{label, path_of, short};
 use crate::cli::ConflictCell;
 
-/// What the user chose for one conflict, and the winner it was chosen
-/// against: the runner refuses the choice when that is no longer current.
+/// What the user chose for one conflict, and the versions it was chosen
+/// against: the runner refuses the choice when the winner is no longer
+/// current or the losers are not these (M7.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     /// Make the version `revision` current again.
@@ -20,9 +23,14 @@ pub enum Choice {
         target: Target,
         revision: RevisionId,
         winner: RevisionId,
+        losers: Vec<RevisionId>,
     },
     /// Keep the current version.
-    Dismiss { target: Target, winner: RevisionId },
+    Dismiss {
+        target: Target,
+        winner: RevisionId,
+        losers: Vec<RevisionId>,
+    },
 }
 
 impl Choice {
@@ -33,6 +41,7 @@ impl Choice {
             target: conflict.target.clone(),
             revision,
             winner: conflict.winner.rev,
+            losers: losers_of(conflict),
         }
     }
 
@@ -42,6 +51,7 @@ impl Choice {
         Self::Dismiss {
             target: conflict.target.clone(),
             winner: conflict.winner.rev,
+            losers: losers_of(conflict),
         }
     }
 
@@ -53,20 +63,27 @@ impl Choice {
                 target,
                 revision,
                 winner,
+                losers,
             } => (
                 RequestKind::Restore,
                 RequestArgs {
                     target: Some(target.clone()),
                     revision: Some(*revision),
                     winner: Some(*winner),
+                    losers: Some(losers.clone()),
                     ..RequestArgs::default()
                 },
             ),
-            Self::Dismiss { target, winner } => (
+            Self::Dismiss {
+                target,
+                winner,
+                losers,
+            } => (
                 RequestKind::Dismiss,
                 RequestArgs {
                     target: Some(target.clone()),
                     winner: Some(*winner),
+                    losers: Some(losers.clone()),
                     ..RequestArgs::default()
                 },
             ),
@@ -81,29 +98,80 @@ impl Choice {
     }
 }
 
-/// Checks `--winner`: the current version a caller reviewed, as a full
-/// revision id or a unique prefix, must still be `conflict`'s winner.
+fn losers_of(conflict: &Conflict) -> Vec<RevisionId> {
+    conflict.losers.iter().map(|loser| loser.rev).collect()
+}
+
+/// Checks `--winner` and `--loser`: the versions a caller reviewed, each a
+/// full revision id or a unique prefix, must still be `conflict`'s winner
+/// and, when any loser is given, exactly its losers (M7.6).
 ///
 /// # Errors
 ///
-/// When `given` is empty or names another version.
-pub fn reviewed(conflict: &Conflict, given: Option<&str>) -> Result<()> {
-    let Some(given) = given else {
-        return Ok(());
-    };
-    let prefix = given.trim().to_ascii_lowercase();
-    if prefix.is_empty() {
-        bail!("--winner needs a revision id");
+/// When an id is empty or names several losers, the winner is another
+/// version, or a loser arrived or left since.
+pub fn reviewed(conflict: &Conflict, winner: Option<&str>, losers: &[String]) -> Result<()> {
+    if let Some(given) = winner {
+        let prefix = id_prefix(given, "--winner")?;
+        let current = conflict.winner.rev;
+        if !current.to_string().starts_with(&prefix) {
+            bail!(
+                "the current version of {} changed since it was reviewed (it was revision {prefix}, it is now {}); review it again",
+                label(&conflict.target),
+                short(current)
+            );
+        }
     }
-    let current = conflict.winner.rev;
-    if current.to_string().starts_with(&prefix) {
+    if losers.is_empty() {
+        return Ok(());
+    }
+    let what = label(&conflict.target);
+    let mut matched = BTreeSet::new();
+    let mut gone = Vec::new();
+    for given in losers {
+        let prefix = id_prefix(given, "--loser")?;
+        let found: Vec<RevisionId> = conflict
+            .losers
+            .iter()
+            .map(|loser| loser.rev)
+            .filter(|rev| rev.to_string().starts_with(&prefix))
+            .collect();
+        match found.as_slice() {
+            [one] => {
+                matched.insert(*one);
+            }
+            [] => gone.push(prefix),
+            _ => bail!("revision {prefix} matches several versions of {what}; give more of it"),
+        }
+    }
+    let added: Vec<String> = losers_of(conflict)
+        .into_iter()
+        .filter(|rev| !matched.contains(rev))
+        .map(short)
+        .collect();
+    let mut changes = Vec::new();
+    if !added.is_empty() {
+        changes.push(format!("new: {}", added.join(", ")));
+    }
+    if !gone.is_empty() {
+        changes.push(format!("gone: {}", gone.join(", ")));
+    }
+    if changes.is_empty() {
         return Ok(());
     }
     bail!(
-        "the current version of {} changed since it was reviewed (it was revision {prefix}, it is now {}); review it again",
-        label(&conflict.target),
-        short(current)
+        "the other versions of {what} changed since it was reviewed ({}); review it again",
+        changes.join("; ")
     )
+}
+
+/// A revision id or prefix given to `flag`, lowercased.
+fn id_prefix(given: &str, flag: &str) -> Result<String> {
+    let prefix = given.trim().to_ascii_lowercase();
+    if prefix.is_empty() {
+        bail!("{flag} needs a revision id");
+    }
+    Ok(prefix)
 }
 
 /// True when `target` is on `path` and is the cell `cell` names; an empty

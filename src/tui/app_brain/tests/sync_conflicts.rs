@@ -39,6 +39,7 @@ fn reviewing_conflicts_restores_through_the_runner_and_closes_when_done() {
                     target: Some(conflict.target.clone()),
                     revision: Some(conflict.losers[0].rev),
                     winner: Some(conflict.winner.rev),
+                    losers: Some(vec![conflict.losers[0].rev]),
                     ..RequestArgs::default()
                 }
             ),

@@ -71,7 +71,8 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
             path: None,
             cell,
             winner: None,
-        }) if cell.is_empty() => {
+            losers,
+        }) if cell.is_empty() && losers.is_empty() => {
             crate::logging::log(format!("sync conflicts json={json}"));
             crate::sync::command::print_conflicts(root, *json)
         }

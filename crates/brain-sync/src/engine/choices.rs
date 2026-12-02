@@ -2,7 +2,7 @@
 //! review): restore a losing candidate, or dismiss in favor of the winner.
 
 use super::Engine;
-use crate::conflicts::{self, Conflict};
+use crate::conflicts::{self, Conflict, Seen};
 use crate::model::{RevisionId, Target};
 
 impl Engine {
@@ -16,22 +16,24 @@ impl Engine {
     /// local revision with its value that observes every candidate. Refuses
     /// a revision that is not a current candidate.
     pub fn restore(&mut self, target: &Target, loser: &RevisionId) -> anyhow::Result<()> {
-        self.restore_seen(target, loser, None)
+        self.restore_seen(target, loser, &Seen::default())
     }
 
     /// Keeps the winner of `target`: records a local revision with its value
     /// that observes every candidate.
     pub fn dismiss(&mut self, target: &Target) -> anyhow::Result<()> {
-        self.dismiss_seen(target, None)
+        self.dismiss_seen(target, &Seen::default())
     }
 
-    /// [`Self::restore`] made against the winner `seen` (M5 review): refused,
-    /// recording nothing, when the conflict closed or its winner changed.
+    /// [`Self::restore`] made against the conflict `seen` (M5 review, M7.6):
+    /// refused with a [`conflicts::ConflictChanged`], recording nothing, when
+    /// the conflict closed, its winner changed, or its losers are not the
+    /// ones seen.
     pub fn restore_seen(
         &mut self,
         target: &Target,
         loser: &RevisionId,
-        seen: Option<&RevisionId>,
+        seen: &Seen,
     ) -> anyhow::Result<()> {
         let now = self.clock.now_ms();
         conflicts::choose(
@@ -44,13 +46,9 @@ impl Engine {
         )
     }
 
-    /// [`Self::dismiss`] made against the winner `seen`, refused like
+    /// [`Self::dismiss`] made against the conflict `seen`, refused like
     /// [`Self::restore_seen`].
-    pub fn dismiss_seen(
-        &mut self,
-        target: &Target,
-        seen: Option<&RevisionId>,
-    ) -> anyhow::Result<()> {
+    pub fn dismiss_seen(&mut self, target: &Target, seen: &Seen) -> anyhow::Result<()> {
         let now = self.clock.now_ms();
         conflicts::choose(&mut self.ledger, &self.actor, now, target, None, seen)
     }

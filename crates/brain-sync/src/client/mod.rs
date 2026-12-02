@@ -119,6 +119,13 @@ pub struct RequestArgs {
     /// closed or its winner changed since. Optional on the wire, for a
     /// client that names only a revision.
     pub winner: Option<RevisionId>,
+    /// `Restore`, `Dismiss`: every loser listed when the choice was made
+    /// (M7.6). When given, the runner refuses the request if the conflict's
+    /// losers are another set now, so a version that arrived after the
+    /// review is never observed unseen. Optional on the wire like `winner`:
+    /// a runner that predates it ignores it, and a request without it is
+    /// checked against its winner only.
+    pub losers: Option<Vec<RevisionId>>,
     /// `Stop`: the start time (`RunnerInfo::started_ms`) of the runner it is
     /// meant for. Another runner marks it done and keeps going. `None`
     /// stops whichever runner reads it.

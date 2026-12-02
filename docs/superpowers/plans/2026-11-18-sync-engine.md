@@ -904,8 +904,11 @@ impl Engine {
     pub fn dismiss(&mut self, target: &Target) -> Result<()>;                 // M3
     // M5 review: the same, made against the winner `seen`; refused, recording nothing, when
     // the conflict closed or its winner is another revision. restore/dismiss pass None.
-    pub fn restore_seen(&mut self, target: &Target, loser: &RevisionId, seen: Option<&RevisionId>) -> Result<()>;
-    pub fn dismiss_seen(&mut self, target: &Target, seen: Option<&RevisionId>) -> Result<()>;
+    // M7.6: `seen` is the reviewed conflict, `conflicts::Seen { winner: Option<RevisionId>,
+    // losers: Option<Vec<RevisionId>> }` (Default checks nothing); refused with the typed
+    // `conflicts::ConflictChanged` also when the listed losers are another set.
+    pub fn restore_seen(&mut self, target: &Target, loser: &RevisionId, seen: &Seen) -> Result<()>;
+    pub fn dismiss_seen(&mut self, target: &Target, seen: &Seen) -> Result<()>;
     pub fn request_repair(&mut self);   // M5.2: the remote check runs after the next reconcile
                                         // capture; the step does not settle until it reports
 }
@@ -1044,6 +1047,9 @@ pub struct RequestArgs {
     pub revision: Option<RevisionId>,    // Restore
     pub winner: Option<RevisionId>,      // M5 review: Restore, Dismiss; the winner the choice was
                                          // made against, refused when no longer current
+    pub losers: Option<Vec<RevisionId>>, // M7.6: Restore, Dismiss; every listed loser the choice was
+                                         // made against, refused when the set changed; ignored
+                                         // by an older runner
     pub runner: Option<i64>,             // M4.2 review: Stop, the target runner's started_ms
 }
 pub struct RequestId(pub i64);

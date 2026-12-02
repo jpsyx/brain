@@ -69,6 +69,7 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
             path,
             cell,
             winner,
+            losers,
             ..
         }) => conflicts::dismiss(
             workspace,
@@ -76,18 +77,21 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
             *all,
             cell,
             winner.as_deref(),
+            losers,
         ),
         Some(SyncAction::Restore {
             path,
             revision,
             cell,
             winner,
+            losers,
         }) => conflicts::restore(
             workspace,
             path.as_deref(),
             revision.as_deref(),
             cell,
             winner.as_deref(),
+            losers,
         ),
         Some(SyncAction::Resolve { originals }) => conflicts::resolve(workspace, originals),
         Some(SyncAction::Protect { path, owner_pid }) => {

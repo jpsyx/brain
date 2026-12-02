@@ -9,6 +9,7 @@ use super::pass::Asks;
 use super::serve::Loop;
 use crate::client::{RequestArgs, RequestKind};
 use crate::clock::{Clock, SystemClock};
+use crate::conflicts::Seen;
 use crate::engine::Engine;
 use crate::ledger::RequestRow;
 use crate::ledger::requests::DONE;
@@ -110,13 +111,16 @@ fn choose(engine: &mut Engine, kind: RequestKind, args: &RequestArgs) -> anyhow:
         .target
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("a {} request names no target", kind.as_str()))?;
-    let seen = args.winner.as_ref();
+    let seen = Seen {
+        winner: args.winner,
+        losers: args.losers.clone(),
+    };
     if kind == RequestKind::Dismiss {
-        return engine.dismiss_seen(target, seen);
+        return engine.dismiss_seen(target, &seen);
     }
     let revision = args
         .revision
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("a restore request names no revision"))?;
-    engine.restore_seen(target, revision, seen)
+    engine.restore_seen(target, revision, &seen)
 }

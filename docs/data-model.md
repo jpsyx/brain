@@ -2775,7 +2775,12 @@ the `target` (and for a restore the `revision`), served by the runner. They
 also carry `winner`, the revision that was current when the choice was made;
 the runner refuses the request, recording nothing, when the conflict closed or
 its winner is another revision. `winner` is optional on the wire, so a request
-without it acts on whatever is current.
+without it acts on whatever is current. They also carry `losers`, every
+loser's revision as listed when the choice was made (M7.6); the runner
+refuses the request when the conflict's losers are another set, so a version
+that arrived after the review is never closed unseen. `losers` is optional on
+the wire too: a runner that predates it ignores it, and a request without it
+is checked against `winner` only.
 
 Machine-local build outputs are not workspace data. The file lane excludes
 dependency trees and Python bytecode (`node_modules/**`, `__pycache__/**`, and

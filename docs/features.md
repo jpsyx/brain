@@ -1082,7 +1082,7 @@ When two Macs change the same file, task field, row or metadata key without seei
 - `brain sync restore <path> [--revision <id>] [--row <key> --field <name>] [--key <name>]` makes a losing version current again on every Mac. The revision is a full id or a unique prefix. It can be omitted when the conflict has one restorable version.
 - `brain sync conflicts --dismiss <path>` keeps the current versions and closes the conflict on every Mac. `--dismiss --all` closes every conflict.
 - Restore and dismiss are requests that the runner serves, so only one process writes revisions. The command then follows a sync, so it returns once the chosen version is on disk here and published.
-- Each choice names the current version it was made against. The runner refuses it, and changes nothing, when another version became current since, and says to review again. A script passes the winner's revision with `--winner <id>`.
+- Each choice names the versions it was made against: the current one and every restorable one. The runner refuses it, and changes nothing, when another version became current since or a version arrived or left, and says to review again. A version that arrived after the review is never closed unseen, even when the current version is still the same. A script passes the winner's revision with `--winner <id>` and each loser's with a repeated `--loser <id>` (full or a unique prefix); `restore` and `conflicts --dismiss` of one conflict check them against their own listing first.
 
 #### Editor protection
 
@@ -1100,7 +1100,7 @@ The shell holds the runner open while it runs, and asks for one remote check as 
 - If the runner is not alive while revisions wait to publish or the task tables changed, the footer warns `⚠ sync stopped with 3 changes waiting` and the shell records one `Sync` request, at most every 30 s.
 - The task tables reload whenever the runner installed something, so newly pulled rows appear without a manual refresh.
 - **Sync brain now** records a `Sync` request and returns. **Show sync status** shows the `brain sync status` report.
-- **Review sync conflicts** opens an overlay of the conflicts. `j` and `k` move, `Enter` shows the versions, `r` restores a version, `d` keeps the current one, and `Esc` closes. A choice is recorded as the same request as `brain sync restore` or `brain sync conflicts --dismiss`. The overlay takes no further choice until the runner has served it. A refused choice keeps the conflict and shows the reason.
+- **Review sync conflicts** opens an overlay of the conflicts. `j` and `k` move, `Enter` shows the versions, `r` restores a version, `d` keeps the current one, and `Esc` closes. A choice is recorded as the same request as `brain sync restore` or `brain sync conflicts --dismiss`, naming the versions on screen. The overlay takes no further choice until the runner has served it. A refused choice, for example because a version arrived after the overlay listed it, keeps the conflict, shows the reason and re-reads the list.
 
 #### When sync runs
 

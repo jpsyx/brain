@@ -79,6 +79,7 @@ pub fn restore(
     revision: Option<&str>,
     cell: &ConflictCell,
     winner: Option<&str>,
+    losers: &[String],
 ) -> Result<()> {
     crate::logging::log(format!("sync v2 restore path={path:?}"));
     let name = workspace.name().as_str();
@@ -112,7 +113,7 @@ pub fn restore(
             picked
         }
     };
-    select::reviewed(conflict, winner)?;
+    select::reviewed(conflict, winner, losers)?;
     let chosen = match select::version(conflict, revision)? {
         Some(chosen) => chosen,
         None if !interactive() => return Err(select::need_revision(conflict)),
@@ -150,6 +151,7 @@ pub fn dismiss(
     all: bool,
     cell: &ConflictCell,
     winner: Option<&str>,
+    losers: &[String],
 ) -> Result<()> {
     crate::logging::log(format!("sync v2 dismiss path={path:?} all={all}"));
     let name = workspace.name().as_str();
@@ -180,14 +182,14 @@ pub fn dismiss(
         );
         return Ok(());
     }
-    if winner.is_some() {
+    if winner.is_some() || !losers.is_empty() {
         let [one] = chosen.as_slice() else {
             bail!(
-                "--winner names the current version of one conflict, and {} are named; name one with <PATH> (and --row/--field or --key for a cell)",
+                "--winner and --loser name the versions of one conflict, and {} are named; name one with <PATH> (and --row/--field or --key for a cell)",
                 chosen.len()
             );
         };
-        select::reviewed(one, winner)?;
+        select::reviewed(one, winner, losers)?;
     }
     let choices: Vec<Choice> = chosen
         .iter()

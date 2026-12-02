@@ -5,7 +5,7 @@
 mod support;
 
 use brain_sync::testing::{MemoryRemote, file};
-use brain_sync::{Candidate, Conflict, Digest, RevisionId, Value, layout};
+use brain_sync::{Candidate, Conflict, ConflictChanged, Digest, RevisionId, Seen, Value, layout};
 use sha2::{Digest as _, Sha256};
 use support::recording::{GetLog, Recording};
 use support::replica::{NOW_MS, Replica, T0, workspace};
@@ -355,11 +355,11 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
 
     let restore = a
         .engine
-        .restore_seen(&seen.target, &seen.losers[0].rev, Some(&seen.winner.rev))
+        .restore_seen(&seen.target, &seen.losers[0].rev, &winner_only(&seen))
         .expect_err("a stale restore is refused");
     let dismiss = a
         .engine
-        .dismiss_seen(&seen.target, Some(&seen.winner.rev))
+        .dismiss_seen(&seen.target, &winner_only(&seen))
         .expect_err("a stale dismiss is refused");
 
     for error in [restore, dismiss] {
@@ -373,11 +373,93 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
         outbox
     );
     a.engine
-        .dismiss_seen(&current.target, Some(&current.winner.rev))
+        .dismiss_seen(&current.target, &winner_only(&current))
         .expect("the current winner is kept");
     let gone = a
         .engine
-        .dismiss_seen(&current.target, Some(&current.winner.rev))
+        .dismiss_seen(&current.target, &winner_only(&current))
         .expect_err("a closed conflict is refused");
     assert!(format!("{gone:#}").contains("no longer in conflict"), "{gone:#}");
+}
+
+/// What a reviewer who looked only at the winner saw.
+fn winner_only(conflict: &Conflict) -> Seen {
+    Seen {
+        winner: Some(conflict.winner.rev),
+        losers: None,
+    }
+}
+
+/// Everything a reviewer saw of `conflict`: its winner and every loser.
+fn reviewed(conflict: &Conflict) -> Seen {
+    Seen {
+        winner: Some(conflict.winner.rev),
+        losers: Some(conflict.losers.iter().map(|loser| loser.rev).collect()),
+    }
+}
+
+/// A choice names every version its reviewer saw (M7.6). A version that
+/// arrived since, even one that lost to the same winner, refuses the choice:
+/// recorded, the choice would observe it, and it would drop out of the
+/// conflict without anyone having seen it.
+#[test]
+fn a_choice_made_before_a_late_loser_arrived_is_refused_and_keeps_it() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    let mut c = replica(&remote, "hw-c");
+    a.write("a.md", "common\n", T0);
+    a.sync();
+    b.sync();
+    c.sync();
+    a.write("a.md", "from a\n", T0 + 1_000);
+    b.write("a.md", "from b\n", T0 + 3_000);
+    sync_both(&mut a, &mut b);
+    let seen = the_conflict(&a, &b);
+    assert_eq!(seen.losers.len(), 1);
+
+    c.write("a.md", "from c\n", T0 + 2_000);
+    c.sync();
+    sync_both(&mut a, &mut b);
+    let current = the_conflict(&a, &b);
+    assert_eq!(current.winner.rev, seen.winner.rev, "the same winner");
+    assert_eq!(current.losers.len(), 2, "c's version arrived: {current:?}");
+    let late = current.losers[0].rev;
+    let outbox = a.engine.ledger().outbox().expect("the outbox").len();
+
+    let restore = a
+        .engine
+        .restore_seen(&seen.target, &seen.losers[0].rev, &reviewed(&seen))
+        .expect_err("a restore made before the late loser is refused");
+    let dismiss = a
+        .engine
+        .dismiss_seen(&seen.target, &reviewed(&seen))
+        .expect_err("a dismiss made before the late loser is refused");
+
+    for error in [restore, dismiss] {
+        let refused = error
+            .downcast_ref::<ConflictChanged>()
+            .unwrap_or_else(|| panic!("a typed refusal: {error:#}"));
+        assert!(
+            matches!(refused, ConflictChanged::Losers { added, gone, .. } if added == &[late] && gone.is_empty()),
+            "{refused:?}"
+        );
+        let text = format!("{error:#}");
+        assert!(text.contains("changed since it was reviewed"), "{text}");
+        assert!(text.contains("review it again"), "{text}");
+    }
+    assert_eq!(
+        a.engine.ledger().outbox().expect("the outbox").len(),
+        outbox,
+        "a refusal records nothing"
+    );
+    assert_eq!(
+        the_conflict(&a, &b),
+        current,
+        "the late loser is still listed"
+    );
+
+    a.engine
+        .dismiss_seen(&current.target, &reviewed(&current))
+        .expect("a choice made against every current version is served");
 }

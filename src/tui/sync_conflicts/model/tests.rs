@@ -51,6 +51,7 @@ fn the_conflict_overlay_lists_and_resolves() {
     assert_eq!(args.target.as_ref(), Some(&task.target));
     assert_eq!(args.revision, Some(task.losers[0].rev));
     assert_eq!(args.winner, Some(task.winner.rev));
+    assert_eq!(args.losers, Some(vec![task.losers[0].rev]));
     assert_eq!(review.resolved(&task.target), 1);
 
     // Back on the note: r with two versions opens the version list instead.

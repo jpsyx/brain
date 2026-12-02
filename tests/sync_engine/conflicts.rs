@@ -271,6 +271,108 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
     assert_eq!(conflicts(&world, a).len(), 1);
 }
 
+/// A choice names every version its caller reviewed (M7.6). When a version
+/// arrived since, even one that lost to the same winner, `--loser` makes the
+/// CLI refuse the choice, a request carrying the reviewed losers is refused
+/// by the runner, and the late version stays listed instead of dropping out
+/// unseen.
+#[test]
+fn a_choice_made_before_a_late_loser_arrived_is_refused() {
+    use brain_sync::client::{RequestArgs, RequestKind, RequestOutcome};
+
+    let Some(world) = World::new() else { return };
+    let macs: Vec<Mac> = ["a", "b", "c"].iter().map(|name| world.mac(name)).collect();
+    let (a, b, c) = (&macs[0], &macs[1], &macs[2]);
+    for mac in &macs {
+        set_sync(mac, "watch", Value::Bool(false));
+    }
+    write(a, NOTE, b"common\n");
+    for mac in &macs {
+        assert_success(&sync(&world, mac, &[]), "sharing the file");
+        stop(mac);
+    }
+    // c edits first, so its version is the oldest, but publishes last.
+    write(c, NOTE, b"from c\n");
+    write(a, NOTE, b"from a\n");
+    assert_success(&sync(&world, a, &[]), "a publishes");
+    write(b, NOTE, b"from b\n");
+    assert_success(&sync(&world, b, &[]), "b publishes");
+    assert_success(&sync(&world, a, &[]), "a takes b's edit");
+    let seen = conflicts(&world, a)[0].clone();
+    let winner = seen["winner"]["revision"]
+        .as_str()
+        .expect("a winner")
+        .to_owned();
+    let loser = seen["losers"][0]["revision"]
+        .as_str()
+        .expect("a loser")
+        .to_owned();
+    assert_eq!(seen["losers"].as_array().map(Vec::len), Some(1), "{seen}");
+    let reviewed = brain_sync::client::conflicts(&a.state)
+        .expect("the conflicts")
+        .conflicts[0]
+        .clone();
+
+    assert_success(&sync(&world, c, &[]), "c publishes late");
+    assert_success(&sync(&world, a, &[]), "a takes c's edit");
+    let current = conflicts(&world, a)[0].clone();
+    assert_eq!(current["winner"]["revision"], winner.as_str(), "{current}");
+    assert_eq!(
+        current["losers"].as_array().map(Vec::len),
+        Some(2),
+        "{current}"
+    );
+
+    for args in [
+        vec![
+            "restore",
+            NOTE,
+            "--revision",
+            &loser,
+            "--winner",
+            &winner,
+            "--loser",
+            &loser[..12],
+        ],
+        vec![
+            "conflicts",
+            "--dismiss",
+            NOTE,
+            "--winner",
+            &winner,
+            "--loser",
+            &loser,
+        ],
+    ] {
+        let output = sync(&world, a, &args);
+        assert!(!output.status.success(), "{}", streams(&output));
+        assert!(
+            stderr(&output).contains("changed since it was reviewed"),
+            "{}",
+            streams(&output)
+        );
+    }
+    let request = RequestArgs {
+        target: Some(reviewed.target.clone()),
+        winner: Some(reviewed.winner.rev),
+        losers: Some(reviewed.losers.iter().map(|loser| loser.rev).collect()),
+        ..RequestArgs::default()
+    };
+    let id = world_submit(&world, a, RequestKind::Dismiss, &request);
+    let outcome =
+        brain_sync::client::wait(&a.state, id, LIVENESS, &mut |_| {}).expect("the outcome");
+    assert!(
+        matches!(&outcome, RequestOutcome::Failed(reason) if reason.contains("changed since it was reviewed")),
+        "{outcome:?}"
+    );
+    assert_eq!(read(a, NOTE), "from b\n");
+    assert_eq!(
+        conflicts(&world, a)[0]["losers"],
+        current["losers"],
+        "the late version is still listed"
+    );
+}
+
 /// Records a request on `mac` and makes sure a runner serves it.
 fn world_submit(
     world: &World,

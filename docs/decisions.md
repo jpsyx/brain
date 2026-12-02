@@ -6789,6 +6789,18 @@ a person saw in the overlay or an agent read from `conflicts --json`; a newer
 edit arriving in between would otherwise be the version silently replaced or
 kept. A refusal changes nothing and says to review again.
 
+The choice also names every losing version it was made against, and the
+runner refuses it when the losers are another set (M7.6). Pinning the winner
+alone missed a late loser: a version from a third Mac that arrived after the
+review but lost to the same winner. The recorded revision observes every
+candidate, so that version would have dropped out of the conflict without
+anyone seeing it. Comparing the whole set, not only looking for new ids,
+also refuses a choice after a reviewed version left. The losers travel as an
+optional request field, like the winner: a runner that predates it ignores
+it, and a request without it is checked against its winner only, so neither
+side needs the other upgraded first. The engine's refusal is a typed
+`ConflictChanged`, so callers can tell "review again" from a failure.
+
 
 ## Sync is a background service, not a mode
 
