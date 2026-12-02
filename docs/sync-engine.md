@@ -908,7 +908,15 @@ Under the adapter's own store lock:
    engine then journals the written cells and the file's new fingerprint.
 3. Each written cell that differs from what `decide` returned is an edit of
    the domain rules: a local mutation that observes every candidate of its
-   target, with `at = clamp_at(now, newest candidate at, now)`. A `Field`
+   target, dated `clamp_at(newest + 1, newest, now)`, where `newest` is the
+   newest candidate `at` of the cells involved (the target's own candidates
+   and, for a `Field`, its row's `Row` candidates), or `now` when there is
+   none (final review I5). Dated `now`, a rule that rewrote a cell of a row
+   it had just received (Brain renumbering a display ID) would be newer than
+   a deletion of that row made elsewhere before the rewrite, and the row
+   rule would bring the row back. The cost: a rewrite loses to a concurrent
+   edit of the same cell made after what it observed, and the rule runs
+   again on the next write. A `Field`
    `decide` left out that the adapter wrote as empty text is no edit (an
    adapter whose rows all carry the same columns fills them): published, it
    would override a value this replica has not seen yet. Its `disk` value is

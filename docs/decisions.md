@@ -7021,6 +7021,19 @@ This narrows an existing rule rather than adding one: a Mac whose own rows
 collide still renumbers exactly as the legacy merge did, references
 following the renumbered row.
 
+## A domain rule's edit is dated after what it saw, not now
+
+Final branch review, I5. A domain rule's edit (a display ID renumbered, a
+cell an adapter rewrote) was dated `now`. Mac B created task Q and deleted
+it at 150; Mac A received only the creation, renumbered Q at 151, and the
+row rule (a deleted row stays visible while a field's winner is newer than
+the deletion) brought Q back on every Mac. The edit is now dated one past
+the newest candidate of the cells involved (the target's, and for a field
+its row's `Row` candidates), through `clamp_at`, so it sorts after what it
+observed and before anything it did not see. The cost: a rewrite loses to a
+concurrent edit of the same cell made in between, and the rule runs again
+on the next write.
+
 ## A block the start binds already waits for first contact
 
 Plan unit M6.7d. The rehearsal's new Mac joined with one path differing and

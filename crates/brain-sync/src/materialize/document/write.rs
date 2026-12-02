@@ -11,7 +11,7 @@ use crate::capture::{Stat, document::changes, entity, hash_file, holding, lstat,
 use crate::engine::Ctx;
 use crate::ledger::{DocumentWrite, Entry, Prior};
 use crate::model::{Mutation, RelPath, Revision, Target, Value};
-use crate::register::clamp_at;
+use crate::register::{Candidate, clamp_at};
 use crate::table::{self, Cells, TableAdapter, TableError, TableHistory, on_disk};
 use crate::testing::{CrashPoint, Crashed};
 
@@ -222,17 +222,43 @@ fn domain_edits(
                 candidates.extend(ctx.ledger.candidates(field)?);
             }
         }
-        let newest = candidates.iter().map(|candidate| candidate.at).max();
+        let newest = newest_involved(ctx, target, &candidates)?;
         out.push(Mutation {
             target: target.clone(),
             value,
             observed: candidates.iter().map(|candidate| candidate.rev).collect(),
-            at: clamp_at(now, newest, now),
+            at: domain_at(newest, now),
             mtime_ms: None,
             ext: BTreeMap::new(),
         });
     }
     Ok(out)
+}
+
+/// When a domain rule's edit is dated: one past the newest candidate of the
+/// cells involved, or now when there is none, per [`clamp_at`] (final
+/// review I5). Dated now, a rule that rewrote a cell of a row it had just
+/// received would be newer than a deletion of that row made elsewhere
+/// before the rewrite, and the row rule would bring the row back.
+fn domain_at(newest: Option<i64>, now: i64) -> i64 {
+    clamp_at(newest.map_or(now, |at| at.saturating_add(1)), newest, now)
+}
+
+/// The newest candidate time of the cells a domain edit of `target`
+/// involves: `target`'s own candidates and, for a field, its row's `Row`
+/// candidates, so an edit that fills a new cell still sorts just after the
+/// row it was made on.
+fn newest_involved(
+    ctx: &Ctx<'_>,
+    target: &Target,
+    candidates: &[Candidate],
+) -> anyhow::Result<Option<i64>> {
+    let mut newest = candidates.iter().map(|candidate| candidate.at).max();
+    if let (Target::Field { .. }, Some(row)) = (target, table::row_of(target)) {
+        let row_newest = ctx.ledger.candidates(&row)?.iter().map(|c| c.at).max();
+        newest = newest.max(row_newest);
+    }
+    Ok(newest)
 }
 
 /// The entry of the file as written: its stat and digest, when a stable
