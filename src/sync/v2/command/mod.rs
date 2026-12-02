@@ -33,6 +33,14 @@ pub use check::run as check;
 /// join the store.
 pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Result<()> {
     let workspace = &command.workspace;
+    if !super::engine_active(sync) && asks_the_runner(args.action.as_ref()) {
+        crate::logging::log("sync v2: refused; sync is switched off");
+        anyhow::bail!(
+            "sync is switched off for {} (its sync block says `enabled` is false); run `{}` to switch it back on",
+            workspace.name().as_str(),
+            crate::workspace::suggest("sync setup")
+        );
+    }
     match &args.action {
         Some(SyncAction::Runner) => super::runner::run(workspace, sync),
         None => sync::run(workspace, &sync::Ask::from_flags(args)?, args.if_idle),
@@ -92,6 +100,59 @@ pub fn run(args: &SyncArgs, command: &CommandContext, sync: &SyncConfig) -> Resu
         }) => {
             crate::logging::log("sync setup");
             crate::sync::setup::run(command, adopt_workspace_id.as_deref(), credentials)
+        }
+    }
+}
+
+/// True when `action` records a request for the runner. A workspace whose
+/// sync is switched off refuses these, since no runner would serve them;
+/// status, setup, the JSON conflict list and editor leases still work.
+fn asks_the_runner(action: Option<&SyncAction>) -> bool {
+    !matches!(
+        action,
+        Some(
+            SyncAction::Status
+                | SyncAction::Setup { .. }
+                | SyncAction::Runner
+                | SyncAction::Protect { .. }
+                | SyncAction::Unprotect { .. }
+                | SyncAction::Conflicts { json: true, .. }
+        )
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    fn action(argv: &[&str]) -> Option<SyncAction> {
+        let cli = crate::cli::Cli::try_parse_from(argv).expect("parsed");
+        let Some(crate::cli::Cmd::Sync(sync)) = cli.command else {
+            panic!("expected a sync command");
+        };
+        sync.action
+    }
+
+    #[test]
+    fn a_switched_off_workspace_refuses_every_command_that_asks_the_runner() {
+        for argv in [
+            &["brain", "sync"][..],
+            &["brain", "sync", "repair"],
+            &["brain", "sync", "conflicts"],
+            &["brain", "sync", "conflicts", "--dismiss", "--all"],
+            &["brain", "sync", "restore", "a.md"],
+        ] {
+            assert!(asks_the_runner(action(argv).as_ref()), "{argv:?}");
+        }
+        for argv in [
+            &["brain", "sync", "status"][..],
+            &["brain", "sync", "setup"],
+            &["brain", "sync", "conflicts", "--json"],
+            &["brain", "sync", "__runner"],
+        ] {
+            assert!(!asks_the_runner(action(argv).as_ref()), "{argv:?}");
         }
     }
 }

@@ -35,6 +35,12 @@ pub(in crate::tui) const fn startup_sync_plan(
     }
 }
 
+/// True when the shell hands sync to the v2 runner rather than the legacy
+/// services: a switched-off protocol 2 block gets neither.
+pub(in crate::tui) fn binds_sync_engine(config: &crate::sync::config::SyncConfig) -> bool {
+    crate::sync::v2::engine_active(config)
+}
+
 pub(in crate::tui) const fn periodic_pull_enabled(sync_configured: bool) -> bool {
     sync_configured
 }
@@ -294,7 +300,7 @@ impl RuntimeBuilder {
     ) -> Result<(Option<WatcherHandle>, Option<PeriodicPullHandle>)> {
         let workspace = app.context.command().workspace.clone();
         let sync_config = crate::sync::config::SyncConfig::load(app.context.command());
-        if crate::sync::v2::Protocol::of(&sync_config) == crate::sync::v2::Protocol::V2 {
+        if binds_sync_engine(&sync_config) {
             // The runner owns the watcher, the polling and the startup check.
             app.start_sync_engine();
             app.seed_triage_day(chrono::Local::now().naive_local());

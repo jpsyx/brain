@@ -1120,6 +1120,8 @@ Nothing runs a sync on a thread of the TUI or of a command. Each trigger submits
 
 **The daily-triage nudge.** On a sync-configured shell the nudge is decided once a remote check that finished after the shell opened has nothing left to apply, or after 5 seconds, whichever comes first. If another Mac already did today's triage, the nudge does not appear. If the synced habits show today's triage already done while the nudge is on screen, Brain withdraws the nudge and says so in a flash. Setting `enable_daily_triage_check=false` silences the alert for every shell on the workspace.
 
+**Switching sync off.** A `sync` block with `"enabled": false` keeps its protocol 2 binding but syncs nothing: no runner starts, task commands leave no request, the TUI starts no sync, and `brain sync` (and the conflict commands that would ask the runner) say sync is switched off and point to `brain sync setup`. `brain sync status`, `setup`, `conflicts --json`, `protect` and `unprotect` still work.
+
 #### Legacy engine
 
 The legacy `rclone bisync` engine remains only for a workspace pinned with `"protocol": 1`, and for rollback to an older Brain, until it is retired (plan M8). Under protocol 1 the legacy commands, the two-way bisync and its conflict copies work as they did before. Nothing new is built for it. Pinning one Mac to protocol 1 while another Mac runs the new engine is unsafe, because the two engines would sync the same bucket side by side (see [Rollout order](sync-engine.md#rollout-order)).

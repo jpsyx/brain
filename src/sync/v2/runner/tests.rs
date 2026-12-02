@@ -84,6 +84,28 @@ fn a_workspace_on_the_legacy_protocol_has_nothing_to_serve() {
 }
 
 #[test]
+fn a_switched_off_protocol_2_block_takes_no_runner_lock() {
+    let home = tempfile::tempdir().expect("a home");
+    let workspace = WorkspaceContext::new(
+        home.path(),
+        crate::workspace::WorkspaceId::new(),
+        crate::workspace::WorkspaceName::parse("family").expect("a name"),
+        &home.path().join("family"),
+        "pablo",
+        home.path(),
+    )
+    .expect("a context");
+    let sync: SyncConfig = serde_json::from_value(serde_json::json!({
+        "enabled": false, "b2_bucket": "fixture", "protocol": 2
+    }))
+    .expect("a sync block");
+
+    run(&workspace, &sync).expect("nothing to do");
+
+    assert!(!super::super::client::state_dir(&workspace).exists());
+}
+
+#[test]
 fn a_second_runner_finds_the_lock_held() {
     let dir = tempfile::tempdir().expect("a state directory");
     let _held = try_lock(dir.path(), "test")

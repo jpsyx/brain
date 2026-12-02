@@ -40,7 +40,8 @@ const OPEN_TRIES: u32 = 3;
 const OPEN_PAUSE: Duration = Duration::from_secs(1);
 
 /// Serves `workspace`'s runner, or returns at once when the workspace is
-/// not on protocol 2 or another process already serves it.
+/// not on protocol 2, its sync is switched off, or another process already
+/// serves it.
 ///
 /// # Errors
 ///
@@ -48,10 +49,13 @@ const OPEN_PAUSE: Duration = Duration::from_secs(1);
 /// with an error.
 pub fn run(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<()> {
     let name = workspace.name().as_str();
-    if Protocol::of(sync) != Protocol::V2 {
-        log(format!(
-            "sync runner: {name} is not on protocol 2; nothing to serve"
-        ));
+    if !super::engine_active(sync) {
+        let why = if Protocol::of(sync) == Protocol::V2 {
+            "has sync switched off"
+        } else {
+            "is not on protocol 2"
+        };
+        log(format!("sync runner: {name} {why}; nothing to serve"));
         return Ok(());
     }
     let state_dir = super::client::state_dir(workspace);

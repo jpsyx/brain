@@ -230,7 +230,7 @@ fn prepare_empty_workspace(context: &crate::workspace::CommandContext) -> Result
     let sync_config = crate::sync::config::SyncConfig::load(context);
     // On the new engine nothing here would finish a sync first: workspace
     // initialization owes the seed until the runner has seen the remote.
-    if crate::sync::v2::Protocol::of(&sync_config) == crate::sync::v2::Protocol::V2 {
+    if crate::sync::v2::engine_active(&sync_config) {
         return Ok(());
     }
     if sync_config.is_configured() {

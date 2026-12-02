@@ -116,6 +116,10 @@ pub(crate) fn run_startup_sync(
 ) -> Result<bool> {
     let config = crate::sync::config::SyncConfig::load(command);
     if crate::sync::v2::Protocol::of(&config) == crate::sync::v2::Protocol::V2 {
+        if !crate::sync::v2::engine_active(&config) {
+            crate::logging::log("sync v2: startup request skipped; sync is switched off");
+            return Ok(true);
+        }
         // Nothing waits for a v2 sync: the runner serves the request in the
         // background, and the workspace is usable on its local state now.
         if let Err(error) = crate::sync::v2::client::submit(

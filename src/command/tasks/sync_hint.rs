@@ -5,38 +5,37 @@
 //! runner captures them even with the watcher off. The command never waits
 //! for the runner or its daemon, and a failure to record the hint is logged
 //! and never changes the command's result. Legacy workspaces rely on the
-//! legacy watcher and get no hint.
+//! legacy watcher and get no hint, and a switched-off workspace gets none.
 
 use anyhow::Result;
 use brain_sync::RelPath;
 use brain_sync::client::{RequestArgs, RequestId, RequestKind};
 
 use crate::sync::config::SyncConfig;
-use crate::sync::v2::Protocol;
 use crate::workspace::CommandContext;
 
 /// The task tables every hint names, workspace-relative.
 pub const TABLES: [&str; 2] = ["tasks/tasks.csv", "tasks/habits.csv"];
 
-/// Hints the task tables to `context`'s runner when the workspace is on
-/// protocol 2, then returns the command's `result` unchanged.
+/// Hints the task tables to `context`'s runner when the workspace syncs
+/// through the v2 engine (protocol 2, switched on), then returns the
+/// command's `result` unchanged.
 ///
 /// # Errors
 ///
 /// Exactly the command's own error, if it had one.
 pub fn after_command<T>(context: &CommandContext, result: Result<T>) -> Result<T> {
-    let protocol = Protocol::of(&SyncConfig::load(context));
-    after_command_with(protocol, result, |kind, args| {
+    after_command_with(&SyncConfig::load(context), result, |kind, args| {
         crate::sync::v2::client::submit(&context.workspace, kind, args)
     })
 }
 
 fn after_command_with<T>(
-    protocol: Protocol,
+    sync: &SyncConfig,
     result: Result<T>,
     submit: impl FnOnce(RequestKind, &RequestArgs) -> Result<RequestId>,
 ) -> Result<T> {
-    if protocol != Protocol::V2 {
+    if !crate::sync::v2::engine_active(sync) {
         return result;
     }
     match submit(RequestKind::Publish, &request_args()) {
@@ -70,11 +69,20 @@ mod tests {
 
     use super::*;
 
+    fn v2() -> SyncConfig {
+        SyncConfig {
+            enabled: true,
+            b2_bucket: "fixture".to_owned(),
+            protocol: Some(2),
+            ..SyncConfig::default()
+        }
+    }
+
     #[test]
     fn the_hint_names_both_tables() {
         let seen = RefCell::new(Vec::new());
 
-        let result = after_command_with(Protocol::V2, Ok(()), |kind, args| {
+        let result = after_command_with(&v2(), Ok(()), |kind, args| {
             seen.borrow_mut().push((kind, args.paths.clone()));
             Ok(RequestId(1))
         });
@@ -93,9 +101,9 @@ mod tests {
             anyhow::bail!("the ledger is locked")
         };
 
-        let succeeded = after_command_with(Protocol::V2, Ok(7), failing);
+        let succeeded = after_command_with(&v2(), Ok(7), failing);
         let failed: Result<u8> =
-            after_command_with(Protocol::V2, Err(anyhow::anyhow!("no such task")), failing);
+            after_command_with(&v2(), Err(anyhow::anyhow!("no such task")), failing);
 
         assert_eq!(succeeded.expect("the command's success"), 7);
         assert_eq!(
@@ -109,7 +117,7 @@ mod tests {
         let hinted = RefCell::new(0);
 
         let result: Result<()> = after_command_with(
-            Protocol::V2,
+            &v2(),
             Err(anyhow::anyhow!("partly removed")),
             |_, _| {
                 *hinted.borrow_mut() += 1;
@@ -123,8 +131,25 @@ mod tests {
 
     #[test]
     fn a_legacy_workspace_is_not_hinted() {
-        let result = after_command_with(Protocol::Legacy, Ok(()), |_, _| -> Result<RequestId> {
+        let legacy = SyncConfig {
+            protocol: None,
+            ..v2()
+        };
+        let result = after_command_with(&legacy, Ok(()), |_, _| -> Result<RequestId> {
             panic!("a legacy workspace relies on its watcher")
+        });
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_switched_off_protocol_2_workspace_is_not_hinted() {
+        let off = SyncConfig {
+            enabled: false,
+            ..v2()
+        };
+        let result = after_command_with(&off, Ok(()), |_, _| -> Result<RequestId> {
+            panic!("no runner serves a workspace whose sync is off")
         });
 
         assert!(result.is_ok());

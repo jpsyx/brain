@@ -6,7 +6,8 @@
 //!
 //! [`Protocol`] routes each surface: a workspace whose `sync` block says
 //! `"protocol": 2` syncs through this module, every other one through the
-//! legacy engine.
+//! legacy engine. [`engine_active`] adds `enabled`: a switched-off protocol
+//! 2 block starts no runner.
 
 pub mod binding;
 pub mod client;
@@ -48,6 +49,17 @@ impl Protocol {
     }
 }
 
+/// True when `config` runs the v2 engine: switched on, configured, protocol 2.
+///
+/// Every surface that starts
+/// a runner, records a request or binds the TUI asks this; a switched-off
+/// block keeps its binding but syncs nothing. [`Protocol::of`] alone still
+/// routes the read-only and downgrade paths.
+#[must_use]
+pub fn engine_active(config: &SyncConfig) -> bool {
+    config.is_configured() && Protocol::of(config) == Protocol::V2
+}
+
 /// The `sync` block of `workspace`'s record in `store`; the default (sync
 /// off) when the record or the block is missing or unreadable.
 #[must_use]
@@ -79,6 +91,20 @@ mod tests {
         assert_eq!(Protocol::of(&block(r#"{"protocol":1}"#)), Protocol::Legacy);
         assert_eq!(Protocol::of(&block(r#"{"protocol":3}"#)), Protocol::Legacy);
         assert_eq!(Protocol::of(&block(r#"{"protocol":2}"#)), Protocol::V2);
+    }
+
+    #[test]
+    fn the_engine_runs_only_for_a_switched_on_protocol_2_block() {
+        let on = r#"{"enabled":true,"b2_bucket":"b","protocol":2}"#;
+        assert!(engine_active(&block(on)));
+        assert!(!engine_active(&block(
+            r#"{"enabled":false,"b2_bucket":"b","protocol":2}"#
+        )));
+        assert!(!engine_active(&block(r#"{"enabled":false,"protocol":2}"#)));
+        assert!(!engine_active(&block(r#"{"enabled":true,"protocol":2}"#)));
+        assert!(!engine_active(&block(
+            r#"{"enabled":true,"b2_bucket":"b","protocol":1}"#
+        )));
     }
 
     #[test]

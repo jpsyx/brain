@@ -7,7 +7,8 @@ use crate::workspace::{
 };
 
 use crate::tui::runtime::builder::{
-    acquire_singleton_then_refresh, load_startup_config, periodic_pull_enabled, startup_sync_plan,
+    acquire_singleton_then_refresh, binds_sync_engine, load_startup_config, periodic_pull_enabled,
+    startup_sync_plan,
 };
 use crate::tui::runtime::terminal::restore_after_event_loop;
 
@@ -72,6 +73,19 @@ fn an_unsynced_workspace_still_checks_immediately() {
     assert!(plan.check_now);
     assert!(!plan.launch_sync);
     assert!(!plan.arm_refresh);
+}
+
+#[test]
+fn a_switched_off_protocol_2_block_does_not_bind_the_sync_engine() {
+    let block = |enabled| crate::sync::config::SyncConfig {
+        enabled,
+        b2_bucket: "fixture".to_owned(),
+        protocol: Some(2),
+        ..crate::sync::config::SyncConfig::default()
+    };
+
+    assert!(binds_sync_engine(&block(true)));
+    assert!(!binds_sync_engine(&block(false)));
 }
 
 #[test]
