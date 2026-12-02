@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.112.31"
+version = "0.112.32"
 dependencies = [
  "anyhow",
  "base64",

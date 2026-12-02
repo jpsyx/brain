@@ -99,3 +99,82 @@ fn a_failed_placement_places_nothing() {
     assert!(ledger.placed_segments().unwrap().is_empty());
     assert_eq!(ledger.next_seq().unwrap(), 1);
 }
+
+fn pragma(ledger: &crate::ledger::Ledger, name: &str) -> i64 {
+    ledger
+        .conn
+        .pragma_query_value(None, name, |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_durable_commit_runs_with_full_sync_and_full_fsync_then_restores_normal() {
+    let (_dir, mut ledger) = fresh();
+    let seen = ledger
+        .durably(|tx| {
+            let level: i64 = tx.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+            let full: i64 = tx.pragma_query_value(None, "fullfsync", |row| row.get(0))?;
+            Ok((level, full))
+        })
+        .unwrap();
+    assert_eq!(seen, (2, 1), "FULL, with F_FULLFSYNC");
+    assert_eq!(pragma(&ledger, "synchronous"), 1, "back to NORMAL");
+    assert_eq!(pragma(&ledger, "fullfsync"), 0);
+    assert_eq!(ledger.durable_commits(), 1);
+}
+
+/// A placement names a segment that is uploaded right after, and an apply
+/// row precedes a swap on disk: neither commit may be lost to a power cut
+/// once its effect may have happened (final review I3).
+#[test]
+fn placing_and_journaling_an_install_commit_durably() {
+    let (dir, mut ledger) = fresh();
+    let revision = local(&ledger, &file("a.md"), text("a"), 10);
+    assert!(ledger.record_local(&revision).unwrap());
+
+    ledger
+        .place(&[Placement {
+            segment: "s1".to_owned(),
+            revisions: vec![(revision.id, 1)],
+        }])
+        .unwrap();
+    assert_eq!(ledger.durable_commits(), 1, "the placement");
+
+    ledger
+        .begin_apply(&crate::ledger::Apply {
+            path: crate::model::RelPath::new("a.md").unwrap(),
+            rev: revision.id,
+            install: dir.path().join("staging/install/a"),
+            inode: 7,
+            state: crate::ledger::ApplyState::Prepared,
+            started: 10,
+            prior: None,
+        })
+        .unwrap();
+    assert_eq!(ledger.durable_commits(), 2, "the apply row");
+    assert_eq!(pragma(&ledger, "synchronous"), 1);
+}
+
+#[test]
+fn a_group_of_apply_rows_is_one_durable_commit_with_a_result_each() {
+    let (dir, mut ledger) = fresh();
+    let revision = local(&ledger, &file("a.md"), text("a"), 10);
+    assert!(ledger.record_local(&revision).unwrap());
+    let row = |path: &str, name: &str| crate::ledger::Apply {
+        path: crate::model::RelPath::new(path).unwrap(),
+        rev: revision.id,
+        install: dir.path().join("staging/install").join(name),
+        inode: 7,
+        state: crate::ledger::ApplyState::Prepared,
+        started: 10,
+        prior: None,
+    };
+    let (first, again, other) = (row("a.md", "1"), row("a.md", "2"), row("b.md", "3"));
+
+    let results = ledger.begin_applies(&[&first, &again, &other]).unwrap();
+
+    assert_eq!(ledger.durable_commits(), 1);
+    let ok: Vec<bool> = results.iter().map(Result::is_ok).collect();
+    assert_eq!(ok, [true, false, true], "the second row of a.md is refused");
+    assert_eq!(ledger.applies().unwrap().len(), 2);
+}

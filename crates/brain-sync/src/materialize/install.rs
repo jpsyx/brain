@@ -81,8 +81,16 @@ pub(super) fn install(
 
     // Step 4: the journal rows, committed before anything moves.
     let mut journaled = Vec::new();
-    for ready in prepared {
-        match ctx.ledger.begin_apply(&ready.apply) {
+    let rows: Vec<&Apply> = prepared.iter().map(|ready| &ready.apply).collect();
+    let results = match ctx.ledger.begin_applies(&rows) {
+        Ok(results) => results,
+        Err(error) => prepared
+            .iter()
+            .map(|_| Err(anyhow!("{error:#}")))
+            .collect(),
+    };
+    for (ready, result) in prepared.into_iter().zip(results) {
+        match result {
             Ok(()) => journaled.push(ready),
             Err(error) => {
                 if ready.apply.state == ApplyState::Prepared {

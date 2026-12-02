@@ -1,7 +1,7 @@
 //! What the publish pump records: placements, this stream's segments, and
 //! which blobs the remote holds.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::sql::{signed, unsigned};
 use super::{Ledger, read_meta, set_meta};
@@ -31,28 +31,13 @@ impl Ledger {
     }
 
     /// Places outbox revisions in the given segments at the given sequences
-    /// and moves `next_seq` past them, in one transaction. The sequences must
-    /// run from `next_seq` without a gap, so none is skipped or reused.
+    /// and moves `next_seq` past them, in one durable transaction. The
+    /// sequences must run from `next_seq` without a gap, so none is skipped or
+    /// reused. Durable because the segment is uploaded right after: a
+    /// placement a power cut undid would place the same sequences again
+    /// under another name.
     pub fn place(&mut self, placements: &[Placement]) -> anyhow::Result<()> {
-        let tx = self.write()?;
-        let mut next: u64 = read_meta(&tx, "next_seq")?;
-        for placement in placements {
-            for (rev, seq) in &placement.revisions {
-                anyhow::ensure!(
-                    *seq == next,
-                    "revision {rev} would be placed at sequence {seq}, not {next}"
-                );
-                let changed = tx.execute(
-                    "UPDATE outbox SET seq = ?1, segment = ?2 WHERE rev = ?3 AND seq IS NULL",
-                    params![signed(*seq)?, placement.segment, rev],
-                )?;
-                anyhow::ensure!(changed == 1, "revision {rev} is not an unplaced outbox row");
-                next += 1;
-            }
-        }
-        set_meta(&tx, "next_seq", &next.to_string())?;
-        tx.commit()?;
-        Ok(())
+        self.durably(|tx| place_in(tx, placements))
     }
 
     /// The segments outbox revisions are placed in, by first sequence.
@@ -153,4 +138,25 @@ impl Ledger {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// [`Ledger::place`] inside its transaction.
+fn place_in(tx: &Transaction<'_>, placements: &[Placement]) -> anyhow::Result<()> {
+    let mut next: u64 = read_meta(tx, "next_seq")?;
+    for placement in placements {
+        for (rev, seq) in &placement.revisions {
+            anyhow::ensure!(
+                *seq == next,
+                "revision {rev} would be placed at sequence {seq}, not {next}"
+            );
+            let changed = tx.execute(
+                "UPDATE outbox SET seq = ?1, segment = ?2 WHERE rev = ?3 AND seq IS NULL",
+                params![signed(*seq)?, placement.segment, rev],
+            )?;
+            anyhow::ensure!(changed == 1, "revision {rev} is not an unplaced outbox row");
+            next += 1;
+        }
+    }
+    set_meta(tx, "next_seq", &next.to_string())?;
+    Ok(())
 }

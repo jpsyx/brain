@@ -85,7 +85,8 @@ fn replace(
     // After a swap the temporary name holds the file it displaced or ours;
     // after a move it is gone.
     let _ = fs::remove_file(&temp);
-    result
+    result?;
+    flush_folder(parent)
 }
 
 /// Removes `path` only while it holds `read`.
@@ -103,7 +104,8 @@ pub fn remove_if_unchanged(path: &Path, read: &[u8]) -> Result<(), TableError> {
             if fs::read(path)? != read {
                 return Err(TableError::Busy);
             }
-            return Ok(fs::remove_file(path)?);
+            fs::remove_file(path)?;
+            return flush_folder(parent(path)?);
         }
         Err(errno) => return Err(TableError::Io(errno.into())),
     }
@@ -113,7 +115,7 @@ pub fn remove_if_unchanged(path: &Path, read: &[u8]) -> Result<(), TableError> {
         .is_ok_and(|displaced| displaced == read)
     {
         fs::remove_file(&aside)?;
-        return Ok(());
+        return flush_folder(parent(path)?);
     }
     // A save landed after the read: put it back. Something saved at the path
     // since is newer still and stays.
@@ -172,6 +174,27 @@ fn swap_in(temp: &Path, path: &Path, read: &[u8], ours: u64) -> Result<(), Table
     Err(TableError::Busy)
 }
 
+/// Sends `folder`'s entries to the drive, so the rename or removal just
+/// made survives a power cut (final review I3). The file's own bytes were
+/// synced before the rename.
+fn flush_folder(folder: &Path) -> Result<(), TableError> {
+    File::open(folder)?.sync_all()?;
+    #[cfg(test)]
+    FLUSHED.with(|flushed| flushed.borrow_mut().push(folder.to_path_buf()));
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLUSHED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The folders flushed on this thread since the last call.
+#[cfg(test)]
+fn take_flushed() -> Vec<PathBuf> {
+    FLUSHED.with(|flushed| std::mem::take(&mut *flushed.borrow_mut()))
+}
+
 /// True when the filesystem cannot make this move atomically.
 fn unsupported(errno: Errno) -> bool {
     matches!(
@@ -206,6 +229,24 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn every_replacement_flushes_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        let path = folder.join("t.txt");
+        take_flushed();
+
+        replace_if_unchanged(&path, None, b"new").unwrap();
+        assert_eq!(take_flushed(), vec![folder.clone()], "a new file");
+        replace_if_unchanged(&path, Some(b"new"), b"newer").unwrap();
+        assert_eq!(take_flushed(), vec![folder.clone()], "a swap");
+        remove_if_unchanged(&path, b"newer").unwrap();
+        assert_eq!(take_flushed(), vec![folder], "a removal");
+        let busy = replace_if_unchanged(&path, Some(b"gone"), b"x");
+        assert!(matches!(busy, Err(TableError::Busy)), "{busy:?}");
+        assert!(take_flushed().is_empty(), "nothing changed");
     }
 
     #[test]

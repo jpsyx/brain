@@ -59,6 +59,8 @@ pub struct Ledger {
     workspace: WorkspaceId,
     replica: ReplicaId,
     stream: StreamId,
+    /// How many [`Ledger::durably`] commits this connection made.
+    durable_commits: u64,
 }
 
 impl Ledger {
@@ -77,6 +79,7 @@ impl Ledger {
             workspace,
             replica,
             stream,
+            durable_commits: 0,
         })
     }
 
@@ -105,6 +108,7 @@ impl Ledger {
             workspace,
             replica,
             stream,
+            durable_commits: 0,
         }))
     }
 
@@ -142,6 +146,46 @@ impl Ledger {
     fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
         self.conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
+    }
+
+    /// Runs `work` in one write transaction whose commit is on the drive
+    /// when this returns.
+    ///
+    /// The ledger runs `synchronous = NORMAL`, so a power cut can undo its
+    /// last commits. That is harmless for a commit whose effects are redone
+    /// from the ledger, and not for one followed by an effect outside it: a
+    /// placement names a segment uploaded right after, and an apply row
+    /// precedes a swap on disk (final review I3). Those commits go through
+    /// here: `synchronous = FULL` with `fullfsync`, so the WAL is flushed
+    /// with `F_FULLFSYNC` on macOS, and back to `NORMAL` after.
+    fn durably<T>(
+        &mut self,
+        work: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        self.conn.pragma_update(None, "fullfsync", true)?;
+        let result = self
+            .write()
+            .map_err(anyhow::Error::from)
+            .and_then(|tx| {
+                let value = work(&tx)?;
+                tx.commit()?;
+                Ok(value)
+            });
+        let restored = self
+            .conn
+            .pragma_update(None, "fullfsync", false)
+            .and_then(|()| self.conn.pragma_update(None, "synchronous", "NORMAL"));
+        let value = result?;
+        restored?;
+        self.durable_commits += 1;
+        Ok(value)
+    }
+
+    /// How many durable commits this connection made.
+    #[must_use]
+    pub const fn durable_commits(&self) -> u64 {
+        self.durable_commits
     }
 }
 

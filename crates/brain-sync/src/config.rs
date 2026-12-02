@@ -68,6 +68,11 @@ pub(crate) struct Paths {
     pub install: PathBuf,
     /// `<staging_dir>/displaced/`: files a deletion moved aside (M2).
     pub displaced: PathBuf,
+    /// `<staging_dir>/quarantine/`: files the open-time sweep found in the
+    /// install and displaced folders with no apply row naming them. Kept,
+    /// never deleted: a lost row may have named a displaced file the user
+    /// saved (final review I3). Made when first needed.
+    pub quarantine: PathBuf,
     /// The tables a join merges against ([`EngineConfig::join_base`]).
     pub join_base: Option<PathBuf>,
 }
@@ -82,6 +87,7 @@ impl Paths {
             scratch: config.staging_dir.join("incoming"),
             install: config.staging_dir.join("install"),
             displaced: config.staging_dir.join("displaced"),
+            quarantine: config.staging_dir.join("quarantine"),
             join_base: config.join_base.clone(),
         }
     }

@@ -300,7 +300,9 @@ impl StreamWork {
 }
 
 /// The segments that run without a gap from `cursor + 1` to `last_seq`, or
-/// `None` when `segments` do not reach.
+/// `None` when `segments` do not reach or two of them overlap past the
+/// cursor. An overlap means two placements of one sequence; neither is
+/// chosen silently (final review I3).
 fn cover(
     mut segments: Vec<(u64, u64, String)>,
     cursor: u64,
@@ -311,6 +313,9 @@ fn cover(
     let mut out = Vec::new();
     for (first, last, key) in segments {
         if last < next {
+            if last > cursor {
+                return None;
+            }
             continue;
         }
         if first != next {
@@ -393,6 +398,18 @@ mod tests {
         let picked = cover(all.clone(), 3, 7).unwrap();
         assert_eq!(picked, vec![seg(4, 6), seg(7, 7)]);
         assert_eq!(cover(all, 0, 7).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cover_refuses_two_segments_over_the_same_sequences() {
+        let other = |first: u64, last: u64| (first, last, format!("{first}-{last}-other"));
+        assert_eq!(cover(vec![seg(1, 3), other(1, 3), seg(4, 4)], 0, 4), None);
+        assert_eq!(cover(vec![seg(1, 3), other(2, 3), seg(4, 4)], 0, 4), None);
+        assert_eq!(
+            cover(vec![seg(1, 3), other(1, 3), seg(4, 4)], 3, 4),
+            Some(vec![seg(4, 4)]),
+            "segments already read do not matter"
+        );
     }
 
     #[test]

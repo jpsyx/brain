@@ -3,7 +3,8 @@
 //! engine opens, and at the start of a step that finds rows a failed step
 //! left, before capture looks at their paths.
 //! At open, files in the install and displaced directories that no row
-//! names are leftovers and are removed.
+//! names are moved to the quarantine folder, never deleted: one may be a
+//! displaced file whose row a power cut took (final review I3).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,7 +18,6 @@ use crate::capture::lstat;
 use crate::engine::Ctx;
 use crate::ledger::{Apply, ApplyState, Entry, PendingKind};
 use crate::model::{RelPath, Value};
-use crate::publish::remove_if_present;
 use crate::testing::Crashed;
 
 /// Recovers every journal row, then every journaled document write. A row
@@ -51,8 +51,8 @@ fn install_rows(ctx: &mut Ctx<'_>) -> anyhow::Result<Vec<RelPath>> {
     Ok(finished)
 }
 
-/// Removes the files in the install and displaced directories that no
-/// journal row names.
+/// Moves the files in the install and displaced directories that no
+/// journal row names to the quarantine folder, as `<ms>-<name>`.
 pub(crate) fn sweep(ctx: &Ctx<'_>) -> anyhow::Result<()> {
     let kept: BTreeSet<PathBuf> = ctx
         .ledger
@@ -64,11 +64,20 @@ pub(crate) fn sweep(ctx: &Ctx<'_>) -> anyhow::Result<()> {
         for entry in fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))? {
             let entry = entry?;
             if entry.file_type()?.is_file() && !kept.contains(&entry.path()) {
-                remove_if_present(&entry.path())?;
+                quarantine(ctx, &entry.path())?;
             }
         }
     }
     Ok(())
+}
+
+fn quarantine(ctx: &Ctx<'_>, file: &Path) -> anyhow::Result<()> {
+    let dir = &ctx.paths.quarantine;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let name = file.file_name().context("a staging file has no name")?;
+    let kept = dir.join(format!("{}-{}", ctx.clock.now_ms(), name.to_string_lossy()));
+    fs::rename(file, &kept)
+        .with_context(|| format!("keeping {} as {}", file.display(), kept.display()))
 }
 
 /// Finishes or undoes one row; true when it finished the install.

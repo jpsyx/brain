@@ -60,34 +60,26 @@ pub struct Apply {
 }
 
 impl Ledger {
-    /// Journals a replacement before its swap. A row already there for the
-    /// path is an error: it must be recovered first.
+    /// Journals one replacement before its swap: [`Ledger::begin_applies`]
+    /// of one.
     pub fn begin_apply(&mut self, apply: &Apply) -> anyhow::Result<()> {
-        let install = apply
-            .install
-            .to_str()
-            .context("the install path is not UTF-8")?;
-        let prior = apply.prior.as_ref();
-        self.conn
-            .execute(
-                "INSERT INTO applies (path, rev, install, inode, state, started,
-                   prior_size, prior_mtime_ns, prior_inode, prior_sha256)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    apply.path.as_str(),
-                    apply.rev,
-                    install,
-                    signed(apply.inode)?,
-                    apply.state.as_str(),
-                    apply.started,
-                    prior.map(|entry| signed(entry.size)).transpose()?,
-                    prior.map(|entry| entry.mtime_ns),
-                    prior.map(|entry| signed(entry.inode)).transpose()?,
-                    prior.map(|entry| entry.sha256),
-                ],
-            )
-            .with_context(|| format!("journaling the install of {}", apply.path))?;
-        Ok(())
+        self.begin_applies(&[apply])?
+            .pop()
+            .context("journaling one replacement gave no result")?
+    }
+
+    /// Journals a group of replacements before their swaps, in one durable
+    /// transaction: a row a power cut undid after its swap reached the disk
+    /// would leave the displaced file unnamed (final review I3), and one
+    /// flush for the group costs what one install flush costs. Each row gets
+    /// its own result, in order: a row already there for a path is that
+    /// row's error (it must be recovered first) and the others still go in.
+    ///
+    /// # Errors
+    ///
+    /// When the transaction itself fails; then no row went in.
+    pub fn begin_applies(&mut self, applies: &[&Apply]) -> anyhow::Result<Vec<anyhow::Result<()>>> {
+        self.durably(|tx| Ok(applies.iter().map(|apply| insert_apply(tx, apply)).collect()))
     }
 
     /// Every journaled replacement, by path.
@@ -187,4 +179,33 @@ impl Ledger {
         row.map(|(value, mtime)| Ok((parse_value(&value)?, mtime)))
             .transpose()
     }
+}
+
+/// One `applies` row. A failed insert undoes only itself, so the rest of a
+/// group's transaction stands.
+fn insert_apply(tx: &rusqlite::Transaction<'_>, apply: &Apply) -> anyhow::Result<()> {
+    let install = apply
+        .install
+        .to_str()
+        .context("the install path is not UTF-8")?;
+    let prior = apply.prior.as_ref();
+    tx.execute(
+        "INSERT INTO applies (path, rev, install, inode, state, started,
+           prior_size, prior_mtime_ns, prior_inode, prior_sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            apply.path.as_str(),
+            apply.rev,
+            install,
+            signed(apply.inode)?,
+            apply.state.as_str(),
+            apply.started,
+            prior.map(|entry| signed(entry.size)).transpose()?,
+            prior.map(|entry| entry.mtime_ns),
+            prior.map(|entry| signed(entry.inode)).transpose()?,
+            prior.map(|entry| entry.sha256),
+        ],
+    )
+    .with_context(|| format!("journaling the install of {}", apply.path))?;
+    Ok(())
 }
