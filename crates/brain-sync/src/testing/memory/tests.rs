@@ -285,3 +285,30 @@ fn run_jobs_finishes_unpolled_jobs_but_not_held_or_cancelled_ones() {
     assert_eq!(remote.keys(), vec!["heads/a.json".to_owned()]);
     assert!(matches!(remote.job(held), Ok(JobState::Running { .. })));
 }
+
+#[test]
+fn a_delayed_stop_lets_the_job_go_on_until_end_stops() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let remote = MemoryRemote::new();
+    remote.delay_stops(true);
+    remote.hold("heads/");
+    let src = staged(scratch.path(), "late");
+    let start = |key: &str| {
+        remote
+            .start_put(&src, key, PutMode::Overwrite)
+            .expect("put")
+    };
+    let ended = start("heads/a.json");
+    let landed = start("heads/b.json");
+    assert_eq!(remote.cancel(ended), Ok(()));
+    assert_eq!(remote.cancel(landed), Ok(()));
+    assert!(matches!(remote.job(ended), Ok(JobState::Running { .. })));
+    remote.release("heads/");
+    assert_eq!(remote.job(landed), Ok(JobState::Done), "it may still land");
+    remote.end_stops();
+    assert_eq!(
+        remote.job(ended),
+        Ok(JobState::Failed("cancelled".to_owned()))
+    );
+    assert_eq!(remote.keys(), vec!["heads/b.json".to_owned()]);
+}

@@ -102,6 +102,18 @@ impl MemoryRemote {
         self.lock().failing_cancels = n;
     }
 
+    /// While `delay` is set, `cancel` succeeds but only asks, as rclone's
+    /// `job/stop` does: the job goes on, held or not, until [`Self::end_stops`].
+    pub fn delay_stops(&self, delay: bool) {
+        self.lock().delayed_stops = delay;
+    }
+
+    /// Every job told to stop that has not ended ends now, `Failed`, writing
+    /// nothing.
+    pub fn end_stops(&self) {
+        self.lock().end_stops();
+    }
+
     /// Runs every job that has not ended and no hold covers, as a daemon
     /// runs its jobs whether anyone polls them or not. Counts no call and
     /// consumes no injected failure.
@@ -289,21 +301,7 @@ impl Remote for MemoryRemote {
     }
 
     fn cancel(&self, id: JobId) -> Result<(), RemoteError> {
-        let mut store = self.call()?;
-        if store.failing_cancels > 0 {
-            store.failing_cancels -= 1;
-            return Err(RemoteError::Unavailable(
-                "injected cancel failure".to_owned(),
-            ));
-        }
-        store
-            .jobs
-            .get_mut(&id.0)
-            .ok_or_else(|| RemoteError::NotFound(format!("job {}", id.0)))?
-            .end
-            .get_or_insert_with(|| Ok(JobState::Failed("cancelled".to_owned())));
-        drop(store);
-        Ok(())
+        self.call()?.cancel(id)
     }
 
     fn generation(&self) -> Result<String, RemoteError> {

@@ -13,10 +13,10 @@
 //! tried again: 1 s, then doubling to at most 60 s, per object, on the
 //! engine's clock.
 //!
-//! A job leaves its slot only once it is known to have ended: a poll the
-//! remote could not answer is asked again later, and a job whose poll failed
-//! otherwise is stopped first, so it can never land after the work that
-//! replaces it (final review B8).
+//! A job leaves its slot only once a poll shows it ended: a poll the remote
+//! could not answer is asked again later, and a job whose poll failed
+//! otherwise is told to stop and polled until it ends, so it can never land
+//! after the work that replaces it (final review B8).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -64,7 +64,7 @@ pub(crate) enum Poll {
     Running,
     Done,
     /// The job failed, or its poll did and the job was told to stop. Start
-    /// the work again: the slot is free once the stop is confirmed.
+    /// the work again: the slot is free once the job has ended.
     Failed(anyhow::Error),
     /// The job is no longer tracked (the remote lost its jobs, or the engine
     /// shut down). Start the work again.
@@ -81,9 +81,19 @@ struct Running {
     interval: Duration,
     /// The remote's generation when the job started.
     generation: String,
-    /// The job's poll failed and no stop was confirmed yet: no pump polls
-    /// it, and it keeps its slot until a stop is.
-    stopping: bool,
+    /// Set once the job's poll failed: no pump polls it, and it keeps its
+    /// slot until a poll shows it ended.
+    stopping: Option<Stopping>,
+}
+
+/// How far the stop of a job whose poll failed has gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stopping {
+    /// The remote has not taken the stop yet: ask again.
+    Unsent,
+    /// The remote took it. rclone ends the job only when it notices, and
+    /// the upload may land meanwhile: poll until it ends.
+    Sent,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,7 +205,7 @@ impl Transfers {
                 next_poll: Instant::now(),
                 interval: Duration::ZERO,
                 generation,
-                stopping: false,
+                stopping: None,
             },
         );
         Ok(Some(job))
@@ -203,7 +213,8 @@ impl Transfers {
 
     /// Polls `job` when it is due. A finished or failed job leaves its slot.
     /// A poll the remote could not answer is asked again later; a job whose
-    /// poll failed otherwise leaves its slot once it is stopped.
+    /// poll failed otherwise is told to stop and leaves its slot once it has
+    /// ended.
     pub fn poll(&mut self, remote: &dyn Remote, job: JobId) -> Poll {
         let Some(slot) = self.slot_of(job) else {
             return Poll::Lost;
@@ -252,14 +263,17 @@ impl Transfers {
         }
     }
 
-    /// Asks the remote again to stop each job whose stop was not confirmed,
-    /// when it is due. Never the step's error: the failed poll was.
+    /// Moves on the stop of each job whose poll failed, when it is due: asks
+    /// again for a stop the remote has not taken, or polls a job told to stop
+    /// until it ends. Never the step's error: the failed poll was.
     pub fn stop_failed(&mut self, remote: &dyn Remote) {
         let now = Instant::now();
         let due: Vec<Slot> = self
             .running
             .iter()
-            .filter(|(_, running)| running.stopping && (self.unpaced || now >= running.next_poll))
+            .filter(|(_, running)| {
+                running.stopping.is_some() && (self.unpaced || now >= running.next_poll)
+            })
             .map(|(slot, _)| *slot)
             .collect();
         for slot in due {
@@ -267,20 +281,38 @@ impl Transfers {
         }
     }
 
-    /// Asks the remote to stop the job in `slot`. Its slot is free once the
-    /// remote confirms, or does not know the job; until then it is held.
+    /// Tells the job in `slot` to stop, unless the remote took that already,
+    /// then polls it. Its slot is free once it has ended, or once the remote
+    /// does not know it; until then it is held.
     fn stop(&mut self, remote: &dyn Remote, slot: Slot, now: Instant) {
         let Some(running) = self.running.get_mut(&slot) else {
             return;
         };
-        match remote.cancel(running.job) {
-            Ok(()) | Err(RemoteError::NotFound(_)) => {
-                self.running.remove(&slot);
+        if running.stopping != Some(Stopping::Sent) {
+            match remote.cancel(running.job) {
+                Ok(()) => running.stopping = Some(Stopping::Sent),
+                Err(RemoteError::NotFound(_)) => {
+                    self.running.remove(&slot);
+                    return;
+                }
+                Err(_) => {
+                    running.stopping = Some(Stopping::Unsent);
+                    running.pace(slot, now);
+                    return;
+                }
             }
-            Err(_) => {
-                running.stopping = true;
-                running.pace(slot, now);
-            }
+        }
+        // A job that ends `Done` landed before its slot is free, so before
+        // the work that replaces it starts.
+        let ended = matches!(
+            remote.job(running.job),
+            Ok(JobState::Done | JobState::Failed(_))
+                | Err(RemoteError::Immutable(_) | RemoteError::NotFound(_))
+        );
+        if ended {
+            self.running.remove(&slot);
+        } else {
+            running.pace(slot, now);
         }
     }
 
@@ -354,7 +386,7 @@ impl Transfers {
     fn slot_of(&self, job: JobId) -> Option<Slot> {
         self.running
             .iter()
-            .find(|(_, running)| running.job == job && !running.stopping)
+            .find(|(_, running)| running.job == job && running.stopping.is_none())
             .map(|(slot, _)| *slot)
     }
 }
@@ -544,6 +576,53 @@ mod tests {
         assert!(matches!(transfers.poll(&remote, job), Poll::Running));
         remote.release("heads/");
         assert!(matches!(transfers.poll(&remote, job), Poll::Done));
+    }
+
+    #[test]
+    fn an_immutable_violation_frees_its_slot_without_a_stop() {
+        let remote = MemoryRemote::new();
+        let dir = tempfile::tempdir().expect("scratch");
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        fs::write(&old, "old").expect("write");
+        fs::write(&new, "new").expect("write");
+        let first = remote
+            .start_put(&old, "format.json", PutMode::Immutable)
+            .expect("put");
+        assert_eq!(remote.job(first), Ok(JobState::Done));
+        let mut transfers = Transfers::new(1024);
+        let job = transfers
+            .start(
+                &remote,
+                Slot::ControlUp,
+                "format.json".to_owned(),
+                None,
+                |remote| remote.start_put(&new, "format.json", PutMode::Immutable),
+            )
+            .expect("start")
+            .expect("a free slot");
+        remote.fail_cancels(u32::MAX);
+        assert!(matches!(transfers.poll(&remote, job), Poll::Failed(_)));
+        assert!(transfers.free(Slot::ControlUp), "the job ended");
+    }
+
+    #[test]
+    fn a_stop_of_a_job_the_remote_does_not_know_frees_its_slot() {
+        let remote = MemoryRemote::new();
+        remote.hold("heads/");
+        let mut transfers = Transfers::new(1024);
+        transfers.set_unpaced(true);
+        let job = put(&mut transfers, &remote, Slot::ControlUp).expect("a free slot");
+        remote.fail_polls("heads/", 1, RemoteError::Other("garbled".to_owned()));
+        remote.fail_cancels(1);
+        assert!(matches!(transfers.poll(&remote, job), Poll::Failed(_)));
+        assert!(
+            !transfers.free(Slot::ControlUp),
+            "the stop is not confirmed"
+        );
+        // The daemon forgot its jobs; this check does not read the generation.
+        remote.bump_generation();
+        transfers.stop_failed(&remote);
+        assert!(transfers.free(Slot::ControlUp));
     }
 
     #[test]

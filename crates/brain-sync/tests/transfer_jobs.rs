@@ -196,7 +196,57 @@ fn a_failed_poll_holds_the_slot_until_its_job_is_stopped() {
     remote.release("heads/");
     a.sync();
     assert_eq!(remote.counts().puts, puts + 1, "put again once stopped");
+    a.write("a2.md", "two\n", T0 + 1);
+    a.sync();
     remote.run_jobs();
+    assert_eq!(last_seq(&remote, s), 2, "the old head never lands");
+}
+
+/// Final review B8: rclone's `job/stop` only asks. A stopped job keeps its
+/// slot until a poll shows it ended.
+#[test]
+fn a_stopped_upload_keeps_its_slot_until_it_has_ended() {
+    let remote = MemoryRemote::new();
+    let mut a = held_head_upload(&remote);
+    let s = stream(&a);
+    let puts = remote.counts().puts;
+    remote.delay_stops(true);
+    remote.fail_polls("heads/", 1, garbled());
+    assert!(a.engine.step(&Work::all()).is_err(), "the head poll fails");
+    for _ in 0..5 {
+        step(&mut a);
+    }
+    assert_eq!(
+        remote.counts().puts,
+        puts,
+        "no second head while the first runs on"
+    );
+    remote.end_stops();
+    remote.release("heads/");
+    a.sync();
+    assert_eq!(remote.counts().puts, puts + 1, "put again once it ended");
+    a.write("a2.md", "two\n", T0 + 1);
+    a.sync();
+    remote.run_jobs();
+    assert_eq!(last_seq(&remote, s), 2);
+}
+
+#[test]
+fn a_new_generation_forgets_a_job_being_stopped() {
+    let remote = MemoryRemote::new();
+    let mut a = held_head_upload(&remote);
+    let s = stream(&a);
+    let puts = remote.counts().puts;
+    remote.fail_polls("heads/", 1, garbled());
+    remote.fail_cancels(u32::MAX);
+    assert!(a.engine.step(&Work::all()).is_err(), "the head poll fails");
+    step(&mut a);
+    assert_eq!(remote.counts().puts, puts, "the stop is not confirmed");
+    // A restarted daemon lost the job, and no stop is ever confirmed.
+    remote.bump_generation();
+    remote.release("heads/");
+    a.sync();
+    assert_eq!(remote.counts().puts, puts + 1);
     assert_eq!(last_seq(&remote, s), 1);
 }
 

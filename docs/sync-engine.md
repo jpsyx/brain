@@ -405,7 +405,7 @@ starts on one step and harvests on a later one, in the transfer slots (see
 finished jobs completed, then starts the next job when its slot is free. A
 failed control job (`format.json`, a head or a segment), or a poll that fails
 with an error other than `Unavailable`, is the step's error, and the work
-starts again on a later step once the job is known to have stopped. A poll the
+starts again on a later step once a poll shows the job ended. A poll the
 remote could not answer is asked again later, and the job keeps its slot (see
 "A failed poll" under "Transfers"). A failed blob job is not an error: its
 objects wait, then are tried again.
@@ -512,9 +512,9 @@ forgets every job started under another generation, so a job started just
 after a restart is kept. Each pump then starts what is still needed: a lost segment or head is put again
 with the same bytes, a lost blob is uploaded or downloaded again.
 
-**A failed poll** (final review B8). A job leaves its slot only once it is
-known to have ended, so the work that replaces it never overlaps it. Before,
-any failed poll freed the slot with the rclone job still running: an old head
+**A failed poll** (final review B8). A job leaves its slot only once a poll
+shows it ended, so the work that replaces it never overlaps it. Before, any
+failed poll freed the slot with the rclone job still running: an old head
 upload could then finish after the next one and put the head back to an older
 `last_seq`.
 
@@ -522,17 +522,20 @@ upload could then finish after the next one and put the head back to an older
 | --- | --- | --- | --- |
 | `Unavailable` (the daemon did not answer in time) | May still run | Kept; polled again at the slot's next interval | `Running` |
 | `Immutable` | Ended on the violation (contract 5.6) | Free | `Failed` |
-| Another error (`Other`, `NotFound`) | Unknown | Free once `cancel` (`job/stop`) succeeds or says the job is unknown; otherwise held while the engine asks again at the slot's next interval, at the start of each step, without failing the step | `Failed`, at once, as before |
+| Another error (`Other`, `NotFound`) | Unknown | Held. The engine tells the job to stop with `cancel` (`job/stop`), asking again while the remote does not take it. rclone's `job/stop` only asks: the job ends when rclone notices, and its upload may land meanwhile. So the engine then polls the job, and frees the slot once `job()` reports it ended (`Done`, `Failed`, including an unknown job, `Immutable` or `NotFound`), or once `cancel` says the daemon does not know it. Each try waits for the slot's next interval and runs at the start of a step, without failing it | `Failed`, at once, as before |
 
-No pump polls a job that is being stopped, and no step waits for a stop. A
+A job told to stop that ends `Done` landed before its slot was free, so
+before the work that replaces it started. No pump polls a job that is being
+stopped, and no step waits for a stop. A
 daemon that cannot be reached fails the generation read at the start of the
 step, so a held slot never hides an unreachable remote; a restarted daemon
 changes the generation, which forgets the job and frees its slot. Pumps
 already find a busy slot at times, so each one that saw `Failed` starts its
 work again once the slot is free: the publisher puts the head or segment
 again, and the other pumps retry as they do after a failed job. The in-memory
-remote models this with `fail_polls`, `fail_cancels` and `run_jobs` (a daemon
-finishes its jobs whether anyone polls them or not), in
+remote models this with `fail_polls`, `fail_cancels`, `delay_stops` and
+`end_stops` (a stop that only asks, as `job/stop` does), and `run_jobs` (a
+daemon finishes its jobs whether anyone polls them or not), in
 `tests/transfer_jobs.rs`.
 
 **Retries.** A failed blob job is not an error. Each of its objects waits 1 s

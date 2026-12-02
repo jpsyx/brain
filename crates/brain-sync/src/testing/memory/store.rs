@@ -26,6 +26,8 @@ pub(super) struct Store {
     pub(super) failing_polls: Vec<(String, RemoteError, u32)>,
     /// How many of the next `cancel` calls fail.
     pub(super) failing_cancels: u32,
+    /// `cancel` only asks: a job goes on until `end_stops`.
+    pub(super) delayed_stops: bool,
     /// Key prefixes whose next get delivers spoiled bytes, one per entry.
     pub(super) corrupting: Vec<String>,
     pub(super) counts: Counts,
@@ -53,6 +55,8 @@ pub(super) struct Job {
     pub(super) total: u64,
     pub(super) work: Work,
     pub(super) end: Option<Result<JobState, RemoteError>>,
+    /// Told to stop while stops are delayed: it ends at `end_stops`.
+    pub(super) stop_asked: bool,
 }
 
 /// What a job does when it runs. Uploads read their sources when they start.
@@ -115,9 +119,38 @@ impl Store {
                 total,
                 work,
                 end: None,
+                stop_asked: false,
             },
         );
         JobId(self.next_job)
+    }
+
+    /// Stops job `id`: at once, or, while stops are delayed, at `end_stops`.
+    pub(super) fn cancel(&mut self, id: JobId) -> Result<(), RemoteError> {
+        if self.failing_cancels > 0 {
+            self.failing_cancels -= 1;
+            return Err(RemoteError::Unavailable(
+                "injected cancel failure".to_owned(),
+            ));
+        }
+        let delayed = self.delayed_stops;
+        let job = self
+            .jobs
+            .get_mut(&id.0)
+            .ok_or_else(|| RemoteError::NotFound(format!("job {}", id.0)))?;
+        if delayed {
+            job.stop_asked = true;
+        } else {
+            job.end.get_or_insert_with(|| Ok(cancelled()));
+        }
+        Ok(())
+    }
+
+    /// Every job told to stop that has not ended ends now, writing nothing.
+    pub(super) fn end_stops(&mut self) {
+        for job in self.jobs.values_mut().filter(|job| job.stop_asked) {
+            job.end.get_or_insert_with(|| Ok(cancelled()));
+        }
     }
 
     /// The objects one level under `prefix`, by key.
@@ -271,6 +304,10 @@ impl Store {
             }
         }
     }
+}
+
+fn cancelled() -> JobState {
+    JobState::Failed("cancelled".to_owned())
 }
 
 pub(super) fn entry(key: &str, object: &Object) -> RemoteEntry {
