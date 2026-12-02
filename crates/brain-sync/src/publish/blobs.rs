@@ -63,7 +63,7 @@ pub(super) struct Uploads {
     small: Option<(JobId, Moving)>,
     large: Option<(JobId, Moving)>,
     /// Outbox blobs that are neither remote, nor staged, nor recoverable,
-    /// as the scan last found them.
+    /// as the scan last found them, less those the remote holds since.
     lost: BTreeSet<Digest>,
     /// The next blob to examine: an outbox `ord`, and how many of that
     /// revision's blobs were examined already.
@@ -96,7 +96,8 @@ impl Uploads {
 
     /// Records the blobs finished jobs made remote. A failed job's blobs wait
     /// before they are tried again, and a failed copy's blob is uploaded; a
-    /// lost job's are tried at once.
+    /// lost job's are tried at once. Then forgets every lost blob the remote
+    /// holds now, whatever put it there.
     pub fn harvest(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
         for large in [false, true] {
             let slot = if large {
@@ -129,7 +130,35 @@ impl Uploads {
                 self.wake();
             }
         }
+        self.forget_remote(ctx)
+    }
+
+    /// Drops from `lost` every blob the ledger knows remote: one a job just
+    /// finished, or one that got there another way while the scan rests and
+    /// would not look at it again, such as a download of the same content
+    /// or a repair (M7.6 B4). Costs one ledger read per lost blob.
+    fn forget_remote(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<()> {
+        let mut remote = Vec::new();
+        for digest in &self.lost {
+            if ctx.ledger.blob(*digest)?.is_some_and(|blob| blob.remote) {
+                remote.push(*digest);
+            }
+        }
+        for digest in remote {
+            self.set_lost(digest, false);
+        }
         Ok(())
+    }
+
+    /// Records whether `digest` is lost. Every change to `lost` goes through
+    /// here, so what must follow one (placement counts `deferred` from it)
+    /// has one place to hook.
+    fn set_lost(&mut self, digest: Digest, lost: bool) {
+        if lost {
+            self.lost.insert(digest);
+        } else {
+            self.lost.remove(&digest);
+        }
     }
 
     /// Starts the next small batch and the next large blob the scan finds,
@@ -184,7 +213,7 @@ impl Uploads {
                     continue;
                 }
                 if let Some(source) = ctx.genesis.source(ctx.ledger, digest, blob.len)? {
-                    self.lost.remove(&digest);
+                    self.set_lost(digest, false);
                     if ctx.transfers.is_large(blob.len) {
                         if want_large && large.is_none() {
                             large = Some((blob, Some(source)));
@@ -197,13 +226,13 @@ impl Uploads {
                     continue;
                 }
                 if !available(ctx, digest)? {
-                    self.lost.insert(digest);
+                    self.set_lost(digest, true);
                     continue;
                 }
                 if !ctx.genesis.clean(ctx.remote, digest) {
                     continue;
                 }
-                self.lost.remove(&digest);
+                self.set_lost(digest, false);
                 let key = layout::object(&digest);
                 if !ctx.transfers.may_start(&key, now) {
                     if let Some(at) = ctx.transfers.retry_at(&key) {

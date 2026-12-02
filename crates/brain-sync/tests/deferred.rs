@@ -4,13 +4,15 @@
 
 mod support;
 
+use std::fs;
+
 use brain_sync::ledger::PendingKind;
 use brain_sync::testing::MemoryRemote;
 use brain_sync::{Digest, Work, layout};
 use sha2::{Digest as _, Sha256};
 use support::forge::Forge;
 use support::recording::Recording;
-use support::replica::{Replica, T0, upload, wait_until, workspace};
+use support::replica::{LIVENESS, Replica, T0, upload, wait_until, workspace};
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
     Replica::new(Box::new(remote.clone()), workspace(1), hardware)
@@ -200,6 +202,41 @@ fn a_missing_object_row_clears_when_the_winner_needs_no_install() {
     b.sync();
     assert_eq!(b.tree(), a.tree());
     assert_eq!(rows(&b), Vec::new());
+}
+
+/// Captures without publishing, then deletes every staged blob.
+fn capture_then_lose_staged_blobs(a: &mut Replica) {
+    let work = Work {
+        publish: false,
+        ..Work::all()
+    };
+    a.engine.run_until_settled(&work, LIVENESS).unwrap();
+    let objects = a.dir.path().join("staging/objects");
+    fs::remove_dir_all(&objects).unwrap();
+    fs::create_dir_all(&objects).unwrap();
+}
+
+#[test]
+fn a_lost_blob_another_replica_publishes_stops_deferring() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    a.write("a.md", "one\n", T0);
+    capture_then_lose_staged_blobs(&mut a);
+    a.write("a.md", "two\n", T0 + 5);
+    assert_eq!(a.sync().deferred, 2);
+
+    // `a` downloads the lost content as `b`'s file: the remote holds it now.
+    b.write("b.md", "one\n", T0);
+    b.sync();
+    a.sync();
+    assert_eq!(a.read("b.md").as_deref(), Some("one\n"));
+
+    let report = a.sync();
+    assert_eq!(report.deferred, 0);
+    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+    b.sync();
+    assert_eq!(b.read("a.md").as_deref(), Some("two\n"));
 }
 
 #[test]

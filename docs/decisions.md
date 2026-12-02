@@ -7195,3 +7195,15 @@ A crypt remote has no hashes, so an immutable put of bytes already stored used t
 | Other immutable keys keep the read back on a remote without hashes | The format document's name is not its bytes' hash, and a segment's name holds only a 64-bit prefix of its hash, so the rule stays with the full-digest object keys. |
 
 Consequence: on a crypt remote, a stored object of the same size but different bytes is not caught at put time, and an immutable put could not replace it anyway. A reader checks each download against its digest before staging it, so such a copy is never installed.
+
+## A lost blob is forgotten as soon as the remote holds it
+
+The publish pump keeps the blobs it found lost (not remote, not staged, not recoverable) and placement counts their revisions as deferred. The set used to change only when the upload scan looked at a blob again, and a scan that has gone round without starting anything rests. A lost blob that reached the remote another way, such as a download of the same content from another Mac, then stayed lost: its revision was placed and published but still counted, so the outbox emptied with `deferred` above 0 and the pass never settled (M7.6 B4).
+
+| Choice | Why |
+| --- | --- |
+| Every pump's harvest drops from the set each blob the ledger knows remote, after recording its own finished jobs | It covers every route a blob can reach the remote by, with no route having to know about the set, and it runs even while the scan rests. |
+| It reads the ledger once per lost blob, each pump | The set is empty in normal operation and holds only blobs whose staged copy and workspace file are both gone, so the cost stays far below the placement it feeds. |
+| Every change to the set goes through one method | Whatever must follow a change (placement recounting `deferred`) has one place to hook. |
+
+Consequence: the pass after such a blob arrives places and publishes its revision and settles. The pass in which it arrives can still settle first, on the count of the last placement.
