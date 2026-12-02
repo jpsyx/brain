@@ -413,7 +413,7 @@ pub fn assert_budgets(plain: &ModeReport, crypt: &ModeReport) {
         // Owner-accepted exception (2026-12-01): three sequential B2 puts cost
         // up to about 1 s each on slow storage pods, so the 1.5 s design budget
         // is relaxed to 5 s here. The row still prints the measured value.
-        if report.small_edit_durable >= Duration::from_millis(5_000) {
+        if report.small_edit_durable >= Duration::from_secs(5) {
             misses.push(format!(
                 "{m}: small edit durable {} ms >= 5000 ms (accepted B2 exception; design budget 1500 ms)",
                 ms(report.small_edit_durable)
