@@ -1,20 +1,66 @@
-//! What `job/status` and `core/stats` replies mean as a `JobState`.
+//! Polling a job: its `job/status`, read as a stream, and its `core/stats`
+//! while it runs, and what those replies mean as a `JobState`.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::http::Failure;
-use super::rc::IMMUTABLE;
-use crate::remote::{JobState, RemoteError};
+use super::RcloneDaemon;
+use super::http::{self, Failure};
+use super::rc::{self, IMMUTABLE};
+use super::status::{self, Status};
+use crate::remote::{JobId, JobState, RemoteError};
 
-/// Whether `job/status` says the job has ended.
+impl RcloneDaemon {
+    /// rclone's own view of a job.
+    pub(super) fn rclone_job(&self, id: JobId) -> Result<JobState, RemoteError> {
+        let status = match self.job_status(id, None) {
+            Ok(status) => status,
+            Err(failure) if unknown(&failure) => {
+                return Ok(JobState::Failed("unknown job".to_owned()));
+            }
+            Err(failure) => return Err(rc::classify(failure)),
+        };
+        let progress = if status.finished {
+            None
+        } else {
+            Some(self.rc_raw("core/stats", &json!({"group": format!("job/{}", id.0)}))?)
+        };
+        state(&status, progress.as_ref())
+    }
+
+    /// A job's `job/status`, read as a stream so a finished listing's output
+    /// is never held. With `names`, the listed paths are handed to it.
+    pub(super) fn job_status(
+        &self,
+        id: JobId,
+        names: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<Status, Failure> {
+        http::post_streamed(
+            &self.socket,
+            "job/status",
+            &json!({"jobid": id.0}),
+            |body| {
+                status::read(body, names).map_err(|error| {
+                    let text = format!("job/status: {error}");
+                    if error.is_io() {
+                        Failure::Unreachable(text)
+                    } else {
+                        Failure::Malformed(text)
+                    }
+                })
+            },
+        )
+    }
+}
+
+/// Whether a `job/status` reply read whole says the job has ended.
 pub fn finished(status: &Value) -> bool {
     status.get("finished").and_then(Value::as_bool) == Some(true)
 }
 
 /// The state of a job from its `job/status` reply and, while it runs, its
 /// `core/stats` reply. An immutable violation is an error, on every poll.
-pub fn state(status: &Value, progress: Option<&Value>) -> Result<JobState, RemoteError> {
-    if !finished(status) {
+pub fn state(status: &Status, progress: Option<&Value>) -> Result<JobState, RemoteError> {
+    if !status.finished {
         let count = |name: &str| {
             progress
                 .and_then(|progress| progress.get(name))
@@ -25,15 +71,14 @@ pub fn state(status: &Value, progress: Option<&Value>) -> Result<JobState, Remot
             total: count("totalBytes").filter(|&total| total > 0),
         });
     }
-    if status.get("success").and_then(Value::as_bool) == Some(true) {
+    if status.success {
         return Ok(JobState::Done);
     }
-    let error = status
-        .get("error")
-        .and_then(Value::as_str)
-        .filter(|error| !error.is_empty())
-        .unwrap_or("the job failed")
-        .to_owned();
+    let error = if status.error.is_empty() {
+        "the job failed".to_owned()
+    } else {
+        status.error.clone()
+    };
     if error.contains(IMMUTABLE) {
         Err(RemoteError::Immutable(error))
     } else {
@@ -52,9 +97,17 @@ mod tests {
 
     use super::*;
 
+    fn ended(finished: bool, success: bool, error: &str) -> Status {
+        Status {
+            finished,
+            success,
+            error: error.to_owned(),
+        }
+    }
+
     #[test]
     fn a_running_job_reports_its_bytes() {
-        let status = json!({"finished": false, "success": false, "error": ""});
+        let status = ended(false, false, "");
         let progress = json!({"bytes": 10, "totalBytes": 40});
         assert_eq!(
             state(&status, Some(&progress)),
@@ -74,15 +127,17 @@ mod tests {
 
     #[test]
     fn a_finished_job_is_done_failed_or_immutable() {
-        let ended =
-            |success, error: &str| json!({"finished": true, "success": success, "error": error});
-        assert_eq!(state(&ended(true, ""), None), Ok(JobState::Done));
+        assert_eq!(state(&ended(true, true, ""), None), Ok(JobState::Done));
         assert_eq!(
-            state(&ended(false, "object not found"), None),
+            state(&ended(true, false, "object not found"), None),
             Ok(JobState::Failed("object not found".to_owned()))
         );
         assert_eq!(
-            state(&ended(false, "immutable file modified"), None),
+            state(&ended(true, false, ""), None),
+            Ok(JobState::Failed("the job failed".to_owned()))
+        );
+        assert_eq!(
+            state(&ended(true, false, "immutable file modified"), None),
             Err(RemoteError::Immutable("immutable file modified".to_owned()))
         );
     }

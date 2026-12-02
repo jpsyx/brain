@@ -175,7 +175,10 @@ fn remote_counts_tracks_remote_calls_and_downloads_not_local_queries() {
     };
     fs::create_dir_all(&spec.fs).expect("remote dir");
     let daemon = RcloneDaemon::start(spec).expect("start");
-    assert_eq!(daemon.remote_counts(), crate::remote::RemoteCounts::default());
+    assert_eq!(
+        daemon.remote_counts(),
+        crate::remote::RemoteCounts::default()
+    );
 
     let _ = daemon.generation().expect("generation");
     assert_eq!(

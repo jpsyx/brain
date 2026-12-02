@@ -34,6 +34,7 @@ pub fn check(remote: &dyn Remote, scratch: &Path) {
     missing_prefix_lists_empty(remote);
     overwrite_put_stats_and_reads_back(remote, &files, &head);
     list_is_one_level_of_one_prefix(remote, &files, &head);
+    listing_job_names_one_level_of_one_prefix(remote, &head);
     immutable_put_refuses_different_bytes(remote, &files);
     let names = put_objects_uploads_exactly_the_named_files(remote, &files);
     get_objects_downloads_the_named_objects_it_holds(remote, &files, &names);
@@ -86,6 +87,37 @@ fn list_is_one_level_of_one_prefix(remote: &dyn Remote, files: &Scratch, head: &
         .map(|entry| entry.key)
         .collect();
     assert_eq!(keys, vec![head.to_owned()], "check 3: list(\"heads\")");
+}
+
+/// 11. A listing job names what `list` lists: one level of one prefix, the
+///     keys of check 3's decoys left out. A missing prefix names nothing
+///     (M7.5).
+fn listing_job_names_one_level_of_one_prefix(remote: &dyn Remote, head: &str) {
+    assert_eq!(
+        listed_names(remote, "heads"),
+        vec![head.to_owned()],
+        "check 11: the names under heads/"
+    );
+    assert_eq!(
+        listed_names(remote, "no-such-prefix"),
+        Vec::<String>::new(),
+        "check 11: a missing prefix"
+    );
+}
+
+/// The names a listing job of `prefix` found, sorted.
+fn listed_names(remote: &dyn Remote, prefix: &str) -> Vec<String> {
+    let job = remote
+        .start_list_names(prefix)
+        .expect("check 11: start a listing");
+    let ended = finish(remote, Ok(job)).expect("check 11: the listing ends");
+    assert_eq!(ended, JobState::Done, "check 11: listing {prefix}");
+    let mut names = Vec::new();
+    remote
+        .listed_names(job, &mut |name| names.push(name.to_owned()))
+        .expect("check 11: read the listing");
+    names.sort();
+    names
 }
 
 /// 4. An `Immutable` put of a new key succeeds. The same bytes again succeed.

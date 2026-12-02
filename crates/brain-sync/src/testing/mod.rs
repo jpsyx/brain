@@ -104,6 +104,9 @@ pub struct Hooks {
     pub blobs_examined: Option<Arc<AtomicUsize>>,
     /// Counts the dirty targets resolve looks at.
     pub targets_resolved: Option<Arc<AtomicUsize>>,
+    /// Raised to the most segment names one listing of a stream's log kept
+    /// (M7.5).
+    pub listing_kept: Option<Arc<AtomicUsize>>,
     /// Every step polls every running job, whatever time passed since the
     /// last poll, so a seeded run repeats exactly (M3.5).
     pub unpaced_polls: bool,

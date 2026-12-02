@@ -166,7 +166,7 @@ Decisions made while planning. Each is consistent with the design's intent. The 
 | C2 | `Meta(path, key)` has no separate presence target. A `.METADATA.json` exists when at least one of its keys has a winner that is not `Deleted`. | Same outcome as the design's row rule, with one target kind fewer. |
 | C3 | `.METADATA.json` is handled by an adapter, like the task CSVs. Every top-level key is a `Meta` target except a project document's `tasks` (`projects/<name>/` or `archive/projects/<name>/`), which each Mac regenerates from the task tables after a table write, in each project document it writes, and when its runner starts; a project document always carries one. Any other document's `tasks` is an ordinary key (M6.7b). | Matches the stopped branch's tested split and Brain's own project model. M6.7b: only project documents regenerate the list, so another document's `tasks` was lost, and a Mac that installs a project derives its list while one that holds it kept a stale or missing list. |
 | C4 | The ID counters (`tasks/.tasks_next_id`, `tasks/.habits_next_id`) and `tasks/SCHEMA.json` are not synced. After a table write, the adapter raises the local counter to one past the highest display ID ever seen in the table's history. | Equivalent to the legacy max-merge, with no extra remote object. |
-| C5 | Every object upload and download is a daemon job. `list`, `stat` and `delete` are direct calls with a 30 s timeout. | Design D11. Direct calls are bounded and small. |
+| C5 | Every object upload and download is a daemon job. `list`, `stat` and `delete` are direct calls with a 30 s timeout. M7.5: a listing that grows with history (a stream's log) is a job too, read back as a stream. | Design D11. Direct calls are bounded and small; a whole stream's log is neither. |
 | C6 | Task commands do not port the stopped branch's mutation-effects machinery (about 5,400 lines). After a task command, Brain enqueues one durable request with the two task table paths as hints. Everything else is found by the watcher and the stat-only reconcile. | The new capture makes an exact effect list unnecessary. |
 | C7 | The legacy engine does not sync at exit. Reopening Brain is blocked by the startup pull that begins as Brain opens and by any detached sync still running. | Found while planning. The remedy in design 4.12 is unchanged. |
 | C8 | v2 excludes are the legacy `EXCLUDES` without `*(conflict *)*`, `*.__brainconflict__*`, `tasks/tasks.csv` and `tasks/habits.csv`, plus the four generated skill directories, plus the user's `exclude` and `max_size`. The two CSVs are claimed by adapters before excludes apply. | Design 4.5, made exact. |
@@ -227,6 +227,8 @@ crates/brain-sync/
         http.rs            HTTP/1.0 over UnixStream
         rc.rs              typed rc calls
         jobs.rs            async job start, status, stop, progress
+        status.rs          job/status read as a stream (M7.5)
+        names.rs           listing jobs of one prefix (M7.5)
     capture/
       mod.rs               driver: hints or reconcile scan
       scan.rs              lstat walk
@@ -244,6 +246,8 @@ crates/brain-sync/
       head.rs              head document
     discover/
       mod.rs               pump: list heads, fetch segments, insert
+      cover.rs             the segments that cover a gap; a listing's names kept bounded (M7.5)
+      listing.rs           a stream's log listed by a job in the listing slot (M7.5)
     resolve.rs             dirty targets to apply plans
     materialize/
       mod.rs               pump: fetch, verify, install
@@ -721,6 +725,13 @@ pub trait Remote: Send {
     /// Changes when the transport lost its jobs, for example after a daemon restart.
     fn generation(&self) -> Result<String, RemoteError>;
 
+    // M7.5 (final review I4): a stream's log is listed in a job, never by `list`, so catching up
+    // never waits on a listing that grows with history. Default bodies fail.
+    fn start_list_names(&self, prefix: &str) -> Result<JobId, RemoteError>;   // one level, the keys list would return
+    fn listed_names(&self, job: JobId, each: &mut dyn FnMut(&str)) -> Result<(), RemoteError>;
+                                                                              // once job() says Done; each name handed over
+                                                                              // as read, none held; a missing prefix names nothing
+
     // M6: the legacy tree beside the v2 root. Default bodies fail: a remote without one.
     // M6.2 review: the listing is a job a step never waits for (it replaced a blocking list_legacy).
     fn start_list_legacy(&self) -> Result<JobId, RemoteError>;               // recursive, with SHA-1 where the backend has it;
@@ -754,7 +765,8 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 | `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are the finished job's `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. The engine runs it in its own transfer slot (`Slot::Listing`) and retries a failure after the usual delay. |
 | `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root |
 | `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}` |
-| `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`; `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
+| `start_list_names`, `listed_names` (M7.5) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` read as a stream | `opt: {filesOnly: true, noModTime: true, noMimeType: true}`. Each `output.list[].Path` is handed to the caller as it is parsed; neither the reply's bytes nor a JSON tree of it is held. `directory not found` names nothing, and `job` reports such a listing `Done`. The engine runs it in `Slot::Listing` and retries a failure after the usual delay. |
+| `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`, the status read as a stream with its output skipped (M7.5); `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 "job not found" is `NotFound`. |
 | `generation` | `job/list` | `executeId` |
 

@@ -32,6 +32,8 @@ pub(super) struct Store {
     pub(super) failing_copies: u32,
     /// The entries of each finished legacy listing, by job.
     pub(super) listings: BTreeMap<u64, Vec<RemoteEntry>>,
+    /// The names each finished listing job found (M7.5), by job.
+    pub(super) names: BTreeMap<u64, Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +78,8 @@ pub(super) enum Work {
     },
     /// A listing of the legacy tree, taken when the job finishes.
     ListLegacy,
+    /// The names one level under a prefix, taken when the job finishes.
+    ListNames(String),
     Broken(String),
 }
 
@@ -96,7 +100,7 @@ impl Store {
                 .get(key)
                 .map_or(0, |legacy| legacy.object.bytes.len() as u64),
             Work::PutLegacy { object, .. } => object.bytes.len() as u64,
-            Work::ListLegacy | Work::Broken(_) => 0,
+            Work::ListLegacy | Work::ListNames(_) | Work::Broken(_) => 0,
         };
         self.next_job += 1;
         self.jobs.insert(
@@ -109,6 +113,34 @@ impl Store {
             },
         );
         JobId(self.next_job)
+    }
+
+    /// The objects one level under `prefix`, by key.
+    pub(super) fn level<'a>(
+        &'a self,
+        prefix: &str,
+    ) -> impl Iterator<Item = (&'a String, &'a Object)> + 'a {
+        let dir = match prefix.trim_end_matches('/') {
+            "" => String::new(),
+            trimmed => format!("{trimmed}/"),
+        };
+        self.objects.iter().filter(move |(key, _)| {
+            key.strip_prefix(&dir)
+                .is_some_and(|rest| !rest.contains('/'))
+        })
+    }
+
+    /// Consumes one injected failure of a listing of exactly `listed`.
+    pub(super) fn list_fails(&mut self, listed: &str) -> bool {
+        let Some((_, left)) = self
+            .failing_lists
+            .iter_mut()
+            .find(|(failing, left)| failing == listed && *left > 0)
+        else {
+            return false;
+        };
+        *left -= 1;
+        true
     }
 
     pub(super) fn held(&self, job: &Job) -> bool {
@@ -141,10 +173,20 @@ impl Store {
         true
     }
 
-    pub(super) fn run(&mut self, work: &Work) -> Result<JobState, RemoteError> {
+    /// Runs job `id`'s work to its end. A listing keeps what it found.
+    pub(super) fn run(&mut self, id: u64, work: &Work) -> Result<JobState, RemoteError> {
         match work {
             Work::Broken(text) => Ok(JobState::Failed(text.clone())),
-            Work::ListLegacy => Ok(JobState::Done),
+            Work::ListLegacy => {
+                let entries = legacy::list(self);
+                self.listings.insert(id, entries);
+                Ok(JobState::Done)
+            }
+            Work::ListNames(prefix) => {
+                let names = self.level(prefix).map(|(key, _)| key.clone()).collect();
+                self.names.insert(id, names);
+                Ok(JobState::Done)
+            }
             Work::Copy { from, to } => legacy::copy(self, from, to),
             Work::GetLegacy { key, dest } => Ok(legacy::get(self, key, dest)),
             Work::PutLegacy { key, object } => {

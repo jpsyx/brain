@@ -2,14 +2,17 @@
 //! long-lived `rclone rcd` child driven over a unix socket.
 //!
 //! Listing, stat and delete are direct rc calls. Every transfer is an rc call
-//! with `_async: true`, so starting one never waits for it.
+//! with `_async: true`, so starting one never waits for it, and so is a
+//! listing that grows with history (`names`, `legacy`).
 
 mod http;
 mod jobs;
 mod legacy;
+mod names;
 mod rc;
 mod socket;
 mod spawn;
+mod status;
 mod verify;
 
 use std::fs;
@@ -65,6 +68,8 @@ pub struct RcloneDaemon {
     /// Whether the v2 root has no hashes (crypt), asked once.
     hashless: OnceLock<bool>,
     verifier: verify::Verifier,
+    /// Listing jobs not read yet (M7.5).
+    listings: names::Listings,
 }
 
 /// The first `rclone` on `PATH`.
@@ -105,6 +110,7 @@ impl RcloneDaemon {
             remote_downloads: AtomicU64::new(0),
             hashless: OnceLock::new(),
             verifier: verify::Verifier::default(),
+            listings: names::Listings::default(),
         };
         daemon.wait_ready()?;
         Ok(daemon)
@@ -153,23 +159,6 @@ impl RcloneDaemon {
             "operations/copyfile",
             json!({"srcFs": self.fs, "srcRemote": key, "dstFs": dir, "dstRemote": name, "_config": rc::always()}),
         )
-    }
-
-    /// rclone's own view of a job.
-    fn rclone_job(&self, id: JobId) -> Result<JobState, RemoteError> {
-        let status = match self.call("job/status", &json!({"jobid": id.0})) {
-            Ok(status) => status,
-            Err(failure) if jobs::unknown(&failure) => {
-                return Ok(JobState::Failed("unknown job".to_owned()));
-            }
-            Err(failure) => return Err(rc::classify(failure)),
-        };
-        let progress = if jobs::finished(&status) {
-            None
-        } else {
-            Some(self.rc_raw("core/stats", &json!({"group": format!("job/{}", id.0)}))?)
-        };
-        jobs::state(&status, progress.as_ref())
     }
 
     fn sub_fs(&self, sub: &str) -> String {
@@ -336,7 +325,7 @@ impl Remote for RcloneDaemon {
     }
 
     fn job(&self, id: JobId) -> Result<JobState, RemoteError> {
-        self.verified_job(id)
+        self.listing_state(id, self.verified_job(id))
     }
 
     fn cancel(&self, id: JobId) -> Result<(), RemoteError> {
@@ -364,6 +353,14 @@ impl Remote for RcloneDaemon {
             calls: self.remote_calls.load(Ordering::Relaxed),
             downloads: self.remote_downloads.load(Ordering::Relaxed),
         }
+    }
+
+    fn start_list_names(&self, prefix: &str) -> Result<JobId, RemoteError> {
+        self.names_list(prefix)
+    }
+
+    fn listed_names(&self, job: JobId, each: &mut dyn FnMut(&str)) -> Result<(), RemoteError> {
+        self.names_listed(job, each)
     }
 
     fn start_list_legacy(&self) -> Result<JobId, RemoteError> {

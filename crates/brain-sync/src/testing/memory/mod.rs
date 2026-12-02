@@ -5,6 +5,7 @@
 //! of its keys.
 
 mod legacy;
+mod listing;
 mod store;
 
 use std::path::Path;
@@ -20,7 +21,7 @@ pub struct MemoryRemote(Arc<Mutex<Store>>);
 /// How many operations ran.
 ///
 /// A put counts once per key it writes, a get once per key it reads, a list
-/// once per call. `object_puts` are the puts under `objects/`. A copy from
+/// once per call, direct or started as a job. `object_puts` are the puts under `objects/`. A copy from
 /// the legacy tree counts once when it runs and writes, and a listing of the
 /// legacy tree once per call (M6.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,8 +62,9 @@ impl MemoryRemote {
         store.jobs.clear();
     }
 
-    /// The next `n` calls of `list` with exactly `prefix` (trailing `/`
-    /// ignored) return `Unavailable`. `0` ends an earlier injection.
+    /// The next `n` listings of exactly `prefix` (trailing `/` ignored),
+    /// direct (`list`) or started as a job (`start_list_names`), return
+    /// `Unavailable`. `0` ends an earlier injection.
     pub fn fail_lists(&self, prefix: &str, n: u32) {
         let prefix = prefix.trim_end_matches('/').to_owned();
         let mut store = self.lock();
@@ -139,26 +141,11 @@ impl Remote for MemoryRemote {
         let mut store = self.call()?;
         store.counts.lists += 1;
         store.remote_counts.calls += 1;
-        let listed = prefix.trim_end_matches('/');
-        if let Some((_, left)) = store
-            .failing_lists
-            .iter_mut()
-            .find(|(failing, left)| failing == listed && *left > 0)
-        {
-            *left -= 1;
+        if store.list_fails(prefix.trim_end_matches('/')) {
             return Err(RemoteError::Unavailable("injected list failure".to_owned()));
         }
-        let dir = match prefix.trim_end_matches('/') {
-            "" => String::new(),
-            trimmed => format!("{trimmed}/"),
-        };
         Ok(store
-            .objects
-            .iter()
-            .filter(|(key, _)| {
-                key.strip_prefix(&dir)
-                    .is_some_and(|rest| !rest.contains('/'))
-            })
+            .level(prefix)
             .map(|(key, object)| entry(key, object))
             .collect())
     }
@@ -260,12 +247,7 @@ impl Remote for MemoryRemote {
                 total: Some(job.total),
             }),
             None if store.fails(&job) => Ok(JobState::Failed("injected job failure".to_owned())),
-            None if matches!(job.work, Work::ListLegacy) => {
-                let entries = legacy::list(&store);
-                store.listings.insert(id.0, entries);
-                Ok(JobState::Done)
-            }
-            None => store.run(&job.work),
+            None => store.run(id.0, &job.work),
         };
         let finished = !matches!(state, Ok(JobState::Running { .. }));
         let end = if finished { Some(state.clone()) } else { None };
@@ -289,6 +271,14 @@ impl Remote for MemoryRemote {
 
     fn remote_counts(&self) -> RemoteCounts {
         self.lock().remote_counts
+    }
+
+    fn start_list_names(&self, prefix: &str) -> Result<JobId, RemoteError> {
+        self.start_listing(prefix)
+    }
+
+    fn listed_names(&self, job: JobId, each: &mut dyn FnMut(&str)) -> Result<(), RemoteError> {
+        self.visit_listing(job, each)
     }
 
     fn start_list_legacy(&self) -> Result<JobId, RemoteError> {

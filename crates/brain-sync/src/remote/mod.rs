@@ -1,5 +1,8 @@
 //! The transport (design 4.8, plan contract 5.6). Listing, stat and delete are
 //! direct calls. Every upload and download is a job: started, then polled.
+//!
+//! So is a listing whose size grows with history: a stream's log (M7.5) and
+//! the legacy tree (M6.2).
 
 pub mod daemon;
 
@@ -93,6 +96,11 @@ fn no_legacy_tree() -> RemoteError {
     RemoteError::Other("this remote has no legacy tree".to_owned())
 }
 
+/// What a remote that cannot list in a job answers to the listing methods.
+fn no_listing_jobs() -> RemoteError {
+    RemoteError::Other("this remote cannot list in a job".to_owned())
+}
+
 /// A remote object store rooted at the v2 root, with the legacy tree beside
 /// it (M6). The legacy-tree methods fail on a remote that has none, which is
 /// what their default bodies do.
@@ -128,6 +136,23 @@ pub trait Remote: Send {
     /// Cumulative remote calls and downloads started through this transport.
     fn remote_counts(&self) -> RemoteCounts {
         RemoteCounts::default()
+    }
+
+    /// Starts listing the names of the files one level under `prefix`, the
+    /// keys `list` would return, as a job: a stream's whole log can take
+    /// longer to list than a direct call may, and a step never waits for it
+    /// (M7.5). A remote that cannot fails, which its default body does.
+    fn start_list_names(&self, prefix: &str) -> Result<JobId, RemoteError> {
+        let _ = prefix;
+        Err(no_listing_jobs())
+    }
+
+    /// Hands each name the listing job `job` found to `each`, in no set
+    /// order, once `job()` reports it `Done`. The whole listing is never
+    /// held: what `each` drops is gone. A missing prefix names nothing.
+    fn listed_names(&self, job: JobId, each: &mut dyn FnMut(&str)) -> Result<(), RemoteError> {
+        let _ = (job, each);
+        Err(no_listing_jobs())
     }
 
     /// Starts listing every file of the legacy tree, recursively, with its

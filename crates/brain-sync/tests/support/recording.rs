@@ -121,4 +121,12 @@ impl Remote for Recording {
     fn generation(&self) -> Result<String, RemoteError> {
         self.inner.generation()
     }
+
+    fn start_list_names(&self, prefix: &str) -> Result<JobId, RemoteError> {
+        self.inner.start_list_names(prefix)
+    }
+
+    fn listed_names(&self, job: JobId, each: &mut dyn FnMut(&str)) -> Result<(), RemoteError> {
+        self.inner.listed_names(job, each)
+    }
 }

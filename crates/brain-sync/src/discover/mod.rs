@@ -2,15 +2,21 @@
 //! `heads/`, fetch the heads that changed, fetch the segments past each
 //! cursor, and insert each segment with its cursor in one transaction, in
 //! sequence order, reading it line by line. Every fetch is a job in the
-//! control download slot, one at a time, stream after stream.
+//! control download slot, one at a time, stream after stream. A head that
+//! does not list the segments back to the cursor has its stream's log listed
+//! by a job in the listing slot meanwhile (`listing`, M7.5).
 //!
 //! A line of an unknown kind is recorded as an `unreadable_revision` row at
 //! `<stream>:<seq>` and the cursor moves past it (C11). A stream that cannot
 //! be read (a line that does not decode, a gap, a head that does not parse or
 //! went back) is stopped for this cycle with an `unreadable_revision` row at
 //! `<stream>`, and read again on the next cycle; it does not keep the cycle
-//! from completing, so first contact never waits on it. A failed job stops
-//! its stream too and is the step's error once the cycle ends.
+//! from completing, so first contact never waits on it. A failed fetch stops
+//! its stream too and is the step's error once the cycle ends; a failed
+//! listing is tried again later and is never an error.
+
+mod cover;
+mod listing;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -28,6 +34,7 @@ use crate::publish::segment::{self, Line, Unreadable, unreadable};
 use crate::remote::JobId;
 use crate::testing::{CrashPoint, Crashed};
 use crate::transfer::{Poll, Slot};
+use cover::cover;
 
 /// The discover pump. At most one cycle runs.
 #[derive(Default)]
@@ -39,6 +46,8 @@ struct Cycle {
     streams: Vec<StreamWork>,
     /// The running fetch and the index of the stream it is for.
     job: Option<(JobId, usize)>,
+    /// The running listing of a stream's log and the index of the stream.
+    listing: Option<(JobId, usize)>,
 }
 
 /// What one pump call did.
@@ -61,6 +70,13 @@ struct StreamWork {
 enum Phase {
     /// The head is still to be fetched.
     Head,
+    /// The head does not list the segments back to the cursor: the stream's
+    /// log is to be listed, and the segments from `cursor + 1` to `last_seq`
+    /// picked from it by name.
+    Listing {
+        cursor: u64,
+        last_seq: u64,
+    },
     /// The segments to fetch and insert, in sequence order.
     Segments(VecDeque<Fetch>),
     Done,
@@ -72,7 +88,21 @@ enum Phase {
 
 impl Phase {
     const fn open(&self) -> bool {
+        matches!(self, Self::Head | Self::Listing { .. } | Self::Segments(_))
+    }
+
+    /// Waits for a fetch in the control download slot.
+    const fn fetching(&self) -> bool {
         matches!(self, Self::Head | Self::Segments(_))
+    }
+
+    fn segments(chosen: Vec<(u64, u64, String)>) -> Self {
+        Self::Segments(
+            chosen
+                .into_iter()
+                .map(|(first, last, key)| Fetch { first, last, key })
+                .collect(),
+        )
     }
 
     /// The phase a stream stops in after `error`.
@@ -122,13 +152,17 @@ impl Discoverer {
                 phase: Phase::Head,
             });
         }
-        self.cycle = Some(Cycle { streams, job: None });
+        self.cycle = Some(Cycle {
+            streams,
+            job: None,
+            listing: None,
+        });
         Ok(())
     }
 
-    /// Harvests the running fetch and starts the next one. When the cycle
-    /// ends, the consumed heads are recorded and any failed stream is an
-    /// error.
+    /// Harvests the running fetch and starts the next one, and advances the
+    /// listing of a stream's log. When the cycle ends, the consumed heads
+    /// are recorded and any failed stream is an error.
     pub fn pump(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<Found> {
         let Some(cycle) = self.cycle.as_mut() else {
             return Ok(Found::default());
@@ -148,13 +182,14 @@ impl Discoverer {
                 Poll::Lost => {}
             }
         }
+        cycle.list(ctx);
         // The publisher's own-head check goes first: it is one fetch, and
         // publishing waits for it.
         if cycle.job.is_none()
             && ctx.transfers.free(Slot::ControlDown)
             && !ctx.transfers.wanted(Slot::ControlDown)
         {
-            if let Some(index) = cycle.streams.iter().position(|work| work.phase.open()) {
+            if let Some(index) = cycle.streams.iter().position(|work| work.phase.fetching()) {
                 let work = &mut cycle.streams[index];
                 match work.fetch(ctx) {
                     Ok(Some(job)) => cycle.job = Some((job, index)),
@@ -163,7 +198,10 @@ impl Discoverer {
                 }
             }
         }
-        if cycle.job.is_some() || cycle.streams.iter().any(|work| work.phase.open()) {
+        if cycle.job.is_some()
+            || cycle.listing.is_some()
+            || cycle.streams.iter().any(|work| work.phase.open())
+        {
             return Ok(found);
         }
         let now = ctx.clock.now_ms();
@@ -216,7 +254,9 @@ impl StreamWork {
                 };
                 (fetch.key.clone(), segment_file(ctx, &fetch.key))
             }
-            Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => return Ok(None),
+            Phase::Listing { .. } | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {
+                return Ok(None);
+            }
         };
         ctx.transfers
             .start(ctx.remote, Slot::ControlDown, key.clone(), None, |remote| {
@@ -238,14 +278,17 @@ impl StreamWork {
                     return Ok(());
                 }
             }
-            Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => return Ok(()),
+            Phase::Listing { .. } | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {
+                return Ok(());
+            }
         };
         self.phase = next;
         Ok(())
     }
 
     /// Reads the fetched head and picks the segments that cover the gap past
-    /// the cursor.
+    /// the cursor, or, when its list does not reach back that far, has the
+    /// stream's log listed.
     fn read_head(&self, ctx: &Ctx<'_>) -> anyhow::Result<Phase> {
         let file = head_file(ctx, self.stream);
         let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
@@ -273,61 +316,14 @@ impl StreamWork {
             .into_iter()
             .map(|segment| (segment.first, segment.last, segment.name))
             .collect();
-        let chosen = if let Some(chosen) = cover(listed, cursor, head.last_seq) {
-            chosen
-        } else {
-            // The head does not reach back far enough: pick by name.
-            let logs = ctx.remote.list(&format!("logs/{}", self.stream))?;
-            let named = logs
-                .into_iter()
-                .filter_map(|entry| segment::span(&entry.key).map(|(f, l)| (f, l, entry.key)))
-                .collect();
-            cover(named, cursor, head.last_seq).ok_or_else(|| {
-                unreadable(format!(
-                    "no segments cover sequences {} to {}",
-                    cursor + 1,
-                    head.last_seq
-                ))
-            })?
-        };
-        Ok(Phase::Segments(
-            chosen
-                .into_iter()
-                .map(|(first, last, key)| Fetch { first, last, key })
-                .collect(),
+        Ok(cover(listed, cursor, head.last_seq).map_or(
+            Phase::Listing {
+                cursor,
+                last_seq: head.last_seq,
+            },
+            Phase::segments,
         ))
     }
-}
-
-/// The segments that run without a gap from `cursor + 1` to `last_seq`, or
-/// `None` when `segments` do not reach or two of them overlap past the
-/// cursor. An overlap means two placements of one sequence; neither is
-/// chosen silently (final review I3).
-fn cover(
-    mut segments: Vec<(u64, u64, String)>,
-    cursor: u64,
-    last_seq: u64,
-) -> Option<Vec<(u64, u64, String)>> {
-    segments.sort();
-    let mut next = cursor + 1;
-    let mut out = Vec::new();
-    for (first, last, key) in segments {
-        if last < next {
-            if last > cursor {
-                return None;
-            }
-            continue;
-        }
-        if first != next {
-            return None;
-        }
-        next = last + 1;
-        out.push((first, last, key));
-        if next > last_seq {
-            return Some(out);
-        }
-    }
-    None
 }
 
 /// Reads a downloaded segment line by line and inserts it with its cursor in
@@ -382,39 +378,4 @@ fn head_file(ctx: &Ctx<'_>, stream: StreamId) -> PathBuf {
 
 fn segment_file(ctx: &Ctx<'_>, key: &str) -> PathBuf {
     ctx.paths.incoming.join(segment::file_name(key))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn seg(first: u64, last: u64) -> (u64, u64, String) {
-        (first, last, format!("{first}-{last}"))
-    }
-
-    #[test]
-    fn cover_picks_the_segments_past_the_cursor() {
-        let all = vec![seg(4, 6), seg(1, 3), seg(7, 7)];
-        let picked = cover(all.clone(), 3, 7).unwrap();
-        assert_eq!(picked, vec![seg(4, 6), seg(7, 7)]);
-        assert_eq!(cover(all, 0, 7).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn cover_refuses_two_segments_over_the_same_sequences() {
-        let other = |first: u64, last: u64| (first, last, format!("{first}-{last}-other"));
-        assert_eq!(cover(vec![seg(1, 3), other(1, 3), seg(4, 4)], 0, 4), None);
-        assert_eq!(cover(vec![seg(1, 3), other(2, 3), seg(4, 4)], 0, 4), None);
-        assert_eq!(
-            cover(vec![seg(1, 3), other(1, 3), seg(4, 4)], 3, 4),
-            Some(vec![seg(4, 4)]),
-            "segments already read do not matter"
-        );
-    }
-
-    #[test]
-    fn cover_refuses_a_gap_or_a_short_list() {
-        assert_eq!(cover(vec![seg(5, 6)], 3, 6), None);
-        assert_eq!(cover(vec![seg(4, 5)], 3, 7), None);
-    }
 }

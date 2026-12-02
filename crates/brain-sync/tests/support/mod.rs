@@ -10,6 +10,7 @@ pub mod forge;
 pub mod genesis;
 pub mod history;
 pub mod join;
+pub mod long_log;
 pub mod measure;
 pub mod recording;
 pub mod replica;
