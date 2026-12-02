@@ -7138,6 +7138,23 @@ authenticates once and runs every transfer as a job (design D5, D11).
 Consequence: the runner is the only process that talks to rclone, and the
 commands that a person types never do.
 
+## A transfer keeps its slot until it is known to have stopped
+
+A slot runs one job so that the work replacing a job never overlaps it. A
+failed poll used to free the slot while the rclone job went on, so an old head
+upload could finish after the next one and put the stream's head back to an
+older `last_seq` (final review B8).
+
+| Choice | Why |
+| --- | --- |
+| A poll the daemon did not answer (`Unavailable`) keeps the job in its slot and asks again later | The job most likely still runs. The contract's meaning of `Unavailable` is "retry later", and restarting the work would race it. |
+| A poll that failed otherwise stops the job before its slot is free | The error says nothing of the job, which may still land. `job/stop`, or a daemon that does not know the job, confirms it will not. |
+| A stop that is not confirmed holds the slot and is tried again each step, without failing the step | A step never waits on a stop, and the failed poll already was the step's error. An unreachable daemon fails the generation read anyway, and a restarted one forgets the job. |
+| The pumps still see `Failed` at once | Each already starts its work again when it finds its slot busy, so none of them changed. |
+
+Consequence: a flaky daemon no longer restarts uploads, and the head of a
+stream never moves backwards because of a poll.
+
 ## Nothing in Brain waits for a sync
 
 A sync that can take minutes must not hold up a command, a screen, an agent

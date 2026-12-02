@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use brain_sync::testing::{Hooks, MemoryRemote};
-use brain_sync::{StepReport, TransferProgress, Work, layout};
+use brain_sync::{RemoteError, StepReport, TransferProgress, Work, layout};
 use support::recording::Recording;
-use support::replica::{T0, wait_until};
+use support::replica::{Replica, T0, wait_until};
 use support::slots::{
     captured, large, last_seq, object_key, paths, published, replica, step, stream,
 };
@@ -110,6 +110,94 @@ fn a_head_file_is_replaced_never_rewritten_in_place() {
     remote.release("heads/");
     a.sync();
     assert_eq!(last_seq(&remote, stream(&a)), 1);
+}
+
+/// A replica whose first head upload runs, held, with every step polling
+/// it.
+fn held_head_upload(remote: &MemoryRemote) -> Replica {
+    let mut a = replica(remote, "hw-a");
+    a.sync();
+    a.engine.set_test_hooks(Hooks {
+        unpaced_polls: true,
+        ..Hooks::default()
+    });
+    remote.hold("heads/");
+    a.write("a1.md", "one\n", T0);
+    let file = a.dir.path().join("state/outgoing/head.json");
+    wait_until(|| {
+        step(&mut a);
+        file.exists()
+    });
+    a
+}
+
+fn garbled() -> RemoteError {
+    RemoteError::Other("a reply rclone garbled".to_owned())
+}
+
+/// Final review B8: a failed poll used to free the slot with the job still
+/// running, so an old head could land over a newer one.
+#[test]
+fn an_upload_whose_poll_failed_never_lands_over_a_newer_head() {
+    let remote = MemoryRemote::new();
+    let mut a = held_head_upload(&remote);
+    let s = stream(&a);
+    remote.fail_polls("heads/", 1, garbled());
+    assert!(a.engine.step(&Work::all()).is_err(), "the head poll fails");
+    remote.release("heads/");
+    a.sync();
+    a.write("a2.md", "two\n", T0 + 1);
+    a.sync();
+    assert_eq!(last_seq(&remote, s), 2);
+    // The daemon finishes whatever it still runs.
+    remote.run_jobs();
+    assert_eq!(last_seq(&remote, s), 2, "the old head was stopped");
+}
+
+#[test]
+fn a_head_poll_the_remote_cannot_answer_keeps_its_upload() {
+    let remote = MemoryRemote::new();
+    let mut a = held_head_upload(&remote);
+    let s = stream(&a);
+    let puts = remote.counts().puts;
+    remote.fail_polls(
+        "heads/",
+        1,
+        RemoteError::Unavailable("a slow reply".to_owned()),
+    );
+    for _ in 0..5 {
+        step(&mut a);
+    }
+    assert_eq!(remote.counts().puts, puts, "the same upload, not a second");
+    remote.release("heads/");
+    a.sync();
+    assert_eq!(remote.counts().puts, puts);
+    assert_eq!(last_seq(&remote, s), 1);
+}
+
+#[test]
+fn a_failed_poll_holds_the_slot_until_its_job_is_stopped() {
+    let remote = MemoryRemote::new();
+    let mut a = held_head_upload(&remote);
+    let s = stream(&a);
+    let puts = remote.counts().puts;
+    remote.fail_polls("heads/", 1, garbled());
+    remote.fail_cancels(u32::MAX);
+    assert!(a.engine.step(&Work::all()).is_err(), "the head poll fails");
+    for _ in 0..5 {
+        step(&mut a);
+    }
+    assert_eq!(
+        remote.counts().puts,
+        puts,
+        "no second head while the first may still run"
+    );
+    remote.fail_cancels(0);
+    remote.release("heads/");
+    a.sync();
+    assert_eq!(remote.counts().puts, puts + 1, "put again once stopped");
+    remote.run_jobs();
+    assert_eq!(last_seq(&remote, s), 1);
 }
 
 #[test]

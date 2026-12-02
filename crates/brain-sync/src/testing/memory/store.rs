@@ -21,6 +21,11 @@ pub(super) struct Store {
     pub(super) failing: Vec<(String, u32)>,
     /// Listed prefixes whose next `list` calls fail, with how many are left.
     pub(super) failing_lists: Vec<(String, u32)>,
+    /// Key prefixes whose jobs' next polls fail, with the error and how
+    /// many are left.
+    pub(super) failing_polls: Vec<(String, RemoteError, u32)>,
+    /// How many of the next `cancel` calls fail.
+    pub(super) failing_cancels: u32,
     /// Key prefixes whose next get delivers spoiled bytes, one per entry.
     pub(super) corrupting: Vec<String>,
     pub(super) counts: Counts,
@@ -158,6 +163,38 @@ impl Store {
         };
         *left -= 1;
         true
+    }
+
+    /// Consumes one injected poll failure covering one of the job's keys.
+    pub(super) fn poll_fails(&mut self, job: &Job) -> Option<RemoteError> {
+        let (_, error, left) = self.failing_polls.iter_mut().find(|(prefix, _, left)| {
+            *left > 0 && job.keys.iter().any(|key| key.starts_with(prefix.as_str()))
+        })?;
+        *left -= 1;
+        Some(error.clone())
+    }
+
+    /// Runs every job that has not ended and no hold covers to its end, as
+    /// a daemon runs its jobs whether anyone polls them or not.
+    pub(super) fn run_unpolled(&mut self) {
+        let ids: Vec<u64> = self
+            .jobs
+            .iter()
+            .filter(|(_, job)| job.end.is_none() && !self.held(job))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(job) = self.jobs.remove(&id) {
+                let end = self.run(id, &job.work);
+                self.jobs.insert(
+                    id,
+                    Job {
+                        end: Some(end),
+                        ..job
+                    },
+                );
+            }
+        }
     }
 
     /// Consumes one injected corruption covering `key`.

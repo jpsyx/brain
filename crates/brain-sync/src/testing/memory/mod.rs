@@ -84,6 +84,31 @@ impl MemoryRemote {
         }
     }
 
+    /// The next `n` polls (`job()`) of jobs that touch a key starting with
+    /// `prefix` return `error` while the job goes on. `0` ends an earlier
+    /// injection.
+    pub fn fail_polls(&self, prefix: &str, n: u32, error: RemoteError) {
+        let mut store = self.lock();
+        store
+            .failing_polls
+            .retain(|(failing, _, _)| failing != prefix);
+        if n > 0 {
+            store.failing_polls.push((prefix.to_owned(), error, n));
+        }
+    }
+
+    /// The next `n` `cancel` calls return `Unavailable` and stop nothing.
+    pub fn fail_cancels(&self, n: u32) {
+        self.lock().failing_cancels = n;
+    }
+
+    /// Runs every job that has not ended and no hold covers, as a daemon
+    /// runs its jobs whether anyone polls them or not. Counts no call and
+    /// consumes no injected failure.
+    pub fn run_jobs(&self) {
+        self.lock().run_unpolled();
+    }
+
     /// The next get of a key starting with `prefix` delivers bytes of the
     /// same length that differ from the stored ones. Each call spoils one
     /// more get.
@@ -244,6 +269,10 @@ impl Remote for MemoryRemote {
         let Some(job) = store.jobs.remove(&id.0) else {
             return Ok(JobState::Failed("unknown job".to_owned()));
         };
+        if let Some(error) = store.poll_fails(&job) {
+            store.jobs.insert(id.0, job);
+            return Err(error);
+        }
         let state = match &job.end {
             Some(end) => end.clone(),
             None if store.held(&job) => Ok(JobState::Running {
@@ -260,12 +289,20 @@ impl Remote for MemoryRemote {
     }
 
     fn cancel(&self, id: JobId) -> Result<(), RemoteError> {
-        self.call()?
+        let mut store = self.call()?;
+        if store.failing_cancels > 0 {
+            store.failing_cancels -= 1;
+            return Err(RemoteError::Unavailable(
+                "injected cancel failure".to_owned(),
+            ));
+        }
+        store
             .jobs
             .get_mut(&id.0)
             .ok_or_else(|| RemoteError::NotFound(format!("job {}", id.0)))?
             .end
             .get_or_insert_with(|| Ok(JobState::Failed("cancelled".to_owned())));
+        drop(store);
         Ok(())
     }
 

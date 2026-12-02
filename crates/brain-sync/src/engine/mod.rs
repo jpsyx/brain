@@ -266,6 +266,7 @@ impl Engine {
         // A remote that lost its jobs: every pump starts its work again.
         ctx.transfers.begin_step();
         ctx.transfers.check_generation(ctx.remote)?;
+        ctx.transfers.stop_failed(ctx.remote);
         // Installs a failed step left half done are settled before capture
         // looks at their paths.
         if !ctx.ledger.applies()?.is_empty() || !ctx.ledger.document_writes()?.is_empty() {

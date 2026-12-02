@@ -226,3 +226,62 @@ fn an_unknown_job_has_failed() {
         Ok(JobState::Failed("unknown job".to_owned()))
     );
 }
+
+#[test]
+fn fail_polls_fails_the_polls_of_matching_jobs_while_they_go_on() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let remote = MemoryRemote::new();
+    let src = staged(scratch.path(), "polled");
+    let head = remote
+        .start_put(&src, "heads/h.json", PutMode::Overwrite)
+        .expect("put");
+    let object = remote
+        .start_put(&src, "objects/aa/x", PutMode::Immutable)
+        .expect("put");
+    remote.fail_polls("heads/", 1, RemoteError::Other("boom".to_owned()));
+    assert_eq!(remote.job(object), Ok(JobState::Done), "another prefix");
+    assert_eq!(remote.job(head), Err(RemoteError::Other("boom".to_owned())));
+    assert!(remote.keys().iter().all(|key| key != "heads/h.json"));
+    assert_eq!(remote.job(head), Ok(JobState::Done));
+}
+
+#[test]
+fn fail_cancels_leaves_the_job_running_then_recovers() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let remote = MemoryRemote::new();
+    remote.hold("heads/");
+    let src = staged(scratch.path(), "held");
+    let id = remote
+        .start_put(&src, "heads/h.json", PutMode::Overwrite)
+        .expect("put");
+    remote.fail_cancels(1);
+    assert!(matches!(
+        remote.cancel(id),
+        Err(RemoteError::Unavailable(_))
+    ));
+    assert!(matches!(remote.job(id), Ok(JobState::Running { .. })));
+    assert_eq!(remote.cancel(id), Ok(()));
+    remote.release("heads/");
+    assert_eq!(remote.job(id), Ok(JobState::Failed("cancelled".to_owned())));
+    assert!(remote.keys().is_empty());
+}
+
+#[test]
+fn run_jobs_finishes_unpolled_jobs_but_not_held_or_cancelled_ones() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let remote = MemoryRemote::new();
+    let src = staged(scratch.path(), "ran");
+    let start = |key: &str| {
+        remote
+            .start_put(&src, key, PutMode::Overwrite)
+            .expect("put")
+    };
+    start("heads/a.json");
+    let cancelled = start("heads/b.json");
+    remote.hold("objects/");
+    let held = start("objects/aa/x");
+    remote.cancel(cancelled).expect("cancel");
+    remote.run_jobs();
+    assert_eq!(remote.keys(), vec!["heads/a.json".to_owned()]);
+    assert!(matches!(remote.job(held), Ok(JobState::Running { .. })));
+}
