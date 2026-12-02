@@ -182,3 +182,65 @@ fn the_engine_config_names_the_workspace_paths() {
     assert_eq!(config.large_threshold, 8 * 1024 * 1024);
     assert!(!config.hardware.is_empty());
 }
+
+const HARDWARE: &str = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9";
+const CACHED: &str = "6F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9";
+const MACHINE_ID: &str = "3c9b6e2a9f4d4b7e8c1a0d5e6f7a8b9c";
+
+#[test]
+fn a_failed_macos_read_is_an_error_not_the_cached_identity() {
+    let refused = choose_identity(
+        Platform::MacOs,
+        Err("ioreg failed (exit status: 1)".to_owned()),
+        Some(CACHED.to_owned()),
+    );
+    assert!(
+        matches!(&refused, Err(message) if message.contains("IOPlatformUUID")
+            && message.contains("ioreg failed (exit status: 1)")),
+        "{refused:?}"
+    );
+    let uncached = choose_identity(Platform::MacOs, Err("ioreg could not run".to_owned()), None);
+    assert!(
+        uncached.is_err(),
+        "macOS creates no cached identity either: {uncached:?}"
+    );
+}
+
+#[test]
+fn a_macos_read_is_the_identity_whatever_the_cache_holds() {
+    for cached in [Some(CACHED.to_owned()), None] {
+        assert_eq!(
+            choose_identity(Platform::MacOs, Ok(HARDWARE.to_owned()), cached),
+            Ok(Choice::Use(HARDWARE.to_owned()))
+        );
+    }
+}
+
+#[test]
+fn other_platforms_fall_back_to_the_cache_and_then_create_one() {
+    assert_eq!(
+        choose_identity(
+            Platform::Other,
+            Ok(MACHINE_ID.to_owned()),
+            Some(CACHED.to_owned())
+        ),
+        Ok(Choice::Use(MACHINE_ID.to_owned())),
+        "the platform's own id wins over the cache"
+    );
+    assert_eq!(
+        choose_identity(
+            Platform::Other,
+            Err("/etc/machine-id could not be read".to_owned()),
+            Some(CACHED.to_owned())
+        ),
+        Ok(Choice::Use(CACHED.to_owned()))
+    );
+    assert_eq!(
+        choose_identity(
+            Platform::Other,
+            Err("/etc/machine-id could not be read".to_owned()),
+            None
+        ),
+        Ok(Choice::Create)
+    );
+}

@@ -7154,3 +7154,15 @@ stated for all of them (design D10, section 4.12).
 | Editor protection | Holds back an incoming change for one file, while someone edits it. Nothing else waits. |
 
 Consequence: each command returns at once. A sync that is not done shows its phase in `brain sync status` and in the shell's footer.
+
+## A Mac's hardware identity never falls back to a cached one
+
+The ledger binds to a hardware ID, and a different ID reads as a state directory copied to a cloned machine: a new replica and stream, with a head left behind for each flip. On macOS the ID is `IOPlatformUUID`, which `ioreg` can fail to report for a moment. Falling back to the cached UUID on that failure would make one Mac look like two, flip after flip.
+
+| Choice | Why |
+| --- | --- |
+| A failed or empty `ioreg` read stops the engine before it opens, with the reason and the command that checks it | The ledger never opens under a wrong identity, and a retry is the whole recovery. |
+| macOS never reads or creates `~/.cache/brain/machine-id` | Its UUID is not the Mac's identity, so it must not stand in for one. |
+| Other platforms keep the fallback | Linux reads `/etc/machine-id`, the platform's own ID. Elsewhere a UUID created once is the only stable ID there is. |
+
+Consequence: a transient `ioreg` failure ends that one run with a clear error, and the next run reads the same ID as before.

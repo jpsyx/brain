@@ -150,39 +150,101 @@ pub fn max_size(text: &str) -> Result<Option<u64>> {
 /// The machine's hardware identity: `IOPlatformUUID` on macOS,
 /// `/etc/machine-id` on Linux, otherwise a UUID created once at `fallback`.
 ///
+/// macOS never falls back to the cached UUID: it differs from the hardware
+/// one, so a transient `ioreg` failure would make this Mac look like a clone.
+///
 /// # Errors
 ///
-/// When the fallback file cannot be read or created.
+/// On macOS, when `ioreg` fails or names no `IOPlatformUUID`. Elsewhere, when
+/// the fallback file cannot be read or created.
 pub fn machine_identity(fallback: &Path) -> Result<String> {
-    if let Some(identity) = platform_identity() {
-        return Ok(identity);
+    let reading = platform_reading();
+    // Only a platform without its own source reads the cache, and only when
+    // that source gave no identity.
+    let cached = match (PLATFORM, &reading) {
+        (Platform::Other, Err(_)) => read_identity(fallback)?,
+        _ => None,
+    };
+    match choose_identity(PLATFORM, reading, cached) {
+        Ok(Choice::Use(identity)) => Ok(identity),
+        Ok(Choice::Create) => created_identity(fallback),
+        Err(message) => Err(anyhow::anyhow!(message)),
     }
-    created_identity(fallback)
 }
 
+/// The platform whose identity rules apply.
+const PLATFORM: Platform = if cfg!(target_os = "macos") {
+    Platform::MacOs
+} else {
+    Platform::Other
+};
+
+/// Which platform's identity rules apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Platform {
+    /// Reads `IOPlatformUUID` and never falls back to the cache.
+    MacOs,
+    /// Reads `/etc/machine-id` where it can, else uses the cached UUID.
+    Other,
+}
+
+/// The identity a machine settles on: one to use, or a new one to create.
+#[derive(Debug, PartialEq, Eq)]
+enum Choice {
+    Use(String),
+    Create,
+}
+
+/// Decides the machine identity from the platform's reading, or the reason
+/// there is none, and the cached UUID. A reading always wins. Without one,
+/// macOS is refused rather than given the cached UUID, and other platforms
+/// use the cache or create one.
+fn choose_identity(
+    platform: Platform,
+    reading: Result<String, String>,
+    cached: Option<String>,
+) -> Result<Choice, String> {
+    match (platform, reading) {
+        (_, Ok(identity)) => Ok(Choice::Use(identity)),
+        (Platform::MacOs, Err(reason)) => Err(format!(
+            "cannot read this Mac's hardware identity (IOPlatformUUID): {reason}. \
+             Brain will not use its cached machine id instead, since that id would \
+             make this Mac look like a clone and start a new sync replica. Check \
+             `/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice`, then run the command again."
+        )),
+        (Platform::Other, Err(_)) => Ok(cached.map_or(Choice::Create, Choice::Use)),
+    }
+}
+
+/// The platform's own answer: `IOPlatformUUID` on macOS, `/etc/machine-id` on
+/// Linux, or the reason there is none.
 #[cfg(target_os = "macos")]
-fn platform_identity() -> Option<String> {
+fn platform_reading() -> Result<String, String> {
     let output = std::process::Command::new("/usr/sbin/ioreg")
         .args(["-rd1", "-c", "IOPlatformExpertDevice"])
         .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| ioreg_platform_uuid(&String::from_utf8_lossy(&output.stdout)))
-        .flatten()
+        .map_err(|error| format!("ioreg could not run ({error})"))?;
+    if !output.status.success() {
+        return Err(format!("ioreg failed ({})", output.status));
+    }
+    ioreg_platform_uuid(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| "ioreg printed no IOPlatformUUID".to_owned())
 }
 
 #[cfg(target_os = "linux")]
-fn platform_identity() -> Option<String> {
-    let text = std::fs::read_to_string("/etc/machine-id").ok()?;
+fn platform_reading() -> Result<String, String> {
+    let text = std::fs::read_to_string("/etc/machine-id")
+        .map_err(|error| format!("/etc/machine-id could not be read ({error})"))?;
     let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
+    if text.is_empty() {
+        return Err("/etc/machine-id is empty".to_owned());
+    }
+    Ok(text.to_owned())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-const fn platform_identity() -> Option<String> {
-    None
+fn platform_reading() -> Result<String, String> {
+    Err("this platform has no hardware identity source".to_owned())
 }
 
 /// The `IOPlatformUUID` in `ioreg` output.

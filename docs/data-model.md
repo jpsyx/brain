@@ -2510,8 +2510,9 @@ generated skill directory as `/<dir>/**`, then `exclude`. The engine's
 machine-local state is `<workspace-cache>/sync-v2/` (`ledger.db`, the
 `runner.lock` election file, and `staging/` when that is on the workspace's
 volume, otherwise `<root>/.brain-sync-staging`). The machine identity it binds
-the ledger to is `IOPlatformUUID` on macOS, `/etc/machine-id` on Linux, or a
-UUID created once at `~/.cache/brain/machine-id`.
+the ledger to is `IOPlatformUUID` on macOS, where a failed read is an error and
+never falls back to the cached UUID, `/etc/machine-id` on Linux, or a UUID
+created once at `~/.cache/brain/machine-id` elsewhere.
 
 **Migration state** sits in the same directory. Genesis
 keeps the legacy remote workspace manifest it found, unchanged, at

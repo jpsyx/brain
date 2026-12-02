@@ -1551,8 +1551,9 @@ the only Brain code that talks to the engine. `Protocol::of(&SyncConfig)`
   directory is `WorkspacePaths::sync_v2_dir()` (`<workspace-cache>/sync-v2`).
   Its staging directory is `<state>/staging` when that is on the root's
   device, and `<root>/.brain-sync-staging` otherwise. The machine identity is
-  `IOPlatformUUID` from `ioreg` on macOS, `/etc/machine-id` on Linux, or a UUID
-  created once under `~/.cache/brain/`. The exclude list is the legacy
+  `IOPlatformUUID` from `ioreg` on macOS (a failed read is an error, never a
+  fall back to the cached UUID), `/etc/machine-id` on Linux, or a UUID created
+  once under `~/.cache/brain/` elsewhere. The exclude list is the legacy
   `EXCLUDES` without the two conflict-copy patterns and the two task CSVs, plus
   each generated skill directory as `/<dir>/**`, plus the user's `exclude`.
   `max_size` is parsed as before, and files above 8 MiB are large.

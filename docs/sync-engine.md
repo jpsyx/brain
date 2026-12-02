@@ -124,6 +124,14 @@ before a durable one is durable with it.
 and a stream on first open and stores them in `meta` with the workspace and
 the hardware ID.
 
+The hardware ID is `machine_identity` (`src/sync/v2/config.rs`):
+`IOPlatformUUID` from `ioreg` on macOS, `/etc/machine-id` on Linux, and
+elsewhere a UUID created once at `~/.cache/brain/machine-id`. macOS never
+falls back to that file. When `ioreg` fails or names no `IOPlatformUUID`, the
+engine does not open and the command or runner stops with the reason: the
+cached UUID differs from the hardware one, so a transient failure would look
+like a cloned machine and rebind the ledger on each flip.
+
 | On open | Effect |
 | --- | --- |
 | Same workspace and hardware | Nothing changes |
