@@ -114,6 +114,7 @@ fn choose(engine: &mut Engine, kind: RequestKind, args: &RequestArgs) -> anyhow:
     let seen = Seen {
         winner: args.winner,
         losers: args.losers.clone(),
+        field_candidates: args.field_candidates.clone(),
     };
     if kind == RequestKind::Dismiss {
         return engine.dismiss_seen(target, &seen);

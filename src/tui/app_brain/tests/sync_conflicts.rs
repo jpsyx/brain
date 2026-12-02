@@ -40,6 +40,7 @@ fn reviewing_conflicts_restores_through_the_runner_and_closes_when_done() {
                     revision: Some(conflict.losers[0].rev),
                     winner: Some(conflict.winner.rev),
                     losers: Some(vec![conflict.losers[0].rev]),
+                    field_candidates: Some(Vec::new()),
                     ..RequestArgs::default()
                 }
             ),

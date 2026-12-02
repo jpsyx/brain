@@ -386,7 +386,7 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
 fn winner_only(conflict: &Conflict) -> Seen {
     Seen {
         winner: Some(conflict.winner.rev),
-        losers: None,
+        ..Seen::default()
     }
 }
 
@@ -395,6 +395,7 @@ fn reviewed(conflict: &Conflict) -> Seen {
     Seen {
         winner: Some(conflict.winner.rev),
         losers: Some(conflict.losers.iter().map(|loser| loser.rev).collect()),
+        field_candidates: Some(conflict.field_candidates.clone()),
     }
 }
 

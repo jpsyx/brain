@@ -45,6 +45,7 @@ pub(crate) fn file(name: &str, losers: u8) -> Conflict {
         losers: (0..losers)
             .map(|n| candidate(0x11 + n, OWN, 1_000 - i64::from(n), blob(10)))
             .collect(),
+        field_candidates: Vec::new(),
     }
 }
 
@@ -58,6 +59,7 @@ pub(crate) fn field() -> Conflict {
         },
         winner: candidate(0xbb, OWN, 2_000, text("p3")),
         losers: vec![candidate(0xcc, OTHER, 1_000, text("p1"))],
+        field_candidates: Vec::new(),
     }
 }
 
@@ -70,6 +72,7 @@ pub(crate) fn row() -> Conflict {
         },
         winner: candidate(0xdd, OWN, 2_000, Value::Present),
         losers: vec![candidate(0xee, OTHER, 1_000, Value::Deleted)],
+        field_candidates: vec![revision(0x41), revision(0x42)],
     }
 }
 
@@ -82,5 +85,6 @@ pub(crate) fn meta() -> Conflict {
         },
         winner: candidate(0x31, OTHER, 2_000, text("\"New\"")),
         losers: vec![candidate(0x32, OWN, 1_000, Value::Deleted)],
+        field_candidates: Vec::new(),
     }
 }

@@ -14,8 +14,10 @@ use super::view::{label, path_of, short};
 use crate::cli::ConflictCell;
 
 /// What the user chose for one conflict, and the versions it was chosen
-/// against: the runner refuses the choice when the winner is no longer
-/// current or the losers are not these (M7.6).
+/// against.
+///
+/// The runner refuses the choice when the winner is no longer current, or
+/// the losers or (for a row) its fields' candidates are not these (M7.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     /// Make the version `revision` current again.
@@ -24,12 +26,14 @@ pub enum Choice {
         revision: RevisionId,
         winner: RevisionId,
         losers: Vec<RevisionId>,
+        field_candidates: Vec<RevisionId>,
     },
     /// Keep the current version.
     Dismiss {
         target: Target,
         winner: RevisionId,
         losers: Vec<RevisionId>,
+        field_candidates: Vec<RevisionId>,
     },
 }
 
@@ -42,6 +46,7 @@ impl Choice {
             revision,
             winner: conflict.winner.rev,
             losers: losers_of(conflict),
+            field_candidates: conflict.field_candidates.clone(),
         }
     }
 
@@ -52,6 +57,7 @@ impl Choice {
             target: conflict.target.clone(),
             winner: conflict.winner.rev,
             losers: losers_of(conflict),
+            field_candidates: conflict.field_candidates.clone(),
         }
     }
 
@@ -64,6 +70,7 @@ impl Choice {
                 revision,
                 winner,
                 losers,
+                field_candidates,
             } => (
                 RequestKind::Restore,
                 RequestArgs {
@@ -71,6 +78,7 @@ impl Choice {
                     revision: Some(*revision),
                     winner: Some(*winner),
                     losers: Some(losers.clone()),
+                    field_candidates: Some(field_candidates.clone()),
                     ..RequestArgs::default()
                 },
             ),
@@ -78,12 +86,14 @@ impl Choice {
                 target,
                 winner,
                 losers,
+                field_candidates,
             } => (
                 RequestKind::Dismiss,
                 RequestArgs {
                     target: Some(target.clone()),
                     winner: Some(*winner),
                     losers: Some(losers.clone()),
+                    field_candidates: Some(field_candidates.clone()),
                     ..RequestArgs::default()
                 },
             ),
@@ -127,7 +137,7 @@ pub fn reviewed(conflict: &Conflict, winner: Option<&str>, losers: &[String]) ->
     }
     let what = label(&conflict.target);
     let mut matched = BTreeSet::new();
-    let mut gone = Vec::new();
+    let mut unknown = Vec::new();
     for given in losers {
         let prefix = id_prefix(given, "--loser")?;
         let found: Vec<RevisionId> = conflict
@@ -140,28 +150,31 @@ pub fn reviewed(conflict: &Conflict, winner: Option<&str>, losers: &[String]) ->
             [one] => {
                 matched.insert(*one);
             }
-            [] => gone.push(prefix),
+            [] if conflict.winner.rev.to_string().starts_with(&prefix) => bail!(
+                "revision {prefix} is the current version of {what}, not a restorable one; give it with --winner"
+            ),
+            [] => unknown.push(prefix),
             _ => bail!("revision {prefix} matches several versions of {what}; give more of it"),
         }
     }
-    let added: Vec<String> = losers_of(conflict)
+    let unnamed: Vec<String> = losers_of(conflict)
         .into_iter()
         .filter(|rev| !matched.contains(rev))
         .map(short)
         .collect();
-    let mut changes = Vec::new();
-    if !added.is_empty() {
-        changes.push(format!("new: {}", added.join(", ")));
+    let mut parts = Vec::new();
+    if !unnamed.is_empty() {
+        parts.push(format!("not given: {}", unnamed.join(", ")));
     }
-    if !gone.is_empty() {
-        changes.push(format!("gone: {}", gone.join(", ")));
+    if !unknown.is_empty() {
+        parts.push(format!("not restorable now: {}", unknown.join(", ")));
     }
-    if changes.is_empty() {
+    if parts.is_empty() {
         return Ok(());
     }
     bail!(
-        "the other versions of {what} changed since it was reviewed ({}); review it again",
-        changes.join("; ")
+        "the restorable versions of {what} are not the ones given with --loser ({}); list the conflicts again and review it again",
+        parts.join("; ")
     )
 }
 

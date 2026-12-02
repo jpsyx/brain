@@ -126,6 +126,12 @@ pub struct RequestArgs {
     /// a runner that predates it ignores it, and a request without it is
     /// checked against its winner only.
     pub losers: Option<Vec<RevisionId>>,
+    /// `Restore`, `Dismiss` of a `Row`: the revision of every candidate of
+    /// the row's fields listed when the choice was made (M7.6 review), since
+    /// a choice on a row observes them all. Refused like `losers` when they
+    /// are another set now; optional and ignored by an older runner the same
+    /// way.
+    pub field_candidates: Option<Vec<RevisionId>>,
     /// `Stop`: the start time (`RunnerInfo::started_ms`) of the runner it is
     /// meant for. Another runner marks it done and keeps going. `None`
     /// stops whichever runner reads it.

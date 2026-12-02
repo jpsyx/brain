@@ -29,7 +29,7 @@ pub struct Board {
 pub struct RequestRow {
     pub id: i64,
     pub kind: String,
-    /// JSON: `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null,"winner":null,"losers":null,"runner":null}`.
+    /// JSON: `{"paths":[...],"confirm_deletes":false,"target":null,"revision":null,"winner":null,"losers":null,"field_candidates":null,"runner":null}`.
     pub args: String,
     /// When it was made, ms since the epoch.
     pub created: i64,

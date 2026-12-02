@@ -907,6 +907,9 @@ impl Engine {
     // M7.6: `seen` is the reviewed conflict, `conflicts::Seen { winner: Option<RevisionId>,
     // losers: Option<Vec<RevisionId>> }` (Default checks nothing); refused with the typed
     // `conflicts::ConflictChanged` also when the listed losers are another set.
+    // M7.6 review: `Seen` gains `field_candidates: Option<Vec<RevisionId>>`, and `Conflict` gains
+    // `field_candidates: Vec<RevisionId>` (a Row's fields' candidates, sorted; empty otherwise),
+    // refused (`ConflictChanged::Fields`) when another set, since a row choice observes them all.
     pub fn restore_seen(&mut self, target: &Target, loser: &RevisionId, seen: &Seen) -> Result<()>;
     pub fn dismiss_seen(&mut self, target: &Target, seen: &Seen) -> Result<()>;
     pub fn request_repair(&mut self);   // M5.2: the remote check runs after the next reconcile
@@ -1050,6 +1053,8 @@ pub struct RequestArgs {
     pub losers: Option<Vec<RevisionId>>, // M7.6: Restore, Dismiss; every listed loser the choice was
                                          // made against, refused when the set changed; ignored
                                          // by an older runner
+    pub field_candidates: Option<Vec<RevisionId>>, // M7.6 review: Restore, Dismiss of a Row; the
+                                         // listed field candidates, refused when the set changed
     pub runner: Option<i64>,             // M4.2 review: Stop, the target runner's started_ms
 }
 pub struct RequestId(pub i64);

@@ -2753,7 +2753,7 @@ resolve` runs against a remote listing.
 
 A v2 workspace has no conflict copies. A conflict is a target (a file, a task
 row or field, or a metadata key) whose candidates hold two or more values;
-the engine's `Conflict { target, winner, losers }` lists it (contract 5.3),
+the engine's `Conflict { target, winner, losers, field_candidates }` lists it (contract 5.3),
 and `brain_sync::client::conflicts(state_dir)` reads the list from the ledger
 read-only, with the reading Mac's replica so the listing can say "this Mac".
 `brain sync conflicts --json` prints:
@@ -2780,7 +2780,10 @@ loser's revision as listed when the choice was made (M7.6); the runner
 refuses the request when the conflict's losers are another set, so a version
 that arrived after the review is never closed unseen. `losers` is optional on
 the wire too: a runner that predates it ignores it, and a request without it
-is checked against `winner` only.
+is checked against `winner` only. A row's choice also carries
+`field_candidates`, the revisions of every candidate of the row's fields as
+listed (M7.6 review), refused and ignored the same way. The JSON listing does
+not print them; Brain takes them from the listing the choice is made from.
 
 Machine-local build outputs are not workspace data. The file lane excludes
 dependency trees and Python bytecode (`node_modules/**`, `__pycache__/**`, and

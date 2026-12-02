@@ -347,7 +347,7 @@ fn a_choice_made_before_a_late_loser_arrived_is_refused() {
         let output = sync(&world, a, &args);
         assert!(!output.status.success(), "{}", streams(&output));
         assert!(
-            stderr(&output).contains("changed since it was reviewed"),
+            stderr(&output).contains("are not the ones given with --loser"),
             "{}",
             streams(&output)
         );

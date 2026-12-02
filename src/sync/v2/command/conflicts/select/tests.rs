@@ -129,6 +129,17 @@ fn a_choice_becomes_the_request_the_runner_serves_with_the_versions_it_saw() {
     assert_eq!(args.revision, None);
     assert_eq!(args.winner, Some(revision(0xaa)));
     assert_eq!(args.losers, Some(vec![revision(0x11)]));
+    assert_eq!(args.field_candidates, Some(Vec::new()));
+
+    let row = row();
+    for choice in [Choice::restore(&row, revision(0xee)), Choice::dismiss(&row)] {
+        let (_, args) = choice.request();
+        assert_eq!(
+            args.field_candidates,
+            Some(vec![revision(0x41), revision(0x42)]),
+            "a row's choice names its field versions"
+        );
+    }
 }
 
 #[test]
@@ -162,8 +173,11 @@ fn the_reviewed_losers_must_still_be_the_other_versions() {
     let late = reviewed(&conflict, None, &[id(0x11)])
         .expect_err("a version arrived")
         .to_string();
-    assert!(late.contains("changed since it was reviewed"), "{late}");
-    assert!(late.contains("new: 121212121212"), "{late}");
+    assert!(
+        late.contains("are not the ones given with --loser"),
+        "{late}"
+    );
+    assert!(late.contains("not given: 121212121212"), "{late}");
     let gone = reviewed(
         &conflict,
         None,
@@ -171,7 +185,18 @@ fn the_reviewed_losers_must_still_be_the_other_versions() {
     )
     .expect_err("a version left")
     .to_string();
-    assert!(gone.contains("gone: 131313131313"), "{gone}");
+    assert!(gone.contains("not restorable now: 131313131313"), "{gone}");
+    let current = reviewed(
+        &conflict,
+        None,
+        &[id(0x11), id(0x12), id(0xaa)[..12].to_owned()],
+    )
+    .expect_err("the winner named as a loser")
+    .to_string();
+    assert!(
+        current.contains("aaaaaaaaaaaa is the current version") && current.contains("--winner"),
+        "{current}"
+    );
     let ambiguous = reviewed(&conflict, None, &["1".to_owned()])
         .expect_err("a prefix of two versions")
         .to_string();

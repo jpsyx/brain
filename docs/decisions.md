@@ -6799,7 +6799,22 @@ also refuses a choice after a reviewed version left. The losers travel as an
 optional request field, like the winner: a runner that predates it ignores
 it, and a request without it is checked against its winner only, so neither
 side needs the other upgraded first. The engine's refusal is a typed
-`ConflictChanged`, so callers can tell "review again" from a failure.
+`ConflictChanged` for code that calls the engine directly; the runner stores
+only its message as the request's outcome, so a client sees text that ends
+`review it again`, not a type.
+
+A choice on a row also names the candidates of the row's fields (M7.6
+review). Restoring or dismissing a row observes every candidate of its
+fields, so the restored deletion is later than every edit of the row and the
+conflict closes. A field edit that arrived after the review, from a Mac that
+never saw the conflict, left the row's own winner and losers unchanged and
+was observed too: the row went away with an edit nobody had seen, and the
+row rule no longer listed it because it was observed. The field candidates
+travel as one more optional request field. Brain takes them from the listing
+the choice was made from, `conflicts --json` does not print them, and there
+is no flag for them: a script's row choice is checked against the field
+candidates of the command's own listing, which covers the wait for the
+runner but not the time between the script's review and the command.
 
 
 ## Sync is a background service, not a mode
