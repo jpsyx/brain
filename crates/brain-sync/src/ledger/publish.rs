@@ -132,10 +132,15 @@ impl Ledger {
     /// The remote now holds these blobs.
     pub fn mark_remote(&mut self, digests: &[Digest]) -> anyhow::Result<()> {
         let tx = self.write()?;
+        let mut changed = 0;
         for digest in digests {
-            tx.execute("UPDATE blobs SET remote = 1 WHERE sha256 = ?1", [digest])?;
+            changed += tx.execute(
+                "UPDATE blobs SET remote = 1 WHERE sha256 = ?1 AND remote = 0",
+                [digest],
+            )?;
         }
         tx.commit()?;
+        self.newly_remote += changed as u64;
         Ok(())
     }
 }

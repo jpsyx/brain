@@ -61,6 +61,8 @@ pub struct Ledger {
     stream: StreamId,
     /// How many [`Ledger::durably`] commits this connection made.
     durable_commits: u64,
+    /// How many blob rows this connection turned from not remote to remote.
+    newly_remote: u64,
 }
 
 impl Ledger {
@@ -80,6 +82,7 @@ impl Ledger {
             replica,
             stream,
             durable_commits: 0,
+            newly_remote: 0,
         })
     }
 
@@ -109,6 +112,7 @@ impl Ledger {
             replica,
             stream,
             durable_commits: 0,
+            newly_remote: 0,
         }))
     }
 

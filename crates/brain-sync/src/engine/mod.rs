@@ -371,8 +371,8 @@ impl Engine {
         let capture_done =
             work.capture == Capture::None || (!self.want_reconcile && self.hints.is_empty());
         report.deferred = self.publisher.deferred();
-        let publish_done = !work.publish
-            || (self.publisher.in_flight() == 0 && self.ledger.outbox()?.len() == report.deferred);
+        let published = self.publisher.idle(&self.ledger)?;
+        let publish_done = !work.publish || published;
         let discover_done = !self.want_discover && !self.discoverer.busy();
         let materialize_done = !work.materialize || self.materializer.idle();
         report.settled = (ready || !remote_work)
@@ -385,8 +385,7 @@ impl Engine {
             let quiet = ready
                 && !self.want_reconcile
                 && self.hints.is_empty()
-                && self.publisher.in_flight() == 0
-                && self.ledger.outbox()?.len() == report.deferred
+                && published
                 && discover_done
                 && self.materializer.idle();
             self.join

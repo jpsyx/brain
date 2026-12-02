@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context, ensure};
 
@@ -23,6 +24,9 @@ use crate::testing::CrashPoint;
 /// Places every ready revision of the outbox that is not held. Returns how
 /// many outbox revisions wait behind a lost blob.
 pub(super) fn place(ctx: &mut Ctx<'_>, lost: &BTreeSet<Digest>) -> anyhow::Result<usize> {
+    if let Some(count) = &ctx.hooks.placements {
+        count.fetch_add(1, Ordering::SeqCst);
+    }
     let mut revs = Vec::new();
     let mut candidates = Vec::new();
     for row in ctx.ledger.outbox()? {

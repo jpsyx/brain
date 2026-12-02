@@ -7206,4 +7206,16 @@ The publish pump keeps the blobs it found lost (not remote, not staged, not reco
 | It reads the ledger once per lost blob, each pump | The set is empty in normal operation and holds only blobs whose staged copy and workspace file are both gone, so the cost stays far below the placement it feeds. |
 | Every change to the set goes through one method | Whatever must follow a change (placement recounting `deferred`) has one place to hook. |
 
-Consequence: the pass after such a blob arrives places and publishes its revision and settles. The pass in which it arrives can still settle first, on the count of the last placement.
+Consequence: the pass after such a blob arrives places and publishes its revision and settles. The pass in which it arrives could still settle first, on the count of the last placement, until M7.6 B5 (next decision).
+
+## Placement runs again only when something it reads changed
+
+A placement decodes every outbox revision and reads each blob row. It used to run on every step in which nothing was placed, so while one large upload ran, a big outbox was decoded again on every step (M7.6 B5). Its `deferred` count also went stale within a step: a lost blob that arrived later in the step, by a download of the same content, let the pass settle on the last placement's count before its revision was published.
+
+| Choice | Why |
+| --- | --- |
+| The publisher keeps what its last placement read (`next_ord`, the stream, the ledger's count of blobs turned remote, and a count of changes to the lost set) and places again only when one moved | Every input of a placement's choice is covered by one cheap comparison, with no route that changes an input having to know about placement. Readiness changes only when a blob turns remote, and every blob an outbox revision names already has a row, because capture records it before the revision, a choice records it with the revision, and no row is ever deleted. |
+| The ledger counts blobs turned remote in memory, per connection, and only rows that were not remote before | No schema change. A placement runs at the start of each session anyway, and counting only real changes keeps unstaging or re-downloading a blob already known remote from waking placement. |
+| A step settles on `deferred` only while nothing placement read has changed since it ran | The count describes the outbox only as of that placement. A blob that arrives after it in the same step now keeps the pass going until the next placement takes its revision. |
+
+Consequence: while an upload runs and nothing else changes, a step costs a few reads of the ledger, not a decode of the outbox. A download of new content does not wake placement, since no outbox revision can name a blob that had no row.

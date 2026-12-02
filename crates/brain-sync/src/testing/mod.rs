@@ -102,6 +102,9 @@ pub struct Hooks {
     pub swap_unsupported: bool,
     /// Counts the outbox blobs the upload scan examines.
     pub blobs_examined: Option<Arc<AtomicUsize>>,
+    /// Counts the placements the publish pump runs, each of which reads
+    /// every outbox revision (M7.6 B5).
+    pub placements: Option<Arc<AtomicUsize>>,
     /// Counts the dirty targets resolve looks at.
     pub targets_resolved: Option<Arc<AtomicUsize>>,
     /// Raised to the most segment names one listing of a stream's log kept

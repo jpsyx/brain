@@ -65,6 +65,8 @@ pub(super) struct Uploads {
     /// Outbox blobs that are neither remote, nor staged, nor recoverable,
     /// as the scan last found them, less those the remote holds since.
     lost: BTreeSet<Digest>,
+    /// How many times `lost` changed: placement counts `deferred` from it.
+    lost_changes: u64,
     /// The next blob to examine: an outbox `ord`, and how many of that
     /// revision's blobs were examined already.
     cursor: (u64, usize),
@@ -92,6 +94,10 @@ impl Uploads {
 
     pub const fn lost(&self) -> &BTreeSet<Digest> {
         &self.lost
+    }
+
+    pub const fn lost_changes(&self) -> u64 {
+        self.lost_changes
     }
 
     /// Records the blobs finished jobs made remote. A failed job's blobs wait
@@ -151,14 +157,15 @@ impl Uploads {
     }
 
     /// Records whether `digest` is lost. Every change to `lost` goes through
-    /// here, so what must follow one (placement counts `deferred` from it)
-    /// has one place to hook.
+    /// here and is counted, so placement runs again to count `deferred`
+    /// from the new set (M7.6 B5).
     fn set_lost(&mut self, digest: Digest, lost: bool) {
-        if lost {
-            self.lost.insert(digest);
+        let changed = if lost {
+            self.lost.insert(digest)
         } else {
-            self.lost.remove(&digest);
-        }
+            self.lost.remove(&digest)
+        };
+        self.lost_changes += u64::from(changed);
     }
 
     /// Starts the next small batch and the next large blob the scan finds,

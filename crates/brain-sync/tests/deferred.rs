@@ -240,6 +240,25 @@ fn a_lost_blob_another_replica_publishes_stops_deferring() {
 }
 
 #[test]
+fn the_pass_a_lost_blob_arrives_in_publishes_before_it_settles() {
+    let remote = MemoryRemote::new();
+    let mut a = replica(&remote, "hw-a");
+    let mut b = replica(&remote, "hw-b");
+    a.write("a.md", "one\n", T0);
+    capture_then_lose_staged_blobs(&mut a);
+    a.write("a.md", "two\n", T0 + 5);
+    assert_eq!(a.sync().deferred, 2);
+    b.write("b.md", "one\n", T0);
+    b.sync();
+
+    // One pass downloads the lost content and publishes what waited for it.
+    let report = a.sync();
+    assert_eq!(a.read("b.md").as_deref(), Some("one\n"));
+    assert_eq!(report.deferred, 0);
+    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+}
+
+#[test]
 fn a_missing_object_row_clears_when_its_path_becomes_skipped() {
     let remote = MemoryRemote::new();
     let (_a, mut b) = missing_on_b(&remote);

@@ -7,13 +7,15 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brain_sync::model::decode_line;
-use brain_sync::testing::MemoryRemote;
-use brain_sync::{Engine, RelPath, Revision, StreamId, Work, layout};
+use brain_sync::testing::{Hooks, MemoryRemote};
+use brain_sync::{Capture, Engine, RelPath, Revision, StreamId, Work, layout};
 use serde_json::Value as Json;
 use support::replica::{Replica, T0, config, fetch, upload, wait_until, workspace};
+use support::slots;
 
 /// The SHA-256 of `hello\n`.
 const HELLO: &str = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
@@ -334,4 +336,45 @@ fn a_settled_step_is_reported_after_the_paths_it_applied() {
     assert!(first_applied.is_some(), "{events:?}");
     assert_eq!(last_settled, Some(events.len() - 1), "{events:?}");
     assert!(first_applied < last_settled, "{events:?}");
+}
+
+#[test]
+fn a_waiting_upload_does_not_place_again_on_every_step() {
+    let remote = MemoryRemote::new();
+    let mut a = slots::replica(&remote, "hw-a");
+    a.sync();
+    let placements = Arc::new(AtomicUsize::new(0));
+    a.engine.set_test_hooks(Hooks {
+        placements: Some(Arc::clone(&placements)),
+        ..Hooks::default()
+    });
+    let big = slots::large("big");
+    remote.hold(&slots::object_key(&big));
+    a.write("big.bin", &big, T0);
+    a.write("small.md", "small\n", T0);
+    let s = slots::stream(&a);
+    wait_until(|| {
+        slots::step(&mut a);
+        slots::last_seq(&remote, s) == 1
+    });
+    // Only the large upload runs: nothing placement reads changes.
+    let before = placements.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        a.engine
+            .step(&Work {
+                capture: Capture::None,
+                ..Work::all()
+            })
+            .expect("a step");
+    }
+    assert_eq!(placements.load(Ordering::SeqCst), before);
+    remote.release(&slots::object_key(&big));
+    a.sync();
+    assert_eq!(
+        slots::published(&remote, s),
+        vec![
+            (1, slots::paths(&["small.md"])),
+            (2, slots::paths(&["big.bin"]))
+        ]
+    );
 }

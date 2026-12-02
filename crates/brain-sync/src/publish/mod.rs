@@ -17,8 +17,8 @@ use anyhow::Context;
 
 use crate::engine::Ctx;
 use crate::layout;
-use crate::ledger::OwnSegment;
-use crate::model::{RevisionId, Value};
+use crate::ledger::{Ledger, OwnSegment};
+use crate::model::{RevisionId, StreamId, Value};
 use crate::remote::{JobId, PutMode};
 use crate::staging;
 use crate::testing::CrashPoint;
@@ -43,6 +43,23 @@ pub(crate) struct Publisher {
     own_head: OwnHead,
     /// Outbox revisions held back by a lost blob, as of the last placement.
     deferred: usize,
+    /// What the last placement read, `None` before the first of the session.
+    placed_with: Option<Inputs>,
+}
+
+/// What placement reads that can change while nothing is placed. Placement
+/// decodes every outbox revision, so it runs again only once one of these
+/// moved, never on every step that a blob upload runs (M7.6 B5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Inputs {
+    /// A local revision was recorded.
+    next_ord: u64,
+    /// The ledger moved to a new stream, which drops its placements.
+    stream: StreamId,
+    /// A recorded blob reached the remote, so a revision may be ready.
+    newly_remote: u64,
+    /// A blob became lost or stopped being lost, so `deferred` changes.
+    lost_changes: u64,
 }
 
 impl Publisher {
@@ -56,6 +73,27 @@ impl Publisher {
     /// Outbox revisions held back because a blob they need is lost.
     pub const fn deferred(&self) -> usize {
         self.deferred
+    }
+
+    /// Whether publishing is done for now: no job runs and the outbox holds
+    /// only what the last placement deferred, with nothing that placement
+    /// read changed since. A lost blob that reaches the remote later in a
+    /// step, by a download of the same content, keeps the pass going until
+    /// the next placement takes its revision (M7.6 B5).
+    pub fn idle(&self, ledger: &Ledger) -> anyhow::Result<bool> {
+        let outbox = ledger.outbox()?.len();
+        Ok(self.in_flight() == 0
+            && outbox == self.deferred
+            && (outbox == 0 || self.placed_with == Some(self.inputs(ledger)?)))
+    }
+
+    fn inputs(&self, ledger: &Ledger) -> anyhow::Result<Inputs> {
+        Ok(Inputs {
+            next_ord: ledger.next_ord()?,
+            stream: ledger.stream(),
+            newly_remote: ledger.newly_remote(),
+            lost_changes: self.uploads.lost_changes(),
+        })
     }
 
     /// Harvests finished jobs, and when `start` is set starts the next ones.
@@ -81,8 +119,12 @@ impl Publisher {
                 && self.own_head.poll(ctx)?
                 && !self.continue_placement(ctx)?
             {
-                self.deferred = place::place(ctx, self.uploads.lost())?;
-                self.continue_placement(ctx)?;
+                let inputs = self.inputs(ctx.ledger)?;
+                if self.placed_with != Some(inputs) {
+                    self.deferred = place::place(ctx, self.uploads.lost())?;
+                    self.placed_with = Some(inputs);
+                    self.continue_placement(ctx)?;
+                }
             }
         }
         Ok(published)
