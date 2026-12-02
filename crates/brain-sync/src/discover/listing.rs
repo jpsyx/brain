@@ -1,15 +1,25 @@
-//! A stream's log listed in the background (M7.5, final review I4).
+//! A stream's log listed in the background (M7.5, final review I4, and its
+//! review F1).
 //!
 //! When a head does not list the segments back to the cursor (a new reader,
 //! or one more than 64 publishes behind), the stream's log is listed by a job
 //! in the listing slot, never by a direct call: on a long history a listing
-//! takes long and its reply is large. No step waits for it. The other streams
-//! go on in the control slot meanwhile, and the cycle stays open, so the pass
-//! does not settle, and first contact is not made, until it is done. Its
-//! names are read back one at a time and only those that can cover the gap
-//! are kept (`cover::Gap`). A listing that fails, or whose names cannot be
-//! read, waits the retry delay of a failed transfer and runs again; a lost
-//! one runs again at once. Neither is the step's error.
+//! takes long and its reply is large. No step waits for it, and the other
+//! streams go on in the control slot meanwhile. Its names are read back one
+//! at a time and only those that can cover the gap are kept (`cover::Gap`).
+//!
+//! A listing that fails, or whose names cannot be read, waits the retry
+//! delay of a failed transfer; a lost one runs again at once. What happens
+//! meanwhile depends on first contact:
+//!
+//! - Before it, the cycle waits for the stream (C16): the failure is the
+//!   step's error, once, and the listing runs again once its delay passed.
+//!   So does a listing whose slot another listing (a genesis) holds.
+//! - After it, a stream whose listing fails, still waits out its delay, or
+//!   finds the slot held by another listing is stopped for the cycle with
+//!   the reason, a discover error. Its head is not consumed, so the next
+//!   cycle reads it again, and the cycle ends, so downloads, polls and other
+//!   streams never wait on a listing that does not run.
 
 use std::sync::atomic::Ordering;
 
@@ -27,52 +37,101 @@ fn label(stream: StreamId) -> String {
 }
 
 impl Cycle {
-    /// Polls the running listing and keeps what it found, or starts the
-    /// next one when the slot is free and no retry waits.
-    pub(super) fn list(&mut self, ctx: &mut Ctx<'_>) {
+    /// Polls the running listing and keeps what it found, then starts the
+    /// next one. Returns a listing failure to report as the step's error,
+    /// which happens only before first contact.
+    pub(super) fn list(&mut self, ctx: &mut Ctx<'_>, contacted: bool) -> Option<String> {
         let now = ctx.clock.now_ms();
+        let mut report = None;
         if let Some((job, index)) = self.listing.take() {
             let work = &mut self.streams[index];
-            let label = label(work.stream);
-            match ctx.transfers.poll(ctx.remote, job) {
-                Poll::Running => self.listing = Some((job, index)),
+            let failed = match ctx.transfers.poll(ctx.remote, job) {
+                Poll::Running => {
+                    self.listing = Some((job, index));
+                    None
+                }
                 Poll::Done => match work.listed(ctx, job) {
                     Ok(phase) => {
-                        ctx.transfers.succeeded([label.as_str()]);
+                        ctx.transfers.succeeded([label(work.stream).as_str()]);
                         work.phase = phase;
+                        None
                     }
-                    Err(_) => ctx.transfers.failed([label.as_str()], now),
+                    Err(error) => Some(format!("reading {}: {error}", label(work.stream))),
                 },
-                Poll::Failed(_) => ctx.transfers.failed([label.as_str()], now),
+                Poll::Failed(error) => Some(format!("{error:#}")),
                 // Listed again below.
-                Poll::Lost => {}
+                Poll::Lost => None,
+            };
+            if let Some(why) = failed {
+                report = work.listing_failed(ctx, now, contacted, why);
             }
         }
-        if self.listing.is_some() || !ctx.transfers.free(Slot::Listing) {
-            return;
+        if self.listing.is_some() {
+            return report;
         }
-        let Some(index) = self.streams.iter().position(|work| {
-            matches!(work.phase, Phase::Listing { .. })
-                && ctx.transfers.may_start(&label(work.stream), now)
-        }) else {
-            return;
-        };
-        let stream = self.streams[index].stream;
-        let prefix = format!("logs/{stream}");
-        let started =
-            ctx.transfers
-                .start(ctx.remote, Slot::Listing, label(stream), None, |remote| {
+        for (index, work) in self.streams.iter_mut().enumerate() {
+            if !matches!(work.phase, Phase::Listing { .. }) {
+                continue;
+            }
+            let label = label(work.stream);
+            let blocked = if !ctx.transfers.may_start(&label, now) {
+                Some(format!("{label} waits to be tried again after it failed"))
+            } else if !ctx.transfers.free(Slot::Listing) {
+                Some(format!(
+                    "{label} waits for the listing slot, which another listing holds"
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = blocked {
+                if contacted {
+                    work.phase = Phase::Failed(why);
+                }
+                continue;
+            }
+            let prefix = format!("logs/{}", work.stream);
+            let started = ctx
+                .transfers
+                .start(ctx.remote, Slot::Listing, label, None, |remote| {
                     remote.start_list_names(&prefix)
                 });
-        match started {
-            Ok(Some(job)) => self.listing = Some((job, index)),
-            Ok(None) => {}
-            Err(_) => ctx.transfers.failed([label(stream).as_str()], now),
+            match started {
+                Ok(Some(job)) => {
+                    self.listing = Some((job, index));
+                    break;
+                }
+                // The slot was free a moment ago.
+                Ok(None) => {}
+                Err(error) => {
+                    let failed = work.listing_failed(ctx, now, contacted, format!("{error:#}"));
+                    report = report.or(failed);
+                }
+            }
         }
+        report
     }
 }
 
 impl StreamWork {
+    /// The listing of this stream failed: it waits the retry delay. After
+    /// first contact the stream stops for the cycle; before it, the reason
+    /// is returned to report.
+    fn listing_failed(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        now: i64,
+        contacted: bool,
+        why: String,
+    ) -> Option<String> {
+        ctx.transfers.failed([label(self.stream).as_str()], now);
+        if contacted {
+            self.phase = Phase::Failed(why);
+            None
+        } else {
+            Some(why)
+        }
+    }
+
     /// Reads the finished listing's names, keeping those that can cover the
     /// gap, and picks the segments to fetch. Segments that do not cover it
     /// stop the stream for the cycle, as a head that cannot be read does.

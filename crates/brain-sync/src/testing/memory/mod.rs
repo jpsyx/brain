@@ -75,9 +75,13 @@ impl MemoryRemote {
     }
 
     /// The next `n` jobs that touch a key starting with `prefix` fail when
-    /// they would finish, writing nothing.
+    /// they would finish, writing nothing. `0` ends an earlier injection.
     pub fn fail_jobs(&self, prefix: &str, n: u32) {
-        self.lock().failing.push((prefix.to_owned(), n));
+        let mut store = self.lock();
+        store.failing.retain(|(failing, _)| failing != prefix);
+        if n > 0 {
+            store.failing.push((prefix.to_owned(), n));
+        }
     }
 
     /// The next get of a key starting with `prefix` delivers bytes of the

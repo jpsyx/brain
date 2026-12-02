@@ -310,6 +310,7 @@ impl Engine {
                 &mut self.discoverer,
                 &mut self.materializer,
                 start,
+                contacted,
                 &mut ctx,
             ) {
                 Ok(found) => {
@@ -347,7 +348,7 @@ impl Engine {
         self.materializer.refresh(&mut ctx)?;
         if ready {
             // Lazy fetch: a running discover cycle may supersede a winner.
-            let fetch = !self.discoverer.busy();
+            let fetch = !self.discoverer.holds_downloads(contacted);
             let done = self.materializer.pump(&mut ctx, work.materialize, fetch)?;
             report.applied = done.applied;
             self.hints.extend(done.hints);

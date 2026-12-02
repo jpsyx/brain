@@ -765,7 +765,7 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 | `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are the finished job's `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. The engine runs it in its own transfer slot (`Slot::Listing`) and retries a failure after the usual delay. |
 | `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root |
 | `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}` |
-| `start_list_names`, `listed_names` (M7.5) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` read as a stream | `opt: {filesOnly: true, noModTime: true, noMimeType: true}`. Each `output.list[].Path` is handed to the caller as it is parsed; neither the reply's bytes nor a JSON tree of it is held. `directory not found` names nothing, and `job` reports such a listing `Done`. The engine runs it in `Slot::Listing` and retries a failure after the usual delay. |
+| `start_list_names`, `listed_names` (M7.5) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` read as a stream | `opt: {filesOnly: true, noModTime: true, noMimeType: true}`. Each `output.list[].Path` is handed to the caller as it is parsed; neither the reply's bytes nor a JSON tree of it is held. `directory not found` names nothing, and `job` reports such a listing `Done`. The engine runs it in `Slot::Listing` and retries a failure after the usual delay; after first contact a failure, or a slot another listing holds, stops the stream for the cycle (5.8). |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while running | `finished`, `success`, `error`, the status read as a stream with its output skipped (M7.5); `bytes`, `totalBytes`. HTTP 500 "job not found" is `Failed("unknown job")`. |
 | `cancel` | `job/stop` | HTTP 500 "job not found" is `NotFound`. |
 | `generation` | `job/list` | `executeId` |
@@ -940,6 +940,12 @@ impl Engine {
 **A failed discover (M5.2).** After first contact, an error of the discover stage ends the cycle
 and is `StepReport::discover_error`, not the step's error; `run_until_settled` still returns it.
 Before first contact it stays the step's error.
+M7.5 review F1: after first contact a stream's log listing that fails, still waits out its retry
+delay, or finds `Slot::Listing` held by another listing stops that stream for the cycle (its head
+unconsumed), so the cycle ends with a `discover_error`; before first contact the cycle waits for
+the listing and each failure is the step's error, once. After first contact a cycle that only
+waits for a log listing does not hold downloads back. `cover` refuses an overlap in the last
+segment too (review F2).
 
 ```rust
 // capture/policy.rs, re-exported from the crate root (M5.1)

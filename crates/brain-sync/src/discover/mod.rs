@@ -12,8 +12,8 @@
 //! went back) is stopped for this cycle with an `unreadable_revision` row at
 //! `<stream>`, and read again on the next cycle; it does not keep the cycle
 //! from completing, so first contact never waits on it. A failed fetch stops
-//! its stream too and is the step's error once the cycle ends; a failed
-//! listing is tried again later and is never an error.
+//! its stream too and is the step's error once the cycle ends; so, after
+//! first contact, does a listing that fails or cannot run (`listing`).
 
 mod cover;
 mod listing;
@@ -128,6 +128,19 @@ impl Discoverer {
         self.cycle.is_some()
     }
 
+    /// Downloads wait for the running cycle (lazy fetch): one that fetches
+    /// heads or segments may supersede a winner. One that only waits for a
+    /// stream's log listing holds them back only before first contact
+    /// (`contacted` false), when nothing installs until it completes (M7.5
+    /// review F1).
+    pub fn holds_downloads(&self, contacted: bool) -> bool {
+        self.cycle.as_ref().is_some_and(|cycle| {
+            !contacted
+                || cycle.job.is_some()
+                || cycle.streams.iter().any(|work| work.phase.fetching())
+        })
+    }
+
     /// Lists the heads and queues each one that changed.
     pub fn start(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<()> {
         let own = ctx.ledger.stream();
@@ -162,8 +175,10 @@ impl Discoverer {
 
     /// Harvests the running fetch and starts the next one, and advances the
     /// listing of a stream's log. When the cycle ends, the consumed heads
-    /// are recorded and any failed stream is an error.
-    pub fn pump(&mut self, ctx: &mut Ctx<'_>) -> anyhow::Result<Found> {
+    /// are recorded and any failed stream is an error. Before first contact
+    /// (`contacted` false) a failed listing is the step's error while the
+    /// cycle goes on.
+    pub fn pump(&mut self, ctx: &mut Ctx<'_>, contacted: bool) -> anyhow::Result<Found> {
         let Some(cycle) = self.cycle.as_mut() else {
             return Ok(Found::default());
         };
@@ -182,7 +197,7 @@ impl Discoverer {
                 Poll::Lost => {}
             }
         }
-        cycle.list(ctx);
+        let listing_failed = cycle.list(ctx, contacted);
         // The publisher's own-head check goes first: it is one fetch, and
         // publishing waits for it.
         if cycle.job.is_none()
@@ -197,6 +212,9 @@ impl Discoverer {
                     Err(error) => work.phase = Phase::Failed(format!("{error:#}")),
                 }
             }
+        }
+        if let Some(why) = listing_failed {
+            bail!("{why}");
         }
         if cycle.job.is_some()
             || cycle.listing.is_some()

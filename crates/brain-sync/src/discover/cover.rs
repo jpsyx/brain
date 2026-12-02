@@ -6,7 +6,9 @@ use crate::publish::segment;
 /// The segments that run without a gap from `cursor + 1` to `last_seq`, or
 /// `None` when `segments` do not reach or two of them overlap past the
 /// cursor. An overlap means two placements of one sequence; neither is
-/// chosen silently (final review I3).
+/// chosen silently (final review I3), not even in the last segment (M7.5
+/// review F2): once `last_seq` is reached, any other segment that starts by
+/// it is a second placement.
 pub(super) fn cover(
     mut segments: Vec<(u64, u64, String)>,
     cursor: u64,
@@ -16,6 +18,12 @@ pub(super) fn cover(
     let mut next = cursor + 1;
     let mut out = Vec::new();
     for (first, last, key) in segments {
+        if next > last_seq {
+            if first > last_seq {
+                break;
+            }
+            return None;
+        }
         if last < next {
             if last > cursor {
                 return None;
@@ -27,11 +35,8 @@ pub(super) fn cover(
         }
         next = last + 1;
         out.push((first, last, key));
-        if next > last_seq {
-            return Some(out);
-        }
     }
-    None
+    (next > last_seq).then_some(out)
 }
 
 /// The segment names a listing hands over that can cover `cursor + 1` to
@@ -103,6 +108,19 @@ mod tests {
     }
 
     #[test]
+    fn cover_refuses_an_overlap_in_the_last_segment() {
+        let other = |first: u64, last: u64| (first, last, format!("{first}-{last}-other"));
+        assert_eq!(cover(vec![seg(4, 6), other(4, 6)], 3, 6), None);
+        assert_eq!(cover(vec![seg(4, 6), other(5, 7)], 3, 6), None);
+        assert_eq!(cover(vec![seg(1, 3), seg(4, 6), other(6, 6)], 0, 6), None);
+        assert_eq!(
+            cover(vec![seg(4, 6), seg(7, 9)], 3, 6),
+            Some(vec![seg(4, 6)]),
+            "a segment past the head is no second placement"
+        );
+    }
+
+    #[test]
     fn cover_refuses_a_gap_or_a_short_list() {
         assert_eq!(cover(vec![seg(5, 6)], 3, 6), None);
         assert_eq!(cover(vec![seg(4, 5)], 3, 7), None);
@@ -147,6 +165,10 @@ mod tests {
             (3, 7, vec![key(4, 5, 0), key(8, 9, 0)]),
             (3, 5, vec![key(2, 4, 0), key(5, 5, 0)]),
             (2, 5, vec![key(1, 4, 0), key(5, 8, 0), key(6, 6, 0)]),
+            (3, 6, vec![key(4, 6, 0), key(4, 6, 1)]),
+            (3, 6, vec![key(4, 6, 0), key(5, 7, 1)]),
+            (0, 6, vec![key(1, 3, 0), key(4, 6, 0), key(6, 6, 1)]),
+            (3, 6, vec![key(4, 6, 0), key(7, 9, 0)]),
         ];
         for (cursor, last_seq, keys) in cases {
             let every = keys

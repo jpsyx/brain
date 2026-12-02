@@ -1,8 +1,11 @@
-//! Catching up on a long log (M7.5, final review I4). A reader whose cursor
-//! is further back than its head lists has the stream's log listed by a job
-//! in the listing slot: no step waits for it, the other streams go on
-//! meanwhile, the pass does not settle until it is done, and a failed listing
-//! is tried again later. Tests wait for conditions, never for time.
+//! Catching up on a long log (M7.5, final review I4, and its review F1). A
+//! reader whose cursor is further back than its head lists has the stream's
+//! log listed by a job in the listing slot: no step waits for it and the
+//! other streams go on meanwhile. Before first contact the cycle waits for
+//! the listing and a failure is the step's error; after it, other streams'
+//! files install while the listing runs, and a listing that fails or cannot
+//! run ends its stream for the cycle as a discover error. Tests wait for
+//! conditions, never for time.
 
 mod support;
 
@@ -12,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use brain_sync::testing::{Hooks, MemoryRemote};
 use brain_sync::{Capture, StreamId, Work};
+use support::genesis::{first_mac, mirrored_notes};
 use support::long_log::{self, LongLog};
 use support::recording::Recording;
 use support::replica::{LIVENESS, Replica, T0, wait_until, workspace};
@@ -21,13 +25,21 @@ fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
 }
 
 /// A writer with 70 segments, whose head lists the newest 64 only.
-fn far_ahead(remote: &MemoryRemote) -> Replica {
-    let mut a = replica(remote, "hw-a");
+fn far_ahead(remote: &MemoryRemote, hardware: &str) -> Replica {
+    let mut a = replica(remote, hardware);
     for n in 0..70 {
         a.write(&format!("n{n:02}.md"), &format!("{n}\n"), T0);
         a.sync();
     }
     a
+}
+
+/// A replica on `remote` that has published `path`.
+fn published(remote: &MemoryRemote, hardware: &str, path: &str) -> Replica {
+    let mut writer = replica(remote, hardware);
+    writer.write(path, &format!("{path}\n"), T0);
+    writer.sync();
+    writer
 }
 
 fn cursor(reader: &Replica, stream: StreamId) -> u64 {
@@ -39,25 +51,38 @@ fn cursor(reader: &Replica, stream: StreamId) -> u64 {
         .map_or(0, |cursor| cursor.seq)
 }
 
-/// Steps until settled, as `run_until_settled` does but without its pause,
-/// calling `between` after each step that did not settle. Fails on a step
-/// error or a discover error.
-fn settle(reader: &mut Replica, limit: Duration, mut between: impl FnMut(&Replica)) {
+fn contacted(reader: &Replica) -> bool {
+    reader.engine.ledger().contacted().expect("read contact")
+}
+
+/// What a run of steps reported.
+#[derive(Default)]
+struct Errors {
+    step: Vec<String>,
+    discover: Vec<String>,
+}
+
+/// Steps until settled, as `run_until_settled` does but without its pause
+/// and without stopping at an error, calling `between` after each step
+/// that did not settle.
+fn settle(reader: &mut Replica, limit: Duration, mut between: impl FnMut(&Replica)) -> Errors {
     let deadline = Instant::now() + limit;
+    let mut errors = Errors::default();
     let mut work = Work::all();
     loop {
-        let report = reader
-            .engine
-            .step(&work)
-            .expect("a listing never fails the step");
+        let step = reader.engine.step(&work);
         work = Work {
             capture: Capture::Hints,
             discover: false,
             ..Work::all()
         };
-        assert_eq!(report.discover_error, None);
-        if report.settled {
-            return;
+        match step {
+            Ok(report) if report.settled => {
+                errors.discover.extend(report.discover_error);
+                return errors;
+            }
+            Ok(report) => errors.discover.extend(report.discover_error),
+            Err(error) => errors.step.push(format!("{error:#}")),
         }
         assert!(Instant::now() < deadline, "not settled within {limit:?}");
         between(reader);
@@ -65,12 +90,10 @@ fn settle(reader: &mut Replica, limit: Duration, mut between: impl FnMut(&Replic
 }
 
 #[test]
-fn a_held_log_listing_keeps_the_pass_open_but_never_holds_a_step() {
+fn a_held_log_listing_keeps_a_first_contact_open_but_never_holds_a_step() {
     let remote = MemoryRemote::new();
-    let a = far_ahead(&remote);
-    let mut c = replica(&remote, "hw-c");
-    c.write("c.md", "c\n", T0);
-    c.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let c = published(&remote, "hw-c", "c.md");
     let (a_stream, c_stream) = (a.engine.ledger().stream(), c.engine.ledger().stream());
 
     remote.hold("list:");
@@ -92,9 +115,16 @@ fn a_held_log_listing_keeps_the_pass_open_but_never_holds_a_step() {
         assert!(!report.settled, "the pass waits for the listing");
     }
     assert_eq!(cursor(&b, a_stream), 0, "nothing of the listed stream yet");
+    assert!(!contacted(&b), "first contact waits for every stream (C16)");
+    assert_eq!(
+        b.read("c.md"),
+        None,
+        "nothing installs before first contact"
+    );
 
     remote.release("list:");
     b.sync();
+    assert!(contacted(&b));
     assert_eq!(
         b.tree(),
         c.tree(),
@@ -110,16 +140,134 @@ fn a_held_log_listing_keeps_the_pass_open_but_never_holds_a_step() {
 }
 
 #[test]
-fn a_failed_log_listing_is_tried_again_and_never_fails_the_step() {
+fn before_first_contact_a_failed_listing_is_reported_and_tried_again() {
     let remote = MemoryRemote::new();
-    let a = far_ahead(&remote);
+    let a = far_ahead(&remote, "hw-a");
     let stream = a.engine.ledger().stream();
     remote.fail_lists(&format!("logs/{stream}"), 1);
     remote.fail_jobs("list:", 1);
     let mut b = replica(&remote, "hw-b");
-    settle(&mut b, LIVENESS, |b| b.clock.advance(1_000));
+    let errors = settle(&mut b, LIVENESS, |b| b.clock.advance(1_000));
+    assert_eq!(errors.step.len(), 2, "each failure is reported once");
+    assert!(
+        errors
+            .step
+            .iter()
+            .all(|error| error.contains(&format!("logs/{stream}/"))),
+        "{:?}",
+        errors.step
+    );
+    assert!(errors.discover.is_empty());
+    assert!(contacted(&b));
     assert_eq!(b.tree(), a.tree());
     assert_eq!(cursor(&b, stream), 70);
+}
+
+#[test]
+fn after_contact_other_streams_install_while_a_listing_runs() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let c = published(&remote, "hw-c", "c.md");
+    let a_stream = a.engine.ledger().stream();
+
+    remote.hold("list:");
+    let mut work = Work::all();
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        assert!(!report.settled, "the pass waits for the listing");
+        b.read("c.md").is_some()
+    });
+    assert_eq!(cursor(&b, a_stream), 0, "the listing is still held");
+
+    remote.release("list:");
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(b.tree(), c.tree());
+}
+
+#[test]
+fn after_contact_a_listing_that_keeps_failing_ends_its_stream_and_others_go_on() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let mut c = published(&remote, "hw-c", "c.md");
+    let a_stream = a.engine.ledger().stream();
+
+    remote.fail_jobs("list:", u32::MAX);
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty(), "{:?}", errors.step);
+    assert_eq!(errors.discover.len(), 1, "{:?}", errors.discover);
+    assert!(errors.discover[0].contains(&a_stream.to_string()));
+    assert_eq!(b.read("c.md").as_deref(), Some("c.md\n"));
+    assert_eq!(cursor(&b, a_stream), 0);
+
+    c.write("d.md", "d.md\n", T0);
+    c.sync();
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert_eq!(errors.discover.len(), 1, "the next poll runs and reports");
+    assert_eq!(
+        b.read("d.md").as_deref(),
+        Some("d.md\n"),
+        "a new edit arrives"
+    );
+
+    remote.fail_jobs("list:", 0);
+    b.clock.advance(60_000);
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, a_stream), 70);
+    assert_eq!(b.tree(), c.tree());
+}
+
+#[test]
+fn after_contact_a_listing_slot_held_by_a_genesis_ends_the_stream_for_the_cycle() {
+    let remote = MemoryRemote::new();
+    let mut b = first_mac(Box::new(remote.clone()));
+    mirrored_notes(&b, &remote, 2);
+    remote.hold("legacy:");
+    wait_until(|| {
+        let report = b.engine.step(&Work::all()).expect("a step");
+        contacted(&b)
+            && report
+                .transfers
+                .iter()
+                .any(|transfer| !transfer.upload && transfer.label.contains("legacy"))
+    });
+    let a = far_ahead(&remote, "hw-x");
+    let _c = published(&remote, "hw-c", "c.md");
+    let a_stream = a.engine.ledger().stream();
+
+    let mut discover = Vec::new();
+    let mut work = Work::all();
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        discover.extend(report.discover_error);
+        b.read("c.md").is_some()
+    });
+    assert!(
+        discover
+            .iter()
+            .any(|error| error.contains(&a_stream.to_string()) && error.contains("listing slot")),
+        "{discover:?}"
+    );
+
+    remote.release("legacy:");
+    wait_until(|| {
+        settle(&mut b, LIVENESS, |_| {});
+        cursor(&b, a_stream) == 70
+    });
+    assert_eq!(b.read("n69.md").as_deref(), Some("69\n"));
 }
 
 #[test]
@@ -134,7 +282,8 @@ fn a_long_log_is_listed_keeping_only_the_names_past_the_cursor() {
         listing_kept: Some(Arc::clone(&kept)),
         ..Hooks::default()
     });
-    settle(&mut b, LONG, |_| {});
+    let errors = settle(&mut b, LONG, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
     assert_eq!(cursor(&b, log.stream), 9_900);
     assert_eq!(
         kept.load(Ordering::Relaxed),
@@ -144,7 +293,8 @@ fn a_long_log_is_listed_keeping_only_the_names_past_the_cursor() {
 
     log.publish(100, T0);
     kept.store(0, Ordering::Relaxed);
-    settle(&mut b, LONG, |_| {});
+    let errors = settle(&mut b, LONG, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
     assert_eq!(cursor(&b, log.stream), 10_000);
     assert_eq!(
         kept.load(Ordering::Relaxed),

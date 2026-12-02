@@ -166,6 +166,19 @@ fn fail_jobs_fails_the_next_matching_jobs_only() {
 }
 
 #[test]
+fn fail_jobs_with_zero_ends_an_earlier_injection() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let remote = MemoryRemote::new();
+    remote.fail_jobs("objects/", u32::MAX);
+    remote.fail_jobs("objects/", 0);
+    let src = staged(scratch.path(), "bytes");
+    let id = remote
+        .start_put(&src, "objects/aa/x", PutMode::Immutable)
+        .expect("put");
+    assert_eq!(remote.job(id), Ok(JobState::Done));
+}
+
+#[test]
 fn corrupt_next_get_spoils_one_matching_download_per_call() {
     let scratch = tempfile::tempdir().expect("scratch");
     let remote = MemoryRemote::new();

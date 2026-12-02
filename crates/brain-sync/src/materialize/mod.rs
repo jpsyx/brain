@@ -5,7 +5,9 @@
 //!
 //! Blobs are fetched lazily (design 4.5): only for a winner that must be
 //! written, and never while a discover cycle runs, since the cycle may
-//! supersede it. Small blobs download in batches (see `fetch`). A download
+//! supersede it; after first contact a cycle that only waits for a log
+//! listing does not count (M7.5 review F1). Small blobs download in batches
+//! (see `fetch`). A download
 //! that does not match its digest is deleted and tried again after the
 //! transfer backoff. A blob the remote lacks, or one spoiled three times in a
 //! row, is parked: its paths get a `missing_object` row and wait for the next

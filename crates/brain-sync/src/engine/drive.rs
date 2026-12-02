@@ -67,13 +67,14 @@ pub(super) fn discover(
     discoverer: &mut Discoverer,
     materializer: &mut Materializer,
     start: bool,
+    contacted: bool,
     ctx: &mut Ctx<'_>,
 ) -> anyhow::Result<Found> {
     if start {
         discoverer.start(ctx)?;
         materializer.unpark();
     }
-    discoverer.pump(ctx)
+    discoverer.pump(ctx, contacted)
 }
 
 /// True for a test hook's simulated crash, which no caller may absorb.
