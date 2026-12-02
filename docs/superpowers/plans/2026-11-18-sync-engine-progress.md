@@ -208,6 +208,21 @@ Hard stop and options for the owner:
 - Option C: Drop the wall-clock assertion on B2 for this row (record B2 numbers only) and assert publish latency on local daemon only, then resume M7.2-M7.4.
 Remaining in M7: resolve hard stop, M7.2 (docs rewrite), M7.3 (cut-over runbook + Downloads PDF), pre-review full gate, M7.4 (final branch review + fix round + post-fix gate + soak + scale).
 
+## M7.6 Pre-cut-over fixes (12 backlog items B1 to B12)
+Started: 2026-12-02 14:39 EST  Finished: (open)  Spent: (open)
+
+| Step | Result |
+| --- | --- |
+| Triage | Opus medium: direct B4 to B8; spec B1 to B3, B9 to B12. Controller moved B1 to direct (additive request field, stop-if-wire-change guard); B2 and B3 stay one cut-over spec; B9 to B12 one catch-up spec |
+| B7 | caa339f8 never fall back to the cached machine id on macOS (follow-up D1 from the implementer: a runner that cannot start leaves queued requests with the generic message) |
+| B8 | e761ce2d, 55f77fd7 slot freed only after a poll shows the job ended (review I1 fixed) |
+| B6 | 22a21e21 skip read-back of an existing objects/ key on crypt |
+| B4 | 915c2407 forget a lost blob once the remote holds it |
+| B5 | 769793db place again only when placement inputs changed, idle check, same-pass settle |
+| B1 | 318da374, f90a10e7 choice carries reviewed winner, losers and row field candidates; late candidate refused (review Important fixed) |
+Review minors not fixed (Backlog): B8 M1 a job whose polls stay Unavailable holds its slot with no bound; B4/B5 M1 choice upsert sets remote without counting (safe only through the same-transaction next_ord bump), M2 outbox loaded O(n) three times per step, M3 put_blob double read, M4 no unit tests for the counters, M5 publish/blobs.rs 429 lines; B1 winner-only script path is only checked against the command's own listing.
+Direct-fix gate: full suite run 1 at 318da374 failed only agent::registry claude_compatibility_rejects_malformed_version_output, agent::pi::probe output_from_some_other_program_is_not_a_pi_version, server_lifecycle process::elected_starter_exit_after_token_removal_retries_within_original_deadline and sync_engine migration::genesis_of_a_legacy_synced_mac_uploads_nothing (30 s timeout, 8 s alone); all four pass alone on f90a10e7.
+
 ## Backlog
 - DONE (M7.5): I4 catching up lists the whole stream history in one blocking call. Remaining from the I4 review: a catch-up listing that is running fine still keeps the pass open until it finishes (only failures end the stream); a new joiner keeps every segment name in memory (about 100 MB for 1M segments), cap the window; brain sync repair still lists logs/<stream> with a direct call; blob downloads wait while a discover cycle is busy
 - M7.4 review Minor: M1 a conflict choice can close a late loser nobody reviewed (conflicts.rs:210); M2 TUI picks v1/v2 once at launch (tui/sync_engine/app.rs:21); M3 a second rollback restores the first-ever manifest (migrate/manifest.rs:77); M5 stale lost blob stops the runner settling (publish/blobs.rs:183); M6 outbox re-decoded every step while blobs upload (publish/mod.rs:78); M7 crypt: existing large blob is downloaded and compared on the runner thread (daemon/verify.rs:204); M8 transient ioreg failure looks like a machine clone (v2/config.rs:156); M9 any poll error frees a transfer slot without stopping the job, so an old head can overwrite a newer one (transfer.rs:224)
