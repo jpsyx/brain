@@ -79,11 +79,11 @@ pub(super) fn check(
             return problem(path.as_str(), PendingKind::Unreadable, detail);
         }
     };
-    if let Some(other) = names.alias(root, path) {
+    if let Some(alias) = names.alias(root, path) {
         return problem(
             path.as_str(),
             PendingKind::Unsupported,
-            format!("{other} in the same directory differs from it only by case"),
+            alias.detail(),
         );
     }
     let entry = ctx.ledger.entry(path)?;

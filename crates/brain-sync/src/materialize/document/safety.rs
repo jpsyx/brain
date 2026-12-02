@@ -74,11 +74,11 @@ pub(super) fn observed(ctx: &Ctx<'_>, doc: &RelPath) -> Option<Unsafe> {
             return problem(doc.to_string(), PendingKind::Unreadable, detail);
         }
     }
-    Listings::default().alias(root, doc).and_then(|other| {
+    Listings::default().alias(root, doc).and_then(|alias| {
         problem(
             doc.to_string(),
             PendingKind::Unsupported,
-            format!("{other} in the same directory differs from it only by case"),
+            alias.detail(),
         )
     })
 }
