@@ -117,6 +117,11 @@ pub enum SyncAction {
     Runner,
 }
 
+/// The environment variable `brain sync setup` reads the B2 application key
+/// from when `--b2-app-key` is not given, which keeps the key out of the
+/// process list.
+pub const B2_APP_KEY_ENV: &str = "BRAIN_B2_APP_KEY";
+
 /// The Backblaze values `brain sync setup` writes. Each one not given is
 /// asked for on a terminal, or taken from the existing `sync` block.
 #[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
@@ -127,8 +132,9 @@ pub struct SetupCredentials {
     /// The B2 application key's keyID.
     #[arg(long, value_name = "ID")]
     pub b2_key_id: Option<String>,
-    /// The B2 application key itself.
-    #[arg(long, value_name = "KEY")]
+    /// The B2 application key itself. Prefer `BRAIN_B2_APP_KEY` in the
+    /// environment: a flag's value shows in the process list.
+    #[arg(long, value_name = "KEY", env = B2_APP_KEY_ENV, hide_env_values = true)]
     pub b2_app_key: Option<String>,
 }
 
@@ -173,6 +179,26 @@ mod tests {
         assert!(help.contains("With no argument, pick interactively"));
         assert!(help.contains("one object per original"));
         assert!(help.contains("--confirm-deletes"));
+    }
+
+    #[test]
+    fn the_app_key_can_come_from_the_environment_and_never_shows_in_help() {
+        use clap::CommandFactory as _;
+        let mut cli = Cli::command();
+        let setup = cli
+            .find_subcommand_mut("sync")
+            .and_then(|sync| sync.find_subcommand_mut("setup"))
+            .expect("brain sync setup");
+        let key = setup
+            .get_arguments()
+            .find(|arg| arg.get_id() == "b2_app_key")
+            .expect("--b2-app-key");
+
+        assert_eq!(
+            key.get_env().and_then(|name| name.to_str()),
+            Some(super::B2_APP_KEY_ENV)
+        );
+        assert!(key.is_hide_env_values_set());
     }
 
     fn action(argv: &[&str]) -> SyncAction {

@@ -1,5 +1,6 @@
-//! The three Backblaze values setup writes: from flags, then from the
-//! existing `sync` block, or asked for on a terminal.
+//! The three Backblaze values setup writes: from flags (the application key
+//! also from `BRAIN_B2_APP_KEY`), then from the existing `sync` block, or
+//! asked for on a terminal.
 
 use anyhow::{Result, bail};
 
@@ -42,7 +43,8 @@ pub(super) fn without_terminal(
         .any(|value| value.trim().is_empty())
     {
         bail!(
-            "setup needs the bucket and its application key; without a terminal, pass them: `brain sync setup -w {workspace} --b2-bucket <name> --b2-key-id <id> --b2-app-key <key>`"
+            "setup needs the bucket and its application key; without a terminal, pass them: `{env}=<key> brain sync setup -w {workspace} --b2-bucket <name> --b2-key-id <id>`. The key in `{env}` stays out of the process list; `--b2-app-key <key>` also works.",
+            env = crate::cli::B2_APP_KEY_ENV
         );
     }
     Ok(values)
@@ -136,9 +138,7 @@ mod tests {
 
         let text = error.to_string();
         for needle in [
-            "brain sync setup -w family",
-            "--b2-bucket",
-            "--b2-key-id",
+            "`BRAIN_B2_APP_KEY=<key> brain sync setup -w family --b2-bucket <name> --b2-key-id <id>`",
             "--b2-app-key",
         ] {
             assert!(text.contains(needle), "{text}");

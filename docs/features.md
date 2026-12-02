@@ -1032,7 +1032,7 @@ Every value has a flag. A value that is missing is asked for in a guided picker 
 
 #### Setup
 
-`brain sync setup` connects this machine to a bucket. It asks for the bucket name, the key ID and the application key, or takes them from the flags `--b2-bucket`, `--b2-key-id` and `--b2-app-key`. A value given as a flag is not asked for. Without a terminal, a value not given comes from the existing `sync` block, and setup names the flags when one is still missing. The bucket must already exist. If you do not have one, setup prints the steps: a private bucket, Default Encryption enabled, Object Lock disabled, and a bucket-scoped application key. It waits for you before it continues.
+`brain sync setup` connects this machine to a bucket. It asks for the bucket name, the key ID and the application key, or takes them from the flags `--b2-bucket`, `--b2-key-id` and `--b2-app-key`. The application key can instead come from the `BRAIN_B2_APP_KEY` environment variable (`BRAIN_B2_APP_KEY=<key> brain sync setup -w <workspace> --b2-bucket <name> --b2-key-id <id>`), which keeps it out of the process list; the flag wins when both are given. A value given as a flag is not asked for. The Brain log redacts `--b2-key-id` and `--b2-app-key` values in both the `--flag value` and `--flag=value` forms. Without a terminal, a value not given comes from the existing `sync` block, and setup names the flags when one is still missing. The bucket must already exist. If you do not have one, setup prints the steps: a private bucket, Default Encryption enabled, Object Lock disabled, and a bucket-scoped application key. It waits for you before it continues.
 
 Before it saves anything, setup compares the workspace's UUID with the remote manifest:
 

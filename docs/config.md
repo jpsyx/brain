@@ -500,7 +500,12 @@ descendants, and the sync transport secrets `sync.b2_app_key`,
 `sync.crypt_password`, and `sync.crypt_password2`. Identifiers such as
 `twilio_account_sid`, `sync.b2_bucket`, and `sync.b2_key_id` stay visible on
 purpose: a user needs them to confirm which account and bucket a workspace
-points at.
+points at. The argv line every invocation writes to the Brain log is
+stricter (`redact_argv` in `src/logging.rs`): it also hides the values of the
+private setup flags, among them `--b2-key-id` and `--b2-app-key`, in both
+the `--flag value` and `--flag=value` forms. `brain sync setup` reads the
+application key from `BRAIN_B2_APP_KEY` when the flag is absent, so a script
+can keep the key out of the process list.
 
 `brain env get` and `brain env set` are unchanged: both still act on the
 **selected** workspace only, so `-w <workspace>` picks which record a write

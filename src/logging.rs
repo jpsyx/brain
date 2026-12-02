@@ -174,6 +174,8 @@ fn is_private_setup_flag(value: &str) -> bool {
             | "--email"
             | "--response-email"
             | "--user-name"
+            | "--b2-key-id"
+            | "--b2-app-key"
     )
 }
 
@@ -420,6 +422,42 @@ mod tests {
         assert_eq!(redacted[3], "--public-url=[REDACTED]");
         assert_eq!(redacted[5], "[REDACTED]");
         assert_eq!(redacted[6], "--phone=[REDACTED]");
+    }
+
+    #[test]
+    fn argv_redaction_covers_both_forms_of_the_b2_credential_flags() {
+        let argv = [
+            "brain",
+            "sync",
+            "setup",
+            "--b2-bucket",
+            "fixture-bucket",
+            "--b2-key-id",
+            "key-id-separate",
+            "--b2-app-key",
+            "app-key-separate",
+            "--b2-key-id=key-id-assigned",
+            "--b2-app-key=app-key-assigned",
+        ]
+        .map(str::to_owned);
+
+        let redacted = redact_argv(&argv);
+
+        let text = format!("{redacted:?}");
+        for private in [
+            "key-id-separate",
+            "app-key-separate",
+            "key-id-assigned",
+            "app-key-assigned",
+        ] {
+            assert!(!text.contains(private), "leaked {private}: {text}");
+        }
+        assert_eq!(redacted[4], "fixture-bucket");
+        assert_eq!(redacted[5], "--b2-key-id");
+        assert_eq!(redacted[6], "[REDACTED]");
+        assert_eq!(redacted[8], "[REDACTED]");
+        assert_eq!(redacted[9], "--b2-key-id=[REDACTED]");
+        assert_eq!(redacted[10], "--b2-app-key=[REDACTED]");
     }
 
     #[test]
