@@ -122,23 +122,25 @@ fn listed_names(remote: &dyn Remote, prefix: &str) -> Vec<String> {
 
 /// 4. An `Immutable` put of a new key succeeds. The same bytes again succeed.
 ///    Different bytes end as `RemoteError::Immutable` and the stored bytes are
-///    unchanged.
+///    unchanged. The key is not an object's: a remote without hashes does not
+///    compare an object's bytes (contract 5.7), so this check uses the format
+///    document, which is verified there.
 fn immutable_put_refuses_different_bytes(remote: &dyn Remote, files: &Scratch) {
     let original = b"immutable content\n";
-    let key = layout::object(&sha256(original));
+    let key = layout::FORMAT;
     let first = files.write("immutable-a", original, MTIME_MS);
     let other = files.write("immutable-b", b"other content!!!!\n", MTIME_MS);
 
-    finish(remote, remote.start_put(&first, &key, PutMode::Immutable)).expect("check 4: new key");
-    finish(remote, remote.start_put(&first, &key, PutMode::Immutable))
+    finish(remote, remote.start_put(&first, key, PutMode::Immutable)).expect("check 4: new key");
+    finish(remote, remote.start_put(&first, key, PutMode::Immutable))
         .expect("check 4: the same bytes again");
-    let refused = finish(remote, remote.start_put(&other, &key, PutMode::Immutable));
+    let refused = finish(remote, remote.start_put(&other, key, PutMode::Immutable));
     assert!(
         matches!(refused, Err(RemoteError::Immutable(_))),
         "check 4: different bytes must end as Immutable, got {refused:?}"
     );
     assert_eq!(
-        get(remote, files, &key),
+        get(remote, files, key),
         original,
         "check 4: stored bytes unchanged"
     );

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::layout;
 use crate::remote::{JobId, JobState, PutMode, Remote, RemoteCounts, RemoteEntry, RemoteError};
 use socket::{prepare_socket_dir, socket_path};
 use spawn::command;
@@ -262,7 +263,10 @@ impl Remote for RcloneDaemon {
 
     fn start_put(&self, src: &Path, key: &str, mode: PutMode) -> Result<JobId, RemoteError> {
         let (dir, name) = split(src)?;
+        // An object's key is its content's SHA-256, so a stored copy needs no
+        // byte comparison (contract 5.7), as `start_put_objects` already has.
         let (config, verify) = match mode {
+            PutMode::Immutable if layout::is_object(key) => (rc::immutable(), false),
             PutMode::Immutable => (rc::immutable(), self.hashless()?),
             PutMode::Overwrite => (rc::always(), false),
         };

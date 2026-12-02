@@ -341,14 +341,20 @@ observable:
   `CheckSum` falls back to comparing sizes: different bytes of the same size
   at an immutable key end `Done` with nothing transferred. The daemon asks
   `operations/fsinfo` once. On a remote without hashes, an `Immutable`
-  `start_put` whose job ends with zero `transfers` in its `core/stats` group
-  is not done yet: the daemon downloads the stored object into the state
-  directory, compares it with the source byte for byte, and only then
-  reports `Done`, or `Immutable` on a difference. `job()` reports `Running`
-  meanwhile and keeps the verdict for later polls. Found on B2 in M1.8 and
-  pinned by `remote_contract::daemon_on_a_local_crypt_directory`.
-  `start_put_objects` needs no such check: an object's key is its content's
-  SHA-256.
+  `start_put` of a key that is not an object's, whose job ends with zero
+  `transfers` in its `core/stats` group, is not done yet: the daemon downloads
+  the stored object into the state directory, compares it with the source byte
+  for byte, and only then reports `Done`, or `Immutable` on a difference.
+  `job()` reports `Running` meanwhile and keeps the verdict for later polls.
+  Found on B2 in M1.8 and pinned by
+  `remote_contract::daemon_on_a_local_crypt_directory`. Objects need no such
+  check, through `start_put` or `start_put_objects` alike: an object's key is
+  its content's SHA-256, so a put that finds it present ends `Done` with no
+  download. Consequence: on a crypt remote a stored object of the same size but
+  different bytes is not detected by a put. Rclone still refuses one of another
+  size (`remote_contract::a_different_object_of_another_size_is_still_refused_on_crypt`),
+  and a reader checks each download against its digest before it is staged
+  (`materialize/fetch.rs`).
 - Server-side bytes count in a job's `bytes` as well as in
   `serverSideCopyBytes`. A copy moved nothing through the daemon when the
   two are equal.

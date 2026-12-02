@@ -3,9 +3,11 @@
 //! A crypt remote shares no hash with a local file, so rclone's `CheckSum`
 //! falls back to comparing sizes: different bytes of the same size at an
 //! immutable key end `Done` with nothing transferred. On such a remote an
-//! immutable `start_put` that transferred nothing is not done yet. The daemon
-//! downloads the stored object into the state directory, compares it with the
-//! source, and only then reports `Done`, or `Immutable` on a difference.
+//! immutable `start_put` of a key that is not an object's, and that transferred
+//! nothing, is not done yet. The daemon downloads the stored object into the
+//! state directory, compares it with the source, and only then reports `Done`,
+//! or `Immutable` on a difference. An object's key is never compared: it is the
+//! content's SHA-256, so a stored copy already holds the same bytes.
 
 use std::collections::HashMap;
 use std::fs::File;

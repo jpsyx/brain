@@ -7183,3 +7183,15 @@ The ledger binds to a hardware ID, and a different ID reads as a state directory
 | Other platforms keep the fallback | Linux reads `/etc/machine-id`, the platform's own ID. Elsewhere a UUID created once is the only stable ID there is. |
 
 Consequence: a transient `ioreg` failure ends that one run with a clear error, and the next run reads the same ID as before.
+
+## A put of an object already stored is not read back
+
+A crypt remote has no hashes, so an immutable put of bytes already stored used to download the stored copy and compare it, on the publish path. Every re-put of a large blob read it in full. An object's key is the SHA-256 of its bytes, so the stored copy already holds them, and `start_put_objects` had skipped the read all along.
+
+| Choice | Why |
+| --- | --- |
+| An object's key is never read back to verify a put, through `start_put` or `start_put_objects` | The key names the bytes: a put that finds the key present is done, and another copy adds nothing. |
+| A stored object of another size is still refused, by rclone | The sizes differ, so the immutable copy fails without a read. |
+| Other immutable keys keep the read back on a remote without hashes | The format document's name is not its bytes' hash, and a segment's name holds only a 64-bit prefix of its hash, so the rule stays with the full-digest object keys. |
+
+Consequence: on a crypt remote, a stored object of the same size but different bytes is not caught at put time, and an immutable put could not replace it anyway. A reader checks each download against its digest before staging it, so such a copy is never installed.
