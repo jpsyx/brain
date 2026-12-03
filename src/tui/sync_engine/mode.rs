@@ -33,6 +33,9 @@ impl SyncMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Routing {
     Steady(SyncMode),
+    /// The engine was switched off; the runner was asked to stop, and
+    /// `then` starts on the first poll whose status shows no runner.
+    Draining { then: SyncMode },
 }
 
 /// One step of a change of routing, in the order `plan` gives.
@@ -44,6 +47,11 @@ pub(crate) enum Change {
     /// Ask the runtime for the legacy services; at startup also defer the
     /// nudge on the sync journal.
     StartLegacy { startup: bool },
+    /// Drop the runner's lease, any engine freshness request and the
+    /// engine's footer slots.
+    StopEngine,
+    /// Ask the runner to stop, without waiting for it.
+    AskRunnerToStop,
     /// Ask the runtime to drop the legacy watcher and puller.
     StopLegacy,
     /// Drop an armed legacy receiver gate: the claimed job's next freshness
@@ -63,17 +71,27 @@ pub(crate) enum LegacyRequest {
 }
 
 /// The routing after a move from `from` to `to`, and the changes it takes.
-/// `runner_alive` is the status's answer while a drain waits (M7.6 Task 8).
+/// `runner_alive` is the status's answer while a drain waits: a drain
+/// starts its target only once it is false, so the legacy services never
+/// run beside the new engine's runner.
 #[must_use]
 pub(crate) fn plan(
     from: Routing,
     to: SyncMode,
-    _runner_alive: bool,
+    runner_alive: bool,
     startup: bool,
 ) -> (Routing, Vec<Change>) {
     match from {
+        Routing::Draining { .. } if to == SyncMode::Engine => (
+            Routing::Steady(SyncMode::Engine),
+            vec![Change::StartEngine { startup }],
+        ),
+        Routing::Draining { .. } if runner_alive => (Routing::Draining { then: to }, Vec::new()),
         Routing::Steady(now) if now == to => (from, Vec::new()),
-        Routing::Steady(SyncMode::Off) => (Routing::Steady(to), start(to, startup)),
+        // A drain whose runner is gone starts its target as `Off` would.
+        Routing::Draining { .. } | Routing::Steady(SyncMode::Off) => {
+            (Routing::Steady(to), start(to, startup))
+        }
         Routing::Steady(SyncMode::Legacy) => {
             let mut changes = vec![Change::StopLegacy];
             if to == SyncMode::Engine {
@@ -83,8 +101,14 @@ pub(crate) fn plan(
             }
             (Routing::Steady(to), changes)
         }
-        // Leaving Engine (M7.6 Task 8): until then the routing stays.
-        Routing::Steady(_) => (from, Vec::new()),
+        Routing::Steady(SyncMode::Engine) => {
+            let changes = vec![Change::StopEngine, Change::AskRunnerToStop];
+            if to == SyncMode::Legacy {
+                (Routing::Draining { then: SyncMode::Legacy }, changes)
+            } else {
+                (Routing::Steady(SyncMode::Off), changes)
+            }
+        }
     }
 }
 
@@ -171,5 +195,68 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn plan_engine_to_off_stops_the_engine_and_asks_the_runner_to_stop() {
+        assert_eq!(
+            plan(Routing::Steady(SyncMode::Engine), SyncMode::Off, true, false),
+            (
+                Routing::Steady(SyncMode::Off),
+                vec![Change::StopEngine, Change::AskRunnerToStop]
+            )
+        );
+    }
+
+    #[test]
+    fn plan_engine_to_legacy_drains_first() {
+        for runner_alive in [true, false] {
+            assert_eq!(
+                plan(Routing::Steady(SyncMode::Engine), SyncMode::Legacy, runner_alive, false),
+                (
+                    Routing::Draining { then: SyncMode::Legacy },
+                    vec![Change::StopEngine, Change::AskRunnerToStop]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn plan_a_drain_waits_while_the_runner_lives_then_starts_its_target() {
+        let draining = Routing::Draining { then: SyncMode::Legacy };
+        assert_eq!(plan(draining, SyncMode::Legacy, true, false), (draining, Vec::new()));
+        assert_eq!(
+            plan(draining, SyncMode::Legacy, false, false),
+            (
+                Routing::Steady(SyncMode::Legacy),
+                vec![Change::StartLegacy { startup: false }]
+            )
+        );
+    }
+
+    #[test]
+    fn plan_a_new_target_replaces_the_drain_target() {
+        let draining = Routing::Draining { then: SyncMode::Legacy };
+        assert_eq!(
+            plan(draining, SyncMode::Off, true, false),
+            (Routing::Draining { then: SyncMode::Off }, Vec::new())
+        );
+        assert_eq!(
+            plan(Routing::Draining { then: SyncMode::Off }, SyncMode::Off, false, false),
+            (Routing::Steady(SyncMode::Off), Vec::new())
+        );
+    }
+
+    #[test]
+    fn plan_the_engine_cancels_a_drain() {
+        for runner_alive in [true, false] {
+            assert_eq!(
+                plan(Routing::Draining { then: SyncMode::Legacy }, SyncMode::Engine, runner_alive, false),
+                (
+                    Routing::Steady(SyncMode::Engine),
+                    vec![Change::StartEngine { startup: false }]
+                )
+            );
+        }
     }
 }

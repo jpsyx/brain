@@ -7,6 +7,9 @@ use crate::tui::App;
 use crate::tui::modal_state::FlashKind;
 use crate::tui::receiver::ReceiverEffectOutcome;
 
+/// The footer and the "Sync brain now" flash while the runner drains.
+pub(crate) const DRAINING: &str = "waiting for the new engine's runner to stop";
+
 pub(crate) trait ReceiverSyncRuntime: Send {
     fn monotonic_now(&self) -> std::time::Instant;
     fn utc_now(&self) -> chrono::DateTime<chrono::Utc>;
@@ -80,6 +83,10 @@ impl ReceiverSyncRuntime for SystemReceiverSyncRuntime {
 impl App {
     pub(crate) fn tick_sync_status(&mut self) {
         self.follow_sync_mode();
+        if self.services.sync_draining() {
+            self.status.set_sync_status(Some(format!("↻ {DRAINING}")));
+            return;
+        }
         if self.services.sync_engine_bound() {
             self.tick_sync_engine_status();
             return;
@@ -122,11 +129,19 @@ impl App {
     }
 
     /// Freshness for claimed run `job`: the v2 request-and-wait-three-seconds
-    /// effect on a v2 workspace, the legacy gate otherwise.
+    /// effect on a v2 workspace, the legacy gate otherwise. While the runner
+    /// drains, none: a legacy pull must not start while it can still write
+    /// the tree, and the engine is no longer asked.
     pub(crate) fn execute_receiver_freshness_effect(
         &mut self,
         job: crate::state::ReceiverJobId,
     ) -> ReceiverEffectOutcome {
+        if self.services.sync_draining() {
+            crate::logging::log(format!(
+                "receiver freshness job={job}: the new engine's runner is stopping; starting on local state"
+            ));
+            return ReceiverEffectOutcome::Completed;
+        }
         if self.services.sync_engine_bound() {
             return self.execute_engine_freshness_effect(job);
         }

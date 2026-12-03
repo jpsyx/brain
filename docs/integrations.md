@@ -2281,7 +2281,10 @@ a runner is down is served by the next runner that starts.
 waiting on the legacy freshness pull when the workspace moves to protocol 2
 has that wait dropped; its next freshness tick asks the runner for one check
 and starts within 3 s, with no error flash. When sync is switched off
-instead, the wait is dropped and the message starts on local state.
+instead, the wait is dropped and the message starts on local state. While
+the runner drains after a pin to protocol 1, a claimed message starts at once
+on local state, and an answer's files wait for the legacy services' first
+pull.
 
 **Starting and coalescing.** `client::submit` writes the request row, then
 starts a detached `brain sync __runner` process when no runner is alive. It

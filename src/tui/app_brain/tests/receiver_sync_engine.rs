@@ -12,7 +12,7 @@ use super::receiver_sync::{TestReceiverSyncRuntime, configure_receiver_sync};
 use super::sync_engine::{FakeEngine, FakeModeSource, idle_status, v2_app};
 use super::sync_mode::poll;
 use super::*;
-use crate::tui::sync_engine::SyncMode;
+use crate::tui::sync_engine::{Routing, SyncMode};
 
 use crate::state::{ReceiverAcceptance, ReceiverJobState};
 
@@ -37,7 +37,7 @@ fn checked_at(last_check_ms: i64) -> brain_sync::client::Status {
 }
 
 /// One accepted job and a recording transport for its launch.
-fn accept(app: &mut App, prompt: &str) -> (Db, ReceiverAcceptance, TransportRecording) {
+pub(super) fn accept(app: &mut App, prompt: &str) -> (Db, ReceiverAcceptance, TransportRecording) {
     let db = Db::open(app.context.workspace()).expect("state DB");
     let accepted = accept_email_job(app, &db, prompt, 100);
     let transport = TransportRecording::default();
@@ -45,7 +45,7 @@ fn accept(app: &mut App, prompt: &str) -> (Db, ReceiverAcceptance, TransportReco
     (db, accepted, transport)
 }
 
-fn launched(app: &App) -> Vec<crate::state::ReceiverJobId> {
+pub(super) fn launched(app: &App) -> Vec<crate::state::ReceiverJobId> {
     app.brain
         .receiver_run_observations()
         .iter()
@@ -229,4 +229,73 @@ fn a_legacy_wait_moves_to_the_engine_when_protocol_2_arrives() {
     assert_eq!(engine.kinds(), [RequestKind::Discover, RequestKind::Discover]);
     assert_eq!(clock.launches().len(), 1, "no second legacy pull");
     assert!(app.status.flash().is_none());
+}
+
+/// While the runner drains, a claimed run starts at once on local state:
+/// no legacy pull may start while the runner can still write the tree, and
+/// the engine is no longer asked (M7.6 B2).
+#[test]
+fn a_claimed_run_starts_at_once_while_the_runner_drains() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let (mut app, engine, source, clock) = super::sync_engine::following_app(&temporary);
+    app.receiver.record_intent(true);
+    configure_receiver_sync(&app);
+    source.answer(SyncMode::Engine);
+    app.start_sync_routing();
+    engine.set_status(super::sync_engine::running_status());
+    source.answer(SyncMode::Legacy);
+    poll(&mut app, &clock);
+    let (_db, accepted, _transport) = accept(&mut app, "start without waiting");
+
+    app.tick_receiver();
+
+    assert_eq!(launched(&app), [accepted.job_id()]);
+    assert_eq!(engine.kinds(), [RequestKind::Discover], "only the startup check");
+    assert!(clock.launches().is_empty(), "no legacy pull while draining");
+    assert!(app.status.flash().is_none());
+}
+
+/// A job waiting for the engine's check when sync is switched off starts
+/// on local state at its next tick (M7.6 B2).
+#[test]
+fn a_claimed_run_starts_on_local_state_when_sync_is_switched_off() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let (mut app, engine, source, clock) = super::sync_engine::following_app(&temporary);
+    app.receiver.record_intent(true);
+    source.answer(SyncMode::Engine);
+    app.start_sync_routing();
+    engine.set_status(checked_at(1_000));
+    let (_db, accepted, _transport) = accept(&mut app, "wait for the engine");
+    app.tick_receiver();
+    assert!(launched(&app).is_empty(), "waiting for the check");
+
+    source.answer(SyncMode::Off);
+    poll(&mut app, &clock);
+    clock.advance(TICK);
+    app.tick_receiver();
+
+    assert_eq!(launched(&app), [accepted.job_id()]);
+    assert!(app.status.flash().is_none());
+}
+
+/// While the runner drains, a finished answer starts no legacy push beside
+/// it; the drain's own pull carries the answer's files (deviation D12).
+#[test]
+fn cleanup_starts_no_sync_while_the_runner_drains() {
+    let (_temporary, mut app, _db, _first, _second, _transport) = answer_fixture();
+    configure_receiver_sync(&app);
+    let clock = TestReceiverSyncRuntime::new();
+    app.services
+        .replace_receiver_sync_runtime(Box::new(clock.clone()));
+    app.services
+        .set_sync_routing(Routing::Draining { then: SyncMode::Legacy });
+    publish_valid_completion(&app, "answer while draining");
+
+    app.tick_receiver();
+
+    assert!(
+        !clock.launches().contains(&crate::sync::args::Direction::Push),
+        "{:?}",
+        clock.launches()
+    );
 }

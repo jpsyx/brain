@@ -2221,7 +2221,15 @@ changed, and gives no answer when it cannot read, parse or find it).
 `tick::tick`. Leaving the legacy engine stops the watcher and puller
 (`LegacyRequest::Stop`), drops an armed receiver sync gate
 (`ReceiverRuntime::disarm_sync_gate`), and moves a daily-triage gate still
-waiting on the journal to `TriageGateBasis::Engine`. `StartEngine` calls
+waiting on the journal to `TriageGateBasis::Engine`. Leaving the engine
+releases the lease, clears the engine's footer slots and any engine
+freshness request, and calls the `SyncEngine`'s `ask_stop`
+(`v2::client::ask_stop`: one `Stop` request, no wait); a move to `Legacy`
+goes through `Routing::Draining`, during which `tick_sync_status` reads the
+status once per poll, shows the drain in the footer, `run_sync_now` flashes
+it, receiver freshness completes on local state and the answer cleanup
+starts no push, and `StartLegacy` follows the first readable status without
+a runner. `StartEngine` calls
 `App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
 `v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
 (`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production). One private

@@ -59,6 +59,12 @@ impl AppServices {
         matches!(self.sync_engine.routing, Routing::Steady(SyncMode::Engine))
     }
 
+    /// True while the runner drains before the legacy services start.
+    #[must_use]
+    pub(crate) const fn sync_draining(&self) -> bool {
+        matches!(self.sync_engine.routing, Routing::Draining { .. })
+    }
+
     pub(crate) const fn bind_sync_engine(&mut self) {
         self.sync_engine.routing = Routing::Steady(SyncMode::Engine);
     }
@@ -159,6 +165,11 @@ impl AppServices {
 
     pub(crate) fn sync_engine_status(&self, workspace: &WorkspaceContext) -> Result<Status> {
         self.sync_engine.engine.status(workspace)
+    }
+
+    /// One stop request for the runner; never waits for it to go.
+    pub(crate) fn ask_sync_runner_to_stop(&self, workspace: &WorkspaceContext) -> Result<bool> {
+        self.sync_engine.engine.ask_stop(workspace)
     }
 
     pub(crate) fn sync_conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList> {

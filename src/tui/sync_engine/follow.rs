@@ -2,7 +2,7 @@
 //! changes. Legacy services are left as a request the runtime applies,
 //! since the runtime owns their handles.
 
-use super::mode::{Change, LegacyRequest, SyncMode, plan};
+use super::mode::{Change, LegacyRequest, Routing, SyncMode, plan};
 use crate::tui::App;
 use crate::tui::runtime::builder::startup_sync_plan;
 use crate::tui::state::TriageGateBasis;
@@ -29,23 +29,33 @@ impl App {
     }
 
     /// One look at the binding, at most every `STATUS_POLL`, and the
-    /// planner's changes when it moved (M7.6 B2).
+    /// planner's changes when it moved (M7.6 B2). A drain looks again at
+    /// every check even when the binding did not move, to see whether the
+    /// runner is gone.
     pub(crate) fn follow_sync_mode(&mut self) {
         let now = self.services.monotonic_now();
         if !self.services.sync_mode_check_due(now) {
             return;
         }
         self.services.schedule_sync_mode_check(now + super::STATUS_POLL);
-        let Some(to) = self.services.read_sync_mode(self.context.command()) else {
+        let draining_to = match self.services.sync_routing() {
+            Routing::Draining { then } => Some(then),
+            Routing::Steady(_) => None,
+        };
+        let answer = self.services.read_sync_mode(self.context.command());
+        let Some(to) = answer.or(draining_to) else {
             return;
         };
         self.route_sync_to(to, false);
     }
 
-    /// Routes sync to `to` and applies what the planner says it takes.
+    /// Routes sync to `to` and applies what the planner says it takes. From
+    /// a drain it first reads the status once, so no caller can start the
+    /// legacy services while the runner lives.
     pub(crate) fn route_sync_to(&mut self, to: SyncMode, startup: bool) {
         let from = self.services.sync_routing();
-        let (next, changes) = plan(from, to, false, startup);
+        let runner_alive = matches!(from, Routing::Draining { .. }) && self.sync_runner_alive();
+        let (next, changes) = plan(from, to, runner_alive, startup);
         if next != from || !changes.is_empty() {
             crate::logging::log(format!("sync routing {from:?} -> {next:?}: {changes:?}"));
         }
@@ -58,6 +68,14 @@ impl App {
         self.services.take_legacy_request()
     }
 
+    /// Read-only: true unless a status shows no runner. An unreadable
+    /// status keeps a drain waiting, never starts legacy services.
+    fn sync_runner_alive(&self) -> bool {
+        self.services
+            .sync_engine_status(self.context.workspace())
+            .map_or(true, |status| status.runner.is_some())
+    }
+
     fn apply_sync_changes(&mut self, changes: &[Change]) {
         for change in changes {
             match *change {
@@ -65,6 +83,13 @@ impl App {
                 Change::StartEngine { startup: false } => self.engage_sync_engine_mid_session(),
                 Change::StartLegacy { startup } => self.start_legacy_sync(startup),
                 Change::StopLegacy => self.services.request_legacy(LegacyRequest::Stop),
+                Change::StopEngine => {
+                    self.release_sync_lease();
+                    self.receiver.clear_engine_freshness_request();
+                    self.status.set_sync_status(None);
+                    self.status.set_sync_warning(None);
+                }
+                Change::AskRunnerToStop => self.ask_sync_runner_to_stop(),
                 Change::RouteReceiverToEngine => {
                     if self.receiver.disarm_sync_gate() {
                         crate::logging::log(
@@ -78,6 +103,19 @@ impl App {
                     self.status.set_sync_status(None);
                 }
             }
+        }
+    }
+
+    /// One `Stop` request for the runner, never awaited. A drain whose
+    /// request could not be recorded waits for the runner's own idle exit.
+    fn ask_sync_runner_to_stop(&self) {
+        let workspace = std::sync::Arc::clone(&self.context.command().workspace);
+        match self.services.ask_sync_runner_to_stop(&workspace) {
+            Ok(true) => crate::logging::log("sync v2: asked the runner to stop"),
+            Ok(false) => crate::logging::log("sync v2: no runner to stop"),
+            Err(error) => crate::logging::log(format!(
+                "sync v2: the stop request could not be recorded; a drain waits for the runner's idle exit: {error:#}"
+            )),
         }
     }
 

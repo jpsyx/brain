@@ -186,7 +186,15 @@ impl App {
         if engine {
             self.publish_after_receiver_answer(cleanup.job_id());
         }
+        let draining = self.services.sync_draining();
+        if draining {
+            crate::logging::log(format!(
+                "receiver answer cleanup job={}: the new engine's runner is stopping; the legacy services' first pull carries the answer",
+                cleanup.job_id()
+            ));
+        }
         let sync_configured = !engine
+            && !draining
             && crate::sync::config::SyncConfig::load(self.context.command()).is_configured();
         if sync_configured
             && self

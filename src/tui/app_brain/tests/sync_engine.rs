@@ -19,6 +19,10 @@ pub(super) struct FakeState {
     pub(super) failing: bool,
     holds: usize,
     released: usize,
+    /// Each stop request (M7.6 B2).
+    stops: usize,
+    /// Each status read.
+    status_reads: usize,
     submitted: Vec<(RequestKind, RequestArgs)>,
     status: Option<Status>,
     pub(super) conflicts: Vec<Conflict>,
@@ -46,12 +50,25 @@ impl FakeEngine {
         self.0.lock().unwrap().status = Some(status);
     }
 
+    /// Every later status read fails.
+    pub(super) fn lose_status(&self) {
+        self.0.lock().unwrap().status = None;
+    }
+
     pub(super) fn holds(&self) -> usize {
         self.0.lock().unwrap().holds
     }
 
     pub(super) fn released(&self) -> usize {
         self.0.lock().unwrap().released
+    }
+
+    pub(super) fn stops(&self) -> usize {
+        self.0.lock().unwrap().stops
+    }
+
+    pub(super) fn status_reads(&self) -> usize {
+        self.0.lock().unwrap().status_reads
     }
 }
 
@@ -115,12 +132,15 @@ impl SyncEngine for FakeEngine {
     }
 
     fn status(&self, _workspace: &WorkspaceContext) -> anyhow::Result<Status> {
-        self.0
-            .lock()
-            .unwrap()
-            .status
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("no ledger"))
+        let mut state = self.0.lock().unwrap();
+        state.status_reads += 1;
+        state.status.clone().ok_or_else(|| anyhow::anyhow!("no ledger"))
+    }
+
+    fn ask_stop(&self, _workspace: &WorkspaceContext) -> anyhow::Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        state.stops += 1;
+        Ok(state.status.as_ref().is_some_and(|status| status.runner.is_some()))
     }
 
     fn conflicts(&self, _workspace: &WorkspaceContext) -> anyhow::Result<ConflictList> {
@@ -194,6 +214,17 @@ pub(super) fn idle_status() -> Status {
     let mut status = Status::unprepared(None);
     status.prepared = true;
     status.phase = Phase::Idle;
+    status
+}
+
+/// An idle status whose runner holds the lock.
+pub(super) fn running_status() -> Status {
+    let mut status = idle_status();
+    status.runner = Some(brain_sync::runner::RunnerInfo {
+        pid: 4242,
+        started_ms: 1,
+        version: "test".to_owned(),
+    });
     status
 }
 

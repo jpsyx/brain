@@ -48,6 +48,8 @@ pub(crate) trait SyncEngine: Send {
     -> Result<Option<RequestOutcome>>;
     /// The read-only status.
     fn status(&self, workspace: &WorkspaceContext) -> Result<Status>;
+    /// Asks the runner to stop and returns at once; whether one was asked.
+    fn ask_stop(&self, workspace: &WorkspaceContext) -> Result<bool>;
     /// The read-only conflict list.
     fn conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList>;
     /// Protects `path` from sync replacement by hand (M5.8).
@@ -83,6 +85,10 @@ impl SyncEngine for SystemSyncEngine {
 
     fn status(&self, workspace: &WorkspaceContext) -> Result<Status> {
         crate::sync::v2::client::status(workspace)
+    }
+
+    fn ask_stop(&self, workspace: &WorkspaceContext) -> Result<bool> {
+        crate::sync::v2::client::ask_stop(workspace)
     }
 
     fn conflicts(&self, workspace: &WorkspaceContext) -> Result<ConflictList> {
