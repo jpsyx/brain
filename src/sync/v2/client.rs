@@ -171,6 +171,30 @@ pub fn stop(workspace: &WorkspaceContext, timeout: Duration) -> Result<()> {
     client::stop_runner(&state_dir(workspace), timeout)
 }
 
+/// Asks `workspace`'s runner to stop and returns at once. Returns whether a
+/// runner was asked.
+///
+/// One `Stop` request naming the runner that holds the lock now, the
+/// request `stop_runner` makes first, with no wait and no signal. The TUI
+/// calls it on its UI thread when the binding leaves the engine (M7.6 B2),
+/// and reads the status to see it go.
+///
+/// # Errors
+///
+/// When the lock cannot be probed or the request cannot be recorded.
+pub fn ask_stop(workspace: &WorkspaceContext) -> Result<bool> {
+    let state = state_dir(workspace);
+    let Some(runner) = owner(&state)? else {
+        return Ok(false);
+    };
+    let args = RequestArgs {
+        runner: Some(runner.started_ms),
+        ..RequestArgs::default()
+    };
+    client::enqueue(&state, RequestKind::Stop, &args).context("recording a stop request")?;
+    Ok(true)
+}
+
 /// True when a runner serves the state directory `state`. Read-only.
 ///
 /// # Errors
@@ -422,5 +446,31 @@ mod tests {
         assert!(!status.prepared);
         assert!(status.runner.is_none());
         assert!(!state_dir(&workspace).exists());
+    }
+
+    #[test]
+    fn ask_stop_enqueues_one_stop_naming_the_runner_and_waits_for_nothing() {
+        let home = tempfile::tempdir().expect("a home");
+        let workspace = workspace(home.path());
+        assert!(!ask_stop(&workspace).expect("no runner"), "nothing to ask");
+        assert!(!state_dir(&workspace).exists(), "asking created nothing");
+
+        let lock = try_lock(&state_dir(&workspace), "test")
+            .expect("the lock")
+            .expect("free");
+
+        assert!(ask_stop(&workspace).expect("asked"));
+        let rows = Board::open(&state_dir(&workspace))
+            .expect("the ledger")
+            .open_requests(0)
+            .expect("the requests");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, "stop");
+        let args: RequestArgs = serde_json::from_str(&rows[0].args).expect("the arguments");
+        assert_eq!(args.runner, Some(lock.info().started_ms));
+        assert!(
+            owner(&state_dir(&workspace)).expect("the owner").is_some(),
+            "the runner still holds the lock: nothing waited for it to go"
+        );
     }
 }

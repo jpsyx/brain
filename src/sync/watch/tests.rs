@@ -211,3 +211,22 @@ fn skill_builds_and_frontend_links_do_not_trigger_uploads() {
         assert!(is_watch_relevant(Path::new(path)), "{path}");
     }
 }
+
+/// The TUI drops the watcher on its UI thread when the binding changes
+/// (M7.6 B2): the drop returns once the stop is sent, without waiting for
+/// the debounce window.
+#[test]
+fn dropping_the_legacy_handles_returns_after_stop() {
+    const LIVENESS: Duration = Duration::from_secs(30);
+    let root = tempfile::tempdir().expect("a root");
+    let handle =
+        spawn_watcher_with(root.path(), Duration::from_secs(3600), || {}).expect("a watcher");
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        drop(handle);
+        let _ = dropped_tx.send(());
+    });
+    dropped_rx
+        .recv_timeout(LIVENESS)
+        .expect("dropping the watcher returned");
+}

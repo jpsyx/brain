@@ -71,4 +71,21 @@ mod tests {
             "dropping the shell-owned handle must stop future pulls"
         );
     }
+
+    /// The TUI drops these handles on its UI thread when the binding
+    /// changes (M7.6 B2): the drop returns once the stop is sent, without
+    /// waiting for the interval.
+    #[test]
+    fn dropping_the_legacy_handles_returns_after_stop() {
+        const LIVENESS: Duration = Duration::from_secs(30);
+        let handle = super::spawn_periodic_puller_with(Duration::from_secs(3600), || {});
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(handle);
+            let _ = dropped_tx.send(());
+        });
+        dropped_rx
+            .recv_timeout(LIVENESS)
+            .expect("dropping the puller returned");
+    }
 }

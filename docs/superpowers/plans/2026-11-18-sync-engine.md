@@ -1135,6 +1135,9 @@ pub fn conflicts(state_dir: &Path) -> Result<ConflictList>;
 // M5.1: Brain's `submit` never calls `ensure_runner` (it would wait up to 5 s). It enqueues and spawns
 // a runner when there is no owner or `runner_exiting`; `brain sync __runner` then waits up to 5 s,
 // only while the holder is exiting, before it gives up silently.
+// M7.6 B2: Brain's `v2::client::ask_stop(workspace) -> Result<bool>` enqueues one `Stop` naming
+// the owner's started_ms and returns at once (no wait, no signal); `false` when no runner holds
+// the lock. The TUI uses it when the binding leaves the engine and polls the status for the exit.
 // M5.5: `submit` starts no runner for a state directory this process started one for less than
 // 5 s ago, so one command that submits twice (startup `Sync`, then the task-table hint) starts one.
 // M5.8: `Status` gains `leases: Vec<(RelPath, LeaseOwner)>`, read also before an engine bound the
