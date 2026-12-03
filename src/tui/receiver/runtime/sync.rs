@@ -44,6 +44,12 @@ impl ReceiverRuntime {
         });
     }
 
+    /// Forgets an armed legacy gate; true when one was armed. The claimed
+    /// job's next freshness tick takes whatever route the TUI has now.
+    pub(crate) const fn disarm_sync_gate(&mut self) -> bool {
+        self.sync_gate.take().is_some()
+    }
+
     #[must_use]
     pub(crate) fn poll_sync_gate(
         &mut self,

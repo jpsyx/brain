@@ -44,6 +44,14 @@ pub(crate) enum Change {
     /// Ask the runtime for the legacy services; at startup also defer the
     /// nudge on the sync journal.
     StartLegacy { startup: bool },
+    /// Ask the runtime to drop the legacy watcher and puller.
+    StopLegacy,
+    /// Drop an armed legacy receiver gate: the claimed job's next freshness
+    /// tick asks the engine for a check instead, with no error flash.
+    RouteReceiverToEngine,
+    /// Drop the legacy receiver gate and any engine freshness request: the
+    /// waiting job starts on local state at its next tick.
+    ReleaseReceiverWait,
 }
 
 /// What the app asks the runtime to do with the legacy services, which the
@@ -51,6 +59,7 @@ pub(crate) enum Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LegacyRequest {
     Start,
+    Stop,
 }
 
 /// The routing after a move from `from` to `to`, and the changes it takes.
@@ -63,9 +72,18 @@ pub(crate) fn plan(
     startup: bool,
 ) -> (Routing, Vec<Change>) {
     match from {
+        Routing::Steady(now) if now == to => (from, Vec::new()),
         Routing::Steady(SyncMode::Off) => (Routing::Steady(to), start(to, startup)),
-        // Leaving Legacy or Engine (M7.6 Tasks 7 and 8): until then the
-        // routing stays, as before M7.6.
+        Routing::Steady(SyncMode::Legacy) => {
+            let mut changes = vec![Change::StopLegacy];
+            if to == SyncMode::Engine {
+                changes.extend([Change::RouteReceiverToEngine, Change::StartEngine { startup }]);
+            } else {
+                changes.push(Change::ReleaseReceiverWait);
+            }
+            (Routing::Steady(to), changes)
+        }
+        // Leaving Engine (M7.6 Task 8): until then the routing stays.
         Routing::Steady(_) => (from, Vec::new()),
     }
 }
@@ -127,5 +145,31 @@ mod tests {
                 (Routing::Steady(mode), Vec::new())
             );
         }
+    }
+
+    #[test]
+    fn plan_legacy_to_off_stops_legacy_and_releases_the_receiver() {
+        assert_eq!(
+            plan(Routing::Steady(SyncMode::Legacy), SyncMode::Off, false, false),
+            (
+                Routing::Steady(SyncMode::Off),
+                vec![Change::StopLegacy, Change::ReleaseReceiverWait]
+            )
+        );
+    }
+
+    #[test]
+    fn plan_legacy_to_engine_hands_the_receiver_to_the_engine() {
+        assert_eq!(
+            plan(Routing::Steady(SyncMode::Legacy), SyncMode::Engine, false, false),
+            (
+                Routing::Steady(SyncMode::Engine),
+                vec![
+                    Change::StopLegacy,
+                    Change::RouteReceiverToEngine,
+                    Change::StartEngine { startup: false }
+                ]
+            )
+        );
     }
 }

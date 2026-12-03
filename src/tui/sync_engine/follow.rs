@@ -5,6 +5,7 @@
 use super::mode::{Change, LegacyRequest, SyncMode, plan};
 use crate::tui::App;
 use crate::tui::runtime::builder::startup_sync_plan;
+use crate::tui::state::TriageGateBasis;
 
 impl App {
     /// Startup: the workspace's mode, routed from `Off` with `startup` set,
@@ -61,9 +62,39 @@ impl App {
         for change in changes {
             match *change {
                 Change::StartEngine { startup: true } => self.start_sync_engine(),
-                Change::StartEngine { startup: false } => self.engage_sync_engine(),
+                Change::StartEngine { startup: false } => self.engage_sync_engine_mid_session(),
                 Change::StartLegacy { startup } => self.start_legacy_sync(startup),
+                Change::StopLegacy => self.services.request_legacy(LegacyRequest::Stop),
+                Change::RouteReceiverToEngine => {
+                    if self.receiver.disarm_sync_gate() {
+                        crate::logging::log(
+                            "receiver freshness: the legacy wait moves to the new engine",
+                        );
+                    }
+                }
+                Change::ReleaseReceiverWait => {
+                    self.receiver.disarm_sync_gate();
+                    self.receiver.clear_engine_freshness_request();
+                    self.status.set_sync_status(None);
+                }
             }
+        }
+    }
+
+    /// The engine mid-session: arms nothing, but a nudge still waiting on
+    /// the legacy journal waits on the engine instead, since that journal
+    /// never advances under protocol 2.
+    fn engage_sync_engine_mid_session(&mut self) {
+        self.engage_sync_engine();
+        let on_journal = self
+            .status
+            .triage_gate_observation()
+            .is_some_and(|gate| matches!(gate.basis, TriageGateBasis::Journal(_)));
+        if on_journal {
+            let armed_at = self.services.monotonic_now();
+            let armed_ms = self.services.utc_now().timestamp_millis();
+            self.status
+                .arm_triage_gate_on(TriageGateBasis::Engine { armed_ms, armed_at }, armed_at);
         }
     }
 

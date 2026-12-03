@@ -6,7 +6,9 @@ use brain_sync::client::RequestKind;
 
 use super::sync_engine::{following_app, v2_app};
 use super::*;
-use crate::tui::sync_engine::{LegacyRequest, SyncMode};
+use crate::tui::modal_state::FlashKind;
+use crate::tui::state::TriageGateBasis;
+use crate::tui::sync_engine::{LegacyRequest, Routing, SyncMode};
 
 /// One sync poll: the clock moves by the status poll and the tick runs.
 pub(super) fn poll(app: &mut App, clock: &super::receiver_sync::TestReceiverSyncRuntime) {
@@ -124,4 +126,53 @@ fn the_binding_is_read_at_most_once_per_status_poll() {
     poll(&mut app, &clock);
     assert!(app.services.sync_engine_bound());
     assert_eq!(engine.kinds(), [RequestKind::Discover]);
+}
+
+#[test]
+fn legacy_to_engine_mid_session() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, engine, source, clock) = following_app(&temporary);
+    source.answer(SyncMode::Legacy);
+    app.start_sync_routing();
+    assert_eq!(app.take_legacy_request(), Some(LegacyRequest::Start));
+    assert!(matches!(
+        app.status.triage_gate_observation().map(|gate| gate.basis),
+        Some(TriageGateBasis::Journal(_))
+    ));
+    app.receiver.arm_sync_gate(app.services.monotonic_now(), None, 1);
+
+    source.answer(SyncMode::Engine);
+    poll(&mut app, &clock);
+
+    assert!(app.services.sync_engine_bound());
+    assert_eq!(engine.holds(), 1);
+    assert_eq!(engine.kinds(), [RequestKind::Discover]);
+    assert_eq!(app.take_legacy_request(), Some(LegacyRequest::Stop));
+    assert!(!app.receiver.sync_gate_is_armed(), "the legacy gate is disarmed");
+    assert!(
+        matches!(
+            app.status.triage_gate_observation().map(|gate| gate.basis),
+            Some(TriageGateBasis::Engine { .. })
+        ),
+        "the journal never advances under v2, so the nudge waits on the engine"
+    );
+    assert!(!matches!(app.status.flash(), Some(FlashKind::Error(_))));
+}
+
+#[test]
+fn legacy_to_off_releases_the_receiver_wait() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, engine, source, clock) = following_app(&temporary);
+    source.answer(SyncMode::Legacy);
+    app.start_sync_routing();
+    let _ = app.take_legacy_request();
+    app.receiver.arm_sync_gate(app.services.monotonic_now(), None, 1);
+
+    source.answer(SyncMode::Off);
+    poll(&mut app, &clock);
+
+    assert_eq!(app.take_legacy_request(), Some(LegacyRequest::Stop));
+    assert!(!app.receiver.sync_gate_is_armed());
+    assert_eq!(app.services.sync_routing(), Routing::Steady(SyncMode::Off));
+    assert!(engine.kinds().is_empty(), "nothing started");
 }

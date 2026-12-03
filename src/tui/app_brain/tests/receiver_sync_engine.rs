@@ -9,8 +9,10 @@ use brain_sync::client::{Phase, RequestArgs, RequestKind};
 use super::receiver_durable_answer_cleanup::{answer_fixture, job_state};
 use super::receiver_durable_support::{accept_email_job, publish_valid_completion};
 use super::receiver_sync::{TestReceiverSyncRuntime, configure_receiver_sync};
-use super::sync_engine::{FakeEngine, idle_status, v2_app};
+use super::sync_engine::{FakeEngine, FakeModeSource, idle_status, v2_app};
+use super::sync_mode::poll;
 use super::*;
+use crate::tui::sync_engine::SyncMode;
 
 use crate::state::{ReceiverAcceptance, ReceiverJobState};
 
@@ -192,4 +194,39 @@ fn a_legacy_workspace_keeps_the_old_gate() {
 
     assert_eq!(launched(&app), [accepted.job_id()]);
     assert!(engine.kinds().is_empty(), "nothing asks the v2 engine");
+}
+
+/// A job waiting on the legacy gate when protocol 2 arrives takes the
+/// engine's check instead, with no error flash (M7.6 B2).
+#[test]
+fn a_legacy_wait_moves_to_the_engine_when_protocol_2_arrives() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let (mut app, engine) = v2_app(&temporary);
+    app.receiver.record_intent(true);
+    configure_receiver_sync(&app);
+    let clock = TestReceiverSyncRuntime::new();
+    app.services
+        .replace_receiver_sync_runtime(Box::new(clock.clone()));
+    let source = FakeModeSource::default();
+    app.services.replace_sync_mode_source(Box::new(source.clone()));
+    source.answer(SyncMode::Legacy);
+    app.start_sync_routing();
+    engine.set_status(checked_at(1_000));
+    let (_db, accepted, _transport) = accept(&mut app, "work on fresh state");
+    app.tick_receiver();
+    assert!(app.receiver.sync_gate_is_armed(), "the legacy gate waits for its pull");
+    assert_eq!(clock.launches(), [crate::sync::args::Direction::Pull]);
+
+    source.answer(SyncMode::Engine);
+    poll(&mut app, &clock);
+    clock.advance(TICK);
+    app.tick_receiver();
+    engine.set_status(checked_at(2_000));
+    clock.advance(TICK);
+    app.tick_receiver();
+
+    assert_eq!(launched(&app), [accepted.job_id()]);
+    assert_eq!(engine.kinds(), [RequestKind::Discover, RequestKind::Discover]);
+    assert_eq!(clock.launches().len(), 1, "no second legacy pull");
+    assert!(app.status.flash().is_none());
 }

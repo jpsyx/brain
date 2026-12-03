@@ -20,6 +20,11 @@ impl LegacyServices {
     pub(super) fn apply(&mut self, request: LegacyRequest, command: &CommandContext) {
         match request {
             LegacyRequest::Start => self.start(command),
+            LegacyRequest::Stop => {
+                self.stop_puller();
+                self.stop_watcher();
+                crate::logging::log("legacy sync services stopped");
+            }
         }
     }
 

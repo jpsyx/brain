@@ -2218,7 +2218,10 @@ through the injectable `SyncModeSource` (`tui/sync_engine/source.rs`;
 workspace's `sync` block only when its modification time, size or inode
 changed, and gives no answer when it cannot read, parse or find it).
 `TuiRuntime::tick` applies the `LegacyRequest` the app left, right after
-`tick::tick`. `StartEngine` calls
+`tick::tick`. Leaving the legacy engine stops the watcher and puller
+(`LegacyRequest::Stop`), drops an armed receiver sync gate
+(`ReceiverRuntime::disarm_sync_gate`), and moves a daily-triage gate still
+waiting on the journal to `TriageGateBasis::Engine`. `StartEngine` calls
 `App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
 `v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
 (`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production). One private
