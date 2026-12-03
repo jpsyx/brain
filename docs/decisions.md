@@ -7268,3 +7268,15 @@ listing held its cycle open (M7.6, backlog B9 to B12).
 Consequence: after first contact files keep installing while discover works,
 and a Mac back from a long absence may download a version that a later
 segment of the same pass supersedes.
+
+## A rollback can be repeated
+
+M7.6 B3. A rollback wrote the first manifest Brain ever saved back over the
+bucket's, whatever had happened since: a second rollback undid a change made
+between the two upgrades, and the second Mac's rollback undid a change made
+after the first Mac's.
+
+| Choice | Why |
+| --- | --- |
+| `down` puts back only the minimum Brain version, and only into a manifest that requires exactly the sync engine's Brain | The design's `down` restores the manifest's previous minimum. Every other field, including one changed while the new engine ran, is the bucket's current truth. A manifest below the engine's Brain was never raised, was restored already by the other Mac, or was changed since a restore: writing it can only undo someone's change. |
+| A manifest raised above the engine's Brain, with a saved copy, refuses that workspace's rollback | A newer Brain raised it on purpose. Every rollback target is older than that minimum, so lowering it would let an older Brain sync a workspace a newer one declared it cannot (owner answer Q2). Without a saved copy the earlier rules stand: a bucket `brain sync setup` created carries the setup Brain's own version and is unbound with its remote untouched. |

@@ -581,12 +581,15 @@ string) gets `/<v2_path>/**` in `exclude` once, whatever its `protocol`, and
 one with no `protocol` key at all is bound the way setup binds it. A
 `protocol` key of any value is never changed, so `"protocol": 1` keeps a
 workspace on the legacy engine. A disabled or incomplete block is never
-touched. A downgrade below 0.112.0 stops each bound workspace's runner, writes
-the saved legacy workspace manifest (`<v2_path>/legacy-manifest.json` in the
-store, or else `<workspace-cache>/sync-v2/legacy-manifest.json`) back to
-`.config/workspace.json` in the bucket unless it is already there, and
-removes `protocol` and `v2_path`; the exclude and `<workspace-cache>/sync-v2/`
-stay. A bound block with sync switched off is restored the same way; one
+touched. A downgrade below 0.112.0 stops each bound workspace's runner, puts
+the minimum Brain version of the saved legacy workspace manifest
+(`<v2_path>/legacy-manifest.json` in the store, or else
+`<workspace-cache>/sync-v2/legacy-manifest.json`) back into
+`.config/workspace.json` in the bucket, keeping the manifest's other fields,
+but only while that manifest requires exactly Brain 0.112.0: one below it is
+never written, and one a newer Brain raised further refuses that workspace's
+downgrade. It then removes `protocol` and `v2_path`; the exclude and
+`<workspace-cache>/sync-v2/` stay. A bound block with sync switched off is restored the same way; one
 without a bucket or credentials refuses the downgrade. The downgrade needs the
 network: a remote it cannot read changes nothing, and a write that fails part
 way leaves that workspace bound and names the ones already returned. Under

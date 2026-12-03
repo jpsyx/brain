@@ -626,17 +626,21 @@ older-schema registry is skipped, so a later invocation binds after
 bootstrap upgrades it. `SYNC_ENGINE_VERSION` (`"0.112.0"`) is the version the
 next unit's genesis raises the legacy remote manifest's minimum to. Its `down`
 stops each bound workspace's runner, then reads every bound workspace's saved
-manifest (`sync_engine/restore.rs`) before it writes any: the store's
-`legacy-manifest.json`, or else the copy genesis keeps at
-`<sync-v2>/legacy-manifest.json`, compared with the legacy root's
-`.config/workspace.json`. Absence is concluded only from a listing that
+manifest (`sync_engine/restore/`) before it writes any: the store's
+`legacy-manifest.json`, or else the copy kept at
+`<sync-v2>/legacy-manifest.json`, and the legacy root's
+`.config/workspace.json`. The pure `restore/decide.rs` then decides (M7.6
+B3): a manifest absent, blank or below `SYNC_ENGINE_VERSION` is never
+written; one at exactly that version gets the saved copy's minimum back with
+its other fields kept; one above it with a saved copy is refused; with no
+saved copy a raised one is refused unless the bucket holds nothing but
+`.config/` and the store. Absence is concluded only from a listing that
 succeeded. A read failure, a saved copy that is invalid or names another
-workspace, a bound block without a bucket or credentials (a disabled one with
-them is restored like any other), and a remote manifest raised to
-`SYNC_ENGINE_VERSION` with no saved copy all fail the downgrade with nothing
-changed. Then each workspace in turn gets its copy written back (`rclone
-copyto --ignore-times` and a read-back, only when it differs) and its own
-registry transaction removing `protocol` and `v2_path`, so a later failure
+workspace, and a bound block without a bucket or credentials (a disabled one
+with them is restored like any other) all fail the downgrade with nothing
+changed. Then each workspace in turn gets its manifest written (`rclone
+copyto --ignore-times` and a read-back) and its own registry transaction
+removing `protocol` and `v2_path`, so a later failure
 leaves that workspace bound and names the ones already returned. The store's
 exclude and the local `sync-v2` state stay.
 `run_installer` and the skills refresh route first stop the runner of every

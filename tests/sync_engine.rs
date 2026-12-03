@@ -61,6 +61,9 @@ mod registry;
 #[path = "sync_engine/rollback.rs"]
 mod rollback;
 
+#[path = "sync_engine/rollback_repeat.rs"]
+mod rollback_repeat;
+
 #[path = "sync_engine/setup.rs"]
 mod setup;
 

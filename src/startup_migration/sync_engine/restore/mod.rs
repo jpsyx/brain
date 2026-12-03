@@ -3,36 +3,42 @@
 //! Genesis keeps an unchanged copy of the legacy remote manifest in the
 //! state directory, raises the manifest's minimum Brain version so a Mac
 //! still on an older Brain refuses to sync, then saves the copy in the store
-//! (M6.2). A downgrade writes that copy back, from the store or else from the
-//! state directory, unless the remote already holds exactly it. With no copy
-//! at all, a remote manifest whose minimum is the engine's version or later
-//! stops the workspace's downgrade when the legacy engine synced its bucket:
-//! every downgrade target is older, so unbinding would leave an older Brain
-//! refused. A bucket holding nothing but `.config/` and the store is one
-//! `brain sync setup` set up under the new engine (M6 review): it has no
-//! original, and its remote stays as it is. Absence is only ever concluded
-//! from a listing that succeeded, and anything the remote cannot answer
-//! stops the workspace's downgrade.
+//! (M6.2). A downgrade reads that copy, from the store or else from the
+//! state directory, and the remote manifest, then decides with the pure rule
+//! of `decide.rs` (M7.6 B3): only a manifest that requires exactly the sync
+//! engine's Brain is written, and only the copy's minimum Brain version goes
+//! back into it; one below it is never written, and one a newer Brain raised
+//! further stops the workspace's downgrade. With no copy at all, a raised
+//! remote manifest stops the workspace's downgrade when the legacy engine
+//! synced its bucket: every downgrade target is older, so unbinding would
+//! leave an older Brain refused. A bucket holding nothing but `.config/` and
+//! the store is one `brain sync setup` set up under the new engine (M6
+//! review): it has no original, and its remote stays as it is. Absence is
+//! only ever concluded from a listing that succeeded, and anything the
+//! remote cannot answer stops the workspace's downgrade.
+
+mod decide;
 
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use serde_json::Value;
 
-use super::super::version::Version;
 use crate::sync::config::SyncConfig;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST, join, roots, v2_path};
 use crate::workspace::{WorkspaceId, WorkspaceManifest, WorkspaceName};
+use decide::{Decision, Facts, decide};
 
 /// rclone's exit codes for a missing directory and a missing file.
 const NOT_FOUND: [i32; 2] = [3, 4];
 
 /// What a workspace's remote needs on a downgrade.
 pub(super) enum Restore {
-    /// Nothing to put back, or the remote already holds it.
+    /// The remote holds no manifest, or one the engine does not require.
     Nothing,
-    /// The saved legacy manifest goes back.
+    /// The saved minimum Brain version goes back.
     Write(Write),
     /// The new engine set the workspace up and the legacy engine never
     /// synced it: there is no original, and the remote stays as it is.
@@ -44,6 +50,15 @@ pub(super) struct Write {
     env: Vec<(String, String)>,
     target: String,
     bytes: Vec<u8>,
+    merged: bool,
+}
+
+impl Write {
+    /// True when the remote's other fields changed since the upgrade and
+    /// are kept.
+    pub(super) const fn merged(&self) -> bool {
+        self.merged
+    }
 }
 
 /// What `name`'s remote needs. Reads only.
@@ -51,8 +66,7 @@ pub(super) struct Write {
 /// # Errors
 ///
 /// When the remote cannot be reached; when the saved copy is unreadable,
-/// invalid or names another workspace; when no copy exists but the remote
-/// manifest of a bucket the legacy engine synced was raised.
+/// invalid or names another workspace; when `decide` refuses.
 pub(super) fn plan(
     name: &WorkspaceName,
     id: WorkspaceId,
@@ -65,28 +79,43 @@ pub(super) fn plan(
         Some(bytes) => Some(bytes),
         None => read_kept(state)?,
     };
+    let saved_value = saved
+        .as_deref()
+        .map(|bytes| parse_saved(name, id, bytes))
+        .transpose()?;
     let target = join(&roots.legacy, WORKSPACE_MANIFEST);
     let current = rclone(&env, &["cat", &target]);
     if !current.success && !current.not_found() {
         return Err(unreachable(name, &current.stderr));
     }
-    let current = (current.success && !blank(&current.stdout)).then_some(current.stdout);
-    let Some(saved) = saved else {
-        match &current {
-            Some(current) if raised(name, current)? => {}
-            _ => return Ok(Restore::Nothing),
-        }
-        if set_up_by_new_engine(name, &env, &roots.legacy, &v2_path(sync))? {
-            return Ok(Restore::NewEngineOnly);
-        }
-        bail!(
-            "{}: the remote workspace manifest requires the new sync engine's Brain, and there is no saved copy of the legacy one to put back (neither {LEGACY_MANIFEST} in the sync store nor in {}). The Mac that built the store keeps it as sync-v2/{LEGACY_MANIFEST} in that workspace's cache directory; copy it into the sync store as {LEGACY_MANIFEST}",
-            name.as_str(),
-            state.display()
-        );
+    let current = (current.success && !blank(&current.stdout))
+        .then(|| serde_json::from_slice::<Value>(&current.stdout).unwrap_or(Value::Null));
+    let facts = Facts {
+        name: name.as_str(),
+        id,
+        state,
+        current: current.as_ref(),
+        saved: saved_value.as_ref().zip(saved.as_deref()),
     };
+    match decide(&facts, || {
+        set_up_by_new_engine(name, &env, &roots.legacy, &v2_path(sync))
+    })? {
+        Decision::Nothing => Ok(Restore::Nothing),
+        Decision::NewEngineOnly => Ok(Restore::NewEngineOnly),
+        Decision::Refuse(reason) => bail!("{reason}"),
+        Decision::Write { bytes, merged } => Ok(Restore::Write(Write {
+            env,
+            target,
+            bytes,
+            merged,
+        })),
+    }
+}
+
+/// The saved copy as JSON, once it is a valid manifest of workspace `id`.
+fn parse_saved(name: &WorkspaceName, id: WorkspaceId, saved: &[u8]) -> Result<Value> {
     let manifest =
-        WorkspaceManifest::parse(&saved, env!("CARGO_PKG_VERSION")).with_context(|| {
+        WorkspaceManifest::parse(saved, env!("CARGO_PKG_VERSION")).with_context(|| {
             format!(
                 "{}: the saved copy of the legacy workspace manifest is invalid",
                 name.as_str()
@@ -98,14 +127,8 @@ pub(super) fn plan(
         name.as_str(),
         manifest.workspace_id()
     );
-    if current.as_deref() == Some(saved.as_slice()) {
-        return Ok(Restore::Nothing);
-    }
-    Ok(Restore::Write(Write {
-        env,
-        target,
-        bytes: saved,
-    }))
+    serde_json::from_slice(saved)
+        .context("the saved copy of the legacy workspace manifest is not JSON")
 }
 
 /// True when the legacy root holds nothing but `.config/` and the store:
@@ -189,27 +212,6 @@ fn read_kept(state: &Path) -> Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
     }
-}
-
-/// True when the remote manifest's minimum is the sync engine's version or
-/// later, which only genesis sets on a workspace older Brains synced.
-fn raised(name: &WorkspaceName, manifest: &[u8]) -> Result<bool> {
-    let minimum = serde_json::from_slice::<serde_json::Value>(manifest)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("minimum_brain_version")?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .and_then(|minimum| Version::parse(&minimum).ok())
-        .with_context(|| {
-            format!(
-                "{}: the remote workspace manifest has no readable minimum Brain version",
-                name.as_str()
-            )
-        })?;
-    Ok(minimum >= super::super::SYNC_ENGINE)
 }
 
 fn blank(bytes: &[u8]) -> bool {

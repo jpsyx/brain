@@ -32,10 +32,7 @@ fn down_restores_the_saved_manifest() {
     assert_ok(&machine.upgrade(), "the upgrade");
     let original = manifest(NORTH, "0.105.0");
     machine.put("fixture/brain-sync-v2/legacy-manifest.json", &original);
-    machine.put(
-        "fixture/.config/workspace.json",
-        &manifest(NORTH, env!("CARGO_PKG_VERSION")),
-    );
+    machine.put("fixture/.config/workspace.json", &manifest(NORTH, RAISED));
 
     let output = machine.downgrade(&[]);
 
@@ -115,10 +112,7 @@ fn down_restores_the_manifest_of_a_disabled_workspace() {
     )]);
     let original = manifest(NORTH, "0.105.0");
     machine.put("fixture/brain-sync-v2/legacy-manifest.json", &original);
-    machine.put(
-        "fixture/.config/workspace.json",
-        &manifest(NORTH, env!("CARGO_PKG_VERSION")),
-    );
+    machine.put("fixture/.config/workspace.json", &manifest(NORTH, RAISED));
 
     assert_ok(&machine.downgrade(&[]), "the downgrade");
 
@@ -140,10 +134,7 @@ fn down_restores_the_copy_kept_in_the_state_directory() {
     )
     .expect("the kept copy");
     machine.put("fixture/brain-sync-v2/format.json", b"{}");
-    machine.put(
-        "fixture/.config/workspace.json",
-        &manifest(NORTH, env!("CARGO_PKG_VERSION")),
-    );
+    machine.put("fixture/.config/workspace.json", &manifest(NORTH, RAISED));
 
     assert_ok(&machine.downgrade(&[]), "the downgrade");
 
@@ -189,10 +180,7 @@ fn down_unbinds_a_workspace_the_new_engine_set_up_and_leaves_its_remote() {
     machine.put("fixture/brain-sync-v2/format.json", b"{}");
     let original = manifest(SOUTH, "0.105.0");
     machine.put("older/brain-sync-v2/legacy-manifest.json", &original);
-    machine.put(
-        "older/.config/workspace.json",
-        &manifest(SOUTH, env!("CARGO_PKG_VERSION")),
-    );
+    machine.put("older/.config/workspace.json", &manifest(SOUTH, RAISED));
 
     assert_ok(&machine.downgrade(&[]), "the downgrade");
 
@@ -208,5 +196,64 @@ fn down_unbinds_a_workspace_the_new_engine_set_up_and_leaves_its_remote() {
     );
     assert!(machine.sync("south").get("protocol").is_none());
     assert_eq!(machine.get("older/.config/workspace.json"), original);
+}
+
+/// A manifest below the sync engine's Brain was never raised, was already
+/// restored by the other Mac, or was changed since: a rollback never writes
+/// it (M7.6 B3).
+#[test]
+fn down_never_writes_a_remote_manifest_below_the_engine() {
+    let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    machine.put(
+        "fixture/brain-sync-v2/legacy-manifest.json",
+        &manifest(NORTH, "0.105.0"),
+    );
+    let changed = manifest(NORTH, "0.111.0");
+    machine.put("fixture/.config/workspace.json", &changed);
+
+    let output = machine.downgrade(&[]);
+
+    assert_ok(&output, "the downgrade");
+    assert_eq!(machine.get("fixture/.config/workspace.json"), changed);
+    let calls = machine.calls();
+    assert!(
+        calls.iter().all(|call| !call.starts_with("copyto ")),
+        "{calls:?}"
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("Restoring"));
+    assert!(machine.sync("north").get("protocol").is_none());
+}
+
+/// Fields changed while the new engine ran stay; only the saved minimum
+/// goes back (design 5, M7.6 B3).
+#[test]
+fn down_puts_back_only_the_minimum() {
+    let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    machine.put(
+        "fixture/brain-sync-v2/legacy-manifest.json",
+        &manifest(NORTH, "0.105.0"),
+    );
+    machine.put(
+        "fixture/.config/workspace.json",
+        &with_ingress(&manifest(NORTH, RAISED), NEW_INGRESS),
+    );
+
+    let output = machine.downgrade(&[]);
+
+    assert_ok(&output, "the downgrade");
+    let restored: Value =
+        serde_json::from_slice(&machine.get("fixture/.config/workspace.json")).expect("JSON");
+    let expected: Value =
+        serde_json::from_slice(&with_ingress(&manifest(NORTH, "0.105.0"), NEW_INGRESS))
+            .expect("JSON");
+    assert_eq!(restored, expected);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("only its minimum Brain version goes back"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 

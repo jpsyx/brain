@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 const BEFORE: &str = "0.111.0";
 const BUCKET: &str = "fixture";
 const STORE_EXCLUDE: &str = "/brain-sync-v2/**";
+/// The minimum genesis raises a legacy manifest to.
+const RAISED: &str = brain::startup_migration::SYNC_ENGINE_VERSION;
+/// An ingress the remote manifest gained while the new engine ran.
+const NEW_INGRESS: &str = "1b2c3d4e-5f60-4718-9a2b-3c4d5e6f7a8b";
 
 const FAKE_RCLONE: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_RCLONE_LOG"
@@ -252,6 +256,14 @@ fn manifest(id: &str, minimum: &str) -> Vec<u8> {
         "{{\n  \"schema_version\": 1,\n  \"workspace_id\": \"{id}\",\n  \"receiver_ingress_id\": \"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n  \"minimum_brain_version\": \"{minimum}\"\n}}\n"
     )
     .into_bytes()
+}
+
+/// `manifest` with its receiver ingress replaced by `ingress`.
+fn with_ingress(manifest: &[u8], ingress: &str) -> Vec<u8> {
+    String::from_utf8(manifest.to_vec())
+        .expect("UTF-8")
+        .replace("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", ingress)
+        .into_bytes()
 }
 
 fn assert_ok(output: &Output, what: &str) {

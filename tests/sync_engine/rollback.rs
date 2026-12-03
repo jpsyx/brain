@@ -29,9 +29,9 @@ use super::support::{
 };
 
 /// The newest Brain before the new engine: what a downgrade returns to.
-const OLD: &str = "0.111.0";
+pub(super) const OLD: &str = "0.111.0";
 /// This Brain.
-const NEW: &str = env!("CARGO_PKG_VERSION");
+pub(super) const NEW: &str = env!("CARGO_PKG_VERSION");
 
 const TASK: &str = "Repot the fern";
 /// What each Mac edits under the new engine: A a note and the priority of
@@ -53,7 +53,7 @@ const B_LEGACY_NOTES: &str = "Use the soft broom";
 
 /// Runs `args` as `mac` the way the older Brain would, with `protocol = 1`
 /// pinned for the run.
-fn legacy(world: &World, mac: &Mac, args: &[&str]) -> Output {
+pub(super) fn legacy(world: &World, mac: &Mac, args: &[&str]) -> Output {
     set_sync(mac, "protocol", serde_json::json!(1));
     let output = world.brain(mac, args);
     remove_sync(mac, "protocol");
@@ -61,7 +61,7 @@ fn legacy(world: &World, mac: &Mac, args: &[&str]) -> Output {
 }
 
 /// One legacy `brain sync` as `mac`, which must end clean.
-fn legacy_sync(world: &World, mac: &Mac) {
+pub(super) fn legacy_sync(world: &World, mac: &Mac) {
     let output = legacy(world, mac, &["-w", WORKSPACE, "sync"]);
     assert_success(&output, "a legacy sync");
     assert!(
@@ -73,7 +73,7 @@ fn legacy_sync(world: &World, mac: &Mac) {
 }
 
 /// One `brain sync` as `mac` under the new engine.
-fn sync(world: &World, mac: &Mac) {
+pub(super) fn sync(world: &World, mac: &Mac) {
     assert_success(&world.brain(mac, &["-w", WORKSPACE, "sync"]), "a sync");
 }
 
@@ -101,7 +101,7 @@ fn task_cells(root: &Path, name: &str) -> Option<Vec<String>> {
 /// `NOTES` and `TASK`, beside the workspace manifest an older Brain wrote;
 /// B starts empty. Each runs a legacy sync, and A a second one, so both hold
 /// a legacy baseline and equal trees.
-fn synced_on_legacy(world: &World) -> (Mac, Mac) {
+pub(super) fn synced_on_legacy(world: &World) -> (Mac, Mac) {
     let a = world.legacy_mac("a");
     legacy_synced(world, &a, &NOTES);
     let b = world.legacy_mac("b");
@@ -115,7 +115,7 @@ fn synced_on_legacy(world: &World) -> (Mac, Mac) {
 
 /// Upgrades both Macs through the installer's route: A builds the store,
 /// then B joins it.
-fn upgrade(world: &World, a: &Mac, b: &Mac) {
+pub(super) fn upgrade(world: &World, a: &Mac, b: &Mac) {
     assert_success(&world.migrate(a, OLD, NEW), "a upgrades");
     assert_eq!(sync_block(a)["protocol"], 2, "a is bound");
     queue_sync(world, a, &[]);
@@ -152,7 +152,7 @@ fn edit_under_new_engine(world: &World, a: &Mac, b: &Mac) {
 }
 
 /// Downgrades `mac` through the installer's route and checks its record.
-fn downgrade(world: &World, mac: &Mac) {
+pub(super) fn downgrade(world: &World, mac: &Mac) {
     assert_success(&world.migrate(mac, NEW, OLD), "the downgrade");
     let block = sync_block(mac);
     assert!(block.get("protocol").is_none(), "{block}");
@@ -161,15 +161,15 @@ fn downgrade(world: &World, mac: &Mac) {
 }
 
 /// Two Macs after the round trip, and the store as the downgrade left it.
-struct RoundTrip {
-    a: Mac,
-    b: Mac,
-    store: BTreeMap<String, Vec<u8>>,
+pub(super) struct RoundTrip {
+    pub(super) a: Mac,
+    pub(super) b: Mac,
+    pub(super) store: BTreeMap<String, Vec<u8>>,
 }
 
 /// Legacy sync, upgrade, edits under the new engine, `before_down`, the
 /// downgrade of both Macs, then a legacy sync on A, on B and on A again.
-fn round_trip(world: &World, before_down: impl FnOnce(&Mac, &Mac)) -> RoundTrip {
+pub(super) fn round_trip(world: &World, before_down: impl FnOnce(&Mac, &Mac)) -> RoundTrip {
     let (a, b) = synced_on_legacy(world);
     upgrade(world, &a, &b);
     edit_under_new_engine(world, &a, &b);

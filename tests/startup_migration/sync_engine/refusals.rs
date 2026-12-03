@@ -84,7 +84,7 @@ fn a_failed_write_keeps_its_workspace_bound_and_names_the_ones_returned() {
         );
         machine.put(
             &format!("{bucket}/.config/workspace.json"),
-            &manifest(id, env!("CARGO_PKG_VERSION")),
+            &manifest(id, RAISED),
         );
     }
 
@@ -120,10 +120,7 @@ fn a_workspace_that_cannot_return_does_not_hold_back_the_others() {
     machine.put("fixture/notes/plan.md", b"# Plan\n");
     let original = manifest(SOUTH, "0.105.0");
     machine.put("older/brain-sync-v2/legacy-manifest.json", &original);
-    machine.put(
-        "older/.config/workspace.json",
-        &manifest(SOUTH, env!("CARGO_PKG_VERSION")),
-    );
+    machine.put("older/.config/workspace.json", &manifest(SOUTH, RAISED));
 
     let output = machine.downgrade(&[]);
 
@@ -139,5 +136,36 @@ fn a_workspace_that_cannot_return_does_not_hold_back_the_others() {
     assert_eq!(machine.get("fixture/.config/workspace.json"), raised);
     assert!(machine.sync("south").get("protocol").is_none());
     assert_eq!(machine.get("older/.config/workspace.json"), original);
+}
+
+/// A Brain newer than the sync engine raised the manifest further: no older
+/// Brain can sync it, so its rollback is refused (M7.6 B3, owner answer Q2).
+#[test]
+fn down_refuses_a_remote_manifest_raised_above_the_engine() {
+    let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
+    assert_ok(&machine.upgrade(), "the upgrade");
+    machine.put(
+        "fixture/brain-sync-v2/legacy-manifest.json",
+        &manifest(NORTH, "0.105.0"),
+    );
+    let newer = manifest(NORTH, "0.200.0");
+    machine.put("fixture/.config/workspace.json", &newer);
+
+    let output = machine.downgrade(&[]);
+
+    assert!(!output.status.success(), "the downgrade must refuse");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "the remote workspace manifest of north requires Brain 0.200.0, newer than the sync engine; no older Brain can sync it, so it stays on the new engine"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("north stays on the new sync engine"),
+        "{stderr}"
+    );
+    assert_eq!(machine.get("fixture/.config/workspace.json"), newer);
+    assert_eq!(machine.sync("north")["protocol"], 2);
 }
 

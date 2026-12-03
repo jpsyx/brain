@@ -1806,7 +1806,7 @@ Plan milestone M6, design 5. A Mac moves to the engine by installing Brain
 | --- | --- |
 | `up`, every invocation | Each enabled and complete `sync` block gains `/<v2_path>/**` in `exclude` once. One with no `protocol` key also gains `protocol` 2 and `v2_path` (`brain-sync-v2` unless set). A `protocol` of any value stays, so `1` pins the legacy engine. Offline; the registry lock is taken only when a block changes. |
 | Next runner | Genesis or join, as ordinary runner work (M6.2, M6.3). |
-| `down`, a downgrade below 0.112.0 | Stops each bound workspace's runner, enabled or not. Then, workspace by workspace: reads the saved legacy manifest, `<store>/legacy-manifest.json` or else `<state_dir>/legacy-manifest.json`, and the legacy root's `.config/workspace.json` before it writes anything of that workspace; writes the saved copy back when the remote differs (`copyto --ignore-times`, then a read-back); records the store's path in `<state_dir>/store-path`; and removes `protocol` and `v2_path`. The exclude and `<cache>/sync-v2/` stay. A workspace that fails stays bound and the others go on (M6 review). |
+| `down`, a downgrade below 0.112.0 | Stops each bound workspace's runner, enabled or not. Then, workspace by workspace: reads the saved legacy manifest, `<store>/legacy-manifest.json` or else `<state_dir>/legacy-manifest.json`, and the legacy root's `.config/workspace.json` before it writes anything of that workspace; decides with `restore/decide.rs` (below) and writes what it decided (`copyto --ignore-times`, then a read-back); records the store's path in `<state_dir>/store-path`; and removes `protocol` and `v2_path`. The exclude and `<cache>/sync-v2/` stay. A workspace that fails stays bound and the others go on (M6 review). |
 | `up` after a downgrade | A block with no `v2_path` is bound to the path in `<state_dir>/store-path` when there is one, so the kept ledger, which marks blobs uploaded under that store, never points at another (M6 review). |
 | Installer | `brain __migrate` and the skills refresh route stop every runner that has a `sync-v2` state directory before they take the exclusive invocation guard (C9). |
 | `enabled: false` on a bound block | The binding stays, but nothing syncs. `sync::v2::engine_active` (switched on, configured, protocol 2) gates every surface that starts a runner, records a request or binds the TUI: the runner exits without taking its lock, task commands leave no hint, the TUI starts neither the engine nor the legacy services, startup sends no request, and `brain check` falls back to the "not configured" guidance. `brain sync` and the conflict commands that ask the runner refuse with a pointer to `brain sync setup`; `status`, `setup`, `conflicts --json`, `protect` and `unprotect` still work. `Protocol::of` alone still routes `down`. |
@@ -1824,6 +1824,21 @@ whose top level (`rclone lsf`) holds nothing but `.config/` and the store is
 a bucket `brain sync setup` set up under the new engine (genesis's
 fresh-store rule): it has no original, so the workspace is unbound with its
 remote untouched, and a warning says an older Brain cannot sync it.
+
+**What `down` writes (M7.6 B3).** `restore/decide.rs` decides from the
+remote manifest's `minimum_brain_version`:
+
+| Remote minimum | `down` |
+| --- | --- |
+| No manifest, or a blank one | Writes nothing |
+| Unreadable | Refuses that workspace |
+| Below `SYNC_ENGINE_VERSION` | Writes nothing: never raised, already restored by the other Mac, or changed since a restore |
+| `SYNC_ENGINE_VERSION`, a saved copy | Puts the copy's minimum back and keeps every other field: the copy's exact bytes when nothing else changed, otherwise the remote's fields with that minimum, validated and written like the raise, with one line saying the other changes were kept |
+| Above it, a saved copy | Refuses: a newer Brain raised it, and every rollback target is older (owner answer Q2) |
+| Raised, no saved copy | The rules above: unbound with its remote untouched when the bucket holds only `.config/` and the store, otherwise refused |
+
+A saved copy whose own minimum is the engine's Brain or later is refused as
+corrupt; Brain never keeps one.
 
 `down` concludes that the store saved nothing only from a store listing that
 succeeded (rclone exit 0 without the file, or 3/4 for a missing directory or

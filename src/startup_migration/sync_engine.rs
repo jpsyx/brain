@@ -5,10 +5,12 @@
 //! legacy `sync` block gains `protocol` 2 and `v2_path`, and every complete
 //! block gains the store's exclude (C21). The heavy work, genesis or join, is
 //! ordinary runner work afterwards. `down` stops each bound workspace's
-//! runner, puts back the legacy workspace manifest genesis saved (in the
-//! store, or else in the state directory), records the store's path, and
-//! removes the binding; the store's exclude and the local engine state are
-//! kept, and the next `up` binds the same store again. Each workspace
+//! runner, puts back the minimum Brain version of the legacy workspace
+//! manifest saved at the last raise (in the store, or else in the state
+//! directory), and only into a manifest that requires exactly the sync
+//! engine's Brain, records the store's path, and removes the binding; the
+//! store's exclude and the local engine state are kept, and the next `up`
+//! binds the same store again. Each workspace
 //! returns on its own: one that cannot stays bound and the others go on
 //! (M6 review). The installer stops every runner before it takes its
 //! exclusive guard (C9), because a runner holds the shared invocation lock
@@ -118,6 +120,14 @@ fn return_one(store: &RegistryStore, theme: Theme, workspace: &Bound) -> Result<
                     "Restoring the remote workspace manifest of {name}…"
                 ))
             );
+            if write.merged() {
+                eprintln!(
+                    "{}",
+                    theme.info(&format!(
+                        "Keeping the other changes to the remote workspace manifest of {name} since the upgrade; only its minimum Brain version goes back."
+                    ))
+                );
+            }
             restore::apply(&workspace.name, &write)?;
         }
     }

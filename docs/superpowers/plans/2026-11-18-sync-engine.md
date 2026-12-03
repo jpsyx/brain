@@ -342,7 +342,7 @@ src/sync/v2/
 src/command/tasks/sync_hint.rs                           hint after task commands (M5)
 src/tui/sync_conflicts/                                  conflict review overlay (M5)
 src/tui/sync_engine/                                     TUI service seam, v2 actions, pure footer/gate (M5.4)
-src/startup_migration/sync_engine.rs                     (M6)
+src/startup_migration/sync_engine.rs  sync_engine/restore/{mod,decide}.rs   (M6; decide M7.6)
 tests/sync_engine.rs + tests/sync_engine/                system tests (M5, M6, M7)
 tests/sync_never_blocks.rs                               guard test (M5)
 tests/startup_migration/sync_engine.rs                   (M6)
