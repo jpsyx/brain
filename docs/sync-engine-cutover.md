@@ -29,6 +29,7 @@ Do this on both Macs, before anything is installed.
 | 1.5 | B | `brain sync -w <workspace>` | Ends with `sync complete.` |
 | 1.6 | A | `brain sync -w <workspace>` | `found: no files differed between this machine and the remote`, `found: no task or habit rows differed`, `sync complete.` |
 | 1.7 | B | `brain sync -w <workspace>` | The same three lines as step 1.6. If either Mac still transfers files or merges rows, go around again until both report nothing to do. |
+| 1.8 | A | In the Brain checkout you will install from (the cut-over commit): `grep '^version' Cargo.toml` | `version = "0.112.<n>"`, `0.112.65` or later. An older checkout must not be installed: before `0.112.65` a second rollback restored the first manifest ever saved. |
 
 Step 1.3 command, run in the Brain checkout you installed from:
 
@@ -49,7 +50,7 @@ Mac A only. Mac B stays closed and on the old version.
 | Step | Action | Expect |
 | --- | --- | --- |
 | 2.1 | In a Brain checkout at the cut-over commit: `./install.sh` | `Checking interrupted workspace receives before installation preflight…`, then `Migrating and publishing brain <new version> before replacement…`, then `installed brain -> <bin dir>/brain`. |
-| 2.2 | `brain --version` | `brain <new version>` (0.112.0 or later). |
+| 2.2 | `brain --version` | `brain <new version>` (`0.112.65` or later, as step 1.8). |
 | 2.3 | Start the genesis: open Brain with `brain -w <workspace>`. Without a terminal UI, `brain sync -w <workspace> --if-idle` does the same. Do not type a plain `brain sync -w <workspace>` here: it follows the whole genesis (about 21 min in the rehearsal) before it returns. | `--if-idle` prints `Queued a sync of <workspace>; the sync runner carries it out in the background.` |
 | 2.4 | `brain sync status -w <workspace>` while it runs | `Runner running (pid …)` and `Migration building the new store: <n> of <m> files in place (<c> copied, <u> uploaded), started …`. Right at the start it can read `0 of 0 files`, until the first capture finishes. |
 | 2.5 | `brain sync status -w <workspace>` again, until it changes | `Migration store built <when>: <n> files copied server-side (<h> by hash, <t> by time), <u> uploaded (<size>)`. |
@@ -134,14 +135,20 @@ you did not cause, a status that never settles, or Brain unusable. Roll back
 both Macs, never one. A rollback is possible until the legacy files are
 deleted from the bucket (section 8).
 
-**What it needs.** The network: the rollback reads the saved workspace
-manifest from the store and writes it back to the bucket. The source saved in
-step 1.3. Brain closed on both Macs.
+**What it needs.** The network: the rollback reads the workspace manifest
+saved in the store at the last upgrade and puts its minimum Brain version
+back into the bucket's manifest. The source saved in step 1.3. Brain closed
+on both Macs.
 
 **What is kept.** Every edit made under the new engine. The legacy engine
 picks them up as ordinary local changes. The store stays in the bucket
 untouched, and so does each Mac's `<cache>/sync-v2/` state, so upgrading
 again later rejoins without a new genesis.
+
+**What it restores.** The bucket's workspace manifest gets back the minimum
+Brain version it had just before the most recent upgrade, and keeps every
+other field as it is now. A rollback can be repeated any number of times:
+each upgrade saves the manifest as it is then.
 
 **Do not use `./install.sh --target-source <rollback dir>`** for this. It
 stops with `Error: target version has no audited skill refresh profile`
@@ -153,7 +160,7 @@ On Mac A, then on Mac B:
 | --- | --- | --- |
 | 6.1 | Quit Brain. | No Brain window open. |
 | 6.2 | `brain --version`, then `command -v brain` | `brain <new version>`: the version for step 6.3. Then the installed binary's path, such as `/Users/<you>/.local/bin/brain`. If it prints an alias or a function instead, write that path in place of `$(command -v brain)` in step 6.3. |
-| 6.3 | `brain __migrate --from-version <new version> --to-version <old version> && rm "$(command -v brain)"` | `Stopping the sync runner of <workspace>…` (when one ran), `Reading the saved workspace manifest of <workspace> from its sync store…`, on the first Mac `Restoring the remote workspace manifest of <workspace>…`, then `✓ <workspace> is back on the legacy sync engine.` The new binary is then gone; it can be rebuilt from its checkout. |
+| 6.3 | `brain __migrate --from-version <new version> --to-version <old version> && rm "$(command -v brain)"` | `Stopping the sync runner of <workspace>…` (when one ran), `Reading the saved workspace manifest of <workspace> from its sync store…`, on the first Mac only `Restoring the remote workspace manifest of <workspace>…` (the second Mac finds the manifest restored and writes nothing), and, when the manifest changed while the new engine ran, `Keeping the other changes to the remote workspace manifest of <workspace> since the upgrade; only its minimum Brain version goes back.`, then `✓ <workspace> is back on the legacy sync engine.` The new binary is then gone; it can be rebuilt from its checkout. |
 | 6.4 | `cd <rollback dir> && ./install.sh` | `Migrating and publishing brain <old version> before replacement…`, then `installed brain -> <bin dir>/brain`. |
 | 6.5 | `brain --version` | `brain <old version>` |
 
@@ -175,12 +182,45 @@ If step 6.3 fails it names each workspace that stays on the new engine and
 why, and the binary stays. Fix the cause, for example the network, and run
 step 6.3 again. A workspace that failed is left bound and untouched.
 
+**If step 6.3 refuses with** `the remote workspace manifest of <workspace>
+requires Brain <v>, newer than the sync engine; no older Brain can sync it,
+so it stays on the new engine`: a Brain newer than the cut-over version
+raised the bucket's minimum on purpose, and no rollback target can sync that
+workspace. Step 6.3 then fails for it and the new binary stays, as above;
+the other workspaces return as usual. Do not change the manifest by hand and
+do not go on to step 6.4: that workspace cannot return to the legacy engine.
+Ask before going further.
+
+**If step 6.6 is refused with** `remote workspace manifest is invalid or
+incompatible: workspace requires Brain <v> or newer; this is Brain <old
+version>`, where `<v>` is older than 0.112.0: the bucket's manifest was
+edited by hand while the new engine ran, to a minimum below 0.112.0 but
+newer than the rollback target. Step 6.3 never writes a manifest that does
+not require the new engine's Brain, so it wrote nothing for that workspace
+(no `Restoring` line) and still succeeded, and now no Mac can sync it: the
+old Brain is refused and the new binary is gone. Do not change the manifest
+by hand and do not run step 6.7. Ask before going further.
+
 **A Mac that never ran the new version.** The rollback leaves the store
 exclude (`/brain-sync-v2/**`) in each upgraded Mac's `sync` block. A Mac that
 never upgraded has no such exclude. Once Mac A rolls back, that Mac's legacy
 sync is allowed again and would download the whole store as files. So if
 Mac B never upgraded: upgrade it first (section 4), then roll back both. Do
 not run a legacy sync on it before that.
+
+### Upgrading again after a rollback
+
+Both Macs on the legacy engine, after a rollback. The order of
+`docs/sync-engine.md`, "Rollout order", applies again.
+
+| Step | Mac | Action | Expect |
+| --- | --- | --- | --- |
+| 6.9 | A and B | Section 1 again, steps 1.1 and 1.4 to 1.8. | Both legacy syncs report nothing to do. |
+| 6.10 | A | `./install.sh` in the checkout of step 1.8, then `brain sync -w <workspace>` | `Sync complete: …`. It rejoins the kept store, with no new genesis, and publishes what changed while on the legacy engine. Its runner start saves the bucket's manifest as it is now, so a change made on the legacy engine (for example a minimum raised by hand) survives the next rollback. |
+| 6.11 | A | `brain sync status -w <workspace>` | `Not syncing nothing`, `Conflicts none`. |
+| 6.12 | B | `./install.sh`, then `brain sync -w <workspace>` | `Sync complete: …` |
+| 6.13 | A | `brain sync -w <workspace>` | `Sync complete: …, 0 conflicts.` |
+| 6.14 | A and B | `brain sync status -w <workspace>` | `Not syncing nothing`, `Conflicts none`, `Waiting 0 revisions to publish`. |
 
 ## 7. Staying on legacy by hand
 
@@ -282,6 +322,6 @@ legacy engine, then this branch installed with the real `./install.sh`.
 | 3 | `brain sync status -w <workspace>`, `brain sync -w <workspace>`, `brain sync repair -w <workspace>`, `brain sync conflicts -w <workspace>` | Two-Mac scratch run. |
 | 4 | Refusal of the old Brain, `./install.sh` on B, the join line | Two-Mac scratch run; `tests/sync_engine/rollback.rs` (`a_mac_left_on_the_old_version_refuses_to_sync`). Differing files and the conflicts hint: `tests/sync_engine/join.rs`. `brain sync conflicts -w <workspace>`, `--dismiss` and `restore`: the scratch run, on a conflict made by editing one note on both Macs. |
 | 5 | Note edit, `brain tasks add`, `brain tasks search` | Two-Mac scratch run: the note arrived in 9 s with both runners alive, the task in 4 s. The 15 s budget on real B2: `docs/sync-engine.md`, "Measured performance". |
-| 6 | `brain __migrate` down chained with `rm "$(command -v brain)"`, old `./install.sh`, legacy syncs. The flags `--from-version` and `--to-version` of the hidden `__migrate` are `cli::InternalMigrationArgs`, the same `install.sh` passes. | Two-Mac scratch run: both Macs back on 0.110.1, the remote manifest restored, every edit kept, the store unchanged by the legacy syncs. `tests/sync_engine/rollback.rs`. The `--target-source` refusal was seen in the same run. |
+| 6 | `brain __migrate` down chained with `rm "$(command -v brain)"`, old `./install.sh`, legacy syncs. The flags `--from-version` and `--to-version` of the hidden `__migrate` are `cli::InternalMigrationArgs`, the same `install.sh` passes. | Two-Mac scratch run: both Macs back on 0.110.1, the remote manifest restored, every edit kept, the store unchanged by the legacy syncs. `tests/sync_engine/rollback.rs`. The `--target-source` refusal was seen in the same run. Repeated rollbacks: `tests/sync_engine/rollback_repeat.rs` (`a_second_rollback_keeps_a_legacy_interval_change`, `the_second_mac_down_writes_nothing`); the refusal and the kept fields: `tests/startup_migration/sync_engine/` (`down_refuses_a_remote_manifest_raised_above_the_engine`, `down_puts_back_only_the_minimum`). A minimum below 0.112.0 is never written: `down_never_writes_a_remote_manifest_below_the_engine` in the same directory. Upgrading again: `tests/sync_engine/rollback.rs` (`upgrading_again_after_a_rollback_converges`). |
 | 7 | `brain env set sync.protocol=1 -w <workspace>`, the runner stop, legacy syncs, `sync.protocol=2` | Two-Mac scratch run on 0.112. The run also showed a runner started before the pin publishing a new edit to the store. |
 | 8 | `b2 bucket get` syntax | `b2 bucket get --help` (b2 CLI 4.7.1). Not run against the production buckets: the CLI here is authorized for another bucket only. The `b2sdk` calls were checked offline against `b2sdk` 2.12.0 signatures, not run against the buckets. `brain sync retire-legacy-remote -w <workspace>` does not exist yet. |

@@ -90,15 +90,17 @@ pub(super) fn plan(
     }
     let current = (current.success && !blank(&current.stdout))
         .then(|| serde_json::from_slice::<Value>(&current.stdout).unwrap_or(Value::Null));
+    let v2_path = v2_path(sync);
     let facts = Facts {
         name: name.as_str(),
         id,
         state,
+        v2_path: &v2_path,
         current: current.as_ref(),
         saved: saved_value.as_ref().zip(saved.as_deref()),
     };
     match decide(&facts, || {
-        set_up_by_new_engine(name, &env, &roots.legacy, &v2_path(sync))
+        set_up_by_new_engine(name, &env, &roots.legacy, &v2_path)
     })? {
         Decision::Nothing => Ok(Restore::Nothing),
         Decision::NewEngineOnly => Ok(Restore::NewEngineOnly),

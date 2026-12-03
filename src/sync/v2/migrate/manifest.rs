@@ -59,7 +59,12 @@ pub enum Raise {
 /// # Errors
 ///
 /// When the remote cannot be read or written, or the manifest is invalid or
-/// names another workspace; then nothing was written.
+/// names another workspace. A failure before the first write changes
+/// nothing. A raise that fails leaves behind the copies refreshed before it
+/// (a re-raise's store copy and the kept copy), equal to the unraised
+/// remote, so a downgrade finds nothing to restore. A first raise whose
+/// store save fails leaves the remote raised with only the kept copy, which
+/// genesis's recovery saves in the store.
 pub fn ensure_raised(
     remote: &dyn Remote,
     state_dir: &Path,

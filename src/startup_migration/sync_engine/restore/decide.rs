@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::startup_migration::SYNC_ENGINE;
 use crate::startup_migration::version::Version;
-use crate::sync::v2::remote::LEGACY_MANIFEST;
+use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST};
 use crate::workspace::{WorkspaceId, WorkspaceManifest};
 
 /// What `down` does to one workspace's remote manifest.
@@ -37,6 +37,9 @@ pub(super) struct Facts<'a> {
     pub(super) id: WorkspaceId,
     /// The state directory, named in the no-copy refusal.
     pub(super) state: &'a Path,
+    /// The store's prefix in the remote root, named in the
+    /// unreadable-minimum refusal.
+    pub(super) v2_path: &'a str,
     /// The remote manifest; `None` when absent or blank, `Value::Null`
     /// when it is not JSON.
     pub(super) current: Option<&'a Value>,
@@ -60,8 +63,9 @@ pub(super) fn decide(
         return Ok(Decision::Nothing);
     };
     let Some((minimum, minimum_text)) = minimum_of(current) else {
+        let v2_path = facts.v2_path;
         return Ok(Decision::Refuse(format!(
-            "{name}: the remote workspace manifest has no readable minimum Brain version"
+            "{name}: the remote workspace manifest has no readable minimum Brain version; to put the legacy one back, copy {v2_path}/{LEGACY_MANIFEST} over {WORKSPACE_MANIFEST} in the workspace's remote, then run the downgrade again"
         )));
     };
     if minimum < SYNC_ENGINE {
@@ -169,6 +173,7 @@ mod tests {
             name: "family",
             id: WorkspaceId::parse(ID).expect("a UUID"),
             state: Path::new("/cache/sync-v2"),
+            v2_path: "brain-sync-v2",
             current,
             saved: saved.zip(saved_bytes.as_deref()),
         };
@@ -233,6 +238,7 @@ mod tests {
             name: "family",
             id: WorkspaceId::parse(ID).expect("a UUID"),
             state: Path::new("/cache/sync-v2"),
+            v2_path: "brain-sync-v2",
             current: Some(&current),
             saved: Some((&saved, &saved_bytes)),
         };
@@ -308,6 +314,12 @@ mod tests {
             let saved = manifest("0.108.3", INGRESS);
             let text = refusal(run(Some(&current), Some(&saved), false));
             assert!(text.contains("no readable minimum Brain version"), "{text}");
+            assert!(
+                text.contains(
+                    "copy brain-sync-v2/legacy-manifest.json over .config/workspace.json"
+                ),
+                "names the remedy: {text}"
+            );
         }
     }
 }

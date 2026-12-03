@@ -1832,7 +1832,7 @@ remote manifest's `minimum_brain_version`:
 | Remote minimum | `down` |
 | --- | --- |
 | No manifest, or a blank one | Writes nothing |
-| Unreadable | Refuses that workspace |
+| Unreadable | Refuses that workspace, with or without a saved copy, and names the remedy: copy `<v2_path>/legacy-manifest.json` over `.config/workspace.json` |
 | Below `SYNC_ENGINE_VERSION` | Writes nothing: never raised, already restored by the other Mac, or changed since a restore |
 | `SYNC_ENGINE_VERSION`, a saved copy | Puts the copy's minimum back and keeps every other field: the copy's exact bytes when nothing else changed, otherwise the remote's fields with that minimum, validated and written like the raise, with one line saying the other changes were kept |
 | Above it, a saved copy | Refuses: a newer Brain raised it, and every rollback target is older (owner answer Q2) |
@@ -2188,6 +2188,11 @@ follows:
    Brain 0.112.0 or later, whose version the raised minimum does not block.
    Never pin one Mac while another is on the new engine: the two engines
    would sync the same bucket side by side.
+6. Upgrading again after a rollback follows the same order: Mac A first,
+   then Mac B once A's `brain sync -w <workspace>` completes. A's first
+   runner start saves the bucket's manifest as it is then (M7.6 B3), so a
+   change made on the legacy engine survives the next rollback. The kept
+   store is rejoined, with no new genesis.
 
 ## Rehearsal
 

@@ -256,4 +256,3 @@ fn down_puts_back_only_the_minimum() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-

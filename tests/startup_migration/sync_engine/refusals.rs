@@ -168,4 +168,3 @@ fn down_refuses_a_remote_manifest_raised_above_the_engine() {
     assert_eq!(machine.get("fixture/.config/workspace.json"), newer);
     assert_eq!(machine.sync("north")["protocol"], 2);
 }
-

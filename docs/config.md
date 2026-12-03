@@ -587,10 +587,14 @@ the minimum Brain version of the saved legacy workspace manifest
 `<workspace-cache>/sync-v2/legacy-manifest.json`) back into
 `.config/workspace.json` in the bucket, keeping the manifest's other fields,
 but only while that manifest requires exactly Brain 0.112.0: one below it is
-never written, and one a newer Brain raised further refuses that workspace's
-downgrade. It then removes `protocol` and `v2_path`; the exclude and
-`<workspace-cache>/sync-v2/` stay. A bound block with sync switched off is restored the same way; one
-without a bucket or credentials refuses the downgrade. The downgrade needs the
+never written, and, beside a saved copy, one a newer Brain raised further
+refuses that workspace's downgrade. With no saved copy, a manifest at or above
+0.112.0 is left untouched and the workspace unbound when the bucket holds
+nothing but `.config/` and the store (`brain sync setup` created it under the
+new engine), and otherwise refuses the downgrade. It then removes `protocol`
+and `v2_path`; the exclude and `<workspace-cache>/sync-v2/` stay. A bound
+block with sync switched off is restored the same way; one without a bucket
+or credentials refuses the downgrade. The downgrade needs the
 network: a remote it cannot read changes nothing, and a write that fails part
 way leaves that workspace bound and names the ones already returned. Under
 protocol 2 the engine also reads `watch`, `debounce_ms`,

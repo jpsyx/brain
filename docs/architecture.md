@@ -625,24 +625,31 @@ the registry transaction only when a block changes, applying
 older-schema registry is skipped, so a later invocation binds after
 bootstrap upgrades it. `SYNC_ENGINE_VERSION` (`"0.112.0"`) is the version the
 next unit's genesis raises the legacy remote manifest's minimum to. Its `down`
-stops each bound workspace's runner, then reads every bound workspace's saved
-manifest (`sync_engine/restore/`) before it writes any: the store's
-`legacy-manifest.json`, or else the copy kept at
+stops every bound workspace's runner first, then returns the workspaces one
+at a time (`return_one`): each is read and then written before the next is
+read. For one workspace it reads the saved manifest (`sync_engine/restore/`),
+the store's `legacy-manifest.json` or else the copy kept at
 `<sync-v2>/legacy-manifest.json`, and the legacy root's
-`.config/workspace.json`. The pure `restore/decide.rs` then decides (M7.6
-B3): a manifest absent, blank or below `SYNC_ENGINE_VERSION` is never
-written; one at exactly that version gets the saved copy's minimum back with
-its other fields kept; one above it with a saved copy is refused; with no
-saved copy a raised one is refused unless the bucket holds nothing but
-`.config/` and the store. Absence is concluded only from a listing that
-succeeded. A read failure, a saved copy that is invalid or names another
-workspace, and a bound block without a bucket or credentials (a disabled one
-with them is restored like any other) all fail the downgrade with nothing
-changed. Then each workspace in turn gets its manifest written (`rclone
-copyto --ignore-times` and a read-back) and its own registry transaction
-removing `protocol` and `v2_path`, so a later failure
-leaves that workspace bound and names the ones already returned. The store's
-exclude and the local `sync-v2` state stay.
+`.config/workspace.json`, before it writes anything of that workspace. The
+pure `restore/decide.rs` then decides (M7.6 B3): a manifest absent, blank or
+below `SYNC_ENGINE_VERSION` is never written; one with no readable minimum
+Brain version is refused, with or without a saved copy, and the refusal says
+to copy `<v2_path>/legacy-manifest.json` over `.config/workspace.json`; one
+at exactly that version gets the saved copy's minimum back with its other
+fields kept, unless the saved copy is itself raised (refused as corrupt) or
+the result is not a valid manifest of the workspace (refused, nothing
+written); one above it with a saved copy is refused; with no saved copy a
+raised one is refused unless the bucket holds nothing but `.config/` and the
+store. Absence is concluded only from a listing that succeeded. A read
+failure, a saved copy that is invalid or names another workspace, and a
+bound block without a bucket or credentials (a disabled one with them is
+restored like any other) leave that workspace bound with nothing of it
+changed. Otherwise the workspace gets its manifest written (`rclone copyto
+--ignore-times` and a read-back) and its own registry transaction removing
+`protocol` and `v2_path`. A workspace that fails stays bound while the
+others go on, and the downgrade then fails, naming each one that stays and
+the ones already returned. The store's exclude and the local `sync-v2` state
+stay.
 `run_installer` and the skills refresh route first stop the runner of every
 registered workspace that has a `sync-v2` state directory
 (`sync::v2::client::stop_all_at`), then take the exclusive invocation guard:
