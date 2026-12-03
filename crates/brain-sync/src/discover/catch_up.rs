@@ -6,13 +6,17 @@
 //! a catch-up: the head is not consumed and no row is written. The catch-up
 //! lists the stream's log by a job in the listing slot, never by a direct
 //! call: on a long history a listing takes long and its reply is large. No
-//! step waits for it. Its names are read back one at a time and only those
-//! that can cover the gap are kept (`cover::Gap`). Once ready, its segments
-//! are fetched and inserted by a cycle, as a head's are, and then the head
-//! is fetched again with the new cursor. After first contact a cycle takes
-//! at most `CATCH_UP_SLICE` of them from the front and the catch-up keeps
-//! the rest, so the engine starts the next slice's cycle on the next step
-//! and no cycle runs for hours; before it the cycle takes them all.
+//! step waits for it. Its names are read back one at a time into a bounded
+//! window (`cover::Window`, M7.6 B10): only those that can cover the gap are
+//! kept, and at most `CATCH_UP_WINDOW` of them, the smallest by sequence. A
+//! window that had to drop names keeps every segment it kept but the last.
+//! Once ready, its segments are fetched and inserted by a cycle, as a head's
+//! are, and then the head is fetched again with the new cursor, which hands
+//! the stream over again when the window did not reach the head. After
+//! first contact a cycle takes at most `CATCH_UP_SLICE` of them from the
+//! front and the catch-up keeps the rest, so the engine starts the next
+//! slice's cycle on the next step and no cycle runs for hours; before it the
+//! cycle takes them all.
 //!
 //! A listing that fails, or whose names cannot be read, waits the retry
 //! delay of a failed transfer; a lost one runs again at once. Waiting for
@@ -35,7 +39,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 use std::sync::atomic::Ordering;
 
-use super::cover::Gap;
+use super::cover::{CATCH_UP_WINDOW, Pick, Window};
 use super::failures::Failures;
 use super::stream::{Fetch, HandOver, Phase, Then, fetches};
 use crate::engine::Ctx;
@@ -61,7 +65,8 @@ enum CatchUpState {
     Queued,
     /// `start_list_names("logs/<stream>")` runs.
     Listing(JobId),
-    /// The segments that cover the gap, in sequence order.
+    /// The segments picked from `cursor + 1`, in sequence order: the whole
+    /// gap, or the front of it when the window dropped names.
     Ready(VecDeque<Fetch>),
 }
 
@@ -203,8 +208,8 @@ pub(super) fn pump(
 }
 
 /// Polls `stream`'s running listing. A finished one becomes ready, or, when
-/// its segments do not cover the gap, writes the stream's unreadable row and
-/// is dropped. It keeps the stream's failures: only a slice inserted in full
+/// its window's segments do not run from the cursor without a gap or an
+/// overlap, writes the stream's unreadable row and is dropped. It keeps the stream's failures: only a slice inserted in full
 /// or a consumed head forgets them (slice review A1). Returns why the listing
 /// failed, if it did.
 fn harvest(
@@ -222,13 +227,13 @@ fn harvest(
         Poll::Lost => catch_up.state = CatchUpState::Queued,
         Poll::Failed(error) => return Ok(Some(format!("{error:#}"))),
         Poll::Done => {
-            let chosen = match listed(ctx, job, catch_up.cursor, catch_up.last_seq) {
-                Ok(chosen) => chosen,
+            let pick = match listed(ctx, job, catch_up.cursor, catch_up.last_seq) {
+                Ok(pick) => pick,
                 Err(error) => return Ok(Some(format!("reading {}: {error}", label(stream)))),
             };
             ctx.transfers.succeeded([label(stream).as_str()]);
-            if let Some(chosen) = chosen {
-                catch_up.state = CatchUpState::Ready(fetches(chosen));
+            if let Some(pick) = pick {
+                catch_up.state = CatchUpState::Ready(fetches(pick.segments));
                 return Ok(None);
             }
             let why = format!(
@@ -248,23 +253,22 @@ fn harvest(
     Ok(None)
 }
 
-/// The segments that cover a gap, as `(first, last, key)` in sequence order.
-type Chosen = Vec<(u64, u64, String)>;
-
-/// Reads the finished listing's names, keeping those that can cover the
-/// gap, and picks the segments to fetch: `None` when they do not cover it.
+/// Reads the finished listing's names through a window, and picks the
+/// segments to fetch: `None` when they do not cover the gap from the cursor.
 fn listed(
     ctx: &Ctx<'_>,
     job: JobId,
     cursor: u64,
     last_seq: u64,
-) -> Result<Option<Chosen>, RemoteError> {
-    let mut gap = Gap::new(cursor, last_seq);
-    ctx.remote.listed_names(job, &mut |name| gap.offer(name))?;
+) -> Result<Option<Pick>, RemoteError> {
+    let capacity = ctx.hooks.catch_up_window.unwrap_or(CATCH_UP_WINDOW);
+    let mut window = Window::new(cursor, last_seq, capacity);
+    ctx.remote
+        .listed_names(job, &mut |name| window.offer(name))?;
     if let Some(kept) = &ctx.hooks.listing_kept {
-        kept.fetch_max(gap.kept(), Ordering::Relaxed);
+        kept.fetch_max(window.kept(), Ordering::Relaxed);
     }
-    Ok(gap.cover())
+    Ok(window.choose())
 }
 
 /// `stream`'s listing failed: it waits the retry delay. After first contact

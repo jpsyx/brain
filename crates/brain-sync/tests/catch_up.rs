@@ -21,43 +21,13 @@ use std::time::{Duration, Instant};
 use brain_sync::layout;
 use brain_sync::ledger::PendingKind;
 use brain_sync::testing::{Hooks, MemoryRemote};
-use brain_sync::{Capture, StreamId, Work};
+use brain_sync::{Capture, Work};
 use support::genesis::{first_mac, mirrored_notes};
+use support::lagging::{cursor, far_ahead, published, replica};
 use support::long_log::{self, LongLog};
 use support::recording::Recording;
 use support::replica::{LIVENESS, Replica, T0, upload, wait_until, workspace};
 use support::runner::object_key;
-
-fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
-    Replica::new(Box::new(remote.clone()), workspace(1), hardware)
-}
-
-/// A writer with 70 segments, whose head lists the newest 64 only.
-fn far_ahead(remote: &MemoryRemote, hardware: &str) -> Replica {
-    let mut a = replica(remote, hardware);
-    for n in 0..70 {
-        a.write(&format!("n{n:02}.md"), &format!("{n}\n"), T0);
-        a.sync();
-    }
-    a
-}
-
-/// A replica on `remote` that has published `path`.
-fn published(remote: &MemoryRemote, hardware: &str, path: &str) -> Replica {
-    let mut writer = replica(remote, hardware);
-    writer.write(path, &format!("{path}\n"), T0);
-    writer.sync();
-    writer
-}
-
-fn cursor(reader: &Replica, stream: StreamId) -> u64 {
-    reader
-        .engine
-        .ledger()
-        .cursor(stream)
-        .expect("read a cursor")
-        .map_or(0, |cursor| cursor.seq)
-}
 
 fn contacted(reader: &Replica) -> bool {
     reader.engine.ledger().contacted().expect("read contact")
@@ -423,7 +393,8 @@ fn a_long_log_is_listed_keeping_only_the_names_past_the_cursor() {
     let mut log = LongLog::new(&remote);
     log.publish(9_900, T0);
     let kept = Arc::new(AtomicUsize::new(0));
-    let mut b = replica(&remote, "hw-b");
+    let (recording, gets) = Recording::new(Box::new(remote));
+    let mut b = Replica::new(Box::new(recording), workspace(1), "hw-b");
     b.engine.set_test_hooks(Hooks {
         listing_kept: Some(Arc::clone(&kept)),
         ..Hooks::default()
@@ -450,6 +421,32 @@ fn a_long_log_is_listed_keeping_only_the_names_past_the_cursor() {
     assert_eq!(
         b.read(long_log::PATH).as_deref(),
         Some(long_log::content(10_000).as_str())
+    );
+
+    // A window smaller than the gap lists again until the gap is covered (M7.6 B10).
+    b.engine.set_test_hooks(Hooks {
+        listing_kept: Some(Arc::clone(&kept)),
+        catch_up_window: Some(8),
+        ..Hooks::default()
+    });
+    kept.store(0, Ordering::Relaxed);
+    let prefix = format!("logs/{}", log.stream);
+    let listed = gets.lists_under(&prefix);
+    log.publish(80, T0);
+    let errors = settle(&mut b, LONG, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, log.stream), 10_080);
+    assert!(
+        kept.load(Ordering::Relaxed) <= 8,
+        "a window keeps at most 8 names"
+    );
+    assert!(
+        gets.lists_under(&prefix) - listed >= 2,
+        "a window of 8 lists an 80-segment gap more than once"
+    );
+    assert_eq!(
+        b.read(long_log::PATH).as_deref(),
+        Some(long_log::content(10_080).as_str())
     );
 }
 

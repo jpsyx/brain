@@ -1,5 +1,6 @@
 //! Which segments cover the gap past a cursor: from a head's list, or from a
-//! listing of the stream's log read one name at a time (M7.5).
+//! listing of the stream's log read one name at a time (M7.5) into a bounded
+//! window (M7.6 B10).
 
 use std::collections::BinaryHeap;
 
@@ -53,55 +54,11 @@ fn walk(sorted: Segments, cursor: u64, last_seq: u64) -> Option<(Segments, u64)>
     Some((out, next))
 }
 
-/// The segment names a listing hands over that can cover `cursor + 1` to
-/// `last_seq`: each that ends past the cursor and starts by `last_seq`.
-/// Every other name is dropped as it is read, so what is kept grows with the
-/// gap, never with the stream's history. Dropping them changes nothing
-/// [`cover`] decides: it skips a segment that ends by the cursor, and it
-/// stops at `last_seq` before it reaches one that starts after it.
-pub(super) struct Gap {
-    cursor: u64,
-    last_seq: u64,
-    kept: Vec<(u64, u64, String)>,
-}
-
-impl Gap {
-    pub const fn new(cursor: u64, last_seq: u64) -> Self {
-        Self {
-            cursor,
-            last_seq,
-            kept: Vec::new(),
-        }
-    }
-
-    pub fn offer(&mut self, key: &str) {
-        if let Some((first, last)) = segment::span(key) {
-            if last > self.cursor && first <= self.last_seq {
-                self.kept.push((first, last, key.to_owned()));
-            }
-        }
-    }
-
-    /// How many names are kept.
-    pub fn kept(&self) -> usize {
-        self.kept.len()
-    }
-
-    /// The segments that cover the gap, as [`cover`] picks them.
-    pub fn cover(self) -> Option<Vec<(u64, u64, String)>> {
-        cover(self.kept, self.cursor, self.last_seq)
-    }
-}
-
 /// How many segment names a catch-up keeps at most (M7.6 B10): about 8 MB
 /// at about 160 bytes per kept name, whatever the gap or the history.
-// Wired into catch-ups in M7.6 Task 6.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CATCH_UP_WINDOW: usize = 50_000;
 
 /// What a window picks.
-// Wired into catch-ups in M7.6 Task 6.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Pick {
     /// The segments to apply, in sequence order from `cursor + 1`.
@@ -113,9 +70,9 @@ pub(super) struct Pick {
 /// The names a listing hands over that can cover `cursor + 1` to `last_seq`
 /// (each that ends past the cursor and starts by `last_seq`), at most
 /// `capacity` of them: the smallest by `(first, last, key)`, in whatever
-/// order the listing hands them over.
-// Wired into catch-ups in M7.6 Task 6.
-#[cfg_attr(not(test), allow(dead_code))]
+/// order the listing hands them over. Dropping a name that ends by the
+/// cursor or starts after `last_seq` changes nothing [`cover`] decides: it
+/// skips the first, and it stops at `last_seq` before it reaches the second.
 pub(super) struct Window {
     cursor: u64,
     last_seq: u64,
@@ -124,8 +81,6 @@ pub(super) struct Window {
     dropped: bool,
 }
 
-// Wired into catch-ups in M7.6 Task 6.
-#[cfg_attr(not(test), allow(dead_code))]
 impl Window {
     /// # Panics
     ///
@@ -239,24 +194,20 @@ mod tests {
         format!("logs/s/{first:016}-{last:016}.{variant:016x}.jsonl")
     }
 
-    fn gap(cursor: u64, last_seq: u64, keys: &[String]) -> Gap {
-        let mut gap = Gap::new(cursor, last_seq);
-        for key in keys {
-            gap.offer(key);
-        }
-        gap
-    }
-
     #[test]
-    fn a_gap_keeps_only_the_names_that_can_cover_it() {
+    fn a_window_keeps_only_the_names_that_can_cover_it() {
         let mut keys: Vec<String> = (1..=10_000).map(|seq| key(seq, seq, 0)).collect();
         keys.push("logs/s/notes.txt".to_owned());
-        let gap = gap(9_900, 10_000, &keys);
-        assert_eq!(gap.kept(), 100);
-        let chosen = gap.cover().expect("covered");
-        assert_eq!(chosen.len(), 100);
-        assert_eq!(chosen[0].0, 9_901);
-        assert_eq!(chosen[99].1, 10_000);
+        let mut window = Window::new(9_900, 10_000, CATCH_UP_WINDOW);
+        for key in &keys {
+            window.offer(key);
+        }
+        assert_eq!(window.kept(), 100);
+        let pick = window.choose().expect("covered");
+        assert!(pick.reaches);
+        assert_eq!(pick.segments.len(), 100);
+        assert_eq!(pick.segments[0].0, 9_901);
+        assert_eq!(pick.segments[99].1, 10_000);
     }
 
     /// `(cursor, last_seq, names)` cases over gaps, overlaps and names past
@@ -279,24 +230,6 @@ mod tests {
             (0, 6, vec![key(1, 3, 0), key(4, 6, 0), key(6, 6, 1)]),
             (3, 6, vec![key(4, 6, 0), key(7, 9, 0)]),
         ]
-    }
-
-    #[test]
-    fn a_gap_picks_what_cover_picks_from_every_name() {
-        for (cursor, last_seq, keys) in cases() {
-            let every = keys
-                .iter()
-                .map(|key| {
-                    let (first, last) = segment::span(key).expect("a segment");
-                    (first, last, key.clone())
-                })
-                .collect();
-            assert_eq!(
-                gap(cursor, last_seq, &keys).cover(),
-                cover(every, cursor, last_seq),
-                "cursor {cursor}, last {last_seq}: {keys:?}"
-            );
-        }
     }
 
     #[test]

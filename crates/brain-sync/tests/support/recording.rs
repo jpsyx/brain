@@ -1,15 +1,20 @@
 //! A remote wrapper that records the key of every get it starts, so a test
-//! can tell which downloads an engine asked for on any transport.
+//! can tell which downloads an engine asked for on any transport, and the
+//! prefix of every name listing it starts.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use brain_sync::remote::{JobId, JobState, PutMode, Remote, RemoteEntry, RemoteError};
 
-/// The keys of the gets a `Recording` remote started, and the keys of each
-/// get job. Clones share one log.
+/// The keys of the gets a `Recording` remote started, the keys of each get
+/// job, and the prefix of each name listing. Clones share one log.
 #[derive(Clone, Debug, Default)]
-pub struct GetLog(Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<Vec<String>>>>);
+pub struct GetLog(
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Vec<Vec<String>>>>,
+    Arc<Mutex<Vec<String>>>,
+);
 
 impl GetLog {
     /// How many gets started for keys under `prefix`.
@@ -43,6 +48,17 @@ impl GetLog {
             .count()
     }
 
+    /// How many name listings started for prefixes under `prefix`.
+    #[must_use]
+    pub fn lists_under(&self, prefix: &str) -> usize {
+        self.2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|listed| listed.starts_with(prefix))
+            .count()
+    }
+
     fn push(&self, keys: &[String]) {
         self.0
             .lock()
@@ -55,7 +71,8 @@ impl GetLog {
     }
 }
 
-/// Forwards every call to `inner` and logs the key of each get.
+/// Forwards every call to `inner` and logs the key of each get and the
+/// prefix of each name listing.
 pub struct Recording {
     inner: Box<dyn Remote>,
     gets: GetLog,
@@ -123,6 +140,11 @@ impl Remote for Recording {
     }
 
     fn start_list_names(&self, prefix: &str) -> Result<JobId, RemoteError> {
+        self.gets
+            .2
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(prefix.to_owned());
         self.inner.start_list_names(prefix)
     }
 

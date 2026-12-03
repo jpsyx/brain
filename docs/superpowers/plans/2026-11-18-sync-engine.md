@@ -248,7 +248,7 @@ crates/brain-sync/
       mod.rs               pump: list heads, fetch segments, insert
       stream.rs            one stream's work in a cycle: head, segments (M7.6 split)
       apply.rs             a fetched segment inserted with its cursor (M7.6 split)
-      cover.rs             the segments that cover a gap; a listing's names kept bounded (M7.5)
+      cover.rs             the segments that cover a gap; a bounded window over a listing's names (M7.5, M7.6 B10)
       catch_up.rs          a lagging stream's catch-up beside the cycle (M7.6 B9; replaced listing.rs)
       failures.rs          failed catch-ups: each stream's wait, reported with a cycle's end (M7.6 I1)
     resolve.rs             dirty targets to apply plans
@@ -974,6 +974,9 @@ fails drops its catch-up and makes the stream wait like a failed listing (slice 
 slice inserted in full or a consumed head forgets the stream's failures, a listing that ends does
 not. M7.6 B12: after first contact no discover state holds downloads back; before it, a running
 cycle or catch-up does. `cover` refuses an overlap in the last segment too (M7.5 review F2).
+M7.6 B10: a catch-up keeps at most `CATCH_UP_WINDOW` (50,000) segment names whatever the gap
+(`Hooks::catch_up_window` in tests); a window that dropped names applies all but its last segment
+and lists again.
 
 ```rust
 // capture/policy.rs, re-exported from the crate root (M5.1)

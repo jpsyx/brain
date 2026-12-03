@@ -112,6 +112,8 @@ pub struct Hooks {
     pub listing_kept: Option<Arc<AtomicUsize>>,
     /// Replaces `CATCH_UP_SLICE` (M7.6 B9).
     pub catch_up_slice: Option<usize>,
+    /// Replaces `CATCH_UP_WINDOW` (M7.6 B10).
+    pub catch_up_window: Option<usize>,
     /// Every step polls every running job, whatever time passed since the
     /// last poll, so a seeded run repeats exactly (M3.5).
     pub unpaced_polls: bool,
