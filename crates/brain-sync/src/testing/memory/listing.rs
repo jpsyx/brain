@@ -8,6 +8,13 @@ use super::store::Work;
 use crate::remote::{JobId, RemoteError};
 
 impl MemoryRemote {
+    /// The next `n` reads of a finished listing's names (`listed_names`)
+    /// return `Unavailable` and hand over nothing; the names stay readable.
+    /// `0` ends an earlier injection.
+    pub fn fail_name_reads(&self, n: u32) {
+        self.lock().failing_name_reads = n;
+    }
+
     pub(super) fn start_listing(&self, prefix: &str) -> Result<JobId, RemoteError> {
         let mut store = self.call()?;
         store.counts.lists += 1;
@@ -27,11 +34,19 @@ impl MemoryRemote {
         job: JobId,
         each: &mut dyn FnMut(&str),
     ) -> Result<(), RemoteError> {
-        let names = self
-            .call()?
-            .names
-            .remove(&job.0)
-            .ok_or_else(|| RemoteError::NotFound(format!("listing {}", job.0)))?;
+        let names = {
+            let mut store = self.call()?;
+            if store.failing_name_reads > 0 {
+                store.failing_name_reads -= 1;
+                return Err(RemoteError::Unavailable(
+                    "injected failure reading a listing".to_owned(),
+                ));
+            }
+            store
+                .names
+                .remove(&job.0)
+                .ok_or_else(|| RemoteError::NotFound(format!("listing {}", job.0)))?
+        };
         for name in &names {
             each(name);
         }
@@ -118,6 +133,20 @@ mod tests {
         assert!(matches!(remote.job(failing), Ok(JobState::Failed(_))));
         let job = remote.start_list_names("logs/s").expect("start");
         assert_eq!(remote.job(job), Ok(JobState::Done));
+        assert_eq!(names(&remote, job), Ok(vec!["logs/s/a".to_owned()]));
+    }
+
+    #[test]
+    fn reading_a_listing_fails_when_a_test_says_so() {
+        let remote = MemoryRemote::new();
+        put(&remote, "logs/s/a");
+        let job = remote.start_list_names("logs/s").expect("start");
+        assert_eq!(remote.job(job), Ok(JobState::Done));
+        remote.fail_name_reads(1);
+        assert!(matches!(
+            names(&remote, job),
+            Err(RemoteError::Unavailable(_))
+        ));
         assert_eq!(names(&remote, job), Ok(vec!["logs/s/a".to_owned()]));
     }
 }

@@ -12,7 +12,9 @@
 //! 3. The legacy tree is listed once, by a job in the listing slot that a
 //!    step never waits for, taking its turn there with catch-ups and repair,
 //!    and the listing kept in `legacy_objects`. No blob moves until it is
-//!    kept; a failed listing is tried again later.
+//!    kept; a failed listing is tried again later. A listing still running
+//!    when genesis ends is polled until it ends and dropped, so it never
+//!    keeps the slot.
 //! 4. A blob the remote lacks is copied server-side from a legacy file at a
 //!    path whose entry holds it, when the sizes are equal and the SHA-1s are
 //!    equal, or, for a legacy file listed without one, the modification
@@ -109,45 +111,60 @@ impl Genesis {
         Ok(())
     }
 
-    /// Advances the listing of the legacy tree, once in the life of the
-    /// genesis: waits for its turn at the listing slot, which catch-ups and
-    /// repair share (M7.6 B11), and starts its job then, or polls it and
-    /// keeps its entries. Never waits for it. A failure of the listing is not
-    /// the step's error: it is tried again after the retry delay of a failed
-    /// transfer.
-    pub fn list(
+    /// Starts the listing of the legacy tree, once in the life of the
+    /// genesis, when its turn at the listing slot comes (catch-ups and
+    /// repair share the slot, M7.6 B11). Never waits for it. A start that
+    /// fails is not the step's error: it is tried again after the retry
+    /// delay of a failed transfer.
+    pub fn list(&mut self, remote: &dyn Remote, transfers: &mut Transfers, now_ms: i64) {
+        if !self.unlisted() || self.listing.is_some() {
+            return;
+        }
+        transfers.queue(Slot::Listing, LISTING);
+        if transfers.turn(Slot::Listing, LISTING, now_ms) {
+            let started =
+                transfers.start(remote, Slot::Listing, LISTING.to_owned(), None, |remote| {
+                    remote.start_list_legacy()
+                });
+            match started {
+                Ok(job) => self.listing = job,
+                Err(_) => transfers.failed([LISTING], now_ms),
+            }
+        }
+    }
+
+    /// Polls the listing's job while one runs, on every step, and keeps its
+    /// entries while the genesis still waits for them. A job that outlived
+    /// that need (a genesis that ended once repair uploaded its blobs) is
+    /// polled until it ends and its entries dropped, so it never keeps the
+    /// listing slot for the session. A failure is not the step's error: a
+    /// genesis that still needs the listing tries again after the retry
+    /// delay of a failed transfer.
+    pub fn harvest(
         &mut self,
         ledger: &mut Ledger,
         remote: &dyn Remote,
         transfers: &mut Transfers,
         now_ms: i64,
     ) -> anyhow::Result<()> {
-        if !self.unlisted() {
-            return Ok(());
-        }
         let Some(job) = self.listing else {
-            transfers.queue(Slot::Listing, LISTING);
-            if transfers.turn(Slot::Listing, LISTING, now_ms) {
-                let started =
-                    transfers.start(remote, Slot::Listing, LISTING.to_owned(), None, |remote| {
-                        remote.start_list_legacy()
-                    });
-                match started {
-                    Ok(job) => self.listing = job,
-                    Err(_) => transfers.failed([LISTING], now_ms),
-                }
-            }
             return Ok(());
         };
+        let wanted = self.unlisted();
         match transfers.poll(remote, job) {
             Poll::Running => {}
             Poll::Lost => self.listing = None,
             Poll::Failed(_) => {
                 self.listing = None;
-                transfers.failed([LISTING], now_ms);
+                if wanted {
+                    transfers.failed([LISTING], now_ms);
+                }
             }
             Poll::Done => {
                 self.listing = None;
+                if !wanted {
+                    return Ok(());
+                }
                 match remote.legacy_listing(job) {
                     Ok(entries) => {
                         ledger.store_legacy_listing(&entries)?;

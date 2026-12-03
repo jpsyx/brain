@@ -993,7 +993,7 @@ impl SkipRules {
 
 From M2, transfers run in six slots: control, small and large, for uploads and for downloads, one job each. Control carries heads, segments and `format.json`. Small carries blobs up to `large_threshold`, uploaded in batches and (from the M2 review) downloaded in batches with `start_get_objects`. Large carries one bigger blob at a time. A running job is polled at the next step, then at intervals doubling from 50 ms to 1 s. A failed blob job is not the step's error: each of its objects is retried after 1 s, doubling to at most 60 s, on the engine's `Clock`, while other objects proceed. A failed control job stays the step's error, as in M1, and its work starts again on a later step (a discover cycle on the next cycle).
 
-`Slot::Listing` (M6.2, M7.5, M7.6 B11) is shared by a genesis's legacy listing, discover catch-ups and repair, in first-come turns (`Transfers::queue`, `turn`, `leave`): a waiter in its retry delay does not block those behind it, a waiter that did not ask during a whole step leaves the queue, and starting a job leaves it.
+`Slot::Listing` (M6.2, M7.5, M7.6 B11) is shared by a genesis's legacy listing, discover catch-ups and repair, in first-come turns (`Transfers::queue`, `turn`, `leave`): a waiter in its retry delay does not block those behind it, a waiter that did not ask during a whole step leaves the queue, and starting a job leaves it. A job whose owner no longer needs it (a genesis that ended while its listing ran) is still polled until it ends, so the slot is never left held.
 
 **Local paths.**
 

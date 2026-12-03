@@ -12,12 +12,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use brain_sync::genesis::{self, GenesisState};
+use brain_sync::ledger::GenesisPhase;
 use brain_sync::remote::Remote;
 use brain_sync::remote::daemon::{DaemonSpec, RcloneDaemon, find_rclone};
 use brain_sync::testing::MemoryRemote;
 use brain_sync::{Digest, Work, layout};
 use sha2::{Digest as _, Sha256};
 use support::genesis::{first_mac, holds, mirrored_notes, note, progress, table, tally};
+use support::lagging::{cursor, far_ahead};
 use support::replica::{Replica, T0, fetch, upload, wait_until, workspace};
 use support::slots::{large, object_key, step};
 use support::tables::{TABLE, base, fields};
@@ -199,6 +201,31 @@ fn a_ledger_that_already_made_contact_never_starts_a_genesis() {
             .expect("read the progress")
             .is_none()
     );
+}
+
+#[test]
+fn a_genesis_that_ends_while_it_lists_never_keeps_the_listing_slot() {
+    let remote = MemoryRemote::new();
+    let mut b = first_mac(Box::new(remote.clone()));
+    mirrored_notes(&b, &remote, 2);
+    remote.hold("legacy:");
+    // Repair uploads the blobs genesis holds back for its listing, so the
+    // outbox empties and genesis ends with the listing still running.
+    b.engine.request_repair();
+    wait_until(|| {
+        b.engine.step(&Work::all()).expect("a step");
+        b.engine.ledger().genesis_phase().expect("read the phase") == Some(GenesisPhase::Done)
+    });
+
+    let a = far_ahead(&remote, "hw-x");
+    let a_stream = a.engine.ledger().stream();
+    remote.release("legacy:");
+    wait_until(|| {
+        b.engine.step(&Work::all()).expect("a step");
+        cursor(&b, a_stream) == 70
+    });
+    b.sync();
+    assert_eq!(b.read("n69.md").as_deref(), Some("69\n"));
 }
 
 // Through an rclone daemon on a local directory: the legacy tree is the

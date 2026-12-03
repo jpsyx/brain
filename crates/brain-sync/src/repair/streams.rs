@@ -24,9 +24,10 @@ enum Listed {
 impl Repair {
     /// One pump of `stream`'s log check: wait for the listing slot's turn,
     /// start the listing, poll it, or read its names once it is done, and
-    /// leave the next stage in `self.stage`. A start or a listing that fails,
-    /// or names that cannot be read, wait the retry delay and are returned
-    /// once.
+    /// leave the next stage in `self.stage`. A listing that fails to start or
+    /// to finish, or whose names cannot be read, waits the retry delay; each
+    /// failure, and a start that failed reading the remote's generation, is
+    /// returned once.
     pub(super) fn log(
         &mut self,
         ctx: &mut Ctx<'_>,
@@ -39,7 +40,9 @@ impl Repair {
         let now = ctx.clock.now_ms();
         let listed = match job {
             None => start(ctx, stream, &label, now).map(Listed::Waiting),
-            Some(job) => self.read(ctx, stream, bound, job, &label),
+            Some(job) => self
+                .read(ctx, stream, bound, job, &label)
+                .inspect_err(|_| ctx.transfers.failed([label.as_str()], now)),
         };
         let (job, result) = match listed {
             Ok(Listed::Read) => {
@@ -47,10 +50,7 @@ impl Repair {
                 return Ok(());
             }
             Ok(Listed::Waiting(job)) => (job, Ok(())),
-            Err(error) => {
-                ctx.transfers.failed([label.as_str()], now);
-                (None, Err(error))
-            }
+            Err(error) => (None, Err(error)),
         };
         self.stage = Stage::Log {
             stream,
@@ -99,7 +99,9 @@ fn label(stream: StreamId) -> String {
 }
 
 /// Queues for the listing slot and starts the listing of `stream`'s log when
-/// its turn comes. `None` while it waits.
+/// its turn comes. `None` while it waits. Only a listing that failed to
+/// start waits the retry delay: a start that failed before it, reading the
+/// remote's generation, is tried again on the next step.
 fn start(
     ctx: &mut Ctx<'_>,
     stream: StreamId,
@@ -111,13 +113,22 @@ fn start(
         return Ok(None);
     }
     let prefix = format!("logs/{stream}");
-    ctx.transfers.start(
+    let mut listing_failed = false;
+    let started = ctx.transfers.start(
         ctx.remote,
         Slot::Listing,
         label.to_owned(),
         None,
-        |remote| remote.start_list_names(&prefix),
-    )
+        |remote| {
+            let started = remote.start_list_names(&prefix);
+            listing_failed = started.is_err();
+            started
+        },
+    );
+    if listing_failed {
+        ctx.transfers.failed([label], now_ms);
+    }
+    started.with_context(|| format!("starting {label}"))
 }
 
 /// Lists `heads/`: every stream, with the last sequence this Mac knows of

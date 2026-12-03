@@ -102,13 +102,16 @@ impl Publisher {
         self.uploads.harvest(ctx)?;
         let published = self.harvest_head(ctx)?;
         self.harvest_segment(ctx)?;
+        // Polled whatever the step asks, so a listing that outlived its
+        // genesis still frees the listing slot.
+        let now = ctx.clock.now_ms();
+        ctx.genesis
+            .harvest(ctx.ledger, ctx.remote, ctx.transfers, now)?;
         if start {
             // Genesis lists the legacy tree once, in the background, and no
             // blob moves until the listing is kept.
             if ctx.genesis.unlisted() && !ctx.ledger.outbox()?.is_empty() {
-                let now = ctx.clock.now_ms();
-                ctx.genesis
-                    .list(ctx.ledger, ctx.remote, ctx.transfers, now)?;
+                ctx.genesis.list(ctx.remote, ctx.transfers, now);
             }
             if !ctx.genesis.unlisted() {
                 self.uploads.start(ctx)?;

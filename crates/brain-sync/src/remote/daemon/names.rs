@@ -26,6 +26,14 @@ impl Listings {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<u64>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The reading of `job`'s names ended with `read`, well or not: either
+    /// way the job is forgotten, since a reader that failed lists again with
+    /// a new job (repair and catch-ups both do).
+    fn read(&self, job: JobId, read: Result<(), RemoteError>) -> Result<(), RemoteError> {
+        self.lock().remove(&job.0);
+        read
+    }
 }
 
 /// No hash, time or MIME type: a name is all a listing job returns, so no
@@ -50,12 +58,11 @@ impl RcloneDaemon {
         job: JobId,
         each: &mut dyn FnMut(&str),
     ) -> Result<(), RemoteError> {
-        let status = self.job_status(job, Some(each)).map_err(rc::classify)?;
-        let read = outcome(job, &status);
-        if read.is_ok() {
-            self.listings.lock().remove(&job.0);
-        }
-        read
+        let read = self
+            .job_status(job, Some(each))
+            .map_err(rc::classify)
+            .and_then(|status| outcome(job, &status));
+        self.listings.read(job, read)
     }
 
     /// `job()` of a listing job: a missing prefix is an empty listing. A
@@ -121,5 +128,19 @@ mod tests {
         );
         assert!(outcome(job, &status(true, false, "boom")).is_err());
         assert!(outcome(job, &status(false, false, "")).is_err());
+    }
+
+    #[test]
+    fn a_listing_is_forgotten_once_its_names_are_read_or_fail_to_be() {
+        let listings = Listings::default();
+        listings.lock().extend([1, 2]);
+        assert_eq!(listings.read(JobId(1), Ok(())), Ok(()));
+        let failed = RemoteError::Unavailable("the daemon went away".to_owned());
+        assert!(listings.read(JobId(2), Err(failed)).is_err());
+        assert!(
+            listings.lock().is_empty(),
+            "a reader that failed lists again with a new job: {:?}",
+            listings.lock()
+        );
     }
 }

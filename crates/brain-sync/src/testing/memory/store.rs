@@ -21,6 +21,8 @@ pub(super) struct Store {
     pub(super) failing: Vec<(String, u32)>,
     /// Listed prefixes whose next `list` calls fail, with how many are left.
     pub(super) failing_lists: Vec<(String, u32)>,
+    /// How many of the next reads of a finished listing's names fail.
+    pub(super) failing_name_reads: u32,
     /// Key prefixes whose jobs' next polls fail, with the error and how
     /// many are left.
     pub(super) failing_polls: Vec<(String, RemoteError, u32)>,

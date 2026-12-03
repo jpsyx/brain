@@ -1518,7 +1518,7 @@ not settle until it reports `StepReport::repaired`:
 
 | Stage | What it does |
 | --- | --- |
-| Streams | Lists `heads/` with one direct call, then each stream's `logs/<stream>` with a listing job in the listing slot (`the repair listing of logs/<stream>/`, M7.6 B11; before, a direct call that timed out on a long history), taking its turn; no step waits for it. Each name's `(first, last)`, clipped to 1 to the bound, is merged into disjoint covered ranges (`repair/coverage.rs`), one entry per fragment, and it reports the sequences from 1 to the last this Mac knows (the cursor for another stream, the newest durable segment for its own) that no segment covers. A listing that fails, or whose names cannot be read, is the step's error once and runs again after the retry delay; a repair never gives up. |
+| Streams | Lists `heads/` with one direct call, then each stream's `logs/<stream>` with a listing job in the listing slot (`the repair listing of logs/<stream>/`, M7.6 B11; before, a direct call that timed out on a long history), taking its turn; no step waits for it. Each name's `(first, last)`, clipped to 1 to the bound, is merged into disjoint covered ranges (`repair/coverage.rs`), one entry per fragment, and it reports the sequences from 1 to the last this Mac knows (the cursor for another stream, the newest durable segment for its own) that no segment covers. A name is read with discover's segment parser (`publish::segment::span`), which is stricter than repair's own before M7.6: it needs 16-character decimal sequences, a 16-character hash, the `.jsonl` suffix and 1 <= first <= last, so a malformed name covers nothing and its sequences are reported as a gap. A listing that fails to start or to finish, or whose names cannot be read, is the step's error once and runs again after the retry delay; a start that fails reading the remote's generation is the step's error and runs again on the next step, with no delay, since the listing did not fail. A repair never gives up. |
 | Own head | Stats this stream's head; fetches it with a job when present. A missing head, or one whose `last_seq` is below the newest durable segment, is written again by the publisher (`Publisher::rewrite_head`, only after the session's own-head check and with no placement in flight) |
 | Objects | For each current file winner with a blob value, lists `objects/<aa>` once per prefix. A missing object is marked not remote; when this Mac has its bytes (a staged copy, or a workspace file whose index entry and stat still match) it is uploaded again in its upload slot, otherwise its path is reported |
 
@@ -1901,13 +1901,18 @@ that ledger resumes it, whatever the setting.
    SHA-256 also takes its SHA-1, stored on the blob row. A reconcile capture
    that read the whole root moves `meta.genesis` to `captured`; a pass that
    could not list the root does not.
-3. Once the outbox holds something, `start_list_legacy` runs as a job in a
-   slot of its own, polled like any transfer, so a step never waits for it,
-   discover cycles go on, and a stop is answered at once. No blob is copied
+3. Once the outbox holds something, `start_list_legacy` runs as a job in
+   the listing slot, taking its first-come turn there with catch-ups and
+   repair (M7.6 B11), polled like any transfer, so a step never waits for
+   it, discover cycles go on, and a stop is answered at once. No blob is copied
    or uploaded until the listing is kept in `legacy_objects` and
    `meta.genesis_listed`, so a restart never lists again; revisions with no
    blob are placed meanwhile. A failed listing is not the step's error: it
-   is tried again after a failed transfer's retry delay.
+   is tried again after a failed transfer's retry delay. The job is polled
+   on every step, whatever the step asks, so one that outlives the genesis
+   (repair uploaded the held blobs and genesis ended) is polled until it
+   ends and its entries dropped; before, nothing polled it again and it held
+   the listing slot for the session, so no catch-up or repair listing ran.
 4. For each blob the remote lacks, a legacy file at a path whose entry holds
    the blob matches when the sizes are equal and the SHA-1s are equal, or,
    for a legacy file listed without a SHA-1 (crypt, a large B2 file), the
