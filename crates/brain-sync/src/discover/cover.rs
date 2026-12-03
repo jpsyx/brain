@@ -1,7 +1,12 @@
 //! Which segments cover the gap past a cursor: from a head's list, or from a
 //! listing of the stream's log read one name at a time (M7.5).
 
+use std::collections::BinaryHeap;
+
 use crate::publish::segment;
+
+/// Segments as `(first, last, key)`.
+type Segments = Vec<(u64, u64, String)>;
 
 /// The segments that run without a gap from `cursor + 1` to `last_seq`, or
 /// `None` when `segments` do not reach or two of them overlap past the
@@ -15,9 +20,18 @@ pub(super) fn cover(
     last_seq: u64,
 ) -> Option<Vec<(u64, u64, String)>> {
     segments.sort();
+    let (out, next) = walk(segments, cursor, last_seq)?;
+    (next > last_seq).then_some(out)
+}
+
+/// `cover`'s walk over sorted segments: the segments that run without a gap
+/// from `cursor + 1`, and the next sequence after them. `None` at a gap, an
+/// overlap past the cursor, or a segment that starts by `last_seq` once it
+/// is reached.
+fn walk(sorted: Segments, cursor: u64, last_seq: u64) -> Option<(Segments, u64)> {
     let mut next = cursor + 1;
     let mut out = Vec::new();
-    for (first, last, key) in segments {
+    for (first, last, key) in sorted {
         if next > last_seq {
             if first > last_seq {
                 break;
@@ -36,7 +50,7 @@ pub(super) fn cover(
         next = last + 1;
         out.push((first, last, key));
     }
-    (next > last_seq).then_some(out)
+    Some((out, next))
 }
 
 /// The segment names a listing hands over that can cover `cursor + 1` to
@@ -79,9 +93,103 @@ impl Gap {
     }
 }
 
+/// How many segment names a catch-up keeps at most (M7.6 B10): about 8 MB
+/// at about 160 bytes per kept name, whatever the gap or the history.
+// Wired into catch-ups in M7.6 Task 6.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const CATCH_UP_WINDOW: usize = 50_000;
+
+/// What a window picks.
+// Wired into catch-ups in M7.6 Task 6.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Pick {
+    /// The segments to apply, in sequence order from `cursor + 1`.
+    pub segments: Vec<(u64, u64, String)>,
+    /// They reach `last_seq`: no name was dropped.
+    pub reaches: bool,
+}
+
+/// The names a listing hands over that can cover `cursor + 1` to `last_seq`
+/// (each that ends past the cursor and starts by `last_seq`), at most
+/// `capacity` of them: the smallest by `(first, last, key)`, in whatever
+/// order the listing hands them over.
+// Wired into catch-ups in M7.6 Task 6.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct Window {
+    cursor: u64,
+    last_seq: u64,
+    capacity: usize,
+    kept: BinaryHeap<(u64, u64, String)>,
+    dropped: bool,
+}
+
+// Wired into catch-ups in M7.6 Task 6.
+#[cfg_attr(not(test), allow(dead_code))]
+impl Window {
+    /// # Panics
+    ///
+    /// When `capacity` is below 2: a window must always apply a segment.
+    pub fn new(cursor: u64, last_seq: u64, capacity: usize) -> Self {
+        assert!(capacity >= 2, "a window keeps at least two names");
+        Self {
+            cursor,
+            last_seq,
+            capacity,
+            kept: BinaryHeap::new(),
+            dropped: false,
+        }
+    }
+
+    pub fn offer(&mut self, key: &str) {
+        let Some((first, last)) = segment::span(key) else {
+            return;
+        };
+        if last <= self.cursor || first > self.last_seq {
+            return;
+        }
+        let name = (first, last, key.to_owned());
+        if self.kept.len() < self.capacity {
+            self.kept.push(name);
+            return;
+        }
+        self.dropped = true;
+        if self.kept.peek().is_some_and(|largest| name < *largest) {
+            self.kept.pop();
+            self.kept.push(name);
+        }
+    }
+
+    /// How many names are kept.
+    pub fn kept(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// No name dropped: exactly what [`cover`] picks. Some dropped: the kept
+    /// names walked from `cursor + 1` by `cover`'s rules without having to
+    /// reach `last_seq`, every one but the last. Every dropped name starts at
+    /// or after the largest kept `first`, so no applied segment overlaps a
+    /// name of the listing (spec 2.3). `None` refuses the stream.
+    pub fn choose(self) -> Option<Pick> {
+        if !self.dropped {
+            return cover(self.kept.into_vec(), self.cursor, self.last_seq).map(|segments| Pick {
+                segments,
+                reaches: true,
+            });
+        }
+        let (mut segments, _) = walk(self.kept.into_sorted_vec(), self.cursor, self.last_seq)?;
+        segments.pop();
+        Some(Pick {
+            segments,
+            reaches: false,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Rng;
 
     fn seg(first: u64, last: u64) -> (u64, u64, String) {
         (first, last, format!("{first}-{last}"))
@@ -151,9 +259,10 @@ mod tests {
         assert_eq!(chosen[99].1, 10_000);
     }
 
-    #[test]
-    fn a_gap_picks_what_cover_picks_from_every_name() {
-        let cases: Vec<(u64, u64, Vec<String>)> = vec![
+    /// `(cursor, last_seq, names)` cases over gaps, overlaps and names past
+    /// the head.
+    fn cases() -> Vec<(u64, u64, Vec<String>)> {
+        vec![
             (
                 3,
                 7,
@@ -169,8 +278,12 @@ mod tests {
             (3, 6, vec![key(4, 6, 0), key(5, 7, 1)]),
             (0, 6, vec![key(1, 3, 0), key(4, 6, 0), key(6, 6, 1)]),
             (3, 6, vec![key(4, 6, 0), key(7, 9, 0)]),
-        ];
-        for (cursor, last_seq, keys) in cases {
+        ]
+    }
+
+    #[test]
+    fn a_gap_picks_what_cover_picks_from_every_name() {
+        for (cursor, last_seq, keys) in cases() {
             let every = keys
                 .iter()
                 .map(|key| {
@@ -183,6 +296,124 @@ mod tests {
                 cover(every, cursor, last_seq),
                 "cursor {cursor}, last {last_seq}: {keys:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_window_that_drops_nothing_picks_what_cover_picks() {
+        for (cursor, last_seq, keys) in cases() {
+            let every = keys
+                .iter()
+                .map(|key| {
+                    let (first, last) = segment::span(key).expect("a segment");
+                    (first, last, key.clone())
+                })
+                .collect();
+            let mut window = Window::new(cursor, last_seq, CATCH_UP_WINDOW);
+            for key in &keys {
+                window.offer(key);
+            }
+            assert_eq!(
+                window.choose(),
+                cover(every, cursor, last_seq).map(|segments| Pick {
+                    segments,
+                    reaches: true
+                }),
+                "cursor {cursor}, last {last_seq}: {keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_keeps_at_most_its_capacity() {
+        let mut keys: Vec<String> = (1..=10_000).map(|seq| key(seq, seq, 0)).collect();
+        Rng::new(7).shuffle(&mut keys);
+        let mut window = Window::new(0, 10_000, 100);
+        for key in &keys {
+            window.offer(key);
+            assert!(window.kept() <= 100);
+        }
+        let pick = window.choose().expect("a valid prefix");
+        assert!(!pick.reaches);
+        assert_eq!(pick.segments.len(), 99, "all kept but the last");
+        assert_eq!(pick.segments[0].0, 1);
+        assert_eq!(pick.segments[98].1, 99);
+    }
+
+    #[test]
+    fn windows_never_apply_an_overlapping_segment() {
+        for seed in 1..=300_u64 {
+            let mut rng = Rng::new(seed);
+            let mut spans = Vec::new();
+            let mut next = 1;
+            while next <= 120 {
+                let last = next + rng.below(4);
+                spans.push((next, last, 0_u8));
+                next = last + 1;
+            }
+            let last_seq = next - 1;
+            if rng.chance(1, 3) {
+                // A second placement of sequences a segment already holds.
+                let pick = usize::try_from(rng.below(spans.len() as u64)).expect("an index");
+                let (first, last, _) = spans[pick];
+                let start = first + rng.below(last - first + 1);
+                spans.push((start, (start + rng.below(3)).min(last_seq), 1));
+            }
+            if rng.chance(1, 3) {
+                // A missing segment: a gap.
+                let at = usize::try_from(1 + rng.below(spans.len() as u64 - 1)).expect("an index");
+                spans.remove(at);
+            }
+            let mut names: Vec<String> = spans.iter().map(|&(f, l, v)| key(f, l, v)).collect();
+            rng.shuffle(&mut names);
+            let capacity = usize::try_from(2 + rng.below(12)).expect("a capacity");
+            let every: Vec<(u64, u64, String)> = names
+                .iter()
+                .map(|name| {
+                    let (first, last) = segment::span(name).expect("a segment");
+                    (first, last, name.clone())
+                })
+                .collect();
+            let whole = cover(every.clone(), 0, last_seq);
+
+            let mut cursor = 0;
+            let mut applied: Vec<(u64, u64, String)> = Vec::new();
+            let refused = loop {
+                let mut window = Window::new(cursor, last_seq, capacity);
+                for name in &names {
+                    window.offer(name);
+                }
+                let Some(pick) = window.choose() else {
+                    break true;
+                };
+                assert!(
+                    pick.reaches || !pick.segments.is_empty(),
+                    "seed {seed}: a window must progress"
+                );
+                for segment in pick.segments {
+                    assert_eq!(segment.0, cursor + 1, "seed {seed}: applied in order");
+                    cursor = segment.1;
+                    applied.push(segment);
+                }
+                if pick.reaches {
+                    break false;
+                }
+            };
+            match whole {
+                Some(segments) => {
+                    assert!(!refused, "seed {seed}: a valid stream is applied");
+                    assert_eq!(applied, segments, "seed {seed}");
+                }
+                None => assert!(refused, "seed {seed}: a defect refuses the stream"),
+            }
+            for (first, last, name) in &applied {
+                for (f, l, other) in &every {
+                    assert!(
+                        other == name || l < first || f > last,
+                        "seed {seed}: applied {name} overlaps {other}"
+                    );
+                }
+            }
         }
     }
 }
