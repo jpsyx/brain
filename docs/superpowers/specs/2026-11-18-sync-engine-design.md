@@ -530,8 +530,8 @@ progress.
 
 1. Raise the legacy manifest's minimum Brain version, before anything is
    written under the store's prefix. A Mac still on the old version then
-   refuses to sync instead of mixing engines. The original manifest is saved
-   in the store for rollback.
+   refuses to sync instead of mixing engines. The manifest as it was before
+   the most recent raise is saved in the store for rollback.
 2. Create `format.json`.
 3. Capture the whole tree, hashing each file once. Estimated at a few minutes
    for 156 GB. The rehearsal measures it.

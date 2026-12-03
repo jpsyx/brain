@@ -2514,10 +2514,10 @@ the ledger to is `IOPlatformUUID` on macOS, where a failed read is an error and
 never falls back to the cached UUID, `/etc/machine-id` on Linux, or a UUID
 created once at `~/.cache/brain/machine-id` elsewhere.
 
-**Migration state** sits in the same directory. Genesis
-keeps the legacy remote workspace manifest it found, unchanged, at
-`legacy-manifest.json` (mode 0600) before it raises the remote copy's
-minimum Brain version, and the runner writes `migration-report.json` while a
+**Migration state** sits in the same directory. The Mac that raises the
+legacy remote workspace manifest keeps it as it was just before that raise
+at `legacy-manifest.json` (mode 0600), replaced at every raise (M7.6 B3),
+and the runner writes `migration-report.json` while a
 genesis runs: `mode`, `started_ms`, `finished_ms`, `files`, `bytes`,
 `in_store`, `copied_by_hash`, `copied_by_time` and `uploaded` (each
 `{files, bytes}`), `pending` (counts by kind), `legacy_listed`, and, once
@@ -2575,7 +2575,7 @@ that prefix, and only the runner that owns a stream writes its head.
 | `objects/<first two hex>/<64 hex>` | File content, named by its SHA-256 | Immutably |
 | `logs/<stream>/<first>-<last>.<hex>.jsonl` | A segment: one revision per line | Immutably |
 | `heads/<stream>.json` | The stream's last sequence and its 64 newest segments | Overwritten by the stream's owner |
-| `legacy-manifest.json` | The legacy workspace manifest, kept by genesis for a downgrade | Once |
+| `legacy-manifest.json` | The legacy workspace manifest as it was just before the most recent raise, for a downgrade | By the Mac that raises the manifest, at every raise |
 
 ```json
 {"protocol":2,"workspace":"<uuid>","required":[],"created_by":"<replica uuid>","created_at":1763500000000}

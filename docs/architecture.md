@@ -1588,7 +1588,8 @@ the only Brain code that talks to the engine. `Protocol::of(&SyncConfig)`
   store from the legacy tree, `join_base.rs` supplies the tables a join merges
   against, and `legacy_copies.rs` removes the legacy conflict copies that are
   identical to their originals. `report/` writes `migration-report.json`, and
-  `manifest.rs` keeps the original legacy manifest. See
+  `manifest.rs` keeps the legacy manifest as it was before the most recent
+  raise. See
   [sync-engine.md](sync-engine.md#migration).
 - `table/` holds the table adapters the engine opens with. `csv.rs` adapts one
   task CSV, `metadata.rs` adapts `.METADATA.json` documents, `projects.rs`

@@ -4,18 +4,25 @@
 //! legacy remote manifest require `SYNC_ENGINE_VERSION` before the engine
 //! opens, so a Mac still on an older Brain refuses to sync beside the new
 //! engine. A first raise happens before anything is written under the
-//! store's prefix; a later one undoes a downgrade's restore when Brain is
-//! upgraded again.
+//! store's prefix.
 //!
-//! 1. The unchanged manifest is kept at `<state_dir>/legacy-manifest.json`
-//!    when no copy is kept yet: the original a downgrade puts back.
-//! 2. It is written back with its minimum raised, then read back.
-//! 3. The kept copy is saved as `legacy-manifest.json` in the store, unless
-//!    the store holds one.
+//! The Mac that raises keeps the manifest exactly as it found it, the
+//! pre-raise manifest, in two copies a downgrade reads; both are refreshed
+//! at every raise (M7.6 B3), so a rollback can be repeated:
 //!
-//! A manifest that already requires the new engine is left alone. Nothing
-//! else in the legacy tree is written. Runs in the runner, which no Brain
-//! surface waits for.
+//! 1. A manifest that already requires the new engine is left alone, and
+//!    no copy is written.
+//! 2. A re-raise (the store holds a copy: a downgrade restored the manifest
+//!    since) overwrites the store's copy with the pre-raise manifest first,
+//!    and reads it back.
+//! 3. The kept copy, `<state_dir>/legacy-manifest.json`, is replaced with
+//!    the pre-raise manifest.
+//! 4. The manifest is written back with its minimum raised, then read back.
+//! 5. A first raise saves the pre-raise manifest in the store only now:
+//!    nothing is written under the store's prefix before it (C21).
+//!
+//! Nothing else in the legacy tree is written. Runs in the runner, which no
+//! Brain surface waits for.
 
 use std::fs;
 use std::io::Write as _;
@@ -40,7 +47,7 @@ const JOB_POLL: Duration = Duration::from_millis(50);
 pub enum Raise {
     /// The legacy tree has no workspace manifest.
     Absent,
-    /// It was lower and is raised now, its original kept and saved.
+    /// It was lower and is raised now; the manifest found is kept and saved.
     Raised,
     /// It already required this minimum version or a later one.
     Already { minimum: String },
@@ -73,16 +80,22 @@ pub fn ensure_raised(
             minimum: manifest.minimum_brain_version().to_owned(),
         });
     }
-    let kept = state_dir.join(LEGACY_MANIFEST);
-    if read_kept(&kept)?.is_none() {
-        write_private(&kept, &current)?;
+    let re_raise = remote
+        .stat(LEGACY_MANIFEST)
+        .context("looking for the saved legacy workspace manifest")?
+        .is_some();
+    if re_raise {
+        refresh_in_store(remote, state_dir, &current)?;
     }
+    write_private(&state_dir.join(LEGACY_MANIFEST), &current)?;
     raise(remote, state_dir, &manifest)?;
-    save_in_store(remote, &kept)?;
+    if !re_raise {
+        refresh_in_store(remote, state_dir, &current)?;
+    }
     Ok(Raise::Raised)
 }
 
-/// Step 3: the manifest with its minimum raised, written and read back.
+/// Step 4: the manifest with its minimum raised, written and read back.
 fn raise(remote: &dyn Remote, state_dir: &Path, manifest: &WorkspaceManifest) -> Result<()> {
     let raised = manifest
         .with_minimum_brain_version(SYNC_ENGINE_VERSION)
@@ -105,23 +118,51 @@ fn raise(remote: &dyn Remote, state_dir: &Path, manifest: &WorkspaceManifest) ->
     Ok(())
 }
 
-/// Saves the kept copy as the store's `legacy-manifest.json`, immutably,
-/// unless the store holds one: that is the original the first raise kept,
-/// which a downgrade prefers.
-pub(super) fn save_in_store(remote: &dyn Remote, kept: &Path) -> Result<()> {
+/// Puts `bytes` in the store as `legacy-manifest.json`, replacing what it
+/// holds, and reads it back.
+fn refresh_in_store(remote: &dyn Remote, state_dir: &Path, bytes: &[u8]) -> Result<()> {
+    let file = scratch(state_dir, "saving");
+    write_private(&file, bytes)?;
+    let saved = remote
+        .start_put(&file, LEGACY_MANIFEST, PutMode::Overwrite)
+        .map_err(anyhow::Error::from)
+        .and_then(|job| {
+            finish(
+                remote,
+                job,
+                "saving the legacy workspace manifest in the sync store",
+            )
+        });
+    let _ = fs::remove_file(&file);
+    saved?;
+    ensure!(
+        fetch_saved(remote, state_dir)?.as_deref() == Some(bytes),
+        "the sync store's {LEGACY_MANIFEST} differs from the copy just saved"
+    );
+    Ok(())
+}
+
+/// Saves the kept copy as the store's `legacy-manifest.json` when the store
+/// holds none: genesis's recovery after a first raise that stopped before
+/// saving. A copy already there is never replaced, since this Mac's kept
+/// copy can be older than one another Mac saved since; a put that finds one
+/// written meanwhile keeps it.
+pub(super) fn save_if_absent(remote: &dyn Remote, kept: &Path) -> Result<()> {
     if remote.stat(LEGACY_MANIFEST)?.is_some() {
         return Ok(());
     }
-    let job = remote.start_put(kept, LEGACY_MANIFEST, PutMode::Immutable)?;
-    match finish(
-        remote,
-        job,
-        "saving the legacy workspace manifest in the sync store",
-    ) {
-        Err(error) if matches!(error.downcast_ref(), Some(RemoteError::Immutable(_))) => bail!(
-            "the sync store already holds a different {LEGACY_MANIFEST} than the copy kept at {}",
-            kept.display()
-        ),
+    let saved = remote
+        .start_put(kept, LEGACY_MANIFEST, PutMode::Immutable)
+        .map_err(anyhow::Error::from)
+        .and_then(|job| {
+            finish(
+                remote,
+                job,
+                "saving the legacy workspace manifest in the sync store",
+            )
+        });
+    match saved {
+        Err(error) if matches!(error.downcast_ref(), Some(RemoteError::Immutable(_))) => Ok(()),
         result => result,
     }
 }

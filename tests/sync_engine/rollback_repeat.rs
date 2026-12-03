@@ -4,7 +4,9 @@
 //! manifest the sync engine does not require.
 
 use super::legacy::{MANIFEST, legacy_manifest, legacy_root};
-use super::rollback::{NEW, OLD, downgrade, synced_on_legacy, upgrade};
+use super::rollback::{
+    NEW, OLD, RoundTrip, downgrade, round_trip, sync, synced_on_legacy, upgrade,
+};
 use super::support::{World, assert_success, stderr};
 
 /// The legacy manifest with its minimum moved to `OLD` by hand.
@@ -42,5 +44,42 @@ fn the_second_mac_down_writes_nothing() {
     assert_eq!(
         std::fs::read(&manifest).expect("the remote manifest"),
         changed
+    );
+}
+
+/// True when the remote manifest at `path` requires the sync engine's Brain.
+fn raised(path: &std::path::Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| {
+            value["minimum_brain_version"] == brain::startup_migration::SYNC_ENGINE_VERSION
+        })
+}
+
+#[test]
+fn a_second_rollback_keeps_a_legacy_interval_change() {
+    let Some(world) = World::new() else { return };
+    let RoundTrip { a, b, .. } = round_trip(&world, |_, _| {});
+    let manifest = legacy_root(&world).join(MANIFEST);
+    // While both Macs are on the legacy engine, the minimum changes.
+    let changed = interval_manifest();
+    std::fs::write(&manifest, &changed).expect("a hand edit in the legacy interval");
+
+    for mac in [&a, &b] {
+        assert_success(&world.migrate(mac, OLD, NEW), "the second upgrade");
+    }
+    for mac in [&a, &b, &a] {
+        sync(&world, mac);
+    }
+    world.wait_until("the manifest is raised again", || raised(&manifest));
+    for mac in [&a, &b] {
+        downgrade(&world, mac);
+    }
+
+    assert_eq!(
+        std::fs::read(&manifest).expect("the remote manifest"),
+        changed,
+        "the minimum set in the legacy interval is back, every other field as it was"
     );
 }

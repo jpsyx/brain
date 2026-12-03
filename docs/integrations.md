@@ -2240,9 +2240,10 @@ bucket.
 | `logs/<stream>/<first>-<last>.<hex>.jsonl` | A segment: one revision per line | Immutably |
 | `heads/<stream>.json` | The stream's last sequence and its 64 newest segments | Overwritten, by the stream's owner only |
 
-A genesis also keeps the original legacy manifest as `legacy-manifest.json`
-in the store, so a downgrade can put it back. The full layout and the publish
-order are in [sync-engine.md](sync-engine.md#remote-layout).
+The Mac that raises the legacy workspace manifest also keeps it, as it was
+just before that raise, as `legacy-manifest.json` in the store, overwritten at
+every raise, so a downgrade can put its minimum back. The full layout and the
+publish order are in [sync-engine.md](sync-engine.md#remote-layout).
 
 ### Protocol 1 (legacy)
 

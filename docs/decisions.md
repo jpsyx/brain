@@ -6944,8 +6944,8 @@ would be refused while one lived.
 
 Plan unit M6.2 (unit review). Genesis keeps the legacy workspace manifest
 unchanged, then raises its minimum Brain version so an older Brain refuses
-to sync, then saves the kept copy in the store; a downgrade puts that copy
-back. A runner can find the remote manifest already raised with no copy on
+to sync, then saves the kept copy in the store (refreshed at every raise,
+M7.6 B3); a downgrade puts its minimum back. A runner can find the remote manifest already raised with no copy on
 this Mac and none in the store for two reasons:
 
 | Case | What the legacy tree holds | What the runner does |
@@ -7280,3 +7280,4 @@ after the first Mac's.
 | --- | --- |
 | `down` puts back only the minimum Brain version, and only into a manifest that requires exactly the sync engine's Brain | The design's `down` restores the manifest's previous minimum. Every other field, including one changed while the new engine ran, is the bucket's current truth. A manifest below the engine's Brain was never raised, was restored already by the other Mac, or was changed since a restore: writing it can only undo someone's change. |
 | A manifest raised above the engine's Brain, with a saved copy, refuses that workspace's rollback | A newer Brain raised it on purpose. Every rollback target is older than that minimum, so lowering it would let an older Brain sync a workspace a newer one declared it cannot (owner answer Q2). Without a saved copy the earlier rules stand: a bucket `brain sync setup` created carries the setup Brain's own version and is unbound with its remote untouched. |
+| Both copies hold the manifest as it was just before the most recent raise, refreshed by the Mac that raises | The copy is what the next rollback restores, so it must describe the latest state before an upgrade, not the first. A re-raise refreshes the store's copy before it raises, so a raise that fails leaves a copy equal to the bucket, which `down` then leaves alone. A first raise still saves it only after raising (C21). Genesis's recovery saves this Mac's kept copy only when the store has none, since the kept copy can be older than another Mac's. Copies written before this change hold the first-ever manifest; no Mac has cut over yet, so no data step is added and the runbook requires a binary with this change (spec 2.4). |

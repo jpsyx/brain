@@ -2,6 +2,8 @@
 //! engine's in-memory remote with a legacy tree. `rollback.rs` raises the
 //! manifest again after a downgrade, with a real engine.
 
+mod raise;
+mod recording;
 mod rollback;
 
 use brain_sync::genesis::{GenesisState, LedgerState};

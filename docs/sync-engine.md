@@ -1811,8 +1811,9 @@ Plan milestone M6, design 5. A Mac moves to the engine by installing Brain
 | Installer | `brain __migrate` and the skills refresh route stop every runner that has a `sync-v2` state directory before they take the exclusive invocation guard (C9). |
 | `enabled: false` on a bound block | The binding stays, but nothing syncs. `sync::v2::engine_active` (switched on, configured, protocol 2) gates every surface that starts a runner, records a request or binds the TUI: the runner exits without taking its lock, task commands leave no hint, the TUI starts neither the engine nor the legacy services, startup sends no request, and `brain check` falls back to the "not configured" guidance. `brain sync` and the conflict commands that ask the runner refuse with a pointer to `brain sync setup`; `status`, `setup`, `conflicts --json`, `protect` and `unprotect` still work. `Protocol::of` alone still routes `down`. |
 
-`<state_dir>/legacy-manifest.json` is the unchanged copy genesis keeps
-before it raises the remote manifest (M6.2); `down` uses it when the store
+`<state_dir>/legacy-manifest.json` is the copy the raising Mac keeps of the
+manifest as it was before its most recent raise (M6.2, M7.6 B3); `down` uses
+it when the store
 has none, because genesis raises the manifest before it writes the store's
 copy. With neither copy, a remote manifest whose minimum is
 `SYNC_ENGINE_VERSION` or later refuses that workspace's downgrade when the
@@ -1865,22 +1866,28 @@ ordinary. On a first contact the remote decides:
 
 **Every runner start** (`migrate/manifest.rs`), whatever the mode and
 before the engine opens, makes the legacy remote manifest require the new
-engine (C21). A downgrade restores the original, and the store remains, so
-upgrading again is a join or an ordinary start, not a genesis: without this
-a Mac left on an older Brain could sync with the legacy engine beside a Mac
-on the new one. Each step is skipped when it is done:
+engine (C21). A downgrade puts back the minimum it had, and the store
+remains, so upgrading again is a join or an ordinary start, not a genesis:
+without this a Mac left on an older Brain could sync with the legacy engine
+beside a Mac on the new one. The Mac that raises keeps the manifest exactly
+as it found it, the pre-raise manifest, in two copies a downgrade reads;
+both are refreshed at every raise (M7.6 B3), so a rollback can be repeated:
 
 1. The legacy remote manifest is fetched (`start_get_legacy`) and checked
    to belong to this workspace. One whose minimum is `SYNC_ENGINE_VERSION`
-   or later is left alone: an older Brain refuses it already.
-2. Otherwise it is kept unchanged at `<state_dir>/legacy-manifest.json`,
-   mode 0600, when no copy is kept yet.
-3. It is written back with `minimum_brain_version` raised to
+   or later is left alone and no copy is written: an older Brain refuses it
+   already.
+2. A re-raise, where the store already holds `legacy-manifest.json` (a
+   downgrade restored the manifest since), overwrites it with the pre-raise
+   manifest and reads it back. A raise that then fails leaves a copy equal
+   to the unraised remote, which `down` leaves alone.
+3. The pre-raise manifest replaces `<state_dir>/legacy-manifest.json`, mode
+   0600.
+4. It is written back with `minimum_brain_version` raised to
    `SYNC_ENGINE_VERSION` (`start_put_legacy`), then read back. On a first
    contact nothing is under the store's prefix yet.
-4. The kept copy is put at `legacy-manifest.json` in the store, immutably,
-   unless the store holds one: that is the first original, which a
-   downgrade prefers.
+5. A first raise saves the pre-raise manifest in the store only now, and
+   reads it back (C21).
 
 On a first contact a failure stops the runner with nothing written. On an
 established store (an ordinary start or a resumed genesis) a failure is
@@ -1892,14 +1899,16 @@ tree again.
 
 **Genesis, Brain's part** (`migrate/genesis.rs`). Legacy conflict copies
 are tidied first ([below](#legacy-conflict-copies-m64)). A manifest that step 1 found already raised needs
-its original: the copy this Mac kept, or else the store's
-`legacy-manifest.json`, taken back into the state directory. With neither,
+a saved copy: the copy this Mac kept, saved in the store only when the store
+holds none (this Mac's copy can be older than one another Mac saved since),
+or else the store's `legacy-manifest.json`, taken back into the state
+directory. With neither,
 a legacy tree that holds nothing outside `.config/` is a bucket `brain sync
 setup` just wrote its manifest (and ownership claims) into, with its own
 version: nothing is kept or saved, and the engine opens without
 `legacy_reuse`, building a fresh store. A populated legacy tree means a
 migration lost the only copy of its original (a state directory lost
-between steps 3 and 4): the runner refuses, naming the path and saying to
+between steps 4 and 5): the runner refuses, naming the path and saying to
 finish the migration on the Mac that started it, since nothing could roll
 it back (see `docs/decisions.md`). Telling the two apart lists the legacy
 tree, for at most two minutes; a tree that takes longer is populated. A

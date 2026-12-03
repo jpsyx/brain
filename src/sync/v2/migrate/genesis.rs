@@ -1,9 +1,9 @@
 //! Genesis, Brain's part (plan unit M6.2, design 5).
 //!
 //! By the time it runs, `manifest::ensure_raised` has raised a legacy
-//! manifest that was lower, keeping its original. A manifest that already
-//! required the new engine needs its original found: the copy this Mac
-//! kept, or else the store's, taken back into the state directory. With
+//! manifest that was lower, keeping the manifest it found. A manifest that
+//! already required the new engine needs its original found: the copy this
+//! Mac kept, or else the store's, taken back into the state directory. With
 //! neither, a legacy tree that holds nothing outside `.config/` is a bucket
 //! `brain sync setup` just wrote its manifest into, and the store is built
 //! as a fresh one. A populated tree means a migration lost the only copy
@@ -18,7 +18,7 @@ use anyhow::{Result, bail};
 use brain_sync::remote::{JobState, Remote};
 
 use super::legacy_copies;
-use super::manifest::{Raise, fetch_saved, parse, read_kept, save_in_store, write_private};
+use super::manifest::{Raise, fetch_saved, parse, read_kept, save_if_absent, write_private};
 use crate::sync::v2::remote::LEGACY_MANIFEST;
 use crate::workspace::WorkspaceId;
 
@@ -51,7 +51,7 @@ pub fn prepare(
     let kept = state_dir.join(LEGACY_MANIFEST);
     if let Some(original) = read_kept(&kept)? {
         parse(&original, workspace, "the kept legacy workspace manifest")?;
-        save_in_store(remote, &kept)?;
+        save_if_absent(remote, &kept)?;
         return Ok(true);
     }
     if let Some(saved) = fetch_saved(remote, state_dir)? {
