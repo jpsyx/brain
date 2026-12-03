@@ -36,6 +36,7 @@ pub(crate) struct Discoverer {
     cycle: Option<Cycle>,
 }
 
+#[derive(Default)]
 struct Cycle {
     streams: Vec<StreamWork>,
     /// The running fetch and the index of the stream it is for.
@@ -58,17 +59,12 @@ impl Discoverer {
         self.cycle.is_some()
     }
 
-    /// Downloads wait for the running cycle (lazy fetch): one that fetches
-    /// heads or segments may supersede a winner. One that only waits for a
-    /// stream's log listing holds them back only before first contact
-    /// (`contacted` false), when nothing installs until it completes (M7.5
-    /// review F1).
+    /// Downloads wait for discover only before first contact (`contacted`
+    /// false), when nothing installs until the first cycle completes and a
+    /// joining Mac must never download a superseded version (design 4.5).
+    /// After it no discover state holds them (M7.6 B12).
     pub fn holds_downloads(&self, contacted: bool) -> bool {
-        self.cycle.as_ref().is_some_and(|cycle| {
-            !contacted
-                || cycle.job.is_some()
-                || cycle.streams.iter().any(|work| work.phase.fetching())
-        })
+        !contacted && self.cycle.is_some()
     }
 
     /// Lists the heads and queues each one that changed.
@@ -184,5 +180,41 @@ impl Discoverer {
         }
         found.completed = true;
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream::{Phase, StreamWork};
+    use super::*;
+    use crate::model::StreamId;
+
+    /// A cycle about to fetch one stream's head.
+    fn fetching_cycle() -> Cycle {
+        Cycle {
+            streams: vec![StreamWork {
+                stream: StreamId(uuid::Uuid::from_u128(1)),
+                seen: (0, 0),
+                phase: Phase::Head,
+            }],
+            ..Cycle::default()
+        }
+    }
+
+    #[test]
+    fn holds_downloads_only_before_contact() {
+        let idle = Discoverer::default();
+        let cycling = Discoverer {
+            cycle: Some(fetching_cycle()),
+        };
+        assert!(!idle.holds_downloads(false) && !idle.holds_downloads(true));
+        assert!(
+            cycling.holds_downloads(false),
+            "before contact a cycle holds downloads"
+        );
+        assert!(
+            !cycling.holds_downloads(true),
+            "after contact no discover state does"
+        );
     }
 }

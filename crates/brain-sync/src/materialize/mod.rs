@@ -4,9 +4,9 @@
 //! exchange (see `install`).
 //!
 //! Blobs are fetched lazily (design 4.5): only for a winner that must be
-//! written, and never while a discover cycle runs, since the cycle may
-//! supersede it; after first contact a cycle that only waits for a log
-//! listing does not count (M7.5 review F1). Small blobs download in batches
+//! written, and before first contact never while a discover cycle runs,
+//! since the cycle may supersede it; after first contact nothing in discover
+//! holds them (M7.6 B12). Small blobs download in batches
 //! (see `fetch`). A download
 //! that does not match its digest is deleted and tried again after the
 //! transfer backoff. A blob the remote lacks, or one spoiled three times in a

@@ -7246,3 +7246,17 @@ A placement decodes every outbox revision and reads each blob row. It used to ru
 | A step settles on `deferred` only while nothing placement read has changed since it ran | The count describes the outbox only as of that placement. A blob that arrives after it in the same step now keeps the pass going until the next placement takes its revision. |
 
 Consequence: while an upload runs and nothing else changes, a step costs a few reads of the ledger, not a decode of the outbox. A download of new content does not wake placement, since no outbox revision can name a blob that had no row.
+
+## Discover holds nothing back after first contact
+
+A Mac that fell behind used to hold its own work behind discover: a cycle that
+fetched heads or segments held every blob download, and a stream's log
+listing held its cycle open (M7.6, backlog B9 to B12).
+
+| Choice | Why |
+| --- | --- |
+| After first contact no discover state holds a blob download; before it, every cycle does | Before contact nothing installs, and a joining Mac must never download a superseded version (design 4.5). After it, holding downloads made a long cycle stall every file for its whole length. Discover still runs before materialize in each step, so what a step inserts is resolved before anything downloads; a version a later segment supersedes can cost one extra download and install, never a wrong result, because winners are decided by observation. |
+
+Consequence: after first contact files keep installing while discover works,
+and a Mac back from a long absence may download a version that a later
+segment of the same pass supersedes.

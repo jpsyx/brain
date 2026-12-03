@@ -306,3 +306,51 @@ fn a_long_log_is_listed_keeping_only_the_names_past_the_cursor() {
         Some(long_log::content(10_000).as_str())
     );
 }
+
+#[test]
+fn downloads_go_on_while_a_cycle_fetches_after_contact() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let _a = published(&remote, "hw-a", "x.md");
+    let mut c = published(&remote, "hw-c", "c.md");
+    let c_stream = c.engine.ledger().stream();
+
+    // One cycle discovers x.md and c.md; nothing downloads them yet.
+    let discover_only = Work {
+        materialize: false,
+        ..Work::all()
+    };
+    let mut work = discover_only;
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..discover_only
+        };
+        report.checked
+    });
+    assert_eq!(b.read("x.md"), None);
+
+    // The next cycle waits on c's new segment while x.md and c.md install.
+    c.write("d.md", "d.md\n", T0);
+    c.sync();
+    let held = format!("logs/{c_stream}/");
+    remote.hold(&held);
+    let mut work = Work::all();
+    wait_until(|| {
+        b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        b.read("x.md").is_some() && b.read("c.md").is_some()
+    });
+    assert_eq!(b.read("d.md"), None, "c's new segment is still held");
+    assert_eq!(cursor(&b, c_stream), 1);
+
+    remote.release(&held);
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(b.tree(), c.tree());
+}

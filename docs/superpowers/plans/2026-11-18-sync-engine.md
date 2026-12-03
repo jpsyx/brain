@@ -951,8 +951,8 @@ Before first contact it stays the step's error.
 M7.5 review F1: after first contact a stream's log listing that fails, still waits out its retry
 delay, or finds `Slot::Listing` held by another listing stops that stream for the cycle (its head
 unconsumed), so the cycle ends with a `discover_error`; before first contact the cycle waits for
-the listing and each failure is the step's error, once. After first contact a cycle that only
-waits for a log listing does not hold downloads back. `cover` refuses an overlap in the last
+the listing and each failure is the step's error, once. M7.6 B12: after first contact no discover
+state holds downloads back; before it, a running cycle does. `cover` refuses an overlap in the last
 segment too (review F2).
 
 ```rust
