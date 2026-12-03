@@ -23,8 +23,9 @@
 
 use std::sync::atomic::Ordering;
 
+use super::Cycle;
 use super::cover::Gap;
-use super::{Cycle, Phase, StreamWork};
+use super::stream::{Phase, StreamWork};
 use crate::engine::Ctx;
 use crate::model::StreamId;
 use crate::publish::segment::unreadable;

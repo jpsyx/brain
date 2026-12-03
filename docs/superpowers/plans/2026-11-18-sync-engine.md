@@ -246,6 +246,8 @@ crates/brain-sync/
       head.rs              head document
     discover/
       mod.rs               pump: list heads, fetch segments, insert
+      stream.rs            one stream's work in a cycle: head, segments (M7.6 split)
+      apply.rs             a fetched segment inserted with its cursor (M7.6 split)
       cover.rs             the segments that cover a gap; a listing's names kept bounded (M7.5)
       listing.rs           a stream's log listed by a job in the listing slot (M7.5)
     resolve.rs             dirty targets to apply plans
