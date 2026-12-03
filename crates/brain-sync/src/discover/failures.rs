@@ -12,7 +12,12 @@
 //! (M7.5). A slice whose segments fail waits the same way (slice review
 //! A1): its cycle already reports it as a stream it stopped, so it is
 //! recorded as reported, and its log is not listed again until the wait
-//! passes. A slice inserted in full, a consumed head, or a stream gone from
+//! passes. A catch-up, or a slice, that finds its stream unreadable waits
+//! the same way (M7.6 whole-spec review I-A): its `unreadable_revision` row
+//! reports it, so it is no failure, and a cycle that reads its head
+//! meanwhile marks the stream unreadable again instead of failing it, so a
+//! stream whose log has a hole is listed at most every 300 s, not on every
+//! cycle. A slice inserted in full, a consumed head, or a stream gone from
 //! `heads/` forgets its failures; a listing that ends does not, so a
 //! catch-up whose slices keep failing waits longer each time too.
 
@@ -30,6 +35,16 @@ struct Failure {
     until_ms: i64,
     why: String,
     reported: bool,
+    /// The last one found the stream unreadable rather than failing.
+    unreadable: bool,
+}
+
+/// Why a stream waits before it is handed over again.
+pub(super) enum Wait<'a> {
+    /// Its catch-up, or a slice of it, failed.
+    Failed,
+    /// Its catch-up found it unreadable, for this reason.
+    Unreadable(&'a str),
 }
 
 /// The failed catch-ups, by stream.
@@ -39,16 +54,30 @@ pub(super) struct Failures(BTreeMap<StreamId, Failure>);
 impl Failures {
     /// `stream`'s catch-up failed at `now_ms` because of `why`.
     pub fn record(&mut self, stream: StreamId, why: String, now_ms: i64) {
-        self.insert(stream, why, now_ms, false);
+        self.insert(stream, why, now_ms, false, false);
     }
 
     /// A slice of `stream`'s catch-up failed at `now_ms`. Its cycle reports
     /// it as a stream it stopped, so it is recorded as reported.
     pub fn slice_failed(&mut self, stream: StreamId, why: String, now_ms: i64) {
-        self.insert(stream, why, now_ms, true);
+        self.insert(stream, why, now_ms, true, false);
     }
 
-    fn insert(&mut self, stream: StreamId, why: String, now_ms: i64, reported: bool) {
+    /// `stream`'s catch-up, or a slice of it, found the stream unreadable at
+    /// `now_ms` because of `why`. Its `unreadable_revision` row reports it,
+    /// so it is recorded as reported.
+    pub fn unreadable(&mut self, stream: StreamId, why: String, now_ms: i64) {
+        self.insert(stream, why, now_ms, true, true);
+    }
+
+    fn insert(
+        &mut self,
+        stream: StreamId,
+        why: String,
+        now_ms: i64,
+        reported: bool,
+        unreadable: bool,
+    ) {
         let count = self
             .0
             .get(&stream)
@@ -58,15 +87,22 @@ impl Failures {
             until_ms: now_ms.saturating_add(wait_ms(count)),
             why,
             reported,
+            unreadable,
         };
         self.0.insert(stream, failure);
     }
 
-    /// True while `stream` waits after its last failure.
-    pub fn waits(&self, stream: StreamId, now_ms: i64) -> bool {
-        self.0
+    /// Why `stream` still waits after its last failure, if it does.
+    pub fn waits(&self, stream: StreamId, now_ms: i64) -> Option<Wait<'_>> {
+        let failure = self
+            .0
             .get(&stream)
-            .is_some_and(|failure| now_ms < failure.until_ms)
+            .filter(|failure| now_ms < failure.until_ms)?;
+        Some(if failure.unreadable {
+            Wait::Unreadable(&failure.why)
+        } else {
+            Wait::Failed
+        })
     }
 
     pub fn forget(&mut self, stream: StreamId) {

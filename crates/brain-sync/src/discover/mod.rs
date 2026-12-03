@@ -13,7 +13,8 @@
 //! segments, at most `CATCH_UP_SLICE` per cycle, after which its head is
 //! fetched again. A catch-up that fails after first contact is reported
 //! with the end of a cycle, and its stream waits before it is handed over
-//! again (`failures`, review I1).
+//! again (`failures`, review I1); one that finds its stream unreadable makes
+//! it wait too (whole-spec review I-A).
 //!
 //! A line of an unknown kind is recorded as an `unreadable_revision` row at
 //! `<stream>:<seq>` and the cursor moves past it (C11). A stream that cannot
@@ -55,12 +56,17 @@ pub(crate) struct Discoverer {
     cycle: Option<Cycle>,
     /// The streams a cycle handed over, by stream.
     catch_ups: BTreeMap<StreamId, CatchUp>,
-    /// The catch-ups that failed after first contact.
+    /// The catch-ups that failed, or found their stream unreadable.
     failures: Failures,
+    /// After first contact the last cycle start failed to list `heads/`, so
+    /// no cycle can apply a ready catch-up yet (whole-spec review I-B).
+    stalled: bool,
 }
 
 #[derive(Default)]
 struct Cycle {
+    /// A poll or a request started it, not the engine for a catch-up.
+    requested: bool,
     streams: Vec<StreamWork>,
     /// The running fetch and the index of the stream it is for.
     job: Option<(JobId, usize)>,
@@ -82,9 +88,16 @@ impl Discoverer {
     }
 
     /// At least one stream is being caught up, or a failed catch-up waits
-    /// for a cycle's end to report it.
+    /// for a cycle's end to report it. A ready catch-up does not count while
+    /// `heads/` cannot be listed after first contact: no cycle can apply it,
+    /// so a pass settles with that discover error instead of waiting offline
+    /// for good (whole-spec review I-B). It is kept, and the next cycle that
+    /// lists `heads/` applies it.
     pub fn catching_up(&self) -> bool {
-        !self.catch_ups.is_empty() || self.failures.unreported()
+        self.catch_ups
+            .values()
+            .any(|catch_up| !(self.stalled && catch_up.ready()))
+            || self.failures.unreported()
     }
 
     /// At least one catch-up waits for a cycle to apply its segments.
@@ -113,11 +126,19 @@ impl Discoverer {
     /// skipped. A catch-up whose stream is gone from `heads/` is dropped,
     /// unless its listing runs, and leaves the listing slot's queue (M7.6
     /// B11). Only a failed listing of `heads/` waits its retry delay, and it
-    /// carries the failed catch-ups no cycle reported.
-    pub fn start(&mut self, ctx: &mut Ctx<'_>, contacted: bool) -> anyhow::Result<()> {
+    /// carries the failed catch-ups no cycle reported; after first contact
+    /// it also stalls the ready catch-ups until a start lists `heads/`.
+    /// `requested` when a poll or a request starts it.
+    pub fn start(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        contacted: bool,
+        requested: bool,
+    ) -> anyhow::Result<()> {
         let heads = match ctx.remote.list("heads") {
             Ok(heads) => heads,
             Err(error) => {
+                self.stalled = contacted;
                 ctx.transfers.failed([HEADS], ctx.clock.now_ms());
                 match self.failures.report() {
                     Some(caught) => bail!("{error}; {caught}"),
@@ -126,6 +147,7 @@ impl Discoverer {
             }
         };
         ctx.transfers.succeeded([HEADS]);
+        self.stalled = false;
         let own = ctx.ledger.stream();
         let mut listed = BTreeSet::new();
         let mut queued = Vec::new();
@@ -187,7 +209,11 @@ impl Discoverer {
             catch_up::remove(&mut self.catch_ups, ctx.transfers, stream);
         }
         self.failures.keep_listed(&listed);
-        self.cycle = Some(Cycle { streams, job: None });
+        self.cycle = Some(Cycle {
+            requested,
+            streams,
+            job: None,
+        });
         Ok(())
     }
 
@@ -200,6 +226,7 @@ impl Discoverer {
     pub fn pump(&mut self, ctx: &mut Ctx<'_>, contacted: bool) -> anyhow::Result<Found> {
         let mut found = Found::default();
         if let Some(cycle) = self.cycle.as_mut() {
+            let requested = cycle.requested;
             if let Some((job, index)) = cycle.job.take() {
                 let work = &mut cycle.streams[index];
                 match ctx.transfers.poll(ctx.remote, job) {
@@ -212,7 +239,7 @@ impl Discoverer {
                                 &mut self.catch_ups,
                                 &self.failures,
                                 ctx,
-                                contacted,
+                                (contacted, requested),
                                 work.stream,
                                 gap,
                             );
@@ -296,9 +323,17 @@ impl Discoverer {
                     if catch_up.is_some_and(|catch_up| !catch_up.listing()) {
                         catch_up::remove(&mut self.catch_ups, ctx.transfers, work.stream);
                     }
-                    // A failed one waits like a failed listing (slice review A1).
-                    if contacted && let Phase::Failed(why) = &work.phase {
-                        self.failures.slice_failed(work.stream, why.clone(), now);
+                    // A failed one waits like a failed listing (slice review
+                    // A1), an unreadable one like an unreadable listing
+                    // (whole-spec review I-A).
+                    match &work.phase {
+                        Phase::Failed(why) if contacted => {
+                            self.failures.slice_failed(work.stream, why.clone(), now);
+                        }
+                        Phase::Unreadable(why) => {
+                            self.failures.unreadable(work.stream, why.clone(), now);
+                        }
+                        _ => {}
                     }
                 }
                 Slice::Applied => self.failures.forget(work.stream),

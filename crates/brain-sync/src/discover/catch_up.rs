@@ -35,14 +35,17 @@
 //!   be read drops it too, and one that fails makes the stream wait like a
 //!   failed listing. The head stays unconsumed, so a later cycle hands the
 //!   stream over again from the durable cursor, and one whose stream still
-//!   waits after a failure then is failed for that cycle instead.
+//!   waits after a failure then is failed for that cycle instead. A
+//!   catch-up or a slice that finds the stream unreadable makes it wait the
+//!   same way, and a cycle meanwhile marks it unreadable again without
+//!   listing its log (whole-spec review I-A).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 use std::sync::atomic::Ordering;
 
 use super::cover::{CATCH_UP_WINDOW, Pick, Window};
-use super::failures::Failures;
+use super::failures::{Failures, Wait};
 use super::stream::{Fetch, HandOver, Phase, Then, fetches};
 use crate::engine::Ctx;
 use crate::ledger::PendingKind;
@@ -109,22 +112,39 @@ pub(super) fn remove(
 /// Hands `stream` to a catch-up and returns its phase in the cycle. After
 /// first contact a stream that still waits after a failed catch-up, or
 /// whose listing still waits out its retry delay, is failed for the cycle
-/// instead, so a listing that keeps failing backs off the poll.
+/// instead, so a listing that keeps failing backs off the poll; one that
+/// still waits after its catch-up found it unreadable is unreadable for the
+/// cycle, with the same reason, and its log is not listed again yet. A
+/// cycle the engine started by itself for a slice (not `requested`) skips a
+/// stream that waits after a failure instead of failing it: such a cycle is
+/// never `checked`, so failing it again would only report the same failure
+/// on every slice (whole-spec review minor 2).
 pub(super) fn hand_over(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
     failures: &Failures,
     ctx: &Ctx<'_>,
-    contacted: bool,
+    (contacted, requested): (bool, bool),
     stream: StreamId,
     (cursor, last_seq): HandOver,
 ) -> Phase {
     let label = label(stream);
     let now = ctx.clock.now_ms();
-    if contacted && failures.waits(stream, now) {
-        return Phase::Failed("its catch-up waits to be tried again after it failed".to_owned());
+    let waits = |why: String| {
+        if requested {
+            Phase::Failed(why)
+        } else {
+            Phase::Deferred
+        }
+    };
+    match failures.waits(stream, now).filter(|_| contacted) {
+        Some(Wait::Unreadable(why)) => return Phase::Unreadable(why.to_owned()),
+        Some(Wait::Failed) => {
+            return waits("its catch-up waits to be tried again after it failed".to_owned());
+        }
+        None => {}
     }
     if contacted && !ctx.transfers.may_start(&label, now) {
-        return Phase::Failed(format!("{label} waits to be tried again after it failed"));
+        return waits(format!("{label} waits to be tried again after it failed"));
     }
     catch_ups.insert(stream, CatchUp::queued(cursor, last_seq));
     Phase::Deferred
@@ -175,7 +195,7 @@ pub(super) fn pump(
             CatchUpState::Queued | CatchUpState::Ready(_) => None,
         });
     if let Some((stream, job)) = running {
-        if let Some(why) = harvest(catch_ups, ctx, stream, job)? {
+        if let Some(why) = harvest(catch_ups, failures, ctx, stream, job)? {
             report = failed(catch_ups, failures, ctx, contacted, stream, why);
         }
     }
@@ -224,11 +244,13 @@ pub(super) fn pump(
 
 /// Polls `stream`'s running listing. A finished one becomes ready, or, when
 /// its window's segments do not run from the cursor without a gap or an
-/// overlap, writes the stream's unreadable row and is dropped. It keeps the stream's failures: only a slice inserted in full
-/// or a consumed head forgets them (slice review A1). Returns why the listing
-/// failed, if it did.
+/// overlap, writes the stream's unreadable row, makes the stream wait before
+/// it is listed again (whole-spec review I-A) and is dropped. It keeps the
+/// stream's failures: only a slice inserted in full or a consumed head
+/// forgets them (slice review A1). Returns why the listing failed, if it did.
 fn harvest(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    failures: &mut Failures,
     ctx: &mut Ctx<'_>,
     stream: StreamId,
     job: JobId,
@@ -257,12 +279,14 @@ fn harvest(
                 catch_up.last_seq
             );
             remove(catch_ups, ctx.transfers, stream);
+            let now = ctx.clock.now_ms();
             ctx.ledger.set_pending(
                 &stream.to_string(),
                 PendingKind::UnreadableRevision,
                 &why,
-                ctx.clock.now_ms(),
+                now,
             )?;
+            failures.unreadable(stream, why, now);
         }
     }
     Ok(None)

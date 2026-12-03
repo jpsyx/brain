@@ -55,7 +55,8 @@ fn walk(sorted: Segments, cursor: u64, last_seq: u64) -> Option<(Segments, u64)>
 }
 
 /// How many segment names a catch-up keeps at most (M7.6 B10): about 8 MB
-/// at about 160 bytes per kept name, whatever the gap or the history.
+/// at about 160 bytes per kept name per lagging stream, whatever the gap or
+/// the history.
 pub(crate) const CATCH_UP_WINDOW: usize = 50_000;
 
 /// What a window picks.

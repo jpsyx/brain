@@ -85,7 +85,7 @@ pub(super) fn discover(
     ctx: &mut Ctx<'_>,
 ) -> anyhow::Result<Found> {
     if start {
-        discoverer.start(ctx, contacted)?;
+        discoverer.start(ctx, contacted, unpark)?;
         if unpark {
             materializer.unpark();
         }

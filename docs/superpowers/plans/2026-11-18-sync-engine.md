@@ -267,9 +267,9 @@ crates/brain-sync/
     lease.rs               editor protection (M5)
     repair/                remote consistency check (M5): mod, streams, own_head, objects, coverage (M7.6 B11)
     preview.rs             `brain check`: stat-only walk against the read-only ledger (M5.2)
-    genesis.rs             first-runner migration work (M6)
+    genesis/               first-runner migration work (M6): mod, check, views
     join/                  what a join found, and its read-only view for Brain (M6.3)
-    engine.rs              Engine facade and step()
+    engine/                Engine facade and step(): mod, open, drive, work, store, sweep, leases, choices
     testing/
       mod.rs
       memory.rs            MemoryRemote with holds and faults
@@ -765,7 +765,7 @@ Started as `rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-du
 | `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination directory, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`. With no names, an async `rc/noop` instead. A listed name the source lacks is skipped and the job ends `Done` (verified on rclone 1.76, local and crypt). |
 | `start_copy_from_legacy` | `operations/copyfile` | `srcFs` the legacy root, `dstFs` the v2 root, `_async: true`, immutable `_config` |
-| `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are the finished job's `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. The engine runs it in its own transfer slot (`Slot::Listing`) and retries a failure after the usual delay. |
+| `start_list_legacy`, `legacy_listing` (M6.2) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` | `fs` the legacy root, `opt` with `recurse: true`, `_filter: {ExcludeRule: ["/<store prefix>/**"]}` when the store lies inside the legacy root; the entries are the finished job's `output.list`. A synchronous listing of a large bucket outlasts the 30 s read timeout. `directory not found` is empty. The engine runs it in `Slot::Listing`, which it shares in first-come turns with catch-ups and repair (5.8), and retries a failure after the usual delay. |
 | `stat_legacy` (M6.2) | `operations/stat` | `fs` the legacy root |
 | `start_get_legacy`, `start_put_legacy` (M6.2) | `operations/copyfile` | between the legacy root and a local file, `_async: true`, `_config: {IgnoreTimes: true}` |
 | `start_list_names`, `listed_names` (M7.5) | `operations/list` with `_async: true`; once `job` says `Done`, `job/status` read as a stream | `opt: {filesOnly: true, noModTime: true, noMimeType: true}`. Each `output.list[].Path` is handed to the caller as it is parsed; neither the reply's bytes nor a JSON tree of it is held. `directory not found` names nothing, and `job` reports such a listing `Done`. The engine runs it in `Slot::Listing`, whose turn is first come (5.8); discover and repair use it; a failure waits the retry delay and, after first contact, drops the catch-up as a discover error (5.8). |
@@ -962,13 +962,20 @@ carries it, or one the engine starts for it on the next step (its failed `heads/
 too), so `discover_error` still means a cycle ended and such a cycle is never `checked`. A held slot
 or a retry delay is a wait, not an error, except that a stream that still waits after a failed
 catch-up (5 s, doubling to 300 s, `discover/failures.rs`) or whose label still waits a retry delay
-when its head is read is failed for that cycle, so no `checked` resets the poll backoff meanwhile.
+when its head is read is failed for that cycle, so no `checked` resets the poll backoff meanwhile;
+a cycle the engine started by itself for a slice skips such a stream instead, since it is never
+`checked` and would only report the failure again on every slice (whole-spec review minor 2). A
+catch-up or a slice that finds the stream unreadable makes it wait the same way, without a
+`discover_error` (its `unreadable_revision` row reports it): a cycle meanwhile marks the stream
+unreadable again and does not list its log (whole-spec review I-A).
 Before contact the cycle waits for every handed-over stream and adopts its listed segments whole,
 mid-cycle; each failure is the step's error, once. A catch-up keeps the pass unsettled (`settled`
 and the join's quiet test require none, nor an unreported failure), counts as remote work, and a
 ready or failed one makes the engine start a cycle on the next step, unless listing `heads/` failed
 and its retry delay (key `heads/`) has not passed (plan D8; a ledger error sets no delay, and a
-requested cycle ignores it). A cycle applies at most `CATCH_UP_SLICE` (16) of a catch-up's
+requested cycle ignores it). After first contact a ready catch-up does not keep the pass unsettled
+while the last cycle start failed to list `heads/`: the pass settles with that `discover_error`,
+and the catch-up is kept for the next cycle that lists `heads/` (whole-spec review I-B). A cycle applies at most `CATCH_UP_SLICE` (16) of a catch-up's
 segments after first contact (`Hooks::catch_up_slice` in tests); a cycle that only a ready
 catch-up started does not unpark parked blobs and, after first contact, is never `checked`, so
 the runner's polls keep their cadence during a catch-up (slice review I1). A slice whose segment
@@ -976,7 +983,8 @@ fails drops its catch-up and makes the stream wait like a failed listing (slice 
 slice inserted in full or a consumed head forgets the stream's failures, a listing that ends does
 not. M7.6 B12: after first contact no discover state holds downloads back; before it, a running
 cycle or catch-up does. `cover` refuses an overlap in the last segment too (M7.5 review F2).
-M7.6 B10: a catch-up keeps at most `CATCH_UP_WINDOW` (50,000) segment names whatever the gap
+M7.6 B10: a catch-up keeps at most `CATCH_UP_WINDOW` (50,000) segment names whatever the gap, per
+lagging stream
 (`Hooks::catch_up_window` in tests); a window that dropped names applies all but its last segment
 and lists again.
 
