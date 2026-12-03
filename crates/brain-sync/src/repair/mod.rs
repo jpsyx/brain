@@ -14,6 +14,7 @@
 //!    listing `objects/<aa>` once per prefix. A missing object whose bytes are
 //!    on this Mac is staged and uploaded again; any other is reported.
 
+mod coverage;
 mod objects;
 mod own_head;
 mod streams;

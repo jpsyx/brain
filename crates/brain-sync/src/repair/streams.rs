@@ -64,7 +64,7 @@ fn segment_range(key: &str) -> Option<(u64, u64)> {
 }
 
 /// The sequences from 1 to `bound` that no range covers, as ranges.
-fn gaps(mut ranges: Vec<(u64, u64)>, bound: u64) -> Vec<(u64, u64)> {
+pub(super) fn gaps(mut ranges: Vec<(u64, u64)>, bound: u64) -> Vec<(u64, u64)> {
     ranges.sort_unstable();
     let mut out = Vec::new();
     let mut next = 1;

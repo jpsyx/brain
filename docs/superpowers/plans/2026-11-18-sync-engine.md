@@ -265,7 +265,7 @@ crates/brain-sync/
       election.rs          flock and lock file (M4)
     client.rs              enqueue, ensure_runner, wait, stop, hold_open, status (M4)
     lease.rs               editor protection (M5)
-    repair/                remote consistency check (M5): mod, streams, own_head, objects
+    repair/                remote consistency check (M5): mod, streams, own_head, objects, coverage (M7.6 B11)
     preview.rs             `brain check`: stat-only walk against the read-only ledger (M5.2)
     genesis.rs             first-runner migration work (M6)
     join/                  what a join found, and its read-only view for Brain (M6.3)
