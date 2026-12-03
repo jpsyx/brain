@@ -9,9 +9,15 @@ use crate::tui::runtime::builder::startup_sync_plan;
 impl App {
     /// Startup: the workspace's mode, routed from `Off` with `startup` set,
     /// and today's immediate nudge check when nothing syncs. Returns the
-    /// mode.
+    /// mode. The binding is read through the same source as every later
+    /// check, so its stamp is recorded once.
     pub(crate) fn start_sync_routing(&mut self) -> SyncMode {
-        let mode = SyncMode::of(&crate::sync::config::SyncConfig::load(self.context.command()));
+        let mode = self
+            .services
+            .read_sync_mode(self.context.command())
+            .unwrap_or(SyncMode::Off);
+        let now = self.services.monotonic_now();
+        self.services.schedule_sync_mode_check(now + super::STATUS_POLL);
         self.route_sync_to(mode, true);
         if mode == SyncMode::Off
             && startup_sync_plan(false, self.status.daily_triage_check_disabled()).check_now
@@ -19,6 +25,20 @@ impl App {
             self.check_daily_triage();
         }
         mode
+    }
+
+    /// One look at the binding, at most every `STATUS_POLL`, and the
+    /// planner's changes when it moved (M7.6 B2).
+    pub(crate) fn follow_sync_mode(&mut self) {
+        let now = self.services.monotonic_now();
+        if !self.services.sync_mode_check_due(now) {
+            return;
+        }
+        self.services.schedule_sync_mode_check(now + super::STATUS_POLL);
+        let Some(to) = self.services.read_sync_mode(self.context.command()) else {
+            return;
+        };
+        self.route_sync_to(to, false);
     }
 
     /// Routes sync to `to` and applies what the planner says it takes.

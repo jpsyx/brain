@@ -1811,6 +1811,14 @@ Plan milestone M6, design 5. A Mac moves to the engine by installing Brain
 | Installer | `brain __migrate` and the skills refresh route stop every runner that has a `sync-v2` state directory before they take the exclusive invocation guard (C9). |
 | `enabled: false` on a bound block | The binding stays, but nothing syncs. `sync::v2::engine_active` (switched on, configured, protocol 2) gates every surface that starts a runner, records a request or binds the TUI: the runner exits without taking its lock, task commands leave no hint, the TUI starts neither the engine nor the legacy services, startup sends no request, and `brain check` falls back to the "not configured" guidance. `brain sync` and the conflict commands that ask the runner refuse with a pointer to `brain sync setup`; `status`, `setup`, `conflicts --json`, `protect` and `unprotect` still work. `Protocol::of` alone still routes `down`. |
 
+**The TUI follows the binding (M7.6 B2).** A running shell re-reads its
+workspace's `sync` block at most every 500 ms
+(`tui/sync_engine/source.rs`: a `stat` of the machine registry, a read only
+when its modification time, size or inode changed) and moves to what
+`engine_active` and `Protocol::of` now say, through the same planner as at
+launch (`tui/sync_engine/mode.rs`). A registry that cannot be read is no
+answer.
+
 `<state_dir>/legacy-manifest.json` is the copy the raising Mac keeps of the
 manifest as it was before its most recent raise (M6.2, M7.6 B3); `down` uses
 it when the store

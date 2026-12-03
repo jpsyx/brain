@@ -11,9 +11,11 @@ mod follow;
 mod mode;
 mod protect;
 mod receiver;
+mod source;
 pub(crate) mod view;
 
 pub(crate) use mode::{LegacyRequest, Routing, SyncMode};
+pub(crate) use source::{RegistrySyncModeSource, SyncModeSource};
 
 use anyhow::Result;
 use brain_sync::RelPath;

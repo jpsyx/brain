@@ -2264,6 +2264,7 @@ decides when to capture, poll, reconcile, retry and exit.
 | --- | --- | --- |
 | A sync-configured shell opens | `Sync` from the startup path, and one `Discover` as the shell opens | `src/command/sync.rs` (`run_startup_sync`), `src/tui/sync_engine/app.rs` |
 | The shell holds the runner open | A frontend hold, kept alive by a heartbeat while the shell runs. It starts no runner | `src/sync/v2/frontend.rs`, `client::hold_open` |
+| An open shell's workspace is set up or switched to protocol 2 | The frontend hold and one `Discover`, at the next binding check (at most every 500 ms) | `src/tui/sync_engine/source.rs`, `src/tui/sync_engine/follow.rs` |
 | Edits under the root | The watcher's changed paths, as hints, captured after `debounce_ms` | `src/sync/v2/watch.rs`, `sync.debounce()` |
 | Remote changes | The runner's own poll: every 5 s for 2 minutes after the last activity, 15 s until 15 minutes, 60 s until an hour, then 5 minutes | `crates/brain-sync/src/scheduler.rs` |
 | A shell is open | A full reconcile of the root once an hour | `crates/brain-sync/src/scheduler.rs` |

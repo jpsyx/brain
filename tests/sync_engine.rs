@@ -16,6 +16,9 @@ mod conflicts;
 #[path = "sync_engine/crash.rs"]
 mod crash;
 
+#[path = "sync_engine/follow.rs"]
+mod follow;
+
 #[path = "sync_engine/fresh_join.rs"]
 mod fresh_join;
 

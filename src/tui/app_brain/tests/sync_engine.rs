@@ -11,7 +11,7 @@ use super::*;
 use crate::sync::v2::command::conflicts::fixture::OWN;
 use crate::tui::action::GlobalAction;
 use crate::tui::modal_state::FlashKind;
-use crate::tui::sync_engine::{SyncEngine, SyncHold};
+use crate::tui::sync_engine::{SyncEngine, SyncHold, SyncMode, SyncModeSource};
 
 #[derive(Default)]
 pub(super) struct FakeState {
@@ -44,6 +44,35 @@ impl FakeEngine {
 
     pub(super) fn set_status(&self, status: Status) {
         self.0.lock().unwrap().status = Some(status);
+    }
+
+    pub(super) fn holds(&self) -> usize {
+        self.0.lock().unwrap().holds
+    }
+
+    pub(super) fn released(&self) -> usize {
+        self.0.lock().unwrap().released
+    }
+}
+
+/// A binding source a test answers by hand: each answer is read once, as
+/// the registry source answers once per change.
+#[derive(Clone, Default)]
+pub(super) struct FakeModeSource(Arc<Mutex<Option<SyncMode>>>);
+
+impl FakeModeSource {
+    pub(super) fn answer(&self, mode: SyncMode) {
+        *self.0.lock().unwrap() = Some(mode);
+    }
+}
+
+impl SyncModeSource for FakeModeSource {
+    fn read(
+        &mut self,
+        _registry: &std::path::Path,
+        _workspace: &WorkspaceContext,
+    ) -> Option<SyncMode> {
+        self.0.lock().unwrap().take()
     }
 }
 
@@ -137,7 +166,28 @@ pub(super) fn v2_app(temporary: &tempfile::TempDir) -> (App, FakeEngine) {
     let mut app = test_app(temporary, &cli, AgentKind::Claude);
     let engine = FakeEngine::default();
     app.services.replace_sync_engine(Box::new(engine.clone()));
+    app.services
+        .replace_sync_mode_source(Box::new(FakeModeSource::default()));
     (app, engine)
+}
+
+/// [`v2_app`] with the fake source and the injected clock exposed.
+pub(super) fn following_app(
+    temporary: &tempfile::TempDir,
+) -> (
+    App,
+    FakeEngine,
+    FakeModeSource,
+    super::receiver_sync::TestReceiverSyncRuntime,
+) {
+    let (mut app, engine) = v2_app(temporary);
+    let source = FakeModeSource::default();
+    app.services.replace_sync_mode_source(Box::new(source.clone()));
+    let clock = super::receiver_sync::TestReceiverSyncRuntime::new();
+    app.services
+        .replace_receiver_sync_runtime(Box::new(clock.clone()));
+    engine.set_status(idle_status());
+    (app, engine, source, clock)
 }
 
 pub(super) fn idle_status() -> Status {
@@ -155,8 +205,8 @@ fn start_takes_a_lease_and_submits_one_discover() {
     app.start_sync_engine();
 
     assert!(app.services.sync_engine_bound());
-    assert_eq!(engine.0.lock().unwrap().holds, 1);
-    assert_eq!(engine.0.lock().unwrap().released, 0);
+    assert_eq!(engine.holds(), 1);
+    assert_eq!(engine.released(), 0);
     assert_eq!(engine.kinds(), [RequestKind::Discover]);
     assert!(
         app.status.triage_gate_is_armed(),
@@ -173,7 +223,7 @@ fn shutdown_starts_no_sync() {
     app.release_sync_lease();
     app.release_sync_lease();
 
-    assert_eq!(engine.0.lock().unwrap().released, 1);
+    assert_eq!(engine.released(), 1);
     assert_eq!(engine.kinds(), [RequestKind::Discover]);
 }
 

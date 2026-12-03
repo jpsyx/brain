@@ -74,6 +74,8 @@ pub struct Tui {
     child: Box<dyn Child + Send + Sync>,
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     screen: Arc<Mutex<vt100::Parser>>,
+    /// When the process started, to tell its own log from older ones.
+    opened: std::time::SystemTime,
 }
 
 impl Tui {
@@ -107,6 +109,7 @@ impl Tui {
             command.env(name, value);
         }
         command.cwd(&mac.home);
+        let opened = std::time::SystemTime::now();
         let child = pair.slave.spawn_command(command).expect("the TUI");
         drop(pair.slave);
         let writer = Arc::new(Mutex::new(pair.master.take_writer().expect("a writer")));
@@ -129,6 +132,7 @@ impl Tui {
             child,
             writer,
             screen,
+            opened,
         }
     }
 
@@ -142,6 +146,28 @@ impl Tui {
     /// The text on the screen now.
     pub fn screen(&self) -> String {
         self.screen.lock().expect("the screen").screen().contents()
+    }
+
+    /// The TUI process's own log, `/tmp/<timestamp>-<pid>.log` written since
+    /// it opened (`crate::logging`); empty until it exists.
+    pub fn log(&self) -> String {
+        let Some(pid) = self.child.process_id() else {
+            return String::new();
+        };
+        let suffix = format!("-{pid}.log");
+        std::fs::read_dir("/tmp")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
+            .filter(|entry| {
+                entry
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .is_ok_and(|modified| modified >= self.opened)
+            })
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .collect()
     }
 
     /// Waits until the screen shows `text`.

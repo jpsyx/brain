@@ -79,6 +79,7 @@ impl ReceiverSyncRuntime for SystemReceiverSyncRuntime {
 
 impl App {
     pub(crate) fn tick_sync_status(&mut self) {
+        self.follow_sync_mode();
         if self.services.sync_engine_bound() {
             self.tick_sync_engine_status();
             return;

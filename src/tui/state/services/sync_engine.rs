@@ -7,9 +7,10 @@ use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, Requ
 
 use super::AppServices;
 use crate::tui::sync_engine::{
-    LegacyRequest, Routing, SyncEngine, SyncHold, SyncMode, SystemSyncEngine,
+    LegacyRequest, RegistrySyncModeSource, Routing, SyncEngine, SyncHold, SyncMode,
+    SyncModeSource, SystemSyncEngine,
 };
-use crate::workspace::WorkspaceContext;
+use crate::workspace::{CommandContext, WorkspaceContext};
 
 /// One owner for the engine, the routing and the lease taken from it, so a
 /// lease never outlives or bypasses the engine that issued it.
@@ -19,6 +20,10 @@ pub(super) struct SyncEngineService {
     routing: Routing,
     /// A legacy request the runtime has not applied yet.
     legacy_request: Option<LegacyRequest>,
+    /// Where the workspace's binding is read (M7.6 B2).
+    mode_source: Box<dyn SyncModeSource>,
+    /// When the binding may be read again.
+    mode_check_at: Option<Instant>,
     lease: Option<Box<dyn SyncHold>>,
     /// The task tables' modification times at the last status read.
     tables: Option<TableStamp>,
@@ -37,6 +42,8 @@ impl SyncEngineService {
             engine: Box::new(SystemSyncEngine),
             routing: Routing::Steady(SyncMode::Off),
             legacy_request: None,
+            mode_source: Box::new(RegistrySyncModeSource::default()),
+            mode_check_at: None,
             lease: None,
             tables: None,
             edited: false,
@@ -72,6 +79,23 @@ impl AppServices {
 
     pub(crate) const fn take_legacy_request(&mut self) -> Option<LegacyRequest> {
         self.sync_engine.legacy_request.take()
+    }
+
+    /// The workspace's binding when it changed since the last answer; `None`
+    /// when it did not, or cannot be read.
+    pub(crate) fn read_sync_mode(&mut self, command: &CommandContext) -> Option<SyncMode> {
+        self.sync_engine
+            .mode_source
+            .read(command.registry_store.path(), &command.workspace)
+    }
+
+    /// True when the binding may be read again (at most every `STATUS_POLL`).
+    pub(crate) fn sync_mode_check_due(&self, now: Instant) -> bool {
+        self.sync_engine.mode_check_at.is_none_or(|at| now >= at)
+    }
+
+    pub(crate) const fn schedule_sync_mode_check(&mut self, at: Instant) {
+        self.sync_engine.mode_check_at = Some(at);
     }
 
     /// Holds the runner open for the rest of the session.
@@ -160,5 +184,10 @@ impl AppServices {
     #[cfg(test)]
     pub(crate) fn replace_sync_engine(&mut self, engine: Box<dyn SyncEngine>) {
         self.sync_engine.engine = engine;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_sync_mode_source(&mut self, source: Box<dyn SyncModeSource>) {
+        self.sync_engine.mode_source = source;
     }
 }

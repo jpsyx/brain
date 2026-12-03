@@ -7281,3 +7281,17 @@ after the first Mac's.
 | `down` puts back only the minimum Brain version, and only into a manifest that requires exactly the sync engine's Brain | The design's `down` restores the manifest's previous minimum. Every other field, including one changed while the new engine ran, is the bucket's current truth. A manifest below the engine's Brain was never raised, was restored already by the other Mac, or was changed since a restore: writing it can only undo someone's change. |
 | A manifest raised above the engine's Brain, with a saved copy, refuses that workspace's rollback | A newer Brain raised it on purpose. Every rollback target is older than that minimum, so lowering it would let an older Brain sync a workspace a newer one declared it cannot (owner answer Q2). Without a saved copy the earlier rules stand: a bucket `brain sync setup` created carries the setup Brain's own version and is unbound with its remote untouched. |
 | Both copies hold the manifest as it was just before the most recent raise, refreshed by the Mac that raises | The copy is what the next rollback restores, so it must describe the latest state before an upgrade, not the first. A re-raise refreshes the store's copy before it raises, so a raise that fails leaves a copy equal to the bucket, which `down` then leaves alone. A first raise still saves it only after raising (C21). Genesis's recovery saves this Mac's kept copy only when the store has none, since the kept copy can be older than another Mac's. Copies written before this change hold the first-ever manifest; no Mac has cut over yet, so no data step is added and the runbook requires a binary with this change (spec 2.4). |
+
+## The TUI follows its workspace's sync binding
+
+M7.6 B2. The TUI chose its sync engine once, at launch. A binding changed
+while it was open (`brain sync setup` in another terminal, the startup
+migration run by any other command, `brain env set sync.protocol=...`,
+`sync.enabled`, a rollback) left it routing to the wrong engine: a receiver
+message waited about 15 s on legacy pulls that could never land, and a
+pinned workspace kept the new engine's runner alive beside legacy syncs.
+
+| Choice | Why |
+| --- | --- |
+| The shell re-reads the binding at most every 500 ms and follows it, instead of asking for a restart | A restart hint is a wait the owner did not ask for, and the receiver's failure happens before anyone reads it. One `stat` per poll, and a registry read only on change, is cheaper than a file watcher and needs no thread. Launch and every later change go through one planner, so the two cannot drift. |
+| A registry that cannot be read, parsed or found is no answer, and the mode stays | The registry loader turns any failure into an empty `sync` block, which would read as "sync off" and stop sync on a transient error or a half-written file. |

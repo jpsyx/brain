@@ -41,6 +41,9 @@ impl TuiRuntime {
         if let Some(server_lease) = self.server_lease.as_ref() {
             tick::tick(&mut self.app, server_lease);
         }
+        if let Some(request) = self.app.take_legacy_request() {
+            self.legacy.apply(request, self.app.context.command());
+        }
     }
 
     pub(super) fn draw(&mut self) -> Result<()> {
