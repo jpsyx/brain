@@ -81,6 +81,7 @@ impl Engine {
             hints: BTreeSet::new(),
             want_reconcile: false,
             want_discover: false,
+            cycle_asked: false,
             publisher: Publisher::default(),
             discoverer: Discoverer::default(),
             materializer: Materializer::default(),

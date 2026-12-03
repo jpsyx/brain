@@ -861,7 +861,7 @@ Expected: FAIL, `one cycle applied 70 segments`.
 Run: `cargo test -p brain-sync --test catch_up a_catch_up_cycle_leaves_parked_blobs_parked`
 Expected: FAIL, `a catch-up's cycles leave a parked blob parked`.
 Run: `cargo test -p brain-sync --test catch_up a_runner_restarted_mid_catch_up_loses_nothing`
-Expected: FAIL, `the restart lands mid catch-up` (the catch-up applies whole).
+Expected: PASS. It is a regression guard for the restart risk below, not a red test: without slices the cursor still moves one segment per step, so the restart already lands mid catch-up (slice review M4; its vacuous `before < 70` check was dropped).
 Run: `cargo test -p brain-sync --test catch_up a_failed_slice_lists_again_from_the_cursor`
 Expected: FAIL on `errors.discover.len()` (the catch-up applies whole before the failure is injected). After rules 1 to 4 and before rule 5 it fails on the get count instead (about 104: the stale slices fetch one segment each before stopping unreadable); that is the red rule 5 turns green.
 
@@ -1211,6 +1211,8 @@ help-me-pick: implement L4 (hours=1 cause=known material=familiar stakes=high ve
         assert_eq!(pick.segments[99].1, 10_000);
     }
 ```
+
+**Note (Task 4 follow-up, slice review M3):** the drop of plan D10 at a cycle's end is keyed on the stream having joined with a catch-up's slice (`StreamWork::slice` is `Slice::Running`), not on the catch-up still being `Ready`, and a `Listing` catch-up is kept so its job is harvested (D4). Today nothing leaves a catch-up `Queued` or `Listing` while one of its slices runs, and a used-up window ends with `Then::Head`. If this task ever lets a window list again while a slice runs, decide there what a stopped slice does to that listing.
 
 - [ ] **Step 1: Add the hook and the listing log (no behavior)**
 

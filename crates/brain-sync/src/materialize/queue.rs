@@ -104,7 +104,9 @@ impl Queue {
         }
     }
 
-    /// A discover cycle starts: blocked plans are checked again.
+    /// A discover cycle a poll or a request started: blocked plans are
+    /// checked again. A cycle that only applies a catch-up's next slice does
+    /// not call it (M7.6 B9).
     pub fn recheck_blocked(&mut self) {
         for (_, state) in self.plans.values_mut() {
             if *state == State::Blocked {

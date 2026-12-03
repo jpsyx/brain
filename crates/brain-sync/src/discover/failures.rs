@@ -9,8 +9,12 @@
 //! own backoff). Every cycle that reads its head meanwhile fails the stream,
 //! so no `checked` resets the poll's backoff while it waits, and a listing
 //! that keeps failing runs about as rarely as it did inside the cycle
-//! (M7.5). A listing that ends, a consumed head, or a stream gone from
-//! `heads/` forgets its failures.
+//! (M7.5). A slice whose segments fail waits the same way (slice review
+//! A1): its cycle already reports it as a stream it stopped, so it is
+//! recorded as reported, and its log is not listed again until the wait
+//! passes. A slice inserted in full, a consumed head, or a stream gone from
+//! `heads/` forgets its failures; a listing that ends does not, so a
+//! catch-up whose slices keep failing waits longer each time too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +39,16 @@ pub(super) struct Failures(BTreeMap<StreamId, Failure>);
 impl Failures {
     /// `stream`'s catch-up failed at `now_ms` because of `why`.
     pub fn record(&mut self, stream: StreamId, why: String, now_ms: i64) {
+        self.insert(stream, why, now_ms, false);
+    }
+
+    /// A slice of `stream`'s catch-up failed at `now_ms`. Its cycle reports
+    /// it as a stream it stopped, so it is recorded as reported.
+    pub fn slice_failed(&mut self, stream: StreamId, why: String, now_ms: i64) {
+        self.insert(stream, why, now_ms, true);
+    }
+
+    fn insert(&mut self, stream: StreamId, why: String, now_ms: i64, reported: bool) {
         let count = self
             .0
             .get(&stream)
@@ -43,7 +57,7 @@ impl Failures {
             count,
             until_ms: now_ms.saturating_add(wait_ms(count)),
             why,
-            reported: false,
+            reported,
         };
         self.0.insert(stream, failure);
     }

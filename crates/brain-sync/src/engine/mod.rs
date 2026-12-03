@@ -80,6 +80,10 @@ pub struct Engine {
     want_reconcile: bool,
     /// A discover cycle was asked for and has not started yet.
     want_discover: bool,
+    /// The running or last discover cycle was asked for, by `Work::discover`
+    /// or by capture before first contact. After first contact only such a
+    /// cycle's completion is `checked` (M7.6 slice review I1).
+    cycle_asked: bool,
     publisher: Publisher,
     discoverer: Discoverer,
     materializer: Materializer,
@@ -236,6 +240,9 @@ impl Engine {
             let requested = self.want_discover;
             let start = starts(&self.discoverer, requested, &ctx);
             self.want_discover &= !start;
+            if start {
+                self.cycle_asked = requested;
+            }
             match discover(
                 &mut self.discoverer,
                 &mut self.materializer,
@@ -246,7 +253,10 @@ impl Engine {
             ) {
                 Ok(found) => {
                     report.discovered = found.inserted;
-                    report.checked = found.completed;
+                    // After first contact a cycle the engine started by
+                    // itself for a catch-up is no poll: the runner times its
+                    // polls by `checked` (M7.6 slice review I1).
+                    report.checked = found.completed && (self.cycle_asked || !contacted);
                     if found.completed && !contacted {
                         // Before contact is recorded: a reader that sees
                         // contact with no join knows none will start.

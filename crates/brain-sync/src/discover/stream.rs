@@ -22,6 +22,19 @@ pub(super) struct StreamWork {
     /// The head's `(mod_time_ms, size)` from the listing, stored once consumed.
     pub(super) seen: (i64, u64),
     pub(super) phase: Phase,
+    /// Whether it joined with a catch-up's segments, and how far they got.
+    pub(super) slice: Slice,
+}
+
+/// A stream's catch-up slice in this cycle (M7.6 B9, slice review A1 and M3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Slice {
+    /// It joined with its head: no slice.
+    None,
+    /// Its slice is being inserted, or stopped before it was all inserted.
+    Running,
+    /// Its slice was inserted in full.
+    Applied,
 }
 
 pub(super) enum Phase {
@@ -136,6 +149,9 @@ impl StreamWork {
                         Then::Deferred => Phase::Deferred,
                         Then::Head => Phase::Head,
                     };
+                    if self.slice == Slice::Running {
+                        self.slice = Slice::Applied;
+                    }
                 }
             }
             Phase::Deferred | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {}

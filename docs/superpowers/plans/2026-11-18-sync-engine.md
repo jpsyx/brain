@@ -869,7 +869,9 @@ pub struct StepReport {
                                      // remote, staged, nor still in its workspace file, and from
                                      // M2.5 every later one sharing a target with one that waits
     pub discovered: usize,           // remote revisions inserted in this step
-    pub checked: bool,               // M4.2: a discover cycle completed in this step
+    pub checked: bool,               // M4.2: a discover cycle completed in this step; after
+                                     // first contact only one `Work::discover` asked for, never
+                                     // one the engine started for a catch-up (M7.6 slice review I1)
     pub applied: Vec<RelPath>,       // paths installed in this step
     pub in_flight: usize,            // transfer jobs still running
     pub transfers: Vec<TransferProgress>,   // M2: one entry per running job
@@ -966,9 +968,12 @@ ready or failed one makes the engine start a cycle on the next step, unless list
 and its retry delay (key `heads/`) has not passed (plan D8; a ledger error sets no delay, and a
 requested cycle ignores it). A cycle applies at most `CATCH_UP_SLICE` (16) of a catch-up's
 segments after first contact (`Hooks::catch_up_slice` in tests); a cycle that only a ready
-catch-up started does not unpark parked blobs. M7.6 B12: after first contact no discover state
-holds downloads back; before it, a running cycle or catch-up does. `cover` refuses an overlap in
-the last segment too (M7.5 review F2).
+catch-up started does not unpark parked blobs and, after first contact, is never `checked`, so
+the runner's polls keep their cadence during a catch-up (slice review I1). A slice whose segment
+fails drops its catch-up and makes the stream wait like a failed listing (slice review A1); a
+slice inserted in full or a consumed head forgets the stream's failures, a listing that ends does
+not. M7.6 B12: after first contact no discover state holds downloads back; before it, a running
+cycle or catch-up does. `cover` refuses an overlap in the last segment too (M7.5 review F2).
 
 ```rust
 // capture/policy.rs, re-exported from the crate root (M5.1)

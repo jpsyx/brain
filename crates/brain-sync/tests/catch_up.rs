@@ -514,24 +514,27 @@ fn a_catch_up_is_applied_in_slices() {
         ..Hooks::default()
     });
 
+    // A step in which b lists something starts a cycle (or a catch-up's
+    // listing), and a cycle inserts its segments in later steps.
     let mut work = Work::all();
-    let mut at_last_check = 0;
+    let mut at_last_start = 0;
     let mut c_edited = false;
     let mut d_while_catching_up = false;
     wait_until(|| {
+        let lists = remote.counts().lists;
         let report = b.engine.step(&work).expect("a step");
         work = Work {
             discover: false,
             ..Work::all()
         };
         let now = cursor(&b, a_stream);
-        if report.checked {
+        if remote.counts().lists > lists {
             assert!(
-                now - at_last_check <= 2,
+                now - at_last_start <= 2,
                 "one cycle applied {} segments",
-                now - at_last_check
+                now - at_last_start
             );
-            at_last_check = now;
+            at_last_start = now;
         }
         if now > 0 && !c_edited {
             c.write("d.md", "d.md\n", T0);
@@ -541,6 +544,8 @@ fn a_catch_up_is_applied_in_slices() {
         d_while_catching_up |= now < 70 && b.read("d.md").is_some();
         report.settled
     });
+    let last = cursor(&b, a_stream) - at_last_start;
+    assert!(last <= 2, "one cycle applied {last} segments");
     assert!(d_while_catching_up, "a new change arrives between slices");
     assert_eq!(cursor(&b, a_stream), 70);
     assert_eq!(b.tree(), c.tree());
@@ -598,6 +603,9 @@ fn a_catch_up_cycle_leaves_parked_blobs_parked() {
     );
 }
 
+/// A regression guard for the restart risk of slices (M7.6 B9), not a red
+/// test: a catch-up lives in memory only, so a restart costs its listing and
+/// nothing else, since the head stays unconsumed and the cursor is durable.
 #[test]
 fn a_runner_restarted_mid_catch_up_loses_nothing() {
     let remote = MemoryRemote::new();
@@ -619,7 +627,6 @@ fn a_runner_restarted_mid_catch_up_loses_nothing() {
         cursor(&b, a_stream) >= 4
     });
     let before = cursor(&b, a_stream);
-    assert!(before < 70, "the restart lands mid catch-up");
 
     remote.hold("list:");
     b.reopen(Box::new(remote.clone()));
@@ -677,7 +684,9 @@ fn a_failed_slice_lists_again_from_the_cursor() {
         "a failed slice drops its catch-up, and the pass settles"
     );
 
-    // The next requested cycle hands the stream over again from its cursor.
+    // Once the stream's wait after the failure passes (5 s, slice review
+    // A1), the next requested cycle hands it over again from its cursor.
+    b.clock.advance(5_000);
     let errors = settle(&mut b, LIVENESS, |_| {});
     assert!(errors.step.is_empty() && errors.discover.is_empty());
     assert_eq!(cursor(&b, a_stream), 70);

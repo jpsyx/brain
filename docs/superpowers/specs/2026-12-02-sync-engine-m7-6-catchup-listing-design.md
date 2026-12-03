@@ -110,7 +110,7 @@ hours, and a running cycle blocks new ones: B9 again, one phase later. With
 slices, a cycle that carries catch-up segments is bounded by the 64 segments a
 head lists per normal stream plus 16 per lagging stream, and other streams'
 heads are read between slices. `want_discover` starts the next slice at once,
-so throughput is the same.
+so throughput is about the same, plus one `heads/` listing per slice.
 
 **Failures.** A listing that fails, or whose names cannot be read, calls
 `transfers.failed(label)` as today. After first contact the catch-up is

@@ -26,9 +26,10 @@
 //!   streams' changes never wait on a listing; a ready catch-up joins a
 //!   later cycle. A failure drops the catch-up and is reported once, with
 //!   the end of a cycle (`failures`); a slice whose stream fails or cannot
-//!   be read drops it too. The head stays unconsumed, so a later cycle hands
-//!   the stream over again from the durable cursor, and one whose stream
-//!   still waits after a failure then is failed for that cycle instead.
+//!   be read drops it too, and one that fails makes the stream wait like a
+//!   failed listing. The head stays unconsumed, so a later cycle hands the
+//!   stream over again from the durable cursor, and one whose stream still
+//!   waits after a failure then is failed for that cycle instead.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
@@ -101,7 +102,10 @@ pub(super) fn hand_over(
 ) -> Phase {
     let label = label(stream);
     let now = ctx.clock.now_ms();
-    if contacted && (failures.waits(stream, now) || !ctx.transfers.may_start(&label, now)) {
+    if contacted && failures.waits(stream, now) {
+        return Phase::Failed("its catch-up waits to be tried again after it failed".to_owned());
+    }
+    if contacted && !ctx.transfers.may_start(&label, now) {
         return Phase::Failed(format!("{label} waits to be tried again after it failed"));
     }
     catch_ups.insert(stream, CatchUp::queued(cursor, last_seq));
@@ -151,7 +155,7 @@ pub(super) fn pump(
             CatchUpState::Queued | CatchUpState::Ready(_) => None,
         });
     if let Some((stream, job)) = running {
-        if let Some(why) = harvest(catch_ups, failures, ctx, stream, job)? {
+        if let Some(why) = harvest(catch_ups, ctx, stream, job)? {
             report = failed(catch_ups, failures, ctx, contacted, stream, why);
         }
     }
@@ -198,13 +202,13 @@ pub(super) fn pump(
     Ok(report)
 }
 
-/// Polls `stream`'s running listing. A finished one forgets the stream's
-/// failures and becomes ready, or, when its segments do not cover the gap,
-/// writes the stream's unreadable row and is dropped. Returns why the
-/// listing failed, if it did.
+/// Polls `stream`'s running listing. A finished one becomes ready, or, when
+/// its segments do not cover the gap, writes the stream's unreadable row and
+/// is dropped. It keeps the stream's failures: only a slice inserted in full
+/// or a consumed head forgets them (slice review A1). Returns why the listing
+/// failed, if it did.
 fn harvest(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
-    failures: &mut Failures,
     ctx: &mut Ctx<'_>,
     stream: StreamId,
     job: JobId,
@@ -223,7 +227,6 @@ fn harvest(
                 Err(error) => return Ok(Some(format!("reading {}: {error}", label(stream)))),
             };
             ctx.transfers.succeeded([label(stream).as_str()]);
-            failures.forget(stream);
             if let Some(chosen) = chosen {
                 catch_up.state = CatchUpState::Ready(fetches(chosen));
                 return Ok(None);

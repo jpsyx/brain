@@ -42,7 +42,7 @@ use crate::transfer::{Poll, Slot};
 use apply::stream_of;
 use catch_up::CatchUp;
 use failures::Failures;
-use stream::{Phase, StreamWork};
+use stream::{Phase, Slice, StreamWork};
 
 /// The retry key of the `heads/` listing a cycle starts with. A cycle that
 /// no poll or request asked for waits it out after a failure, so a failing
@@ -163,12 +163,14 @@ impl Discoverer {
                 let taken = joins
                     .then(|| catch_up::take_ready(&mut self.catch_ups, stream, slice))
                     .flatten();
+                let (phase, slice) = taken.map_or((Phase::Head, Slice::None), |(fetches, then)| {
+                    (Phase::Segments(fetches, then), Slice::Running)
+                });
                 StreamWork {
                     stream,
                     seen,
-                    phase: taken.map_or(Phase::Head, |(fetches, then)| {
-                        Phase::Segments(fetches, then)
-                    }),
+                    phase,
+                    slice,
                 }
             })
             .collect();
@@ -228,6 +230,7 @@ impl Discoverer {
                         catch_up::take_ready(&mut self.catch_ups, work.stream, None)
                     {
                         work.phase = Phase::Segments(fetches, then);
+                        work.slice = Slice::Running;
                     }
                 }
             }
@@ -273,13 +276,23 @@ impl Discoverer {
             .flat_map(|cycle| cycle.streams)
         {
             let name = work.stream.to_string();
-            // A slice that stopped leaves the rest of its catch-up past the
-            // durable cursor: the head, still unconsumed, hands the stream
-            // over again from that cursor on a later cycle.
-            if matches!(work.phase, Phase::Failed(_) | Phase::Unreadable(_))
-                && self.catch_ups.get(&work.stream).is_some_and(CatchUp::ready)
-            {
-                self.catch_ups.remove(&work.stream);
+            match work.slice {
+                // A slice that stopped leaves the rest of its catch-up past
+                // the durable cursor (plan D10): the head, still unconsumed,
+                // hands the stream over again from that cursor on a later
+                // cycle. A listing one is kept so its job is harvested.
+                Slice::Running => {
+                    let catch_up = self.catch_ups.get(&work.stream);
+                    if catch_up.is_some_and(|catch_up| !catch_up.listing()) {
+                        self.catch_ups.remove(&work.stream);
+                    }
+                    // A failed one waits like a failed listing (slice review A1).
+                    if contacted && let Phase::Failed(why) = &work.phase {
+                        self.failures.slice_failed(work.stream, why.clone(), now);
+                    }
+                }
+                Slice::Applied => self.failures.forget(work.stream),
+                Slice::None => {}
             }
             match work.phase {
                 Phase::Failed(why) => failures.push(format!("stream {name}: {why}")),
@@ -320,7 +333,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::catch_up::CatchUp;
-    use super::stream::{Phase, StreamWork};
+    use super::stream::{Phase, Slice, StreamWork};
     use super::*;
     use crate::model::StreamId;
 
@@ -331,6 +344,7 @@ mod tests {
                 stream: StreamId(uuid::Uuid::from_u128(1)),
                 seen: (0, 0),
                 phase: Phase::Head,
+                slice: Slice::None,
             }],
             ..Cycle::default()
         }

@@ -60,6 +60,11 @@ pub struct StepReport {
     /// Remote revisions inserted into the ledger.
     pub discovered: usize,
     /// A discover cycle completed: every remote stream was consumed (M4.2).
+    /// After first contact only a cycle that `Work::discover` asked for
+    /// reports it, never one the engine started by itself to apply a
+    /// catch-up's next slice or report a failed catch-up, so a caller that
+    /// times its polls by it keeps polling during a catch-up (M7.6 slice
+    /// review I1).
     pub checked: bool,
     /// A discover cycle failed in this step (M5.2). Once the ledger has made
     /// first contact, such a failure ends the cycle without failing the
