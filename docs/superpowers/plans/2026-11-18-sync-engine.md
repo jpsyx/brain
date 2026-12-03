@@ -250,6 +250,7 @@ crates/brain-sync/
       apply.rs             a fetched segment inserted with its cursor (M7.6 split)
       cover.rs             the segments that cover a gap; a listing's names kept bounded (M7.5)
       catch_up.rs          a lagging stream's catch-up beside the cycle (M7.6 B9; replaced listing.rs)
+      failures.rs          failed catch-ups: each stream's wait, reported with a cycle's end (M7.6 I1)
     resolve.rs             dirty targets to apply plans
     materialize/
       mod.rs               pump: fetch, verify, install
@@ -951,13 +952,19 @@ Before first contact it stays the step's error.
 M7.6 B9 (replaces M7.5 review F1): a stream's log listing is a catch-up outside the cycle
 (`discover/catch_up.rs`). A head that does not list back to the cursor hands its stream over
 (`Phase::Deferred`): the head is not consumed and no row is written. After first contact the cycle
-completes without it; a listing failure, or names that cannot be read, is a `discover_error` once
-and drops the catch-up, and a held slot or a retry delay is a wait, not an error, except that a
-stream whose label still waits a retry delay when its head is read is failed for that cycle.
+completes without it; a listing failure, or names that cannot be read, drops the catch-up and is a
+`discover_error` once, with the end of a cycle, never mid-cycle (review I1): the running cycle
+carries it, or one the engine starts for it on the next step (its failed `heads/` listing carries it
+too), so `discover_error` still means a cycle ended and such a cycle is never `checked`. A held slot
+or a retry delay is a wait, not an error, except that a stream that still waits after a failed
+catch-up (5 s, doubling to 300 s, `discover/failures.rs`) or whose label still waits a retry delay
+when its head is read is failed for that cycle, so no `checked` resets the poll backoff meanwhile.
 Before contact the cycle waits for every handed-over stream and adopts its listed segments whole,
 mid-cycle; each failure is the step's error, once. A catch-up keeps the pass unsettled (`settled`
-and the join's quiet test require none), counts as remote work, and a ready one makes the engine
-start a cycle on the next step. A cycle applies at most `CATCH_UP_SLICE` (16) of a catch-up's
+and the join's quiet test require none, nor an unreported failure), counts as remote work, and a
+ready or failed one makes the engine start a cycle on the next step, unless listing `heads/` failed
+and its retry delay (key `heads/`) has not passed (plan D8; a ledger error sets no delay, and a
+requested cycle ignores it). A cycle applies at most `CATCH_UP_SLICE` (16) of a catch-up's
 segments after first contact (`Hooks::catch_up_slice` in tests); a cycle that only a ready
 catch-up started does not unpark parked blobs. M7.6 B12: after first contact no discover state
 holds downloads back; before it, a running cycle or catch-up does. `cover` refuses an overlap in

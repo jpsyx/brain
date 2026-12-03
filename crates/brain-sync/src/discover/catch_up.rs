@@ -24,18 +24,18 @@
 //!   error, once, and the catch-up waits to list again.
 //! - After it, the cycle completes without the stream, so polls and other
 //!   streams' changes never wait on a listing; a ready catch-up joins a
-//!   later cycle. A failure drops the catch-up and is a discover error,
-//!   once; a slice whose stream fails or cannot be read drops it too. The
-//!   head stays unconsumed, so a later cycle hands the stream over again
-//!   from the durable cursor, and one whose listing still waits out its
-//!   retry delay then is failed for that cycle instead.
+//!   later cycle. A failure drops the catch-up and is reported once, with
+//!   the end of a cycle (`failures`); a slice whose stream fails or cannot
+//!   be read drops it too. The head stays unconsumed, so a later cycle hands
+//!   the stream over again from the durable cursor, and one whose stream
+//!   still waits after a failure then is failed for that cycle instead.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 use std::sync::atomic::Ordering;
 
-use super::Found;
 use super::cover::Gap;
+use super::failures::Failures;
 use super::stream::{Fetch, HandOver, Phase, Then, fetches};
 use crate::engine::Ctx;
 use crate::ledger::PendingKind;
@@ -88,18 +88,20 @@ pub(super) fn label(stream: StreamId) -> String {
 }
 
 /// Hands `stream` to a catch-up and returns its phase in the cycle. After
-/// first contact a stream whose listing still waits out its retry delay is
-/// failed for the cycle instead, so a listing that keeps failing backs off
-/// the poll.
+/// first contact a stream that still waits after a failed catch-up, or
+/// whose listing still waits out its retry delay, is failed for the cycle
+/// instead, so a listing that keeps failing backs off the poll.
 pub(super) fn hand_over(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    failures: &Failures,
     ctx: &Ctx<'_>,
     contacted: bool,
     stream: StreamId,
     (cursor, last_seq): HandOver,
 ) -> Phase {
     let label = label(stream);
-    if contacted && !ctx.transfers.may_start(&label, ctx.clock.now_ms()) {
+    let now = ctx.clock.now_ms();
+    if contacted && (failures.waits(stream, now) || !ctx.transfers.may_start(&label, now)) {
         return Phase::Failed(format!("{label} waits to be tried again after it failed"));
     }
     catch_ups.insert(stream, CatchUp::queued(cursor, last_seq));
@@ -133,13 +135,13 @@ pub(super) fn take_ready(
 
 /// Polls the running listing and keeps what it found, then starts the next
 /// queued one. Returns a listing failure to report as the step's error,
-/// which happens only before first contact; after it a failure is
-/// `found.catch_up_error`.
+/// which happens only before first contact; after it a failure is kept in
+/// `failures` until a cycle's end reports it.
 pub(super) fn pump(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    failures: &mut Failures,
     ctx: &mut Ctx<'_>,
     contacted: bool,
-    found: &mut Found,
 ) -> anyhow::Result<Option<String>> {
     let mut report = None;
     let running = catch_ups
@@ -149,8 +151,8 @@ pub(super) fn pump(
             CatchUpState::Queued | CatchUpState::Ready(_) => None,
         });
     if let Some((stream, job)) = running {
-        if let Some(why) = harvest(catch_ups, ctx, stream, job)? {
-            report = failed(catch_ups, ctx, contacted, stream, why, found);
+        if let Some(why) = harvest(catch_ups, failures, ctx, stream, job)? {
+            report = failed(catch_ups, failures, ctx, contacted, stream, why);
         }
     }
     if catch_ups.values().any(CatchUp::listing) || !ctx.transfers.free(Slot::Listing) {
@@ -184,11 +186,11 @@ pub(super) fn pump(
         Err(error) => {
             let why = failed(
                 catch_ups,
+                failures,
                 ctx,
                 contacted,
                 stream,
                 format!("{error:#}"),
-                found,
             );
             report = report.or(why);
         }
@@ -196,11 +198,13 @@ pub(super) fn pump(
     Ok(report)
 }
 
-/// Polls `stream`'s running listing. A finished one becomes ready, or, when
-/// its segments do not cover the gap, writes the stream's unreadable row and
-/// is dropped. Returns why the listing failed, if it did.
+/// Polls `stream`'s running listing. A finished one forgets the stream's
+/// failures and becomes ready, or, when its segments do not cover the gap,
+/// writes the stream's unreadable row and is dropped. Returns why the
+/// listing failed, if it did.
 fn harvest(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    failures: &mut Failures,
     ctx: &mut Ctx<'_>,
     stream: StreamId,
     job: JobId,
@@ -219,6 +223,7 @@ fn harvest(
                 Err(error) => return Ok(Some(format!("reading {}: {error}", label(stream)))),
             };
             ctx.transfers.succeeded([label(stream).as_str()]);
+            failures.forget(stream);
             if let Some(chosen) = chosen {
                 catch_up.state = CatchUpState::Ready(fetches(chosen));
                 return Ok(None);
@@ -260,24 +265,22 @@ fn listed(
 }
 
 /// `stream`'s listing failed: it waits the retry delay. After first contact
-/// the catch-up is dropped and the failure is the step's discover error
-/// (the first one wins); before it the catch-up waits to list again and the
-/// reason is returned to report.
+/// the catch-up is dropped and its failure is kept until a cycle's end
+/// reports it with every other stream's; before it the catch-up waits to
+/// list again and the reason is returned to report.
 fn failed(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    failures: &mut Failures,
     ctx: &mut Ctx<'_>,
     contacted: bool,
     stream: StreamId,
     why: String,
-    found: &mut Found,
 ) -> Option<String> {
-    ctx.transfers
-        .failed([label(stream).as_str()], ctx.clock.now_ms());
+    let now = ctx.clock.now_ms();
+    ctx.transfers.failed([label(stream).as_str()], now);
     if contacted {
         catch_ups.remove(&stream);
-        found
-            .catch_up_error
-            .get_or_insert_with(|| format!("stream {stream}: {why}"));
+        failures.record(stream, why, now);
         None
     } else {
         if let Some(catch_up) = catch_ups.get_mut(&stream) {

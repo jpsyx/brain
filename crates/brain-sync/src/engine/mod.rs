@@ -230,8 +230,9 @@ impl Engine {
             let uploading = self.publisher.in_flight() > 0;
             ctx.genesis
                 .finish(ctx.ledger, uploading, ctx.clock.now_ms())?;
-            // A ready catch-up starts its cycle without waiting for a poll,
-            // but only a cycle a poll or a request starts unparks blobs.
+            // A ready or failed catch-up starts its cycle without waiting for
+            // a poll, but only a cycle a poll or a request starts unparks
+            // blobs.
             let requested = self.want_discover;
             let start = starts(&self.discoverer, requested, &ctx);
             self.want_discover &= !start;
@@ -246,7 +247,6 @@ impl Engine {
                 Ok(found) => {
                     report.discovered = found.inserted;
                     report.checked = found.completed;
-                    report.discover_error = found.catch_up_error;
                     if found.completed && !contacted {
                         // Before contact is recorded: a reader that sees
                         // contact with no join knows none will start.

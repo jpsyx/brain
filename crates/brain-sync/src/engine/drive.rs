@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::bail;
 
 use super::{Ctx, Engine};
-use crate::discover::{Discoverer, Found};
+use crate::discover::{Discoverer, Found, HEADS};
 use crate::engine::{Capture, StepReport, Work};
 use crate::materialize::Materializer;
 use crate::testing::Crashed;
@@ -62,17 +62,13 @@ impl Engine {
     }
 }
 
-/// The retry key of the `heads/` listing a cycle starts with. A cycle that
-/// only a ready catch-up would start waits for it after a failure, so a
-/// failing `heads/` is not listed on every step (M7.6 B9).
-pub(super) const HEADS: &str = "heads/";
-
 /// True when this step starts a discover cycle: none runs, and one was
-/// requested, or a catch-up is ready and `heads/` may be listed again.
+/// requested, or a catch-up wants one (it is ready, or it failed and waits
+/// to be reported) and `heads/` may be listed again.
 pub(super) fn starts(discoverer: &Discoverer, requested: bool, ctx: &Ctx<'_>) -> bool {
     !discoverer.busy()
         && (requested
-            || (discoverer.has_ready() && ctx.transfers.may_start(HEADS, ctx.clock.now_ms())))
+            || (discoverer.wants_cycle() && ctx.transfers.may_start(HEADS, ctx.clock.now_ms())))
 }
 
 /// Starts a discover cycle when `start`, then pumps the running one and the
@@ -89,11 +85,7 @@ pub(super) fn discover(
     ctx: &mut Ctx<'_>,
 ) -> anyhow::Result<Found> {
     if start {
-        if let Err(error) = discoverer.start(ctx, contacted) {
-            ctx.transfers.failed([HEADS], ctx.clock.now_ms());
-            return Err(error);
-        }
-        ctx.transfers.succeeded([HEADS]);
+        discoverer.start(ctx, contacted)?;
         if unpark {
             materializer.unpark();
         }

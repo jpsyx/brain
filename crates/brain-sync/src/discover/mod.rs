@@ -11,7 +11,9 @@
 //! segments as soon as they are known. After it the cycle completes without
 //! the stream, and a ready catch-up joins later cycles with its listed
 //! segments, at most `CATCH_UP_SLICE` per cycle, after which its head is
-//! fetched again.
+//! fetched again. A catch-up that fails after first contact is reported
+//! with the end of a cycle, and its stream waits before it is handed over
+//! again (`failures`, review I1).
 //!
 //! A line of an unknown kind is recorded as an `unreadable_revision` row at
 //! `<stream>:<seq>` and the cursor moves past it (C11). A stream that cannot
@@ -24,6 +26,7 @@
 mod apply;
 mod catch_up;
 mod cover;
+mod failures;
 mod stream;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +41,13 @@ use crate::testing::Crashed;
 use crate::transfer::{Poll, Slot};
 use apply::stream_of;
 use catch_up::CatchUp;
+use failures::Failures;
 use stream::{Phase, StreamWork};
+
+/// The retry key of the `heads/` listing a cycle starts with. A cycle that
+/// no poll or request asked for waits it out after a failure, so a failing
+/// `heads/` is not listed on every step (M7.6 B9, plan D8).
+pub(crate) const HEADS: &str = "heads/";
 
 /// The discover pump: at most one cycle, and the catch-ups beside it.
 #[derive(Default)]
@@ -46,6 +55,8 @@ pub(crate) struct Discoverer {
     cycle: Option<Cycle>,
     /// The streams a cycle handed over, by stream.
     catch_ups: BTreeMap<StreamId, CatchUp>,
+    /// The catch-ups that failed after first contact.
+    failures: Failures,
 }
 
 #[derive(Default)]
@@ -62,9 +73,6 @@ pub(crate) struct Found {
     pub inserted: usize,
     /// The cycle ended with every stream consumed.
     pub completed: bool,
-    /// After first contact a catch-up's listing failed and the catch-up was
-    /// dropped.
-    pub catch_up_error: Option<String>,
 }
 
 impl Discoverer {
@@ -73,14 +81,21 @@ impl Discoverer {
         self.cycle.is_some()
     }
 
-    /// At least one stream is being caught up.
+    /// At least one stream is being caught up, or a failed catch-up waits
+    /// for a cycle's end to report it.
     pub fn catching_up(&self) -> bool {
-        !self.catch_ups.is_empty()
+        !self.catch_ups.is_empty() || self.failures.unreported()
     }
 
     /// At least one catch-up waits for a cycle to apply its segments.
     pub fn has_ready(&self) -> bool {
         self.catch_ups.values().any(CatchUp::ready)
+    }
+
+    /// A cycle should start though no poll or request asked for one: a
+    /// catch-up is ready, or a failed one waits to be reported.
+    pub fn wants_cycle(&self) -> bool {
+        self.has_ready() || self.failures.unreported()
     }
 
     /// Downloads wait for discover only before first contact (`contacted`
@@ -96,12 +111,24 @@ impl Discoverer {
     /// says: after first contact (`contacted`) at most a slice of them,
     /// before it all; one whose catch-up is still queued or listing is
     /// skipped. A catch-up whose stream is gone from `heads/` is dropped,
-    /// unless its listing runs.
-    pub fn start(&mut self, ctx: &Ctx<'_>, contacted: bool) -> anyhow::Result<()> {
+    /// unless its listing runs. Only a failed listing of `heads/` waits its
+    /// retry delay, and it carries the failed catch-ups no cycle reported.
+    pub fn start(&mut self, ctx: &mut Ctx<'_>, contacted: bool) -> anyhow::Result<()> {
+        let heads = match ctx.remote.list("heads") {
+            Ok(heads) => heads,
+            Err(error) => {
+                ctx.transfers.failed([HEADS], ctx.clock.now_ms());
+                match self.failures.report() {
+                    Some(caught) => bail!("{error}; {caught}"),
+                    None => return Err(error.into()),
+                }
+            }
+        };
+        ctx.transfers.succeeded([HEADS]);
         let own = ctx.ledger.stream();
         let mut listed = BTreeSet::new();
         let mut queued = Vec::new();
-        for entry in ctx.remote.list("heads")? {
+        for entry in heads {
             let Some(stream) = stream_of(&entry.key) else {
                 continue;
             };
@@ -147,6 +174,7 @@ impl Discoverer {
             .collect();
         self.catch_ups
             .retain(|stream, catch_up| catch_up.listing() || listed.contains(stream));
+        self.failures.keep_listed(&listed);
         self.cycle = Some(Cycle { streams, job: None });
         Ok(())
     }
@@ -170,6 +198,7 @@ impl Discoverer {
                         Ok(Some(gap)) => {
                             work.phase = catch_up::hand_over(
                                 &mut self.catch_ups,
+                                &self.failures,
                                 ctx,
                                 contacted,
                                 work.stream,
@@ -184,7 +213,8 @@ impl Discoverer {
                 }
             }
         }
-        let listing_failed = catch_up::pump(&mut self.catch_ups, ctx, contacted, &mut found)?;
+        let listing_failed =
+            catch_up::pump(&mut self.catch_ups, &mut self.failures, ctx, contacted)?;
         let Some(cycle) = self.cycle.as_mut() else {
             if let Some(why) = listing_failed {
                 bail!("{why}");
@@ -232,6 +262,9 @@ impl Discoverer {
             return Ok(found);
         }
         let now = ctx.clock.now_ms();
+        // A failed catch-up is reported with this cycle's end, apart from
+        // the streams it stopped.
+        let caught = self.failures.report();
         let mut failures = Vec::new();
         for work in self
             .cycle
@@ -259,20 +292,23 @@ impl Discoverer {
                         .set_head_seen(work.stream, work.seen.0, work.seen.1)?;
                     ctx.ledger
                         .clear_pending(&name, &[PendingKind::UnreadableRevision])?;
+                    self.failures.forget(work.stream);
                 }
                 // Handed to a catch-up: the head is not seen and the row is
                 // left as it is. An open phase never ends a cycle.
                 Phase::Deferred | Phase::Head | Phase::Segments(..) => {}
             }
         }
-        if !failures.is_empty() {
-            // Reported once, with the cycle's failure.
-            failures.extend(found.catch_up_error.take());
-            bail!(
+        let stopped = (!failures.is_empty()).then(|| {
+            format!(
                 "discover stopped {} stream(s): {}",
                 failures.len(),
                 failures.join("; ")
-            );
+            )
+        });
+        let reasons: Vec<String> = stopped.into_iter().chain(caught).collect();
+        if !reasons.is_empty() {
+            bail!("{}", reasons.join("; "));
         }
         found.completed = true;
         Ok(found)
