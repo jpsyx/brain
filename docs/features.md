@@ -1022,7 +1022,7 @@ Sync is **opt-in**. With no configured `sync` block (see [config.md](config.md))
 | `brain sync setup` | Checks the bucket identity, saves the credentials, binds the workspace to the v2 engine, and follows one sync that creates the store or joins it. |
 | `brain sync status` | Read-only report of the runner, its phase, the last check, publish and install, revisions waiting to publish, paths not syncing, protected paths, conflicts and transfers. |
 | `brain check` | Read-only preview of what the next sync would publish, delete and apply. |
-| `brain sync repair` | A full pass, then a remote consistency check. It uploads again any object this Mac still holds and the remote lacks. |
+| `brain sync repair` | A full pass, then a remote consistency check. Each stream's log is checked by a background listing that shows as a transfer, so a long history never times out. It uploads again any object this Mac still holds and the remote lacks. |
 | `brain sync conflicts` | Lists the conflicts. `--json` prints them as a versioned document, and `--dismiss` keeps the current versions. |
 | `brain sync restore` | Makes a version that lost a conflict current again, on every Mac. |
 | `brain sync resolve` | Walks each open conflict on a terminal, offering restore or dismiss. With paths, it dismisses those paths' conflicts. |

@@ -6,16 +6,12 @@ use std::collections::BTreeMap;
 
 use crate::publish::segment;
 
-// used from M7.6 Task 10
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Coverage {
     bound: u64,
     /// Disjoint covered ranges within `1..=bound`, `first -> last`.
     covered: BTreeMap<u64, u64>,
 }
 
-// used from M7.6 Task 10
-#[cfg_attr(not(test), allow(dead_code))]
 impl Coverage {
     pub const fn new(bound: u64) -> Self {
         Self {
@@ -45,7 +41,8 @@ impl Coverage {
         self.covered.insert(first, last);
     }
 
-    /// How many disjoint ranges are held.
+    /// How many disjoint ranges are held: the memory bound the tests check.
+    #[cfg(test)]
     pub fn fragments(&self) -> usize {
         self.covered.len()
     }
@@ -70,8 +67,38 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repair::streams::gaps;
     use crate::testing::Rng;
+
+    /// The reference: the sequences from 1 to `bound` that no range covers,
+    /// from the whole listing at once, as repair read it before M7.6.
+    fn gaps(mut ranges: Vec<(u64, u64)>, bound: u64) -> Vec<(u64, u64)> {
+        ranges.sort_unstable();
+        let mut out = Vec::new();
+        let mut next = 1;
+        for (first, last) in ranges {
+            if next > bound {
+                break;
+            }
+            if first > next {
+                out.push((next, (first - 1).min(bound)));
+            }
+            next = next.max(last.saturating_add(1));
+        }
+        if next <= bound {
+            out.push((next, bound));
+        }
+        out
+    }
+
+    #[test]
+    fn gaps_name_every_uncovered_sequence_up_to_the_bound() {
+        assert_eq!(gaps(vec![(1, 3), (4, 9)], 9), vec![]);
+        assert_eq!(gaps(vec![(4, 9), (1, 2)], 9), vec![(3, 3)]);
+        assert_eq!(gaps(vec![(1, 2)], 5), vec![(3, 5)]);
+        assert_eq!(gaps(vec![(3, 4), (8, 9)], 6), vec![(1, 2), (5, 6)]);
+        assert_eq!(gaps(Vec::new(), 0), vec![]);
+        assert_eq!(gaps(vec![(1, 2)], 0), vec![], "nothing known, nothing owed");
+    }
 
     fn key(first: u64, last: u64) -> String {
         format!(

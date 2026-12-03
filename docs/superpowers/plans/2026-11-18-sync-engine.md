@@ -920,9 +920,11 @@ impl Engine {
     pub fn request_repair(&mut self);   // M5.2: the remote check runs after the next reconcile
                                         // capture; the step does not settle until it reports
 }
-// repair.rs (M5.2): streams' segments cover 1..=known seq, own head rewritten when missing or
+// repair/ (M5.2, M7.6 B11): streams' segments cover 1..=known seq, own head rewritten when missing or
 // behind own_segments, each current file blob's object listed per prefix; missing ones this Mac
-// holds are uploaded again, others reported. One direct remote call per step.
+// holds are uploaded again, others reported. Each stream's log is listed by a job in Slot::Listing
+// and read through Coverage; at most one direct remote call per step remains true for heads/, the
+// own head and object prefixes.
 pub struct RepairReport { pub streams: usize, pub gaps: Vec<String>, pub head_rewritten: bool,
                           pub objects: usize, pub reuploaded: Vec<String>, pub missing: Vec<String> }
 // preview.rs (M5.2): `brain check`. Ledger::open_read_only binds and creates nothing.

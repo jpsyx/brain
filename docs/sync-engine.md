@@ -557,7 +557,8 @@ step's error, and the upload scan looks at that blob again on the next step
 listing in the listing slot (the legacy tree, a stream's log) waits the same
 delays after it fails or cannot start. A legacy listing's failure is never
 an error; a stream's log listing that fails is the step's error before first
-contact and a discover error after it (see Discover).
+contact and a discover error after it (see Discover); a repair listing that
+fails is the step's error, once per failure (see Repair).
 
 **Shutdown.** `Engine::shutdown` cancels every running job, best effort. A
 later step starts what is still needed again.
@@ -1502,12 +1503,12 @@ error. `tests/discover_failure.rs` covers both levels.
 **Repair** (M5.2, `crates/brain-sync/src/repair/`). `Engine::request_repair`
 asks for the remote check of `brain sync repair`; the runner calls it when a
 pass serving a `Repair` request starts. It runs on the steps after the
-pass's reconcile capture, one direct remote call per step, and the pass does
+pass's reconcile capture, with at most one direct remote call per step, and the pass does
 not settle until it reports `StepReport::repaired`:
 
 | Stage | What it does |
 | --- | --- |
-| Streams | Lists `heads/`, then `logs/<stream>` for each, and reports the sequences from 1 to the last this Mac knows (the cursor for another stream, the newest durable segment for its own) that no segment covers |
+| Streams | Lists `heads/` with one direct call, then each stream's `logs/<stream>` with a listing job in the listing slot (`the repair listing of logs/<stream>/`, M7.6 B11; before, a direct call that timed out on a long history), taking its turn; no step waits for it. Each name's `(first, last)`, clipped to 1 to the bound, is merged into disjoint covered ranges (`repair/coverage.rs`), one entry per fragment, and it reports the sequences from 1 to the last this Mac knows (the cursor for another stream, the newest durable segment for its own) that no segment covers. A listing that fails, or whose names cannot be read, is the step's error once and runs again after the retry delay; a repair never gives up. |
 | Own head | Stats this stream's head; fetches it with a job when present. A missing head, or one whose `last_seq` is below the newest durable segment, is written again by the publisher (`Publisher::rewrite_head`, only after the session's own-head check and with no placement in flight) |
 | Objects | For each current file winner with a blob value, lists `objects/<aa>` once per prefix. A missing object is marked not remote; when this Mac has its bytes (a staged copy, or a workspace file whose index entry and stat still match) it is uploaded again in its upload slot, otherwise its path is reported |
 

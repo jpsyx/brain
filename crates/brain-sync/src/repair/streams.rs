@@ -1,34 +1,123 @@
-//! Listing `heads/`, and each stream's log checked for sequences its
-//! segments do not cover.
+//! Listing `heads/`, and each stream's log, listed by a job in the listing
+//! slot (M7.6 B11), checked for sequences its segments do not cover.
 
 use std::collections::VecDeque;
 
-use super::Repair;
+use anyhow::Context as _;
+
+use super::coverage::Coverage;
 use super::own_head::last_durable;
+use super::{Repair, Stage};
 use crate::engine::Ctx;
 use crate::model::StreamId;
+use crate::remote::JobId;
+use crate::transfer::{Poll, Slot};
+
+/// Where a stream's log check stands after one pump.
+enum Listed {
+    /// Still waiting: for its turn when no job runs, or for the job.
+    Waiting(Option<JobId>),
+    /// The log was read and its gaps reported.
+    Read,
+}
 
 impl Repair {
-    pub(super) fn check_stream(
+    /// One pump of `stream`'s log check: wait for the listing slot's turn,
+    /// start the listing, poll it, or read its names once it is done, and
+    /// leave the next stage in `self.stage`. A start or a listing that fails,
+    /// or names that cannot be read, wait the retry delay and are returned
+    /// once.
+    pub(super) fn log(
         &mut self,
-        ctx: &Ctx<'_>,
+        ctx: &mut Ctx<'_>,
         stream: StreamId,
         bound: u64,
+        job: Option<JobId>,
+        rest: VecDeque<(StreamId, u64)>,
     ) -> anyhow::Result<()> {
-        self.report.streams += 1;
-        let ranges: Vec<(u64, u64)> = ctx
-            .remote
-            .list(&format!("logs/{stream}"))?
-            .iter()
-            .filter_map(|entry| segment_range(&entry.key))
-            .collect();
-        for (first, last) in gaps(ranges, bound) {
-            self.report
-                .gaps
-                .push(format!("stream {stream}: sequences {first} to {last}"));
-        }
-        Ok(())
+        let label = label(stream);
+        let now = ctx.clock.now_ms();
+        let listed = match job {
+            None => start(ctx, stream, &label, now).map(Listed::Waiting),
+            Some(job) => self.read(ctx, stream, bound, job, &label),
+        };
+        let (job, result) = match listed {
+            Ok(Listed::Read) => {
+                self.stage = Stage::Streams(rest);
+                return Ok(());
+            }
+            Ok(Listed::Waiting(job)) => (job, Ok(())),
+            Err(error) => {
+                ctx.transfers.failed([label.as_str()], now);
+                (None, Err(error))
+            }
+        };
+        self.stage = Stage::Log {
+            stream,
+            bound,
+            job,
+            rest,
+        };
+        result
     }
+
+    /// Polls the listing of `stream`'s log, and once it is done reads its
+    /// names through a [`Coverage`] and reports the gaps up to `bound`.
+    fn read(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        stream: StreamId,
+        bound: u64,
+        job: JobId,
+        label: &str,
+    ) -> anyhow::Result<Listed> {
+        match ctx.transfers.poll(ctx.remote, job) {
+            Poll::Running => Ok(Listed::Waiting(Some(job))),
+            Poll::Lost => Ok(Listed::Waiting(None)),
+            Poll::Failed(error) => Err(error),
+            Poll::Done => {
+                let mut coverage = Coverage::new(bound);
+                ctx.remote
+                    .listed_names(job, &mut |name| coverage.offer(name))
+                    .with_context(|| format!("reading {label}"))?;
+                ctx.transfers.succeeded([label]);
+                self.report.streams += 1;
+                for (first, last) in coverage.gaps() {
+                    self.report
+                        .gaps
+                        .push(format!("stream {stream}: sequences {first} to {last}"));
+                }
+                Ok(Listed::Read)
+            }
+        }
+    }
+}
+
+/// The label of the listing of `stream`'s log, as transfers show it.
+fn label(stream: StreamId) -> String {
+    format!("the repair listing of logs/{stream}/")
+}
+
+/// Queues for the listing slot and starts the listing of `stream`'s log when
+/// its turn comes. `None` while it waits.
+fn start(
+    ctx: &mut Ctx<'_>,
+    stream: StreamId,
+    label: &str,
+    now_ms: i64,
+) -> anyhow::Result<Option<JobId>> {
+    ctx.transfers.queue(Slot::Listing, label);
+    if !ctx.transfers.turn(Slot::Listing, label, now_ms) {
+        return Ok(None);
+    }
+    let prefix = format!("logs/{stream}");
+    ctx.transfers.start(
+        ctx.remote,
+        Slot::Listing,
+        label.to_owned(),
+        None,
+        |remote| remote.start_list_names(&prefix),
+    )
 }
 
 /// Lists `heads/`: every stream, with the last sequence this Mac knows of
@@ -53,56 +142,4 @@ pub(super) fn streams(ctx: &Ctx<'_>) -> anyhow::Result<VecDeque<(StreamId, u64)>
         out.push_back((stream, bound));
     }
     Ok(out)
-}
-
-/// `(first, last)` of a segment key, `logs/<stream>/<first>-<last>.<hex>.jsonl`.
-fn segment_range(key: &str) -> Option<(u64, u64)> {
-    let name = key.rsplit('/').next()?;
-    let (range, _) = name.split_once('.')?;
-    let (first, last) = range.split_once('-')?;
-    Some((first.parse().ok()?, last.parse().ok()?))
-}
-
-/// The sequences from 1 to `bound` that no range covers, as ranges.
-pub(super) fn gaps(mut ranges: Vec<(u64, u64)>, bound: u64) -> Vec<(u64, u64)> {
-    ranges.sort_unstable();
-    let mut out = Vec::new();
-    let mut next = 1;
-    for (first, last) in ranges {
-        if next > bound {
-            break;
-        }
-        if first > next {
-            out.push((next, (first - 1).min(bound)));
-        }
-        next = next.max(last.saturating_add(1));
-    }
-    if next <= bound {
-        out.push((next, bound));
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gaps_name_every_uncovered_sequence_up_to_the_bound() {
-        assert_eq!(gaps(vec![(1, 3), (4, 9)], 9), vec![]);
-        assert_eq!(gaps(vec![(4, 9), (1, 2)], 9), vec![(3, 3)]);
-        assert_eq!(gaps(vec![(1, 2)], 5), vec![(3, 5)]);
-        assert_eq!(gaps(vec![(3, 4), (8, 9)], 6), vec![(1, 2), (5, 6)]);
-        assert_eq!(gaps(Vec::new(), 0), vec![]);
-        assert_eq!(gaps(vec![(1, 2)], 0), vec![], "nothing known, nothing owed");
-    }
-
-    #[test]
-    fn a_segment_key_names_its_range() {
-        assert_eq!(
-            segment_range("logs/s/0000000000000040-0000000000000042.5891b5b522d5df08.jsonl"),
-            Some((40, 42))
-        );
-        assert_eq!(segment_range("logs/s/stray.txt"), None);
-    }
 }

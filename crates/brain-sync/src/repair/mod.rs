@@ -5,9 +5,12 @@
 //! as a state machine the engine pumps once per step. Each pump makes at
 //! most one direct remote call, so the runner loop never stalls on it:
 //!
-//! 1. For each stream under `heads/`: list `logs/<stream>` and check that its
-//!    segments cover sequences 1 to the last one this Mac knows (the cursor
-//!    for another stream, the last durable segment for its own).
+//! 1. For each stream under `heads/`: list `logs/<stream>` with a job in the
+//!    listing slot when its turn comes (M7.6 B11), read the names through
+//!    `Coverage`, and check that its segments cover sequences 1 to the last
+//!    one this Mac knows (the cursor for another stream, the last durable
+//!    segment for its own). A listing that fails is the step's error once and
+//!    runs again after the retry delay.
 //! 2. Compare this stream's head with `own_segments`, and write it again when
 //!    it is missing or behind.
 //! 3. For each current winner with a blob value: check its object exists,
@@ -54,7 +57,15 @@ type Wanted = (Digest, u64, String);
 
 enum Stage {
     Heads,
+    /// The streams whose logs are still to be checked, each with its bound.
     Streams(VecDeque<(StreamId, u64)>),
+    /// One stream's log, listed by a job in the listing slot (M7.6 B11).
+    Log {
+        stream: StreamId,
+        bound: u64,
+        job: Option<JobId>,
+        rest: VecDeque<(StreamId, u64)>,
+    },
     OwnHead,
     Fetching(JobId),
     Rewrite,
@@ -95,14 +106,22 @@ impl Repair {
         let stage = std::mem::replace(&mut self.stage, Stage::Heads);
         self.stage = match stage {
             Stage::Heads => Stage::Streams(streams(ctx)?),
-            Stage::Streams(mut streams) => match streams.pop_front() {
+            Stage::Streams(mut rest) => match rest.pop_front() {
                 Some((stream, bound)) => {
-                    self.stage = Stage::Streams(streams);
-                    self.check_stream(ctx, stream, bound)?;
+                    self.log(ctx, stream, bound, None, rest)?;
                     return Ok(None);
                 }
                 None => Stage::OwnHead,
             },
+            Stage::Log {
+                stream,
+                bound,
+                job,
+                rest,
+            } => {
+                self.log(ctx, stream, bound, job, rest)?;
+                return Ok(None);
+            }
             Stage::OwnHead => own_head(ctx)?,
             Stage::Fetching(job) => match ctx.transfers.poll(ctx.remote, job) {
                 Poll::Running => Stage::Fetching(job),

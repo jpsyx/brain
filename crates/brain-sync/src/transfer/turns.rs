@@ -34,8 +34,6 @@ impl Turns {
 impl Transfers {
     /// Waits for a turn at `slot` under `label`. Asking again keeps the
     /// place; ask on every step the slot is still wanted.
-    // used from M7.6 Task 10
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn queue(&mut self, slot: Slot, label: &str) {
         let waiters = self.turns.waiting.entry(slot).or_default();
         match waiters.iter_mut().find(|(waiting, _)| waiting == label) {
@@ -46,8 +44,6 @@ impl Transfers {
 
     /// True when `slot` is free and `label` is the first waiter whose retry
     /// delay has passed: a waiter in its delay does not block those behind it.
-    // used from M7.6 Task 10
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn turn(&self, slot: Slot, label: &str, now_ms: i64) -> bool {
         self.free(slot)
             && self
@@ -63,7 +59,7 @@ impl Transfers {
     }
 
     /// Leaves the queue, for a waiter that no longer wants the slot.
-    // used from M7.6 Task 10
+    // used from M7.6 Task 11 (a dropped catch-up); repair never leaves early
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn leave(&mut self, slot: Slot, label: &str) {
         self.turns.leave(slot, label);

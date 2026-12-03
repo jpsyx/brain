@@ -2208,12 +2208,16 @@ global root lookup.
   it. Code: `crates/brain-sync/src/remote/daemon/`.
 - **Transfers are jobs; listings are calls.** Every upload and download is a
   daemon job. Starting it never waits, and the runner polls the job. `list`,
-  `stat` and `delete` are direct calls with a 30 s timeout.
+  `stat` and `delete` are direct calls with a 30 s timeout. A stream's log
+  grows with history, so it is listed by a job instead, by a catch-up and by
+  repair.
 - **Brain drives the daemon, and commands never do.** `brain sync` submits
   `Sync` (`--push` submits `Publish`, `--pull` submits `Discover`) and follows
   the request. `brain sync repair` submits `Repair`, which reconciles and then
-  checks the remote with one direct call per step: each stream's `logs/`, this
-  Mac's head, and one `objects/<aa>` listing per prefix. It uploads again a
+  checks the remote: each stream's `logs/` through a background listing job
+  that shows as a transfer and has no timeout on a long history, then this
+  Mac's head and one `objects/<aa>` listing per prefix, with at most one
+  direct call per step. It uploads again a
   missing object whose bytes this Mac still has. `brain check` opens the ledger
   read-only and walks the root with `lstat`, with no rclone call. Code:
   `src/sync/v2/command/`.

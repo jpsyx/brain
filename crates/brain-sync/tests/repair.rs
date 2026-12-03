@@ -5,8 +5,8 @@
 mod support;
 
 use brain_sync::testing::MemoryRemote;
-use brain_sync::{Engine, Work};
-use support::replica::LIVENESS;
+use brain_sync::{Engine, StreamId, Work};
+use support::replica::{LIVENESS, wait_until};
 use support::runner::{Space, object_key};
 
 fn settle(engine: &mut Engine) -> brain_sync::StepReport {
@@ -76,4 +76,91 @@ fn a_missing_own_head_is_written_again() {
 
     assert!(report.head_rewritten);
     assert!(remote.object(&head).is_some());
+}
+
+/// A reader that has read three segments of a writer, then lost the
+/// writer's second one from the remote.
+fn a_gap(remote: &MemoryRemote) -> (Space, Space, Engine, StreamId) {
+    let writer = Space::new();
+    let mut a = writer.engine(remote);
+    for name in ["a", "b", "c"] {
+        writer.write(&format!("{name}.md"), &format!("{name}\n"));
+        settle(&mut a);
+    }
+    let stream = a.ledger().stream();
+    let reader = Space::new();
+    let mut b = reader.engine(remote);
+    settle(&mut b);
+    let mut segments: Vec<String> = remote
+        .keys()
+        .into_iter()
+        .filter(|key| key.starts_with(&format!("logs/{stream}/")))
+        .collect();
+    segments.sort();
+    remote.remove(&segments[1]);
+    (writer, reader, b, stream)
+}
+
+#[test]
+fn a_held_repair_listing_never_holds_a_step() {
+    let remote = MemoryRemote::new();
+    let (_writer, reader, mut b, stream) = a_gap(&remote);
+    remote.hold("list:");
+    b.request_repair();
+    let label = format!("the repair listing of logs/{stream}/");
+    wait_until(|| {
+        let report = b.step(&Work::all()).expect("a step");
+        assert!(
+            report.repaired.is_none(),
+            "the report waits for the listing"
+        );
+        report
+            .transfers
+            .iter()
+            .any(|transfer| transfer.label == label)
+    });
+
+    reader.write("x.md", "x\n");
+    wait_until(|| {
+        let report = b.step(&Work::all()).expect("a step");
+        assert!(
+            report.repaired.is_none(),
+            "the report waits for the listing"
+        );
+        remote.object(&object_key("x\n")).is_some()
+    });
+
+    remote.release("list:");
+    let report = settle(&mut b).repaired.expect("a repair report");
+    assert_eq!(
+        report.gaps,
+        vec![format!("stream {stream}: sequences 2 to 2")]
+    );
+}
+
+#[test]
+fn a_failed_repair_listing_is_reported_and_tried_again() {
+    let remote = MemoryRemote::new();
+    let (_writer, _reader, mut b, stream) = a_gap(&remote);
+    remote.fail_jobs("list:", 1);
+    b.request_repair();
+    let quiet = Work {
+        discover: false,
+        ..Work::all()
+    };
+    let mut errors = Vec::new();
+    let mut repaired = None;
+    wait_until(|| {
+        match b.step(&quiet) {
+            Ok(report) => repaired = report.repaired.or_else(|| repaired.take()),
+            Err(error) => errors.push(format!("{error:#}")),
+        }
+        repaired.is_some()
+    });
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains(&format!("logs/{stream}/")), "{errors:?}");
+    assert_eq!(
+        repaired.expect("a report").gaps,
+        vec![format!("stream {stream}: sequences 2 to 2")]
+    );
 }
