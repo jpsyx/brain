@@ -1817,12 +1817,15 @@ workspace's `sync` block at most every 500 ms
 when its modification time, size or inode changed) and moves to what
 `engine_active` and `Protocol::of` now say, through the same planner as at
 launch (`tui/sync_engine/mode.rs`). A registry that cannot be read is no
-answer. Leaving the engine drops the frontend lease and enqueues one `Stop`
-naming the runner (`client::ask_stop`), never waiting; a move to protocol 1
-then drains: the legacy services start on the first status poll that shows
-no runner, and a status that cannot be read keeps the drain waiting.
-Section 7 of the cut-over runbook still asks to quit Brain before a pin; an
-open TUI is now safe either way.
+answer. Leaving an engine drains it, both ways, so the two never sync the
+tree at once. Leaving the engine drops the frontend lease and enqueues one
+`Stop` naming the runner (`client::ask_stop`), never waiting; the next mode,
+the engine again included, starts on the first status poll that shows no
+runner, and a status that cannot be read keeps the drain waiting. Leaving
+the legacy engine stops its watcher and puller; the runner starts (the
+lease and one `Discover`) on the first poll that finds no live legacy sync
+(`current.json` with a live owner). Section 7 of the cut-over runbook still
+asks to quit Brain before a pin or an unpin; an open TUI is safe either way.
 
 `<state_dir>/legacy-manifest.json` is the copy the raising Mac keeps of the
 manifest as it was before its most recent raise (M6.2, M7.6 B3); `down` uses

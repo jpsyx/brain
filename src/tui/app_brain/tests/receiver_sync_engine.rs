@@ -7,14 +7,16 @@
 use brain_sync::client::{Phase, RequestArgs, RequestKind};
 
 use super::receiver_durable_answer_cleanup::{answer_fixture, job_state};
-use super::receiver_durable_support::{accept_email_job, publish_valid_completion};
+use super::receiver_durable_support::publish_valid_completion;
 use super::receiver_sync::{TestReceiverSyncRuntime, configure_receiver_sync};
-use super::sync_engine::{FakeEngine, FakeModeSource, idle_status, v2_app};
-use super::sync_mode::poll;
+use super::sync_support::{
+    FakeEngine, FakeModeSource, accept, following_app, idle_status, launched, poll,
+    running_status, v2_app,
+};
 use super::*;
-use crate::tui::sync_engine::{Routing, SyncMode};
+use crate::tui::sync_engine::{Outgoing, Routing, SyncMode};
 
-use crate::state::{ReceiverAcceptance, ReceiverJobState};
+use crate::state::ReceiverJobState;
 
 const TICK: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -34,23 +36,6 @@ fn checked_at(last_check_ms: i64) -> brain_sync::client::Status {
     let mut status = idle_status();
     status.last_check_ms = Some(last_check_ms);
     status
-}
-
-/// One accepted job and a recording transport for its launch.
-pub(super) fn accept(app: &mut App, prompt: &str) -> (Db, ReceiverAcceptance, TransportRecording) {
-    let db = Db::open(app.context.workspace()).expect("state DB");
-    let accepted = accept_email_job(app, &db, prompt, 100);
-    let transport = TransportRecording::default();
-    app.brain.replace_receiver_transport(transport.transport());
-    (db, accepted, transport)
-}
-
-pub(super) fn launched(app: &App) -> Vec<crate::state::ReceiverJobId> {
-    app.brain
-        .receiver_run_observations()
-        .iter()
-        .map(|observation| observation.job_id)
-        .collect()
 }
 
 #[test]
@@ -196,10 +181,12 @@ fn a_legacy_workspace_keeps_the_old_gate() {
     assert!(engine.kinds().is_empty(), "nothing asks the v2 engine");
 }
 
-/// A job waiting on the legacy gate when protocol 2 arrives takes the
-/// engine's check instead, with no error flash (M7.6 B2).
+/// A job waiting on the legacy gate when protocol 2 arrives starts at once
+/// on local state while the legacy sync finishes, with no error flash and no
+/// second legacy pull; the engine starts once that sync is gone (M7.6 B2,
+/// review I2).
 #[test]
-fn a_legacy_wait_moves_to_the_engine_when_protocol_2_arrives() {
+fn a_legacy_wait_starts_on_local_state_when_protocol_2_arrives() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let (mut app, engine) = v2_app(&temporary);
     app.receiver.record_intent(true);
@@ -216,19 +203,21 @@ fn a_legacy_wait_moves_to_the_engine_when_protocol_2_arrives() {
     app.tick_receiver();
     assert!(app.receiver.sync_gate_is_armed(), "the legacy gate waits for its pull");
     assert_eq!(clock.launches(), [crate::sync::args::Direction::Pull]);
+    clock.set_live(Some("pull"));
 
     source.answer(SyncMode::Engine);
     poll(&mut app, &clock);
     clock.advance(TICK);
     app.tick_receiver();
-    engine.set_status(checked_at(2_000));
-    clock.advance(TICK);
-    app.tick_receiver();
 
     assert_eq!(launched(&app), [accepted.job_id()]);
-    assert_eq!(engine.kinds(), [RequestKind::Discover, RequestKind::Discover]);
+    assert!(engine.kinds().is_empty(), "no runner beside the legacy pull");
     assert_eq!(clock.launches().len(), 1, "no second legacy pull");
     assert!(app.status.flash().is_none());
+
+    clock.set_live(None);
+    poll(&mut app, &clock);
+    assert_eq!(engine.kinds(), [RequestKind::Discover], "the engine starts after it");
 }
 
 /// While the runner drains, a claimed run starts at once on local state:
@@ -237,12 +226,12 @@ fn a_legacy_wait_moves_to_the_engine_when_protocol_2_arrives() {
 #[test]
 fn a_claimed_run_starts_at_once_while_the_runner_drains() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let (mut app, engine, source, clock) = super::sync_engine::following_app(&temporary);
+    let (mut app, engine, source, clock) = following_app(&temporary);
     app.receiver.record_intent(true);
     configure_receiver_sync(&app);
     source.answer(SyncMode::Engine);
     app.start_sync_routing();
-    engine.set_status(super::sync_engine::running_status());
+    engine.set_status(running_status());
     source.answer(SyncMode::Legacy);
     poll(&mut app, &clock);
     let (_db, accepted, _transport) = accept(&mut app, "start without waiting");
@@ -260,7 +249,7 @@ fn a_claimed_run_starts_at_once_while_the_runner_drains() {
 #[test]
 fn a_claimed_run_starts_on_local_state_when_sync_is_switched_off() {
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let (mut app, engine, source, clock) = super::sync_engine::following_app(&temporary);
+    let (mut app, engine, source, clock) = following_app(&temporary);
     app.receiver.record_intent(true);
     source.answer(SyncMode::Engine);
     app.start_sync_routing();
@@ -278,24 +267,33 @@ fn a_claimed_run_starts_on_local_state_when_sync_is_switched_off() {
     assert!(app.status.flash().is_none());
 }
 
-/// While the runner drains, a finished answer starts no legacy push beside
-/// it; the drain's own pull carries the answer's files (deviation D12).
+/// While either engine drains, a finished answer starts no sync beside it:
+/// no legacy push and no publish request, which would start a runner. The
+/// next engine's first pass carries the answer's files (deviation D12).
 #[test]
-fn cleanup_starts_no_sync_while_the_runner_drains() {
-    let (_temporary, mut app, _db, _first, _second, _transport) = answer_fixture();
-    configure_receiver_sync(&app);
-    let clock = TestReceiverSyncRuntime::new();
-    app.services
-        .replace_receiver_sync_runtime(Box::new(clock.clone()));
-    app.services
-        .set_sync_routing(Routing::Draining { then: SyncMode::Legacy });
-    publish_valid_completion(&app, "answer while draining");
+fn cleanup_starts_no_sync_while_an_engine_drains() {
+    for (outgoing, then) in [
+        (Outgoing::Engine, SyncMode::Legacy),
+        (Outgoing::Legacy, SyncMode::Engine),
+    ] {
+        let (_temporary, mut app, _db, _first, _second, _transport) = answer_fixture();
+        configure_receiver_sync(&app);
+        let clock = TestReceiverSyncRuntime::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let engine = FakeEngine::default();
+        app.services.replace_sync_engine(Box::new(engine.clone()));
+        app.services
+            .set_sync_routing(Routing::Draining { outgoing, then });
+        publish_valid_completion(&app, "answer while draining");
 
-    app.tick_receiver();
+        app.tick_receiver();
 
-    assert!(
-        !clock.launches().contains(&crate::sync::args::Direction::Push),
-        "{:?}",
-        clock.launches()
-    );
+        assert!(
+            !clock.launches().contains(&crate::sync::args::Direction::Push),
+            "{outgoing:?}: {:?}",
+            clock.launches()
+        );
+        assert!(engine.kinds().is_empty(), "{outgoing:?}: {:?}", engine.kinds());
+    }
 }

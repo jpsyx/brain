@@ -2277,14 +2277,16 @@ A failed pass backs off, 5 s doubling to 300 s, and the requests on it wait for
 the next pass. Requests are durable rows in the ledger, so a request made while
 a runner is down is served by the next runner that starts.
 
-**A binding change while a shell is open (M7.6 B2).** A receiver message
-waiting on the legacy freshness pull when the workspace moves to protocol 2
-has that wait dropped; its next freshness tick asks the runner for one check
-and starts within 3 s, with no error flash. When sync is switched off
-instead, the wait is dropped and the message starts on local state. While
-the runner drains after a pin to protocol 1, a claimed message starts at once
-on local state, and an answer's files wait for the legacy services' first
-pull.
+**A binding change while a shell is open (M7.6 B2).** Leaving an engine
+drains it before the next one starts. A receiver message waiting on the
+legacy freshness pull when the workspace moves to protocol 2 or is switched
+off has that wait dropped and starts on local state at its next tick, with
+no error flash; the runner starts once no legacy sync is still running.
+While the runner drains after a pin to protocol 1 or a switch-off, a claimed
+message also starts at once on local state. An answer finished during a
+drain starts no sync; its files go up with the next engine's first sync
+(the legacy services' first pull, or the runner's startup reconcile). Every
+engine start drops a legacy receiver gate, whatever armed it.
 
 **Starting and coalescing.** `client::submit` writes the request row, then
 starts a detached `brain sync __runner` process when no runner is alive. It

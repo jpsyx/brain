@@ -46,6 +46,8 @@ pub(super) struct Facts<'a> {
     /// The saved copy as JSON and as its bytes, already checked to be a
     /// valid manifest of `id`.
     pub(super) saved: Option<(&'a Value, &'a [u8])>,
+    /// The saved copy is the one kept in `state`: the store holds none.
+    pub(super) saved_kept: bool,
 }
 
 /// The decision for `facts`. `set_up_by_new_engine` lists the bucket, and
@@ -63,10 +65,7 @@ pub(super) fn decide(
         return Ok(Decision::Nothing);
     };
     let Some((minimum, minimum_text)) = minimum_of(current) else {
-        let v2_path = facts.v2_path;
-        return Ok(Decision::Refuse(format!(
-            "{name}: the remote workspace manifest has no readable minimum Brain version; to put the legacy one back, copy {v2_path}/{LEGACY_MANIFEST} over {WORKSPACE_MANIFEST} in the workspace's remote, then run the downgrade again"
-        )));
+        return Ok(Decision::Refuse(unreadable_minimum(facts)));
     };
     if minimum < SYNC_ENGINE {
         return Ok(Decision::Nothing);
@@ -133,7 +132,35 @@ fn rewrite(target: &Value, id: WorkspaceId) -> std::result::Result<Vec<u8>, Stri
 
 fn no_saved_copy(name: &str, state: &Path) -> String {
     format!(
-        "{name}: the remote workspace manifest requires the new sync engine's Brain, and there is no saved copy of the legacy one to put back (neither {LEGACY_MANIFEST} in the sync store nor in {}). The Mac that built the store keeps it as sync-v2/{LEGACY_MANIFEST} in that workspace's cache directory; copy it into the sync store as {LEGACY_MANIFEST}",
+        "{name}: the remote workspace manifest requires the new sync engine's Brain, and {}; copy it into the sync store as {LEGACY_MANIFEST}",
+        no_copy_here(state)
+    )
+}
+
+/// The refusal for a manifest whose minimum cannot be read, naming the
+/// copy that exists: the store's, the one kept in the state directory, or
+/// the one the Mac that built the store keeps.
+fn unreadable_minimum(facts: &Facts<'_>) -> String {
+    let name = facts.name;
+    let lead = format!("{name}: the remote workspace manifest has no readable minimum Brain version");
+    let copy = match (facts.saved, facts.saved_kept) {
+        (None, _) => {
+            return format!(
+                "{lead}, and {}; copy it over {WORKSPACE_MANIFEST} in the workspace's remote, then run the downgrade again",
+                no_copy_here(facts.state)
+            );
+        }
+        (Some(_), false) => format!("{}/{LEGACY_MANIFEST}", facts.v2_path),
+        (Some(_), true) => facts.state.join(LEGACY_MANIFEST).display().to_string(),
+    };
+    format!(
+        "{lead}; to put the legacy one back, copy {copy} over {WORKSPACE_MANIFEST} in the workspace's remote, then run the downgrade again"
+    )
+}
+
+fn no_copy_here(state: &Path) -> String {
+    format!(
+        "there is no saved copy of the legacy one to put back (neither {LEGACY_MANIFEST} in the sync store nor in {}). The Mac that built the store keeps it as sync-v2/{LEGACY_MANIFEST} in that workspace's cache directory",
         state.display()
     )
 }
@@ -176,6 +203,7 @@ mod tests {
             v2_path: "brain-sync-v2",
             current,
             saved: saved.zip(saved_bytes.as_deref()),
+            saved_kept: false,
         };
         decide(&facts, || Ok(new_engine_only)).expect("a decision")
     }
@@ -241,6 +269,7 @@ mod tests {
             v2_path: "brain-sync-v2",
             current: Some(&current),
             saved: Some((&saved, &saved_bytes)),
+            saved_kept: false,
         };
 
         let decision =
@@ -321,5 +350,39 @@ mod tests {
                 "names the remedy: {text}"
             );
         }
+    }
+
+    /// The remedy names the copy that exists: the kept one in the state
+    /// directory when the store has none, and no copy when there is none.
+    #[test]
+    fn decide_an_unreadable_minimum_names_the_copy_that_exists() {
+        let current = json!({"schema_version": 1});
+        let saved = manifest("0.108.3", INGRESS);
+        let saved_bytes = pretty(&saved);
+        let mut facts = Facts {
+            name: "family",
+            id: WorkspaceId::parse(ID).expect("a UUID"),
+            state: Path::new("/cache/sync-v2"),
+            v2_path: "brain-sync-v2",
+            current: Some(&current),
+            saved: Some((&saved, &saved_bytes)),
+            saved_kept: true,
+        };
+
+        let kept = refusal(decide(&facts, || Ok(false)).expect("a decision"));
+        assert!(
+            kept.contains("copy /cache/sync-v2/legacy-manifest.json over .config/workspace.json"),
+            "names the kept copy: {kept}"
+        );
+
+        facts.saved = None;
+        facts.saved_kept = false;
+        let none = refusal(decide(&facts, || Ok(false)).expect("a decision"));
+        assert!(none.contains("no readable minimum Brain version"), "{none}");
+        assert!(none.contains("no saved copy"), "{none}");
+        assert!(
+            !none.contains("copy brain-sync-v2/legacy-manifest.json over"),
+            "names no copy that does not exist: {none}"
+        );
     }
 }

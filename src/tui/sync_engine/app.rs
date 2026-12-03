@@ -26,9 +26,13 @@ impl App {
 
     /// Routes sync to the engine: hold the runner open and ask for one
     /// remote check. Starts no legacy watcher, puller or pull, and arms
-    /// nothing.
+    /// nothing; a legacy receiver gate, whatever armed it, is dropped, so a
+    /// claimed job takes the engine's check at its next tick.
     pub(crate) fn engage_sync_engine(&mut self) {
         self.services.bind_sync_engine();
+        if self.receiver.disarm_sync_gate() {
+            crate::logging::log("receiver freshness: the legacy wait moves to the new engine");
+        }
         let workspace = std::sync::Arc::clone(&self.context.command().workspace);
         if let Err(error) = self.services.hold_sync_lease(&workspace) {
             crate::logging::log(format!("sync v2: frontend lease failed: {error:#}"));

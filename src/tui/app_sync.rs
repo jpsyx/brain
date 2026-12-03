@@ -7,9 +7,6 @@ use crate::tui::App;
 use crate::tui::modal_state::FlashKind;
 use crate::tui::receiver::ReceiverEffectOutcome;
 
-/// The footer and the "Sync brain now" flash while the runner drains.
-pub(crate) const DRAINING: &str = "waiting for the new engine's runner to stop";
-
 pub(crate) trait ReceiverSyncRuntime: Send {
     fn monotonic_now(&self) -> std::time::Instant;
     fn utc_now(&self) -> chrono::DateTime<chrono::Utc>;
@@ -83,8 +80,9 @@ impl ReceiverSyncRuntime for SystemReceiverSyncRuntime {
 impl App {
     pub(crate) fn tick_sync_status(&mut self) {
         self.follow_sync_mode();
-        if self.services.sync_draining() {
-            self.status.set_sync_status(Some(format!("↻ {DRAINING}")));
+        if let Some(outgoing) = self.services.sync_drain() {
+            self.status
+                .set_sync_status(Some(format!("↻ {}", outgoing.notice())));
             return;
         }
         if self.services.sync_engine_bound() {
@@ -129,16 +127,17 @@ impl App {
     }
 
     /// Freshness for claimed run `job`: the v2 request-and-wait-three-seconds
-    /// effect on a v2 workspace, the legacy gate otherwise. While the runner
-    /// drains, none: a legacy pull must not start while it can still write
-    /// the tree, and the engine is no longer asked.
+    /// effect on a v2 workspace, the legacy gate otherwise. While an engine
+    /// drains, none: neither engine may start while the other can still
+    /// write the tree.
     pub(crate) fn execute_receiver_freshness_effect(
         &mut self,
         job: crate::state::ReceiverJobId,
     ) -> ReceiverEffectOutcome {
-        if self.services.sync_draining() {
+        if let Some(outgoing) = self.services.sync_drain() {
             crate::logging::log(format!(
-                "receiver freshness job={job}: the new engine's runner is stopping; starting on local state"
+                "receiver freshness job={job}: {}; starting on local state",
+                outgoing.notice()
             ));
             return ReceiverEffectOutcome::Completed;
         }

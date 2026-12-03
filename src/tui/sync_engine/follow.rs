@@ -2,7 +2,7 @@
 //! changes. Legacy services are left as a request the runtime applies,
 //! since the runtime owns their handles.
 
-use super::mode::{Change, LegacyRequest, Routing, SyncMode, plan};
+use super::mode::{Change, LegacyRequest, Outgoing, Routing, SyncMode, plan};
 use crate::tui::App;
 use crate::tui::runtime::builder::startup_sync_plan;
 use crate::tui::state::TriageGateBasis;
@@ -30,8 +30,8 @@ impl App {
 
     /// One look at the binding, at most every `STATUS_POLL`, and the
     /// planner's changes when it moved (M7.6 B2). A drain looks again at
-    /// every check even when the binding did not move, to see whether the
-    /// runner is gone.
+    /// every check even when the binding did not move, to see whether its
+    /// outgoing engine is gone.
     pub(crate) fn follow_sync_mode(&mut self) {
         let now = self.services.monotonic_now();
         if !self.services.sync_mode_check_due(now) {
@@ -39,7 +39,7 @@ impl App {
         }
         self.services.schedule_sync_mode_check(now + super::STATUS_POLL);
         let draining_to = match self.services.sync_routing() {
-            Routing::Draining { then } => Some(then),
+            Routing::Draining { then, .. } => Some(then),
             Routing::Steady(_) => None,
         };
         let answer = self.services.read_sync_mode(self.context.command());
@@ -50,12 +50,19 @@ impl App {
     }
 
     /// Routes sync to `to` and applies what the planner says it takes. From
-    /// a drain it first reads the status once, so no caller can start the
-    /// legacy services while the runner lives.
+    /// a drain it first makes one read-only check of the outgoing engine, so
+    /// no caller can start an engine while the other still syncs the tree.
     pub(crate) fn route_sync_to(&mut self, to: SyncMode, startup: bool) {
         let from = self.services.sync_routing();
-        let runner_alive = matches!(from, Routing::Draining { .. }) && self.sync_runner_alive();
-        let (next, changes) = plan(from, to, runner_alive, startup);
+        let outgoing_alive = match from {
+            Routing::Draining { outgoing: Outgoing::Engine, .. } => self.sync_runner_alive(),
+            Routing::Draining { outgoing: Outgoing::Legacy, .. } => self
+                .services
+                .live_sync_state(self.context.workspace().paths())
+                .is_some(),
+            Routing::Steady(_) => false,
+        };
+        let (next, changes) = plan(from, to, outgoing_alive, startup);
         if next != from || !changes.is_empty() {
             crate::logging::log(format!("sync routing {from:?} -> {next:?}: {changes:?}"));
         }
@@ -90,13 +97,6 @@ impl App {
                     self.status.set_sync_warning(None);
                 }
                 Change::AskRunnerToStop => self.ask_sync_runner_to_stop(),
-                Change::RouteReceiverToEngine => {
-                    if self.receiver.disarm_sync_gate() {
-                        crate::logging::log(
-                            "receiver freshness: the legacy wait moves to the new engine",
-                        );
-                    }
-                }
                 Change::ReleaseReceiverWait => {
                     self.receiver.disarm_sync_gate();
                     self.receiver.clear_engine_freshness_request();

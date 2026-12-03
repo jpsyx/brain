@@ -53,6 +53,16 @@ impl TestReceiverSyncRuntime {
             .collect()
     }
 
+    /// A legacy sync in `direction` is live from now on; `None` ends it.
+    pub(super) fn set_live(&self, direction: Option<&str>) {
+        self.state.lock().unwrap().live =
+            direction.map(|direction| crate::sync::current::CurrentState {
+                pid: std::process::id(),
+                direction: direction.to_owned(),
+                started_at: "2026-08-05T12:00:00Z".to_owned(),
+            });
+    }
+
     pub(super) fn finish_pull(&self) {
         let mut state = self.state.lock().unwrap();
         state.journal_id = Some(state.journal_id.unwrap_or_default() + 1);

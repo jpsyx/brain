@@ -44,6 +44,7 @@ impl TuiRuntime {
         if let Some(request) = self.app.take_legacy_request() {
             self.legacy.apply(request, self.app.context.command());
         }
+        self.legacy.settle();
     }
 
     pub(super) fn draw(&mut self) -> Result<()> {

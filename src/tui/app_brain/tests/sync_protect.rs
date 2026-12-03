@@ -2,7 +2,7 @@
 //! with the fake engine of `sync_engine`: each acts on a brain-directory
 //! file, asks for one when none is selected, and needs a v2 workspace.
 
-use super::sync_engine::v2_app;
+use super::sync_support::v2_app;
 use super::*;
 use crate::open_target::EditProtection;
 use crate::tui::modal_state::FlashKind;

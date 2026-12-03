@@ -4,7 +4,7 @@
 
 use brain_sync::client::{RequestArgs, RequestKind, RequestOutcome};
 
-use super::sync_engine::{idle_status, tick, v2_app};
+use super::sync_support::{idle_status, tick, v2_app};
 use super::*;
 use crate::sync::v2::command::conflicts::fixture::field;
 use crate::tui::action::GlobalAction;

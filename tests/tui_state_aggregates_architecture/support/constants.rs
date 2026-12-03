@@ -173,14 +173,18 @@ pub(crate) const SERVICE_FIELDS: &[&str] = &[
     "receiver_recovery_commit_visible_error",
 ];
 
-/// The v2 engine, whether startup bound it, and the TUI's lease on it share one
-/// owner, so a lease can never outlive or bypass the engine it was taken from.
-/// The same owner remembers what restarting a dead runner needs: the task
-/// tables' stamp, an edit no runner has seen, and when it last asked.
+/// The v2 engine, where the TUI routes sync, and the TUI's lease on it share
+/// one owner, so a lease can never outlive or bypass the engine it was taken
+/// from. The same owner holds the legacy request the runtime has not applied,
+/// the binding source and when it may be read again (M7.6 B2), and what
+/// restarting a dead runner needs: the task tables' stamp, an edit no runner
+/// has seen, and when it last asked.
 pub(crate) const SYNC_ENGINE_FIELDS: &[&str] = &[
     "engine",
     "routing",
     "legacy_request",
+    "mode_source",
+    "mode_check_at",
     "lease",
     "tables",
     "edited",

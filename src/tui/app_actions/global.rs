@@ -123,9 +123,9 @@ impl App {
     }
 
     fn run_sync_now(&mut self) {
-        if self.services.sync_draining() {
+        if let Some(outgoing) = self.services.sync_drain() {
             self.status
-                .set_flash(FlashKind::Info(crate::tui::app_sync::DRAINING.to_owned()));
+                .set_flash(FlashKind::Info(outgoing.notice().to_owned()));
             return;
         }
         if self.services.sync_engine_bound() {

@@ -7,7 +7,7 @@ use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, Requ
 
 use super::AppServices;
 use crate::tui::sync_engine::{
-    LegacyRequest, RegistrySyncModeSource, Routing, SyncEngine, SyncHold, SyncMode,
+    LegacyRequest, Outgoing, RegistrySyncModeSource, Routing, SyncEngine, SyncHold, SyncMode,
     SyncModeSource, SystemSyncEngine,
 };
 use crate::workspace::{CommandContext, WorkspaceContext};
@@ -59,10 +59,14 @@ impl AppServices {
         matches!(self.sync_engine.routing, Routing::Steady(SyncMode::Engine))
     }
 
-    /// True while the runner drains before the legacy services start.
+    /// The engine a drain waits on, while one does: nothing starts or
+    /// syncs meanwhile.
     #[must_use]
-    pub(crate) const fn sync_draining(&self) -> bool {
-        matches!(self.sync_engine.routing, Routing::Draining { .. })
+    pub(crate) const fn sync_drain(&self) -> Option<Outgoing> {
+        match self.sync_engine.routing {
+            Routing::Draining { outgoing, .. } => Some(outgoing),
+            Routing::Steady(_) => None,
+        }
     }
 
     pub(crate) const fn bind_sync_engine(&mut self) {

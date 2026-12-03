@@ -234,9 +234,12 @@ later on the legacy engine. It is for a pause, not a rollback.
 | 7.3 | A and B | `brain --version`, then `brain __migrate --from-version <new version> --to-version <new version>` | Stops a runner that is still serving the new engine: `Stopping the sync runner of <workspace>…` when one was running. The pin does not stop a running runner by itself. |
 | 7.4 | A, B, A | `brain sync -w <workspace>` | Legacy output ending `sync complete.` |
 
-To return to the new engine, on both Macs: `brain env set sync.protocol=2 -w <workspace>`,
-then `brain sync -w <workspace>` on A, on B, and on A again. Each Mac
-publishes what changed while it was pinned. Expect `0 conflicts`.
+To return to the new engine, quit Brain on both Macs first, then on both:
+`brain env set sync.protocol=2 -w <workspace>`, then `brain sync -w <workspace>`
+on A, on B, and on A again. Each Mac publishes what changed while it was
+pinned. Expect `0 conflicts`. A Brain left open switches too, but only once
+its running legacy sync has finished; its footer says
+`waiting for the legacy sync to finish` until then.
 
 **Limits**
 

@@ -2218,25 +2218,33 @@ through the injectable `SyncModeSource` (`tui/sync_engine/source.rs`;
 workspace's `sync` block only when its modification time, size or inode
 changed, and gives no answer when it cannot read, parse or find it).
 `TuiRuntime::tick` applies the `LegacyRequest` the app left, right after
-`tick::tick`. Leaving the legacy engine stops the watcher and puller
-(`LegacyRequest::Stop`), drops an armed receiver sync gate
-(`ReceiverRuntime::disarm_sync_gate`), and moves a daily-triage gate still
-waiting on the journal to `TriageGateBasis::Engine`. Leaving the engine
+`tick::tick`, then `LegacyServices::settle`: the watcher, whose build
+scans the whole root on macOS, is built on a helper thread
+(`LegacyStarts::watcher`) and installed by the first tick after it is
+ready; a stop before then drops the channel, which stops the late watcher.
+Leaving either engine goes through `Routing::Draining { outgoing, then }`.
+Leaving the legacy engine stops the watcher and puller
+(`LegacyRequest::Stop`) and releases the receiver wait; leaving the engine
 releases the lease, clears the engine's footer slots and any engine
 freshness request, and calls the `SyncEngine`'s `ask_stop`
-(`v2::client::ask_stop`: one `Stop` request, no wait); a move to `Legacy`
-goes through `Routing::Draining`, during which `tick_sync_status` reads the
-status once per poll, shows the drain in the footer, `run_sync_now` flashes
-it, receiver freshness completes on local state and the answer cleanup
-starts no push, and `StartLegacy` follows the first readable status without
-a runner. `StartEngine` calls
-`App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
+(`v2::client::ask_stop`: one `Stop` request, no wait). While draining,
+`tick_sync_status` makes one read-only check of the outgoing engine per poll
+(the v2 status's runner, or the legacy `live_sync_state`), shows
+`Outgoing::notice` in the footer, `run_sync_now` flashes it, receiver
+freshness completes on local state and the answer cleanup starts no sync;
+`then` starts on the first poll that shows the outgoing engine gone, and a
+new target replaces `then`. `StartEngine` mid-session calls
+`App::engage_sync_engine` and moves a daily-triage gate still waiting on
+the journal to `TriageGateBasis::Engine`; at startup it calls
+`App::start_sync_engine` (`tui/sync_engine/app.rs`), which engages the
+engine and arms the gate on `TriageGateBasis::Engine`. Engaging drops any
+legacy receiver gate (`ReceiverRuntime::disarm_sync_gate`) and takes a
 `v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
 (`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production). One private
 `SyncEngineService` field (`tui/state/services/sync_engine.rs`) owns the
 engine, the routing and the held lease together, so a lease never outlives
-or bypasses the engine that issued it. Startup then submits one
-`Discover`, and arms the triage gate on `TriageGateBasis::Engine`. No legacy
+or bypasses the engine that issued it. Engaging then submits one
+`Discover`. No legacy
 watcher, periodic puller or detached pull starts; the runner owns them. The
 `ReleaseSyncLease` shutdown stage drops the lease and starts nothing. Because
 `submit`, `status` and `conflicts` return at once, the UI thread calls them

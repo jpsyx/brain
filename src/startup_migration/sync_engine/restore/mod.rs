@@ -75,10 +75,13 @@ pub(super) fn plan(
 ) -> Result<Restore> {
     let roots = roots(sync);
     let env = roots.remote.env;
-    let saved = match read_saved(name, &env, &roots.store)? {
+    let stored = read_saved(name, &env, &roots.store)?;
+    let saved_kept = stored.is_none();
+    let saved = match stored {
         Some(bytes) => Some(bytes),
         None => read_kept(state)?,
     };
+    let saved_kept = saved_kept && saved.is_some();
     let saved_value = saved
         .as_deref()
         .map(|bytes| parse_saved(name, id, bytes))
@@ -98,6 +101,7 @@ pub(super) fn plan(
         v2_path: &v2_path,
         current: current.as_ref(),
         saved: saved_value.as_ref().zip(saved.as_deref()),
+        saved_kept,
     };
     match decide(&facts, || {
         set_up_by_new_engine(name, &env, &roots.legacy, &v2_path)

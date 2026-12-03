@@ -14,7 +14,7 @@ mod receiver;
 mod source;
 pub(crate) mod view;
 
-pub(crate) use mode::{LegacyRequest, Routing, SyncMode};
+pub(crate) use mode::{LegacyRequest, Outgoing, Routing, SyncMode};
 pub(crate) use source::{RegistrySyncModeSource, SyncModeSource};
 
 use anyhow::Result;
