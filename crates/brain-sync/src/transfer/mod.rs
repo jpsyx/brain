@@ -21,6 +21,7 @@
 mod pace;
 mod retry;
 mod stop;
+mod turns;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -31,6 +32,7 @@ use crate::engine::TransferProgress;
 use crate::remote::{JobId, JobState, Remote, RemoteError};
 use retry::Retry;
 use stop::Stopping;
+use turns::Turns;
 
 /// A small upload batch holds at most this many blobs...
 pub(crate) const BATCH_BLOBS: usize = 500;
@@ -95,6 +97,9 @@ pub(crate) struct Transfers {
     /// keep the slot busy (discover, fetch after fetch) yields it once its
     /// job ends.
     wanted: BTreeSet<Slot>,
+    /// First-come turns for a shared slot. Unlike `wanted`, they outlive
+    /// the step.
+    turns: Turns,
     /// The remote's generation, when it was read during this step.
     generation: Option<String>,
     /// Test hook: every poll asks the remote, so a run does not depend on
@@ -109,6 +114,7 @@ impl Transfers {
             running: BTreeMap::new(),
             retries: BTreeMap::new(),
             wanted: BTreeSet::new(),
+            turns: Turns::default(),
             generation: None,
             unpaced: false,
         }
@@ -133,10 +139,12 @@ impl Transfers {
     }
 
     /// Starts a step: wants from the last step are dropped (a pump that
-    /// still waits asks again), and the generation is read again before the
+    /// still waits asks again), a waiter that did not ask during the last
+    /// step leaves its queue, and the generation is read again before the
     /// next job starts.
     pub fn begin_step(&mut self) {
         self.wanted.clear();
+        self.turns.begin_step();
         self.generation = None;
     }
 
@@ -178,6 +186,7 @@ impl Transfers {
         let generation = self.generation(remote)?;
         let job = start(remote).with_context(|| format!("starting the transfer of {label}"))?;
         self.wanted.remove(&slot);
+        self.turns.leave(slot, &label);
         self.running.insert(
             slot,
             Running {

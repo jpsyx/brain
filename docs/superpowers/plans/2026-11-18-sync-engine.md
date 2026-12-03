@@ -256,7 +256,7 @@ crates/brain-sync/
       mod.rs               pump: fetch, verify, install
       exchange.rs          guarded exchange (M2, ported)
       document/            guarded table write (M3): mod (queue), safety, write, recover
-    transfer/              job slots (M2): mod, retry, pace, stop
+    transfer/              job slots (M2): mod, retry, pace, stop, turns (M7.6 B11)
     table.rs               TableAdapter, Cells, TableHistory (M3)
     conflicts.rs           list, restore, dismiss (M3)
     scheduler.rs           pure scheduler (M4, ported)
