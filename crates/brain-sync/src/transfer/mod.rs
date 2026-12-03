@@ -48,8 +48,10 @@ pub(crate) enum Slot {
     ControlDown,
     SmallDown,
     LargeDown,
-    /// The legacy tree's listing during a genesis (M6.2), apart from the
-    /// control slot so discover cycles go on meanwhile.
+    /// Listings that grow with the remote: a genesis's legacy tree (M6.2),
+    /// a catch-up's stream log (M7.5, M7.6 B9) and repair's stream logs
+    /// (M7.6 B11), one at a time in first-come turns (`turns`), apart from
+    /// the control slot so discover cycles go on meanwhile.
     Listing,
 }
 

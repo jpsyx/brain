@@ -9,9 +9,10 @@
 //!
 //! 1. The store check creates `format.json` as usual.
 //! 2. Capture runs as usual and also takes each blob's SHA-1.
-//! 3. The legacy tree is listed once, by a job in its own slot that a step
-//!    never waits for, and the listing kept in `legacy_objects`. No blob
-//!    moves until it is kept; a failed listing is tried again later.
+//! 3. The legacy tree is listed once, by a job in the listing slot that a
+//!    step never waits for, taking its turn there with catch-ups and repair,
+//!    and the listing kept in `legacy_objects`. No blob moves until it is
+//!    kept; a failed listing is tried again later.
 //! 4. A blob the remote lacks is copied server-side from a legacy file at a
 //!    path whose entry holds it, when the sizes are equal and the SHA-1s are
 //!    equal, or, for a legacy file listed without one, the modification
@@ -109,10 +110,11 @@ impl Genesis {
     }
 
     /// Advances the listing of the legacy tree, once in the life of the
-    /// genesis: starts its job when the slot is free and no retry waits, or
-    /// polls it and keeps its entries. Never waits for it. A failure of the
-    /// listing is not the step's error: it is tried again after the retry
-    /// delay of a failed transfer.
+    /// genesis: waits for its turn at the listing slot, which catch-ups and
+    /// repair share (M7.6 B11), and starts its job then, or polls it and
+    /// keeps its entries. Never waits for it. A failure of the listing is not
+    /// the step's error: it is tried again after the retry delay of a failed
+    /// transfer.
     pub fn list(
         &mut self,
         ledger: &mut Ledger,
@@ -124,7 +126,8 @@ impl Genesis {
             return Ok(());
         }
         let Some(job) = self.listing else {
-            if transfers.may_start(LISTING, now_ms) {
+            transfers.queue(Slot::Listing, LISTING);
+            if transfers.turn(Slot::Listing, LISTING, now_ms) {
                 let started =
                     transfers.start(remote, Slot::Listing, LISTING.to_owned(), None, |remote| {
                         remote.start_list_legacy()

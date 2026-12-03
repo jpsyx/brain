@@ -5,8 +5,10 @@
 //! or one more than 64 publishes behind), the cycle hands its stream over to
 //! a catch-up: the head is not consumed and no row is written. The catch-up
 //! lists the stream's log by a job in the listing slot, never by a direct
-//! call: on a long history a listing takes long and its reply is large. No
-//! step waits for it. Its names are read back one at a time into a bounded
+//! call: on a long history a listing takes long and its reply is large. It
+//! takes the slot in first-come turns with the other catch-ups, a genesis
+//! and repair (M7.6 B11), and a dropped catch-up leaves the queue. No step
+//! waits for it. Its names are read back one at a time into a bounded
 //! window (`cover::Window`, M7.6 B10): only those that can cover the gap are
 //! kept, and at most `CATCH_UP_WINDOW` of them, the smallest by sequence. A
 //! window that had to drop names keeps every segment it kept but the last.
@@ -46,7 +48,7 @@ use crate::engine::Ctx;
 use crate::ledger::PendingKind;
 use crate::model::StreamId;
 use crate::remote::{JobId, RemoteError};
-use crate::transfer::{Poll, Slot};
+use crate::transfer::{Poll, Slot, Transfers};
 
 /// After first contact a cycle applies at most this many of a catch-up's
 /// segments, taken from the front (M7.6 B9).
@@ -88,9 +90,20 @@ impl CatchUp {
     }
 }
 
-/// The listing's label in progress reports, and its key for retries.
+/// The listing's label in progress reports, and its key for retries and
+/// for the listing slot's turns.
 pub(super) fn label(stream: StreamId) -> String {
     format!("the listing of logs/{stream}/")
+}
+
+/// Drops `stream`'s catch-up, which leaves the listing slot's queue.
+pub(super) fn remove(
+    catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    transfers: &mut Transfers,
+    stream: StreamId,
+) {
+    catch_ups.remove(&stream);
+    transfers.leave(Slot::Listing, &label(stream));
 }
 
 /// Hands `stream` to a catch-up and returns its phase in the cycle. After
@@ -123,6 +136,7 @@ pub(super) fn hand_over(
 /// keeps the rest for a later cycle.
 pub(super) fn take_ready(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    transfers: &mut Transfers,
     stream: StreamId,
     slice: Option<usize>,
 ) -> Option<(VecDeque<Fetch>, Then)> {
@@ -138,12 +152,13 @@ pub(super) fn take_ready(
         }
     }
     let fetches = mem::take(fetches);
-    catch_ups.remove(&stream);
+    remove(catch_ups, transfers, stream);
     Some((fetches, Then::Head))
 }
 
-/// Polls the running listing and keeps what it found, then starts the next
-/// queued one. Returns a listing failure to report as the step's error,
+/// Polls the running listing and keeps what it found, then queues every
+/// waiting catch-up for the listing slot and starts the one whose turn it is
+/// (M7.6 B11). Returns a listing failure to report as the step's error,
 /// which happens only before first contact; after it a failure is kept in
 /// `failures` until a cycle's end reports it.
 pub(super) fn pump(
@@ -164,15 +179,15 @@ pub(super) fn pump(
             report = failed(catch_ups, failures, ctx, contacted, stream, why);
         }
     }
-    if catch_ups.values().any(CatchUp::listing) || !ctx.transfers.free(Slot::Listing) {
-        return Ok(report);
+    let queued = |catch_up: &CatchUp| matches!(catch_up.state, CatchUpState::Queued);
+    for (stream, _) in catch_ups.iter().filter(|(_, catch_up)| queued(catch_up)) {
+        ctx.transfers.queue(Slot::Listing, &label(*stream));
     }
     let now = ctx.clock.now_ms();
     let next = catch_ups
         .iter()
         .find(|(stream, catch_up)| {
-            matches!(catch_up.state, CatchUpState::Queued)
-                && ctx.transfers.may_start(&label(**stream), now)
+            queued(catch_up) && ctx.transfers.turn(Slot::Listing, &label(**stream), now)
         })
         .map(|(stream, _)| *stream);
     let Some(stream) = next else {
@@ -241,7 +256,7 @@ fn harvest(
                 catch_up.cursor + 1,
                 catch_up.last_seq
             );
-            catch_ups.remove(&stream);
+            remove(catch_ups, ctx.transfers, stream);
             ctx.ledger.set_pending(
                 &stream.to_string(),
                 PendingKind::UnreadableRevision,
@@ -286,7 +301,7 @@ fn failed(
     let now = ctx.clock.now_ms();
     ctx.transfers.failed([label(stream).as_str()], now);
     if contacted {
-        catch_ups.remove(&stream);
+        remove(catch_ups, ctx.transfers, stream);
         failures.record(stream, why, now);
         None
     } else {

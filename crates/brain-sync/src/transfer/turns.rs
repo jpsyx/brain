@@ -59,8 +59,6 @@ impl Transfers {
     }
 
     /// Leaves the queue, for a waiter that no longer wants the slot.
-    // used from M7.6 Task 11 (a dropped catch-up); repair never leaves early
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn leave(&mut self, slot: Slot, label: &str) {
         self.turns.leave(slot, label);
     }

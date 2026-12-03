@@ -111,8 +111,9 @@ impl Discoverer {
     /// says: after first contact (`contacted`) at most a slice of them,
     /// before it all; one whose catch-up is still queued or listing is
     /// skipped. A catch-up whose stream is gone from `heads/` is dropped,
-    /// unless its listing runs. Only a failed listing of `heads/` waits its
-    /// retry delay, and it carries the failed catch-ups no cycle reported.
+    /// unless its listing runs, and leaves the listing slot's queue (M7.6
+    /// B11). Only a failed listing of `heads/` waits its retry delay, and it
+    /// carries the failed catch-ups no cycle reported.
     pub fn start(&mut self, ctx: &mut Ctx<'_>, contacted: bool) -> anyhow::Result<()> {
         let heads = match ctx.remote.list("heads") {
             Ok(heads) => heads,
@@ -161,7 +162,9 @@ impl Discoverer {
             .into_iter()
             .map(|(stream, seen, joins)| {
                 let taken = joins
-                    .then(|| catch_up::take_ready(&mut self.catch_ups, stream, slice))
+                    .then(|| {
+                        catch_up::take_ready(&mut self.catch_ups, ctx.transfers, stream, slice)
+                    })
                     .flatten();
                 let (phase, slice) = taken.map_or((Phase::Head, Slice::None), |(fetches, then)| {
                     (Phase::Segments(fetches, then), Slice::Running)
@@ -174,8 +177,15 @@ impl Discoverer {
                 }
             })
             .collect();
-        self.catch_ups
-            .retain(|stream, catch_up| catch_up.listing() || listed.contains(stream));
+        let gone: Vec<StreamId> = self
+            .catch_ups
+            .iter()
+            .filter(|(stream, catch_up)| !catch_up.listing() && !listed.contains(stream))
+            .map(|(stream, _)| *stream)
+            .collect();
+        for stream in gone {
+            catch_up::remove(&mut self.catch_ups, ctx.transfers, stream);
+        }
         self.failures.keep_listed(&listed);
         self.cycle = Some(Cycle { streams, job: None });
         Ok(())
@@ -227,7 +237,7 @@ impl Discoverer {
             for work in &mut cycle.streams {
                 if matches!(work.phase, Phase::Deferred) {
                     if let Some((fetches, then)) =
-                        catch_up::take_ready(&mut self.catch_ups, work.stream, None)
+                        catch_up::take_ready(&mut self.catch_ups, ctx.transfers, work.stream, None)
                     {
                         work.phase = Phase::Segments(fetches, then);
                         work.slice = Slice::Running;
@@ -284,7 +294,7 @@ impl Discoverer {
                 Slice::Running => {
                     let catch_up = self.catch_ups.get(&work.stream);
                     if catch_up.is_some_and(|catch_up| !catch_up.listing()) {
-                        self.catch_ups.remove(&work.stream);
+                        catch_up::remove(&mut self.catch_ups, ctx.transfers, work.stream);
                     }
                     // A failed one waits like a failed listing (slice review A1).
                     if contacted && let Phase::Failed(why) = &work.phase {

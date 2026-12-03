@@ -9,8 +9,9 @@
 //! joins later cycles with its listed segments, a slice per cycle; a slice's
 //! cycle leaves parked blobs parked, and a slice that fails drops the
 //! catch-up. A catch-up keeps the pass unsettled. After first contact files
-//! also install while a cycle fetches heads or segments (B12). Tests wait
-//! for conditions, never for time.
+//! also install while a cycle fetches heads or segments (B12). A genesis,
+//! catch-ups and repair take the listing slot in first-come turns (B11).
+//! Tests wait for conditions, never for time.
 
 mod support;
 
@@ -260,6 +261,76 @@ fn after_contact_a_listing_slot_held_by_a_genesis_is_a_wait() {
     );
     assert_eq!(cursor(&b, a_stream), 70);
     assert_eq!(b.read("n69.md").as_deref(), Some("69\n"));
+}
+
+#[test]
+fn genesis_catch_up_and_repair_take_the_slot_in_turn() {
+    let remote = MemoryRemote::new();
+    let mut b = first_mac(Box::new(remote.clone()));
+    mirrored_notes(&b, &remote, 2);
+    remote.hold("legacy:");
+    wait_until(|| {
+        let report = b.engine.step(&Work::all()).expect("a step");
+        contacted(&b)
+            && report
+                .transfers
+                .iter()
+                .any(|transfer| transfer.label == "the legacy tree's listing")
+    });
+
+    // Repair asks first: one step lists heads/, the next queues its first log.
+    // It needs a stream under heads/: this Mac's blobs wait for the legacy
+    // listing, so its own head is not there yet.
+    let _c = published(&remote, "hw-c", "c.md");
+    let quiet = Work {
+        discover: false,
+        ..Work::all()
+    };
+    b.engine.request_repair();
+    for _ in 0..3 {
+        b.engine.step(&quiet).expect("a step");
+    }
+    // A catch-up asks after it: two completed cycles make sure one started
+    // after the far stream's head existed.
+    let a = far_ahead(&remote, "hw-x");
+    let a_stream = a.engine.ledger().stream();
+    let mut checked = 0;
+    let mut genesis_lists = false;
+    wait_until(|| {
+        let report = b.engine.step(&Work::all()).expect("a step");
+        checked += usize::from(report.checked);
+        genesis_lists = report
+            .transfers
+            .iter()
+            .any(|transfer| transfer.label == "the legacy tree's listing");
+        checked >= 2
+    });
+    assert_eq!(cursor(&b, a_stream), 0, "the catch-up waits for the slot");
+    assert!(genesis_lists, "the held legacy listing has the slot");
+
+    remote.release("legacy:");
+    // The held listing has the slot until now; once released it may end
+    // within the next step and never show again.
+    let mut order = vec!["genesis"];
+    wait_until(|| {
+        let report = b.engine.step(&quiet).expect("a step");
+        for transfer in &report.transfers {
+            let who = if transfer.label == "the legacy tree's listing" {
+                "genesis"
+            } else if transfer.label.starts_with("the repair listing of logs/") {
+                "repair"
+            } else if transfer.label.starts_with("the listing of logs/") {
+                "catch-up"
+            } else {
+                continue;
+            };
+            if order.last() != Some(&who) {
+                order.push(who);
+            }
+        }
+        order.len() >= 3
+    });
+    assert_eq!(order[..3], ["genesis", "repair", "catch-up"], "{order:?}");
 }
 
 #[test]
