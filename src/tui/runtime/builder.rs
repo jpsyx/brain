@@ -5,8 +5,6 @@ use anyhow::{Context, Result};
 use crate::config::Config;
 use crate::server::control::HeartbeatWorker;
 use crate::state::Db;
-use crate::sync::periodic::PeriodicPullHandle;
-use crate::sync::watch::WatcherHandle;
 use crate::tui::app_state::AppInit;
 use crate::tui::search_view::build_search;
 use crate::tui::shell::ZshFunctionRunner;
@@ -14,6 +12,7 @@ use crate::tui::singleton::Guard;
 use crate::tui::{App, TuiLaunch};
 
 use super::TuiRuntime;
+use super::legacy::LegacyServices;
 use super::shutdown::{AcquisitionStage, RuntimeLifecycle, StartupResources};
 use super::terminal::TerminalSession;
 
@@ -33,12 +32,6 @@ pub(in crate::tui) const fn startup_sync_plan(
         arm_refresh: sync_configured,
         check_now: !suppress_alert,
     }
-}
-
-/// True when the shell hands sync to the v2 runner rather than the legacy
-/// services: a switched-off protocol 2 block gets neither.
-pub(in crate::tui) fn binds_sync_engine(config: &crate::sync::config::SyncConfig) -> bool {
-    crate::sync::v2::engine_active(config)
 }
 
 pub(in crate::tui) const fn periodic_pull_enabled(sync_configured: bool) -> bool {
@@ -89,8 +82,7 @@ pub(super) struct RuntimeBuilder {
 struct PreparedRuntime {
     terminal: TerminalSession,
     app: App,
-    watcher: Option<WatcherHandle>,
-    periodic_puller: Option<PeriodicPullHandle>,
+    legacy: LegacyServices,
 }
 
 impl RuntimeBuilder {
@@ -112,15 +104,13 @@ impl RuntimeBuilder {
             let PreparedRuntime {
                 terminal,
                 app,
-                watcher,
-                periodic_puller,
+                legacy,
             } = prepared;
             TuiRuntime {
                 terminal,
                 app,
                 server_lease: Some(server_lease),
-                watcher,
-                periodic_puller,
+                legacy,
                 lifecycle,
                 singleton,
             }
@@ -132,7 +122,7 @@ impl RuntimeBuilder {
         let terminal = self.acquire_terminal()?;
         let (mut app, startup_destination) = self.build_application(server_lease, assignment)?;
         Self::launch_initial_agent_sessions(&mut app, startup_destination);
-        let (watcher, periodic_puller) = self.start_sync_services(&mut app)?;
+        let legacy = self.start_sync_services(&mut app)?;
         anyhow::ensure!(
             self.lifecycle.is_running(),
             "TUI runtime startup is incomplete"
@@ -140,8 +130,7 @@ impl RuntimeBuilder {
         Ok(PreparedRuntime {
             terminal,
             app,
-            watcher,
-            periodic_puller,
+            legacy,
         })
     }
 
@@ -294,50 +283,15 @@ impl RuntimeBuilder {
         app.shell.apply_startup_destination(startup_destination);
     }
 
-    fn start_sync_services(
-        &mut self,
-        app: &mut App,
-    ) -> Result<(Option<WatcherHandle>, Option<PeriodicPullHandle>)> {
-        let workspace = app.context.command().workspace.clone();
-        let sync_config = crate::sync::config::SyncConfig::load(app.context.command());
-        if binds_sync_engine(&sync_config) {
-            // The runner owns the watcher, the polling and the startup check.
-            app.start_sync_engine();
-            app.seed_triage_day(chrono::Local::now().naive_local());
-            self.lifecycle
-                .record_acquired(AcquisitionStage::BackgroundServices)?;
-            return Ok((None, None));
-        }
-        let sync_configured = sync_config.is_configured();
-        let plan = startup_sync_plan(sync_configured, app.status.daily_triage_check_disabled());
-        let seen = plan.arm_refresh.then(|| {
-            crate::sync::journal::Journal::open(&workspace.paths().sync_journal())
-                .ok()
-                .and_then(|journal| journal.latest_successful_downstream_id().ok())
-                .flatten()
-        });
-        if plan.launch_sync {
-            let _ = crate::sync::trigger::spawn_detached_sync(
-                &workspace,
-                crate::sync::args::Direction::Pull,
-            );
-        }
-        if let Some(seen) = seen {
-            app.arm_triage_gate(seen, std::time::Instant::now());
-        } else if plan.check_now {
-            app.check_daily_triage();
+    fn start_sync_services(&mut self, app: &mut App) -> Result<LegacyServices> {
+        app.start_sync_routing();
+        let mut legacy = LegacyServices::default();
+        if let Some(request) = app.take_legacy_request() {
+            legacy.apply(request, app.context.command());
         }
         app.seed_triage_day(chrono::Local::now().naive_local());
-
-        let watcher = if sync_config.watch_effective() {
-            crate::sync::watch::spawn_watcher(workspace.clone(), &sync_config).ok()
-        } else {
-            None
-        };
-        let periodic_puller = periodic_pull_enabled(sync_configured)
-            .then(|| crate::sync::periodic::spawn_periodic_puller(workspace));
         self.lifecycle
             .record_acquired(AcquisitionStage::BackgroundServices)?;
-        Ok((watcher, periodic_puller))
+        Ok(legacy)
     }
 }

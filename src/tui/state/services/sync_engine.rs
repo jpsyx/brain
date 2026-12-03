@@ -6,14 +6,19 @@ use anyhow::Result;
 use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
 
 use super::AppServices;
-use crate::tui::sync_engine::{SyncEngine, SyncHold, SystemSyncEngine};
+use crate::tui::sync_engine::{
+    LegacyRequest, Routing, SyncEngine, SyncHold, SyncMode, SystemSyncEngine,
+};
 use crate::workspace::WorkspaceContext;
 
-/// One owner for the engine, whether startup bound it, and the lease taken
-/// from it, so a lease never outlives or bypasses the engine that issued it.
+/// One owner for the engine, the routing and the lease taken from it, so a
+/// lease never outlives or bypasses the engine that issued it.
 pub(super) struct SyncEngineService {
     engine: Box<dyn SyncEngine>,
-    bound: bool,
+    /// Where the TUI routes sync (M7.6 B2).
+    routing: Routing,
+    /// A legacy request the runtime has not applied yet.
+    legacy_request: Option<LegacyRequest>,
     lease: Option<Box<dyn SyncHold>>,
     /// The task tables' modification times at the last status read.
     tables: Option<TableStamp>,
@@ -30,7 +35,8 @@ impl SyncEngineService {
     pub(super) fn system() -> Self {
         Self {
             engine: Box::new(SystemSyncEngine),
-            bound: false,
+            routing: Routing::Steady(SyncMode::Off),
+            legacy_request: None,
             lease: None,
             tables: None,
             edited: false,
@@ -40,14 +46,32 @@ impl SyncEngineService {
 }
 
 impl AppServices {
-    /// True once startup found the workspace on protocol 2.
+    /// True while the TUI routes sync to the engine.
     #[must_use]
     pub(crate) const fn sync_engine_bound(&self) -> bool {
-        self.sync_engine.bound
+        matches!(self.sync_engine.routing, Routing::Steady(SyncMode::Engine))
     }
 
     pub(crate) const fn bind_sync_engine(&mut self) {
-        self.sync_engine.bound = true;
+        self.sync_engine.routing = Routing::Steady(SyncMode::Engine);
+    }
+
+    #[must_use]
+    pub(crate) const fn sync_routing(&self) -> Routing {
+        self.sync_engine.routing
+    }
+
+    pub(crate) const fn set_sync_routing(&mut self, routing: Routing) {
+        self.sync_engine.routing = routing;
+    }
+
+    /// Leaves `request` for the runtime, which owns the legacy handles.
+    pub(crate) const fn request_legacy(&mut self, request: LegacyRequest) {
+        self.sync_engine.legacy_request = Some(request);
+    }
+
+    pub(crate) const fn take_legacy_request(&mut self) -> Option<LegacyRequest> {
+        self.sync_engine.legacy_request.take()
     }
 
     /// Holds the runner open for the rest of the session.

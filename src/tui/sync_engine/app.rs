@@ -14,10 +14,20 @@ use crate::tui::state::TriageGateBasis;
 use crate::tui::sync_conflicts::ConflictReview;
 
 impl App {
-    /// Startup for a v2 workspace: hold the runner open, ask for one remote
-    /// check, and defer the daily-triage nudge until that check lands or five
-    /// seconds pass. Starts no legacy watcher, puller or pull.
+    /// Startup for a v2 workspace: [`Self::engage_sync_engine`], then defer
+    /// the daily-triage nudge until that check lands or five seconds pass.
     pub(crate) fn start_sync_engine(&mut self) {
+        self.engage_sync_engine();
+        let armed_at = self.services.monotonic_now();
+        let armed_ms = self.services.utc_now().timestamp_millis();
+        self.status
+            .arm_triage_gate_on(TriageGateBasis::Engine { armed_ms, armed_at }, armed_at);
+    }
+
+    /// Routes sync to the engine: hold the runner open and ask for one
+    /// remote check. Starts no legacy watcher, puller or pull, and arms
+    /// nothing.
+    pub(crate) fn engage_sync_engine(&mut self) {
         self.services.bind_sync_engine();
         let workspace = std::sync::Arc::clone(&self.context.command().workspace);
         if let Err(error) = self.services.hold_sync_lease(&workspace) {
@@ -29,10 +39,6 @@ impl App {
         {
             crate::logging::log(format!("sync v2: startup discover failed: {error:#}"));
         }
-        let armed_at = self.services.monotonic_now();
-        let armed_ms = self.services.utc_now().timestamp_millis();
-        self.status
-            .arm_triage_gate_on(TriageGateBasis::Engine { armed_ms, armed_at }, armed_at);
     }
 
     /// Shutdown for a v2 workspace: drop the lease. Starts nothing and waits

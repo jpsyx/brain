@@ -2203,12 +2203,20 @@ decides resolution). `enable_daily_triage_check=false` disables only the final a
 the same gate still performs the strict config, managed-policy, and task-table
 refresh. With no startup sync, the check runs immediately as before.
 
-On a protocol 2 workspace the sync-services stage instead
-calls `App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
+The sync-services stage calls `App::start_sync_routing`
+(`tui/sync_engine/follow.rs`, M7.6 B2). It derives the workspace's
+`SyncMode` (`Off`, `Legacy` or `Engine`; `SyncMode::of` in
+`tui/sync_engine/mode.rs`, `Engine` exactly when `sync::v2::engine_active`)
+and runs the pure planner `mode::plan` from `Routing::Steady(Off)` with
+`startup` set; the app applies its `Change`s. `StartLegacy` defers the nudge
+on the sync journal and leaves a `LegacyRequest::Start` that the runtime
+applies through `tui/runtime/legacy.rs`, which owns the watcher and
+periodic-puller handles and spawns the pull. `StartEngine` calls
+`App::start_sync_engine` (`tui/sync_engine/app.rs`): it takes a
 `v2::frontend::Lease` through the injectable `SyncEngine` in `AppServices`
 (`tui/sync_engine/mod.rs`, `SystemSyncEngine` in production). One private
 `SyncEngineService` field (`tui/state/services/sync_engine.rs`) owns the
-engine, the bound flag and the held lease together, so a lease never outlives
+engine, the routing and the held lease together, so a lease never outlives
 or bypasses the engine that issued it. Startup then submits one
 `Discover`, and arms the triage gate on `TriageGateBasis::Engine`. No legacy
 watcher, periodic puller or detached pull starts; the runner owns them. The

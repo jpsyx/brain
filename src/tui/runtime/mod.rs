@@ -3,18 +3,18 @@
 use anyhow::Result;
 
 use crate::server::control::HeartbeatWorker;
-use crate::sync::periodic::PeriodicPullHandle;
-use crate::sync::watch::WatcherHandle;
 use crate::tui::draw::draw;
 use crate::tui::singleton::Guard;
 use crate::tui::{App, TuiLaunch};
 
 pub(super) mod builder;
+mod legacy;
 mod shutdown;
 pub(crate) mod terminal;
 pub(super) mod tick;
 
 use self::builder::RuntimeBuilder;
+use self::legacy::LegacyServices;
 use self::shutdown::{RuntimeLifecycle, ShutdownStage};
 use self::terminal::TerminalSession;
 
@@ -22,8 +22,7 @@ pub(crate) struct TuiRuntime {
     terminal: TerminalSession,
     app: App,
     server_lease: Option<HeartbeatWorker>,
-    watcher: Option<WatcherHandle>,
-    periodic_puller: Option<PeriodicPullHandle>,
+    legacy: LegacyServices,
     lifecycle: RuntimeLifecycle,
     // Declared last so Rust drops the singleton after every other field.
     singleton: Guard,
@@ -76,8 +75,8 @@ impl TuiRuntime {
                         crate::logging::log(format!("agent controller shutdown failed: {error}"));
                     }
                 }
-                ShutdownStage::StopPeriodicPuller => drop(self.periodic_puller.take()),
-                ShutdownStage::StopWatcher => drop(self.watcher.take()),
+                ShutdownStage::StopPeriodicPuller => self.legacy.stop_puller(),
+                ShutdownStage::StopWatcher => self.legacy.stop_watcher(),
                 ShutdownStage::ReleaseSyncLease => self.app.release_sync_lease(),
                 ShutdownStage::ReleaseSessionLocks => {
                     if let Err(error) = self.app.release_manual_session_locks() {

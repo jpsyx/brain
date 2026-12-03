@@ -179,7 +179,8 @@ pub(crate) const SERVICE_FIELDS: &[&str] = &[
 /// tables' stamp, an edit no runner has seen, and when it last asked.
 pub(crate) const SYNC_ENGINE_FIELDS: &[&str] = &[
     "engine",
-    "bound",
+    "routing",
+    "legacy_request",
     "lease",
     "tables",
     "edited",

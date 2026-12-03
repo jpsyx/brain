@@ -1,0 +1,63 @@
+//! The app's side of a routing change (M7.6 B2): it applies the planner's
+//! changes. Legacy services are left as a request the runtime applies,
+//! since the runtime owns their handles.
+
+use super::mode::{Change, LegacyRequest, SyncMode, plan};
+use crate::tui::App;
+use crate::tui::runtime::builder::startup_sync_plan;
+
+impl App {
+    /// Startup: the workspace's mode, routed from `Off` with `startup` set,
+    /// and today's immediate nudge check when nothing syncs. Returns the
+    /// mode.
+    pub(crate) fn start_sync_routing(&mut self) -> SyncMode {
+        let mode = SyncMode::of(&crate::sync::config::SyncConfig::load(self.context.command()));
+        self.route_sync_to(mode, true);
+        if mode == SyncMode::Off
+            && startup_sync_plan(false, self.status.daily_triage_check_disabled()).check_now
+        {
+            self.check_daily_triage();
+        }
+        mode
+    }
+
+    /// Routes sync to `to` and applies what the planner says it takes.
+    pub(crate) fn route_sync_to(&mut self, to: SyncMode, startup: bool) {
+        let from = self.services.sync_routing();
+        let (next, changes) = plan(from, to, false, startup);
+        if next != from || !changes.is_empty() {
+            crate::logging::log(format!("sync routing {from:?} -> {next:?}: {changes:?}"));
+        }
+        self.services.set_sync_routing(next);
+        self.apply_sync_changes(&changes);
+    }
+
+    /// The legacy request the runtime has not applied yet.
+    pub(crate) const fn take_legacy_request(&mut self) -> Option<LegacyRequest> {
+        self.services.take_legacy_request()
+    }
+
+    fn apply_sync_changes(&mut self, changes: &[Change]) {
+        for change in changes {
+            match *change {
+                Change::StartEngine { startup: true } => self.start_sync_engine(),
+                Change::StartEngine { startup: false } => self.engage_sync_engine(),
+                Change::StartLegacy { startup } => self.start_legacy_sync(startup),
+            }
+        }
+    }
+
+    /// At startup the nudge waits for a journal row newer than the one seen
+    /// before the startup pull (read here, before the runtime spawns it).
+    fn start_legacy_sync(&mut self, startup: bool) {
+        if startup
+            && startup_sync_plan(true, self.status.daily_triage_check_disabled()).arm_refresh
+        {
+            let seen = self
+                .services
+                .latest_successful_downstream_id(self.context.workspace().paths());
+            self.arm_triage_gate(seen, std::time::Instant::now());
+        }
+        self.services.request_legacy(LegacyRequest::Start);
+    }
+}

@@ -7,9 +7,13 @@
 //! them directly and nothing in the shell waits for a sync.
 
 mod app;
+mod follow;
+mod mode;
 mod protect;
 mod receiver;
 pub(crate) mod view;
+
+pub(crate) use mode::{LegacyRequest, Routing, SyncMode};
 
 use anyhow::Result;
 use brain_sync::RelPath;
