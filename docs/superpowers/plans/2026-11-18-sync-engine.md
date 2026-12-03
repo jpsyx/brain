@@ -256,7 +256,7 @@ crates/brain-sync/
       mod.rs               pump: fetch, verify, install
       exchange.rs          guarded exchange (M2, ported)
       document/            guarded table write (M3): mod (queue), safety, write, recover
-    transfer.rs            job slots (M2)
+    transfer/              job slots (M2): mod, retry, pace, stop
     table.rs               TableAdapter, Cells, TableHistory (M3)
     conflicts.rs           list, restore, dismiss (M3)
     scheduler.rs           pure scheduler (M4, ported)
@@ -265,7 +265,7 @@ crates/brain-sync/
       election.rs          flock and lock file (M4)
     client.rs              enqueue, ensure_runner, wait, stop, hold_open, status (M4)
     lease.rs               editor protection (M5)
-    repair.rs              remote consistency check (M5)
+    repair/                remote consistency check (M5): mod, streams, own_head, objects
     preview.rs             `brain check`: stat-only walk against the read-only ledger (M5.2)
     genesis.rs             first-runner migration work (M6)
     join/                  what a join found, and its read-only view for Brain (M6.3)

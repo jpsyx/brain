@@ -18,6 +18,10 @@
 //! otherwise is told to stop and polled until it ends, so it can never land
 //! after the work that replaces it (final review B8).
 
+mod pace;
+mod retry;
+mod stop;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -25,18 +29,13 @@ use anyhow::Context;
 
 use crate::engine::TransferProgress;
 use crate::remote::{JobId, JobState, Remote, RemoteError};
+use retry::Retry;
+use stop::Stopping;
 
 /// A small upload batch holds at most this many blobs...
 pub(crate) const BATCH_BLOBS: usize = 500;
 /// ...and at most this many bytes, unless its one blob is bigger.
 pub(crate) const BATCH_BYTES: u64 = 16 * 1024 * 1024;
-
-const FIRST_SHORT_INTERVAL: Duration = Duration::from_millis(25);
-const MAX_SHORT_INTERVAL: Duration = Duration::from_millis(100);
-const FIRST_LARGE_INTERVAL: Duration = Duration::from_millis(50);
-const MAX_LARGE_INTERVAL: Duration = Duration::from_secs(1);
-const FIRST_RETRY_MS: i64 = 1_000;
-const MAX_RETRY_MS: i64 = 60_000;
 
 /// One of the six slots. Each runs one job at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,22 +83,6 @@ struct Running {
     /// Set once the job's poll failed: no pump polls it, and it keeps its
     /// slot until a poll shows it ended.
     stopping: Option<Stopping>,
-}
-
-/// How far the stop of a job whose poll failed has gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stopping {
-    /// The remote has not taken the stop yet: ask again.
-    Unsent,
-    /// The remote took it. rclone ends the job only when it notices, and
-    /// the upload may land meanwhile: poll until it ends.
-    Sent,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Retry {
-    failures: u32,
-    at_ms: i64,
 }
 
 /// The slots, their running jobs and the per-object retry times.
@@ -263,59 +246,6 @@ impl Transfers {
         }
     }
 
-    /// Moves on the stop of each job whose poll failed, when it is due: asks
-    /// again for a stop the remote has not taken, or polls a job told to stop
-    /// until it ends. Never the step's error: the failed poll was.
-    pub fn stop_failed(&mut self, remote: &dyn Remote) {
-        let now = Instant::now();
-        let due: Vec<Slot> = self
-            .running
-            .iter()
-            .filter(|(_, running)| {
-                running.stopping.is_some() && (self.unpaced || now >= running.next_poll)
-            })
-            .map(|(slot, _)| *slot)
-            .collect();
-        for slot in due {
-            self.stop(remote, slot, now);
-        }
-    }
-
-    /// Tells the job in `slot` to stop, unless the remote took that already,
-    /// then polls it. Its slot is free once it has ended, or once the remote
-    /// does not know it; until then it is held.
-    fn stop(&mut self, remote: &dyn Remote, slot: Slot, now: Instant) {
-        let Some(running) = self.running.get_mut(&slot) else {
-            return;
-        };
-        if running.stopping != Some(Stopping::Sent) {
-            match remote.cancel(running.job) {
-                Ok(()) => running.stopping = Some(Stopping::Sent),
-                Err(RemoteError::NotFound(_)) => {
-                    self.running.remove(&slot);
-                    return;
-                }
-                Err(_) => {
-                    running.stopping = Some(Stopping::Unsent);
-                    running.pace(slot, now);
-                    return;
-                }
-            }
-        }
-        // A job that ends `Done` landed before its slot is free, so before
-        // the work that replaces it starts.
-        let ended = matches!(
-            remote.job(running.job),
-            Ok(JobState::Done | JobState::Failed(_))
-                | Err(RemoteError::Immutable(_) | RemoteError::NotFound(_))
-        );
-        if ended {
-            self.running.remove(&slot);
-        } else {
-            running.pace(slot, now);
-        }
-    }
-
     /// Forgets every tracked job started under another generation of the
     /// remote than the current one. Asks the remote only when a poll is due.
     pub fn check_generation(&mut self, remote: &dyn Remote) -> anyhow::Result<()> {
@@ -349,39 +279,6 @@ impl Transfers {
         self.generation = None;
     }
 
-    /// When `object`, waiting after a failed transfer, may be tried again.
-    pub fn retry_at(&self, object: &str) -> Option<i64> {
-        self.retries.get(object).map(|retry| retry.at_ms)
-    }
-
-    /// False while `object` waits after a failed transfer.
-    pub fn may_start(&self, object: &str, now_ms: i64) -> bool {
-        self.retries
-            .get(object)
-            .is_none_or(|retry| now_ms >= retry.at_ms)
-    }
-
-    /// The transfer of these objects failed: each waits before it is tried
-    /// again.
-    pub fn failed<'a>(&mut self, objects: impl IntoIterator<Item = &'a str>, now_ms: i64) {
-        for object in objects {
-            let failures = self
-                .retries
-                .get(object)
-                .map_or(1, |retry| retry.failures.saturating_add(1));
-            let at_ms = now_ms.saturating_add(retry_delay_ms(failures));
-            self.retries
-                .insert(object.to_owned(), Retry { failures, at_ms });
-        }
-    }
-
-    /// These objects moved: their next failure waits the shortest time again.
-    pub fn succeeded<'a>(&mut self, objects: impl IntoIterator<Item = &'a str>) {
-        for object in objects {
-            self.retries.remove(object);
-        }
-    }
-
     /// The slot of `job`, unless it is being stopped: no pump polls it then.
     fn slot_of(&self, job: JobId) -> Option<Slot> {
         self.running
@@ -389,43 +286,6 @@ impl Transfers {
             .find(|(_, running)| running.job == job && running.stopping.is_none())
             .map(|(slot, _)| *slot)
     }
-}
-
-impl Running {
-    /// Polls again after the slot's next interval.
-    fn pace(&mut self, slot: Slot, now: Instant) {
-        self.interval = next_interval(slot, self.interval);
-        self.next_poll = now + self.interval;
-    }
-}
-
-/// How long to wait after a poll that found the job running.
-///
-/// Control and small slots carry short jobs (tens of milliseconds to a couple
-/// of seconds), so capping their poll interval at 100 ms avoids adding
-/// hundreds of milliseconds of overshoot after a job finishes. Large slots and
-/// legacy listings back off to 1 s so long transfers do not accumulate daemon
-/// job entries.
-fn next_interval(slot: Slot, previous: Duration) -> Duration {
-    let (first, max) = match slot {
-        Slot::ControlUp | Slot::ControlDown | Slot::SmallUp | Slot::SmallDown => {
-            (FIRST_SHORT_INTERVAL, MAX_SHORT_INTERVAL)
-        }
-        Slot::LargeUp | Slot::LargeDown | Slot::Listing => {
-            (FIRST_LARGE_INTERVAL, MAX_LARGE_INTERVAL)
-        }
-    };
-    if previous.is_zero() {
-        first
-    } else {
-        (previous * 2).min(max)
-    }
-}
-
-/// How long an object waits after its `failures`-th failed transfer.
-fn retry_delay_ms(failures: u32) -> i64 {
-    let doublings = failures.saturating_sub(1).min(16);
-    (FIRST_RETRY_MS << doublings).min(MAX_RETRY_MS)
 }
 
 /// True when a small upload batch of `taken` blobs and `bytes` bytes may
@@ -446,67 +306,12 @@ mod tests {
     const MIB: u64 = 1024 * 1024;
 
     #[test]
-    fn a_retry_waits_one_second_then_doubles_to_a_minute() {
-        let delays: Vec<i64> = (1..=8).map(retry_delay_ms).collect();
-        assert_eq!(
-            delays,
-            vec![1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]
-        );
-        assert_eq!(retry_delay_ms(u32::MAX), 60_000);
-    }
-
-    #[test]
-    fn short_slots_cap_poll_interval_at_100_ms_while_large_slots_back_off_to_1_s() {
-        let step = |slot: Slot, n: usize| {
-            let mut interval = Duration::ZERO;
-            let mut out = Vec::new();
-            for _ in 0..n {
-                interval = next_interval(slot, interval);
-                out.push(interval.as_millis());
-            }
-            out
-        };
-        assert_eq!(step(Slot::ControlUp, 5), vec![25, 50, 100, 100, 100]);
-        assert_eq!(step(Slot::SmallUp, 5), vec![25, 50, 100, 100, 100]);
-        assert_eq!(step(Slot::ControlDown, 5), vec![25, 50, 100, 100, 100]);
-        assert_eq!(step(Slot::SmallDown, 5), vec![25, 50, 100, 100, 100]);
-        assert_eq!(
-            step(Slot::LargeUp, 7),
-            vec![50, 100, 200, 400, 800, 1_000, 1_000]
-        );
-        assert_eq!(
-            step(Slot::LargeDown, 7),
-            vec![50, 100, 200, 400, 800, 1_000, 1_000]
-        );
-        assert_eq!(
-            step(Slot::Listing, 7),
-            vec![50, 100, 200, 400, 800, 1_000, 1_000]
-        );
-    }
-
-    #[test]
     fn a_batch_stops_at_500_blobs_or_16_mib() {
         assert!(fits_batch(0, 0, 20 * MIB), "always the first");
         assert!(fits_batch(499, 499, 1));
         assert!(!fits_batch(500, 500, 1));
         assert!(fits_batch(1, 10 * MIB, 6 * MIB));
         assert!(!fits_batch(1, 10 * MIB, 6 * MIB + 1));
-    }
-
-    #[test]
-    fn an_object_waits_after_each_failure_until_it_moves() {
-        let mut transfers = Transfers::new(1024);
-        assert!(transfers.may_start("a", 0));
-        transfers.failed(["a"], 0);
-        assert!(!transfers.may_start("a", 999));
-        assert!(transfers.may_start("a", 1_000));
-        assert!(transfers.may_start("b", 0), "per object");
-        transfers.failed(["a"], 1_000);
-        assert!(!transfers.may_start("a", 2_999));
-        assert!(transfers.may_start("a", 3_000));
-        transfers.succeeded(["a"]);
-        transfers.failed(["a"], 5_000);
-        assert!(transfers.may_start("a", 6_000));
     }
 
     fn put(transfers: &mut Transfers, remote: &MemoryRemote, slot: Slot) -> Option<JobId> {

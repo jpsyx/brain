@@ -448,7 +448,7 @@ the steps. Revisions counted in `deferred` do not keep a step from settling.
 
 ### Transfers
 
-Code: `crates/brain-sync/src/transfer.rs`, used by every pump. Design D11.
+Code: `crates/brain-sync/src/transfer/`, used by every pump. Design D11.
 
 Transfers run in six slots, one job each: control, small and large, for
 uploads and for downloads, plus a listing slot.
@@ -1499,7 +1499,7 @@ because capture waits for that cycle; a failed catch-up listing is reported so
 while the cycle itself waits for it to run again (M7.5 review F1, M7.6 B9). `run_until_settled` still returns the
 error. `tests/discover_failure.rs` covers both levels.
 
-**Repair** (M5.2, `crates/brain-sync/src/repair.rs`). `Engine::request_repair`
+**Repair** (M5.2, `crates/brain-sync/src/repair/`). `Engine::request_repair`
 asks for the remote check of `brain sync repair`; the runner calls it when a
 pass serving a `Repair` request starts. It runs on the steps after the
 pass's reconcile capture, one direct remote call per step, and the pass does
