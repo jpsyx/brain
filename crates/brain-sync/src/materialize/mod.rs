@@ -76,8 +76,9 @@ pub(crate) struct Materializer {
     fetch: Fetcher,
     docs: Documents,
     /// Plans of the last pump left waiting: their download could not start
-    /// (its slot was busy, the blob waits after a failed download, or a
-    /// discover cycle runs), or the budget ran out before they were checked.
+    /// (its slot was busy, the blob waits after a failed download, or, before
+    /// first contact, a discover cycle or catch-up runs), or the budget ran
+    /// out before they were checked.
     waiting: usize,
 }
 
@@ -111,8 +112,9 @@ impl Materializer {
         self.fetch.idle() && self.waiting == 0 && self.docs.waiting() == 0
     }
 
-    /// A discover cycle starts: parked blobs and blocked plans are tried
-    /// again.
+    /// A discover cycle a poll or a request started: parked blobs and
+    /// blocked plans are tried again. A cycle that only applies a
+    /// catch-up's next slice does not call it (M7.6 B9).
     pub fn unpark(&mut self) {
         self.fetch.unpark();
         self.queue.recheck_blocked();

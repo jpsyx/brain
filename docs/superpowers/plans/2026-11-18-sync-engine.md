@@ -957,9 +957,11 @@ stream whose label still waits a retry delay when its head is read is failed for
 Before contact the cycle waits for every handed-over stream and adopts its listed segments whole,
 mid-cycle; each failure is the step's error, once. A catch-up keeps the pass unsettled (`settled`
 and the join's quiet test require none), counts as remote work, and a ready one makes the engine
-start a cycle on the next step. M7.6 B12: after first contact no discover state holds downloads
-back; before it, a running cycle or catch-up does. `cover` refuses an overlap in the last segment
-too (M7.5 review F2).
+start a cycle on the next step. A cycle applies at most `CATCH_UP_SLICE` (16) of a catch-up's
+segments after first contact (`Hooks::catch_up_slice` in tests); a cycle that only a ready
+catch-up started does not unpark parked blobs. M7.6 B12: after first contact no discover state
+holds downloads back; before it, a running cycle or catch-up does. `cover` refuses an overlap in
+the last segment too (M7.5 review F2).
 
 ```rust
 // capture/policy.rs, re-exported from the crate root (M5.1)

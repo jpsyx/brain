@@ -27,9 +27,9 @@ pub(super) struct StreamWork {
 pub(super) enum Phase {
     /// The head is still to be fetched.
     Head,
-    /// The head does not list the segments back to the cursor: the stream
-    /// was handed to a catch-up beside the cycle (`catch_up`). Its head is
-    /// not consumed.
+    /// The stream is with a catch-up beside the cycle (`catch_up`): its head
+    /// does not list the segments back to the cursor, or the catch-up keeps
+    /// the segments past this cycle's slice. Its head is not consumed.
     Deferred,
     /// The segments to fetch and insert, in sequence order, and what
     /// follows them.
@@ -46,8 +46,12 @@ pub(super) enum Phase {
 pub(super) enum Then {
     /// They came from the head, which is consumed.
     Done,
-    /// They came from a catch-up: the head is fetched again with the new
-    /// cursor, and either feeds the rest or hands the stream over again.
+    /// They are a slice of a catch-up that keeps the rest: the stream is
+    /// handed back to it, and the next slice joins a later cycle.
+    Deferred,
+    /// They came from a catch-up now used up: the head is fetched again with
+    /// the new cursor, and either feeds the rest or hands the stream over
+    /// again.
     Head,
 }
 
@@ -129,6 +133,7 @@ impl StreamWork {
                 if fetches.is_empty() {
                     self.phase = match *then {
                         Then::Done => Phase::Done,
+                        Then::Deferred => Phase::Deferred,
                         Then::Head => Phase::Head,
                     };
                 }

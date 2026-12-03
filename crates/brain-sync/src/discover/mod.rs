@@ -9,8 +9,9 @@
 //! lists the stream's log in the listing slot. Before first contact the
 //! cycle waits for every handed-over stream (C16) and takes its listed
 //! segments as soon as they are known. After it the cycle completes without
-//! the stream, and a ready catch-up joins a later cycle with its listed
-//! segments, after which its head is fetched again.
+//! the stream, and a ready catch-up joins later cycles with its listed
+//! segments, at most `CATCH_UP_SLICE` per cycle, after which its head is
+//! fetched again.
 //!
 //! A line of an unknown kind is recorded as an `unreadable_revision` row at
 //! `<stream>:<seq>` and the cursor moves past it (C11). A stream that cannot
@@ -37,7 +38,7 @@ use crate::testing::Crashed;
 use crate::transfer::{Poll, Slot};
 use apply::stream_of;
 use catch_up::CatchUp;
-use stream::{Phase, StreamWork, Then};
+use stream::{Phase, StreamWork};
 
 /// The discover pump: at most one cycle, and the catch-ups beside it.
 #[derive(Default)]
@@ -92,10 +93,11 @@ impl Discoverer {
 
     /// Lists the heads and queues each one that changed. A stream with a
     /// ready catch-up joins with its listed segments, whatever its head
-    /// says; one whose catch-up is still queued or listing is skipped. A
-    /// catch-up whose stream is gone from `heads/` is dropped, unless its
-    /// listing runs.
-    pub fn start(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<()> {
+    /// says: after first contact (`contacted`) at most a slice of them,
+    /// before it all; one whose catch-up is still queued or listing is
+    /// skipped. A catch-up whose stream is gone from `heads/` is dropped,
+    /// unless its listing runs.
+    pub fn start(&mut self, ctx: &Ctx<'_>, contacted: bool) -> anyhow::Result<()> {
         let own = ctx.ledger.stream();
         let mut listed = BTreeSet::new();
         let mut queued = Vec::new();
@@ -127,17 +129,19 @@ impl Discoverer {
         }
         // Taken only once nothing above failed, so a failed start loses no
         // ready catch-up.
+        let slice = contacted.then(|| ctx.hooks.catch_up_slice.unwrap_or(catch_up::CATCH_UP_SLICE));
         let streams = queued
             .into_iter()
             .map(|(stream, seen, joins)| {
-                let fetches = joins
-                    .then(|| catch_up::take_ready(&mut self.catch_ups, stream))
+                let taken = joins
+                    .then(|| catch_up::take_ready(&mut self.catch_ups, stream, slice))
                     .flatten();
                 StreamWork {
                     stream,
                     seen,
-                    phase: fetches
-                        .map_or(Phase::Head, |fetches| Phase::Segments(fetches, Then::Head)),
+                    phase: taken.map_or(Phase::Head, |(fetches, then)| {
+                        Phase::Segments(fetches, then)
+                    }),
                 }
             })
             .collect();
@@ -190,8 +194,10 @@ impl Discoverer {
         if !contacted {
             for work in &mut cycle.streams {
                 if matches!(work.phase, Phase::Deferred) {
-                    if let Some(fetches) = catch_up::take_ready(&mut self.catch_ups, work.stream) {
-                        work.phase = Phase::Segments(fetches, Then::Head);
+                    if let Some((fetches, then)) =
+                        catch_up::take_ready(&mut self.catch_ups, work.stream, None)
+                    {
+                        work.phase = Phase::Segments(fetches, then);
                     }
                 }
             }
@@ -234,6 +240,14 @@ impl Discoverer {
             .flat_map(|cycle| cycle.streams)
         {
             let name = work.stream.to_string();
+            // A slice that stopped leaves the rest of its catch-up past the
+            // durable cursor: the head, still unconsumed, hands the stream
+            // over again from that cursor on a later cycle.
+            if matches!(work.phase, Phase::Failed(_) | Phase::Unreadable(_))
+                && self.catch_ups.get(&work.stream).is_some_and(CatchUp::ready)
+            {
+                self.catch_ups.remove(&work.stream);
+            }
             match work.phase {
                 Phase::Failed(why) => failures.push(format!("stream {name}: {why}")),
                 Phase::Unreadable(why) => {

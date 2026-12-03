@@ -6,8 +6,9 @@
 //! Every delivered file is verified against its digest before it is staged.
 //! A download that does not match is deleted and waits before it is tried
 //! again; after [`MAX_MISMATCHES`] in a row the blob is parked until the next
-//! discover cycle. A blob a batch did not deliver is parked when the remote
-//! lacks it, and otherwise waits like a failed download.
+//! discover cycle a poll or a request starts. A blob a batch did not deliver
+//! is parked when the remote lacks it, and otherwise waits like a failed
+//! download.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,7 +46,8 @@ pub(super) struct Fetcher {
     batch: Vec<Wanted>,
     batch_bytes: u64,
     next_large: Option<Wanted>,
-    /// Blobs that will not download in this discover cycle, and why.
+    /// Blobs that will not download until a poll or a request starts a
+    /// discover cycle, and why.
     parked: BTreeMap<Digest, String>,
     /// Spoiled downloads of each blob in a row.
     mismatches: BTreeMap<Digest, u32>,
@@ -57,7 +59,8 @@ impl Fetcher {
         self.small.is_none() && self.large.is_none()
     }
 
-    /// A discover cycle starts: parked blobs are tried again.
+    /// A discover cycle a poll or a request started: parked blobs are tried
+    /// again.
     pub fn unpark(&mut self) {
         self.parked.clear();
     }

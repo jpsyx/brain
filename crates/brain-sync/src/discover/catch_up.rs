@@ -9,7 +9,10 @@
 //! step waits for it. Its names are read back one at a time and only those
 //! that can cover the gap are kept (`cover::Gap`). Once ready, its segments
 //! are fetched and inserted by a cycle, as a head's are, and then the head
-//! is fetched again with the new cursor.
+//! is fetched again with the new cursor. After first contact a cycle takes
+//! at most `CATCH_UP_SLICE` of them from the front and the catch-up keeps
+//! the rest, so the engine starts the next slice's cycle on the next step
+//! and no cycle runs for hours; before it the cycle takes them all.
 //!
 //! A listing that fails, or whose names cannot be read, waits the retry
 //! delay of a failed transfer; a lost one runs again at once. Waiting for
@@ -19,24 +22,30 @@
 //! - Before it, the cycle waits for every handed-over stream (C16) and takes
 //!   a ready catch-up's segments in the same cycle. A failure is the step's
 //!   error, once, and the catch-up waits to list again.
-//! - After it, the cycle completes without the stream, so downloads, polls
-//!   and other streams' changes never wait on a listing; a ready catch-up
-//!   joins a later cycle. A failure drops the catch-up and is a discover
-//!   error, once. The head stays unconsumed, so a later cycle hands the
-//!   stream over again, and one whose listing still waits out its retry
-//!   delay then is failed for that cycle instead.
+//! - After it, the cycle completes without the stream, so polls and other
+//!   streams' changes never wait on a listing; a ready catch-up joins a
+//!   later cycle. A failure drops the catch-up and is a discover error,
+//!   once; a slice whose stream fails or cannot be read drops it too. The
+//!   head stays unconsumed, so a later cycle hands the stream over again
+//!   from the durable cursor, and one whose listing still waits out its
+//!   retry delay then is failed for that cycle instead.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem;
 use std::sync::atomic::Ordering;
 
 use super::Found;
 use super::cover::Gap;
-use super::stream::{Fetch, HandOver, Phase, fetches};
+use super::stream::{Fetch, HandOver, Phase, Then, fetches};
 use crate::engine::Ctx;
 use crate::ledger::PendingKind;
 use crate::model::StreamId;
 use crate::remote::{JobId, RemoteError};
 use crate::transfer::{Poll, Slot};
+
+/// After first contact a cycle applies at most this many of a catch-up's
+/// segments, taken from the front (M7.6 B9).
+pub(crate) const CATCH_UP_SLICE: usize = 16;
 
 /// One lagging stream's catch-up: the segments from `cursor + 1` to
 /// `last_seq`, picked from a listing of its log.
@@ -97,18 +106,29 @@ pub(super) fn hand_over(
     Phase::Deferred
 }
 
-/// Removes `stream`'s catch-up when it is ready, and returns its segments.
+/// Takes at most `slice` of a ready catch-up's segments from the front, or
+/// all of them when `slice` is `None`, with what follows them: `Then::Head`
+/// when none remain and the catch-up is removed, `Then::Deferred` when it
+/// keeps the rest for a later cycle.
 pub(super) fn take_ready(
     catch_ups: &mut BTreeMap<StreamId, CatchUp>,
     stream: StreamId,
-) -> Option<VecDeque<Fetch>> {
-    if !catch_ups.get(&stream).is_some_and(CatchUp::ready) {
+    slice: Option<usize>,
+) -> Option<(VecDeque<Fetch>, Then)> {
+    let catch_up = catch_ups.get_mut(&stream)?;
+    let CatchUpState::Ready(fetches) = &mut catch_up.state else {
         return None;
+    };
+    // A slice of none would never end its stream's phase.
+    if let Some(slice) = slice.map(|slice| slice.max(1)) {
+        if slice < fetches.len() {
+            let rest = fetches.split_off(slice);
+            return Some((mem::replace(fetches, rest), Then::Deferred));
+        }
     }
-    match catch_ups.remove(&stream)?.state {
-        CatchUpState::Ready(fetches) => Some(fetches),
-        CatchUpState::Queued | CatchUpState::Listing(_) => None,
-    }
+    let fetches = mem::take(fetches);
+    catch_ups.remove(&stream);
+    Some((fetches, Then::Head))
 }
 
 /// Polls the running listing and keeps what it found, then starts the next

@@ -110,6 +110,8 @@ pub struct Hooks {
     /// Raised to the most segment names one listing of a stream's log kept
     /// (M7.5).
     pub listing_kept: Option<Arc<AtomicUsize>>,
+    /// Replaces `CATCH_UP_SLICE` (M7.6 B9).
+    pub catch_up_slice: Option<usize>,
     /// Every step polls every running job, whatever time passed since the
     /// last poll, so a seeded run repeats exactly (M3.5).
     pub unpaced_polls: bool,

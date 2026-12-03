@@ -1,13 +1,16 @@
-//! Catching up on a long log (M7.5, final review I4, and M7.6 B9). A reader
-//! whose cursor is further back than its head lists hands the stream to a
-//! catch-up beside the discover cycle, which lists the stream's log by a job
-//! in the listing slot: no step waits for it and the other streams go on
+//! Catching up on a long log (M7.5, final review I4, and M7.6 B9 and B12). A
+//! reader whose cursor is further back than its head lists hands the stream
+//! to a catch-up beside the discover cycle, which lists the stream's log by a
+//! job in the listing slot: no step waits for it and the other streams go on
 //! meanwhile. Before first contact the cycle waits for the catch-up and a
 //! failure is the step's error. After it the cycle completes without it, new
 //! cycles discover other streams' changes while it lists, a failure drops it
 //! as a discover error, waiting for the slot is no error, and the stream
-//! joins a later cycle with its listed segments. A catch-up keeps the pass
-//! unsettled. Tests wait for conditions, never for time.
+//! joins later cycles with its listed segments, a slice per cycle; a slice's
+//! cycle leaves parked blobs parked, and a slice that fails drops the
+//! catch-up. A catch-up keeps the pass unsettled. After first contact files
+//! also install while a cycle fetches heads or segments (B12). Tests wait
+//! for conditions, never for time.
 
 mod support;
 
@@ -16,12 +19,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use brain_sync::layout;
+use brain_sync::ledger::PendingKind;
 use brain_sync::testing::{Hooks, MemoryRemote};
 use brain_sync::{Capture, StreamId, Work};
 use support::genesis::{first_mac, mirrored_notes};
 use support::long_log::{self, LongLog};
 use support::recording::Recording;
-use support::replica::{LIVENESS, Replica, T0, wait_until, workspace};
+use support::replica::{LIVENESS, Replica, T0, upload, wait_until, workspace};
+use support::runner::object_key;
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {
     Replica::new(Box::new(remote.clone()), workspace(1), hardware)
@@ -494,4 +499,191 @@ fn downloads_go_on_while_a_cycle_fetches_after_contact() {
     let errors = settle(&mut b, LIVENESS, |_| {});
     assert!(errors.step.is_empty() && errors.discover.is_empty());
     assert_eq!(b.tree(), c.tree());
+}
+
+#[test]
+fn a_catch_up_is_applied_in_slices() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let mut c = published(&remote, "hw-c", "c.md");
+    let a_stream = a.engine.ledger().stream();
+    b.engine.set_test_hooks(Hooks {
+        catch_up_slice: Some(2),
+        ..Hooks::default()
+    });
+
+    let mut work = Work::all();
+    let mut at_last_check = 0;
+    let mut c_edited = false;
+    let mut d_while_catching_up = false;
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        let now = cursor(&b, a_stream);
+        if report.checked {
+            assert!(
+                now - at_last_check <= 2,
+                "one cycle applied {} segments",
+                now - at_last_check
+            );
+            at_last_check = now;
+        }
+        if now > 0 && !c_edited {
+            c.write("d.md", "d.md\n", T0);
+            c.sync();
+            c_edited = true;
+        }
+        d_while_catching_up |= now < 70 && b.read("d.md").is_some();
+        report.settled
+    });
+    assert!(d_while_catching_up, "a new change arrives between slices");
+    assert_eq!(cursor(&b, a_stream), 70);
+    assert_eq!(b.tree(), c.tree());
+}
+
+#[test]
+fn a_catch_up_cycle_leaves_parked_blobs_parked() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let mut x = published(&remote, "hw-x", "w.md");
+    let a = far_ahead(&remote, "hw-a");
+    let a_stream = a.engine.ledger().stream();
+    x.write("x.md", "x.md\n", T0);
+    x.sync();
+    let key = object_key("x.md\n");
+    remote.remove(&key);
+
+    // A requested cycle hands the far stream over, its listing held, and x.md parks.
+    remote.hold("list:");
+    let mut work = Work::all();
+    wait_until(|| {
+        b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        b.engine
+            .pending()
+            .expect("the pending rows")
+            .iter()
+            .any(|row| row.path == "x.md" && row.kind == PendingKind::MissingObject)
+    });
+    upload(&remote, &key, b"x.md\n");
+
+    // Only cycles the catch-up starts run now: none retries x.md.
+    remote.release("list:");
+    let quiet = Work {
+        discover: false,
+        ..Work::all()
+    };
+    wait_until(|| b.engine.step(&quiet).expect("a step").settled);
+    assert_eq!(cursor(&b, a_stream), 70);
+    assert_eq!(
+        b.read("x.md"),
+        None,
+        "a catch-up's cycles leave a parked blob parked"
+    );
+
+    b.sync();
+    assert_eq!(
+        b.read("x.md").as_deref(),
+        Some("x.md\n"),
+        "a requested cycle retries it"
+    );
+}
+
+#[test]
+fn a_runner_restarted_mid_catch_up_loses_nothing() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let a_stream = a.engine.ledger().stream();
+    b.engine.set_test_hooks(Hooks {
+        catch_up_slice: Some(2),
+        ..Hooks::default()
+    });
+    let mut work = Work::all();
+    wait_until(|| {
+        b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        cursor(&b, a_stream) >= 4
+    });
+    let before = cursor(&b, a_stream);
+    assert!(before < 70, "the restart lands mid catch-up");
+
+    remote.hold("list:");
+    b.reopen(Box::new(remote.clone()));
+    let label = format!("the listing of logs/{a_stream}/");
+    let mut work = Work::all();
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        assert!(cursor(&b, a_stream) >= before, "a cursor never goes back");
+        report
+            .transfers
+            .iter()
+            .any(|transfer| transfer.label == label)
+    });
+
+    remote.release("list:");
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, a_stream), 70);
+    assert_eq!(b.tree(), a.tree());
+}
+
+#[test]
+fn a_failed_slice_lists_again_from_the_cursor() {
+    let remote = MemoryRemote::new();
+    let (recording, gets) = Recording::new(Box::new(remote.clone()));
+    let mut b = Replica::new(Box::new(recording), workspace(1), "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let a_stream = a.engine.ledger().stream();
+    b.engine.set_test_hooks(Hooks {
+        catch_up_slice: Some(2),
+        ..Hooks::default()
+    });
+    let mut work = Work::all();
+    wait_until(|| {
+        b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        cursor(&b, a_stream) >= 2
+    });
+
+    let logs = format!("logs/{a_stream}/");
+    remote.fail_jobs(&logs, 1);
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty(), "{:?}", errors.step);
+    assert_eq!(errors.discover.len(), 1, "{:?}", errors.discover);
+    assert!(
+        cursor(&b, a_stream) < 70,
+        "a failed slice drops its catch-up, and the pass settles"
+    );
+
+    // The next requested cycle hands the stream over again from its cursor.
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, a_stream), 70);
+    assert_eq!(
+        gets.under(&logs),
+        71,
+        "every segment fetched once, and the failed one once more"
+    );
 }

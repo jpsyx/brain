@@ -230,13 +230,16 @@ impl Engine {
             let uploading = self.publisher.in_flight() > 0;
             ctx.genesis
                 .finish(ctx.ledger, uploading, ctx.clock.now_ms())?;
-            // A ready catch-up starts its cycle without waiting for a poll.
-            let start = starts(&self.discoverer, self.want_discover, &ctx);
+            // A ready catch-up starts its cycle without waiting for a poll,
+            // but only a cycle a poll or a request starts unparks blobs.
+            let requested = self.want_discover;
+            let start = starts(&self.discoverer, requested, &ctx);
             self.want_discover &= !start;
             match discover(
                 &mut self.discoverer,
                 &mut self.materializer,
                 start,
+                start && requested,
                 contacted,
                 &mut ctx,
             ) {

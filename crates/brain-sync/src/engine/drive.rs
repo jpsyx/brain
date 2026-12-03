@@ -76,21 +76,27 @@ pub(super) fn starts(discoverer: &Discoverer, requested: bool, ctx: &Ctx<'_>) ->
 }
 
 /// Starts a discover cycle when `start`, then pumps the running one and the
-/// catch-ups.
+/// catch-ups. Parked blobs are tried again only when `unpark`: a cycle a
+/// poll or a request starts, never one that only applies a catch-up's next
+/// slice, so a long catch-up does not `stat` them every few seconds (M7.6
+/// B9).
 pub(super) fn discover(
     discoverer: &mut Discoverer,
     materializer: &mut Materializer,
     start: bool,
+    unpark: bool,
     contacted: bool,
     ctx: &mut Ctx<'_>,
 ) -> anyhow::Result<Found> {
     if start {
-        if let Err(error) = discoverer.start(ctx) {
+        if let Err(error) = discoverer.start(ctx, contacted) {
             ctx.transfers.failed([HEADS], ctx.clock.now_ms());
             return Err(error);
         }
         ctx.transfers.succeeded([HEADS]);
-        materializer.unpark();
+        if unpark {
+            materializer.unpark();
+        }
     }
     discoverer.pump(ctx, contacted)
 }
