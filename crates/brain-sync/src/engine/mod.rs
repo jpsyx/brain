@@ -31,7 +31,7 @@ use crate::repair::Repair;
 use crate::table::TableAdapter;
 use crate::testing::Hooks;
 use crate::transfer::Transfers;
-use drive::{crashed, discover};
+use drive::{crashed, discover, starts};
 use store::StoreCheck;
 
 pub use work::{Capture, StepReport, TransferProgress, Work};
@@ -168,6 +168,7 @@ impl Engine {
             || work.materialize
             || self.want_discover
             || self.discoverer.busy()
+            || self.discoverer.catching_up()
             || self.transfers.in_flight() > 0;
         let mut ctx = Ctx {
             ledger: &mut self.ledger,
@@ -229,7 +230,8 @@ impl Engine {
             let uploading = self.publisher.in_flight() > 0;
             ctx.genesis
                 .finish(ctx.ledger, uploading, ctx.clock.now_ms())?;
-            let start = self.want_discover && !self.discoverer.busy();
+            // A ready catch-up starts its cycle without waiting for a poll.
+            let start = starts(&self.discoverer, self.want_discover, &ctx);
             self.want_discover &= !start;
             match discover(
                 &mut self.discoverer,
@@ -241,6 +243,7 @@ impl Engine {
                 Ok(found) => {
                     report.discovered = found.inserted;
                     report.checked = found.completed;
+                    report.discover_error = found.catch_up_error;
                     if found.completed && !contacted {
                         // Before contact is recorded: a reader that sees
                         // contact with no join knows none will start.
@@ -298,7 +301,9 @@ impl Engine {
         report.deferred = self.publisher.deferred();
         let published = self.publisher.idle(&self.ledger)?;
         let publish_done = !work.publish || published;
-        let discover_done = !self.want_discover && !self.discoverer.busy();
+        // A catch-up is requested work, like a large download (M7.6 Q1).
+        let discover_done =
+            !self.want_discover && !self.discoverer.busy() && !self.discoverer.catching_up();
         let materialize_done = !work.materialize || self.materializer.idle();
         report.settled = (ready || !remote_work)
             && self.repair.is_none()

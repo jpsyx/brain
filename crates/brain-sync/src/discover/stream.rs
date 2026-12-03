@@ -27,15 +27,13 @@ pub(super) struct StreamWork {
 pub(super) enum Phase {
     /// The head is still to be fetched.
     Head,
-    /// The head does not list the segments back to the cursor: the stream's
-    /// log is to be listed, and the segments from `cursor + 1` to `last_seq`
-    /// picked from it by name.
-    Listing {
-        cursor: u64,
-        last_seq: u64,
-    },
-    /// The segments to fetch and insert, in sequence order.
-    Segments(VecDeque<Fetch>),
+    /// The head does not list the segments back to the cursor: the stream
+    /// was handed to a catch-up beside the cycle (`catch_up`). Its head is
+    /// not consumed.
+    Deferred,
+    /// The segments to fetch and insert, in sequence order, and what
+    /// follows them.
+    Segments(VecDeque<Fetch>, Then),
     Done,
     /// A transfer failed: the step's error once the cycle ends.
     Failed(String),
@@ -43,23 +41,21 @@ pub(super) enum Phase {
     Unreadable(String),
 }
 
+/// What follows a stream's segments once they are all inserted.
+#[derive(Clone, Copy)]
+pub(super) enum Then {
+    /// They came from the head, which is consumed.
+    Done,
+    /// They came from a catch-up: the head is fetched again with the new
+    /// cursor, and either feeds the rest or hands the stream over again.
+    Head,
+}
+
 impl Phase {
+    /// Waits for a fetch in the control download slot, and so keeps the
+    /// cycle open.
     pub(super) const fn open(&self) -> bool {
-        matches!(self, Self::Head | Self::Listing { .. } | Self::Segments(_))
-    }
-
-    /// Waits for a fetch in the control download slot.
-    pub(super) const fn fetching(&self) -> bool {
-        matches!(self, Self::Head | Self::Segments(_))
-    }
-
-    pub(super) fn segments(chosen: Vec<(u64, u64, String)>) -> Self {
-        Self::Segments(
-            chosen
-                .into_iter()
-                .map(|(first, last, key)| Fetch { first, last, key })
-                .collect(),
-        )
+        matches!(self, Self::Head | Self::Segments(..))
     }
 
     /// The phase a stream stops in after `error`.
@@ -73,12 +69,23 @@ impl Phase {
     }
 }
 
+/// The segments `cover` chose, as fetches.
+pub(super) fn fetches(chosen: Vec<(u64, u64, String)>) -> VecDeque<Fetch> {
+    chosen
+        .into_iter()
+        .map(|(first, last, key)| Fetch { first, last, key })
+        .collect()
+}
+
 /// One segment to download and apply.
 pub(super) struct Fetch {
     pub(super) first: u64,
     pub(super) last: u64,
     pub(super) key: String,
 }
+
+/// A stream handed to a catch-up: the cursor, and the head's `last_seq`.
+pub(super) type HandOver = (u64, u64);
 
 impl StreamWork {
     /// Starts fetching what this stream needs next: its head, or its next
@@ -89,13 +96,13 @@ impl StreamWork {
                 crate::layout::head(&self.stream),
                 head_file(ctx, self.stream),
             ),
-            Phase::Segments(fetches) => {
+            Phase::Segments(fetches, _) => {
                 let Some(fetch) = fetches.front() else {
                     return Ok(None);
                 };
                 (fetch.key.clone(), segment_file(ctx, &fetch.key))
             }
-            Phase::Listing { .. } | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {
+            Phase::Deferred | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {
                 return Ok(None);
             }
         };
@@ -105,36 +112,36 @@ impl StreamWork {
             })
     }
 
-    /// Consumes what the finished fetch downloaded.
+    /// Consumes what the finished fetch downloaded. Returns a hand-over
+    /// when the head does not list the segments back to the cursor; the
+    /// caller sets the phase then.
     pub(super) fn fetched(
         &mut self,
         ctx: &mut Ctx<'_>,
         inserted: &mut usize,
-    ) -> anyhow::Result<()> {
-        let next = match &mut self.phase {
-            Phase::Head => self.read_head(ctx)?,
-            Phase::Segments(fetches) => {
+    ) -> anyhow::Result<Option<HandOver>> {
+        match &mut self.phase {
+            Phase::Head => return self.read_head(ctx),
+            Phase::Segments(fetches, then) => {
                 if let Some(fetch) = fetches.pop_front() {
                     *inserted += apply(ctx, self.stream, &fetch)?;
                 }
                 if fetches.is_empty() {
-                    Phase::Done
-                } else {
-                    return Ok(());
+                    self.phase = match *then {
+                        Then::Done => Phase::Done,
+                        Then::Head => Phase::Head,
+                    };
                 }
             }
-            Phase::Listing { .. } | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {
-                return Ok(());
-            }
-        };
-        self.phase = next;
-        Ok(())
+            Phase::Deferred | Phase::Done | Phase::Failed(_) | Phase::Unreadable(_) => {}
+        }
+        Ok(None)
     }
 
     /// Reads the fetched head and picks the segments that cover the gap past
-    /// the cursor, or, when its list does not reach back that far, has the
-    /// stream's log listed.
-    fn read_head(&self, ctx: &Ctx<'_>) -> anyhow::Result<Phase> {
+    /// the cursor, or, when its list does not reach back that far, returns
+    /// the hand-over.
+    fn read_head(&mut self, ctx: &Ctx<'_>) -> anyhow::Result<Option<HandOver>> {
         let file = head_file(ctx, self.stream);
         let bytes = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
         remove_if_present(&file)?;
@@ -154,19 +161,18 @@ impl StreamWork {
             )));
         }
         if head.last_seq == cursor {
-            return Ok(Phase::Done);
+            self.phase = Phase::Done;
+            return Ok(None);
         }
         let listed: Vec<(u64, u64, String)> = head
             .segments
             .into_iter()
             .map(|segment| (segment.first, segment.last, segment.name))
             .collect();
-        Ok(cover(listed, cursor, head.last_seq).map_or(
-            Phase::Listing {
-                cursor,
-                last_seq: head.last_seq,
-            },
-            Phase::segments,
-        ))
+        let Some(chosen) = cover(listed, cursor, head.last_seq) else {
+            return Ok(Some((cursor, head.last_seq)));
+        };
+        self.phase = Phase::Segments(fetches(chosen), Then::Done);
+        Ok(None)
     }
 }

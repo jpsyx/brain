@@ -1,0 +1,268 @@
+//! A lagging stream caught up beside the discover cycle (M7.6 B9; replaces
+//! the listing inside the cycle of M7.5, final review I4).
+//!
+//! When a head does not list the segments back to the cursor (a new reader,
+//! or one more than 64 publishes behind), the cycle hands its stream over to
+//! a catch-up: the head is not consumed and no row is written. The catch-up
+//! lists the stream's log by a job in the listing slot, never by a direct
+//! call: on a long history a listing takes long and its reply is large. No
+//! step waits for it. Its names are read back one at a time and only those
+//! that can cover the gap are kept (`cover::Gap`). Once ready, its segments
+//! are fetched and inserted by a cycle, as a head's are, and then the head
+//! is fetched again with the new cursor.
+//!
+//! A listing that fails, or whose names cannot be read, waits the retry
+//! delay of a failed transfer; a lost one runs again at once. Waiting for
+//! the listing slot or a retry delay is never an error. The rest depends on
+//! first contact:
+//!
+//! - Before it, the cycle waits for every handed-over stream (C16) and takes
+//!   a ready catch-up's segments in the same cycle. A failure is the step's
+//!   error, once, and the catch-up waits to list again.
+//! - After it, the cycle completes without the stream, so downloads, polls
+//!   and other streams' changes never wait on a listing; a ready catch-up
+//!   joins a later cycle. A failure drops the catch-up and is a discover
+//!   error, once. The head stays unconsumed, so a later cycle hands the
+//!   stream over again, and one whose listing still waits out its retry
+//!   delay then is failed for that cycle instead.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::Ordering;
+
+use super::Found;
+use super::cover::Gap;
+use super::stream::{Fetch, HandOver, Phase, fetches};
+use crate::engine::Ctx;
+use crate::ledger::PendingKind;
+use crate::model::StreamId;
+use crate::remote::{JobId, RemoteError};
+use crate::transfer::{Poll, Slot};
+
+/// One lagging stream's catch-up: the segments from `cursor + 1` to
+/// `last_seq`, picked from a listing of its log.
+pub(super) struct CatchUp {
+    cursor: u64,
+    last_seq: u64,
+    state: CatchUpState,
+}
+
+enum CatchUpState {
+    /// Waits for the listing slot or its retry delay.
+    Queued,
+    /// `start_list_names("logs/<stream>")` runs.
+    Listing(JobId),
+    /// The segments that cover the gap, in sequence order.
+    Ready(VecDeque<Fetch>),
+}
+
+impl CatchUp {
+    pub(super) const fn queued(cursor: u64, last_seq: u64) -> Self {
+        Self {
+            cursor,
+            last_seq,
+            state: CatchUpState::Queued,
+        }
+    }
+
+    pub(super) const fn ready(&self) -> bool {
+        matches!(self.state, CatchUpState::Ready(_))
+    }
+
+    pub(super) const fn listing(&self) -> bool {
+        matches!(self.state, CatchUpState::Listing(_))
+    }
+}
+
+/// The listing's label in progress reports, and its key for retries.
+pub(super) fn label(stream: StreamId) -> String {
+    format!("the listing of logs/{stream}/")
+}
+
+/// Hands `stream` to a catch-up and returns its phase in the cycle. After
+/// first contact a stream whose listing still waits out its retry delay is
+/// failed for the cycle instead, so a listing that keeps failing backs off
+/// the poll.
+pub(super) fn hand_over(
+    catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    ctx: &Ctx<'_>,
+    contacted: bool,
+    stream: StreamId,
+    (cursor, last_seq): HandOver,
+) -> Phase {
+    let label = label(stream);
+    if contacted && !ctx.transfers.may_start(&label, ctx.clock.now_ms()) {
+        return Phase::Failed(format!("{label} waits to be tried again after it failed"));
+    }
+    catch_ups.insert(stream, CatchUp::queued(cursor, last_seq));
+    Phase::Deferred
+}
+
+/// Removes `stream`'s catch-up when it is ready, and returns its segments.
+pub(super) fn take_ready(
+    catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    stream: StreamId,
+) -> Option<VecDeque<Fetch>> {
+    if !catch_ups.get(&stream).is_some_and(CatchUp::ready) {
+        return None;
+    }
+    match catch_ups.remove(&stream)?.state {
+        CatchUpState::Ready(fetches) => Some(fetches),
+        CatchUpState::Queued | CatchUpState::Listing(_) => None,
+    }
+}
+
+/// Polls the running listing and keeps what it found, then starts the next
+/// queued one. Returns a listing failure to report as the step's error,
+/// which happens only before first contact; after it a failure is
+/// `found.catch_up_error`.
+pub(super) fn pump(
+    catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    ctx: &mut Ctx<'_>,
+    contacted: bool,
+    found: &mut Found,
+) -> anyhow::Result<Option<String>> {
+    let mut report = None;
+    let running = catch_ups
+        .iter()
+        .find_map(|(stream, catch_up)| match catch_up.state {
+            CatchUpState::Listing(job) => Some((*stream, job)),
+            CatchUpState::Queued | CatchUpState::Ready(_) => None,
+        });
+    if let Some((stream, job)) = running {
+        if let Some(why) = harvest(catch_ups, ctx, stream, job)? {
+            report = failed(catch_ups, ctx, contacted, stream, why, found);
+        }
+    }
+    if catch_ups.values().any(CatchUp::listing) || !ctx.transfers.free(Slot::Listing) {
+        return Ok(report);
+    }
+    let now = ctx.clock.now_ms();
+    let next = catch_ups
+        .iter()
+        .find(|(stream, catch_up)| {
+            matches!(catch_up.state, CatchUpState::Queued)
+                && ctx.transfers.may_start(&label(**stream), now)
+        })
+        .map(|(stream, _)| *stream);
+    let Some(stream) = next else {
+        return Ok(report);
+    };
+    let prefix = format!("logs/{stream}");
+    let started = ctx
+        .transfers
+        .start(ctx.remote, Slot::Listing, label(stream), None, |remote| {
+            remote.start_list_names(&prefix)
+        });
+    match started {
+        Ok(Some(job)) => {
+            if let Some(catch_up) = catch_ups.get_mut(&stream) {
+                catch_up.state = CatchUpState::Listing(job);
+            }
+        }
+        // The slot was free a moment ago.
+        Ok(None) => {}
+        Err(error) => {
+            let why = failed(
+                catch_ups,
+                ctx,
+                contacted,
+                stream,
+                format!("{error:#}"),
+                found,
+            );
+            report = report.or(why);
+        }
+    }
+    Ok(report)
+}
+
+/// Polls `stream`'s running listing. A finished one becomes ready, or, when
+/// its segments do not cover the gap, writes the stream's unreadable row and
+/// is dropped. Returns why the listing failed, if it did.
+fn harvest(
+    catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    ctx: &mut Ctx<'_>,
+    stream: StreamId,
+    job: JobId,
+) -> anyhow::Result<Option<String>> {
+    let Some(catch_up) = catch_ups.get_mut(&stream) else {
+        return Ok(None);
+    };
+    match ctx.transfers.poll(ctx.remote, job) {
+        Poll::Running => {}
+        // Listed again by the caller.
+        Poll::Lost => catch_up.state = CatchUpState::Queued,
+        Poll::Failed(error) => return Ok(Some(format!("{error:#}"))),
+        Poll::Done => {
+            let chosen = match listed(ctx, job, catch_up.cursor, catch_up.last_seq) {
+                Ok(chosen) => chosen,
+                Err(error) => return Ok(Some(format!("reading {}: {error}", label(stream)))),
+            };
+            ctx.transfers.succeeded([label(stream).as_str()]);
+            if let Some(chosen) = chosen {
+                catch_up.state = CatchUpState::Ready(fetches(chosen));
+                return Ok(None);
+            }
+            let why = format!(
+                "no segments cover sequences {} to {}",
+                catch_up.cursor + 1,
+                catch_up.last_seq
+            );
+            catch_ups.remove(&stream);
+            ctx.ledger.set_pending(
+                &stream.to_string(),
+                PendingKind::UnreadableRevision,
+                &why,
+                ctx.clock.now_ms(),
+            )?;
+        }
+    }
+    Ok(None)
+}
+
+/// The segments that cover a gap, as `(first, last, key)` in sequence order.
+type Chosen = Vec<(u64, u64, String)>;
+
+/// Reads the finished listing's names, keeping those that can cover the
+/// gap, and picks the segments to fetch: `None` when they do not cover it.
+fn listed(
+    ctx: &Ctx<'_>,
+    job: JobId,
+    cursor: u64,
+    last_seq: u64,
+) -> Result<Option<Chosen>, RemoteError> {
+    let mut gap = Gap::new(cursor, last_seq);
+    ctx.remote.listed_names(job, &mut |name| gap.offer(name))?;
+    if let Some(kept) = &ctx.hooks.listing_kept {
+        kept.fetch_max(gap.kept(), Ordering::Relaxed);
+    }
+    Ok(gap.cover())
+}
+
+/// `stream`'s listing failed: it waits the retry delay. After first contact
+/// the catch-up is dropped and the failure is the step's discover error
+/// (the first one wins); before it the catch-up waits to list again and the
+/// reason is returned to report.
+fn failed(
+    catch_ups: &mut BTreeMap<StreamId, CatchUp>,
+    ctx: &mut Ctx<'_>,
+    contacted: bool,
+    stream: StreamId,
+    why: String,
+    found: &mut Found,
+) -> Option<String> {
+    ctx.transfers
+        .failed([label(stream).as_str()], ctx.clock.now_ms());
+    if contacted {
+        catch_ups.remove(&stream);
+        found
+            .catch_up_error
+            .get_or_insert_with(|| format!("stream {stream}: {why}"));
+        None
+    } else {
+        if let Some(catch_up) = catch_ups.get_mut(&stream) {
+            catch_up.state = CatchUpState::Queued;
+        }
+        Some(why)
+    }
+}

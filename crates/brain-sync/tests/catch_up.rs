@@ -1,11 +1,13 @@
-//! Catching up on a long log (M7.5, final review I4, and its review F1). A
-//! reader whose cursor is further back than its head lists has the stream's
-//! log listed by a job in the listing slot: no step waits for it and the
-//! other streams go on meanwhile. Before first contact the cycle waits for
-//! the listing and a failure is the step's error; after it, other streams'
-//! files install while the listing runs, and a listing that fails or cannot
-//! run ends its stream for the cycle as a discover error. Tests wait for
-//! conditions, never for time.
+//! Catching up on a long log (M7.5, final review I4, and M7.6 B9). A reader
+//! whose cursor is further back than its head lists hands the stream to a
+//! catch-up beside the discover cycle, which lists the stream's log by a job
+//! in the listing slot: no step waits for it and the other streams go on
+//! meanwhile. Before first contact the cycle waits for the catch-up and a
+//! failure is the step's error. After it the cycle completes without it, new
+//! cycles discover other streams' changes while it lists, a failure drops it
+//! as a discover error, waiting for the slot is no error, and the stream
+//! joins a later cycle with its listed segments. A catch-up keeps the pass
+//! unsettled. Tests wait for conditions, never for time.
 
 mod support;
 
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use brain_sync::layout;
 use brain_sync::testing::{Hooks, MemoryRemote};
 use brain_sync::{Capture, StreamId, Work};
 use support::genesis::{first_mac, mirrored_notes};
@@ -207,6 +210,17 @@ fn after_contact_a_listing_that_keeps_failing_ends_its_stream_and_others_go_on()
     assert!(errors.discover[0].contains(&a_stream.to_string()));
     assert_eq!(b.read("c.md").as_deref(), Some("c.md\n"));
     assert_eq!(cursor(&b, a_stream), 0);
+    let report = b
+        .engine
+        .step(&Work {
+            discover: false,
+            ..Work::all()
+        })
+        .expect("a step");
+    assert!(
+        report.settled,
+        "no catch-up survives a failure, so the pass settles"
+    );
 
     c.write("d.md", "d.md\n", T0);
     c.sync();
@@ -227,7 +241,7 @@ fn after_contact_a_listing_that_keeps_failing_ends_its_stream_and_others_go_on()
 }
 
 #[test]
-fn after_contact_a_listing_slot_held_by_a_genesis_ends_the_stream_for_the_cycle() {
+fn after_contact_a_listing_slot_held_by_a_genesis_is_a_wait() {
     let remote = MemoryRemote::new();
     let mut b = first_mac(Box::new(remote.clone()));
     mirrored_notes(&b, &remote, 2);
@@ -256,18 +270,145 @@ fn after_contact_a_listing_slot_held_by_a_genesis_ends_the_stream_for_the_cycle(
         b.read("c.md").is_some()
     });
     assert!(
-        discover
-            .iter()
-            .any(|error| error.contains(&a_stream.to_string()) && error.contains("listing slot")),
-        "{discover:?}"
+        discover.is_empty(),
+        "waiting for the slot is no error: {discover:?}"
     );
+    assert_eq!(cursor(&b, a_stream), 0, "the catch-up waits for the slot");
 
     remote.release("legacy:");
-    wait_until(|| {
-        settle(&mut b, LIVENESS, |_| {});
-        cursor(&b, a_stream) == 70
-    });
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(
+        errors.step.is_empty() && errors.discover.is_empty(),
+        "{:?} {:?}",
+        errors.step,
+        errors.discover
+    );
+    assert_eq!(cursor(&b, a_stream), 70);
     assert_eq!(b.read("n69.md").as_deref(), Some("69\n"));
+}
+
+#[test]
+fn after_contact_a_held_listing_lets_the_cycle_complete() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let mut c = published(&remote, "hw-c", "c.md");
+    let a_stream = a.engine.ledger().stream();
+
+    remote.hold("list:");
+    let mut work = Work::all();
+    let mut checked = false;
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        assert!(!report.settled, "the pass waits for the catch-up (Q1)");
+        assert_eq!(report.discover_error, None);
+        checked |= report.checked;
+        checked && b.read("c.md").is_some()
+    });
+
+    // A change published now is discovered while the listing is still held.
+    c.write("d.md", "d.md\n", T0);
+    c.sync();
+    let mut work = Work::all();
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        assert!(!report.settled, "the pass waits for the catch-up (Q1)");
+        b.read("d.md").is_some()
+    });
+    assert_eq!(cursor(&b, a_stream), 0, "the listing is still held");
+
+    remote.release("list:");
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, a_stream), 70);
+    assert_eq!(b.tree(), c.tree());
+}
+
+#[test]
+fn a_catch_up_whose_head_is_gone_is_dropped() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let a_stream = a.engine.ledger().stream();
+    remote.hold("list:");
+    let label = format!("the listing of logs/{a_stream}/");
+    let mut work = Work::all();
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        report
+            .transfers
+            .iter()
+            .any(|transfer| transfer.label == label)
+    });
+
+    remote.remove(&layout::head(&a_stream));
+    remote.release("list:");
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, a_stream), 0, "nothing lists the stream any more");
+}
+
+#[test]
+fn a_ready_catch_up_waits_after_a_failed_heads_listing() {
+    let remote = MemoryRemote::new();
+    let mut b = replica(&remote, "hw-b");
+    b.sync();
+    let a = far_ahead(&remote, "hw-a");
+    let a_stream = a.engine.ledger().stream();
+    b.engine.set_test_hooks(Hooks {
+        unpaced_polls: true,
+        ..Hooks::default()
+    });
+    remote.hold("list:");
+    let label = format!("the listing of logs/{a_stream}/");
+    let mut work = Work::all();
+    wait_until(|| {
+        let report = b.engine.step(&work).expect("a step");
+        work = Work {
+            discover: false,
+            ..Work::all()
+        };
+        report
+            .transfers
+            .iter()
+            .any(|transfer| transfer.label == label)
+    });
+
+    remote.fail_lists("heads", u32::MAX);
+    remote.release("list:");
+    let quiet = Work {
+        discover: false,
+        ..Work::all()
+    };
+    let mut errors = Vec::new();
+    for _ in 0..50 {
+        errors.extend(b.engine.step(&quiet).expect("a step").discover_error);
+    }
+    assert_eq!(
+        errors.len(),
+        1,
+        "a ready catch-up lists heads/ again only after the delay: {errors:?}"
+    );
+
+    remote.fail_lists("heads", 0);
+    b.clock.advance(1_000);
+    let errors = settle(&mut b, LIVENESS, |_| {});
+    assert!(errors.step.is_empty() && errors.discover.is_empty());
+    assert_eq!(cursor(&b, a_stream), 70);
 }
 
 #[test]
