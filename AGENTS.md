@@ -53,6 +53,14 @@ leases and stops after the final orderly close or expired crashed lease.
 
 For a deeper map, see [docs/architecture.md](docs/architecture.md).
 
+## Current work: the sync engine
+
+The new sync engine is merged but not cut over. For "what is next", read the
+**Status and what is next** section at the top of
+[docs/superpowers/plans/2026-11-18-sync-engine-progress.md](docs/superpowers/plans/2026-11-18-sync-engine-progress.md)
+(and its Backlog), then the milestone plan it names. Keep that section current
+whenever sync-engine work lands or its order changes.
+
 ## The docs/ contract
 
 **Whenever you add a feature, change a keybinding, change how the brain
