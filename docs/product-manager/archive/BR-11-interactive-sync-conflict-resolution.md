@@ -1,7 +1,7 @@
 ---
 id: BR-11
 title: Resolve sync conflicts interactively with an LLM handoff
-status: backlog
+status: cancelled
 priority: none
 assignee: jpsyx
 labels: [feature, enhancement, sync, server]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: [BR-21]
 created: 2026-08-15
-updated: 2026-09-05
+updated: 2026-12-05
 ---
 
 # BR-11: Resolve sync conflicts interactively with an LLM handoff
@@ -70,3 +70,7 @@ High-level guide to where and how to complete this, not a detailed plan
 
 - 2026-08-15 created.
 - 2026-09-05 **contested.** [BR-20](BR-20-never-leave-a-conflict-unresolved.md) ships the opposite default: Brain resolves every conflict automatically and never prompts. Both cannot be the default. [BR-21](BR-21-decide-the-sync-investigation-open-questions.md) D1 decides whether this task is rescoped to an explicit, opt-in LLM review pass over BR-20's resolution ledger, or cancelled as superseded. Do not start it before that decision. Context: [docs/investigations/2026-09-05-sync-self-conflict-loop.md](../../investigations/2026-09-05-sync-self-conflict-loop.md).
+
+### Cancelled (2026-12-05)
+
+Superseded by the new sync engine (crate `crates/brain-sync`, merged into `main` on 2026-12-05). It replaces the legacy `rclone bisync` engine this task was meant to fix: one rclone daemon, a causal log on B2, newest-wins with restorable losers, and nothing in Brain waits for sync. See `docs/sync-engine.md` and `docs/superpowers/plans/2026-11-18-sync-engine-progress.md`. Remaining sync work lives in that progress file, not here.

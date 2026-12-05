@@ -1,7 +1,7 @@
 ---
 id: BR-23
 title: Never mutate the synced root while a sync holds the workspace lock
-status: todo
+status: cancelled
 priority: urgent
 assignee: jpsyx
 labels: [bug, sync]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: [BR-21]
 created: 2026-09-05
-updated: 2026-09-05
+updated: 2026-12-05
 ---
 
 # BR-23: Never mutate the synced root while a sync holds the workspace lock
@@ -93,3 +93,7 @@ comment.
 ### Log
 
 - 2026-09-05 created from the investigation. Pairs with BR-22; that one makes the consequence safe, this one removes the cause.
+
+### Cancelled (2026-12-05)
+
+Superseded by the new sync engine (crate `crates/brain-sync`, merged into `main` on 2026-12-05). It replaces the legacy `rclone bisync` engine this task was meant to fix: one rclone daemon, a causal log on B2, newest-wins with restorable losers, and nothing in Brain waits for sync. See `docs/sync-engine.md` and `docs/superpowers/plans/2026-11-18-sync-engine-progress.md`. Remaining sync work lives in that progress file, not here.

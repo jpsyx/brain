@@ -1,7 +1,7 @@
 ---
 id: BR-20
 title: Never leave a conflict unresolved; force LWW and record it in a rollback ledger
-status: backlog
+status: cancelled
 priority: high
 assignee: jpsyx
 labels: [feature, enhancement, sync, bug]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: [BR-21, BR-22, BR-23]
 created: 2026-09-05
-updated: 2026-09-05
+updated: 2026-12-05
 ---
 
 # BR-20: Never leave a conflict unresolved; force LWW and record it in a rollback ledger
@@ -222,3 +222,7 @@ High-level guide, not a plan; verify against the tree when the task starts.
 
 - 2026-09-05 created, out of the sync accuracy/performance investigation. Related: [BR-11](BR-11-interactive-sync-conflict-resolution.md) (supersedes its default), [BR-6](BR-6-reuse-one-rclone-process-per-sync.md) (sync performance).
 - 2026-09-05 gated on [PROJ-2](../projects/PROJ-2-make-sync-conflict-free.md). [BR-21](BR-21-decide-the-sync-investigation-open-questions.md) D2 decides whether this ledger is portable or machine-local, and D1 decides this task versus BR-11. [BR-22](BR-22-make-every-resync-non-destructive.md) and [BR-23](BR-23-never-write-the-root-during-a-sync.md) must land first, or the ledger records thousands of Brain-versus-Brain rows instead of real user divergence.
+
+### Cancelled (2026-12-05)
+
+Superseded by the new sync engine (crate `crates/brain-sync`, merged into `main` on 2026-12-05). It replaces the legacy `rclone bisync` engine this task was meant to fix: one rclone daemon, a causal log on B2, newest-wins with restorable losers, and nothing in Brain waits for sync. See `docs/sync-engine.md` and `docs/superpowers/plans/2026-11-18-sync-engine-progress.md`. Remaining sync work lives in that progress file, not here.

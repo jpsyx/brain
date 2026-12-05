@@ -1,7 +1,7 @@
 ---
 id: PROJ-2
 name: Make sync conflict-free
-status: planned
+status: cancelled
 health: on-track
 lead: jpsyx
 members: []
@@ -9,7 +9,7 @@ initiative:
 target_date:
 github:
 created: 2026-09-05
-updated: 2026-09-05
+updated: 2026-12-05
 ---
 
 # PROJ-2: Make sync conflict-free
@@ -120,3 +120,4 @@ mistaken for the fix.
   gate. Two of the investigation's own proposals were rejected for causing data
   loss and are recorded as rejected in the investigation rather than as tasks,
   so they do not get re-proposed later.
+- **2026-12-05, cancelled.** Superseded by the sync engine rebuild, merged into `main` on 2026-12-05 (`docs/sync-engine.md`). This project ruled out replacing bisync; the owner later chose to replace it (design `docs/superpowers/specs/2026-11-18-sync-engine-design.md`). Its product contracts hold in the new engine: no self-conflicts, no silent loss (losers restorable), nothing waits for sync. BR-20 to BR-30 cancelled and archived. Remaining sync work: `docs/superpowers/plans/2026-11-18-sync-engine-progress.md`.

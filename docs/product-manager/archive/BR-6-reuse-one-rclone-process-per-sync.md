@@ -1,7 +1,7 @@
 ---
 id: BR-6
 title: Reuse one rclone process per sync instead of re-authenticating per call
-status: backlog
+status: cancelled
 priority: none
 assignee: jpsyx
 labels: [enhancement, performance]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-08-10
-updated: 2026-09-05
+updated: 2026-12-05
 ---
 
 # BR-6: Reuse one rclone process per sync instead of re-authenticating per call
@@ -98,3 +98,7 @@ stages. That is a smaller, independent win that does not need the daemon.
 ### Log
 
 - 2026-09-05 ordered after [PROJ-2](../projects/PROJ-2-make-sync-conflict-free.md). This is the last speed item; the 2026-09-05 investigation found the correctness bugs (a destructive auto-resync and a mid-sync write race) outrank the ~2 s of per-process authentication, and one of them can lose data. Measure again after MS-9, since the watcher and churn fixes change the baseline this task was measured against. Context: [docs/investigations/2026-09-05-sync-self-conflict-loop.md](../../investigations/2026-09-05-sync-self-conflict-loop.md).
+
+### Cancelled (2026-12-05)
+
+Superseded by the new sync engine (crate `crates/brain-sync`, merged into `main` on 2026-12-05). It replaces the legacy `rclone bisync` engine this task was meant to fix: one rclone daemon, a causal log on B2, newest-wins with restorable losers, and nothing in Brain waits for sync. See `docs/sync-engine.md` and `docs/superpowers/plans/2026-11-18-sync-engine-progress.md`. Remaining sync work lives in that progress file, not here.

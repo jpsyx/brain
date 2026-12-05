@@ -1,7 +1,7 @@
 ---
 id: BR-7
 title: Skip the task/habit merge phase when neither side changed
-status: backlog
+status: cancelled
 priority: none
 assignee: jpsyx
 labels: [enhancement, performance]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-08-10
-updated: 2026-08-10
+updated: 2026-12-05
 ---
 
 # BR-7: Skip the task/habit merge phase when neither side changed
@@ -56,3 +56,7 @@ skipped phase is visibly a decision rather than a silent omission.
 - [ ] A missing or unreadable fingerprint means "run the phase" (fail toward work, never toward skipping).
 - [ ] The sync output names the decision and why, and the journal note distinguishes "skipped, nothing changed" from "merged, no rows differed".
 - [ ] `docs/features.md` and `docs/data-model.md` describe the fingerprint and the skip rule.
+
+### Cancelled (2026-12-05)
+
+Superseded by the new sync engine (crate `crates/brain-sync`, merged into `main` on 2026-12-05). It replaces the legacy `rclone bisync` engine this task was meant to fix: one rclone daemon, a causal log on B2, newest-wins with restorable losers, and nothing in Brain waits for sync. See `docs/sync-engine.md` and `docs/superpowers/plans/2026-11-18-sync-engine-progress.md`. Remaining sync work lives in that progress file, not here.
