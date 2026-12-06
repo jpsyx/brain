@@ -325,7 +325,7 @@ impl Remote for RcloneDaemon {
         }
         let into = utf8(dest)?;
         self.count_download(names.len() as u64);
-        self.copy_listed(&self.sub_fs("objects"), into, names, &json!({}))
+        self.copy_listed(&self.sub_fs("objects"), into, names, &rc::download())
     }
 
     fn job(&self, id: JobId) -> Result<JobState, RemoteError> {

@@ -34,6 +34,13 @@ pub fn always() -> Value {
     serde_json::json!({"IgnoreTimes": true, "NoCheckDest": true})
 }
 
+/// With a `FilesFromRaw` list, `NoTraverse` fetches each named object directly
+/// instead of listing the source first, which on B2 scans the whole store.
+/// The lookups are bounded by the batch (`BATCH_BLOBS`), not the store.
+pub fn download() -> Value {
+    serde_json::json!({"NoTraverse": true})
+}
+
 /// The `opt` of `operations/list` and `operations/stat`.
 pub fn list_opt() -> Value {
     serde_json::json!({"filesOnly": true, "showHash": true, "hashTypes": ["sha1"]})

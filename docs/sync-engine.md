@@ -302,7 +302,7 @@ memory, neither as bytes nor as a JSON tree.
 | `start_put` | `operations/copyfile` | `srcFs` the file's directory, `srcRemote` its name, `dstFs`, `dstRemote`, `_async: true`. `Immutable` adds `_config: {Immutable: true, CheckSum: true, NoUpdateModTime: true}`. `Overwrite` adds `_config: {IgnoreTimes: true, NoCheckDest: true}` (M7.1: skips a redundant destination stat before an unconditional head overwrite). |
 | `start_put_objects` | `operations/copyfile` (1 object) or `sync/copy` (2+) | A single object uses `operations/copyfile` on the cached `dstFs` with `dstRemote: "objects/<name>"`, avoiding a second backend instance (M7.1). Multiple objects use `sync/copy` with `srcFs` the staging objects directory, `dstFs` `<fs>/objects`, `_filter: {FilesFromRaw: ["<list file>"]}`, `_async: true`, and the immutable `_config`. With no names, an async `rc/noop` instead. |
 | `start_get` | `operations/copyfile` | `srcFs` the remote, `dstFs` the destination's directory (created by rclone), `_async: true`, `_config: {IgnoreTimes: true, NoCheckDest: true}` |
-| `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, the same list file as `start_put_objects`, `_async: true`. A listed name the remote lacks is skipped and the job still ends `Done` (checked on a local directory and a local crypt remote, rclone 1.76, and exercised on real B2 in M7.1). With no names, an async `rc/noop` instead. (M2 review) |
+| `start_get_objects` | `sync/copy` | `srcFs` `<fs>/objects`, `dstFs` the destination directory, the same list file as `start_put_objects`, `_async: true`, `_config: {NoTraverse: true}` (M8 fix: rclone fetches each listed name directly instead of listing `objects/` first). A listed name the remote lacks is skipped and the job still ends `Done` (checked on a local directory and a local crypt remote, rclone 1.76, and exercised on real B2 in M7.1). With no names, an async `rc/noop` instead. (M2 review) |
 | `job` | `job/status`, then `core/stats` with `group: "job/<id>"` while it runs | `finished`, `success`, `error` (the status read as a stream, its output skipped); `bytes`, `totalBytes`. HTTP 500 `job not found` is `Failed("unknown job")`. A listing job (`start_list_names`) that failed with `directory not found` is `Done`: a missing prefix lists nothing. |
 | `cancel` | `job/stop` | HTTP 500 `job not found` is `NotFound` |
 | `generation` | `job/list` | `executeId`, which changes when the daemon restarts |
@@ -330,6 +330,17 @@ observable:
   error.
 - Without `IgnoreTimes`, a copy skips a destination of the same size and
   modification time even when its bytes differ. Overwrites and gets set it.
+- With a `FilesFromRaw` list, `NoTraverse` makes a copy address each listed
+  name directly, about one API call per name. Without it the copy lists the
+  source directories first. B2 has no real directories, so listing a store's
+  `objects/` scans every object in it: 10.1 s at 7,600 objects on the
+  owner's bucket (timing measured on B2, 2026-12-06), against 0.09 s for one
+  `objects/<aa>/` prefix.
+  Every batch download paid that scan, whatever its size, until the M8 fix.
+  The lookups are bounded by the batch, at most 500 names, instead of
+  growing with the store. Pinned by
+  `crates/brain-sync/tests/daemon_get_objects.rs`, which downloads from an
+  `objects/` directory that cannot be listed.
 - rclone reads a `FilesFromRaw` list file when it accepts the call, so the
   list file is removed as soon as the start returns. An empty `FilesFromRaw`
   array is no filter at all and would copy every staged file; it is never sent.
