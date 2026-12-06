@@ -62,7 +62,7 @@ tool. Both point at the same rule: anything code can decide, code decides.
 
 | ID | Question | Decision |
 | --- | --- | --- |
-| A1 | Which models Pigeon is tuned and tested on | The target is `inkling-2-mini`, a 26B open-weights model served by a local Ollama. `inkling-2-small` on Ollama's cloud is the fast reference. Until the local model is runnable on the development machine, `gpt-oss:20b` stands in as the small model. |
+| A1 | Which models Pigeon is tuned and tested on | The target is `inkling-2-mini`, a 26B open-weights model served by a local Ollama. `inkling-2-small` on Ollama's cloud is the fast reference. |
 | A2 | Where new logic lives | In the `brain` CLI, as non-interactive commands with machine-readable output. Pigeon's tools are thin wrappers. |
 | A3 | How Pigeon treats bundled skills | Tools first. Skills are left unchanged and still load for multi-step work. Shortening them is a later milestone and goes through the skill pipeline with every extension hook kept. |
 | A4 | What is built first | Everyday requests (this spec). |
@@ -155,9 +155,15 @@ extracted so both callers share it. `tasks add` and `tasks set` call the new
 function; `add` now rejects an unparseable date instead of storing it.
 `tasks defer` keeps `+Nd` exactly as it is, relative to the task's current due
 date, and hands every other target to the new function. `+Nd` is deliberately
-not part of the shared grammar, so it never means two things. The `--json`
-output of `add` and `set` includes the resolved `due` so a caller can show the
-weekday it landed on.
+not part of the shared grammar, so it never means two things.
+
+The `--json` output reports the resolved date so a caller can show the weekday
+it landed on, without changing any existing field:
+
+- `tasks add --json`: each object in `created[]` gains `"due"`, the stored
+  `YYYY-MM-DD`, or `null` when the task has no due date.
+- `tasks set --json`: a new top-level `"due"`, the row's due date after the
+  edit, or `null` when it is empty.
 
 This is a behavior fix as well as a feature: a row holding a non-date in
 `due_date` is unreadable to every view.
@@ -282,20 +288,29 @@ path.
 
 #### 6.2.2 Injected facts
 
-Before each request the context extension rebuilds two sections from one
-`brain stats --json` call plus the clock:
+Before each request the context extension makes one `brain stats --json` call
+and reads the clock. What it learns goes to two places, split by how often it
+changes:
 
-- `<now>`: weekday, date, local time.
-- `<workspace>`: workspace name, task categories in use, and the counts of
-  tasks, habits, projects, notes per bucket, and in-basket items.
+- **Stable facts** go in a `<workspace>` section of the system prompt: the
+  workspace name and the task categories in use. These change rarely.
+- **Volatile facts** go in one short hidden message added to that request: the
+  weekday, date, and local time, and the counts of tasks (open, due today,
+  overdue, MIT), habits, open projects, and in-basket items.
+
+The split exists for the prompt cache. Providers, and a local model's own
+cache, reuse work for the part of the context that is identical to the
+previous call, starting from the top. A clock in the system prompt would
+change the top of the context on every request and throw that reuse away,
+which on a local model means re-reading the whole prompt. A message at the
+end leaves everything above it untouched. A hidden message returned from
+`before_agent_start` was confirmed to reach the model.
 
 Folder listings are left out on purpose: recall goes through `notes_search`,
 and a listing would grow with the workspace.
 
-pi re-sends only a section that changed, so a stable workspace costs nothing
-extra per request. If `brain stats` fails, the section says so in one line and
-the request proceeds: injected facts are an optimization, never a
-precondition.
+If `brain stats` fails, the message carries only the clock and the request
+proceeds: injected facts are an optimization, never a precondition.
 
 #### 6.2.3 Tools
 
@@ -336,10 +351,13 @@ them, and removing them belongs with the skill work in M4.
 A `tool_call` handler refuses `edit`, `write`, and `note_append` on files brain
 generates or owns: `tasks/*.csv`, any `*-lookup.csv`, the root `AGENTS.md`,
 and everything under `.agents/`, `.brain/`, and the per-frontend skill
-directories. The refusal names the tool or command to use instead. It also
-refuses writes that resolve outside the workspace root. This is a backstop for
-the file tools, not a sandbox: `bash` can still write anywhere, and the spec
-does not claim otherwise.
+directories. The refusal names the tool or command to use instead.
+
+The guard does not restrict writes outside the workspace. A workspace's own
+skills may legitimately write elsewhere, and Pigeon assumes nothing about
+them. Only `note_append`, which is a notes tool, confines itself to the
+workspace root. The guard is a backstop for the file tools, not a sandbox:
+`bash` can still write anywhere, and the spec does not claim otherwise.
 
 ### 6.3 Eval suite
 
@@ -453,24 +471,33 @@ Measured by the eval suite, three repeats per scenario.
 
 And:
 
-- The system prompt plus tool definitions in the sandbox workspace stay under
-  6,000 tokens.
+- The first model call of a request (system prompt, tool definitions, facts,
+  and the request itself) stays under 8,000 tokens in the sandbox workspace.
+  The eval report shows the largest one. A prototype of this design measured
+  about 7,000, of which roughly half is the workspace's own instructions and
+  skill index rather than anything Pigeon adds.
 - `cargo test --release` and `cargo clippy --release --all-targets -- -D
   warnings` pass; `pnpm check` passes in `pigeon/`.
 - Every new command works with flags alone and prints themed output for a
   person.
 - The workspace-specific-terms scan passes.
 
-"Small model" is `inkling-2-mini` once it runs on the development machine, and
-`gpt-oss:20b` until then.
+"Small model" is `inkling-2-mini` on a local Ollama.
 
 ## 12. Open questions and risks
 
-- **Local model availability.** `inkling-2-mini` needs a newer Ollama than the
-  development machine has. Until it is upgraded, small-model numbers come from
-  a different 20B model and may not transfer exactly.
-- **Local model speed.** A 26B model on local hardware will be slower per call
-  than the hosted reference. Fewer calls matters more there, not less.
+- **Local model speed.** `inkling-2-mini` needs Ollama 0.40 or newer. On an
+  M4 Pro it took 8 to 13 seconds per everyday request with the prototype,
+  against 1 to 3 seconds for the hosted reference. Fewer model calls matter
+  more on local hardware, not less.
+- **Local context window.** A local Ollama chooses how much context to load
+  from the machine's memory. If that is ever smaller than Pigeon's prompt the
+  prompt is cut silently, so the eval plan checks it before measuring.
+- **Invented tool names.** In a one-off probe with a single tool defined,
+  `inkling-2-mini` called a tool that did not exist. It did not recur in the
+  eight-request run, and pi returns an error the model can recover from, but
+  it is the kind of failure the tool-error count in the eval report exists to
+  show.
 - **Duplicate workspace instructions.** A brain panel passes the workspace
   contract through `--append-system-prompt`, and pi also loads the root
   `AGENTS.md` as a context file. Whether that doubles the text for the
