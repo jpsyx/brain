@@ -1,11 +1,23 @@
 {
   "version": 1,
   "skills": {
+    "avandar-code-review": {
+      "source": "AvandarLabs/avandar",
+      "sourceType": "github",
+      "skillPath": "agent-skills/public-skills/skills/avandar-code-review/SKILL.md",
+      "computedHash": "3a352e6fecd9e820ad36f9c23b65094f3a3c7b35ac1fcedfcb1f5b9783beae95"
+    },
     "coding-guidelines": {
       "source": "actionbook/rust-skills",
       "sourceType": "github",
       "skillPath": "skills/coding-guidelines/SKILL.md",
       "computedHash": "0742312a0de5eb6bd84e093c1815b1db98126130b92713ea5fc2cf902338aa3b"
+    },
+    "diff-review": {
+      "source": "AvandarLabs/avandar",
+      "sourceType": "github",
+      "skillPath": "agent-skills/public-skills/skills/diff-review/SKILL.md",
+      "computedHash": "941dd8398b107e3700f1c25e49efa8c5eddf6163d57d9d732ae01c0f29102f09"
     },
     "domain-cli": {
       "source": "actionbook/rust-skills",

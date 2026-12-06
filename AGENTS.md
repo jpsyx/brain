@@ -192,12 +192,61 @@ Currently pinned (all directly relevant to this Rust, TDD-first repo):
 - **`test-driven-development`** (obra/superpowers) — the red/green loop this
   repo's "iron law" requires.
 - **`systematic-debugging`** (obra/superpowers) — for any bug/test-failure.
+- **`avandar-code-review`** and **`diff-review`** (AvandarLabs/avandar) for
+  branch review and walkthroughs when finishing a plan.
 
 Add more with `npx skills add <owner>/<repo>@<skill>` (project scope by default)
 and commit the updated `skills-lock.json`. Do **not** rely on globally-installed
 skills — pin what this repo needs here. (These are *developer* skills for people
 working **on** brain; they are separate from the product skills brain ships to
 users in `skills/`.)
+
+## Finishing a plan
+
+When a plan is implemented, run these steps in order without waiting for the
+user to request either review.
+
+1. **Resolve loose ends.** Finish remaining tasks and resolve open questions.
+2. **Run `/avandar-code-review` in Auto mode** across the branch. Fix every
+   violation it finds. Run the release tests and Clippy check in
+   [Build, run, test](#build-run-test), then commit the fixes when authorized.
+3. **Run the full `/diff-review` in Initial mode** once the checks pass and
+   any authorized review fixes are committed. When a walkthrough is required
+   as a deliverable, copy the generated Markdown to
+   `docs/code-walkthroughs/{YYYY-MM-DD}_<milestone>-<plan-slug>.md`, for example
+   `2026-11-20_m0-test-rig.md`. Omit the milestone and its hyphen if there is
+   none. Commit the Markdown when authorized. Keep `.difit/` artifacts and
+   walkthrough PDFs out of Git.
+
+When commits are deferred, include the uncommitted changes in both reviews
+and save any required walkthrough in the working tree. Meet the readiness
+criteria below before asking for full-branch review. Merge only with explicit
+approval.
+
+### Status checklist
+
+End each phase of work (spec, plan, implementation, loose ends, code review,
+walkthrough) with this checklist before `Next Actions`. Use `✅` for completed
+phases and `[ ]` for pending phases. The review items refer to
+`/avandar-code-review` and the walkthrough produced by the full `/diff-review`.
+
+Use the scope of the work to decide which of the spec, plan, and walkthrough
+are needed as deliverables. Start each skipped item with `⏭️`, strike through
+its label with `~~`, and append `(skipped)` outside the strikethrough.
+
+Keep the last item at `❌` until each of the six phases is `✅` or `⏭️` and any
+required walkthrough Markdown is committed. Then switch it to `👍` to show
+the branch is ready for full-branch review.
+
+```markdown
+- ⏭️ ~~Spec written~~ (skipped)
+- ⏭️ ~~Plan written~~ (skipped)
+- ✅ Implementation complete
+- [ ] Resolved loose ends
+- [ ] Finished avandar code review
+- ⏭️ ~~Produced code walkthrough~~ (skipped)
+- ❌ Ready for full-branch review, awaiting approval
+```
 
 ## Quick orientation for new agents
 
