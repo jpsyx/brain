@@ -4,7 +4,8 @@ This runbook moves the owner's two Macs from the legacy `rclone bisync`
 engine to the new sync engine, one workspace at a time. Mac A is the first
 Mac and builds the store. Mac B is the second Mac and joins it. Run every
 section for each synced workspace. `<workspace>` is its name as
-`brain workspace list` shows it.
+`brain workspace list` shows it, and `<root>` is its folder, the `root` line
+under that name.
 
 Background: `docs/sync-engine.md`, sections "Migration", "Rollout order" and
 "Rehearsal". The table at the end says how each command here was checked.
@@ -13,6 +14,13 @@ Background: `docs/sync-engine.md`, sections "Migration", "Rollout order" and
 
 - Every `brain sync -w <workspace> ...` command names its workspace with `-w <workspace>`.
 - Keep the order. Mac B upgrades only after Mac A's status says `store built`.
+- While Mac A's genesis runs, run no `brain` command on Mac B that selects
+  the workspace, by `-w <workspace>` or because it is the default workspace,
+  not even `brain env set`. On a new-engine Mac that has not joined yet, such
+  a command runs a one-time setup sync whose runner joins the unfinished
+  store. This matters once Mac B already runs the new version, for example
+  for a workspace unpinned after the install (section 7).
+  `brain sync status -w <workspace>` is the exception; it starts nothing.
 - Never pin one Mac to the legacy engine while the other runs the new one.
 - Nothing in this runbook changes a bucket setting.
 
@@ -30,6 +38,8 @@ Do this on both Macs, before anything is installed.
 | 1.6 | A | `brain sync -w <workspace>` | `found: no files differed between this machine and the remote`, `found: no task or habit rows differed`, `sync complete.` |
 | 1.7 | B | `brain sync -w <workspace>` | The same three lines as step 1.6. If either Mac still transfers files or merges rows, go around again until both report nothing to do. |
 | 1.8 | A | In the Brain checkout you will install from (the cut-over commit): `grep '^version' Cargo.toml` | `version = "0.112.<n>"`, `0.112.65` or later. An older checkout must not be installed: before `0.112.65` a second rollback restored the first manifest ever saved. |
+| 1.9 | A and B | List old conflict copies: `find "<root>" -path "<root>/.agents" -prune -o -name '*(conflict *)*' -print` | Nothing. Otherwise settle each one first (keep the right version under the original name, delete the copy), then repeat steps 1.4 to 1.7 so both Macs hold the result. The legacy engine never synced these copies, so each Mac can hold its own; the join publishes Mac B's as new files and the genesis uploads Mac A's. |
+| 1.10 | A and B | List symbolic links: `find "<root>" \( -name .git -o -name node_modules -o -name .cache -o -path "<root>/.agents/skills" -o -path "<root>/.claude/skills" -o -path "<root>/.codex/skills" -o -path "<root>/.opencode/skills" \) -prune -o -type l -print` | Nothing, or only links the workspace's `sync.exclude` already covers. Otherwise exclude each link with the commands below, on both Macs. The legacy engine skipped links silently; the new one does not sync them and lists each under `Not syncing` until it is excluded. Links in the pruned folders need nothing: those folders are never synced. |
 
 Step 1.3 command, run in the Brain checkout you installed from:
 
@@ -38,6 +48,28 @@ mkdir -p <rollback dir>
 git archive HEAD | tar -x -C <rollback dir>
 grep '^version' <rollback dir>/Cargo.toml
 ```
+
+Step 1.10 commands, on each Mac. `<link path>` is a path `find` printed, without
+the `<root>` part at its start, so it begins with `/`:
+
+```sh
+brain env get sync.exclude -w <workspace>
+```
+
+It prints a JSON list, or says the value is unset. Set the whole list in one
+command: the printed patterns (the items inside the brackets) plus one per
+link, or only the links when it was unset:
+
+```sh
+# When the list was set:
+brain env set 'sync.exclude=[<printed patterns>,"<link path>"]' -w <workspace>
+# When it was unset:
+brain env set 'sync.exclude=["<link path>"]' -w <workspace>
+```
+
+Then run `brain env get sync.exclude -w <workspace>` again. It must print a
+JSON list holding each link. A plain string means the value did not parse;
+fix it before going on.
 
 Why step 1.4 to 1.7 matter: the join on Mac B merges task tables against the
 legacy engine's last baseline. Without a clean legacy sync on both Macs, a
@@ -57,8 +89,12 @@ Mac A only. Mac B stays closed and on the old version.
 
 **How long it takes.** The rehearsal on a clone of the real workspace (about
 145 GB, 7,685 files) built the store in 1,251.8 s, about 21 minutes. That run
-used a local remote. On real B2 the server-side copies may take longer. The
-status line shows when it started, and `store built <when>` once it is done.
+used a local remote. On real B2 it takes far longer: at the owner's cut-over
+(2026-12-06) 84 files took 2 minutes and 6,691 files (153 GB) took 2 h 59
+min, most of it in server-side copies of large videos, several minutes each.
+The first capture of the large workspace alone took about 8 minutes, during
+which the status reads `0 of 0 files`. The status line shows when it
+started, and `store built <when>` once it is done.
 
 **Brain stays usable throughout.** The genesis runs in the background
 runner. The TUI opens, and agent sessions and daily triage start, while it
@@ -123,7 +159,7 @@ Keep Brain open on both Macs.
 | Step | Mac | Action | Expect |
 | --- | --- | --- | --- |
 | 5.1 | A | Edit and save a note in the workspace. | |
-| 5.2 | B | Open the same note. | A's edit is there within 15 s (measured on real B2: about 6 s). |
+| 5.2 | B | Open the same note. | A's edit is there within 15 s (measured on real B2: about 6 s on a small store). Each Mac polls every 5 s for 2 minutes after its last activity, then every 15 s up to 15 minutes, every 60 s up to an hour, and every 5 minutes after that, so an edit after a quiet spell can take up to one poll interval longer. A Brain older than the M8 download fix (0.112.77) also spent about 1.3 s per 1,000 stored objects listing the store before each file download. |
 | 5.3 | B | `brain tasks add --name "<task name>" --type personal --priority p2 -w <workspace>` | Prints the new task's ID, for example `T2`. |
 | 5.4 | A | `brain tasks search "<task name>" --no-tui -w <workspace>` | The task from step 5.3. |
 | 5.5 | A and B | `brain sync status -w <workspace>` | `Not syncing nothing`, `Conflicts none`, `Waiting 0 revisions to publish`. |
@@ -215,7 +251,7 @@ Both Macs on the legacy engine, after a rollback. The order of
 
 | Step | Mac | Action | Expect |
 | --- | --- | --- | --- |
-| 6.9 | A and B | Section 1 again, steps 1.1 and 1.4 to 1.8. | Both legacy syncs report nothing to do. |
+| 6.9 | A and B | Section 1 again, steps 1.1 and 1.4 to 1.10. | Both legacy syncs report nothing to do. |
 | 6.10 | A | `./install.sh` in the checkout of step 1.8, then `brain sync -w <workspace>` | `Sync complete: …`. It rejoins the kept store, with no new genesis, and publishes what changed while on the legacy engine. Its runner start saves the bucket's manifest as it is now, so a change made on the legacy engine (for example a minimum raised by hand) survives the next rollback. |
 | 6.11 | A | `brain sync status -w <workspace>` | `Not syncing nothing`, `Conflicts none`. |
 | 6.12 | B | `./install.sh`, then `brain sync -w <workspace>` | `Sync complete: …` |
@@ -240,6 +276,16 @@ on A, on B, and on A again. Each Mac publishes what changed while it was
 pinned. Expect `0 conflicts`. A Brain left open switches too, but only once
 its running legacy sync has finished; its footer says
 `waiting for the legacy sync to finish` until then.
+
+A workspace pinned before it was ever cut over (a canary order, where the
+install moves one workspace and another waits) has no store yet. On both
+Macs, run steps 1.1 and 1.4 to 1.10 for it. Then run
+`brain env set sync.protocol=2 -w <workspace>` on both Macs. That command
+runs while the workspace is still pinned, so it starts no runner, and no Mac
+stays pinned while the other runs the new engine. Go on with section 2 from
+step 2.3 on Mac A, then section 3 on Mac A. Until Mac A's status says
+`store built`, run no other command on Mac B that selects the workspace (see
+the rules at the top); then go on with section 4 from step 4.2 on Mac B.
 
 **Limits**
 
@@ -327,4 +373,5 @@ legacy engine, then this branch installed with the real `./install.sh`.
 | 5 | Note edit, `brain tasks add`, `brain tasks search` | Two-Mac scratch run: the note arrived in 9 s with both runners alive, the task in 4 s. The 15 s budget on real B2: `docs/sync-engine.md`, "Measured performance". |
 | 6 | `brain __migrate` down chained with `rm "$(command -v brain)"`, old `./install.sh`, legacy syncs. The flags `--from-version` and `--to-version` of the hidden `__migrate` are `cli::InternalMigrationArgs`, the same `install.sh` passes. | Two-Mac scratch run: both Macs back on 0.110.1, the remote manifest restored, every edit kept, the store unchanged by the legacy syncs. `tests/sync_engine/rollback.rs`. The `--target-source` refusal was seen in the same run. Repeated rollbacks: `tests/sync_engine/rollback_repeat.rs` (`a_second_rollback_keeps_a_legacy_interval_change`, `the_second_mac_down_writes_nothing`); the refusal and the kept fields: `tests/startup_migration/sync_engine/` (`down_refuses_a_remote_manifest_raised_above_the_engine`, `down_puts_back_only_the_minimum`). A minimum below 0.112.0 is never written: `down_never_writes_a_remote_manifest_below_the_engine` in the same directory. Upgrading again: `tests/sync_engine/rollback.rs` (`upgrading_again_after_a_rollback_converges`). |
 | 7 | `brain env set sync.protocol=1 -w <workspace>`, the runner stop, legacy syncs, `sync.protocol=2` | Two-Mac scratch run on 0.112. The run also showed a runner started before the pin publishing a new edit to the store. |
+| 1.9, 1.10, 7 (a workspace never cut over) | `find` for conflict copies and links, `brain env get` and `set sync.exclude`, unpinning both Macs before the genesis | The owner's cut-over of two workspaces on two Macs (2026-12-06). It also showed the rule at the top: a `brain env set` on Mac B during the genesis joined the unfinished store. |
 | 8 | `b2 bucket get` syntax | `b2 bucket get --help` (b2 CLI 4.7.1). Not run against the production buckets: the CLI here is authorized for another bucket only. The `b2sdk` calls were checked offline against `b2sdk` 2.12.0 signatures, not run against the buckets. `brain sync retire-legacy-remote -w <workspace>` does not exist yet. |
