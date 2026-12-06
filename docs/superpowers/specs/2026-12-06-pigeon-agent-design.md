@@ -46,15 +46,19 @@ seeded scratch workspace, comparing the current scaffold (pi's general tools
 plus brain's rendered skills) with a throwaway prototype (brain-specific
 prompt, injected facts, seven typed tools). One pass per cell:
 
-| Model | Version | Correct | Model calls | Input tokens |
-| --- | --- | --- | --- | --- |
-| `inkling-2-small` (large, hosted) | Current | 8/8 | 62 | 1,016,794 |
-| `inkling-2-small` | Prototype | 8/8 | 21 | 151,610 |
-| `gpt-oss:20b` (small) | Current | 2/8 | 41 | 237,048 |
-| `gpt-oss:20b` | Prototype | 6/8 | 22 | 111,148 |
+| Model | Version | Correct | Model calls | Input tokens | Seconds |
+| --- | --- | --- | --- | --- | --- |
+| `inkling-2-mini` (the target: 26B, local) | Current | 8/8 | 60 | 663,811 | 446 |
+| `inkling-2-mini` | Prototype | 8/8 | 20 | 144,079 | 99 |
+| `inkling-2-small` (large, hosted) | Current | 8/8 | 62 | 1,016,794 | 62 |
+| `inkling-2-small` | Prototype | 8/8 | 21 | 151,610 | 19 |
+| `gpt-oss:20b` (smallest, hosted) | Current | 2/8 | 41 | 237,048 | 38 |
+| `gpt-oss:20b` | Prototype | 6/8 | 22 | 111,148 | 18 |
 
-On the small model the current scaffold produced false successes and wrote
-invented values into a note. The prototype's two misses were a date copied
+On the target model both versions were correct, and the prototype took a
+third of the model calls and under a quarter of the time: about 12 seconds a
+request against 56. On the smallest model the current scaffold produced
+false successes and wrote invented values into a note. The prototype's two misses were a date copied
 wrongly from an injected calendar and a malformed call to pi's general `edit`
 tool. Both point at the same rule: anything code can decide, code decides.
 
