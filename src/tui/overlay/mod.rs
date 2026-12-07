@@ -3,8 +3,8 @@
 use crate::confirm::Confirm;
 use crate::tui::modal_state::{
     AssigneeFilterState, BrainInputState, CaptureNoteState, ConfirmState, HelpState,
-    LinkPickerState, ManualSessionRenameState, SessionClosePickerState, SessionRenamePickerState,
-    SyncLogState,
+    LinkPickerState, LogPathModalState, LogSearchState, ManualSessionRenameState,
+    SessionClosePickerState, SessionRenamePickerState, SyncLogState,
 };
 use crate::tui::palette::{CommandPaletteState, EntryTargetPicker, TaskTargetPicker};
 
@@ -32,6 +32,8 @@ pub(crate) enum Overlay {
     AssigneeFilter(AssigneeFilterState),
     Help(HelpState),
     SyncLog(SyncLogState),
+    LogPath(LogPathModalState),
+    LogSearch(LogSearchState),
     /// The v2 conflict review (palette: "Review sync conflicts").
     SyncConflicts(crate::tui::sync_conflicts::ConflictReview),
 }
@@ -73,6 +75,8 @@ pub(crate) enum ModalInput {
     AssigneeFilter,
     Help,
     SyncLog,
+    LogPath,
+    LogSearch,
     SyncConflicts,
     Panels,
 }
@@ -95,6 +99,8 @@ pub(crate) const fn modal_input_target(active: Option<&Overlay>) -> ModalInput {
         Some(Overlay::AssigneeFilter(_)) => ModalInput::AssigneeFilter,
         Some(Overlay::Help(_)) => ModalInput::Help,
         Some(Overlay::SyncLog(_)) => ModalInput::SyncLog,
+        Some(Overlay::LogPath(_)) => ModalInput::LogPath,
+        Some(Overlay::LogSearch(_)) => ModalInput::LogSearch,
         Some(Overlay::SyncConflicts(_)) => ModalInput::SyncConflicts,
         None => ModalInput::Panels,
     }
@@ -126,8 +132,8 @@ mod tests {
     use crate::confirm::Confirm;
     use crate::tui::modal_state::{
         AssigneeFilterState, BrainInputState, CaptureNoteState, ConfirmState, HelpState,
-        LinkPickerState, ManualSessionRenameState, SessionClosePickerState,
-        SessionRenamePickerState, SyncLogState,
+        LinkPickerState, LogCopyStatus, LogPathModalState, LogSearchState,
+        ManualSessionRenameState, SessionClosePickerState, SessionRenamePickerState, SyncLogState,
     };
     use crate::tui::model::SessionTabId;
     use crate::tui::overlay::{
@@ -260,6 +266,19 @@ mod tests {
             (
                 Overlay::SyncLog(SyncLogState { scroll: 0 }),
                 ModalInput::SyncLog,
+            ),
+            (
+                Overlay::LogPath(LogPathModalState::new(
+                    Vec::new(),
+                    LogCopyStatus::Failed {
+                        reason: "none".to_owned(),
+                    },
+                )),
+                ModalInput::LogPath,
+            ),
+            (
+                Overlay::LogSearch(LogSearchState::new(Vec::new())),
+                ModalInput::LogSearch,
             ),
             (
                 Overlay::SyncConflicts(crate::tui::sync_conflicts::ConflictReview::new(

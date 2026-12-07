@@ -30,21 +30,35 @@ pub(crate) struct LogsView {
     pub(crate) scroll: u16,
 }
 
+fn load_text(kind: LogKind, path: &Path) -> Option<String> {
+    // Both kinds read through the bounded tail exporter, so a days-long run
+    // never loads whole into memory.
+    let content = crate::logging::export::recent_logs(path).ok()?;
+    Some(match kind {
+        LogKind::Brain => content,
+        LogKind::Receiver => content
+            .lines()
+            .filter(|line| line.contains("receiver"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    })
+}
+
+/// The displayed file's name, from the exporter's `Log source:` header.
+fn source_filename(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("Log source: "))
+        .and_then(|source| {
+            Path::new(source.trim())
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+}
+
 impl LogsView {
     pub(crate) fn load(kind: LogKind, path: Option<&Path>) -> Self {
         let text = path
-            .and_then(|path| match kind {
-                LogKind::Brain => crate::logging::export::recent_logs(path).ok(),
-                LogKind::Receiver => std::fs::read_to_string(path).ok(),
-            })
-            .map(|content| match kind {
-                LogKind::Brain => content,
-                LogKind::Receiver => content
-                    .lines()
-                    .filter(|line| line.contains("receiver"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            })
+            .and_then(|path| load_text(kind, path))
             .filter(|content| !content.is_empty())
             .unwrap_or_else(|| "No log entries are available for this brain run yet.".to_owned());
         Self {
@@ -52,6 +66,20 @@ impl LogsView {
             text,
             scroll: u16::MAX,
         }
+    }
+
+    /// Load one explicit log file, such as a historical file picked from
+    /// Search brain logs.
+    pub(crate) fn load_file(kind: LogKind, path: &Path) -> Self {
+        Self::load(kind, Some(path))
+    }
+
+    /// Border title naming the kind and, when known, the displayed file.
+    pub(crate) fn title(&self) -> String {
+        source_filename(&self.text).map_or_else(
+            || self.kind.title().to_owned(),
+            |filename| format!("{} \u{b7} {filename}", self.kind.title()),
+        )
     }
 
     pub(crate) fn scroll_by(&mut self, amount: i16) {
@@ -70,7 +98,7 @@ pub(crate) fn draw_logs(f: &mut Frame, logs: Option<&mut LogsView>, area: Rect) 
     let block = Block::default()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(Color::Rgb(78, 92, 122)))
-        .title(logs.kind.title());
+        .title(logs.title());
     let inner = block.inner(area);
     f.render_widget(block, area);
     let paragraph = Paragraph::new(logs.text.as_str()).wrap(Wrap { trim: false });

@@ -7,7 +7,7 @@
 //! [`Command`](crate::tui::palette::Command) its palette row runs, so a key and
 //! its row can never drift apart.
 
-use std::time::Duration as StdDuration;
+use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
@@ -24,6 +24,7 @@ use crate::tui::keymap::{
     ctrl_messages_brain_about_task, ctrl_opens_brain, ctrl_opens_palette, ctrl_quits,
     is_count_relevant_key,
 };
+use crate::tui::logs_view::LogKind;
 use crate::tui::model::{BrainTab, Panel};
 use crate::tui::overlay::{Overlay, open_overlay};
 use crate::tui::palette::{Command, CommandPaletteState, TaskCommand};
@@ -34,18 +35,28 @@ use crate::tui::tree_view::handle_tree_view_key;
 use super::modal_route::route_modal_key;
 
 pub(in crate::tui) fn event_loop(runtime: &mut crate::tui::runtime::TuiRuntime) -> Result<()> {
+    crate::logging::log("event loop started");
     // Poll often enough that PTY output appears responsive without burning
     // CPU when idle. 50ms feels live to a typing user.
     let poll_interval = StdDuration::from_millis(50);
     loop {
+        let iteration_started = Instant::now();
         runtime.tick();
         runtime.draw()?;
+        let elapsed = iteration_started.elapsed();
+        if elapsed > StdDuration::from_millis(250) {
+            crate::logging::log(format!(
+                "event loop slow iteration: tick+draw exceeded 250ms elapsed_ms={}",
+                elapsed.as_millis()
+            ));
+        }
 
         if !event::poll(poll_interval)? {
             continue;
         }
         let event = event::read()?;
         if update_application(runtime.app_mut(), &event) {
+            crate::logging::log("event loop exited");
             return Ok(());
         }
     }
@@ -250,6 +261,11 @@ fn main_panel_accelerator(app: &mut App, k: &KeyEvent, ctrl: bool, shift: bool) 
     // Ctrl+E jump straight to one. The brain panel stays open across a switch.
     if let Some(dir) = main_view::ctrl_cycles_view(k.code, ctrl) {
         app.shell.cycle_main_view(dir);
+        // Cycling into the logs view must never land on a blank panel: load
+        // this run's log the first time.
+        if app.shell.main_view() == MainView::Logs && app.shell.logs_view_mut().is_none() {
+            app.show_logs_view(LogKind::Brain);
+        }
         return true;
     }
     if let Some(view) = main_view::ctrl_jumps_view(k.code, ctrl) {

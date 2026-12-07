@@ -7,12 +7,16 @@
 
 mod capture_note;
 mod input;
+mod log_path;
+mod log_search;
 mod logs;
 mod overlay;
 pub(super) mod tasks_view;
 
 pub(crate) use capture_note::handle_capture_note_key;
 pub(crate) use input::{half_page_step, handle_brain_key, handle_mouse, handle_session_tab_key};
+pub(crate) use log_path::handle_log_path_key;
+pub(crate) use log_search::handle_log_search_key;
 pub(crate) use logs::handle_logs_key;
 pub(crate) use overlay::{
     handle_assignee_filter_key, handle_brain_input_key, handle_confirm_key,

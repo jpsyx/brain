@@ -42,6 +42,8 @@ pub(crate) enum GlobalAction {
     ShowReceiverServerStatus,
     ShowReceiverServerLogs,
     ShowBrainLogs,
+    CopyCurrentLogPath,
+    SearchBrainLogs,
     OpenBrainLogs,
     CopyBrainLogs,
     OpenHabits,
@@ -112,6 +114,8 @@ impl GlobalAction {
             | Self::ShowReceiverServerStatus
             | Self::ShowReceiverServerLogs
             | Self::ShowBrainLogs
+            | Self::CopyCurrentLogPath
+            | Self::SearchBrainLogs
             | Self::OpenBrainLogs
             | Self::CopyBrainLogs
             | Self::OpenHabits

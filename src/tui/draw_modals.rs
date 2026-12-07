@@ -1,10 +1,14 @@
 //! Drawing the confirm + brain-input modals.
 
 mod capture_note;
+pub(crate) mod log_path;
+pub(crate) mod log_search;
 mod manual_session_rename;
 mod session_close;
 mod session_rename;
 pub(crate) use capture_note::draw_capture_note;
+pub(crate) use log_path::draw_log_path;
+pub(crate) use log_search::draw_log_search;
 pub(crate) use manual_session_rename::draw_manual_session_rename;
 pub(crate) use session_close::draw_session_close_picker;
 pub(crate) use session_rename::draw_session_rename_picker;

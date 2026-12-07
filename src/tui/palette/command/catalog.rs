@@ -76,6 +76,8 @@ const COMMANDS: &[Command] = &[
     Global(GlobalAction::ShowTasks),
     Global(GlobalAction::ShowBrainSearch),
     Global(GlobalAction::ShowBrainLogs),
+    Global(GlobalAction::CopyCurrentLogPath),
+    Global(GlobalAction::SearchBrainLogs),
     Global(GlobalAction::OpenBrainLogs),
     Global(GlobalAction::CopyBrainLogs),
     Global(GlobalAction::ToggleLayout),

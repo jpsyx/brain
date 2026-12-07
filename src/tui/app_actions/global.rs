@@ -49,6 +49,8 @@ impl App {
                 crate::logging::log("palette request brain TUI logs");
                 self.show_logs_view(LogKind::Brain);
             }
+            GlobalAction::CopyCurrentLogPath => self.open_copy_log_path_modal(),
+            GlobalAction::SearchBrainLogs => self.open_log_search_modal(),
             GlobalAction::OpenBrainLogs => self.export_brain_logs(false),
             GlobalAction::CopyBrainLogs => self.export_brain_logs(true),
             GlobalAction::OpenHabits => self.run_open_habits(),
