@@ -7,18 +7,20 @@ fn changed_capture_is_bounded_and_never_queried() {
     let path = temporary.path().join("state.db");
     fs::write(&path, "initial").unwrap();
     let attempts = Cell::new(0);
-    assert!(
-        read_with(
-            &path,
-            |_| -> Result<()> { panic!("unstable image reached SQLite") },
-            || {
-                attempts.set(attempts.get() + 1);
-                fs::write(&path, attempts.get().to_string()).unwrap();
-            }
-        )
-        .is_err()
-    );
+    let error = read_with(
+        &path,
+        |_| -> Result<()> { panic!("unstable image reached SQLite") },
+        || {
+            attempts.set(attempts.get() + 1);
+            fs::write(&path, attempts.get().to_string()).unwrap();
+        },
+    )
+    .expect_err("a capture that keeps changing fails");
     assert_eq!(attempts.get(), ATTEMPTS);
+    assert!(
+        error.downcast_ref::<SnapshotChanged>().is_some(),
+        "the failure is typed, so callers can treat it as contention: {error:#}"
+    );
 }
 
 #[test]
@@ -48,4 +50,14 @@ fn copied_database_is_private_and_removed_after_query() {
     .unwrap()
     .unwrap();
     assert!(!private.parent().unwrap().exists());
+}
+
+#[test]
+fn a_component_that_grows_while_it_is_copied_is_a_change_not_damage() {
+    let error = complete(5, 4).expect_err("a short read means the file changed");
+    assert!(
+        error.downcast_ref::<SnapshotChanged>().is_some(),
+        "{error:#}"
+    );
+    assert!(complete(4, 4).is_ok());
 }

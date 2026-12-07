@@ -103,19 +103,31 @@ impl Db {
         busy_timeout: std::time::Duration,
     ) -> Result<()> {
         conn.busy_timeout(busy_timeout)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        enable_wal(conn, busy_timeout)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(())
     }
 
     fn migrate(&self, workspace_id: &str, local_actor_id: &str) -> Result<()> {
-        let version: i32 = self
-            .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version = self.migrate_sessions(workspace_id, local_actor_id)?;
+        super::receiver::schema::up(&self.conn, version)?;
+        super::manual_session::schema::up(&self.conn, version)?;
+        Ok(())
+    }
+
+    /// Schema versions 1 to 5, under one write lock taken before the version
+    /// is read: several processes may open a new state database at once, and
+    /// each step may run only once. Returns the version found.
+    fn migrate_sessions(&self, workspace_id: &str, local_actor_id: &str) -> Result<i32> {
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let version: i32 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version < 1 {
-            self.conn.execute_batch(
-                "BEGIN;
-                CREATE TABLE IF NOT EXISTS brain_sessions (
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS brain_sessions (
                   claude_session_id  TEXT PRIMARY KEY,
                   brain_instance_id  TEXT NOT NULL,
                   locked_pid         INTEGER,
@@ -129,18 +141,16 @@ impl Db {
                   key    TEXT PRIMARY KEY,
                   value  TEXT NOT NULL
                 );
-                PRAGMA user_version = 1;
-                COMMIT;",
+                PRAGMA user_version = 1;",
             )?;
         }
         if version < 2 {
-            self.conn.execute_batch(
+            transaction.execute_batch(
                 "ALTER TABLE brain_sessions ADD COLUMN channel TEXT NOT NULL DEFAULT 'interactive';
                  PRAGMA user_version = 2;",
             )?;
         }
         if version < 3 {
-            let transaction = self.conn.unchecked_transaction()?;
             transaction.execute_batch(
                 "ALTER TABLE brain_sessions RENAME TO brain_sessions_legacy;
                  DROP INDEX IF EXISTS brain_sessions_by_active;
@@ -173,10 +183,8 @@ impl Db {
                 "DROP TABLE brain_sessions_legacy;
                  PRAGMA user_version = 3;",
             )?;
-            transaction.commit()?;
         }
         if version < 4 {
-            let transaction = self.conn.unchecked_transaction()?;
             transaction.execute_batch(
                 "ALTER TABLE brain_sessions RENAME TO brain_sessions_v3;
                  DROP INDEX IF EXISTS brain_sessions_by_active;
@@ -206,18 +214,16 @@ impl Db {
                                      locked_pid, last_active_at);
                  PRAGMA user_version = 4;",
             )?;
-            transaction.commit()?;
         }
         if version < 5 {
-            self.conn.execute_batch(
+            transaction.execute_batch(
                 "ALTER TABLE brain_sessions
                    ADD COLUMN completion_status TEXT NOT NULL DEFAULT 'active';
                  PRAGMA user_version = 5;",
             )?;
         }
-        super::receiver::schema::up(&self.conn, version)?;
-        super::manual_session::schema::up(&self.conn, version)?;
-        Ok(())
+        transaction.commit()?;
+        Ok(version)
     }
 
     pub(super) fn now(&self) -> i64 {
@@ -520,6 +526,24 @@ impl Db {
     }
 }
 
+/// Switches to WAL. On a new file SQLite answers a concurrent switch with
+/// `SQLITE_BUSY` without calling the busy handler, so retry within the same
+/// lock-wait budget.
+fn enable_wal(conn: &Connection, busy_timeout: std::time::Duration) -> Result<()> {
+    let deadline = std::time::Instant::now() + busy_timeout;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
 #[cfg(test)]
 use super::PidAlive;
 use super::{
@@ -547,6 +571,31 @@ mod configuration_tests {
             .expect("foreign key setting after configuration");
         assert_eq!(before, 0);
         assert_eq!(after, 1);
+    }
+
+    #[test]
+    fn concurrent_first_opens_of_one_state_database_all_succeed() {
+        for round in 0..5 {
+            let temporary = tempfile::tempdir().expect("temporary state database");
+            let path = temporary.path().join("state.db");
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let opens = (0..8)
+                .map(|_| {
+                    let path = path.clone();
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        Db::open_path_with_legacy_identity(&path, "workspace", "member")
+                            .map(drop)
+                            .map_err(|error| format!("{error:#}"))
+                    })
+                })
+                .collect::<Vec<_>>();
+            for open in opens {
+                let result = open.join().expect("opening thread");
+                assert!(result.is_ok(), "round {round}: {result:?}");
+            }
+        }
     }
 
     #[test]
