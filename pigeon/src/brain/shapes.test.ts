@@ -110,3 +110,53 @@ describe("parseSetReport", () => {
     expect(report?.due).toBeNull();
   });
 });
+
+describe("tolerant parsers against junk input", () => {
+  const parsers: [string, (text: string) => unknown][] = [
+    ["parseStats", parseStats],
+    ["parseProjectList", parseProjectList],
+    ["parseSearchReport", parseSearchReport],
+    ["parseAddReport", parseAddReport],
+    ["parseSetReport", parseSetReport],
+  ];
+  const junk = [
+    "",
+    "not json",
+    '{"tasks":{"types":[',
+    "null",
+    "[]",
+    '"x"',
+    "42",
+    '{"tasks":{"types":"x"}}',
+    '{"hits":"x","projects":"x","created":"x","task_id":7}',
+  ];
+
+  it.each(parsers)("%s never throws and returns undefined on junk", (_name, parse) => {
+    junk.forEach((text) => {
+      expect(() => parse(text)).not.toThrow();
+      expect(parse(text)).toBeUndefined();
+    });
+  });
+
+  it("drops rows that are not objects or lack their key field", () => {
+    const rows = [1, null, "x", [], {}, { slug: 7, path: 7, id: 7, field: 7 }];
+    expect(parseSearchReport(JSON.stringify({ hits: rows }))?.hits).toEqual([]);
+    expect(parseProjectList(JSON.stringify({ projects: rows }))?.projects).toEqual([]);
+    expect(parseAddReport(JSON.stringify({ created: rows }))?.created).toEqual([]);
+    expect(
+      parseSetReport(JSON.stringify({ task_id: "t", changed: rows }))?.changed,
+    ).toEqual([]);
+  });
+
+  it("falls back on wrong-typed fields without throwing", () => {
+    const hit = parseSearchReport(
+      JSON.stringify({ total: "2", hits: [{ path: "a.md", line: "7", text: 5 }] }),
+    );
+    expect(hit?.total).toBe(1);
+    expect(hit?.hits[0]).toMatchObject({ line: null, text: null, bucket: "" });
+    const stats = parseStats(JSON.stringify({ tasks: { open: "6", types: [1, "a"] } }));
+    expect(stats?.tasks.types).toEqual(["a"]);
+    expect(stats?.tasks.open).toBe(0);
+    expect(parseProjectList(JSON.stringify({ total: "2", projects: [] }))?.total).toBe(0);
+  });
+});

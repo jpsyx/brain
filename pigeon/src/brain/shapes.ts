@@ -103,6 +103,8 @@ function _counts(value: unknown): Record<string, number> {
  * @returns The report, or undefined.
  */
 export function parseStats(text: string): StatsReport | undefined {
+  // tasks.types is the sentinel: only a real stats report carries it. StatsReport
+  // omits `notes` and SetReport omits `kind` on purpose (no tool needs them yet).
   const root = _parse(text);
   const tasks = _object(root?.["tasks"]);
   if (root === undefined || tasks === undefined || !Array.isArray(tasks["types"])) {
@@ -254,12 +256,12 @@ export function parseSetReport(text: string): SetReport | undefined {
     task_name: _string(root["task_name"]),
     changed: changed.flatMap((raw) => {
       const change = _object(raw);
-      if (change === undefined) {
+      if (change === undefined || typeof change["field"] !== "string") {
         return [];
       }
       return [
         {
-          field: _string(change["field"]),
+          field: change["field"],
           from: _string(change["from"]),
           to: _string(change["to"]),
         },
