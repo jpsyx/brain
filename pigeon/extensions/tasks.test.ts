@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import type { BrainRunner } from "../src/brain/runBrain.ts";
+import { createFakePi } from "../src/testing/fakePi.ts";
+import type { FakeTool } from "../src/testing/fakePi.ts";
+import { createTasksExtension } from "./tasks.ts";
+
+function setup(stdout: string) {
+  const pi = createFakePi();
+  const calls: string[][] = [];
+  const cwds: string[] = [];
+  const run: BrainRunner = async (args) => {
+    calls.push([...args]);
+    return { stdout, stderr: "", code: 0 };
+  };
+  createTasksExtension({
+    createRunner: (cwd) => {
+      cwds.push(cwd);
+      return run;
+    },
+  })(pi.api);
+  const tool = (name: string): FakeTool => {
+    const found = pi.tools.find((candidate) => {
+      return candidate.name === name;
+    });
+    if (found === undefined) {
+      throw new Error(`no tool named ${name}`);
+    }
+    return found;
+  };
+  return { pi, calls, cwds, tool };
+}
+
+describe("the tasks extension", () => {
+  it("registers the five task tools", () => {
+    const { pi } = setup("");
+    expect(
+      pi.tools.map((tool) => {
+        return tool.name;
+      }),
+    ).toEqual(["tasks_list", "tasks_add", "task_update", "task_complete", "task_defer"]);
+  });
+
+  it("runs brain in the session's directory and returns text for the model", async () => {
+    const { tool, calls, cwds } = setup("[T1] P1 Call the dentist");
+    const result = await tool("tasks_list").execute("call-1", { view: "today" }, undefined, undefined, {
+      cwd: "/workspace",
+    });
+    expect(cwds).toEqual(["/workspace"]);
+    expect(calls).toEqual([["tasks", "today", "--no-tui"]]);
+    expect(result.content).toEqual([{ type: "text", text: "[T1] P1 Call the dentist" }]);
+  });
+
+  it("normalizes loose arguments before the schema sees them", () => {
+    const { tool } = setup("");
+    expect(tool("tasks_add").prepareArguments?.({ name: "A", priority: "P2" })).toEqual({
+      tasks: [{ name: "A", priority: "p2" }],
+    });
+    expect(tool("task_update").prepareArguments?.({ id: "T1", priority: "P0" })).toEqual({
+      id: "T1",
+      priority: "p0",
+    });
+  });
+});
