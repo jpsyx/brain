@@ -7314,3 +7314,11 @@ which every view reads as no date.
 | A bare weekday includes today; `next <weekday>` excludes it | It is the selector's existing rule, and keeping it means `brain tasks friday` and `--due friday` agree. |
 | `+Nd` is not part of the shared grammar | In `defer` it counts from the task's current due date. Shared, it would count from today somewhere else, and one spelling would mean two days. |
 | The JSON of `add` and `set` echoes the resolved `due` | A caller can show the weekday a phrase landed on, so a wrong date is visible in the answer rather than discovered later. |
+
+## `brain project list` reads records the way the lookup does
+
+| Choice | Why |
+| --- | --- |
+| Records are read with the lookup rebuild's tolerant parser, not the strict `project::model::load` that `show` and `set` use | A hand-written `.METADATA.json` missing `due` or `status` is still a project, and `projects-lookup.csv` already lists it. A listing that dropped it would disagree with the lookup. Only a file that cannot be read as JSON is skipped, and it is named on stderr. |
+| With `--status`, the counts describe the listed projects | `total` always equals the number of rows, so a caller never reconciles two different sets. |
+| It takes no lock | It writes nothing. `show` holding the task-store lock comes from sharing a dispatcher with the mutations, not from a need. |

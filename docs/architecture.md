@@ -1683,7 +1683,9 @@ and the README template), the mutations over it (`create`, `set`, `archive`,
 `show`), and `scan` (every record under `projects/` and, when asked,
 `archive/projects/`, read tolerantly through
 `reindex::projects::parse_project_meta`, with `StatusCounts`, the open and
-by-status tally). Keyed on an explicit root; unknown metadata fields round-trip through a
+by-status tally), and `list` (the pure `--status` validation, filter, and
+counts behind `brain project list`, whose shell is `command::project`; the
+listing returns before the task-store lock the mutations take). Keyed on an explicit root; unknown metadata fields round-trip through a
 serde flatten rather than being dropped. `show` composes the project's task list
 with `tasks::scan::chronic` to answer whether every open task has gone quiet.
 

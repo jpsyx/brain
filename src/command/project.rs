@@ -116,7 +116,7 @@ fn render_unreadable(paths: &[String], theme: Theme) -> String {
             "{} {}  {}",
             theme.warning("skipped:"),
             theme.value(path),
-            theme.muted("(not valid JSON)")
+            theme.muted("(unreadable)")
         );
     }
     out
@@ -408,7 +408,7 @@ mod tests {
                 &["projects/home__broken/.METADATA.json".to_owned()],
                 plain()
             ),
-            "skipped: projects/home__broken/.METADATA.json  (not valid JSON)\n"
+            "skipped: projects/home__broken/.METADATA.json  (unreadable)\n"
         );
         assert_eq!(render_unreadable(&[], plain()), "");
     }

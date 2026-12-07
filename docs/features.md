@@ -465,6 +465,7 @@ management and reporting commands stay outside the persistent shell.
 | `brain project set <slug> [--title\|--status\|--priority\|--due]` | Change a project's state. Only the fields you pass move, each is validated, unknown fields in the file are carried through untouched, and the lookup is rebuilt — so there is no way to leave it stale. Reports only what actually changed. |
 | `brain project archive <slug>` | Move a project to `archive/projects/<slug>`, keeping its folder name, repointing `.METADATA.json:directory`, and rebuilding the lookup. |
 | `brain project show <slug> [--json]` | Describe a project, plus how many of its tasks are open and how many the chronic-ignore sweep flags. When *every* open task has been ignored it says so outright (`died_quietly`): a project whose tasks all went quiet stopped rather than finished, and archiving it should be a decision rather than a way of papering over rot. |
+| `brain project list [--status <status>]... [--archived] [--json]` | List every project under `projects/` (and `archive/projects/` with `--archived`) with its status, priority, and due date, headed by a count by status. "Open" is any status other than `done`; `--status` narrows the list and the counts describe exactly what is listed. Read-only: it takes no lock. See [`brain project list`](#brain-project-list). |
 | `brain clean [--dry-run]` | Remove tool byproducts (Finder metadata, Python caches, editor scratch) from the workspace root. Idempotent; the pattern list is conservative and closed. |
 | `brain tasks doctor` | Run the state/hook health check, no TUI. |
 | `brain tasks search <q>` | Open the shell with an initial search over all tasks. |
@@ -544,6 +545,29 @@ always stores the resolved `YYYY-MM-DD`. `defer` also takes `+Nd`, which counts
 N days from the task's current due date (or today when it has none). `+Nd` is
 not part of the shared grammar, so it never means two things. The tasks view
 selector (`brain tasks friday`) reads weekday names with the same rule.
+
+### `brain project list`
+
+Lists the selected workspace's projects straight from their records:
+
+- **Where:** every `projects/<slug>/.METADATA.json`, plus
+  `archive/projects/<slug>/.METADATA.json` with `--archived`. Active projects
+  come first, each group ordered by slug.
+- **Reading:** a record is read the way the lookup rebuild reads it, so a
+  hand-written record missing a field still lists (a missing `due` reads
+  `none`). A file that cannot be read as JSON is named on stderr as `skipped:`
+  and left out.
+- **Counting:** "open" is any status other than `done`. `--status`
+  (repeatable) keeps only those statuses, and every count describes exactly the
+  projects listed.
+- **Output:** a themed table on stderr headed by the counts, or with `--json`
+  one object on stdout (one entry of `projects` shown):
+
+```json
+{"total": 3, "open": 2, "by_status": {"done": 1, "in-progress": 1, "not-started": 1},
+ "projects": [{"slug": "home__fix-the-gate", "title": "Fix the garden gate",
+               "status": "not-started", "priority": "p3", "due": "none", "archived": false}]}
+```
 
 ### `brain config`
 
