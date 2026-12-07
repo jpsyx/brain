@@ -10,19 +10,16 @@ fn pid_run_logs_unchanged(
 #[test]
 fn pid_log_observer_detects_same_size_reused_pid_log_mutation() {
     let pid = std::process::id();
-    let suffix = format!("-{pid}.log");
-    let log = tempfile::Builder::new()
-        .prefix("2026-08-05T00:00:00.000000000-04:00-")
-        .suffix(&suffix)
-        .tempfile_in("/tmp")
-        .expect("unique reused-PID run log");
-    std::fs::write(log.path(), b"before").expect("seed reused-PID run log");
+    let log_path =
+        PathBuf::from(format!("/tmp/2026-08-05T00-00-00__cli__global__p{pid}.log"));
+    std::fs::write(&log_path, b"before").expect("seed reused-PID run log");
     let before = run_log_snapshot();
 
-    std::fs::write(log.path(), b"after!").expect("mutate reused-PID run log");
+    std::fs::write(&log_path, b"after!").expect("mutate reused-PID run log");
     let after = run_log_snapshot();
 
     assert!(!pid_run_logs_unchanged(pid, &before, &after));
+    let _ = std::fs::remove_file(&log_path);
 }
 
 fn seed_ready_workspace(home: &Path) {

@@ -18,12 +18,19 @@ fn run_with_log(fixture: &Fixture, args: &[&str]) -> (std::process::Output, std:
         .unwrap();
     let pid = child.id();
     let output = child.wait_with_output().unwrap();
-    let suffix = format!("-{pid}.log");
-    let path = std::fs::read_dir("/tmp")
+    let marker = format!("__p{pid}");
+    let logs_dir = fixture.home.path().join(".cache/brain/logs");
+    let path = std::fs::read_dir(&logs_dir)
         .unwrap()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.to_string_lossy().ends_with(&suffix))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(&marker))
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+        })
         .max_by_key(|path| {
             std::fs::metadata(path)
                 .and_then(|metadata| metadata.modified())

@@ -14,6 +14,7 @@ pub mod agent;
 pub mod capture_note;
 pub mod clean;
 pub mod cli;
+pub mod clipboard;
 pub mod command;
 pub mod config;
 pub mod confirm;

@@ -1,16 +1,24 @@
-//! Per-run logging, with optional stdout mirroring.
+//! Per-run logging in `~/.cache/brain/logs/`, with optional stdout
+//! mirroring, size rotation, session file tracking, and a panic hook.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
-use chrono::{Local, SecondsFormat};
-
+pub mod error_fmt;
 pub mod export;
+pub mod index;
+pub mod naming;
+pub mod retention;
+pub mod writer;
 
 mod receiver_lifecycle;
+
+pub use error_fmt::{format_error_chain, redact_argv};
+pub use naming::{ProcessRole, daily_hook_log_path, default_logs_dir, logs_dir_from_home};
+pub use writer::SessionLogFile;
+pub(crate) use writer::Logger;
 
 pub(crate) use receiver_lifecycle::{
     ReceiverDeliveryPhase, ReceiverLifecycleEvent, ReceiverLifecyclePhase, ReceiverLifecycleReason,
@@ -18,8 +26,20 @@ pub(crate) use receiver_lifecycle::{
 };
 
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
-static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static CURRENT_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 static STDOUT_ENABLED: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK: Once = Once::new();
+
+/// How one process run opens its log.
+#[derive(Debug, Clone)]
+pub struct LogInitConfig {
+    pub role: ProcessRole,
+    pub workspace: Option<String>,
+    pub verbose: bool,
+    pub stdout: bool,
+    pub logs_dir: Option<PathBuf>,
+    pub max_file_bytes: Option<u64>,
+}
 
 /// Owns this run's verbose logger lifecycle.
 pub struct Guard {
@@ -30,43 +50,149 @@ impl Drop for Guard {
     fn drop(&mut self) {
         log("brain end");
         if stdout_enabled() {
-            println!("verbose log: {}", self.path.display());
+            let current = path().unwrap_or_else(|| self.path.clone());
+            println!("verbose log: {}", current.display());
         }
     }
 }
 
-/// File-backed verbose logger.
-pub(crate) struct Logger {
-    file: File,
+fn with_logger<R>(operation: impl FnOnce(&mut Logger) -> R) -> Option<R> {
+    LOGGER.get().map(|mutex| {
+        let mut logger = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        operation(&mut logger)
+    })
 }
 
-impl Logger {
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        options.open(path).map(|file| Self { file })
-    }
+fn set_current_path(path: PathBuf) {
+    let mut current = CURRENT_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *current = Some(path);
+}
 
-    pub(crate) fn write(&mut self, message: &str) -> io::Result<()> {
-        writeln!(self.file, "{message}")?;
-        self.file.flush()
+fn invoke_notification(
+    notification: Option<(writer::SessionChangeCallback, Vec<SessionLogFile>)>,
+) {
+    if let Some((callback, files)) = notification {
+        callback(&files);
     }
 }
 
 pub fn init(verbose: bool, stdout: bool) -> io::Result<Guard> {
-    STDOUT_ENABLED.store(verbose && stdout, Ordering::Relaxed);
-    let timestamp = Local::now().to_rfc3339_opts(SecondsFormat::Nanos, false);
-    let path = log_path_for(&timestamp);
-    let logger = Logger::open(&path)?;
-    let _ = LOG_PATH.set(path.clone());
-    let _ = LOGGER.set(Mutex::new(logger));
+    init_with(LogInitConfig {
+        role: ProcessRole::Cli,
+        workspace: None,
+        verbose,
+        stdout,
+        logs_dir: None,
+        max_file_bytes: None,
+    })
+}
+
+pub fn init_with(config: LogInitConfig) -> io::Result<Guard> {
+    STDOUT_ENABLED.store(config.verbose && config.stdout, Ordering::Relaxed);
+    let logs_dir = config.logs_dir.unwrap_or_else(default_logs_dir);
+    let max_file_bytes = config
+        .max_file_bytes
+        .unwrap_or(writer::DEFAULT_MAX_FILE_BYTES);
+    let logger = Logger::create(&logs_dir, config.role, config.workspace.as_deref(), max_file_bytes)?;
+    let created_path = logger.current_path().to_path_buf();
+    if LOGGER.set(Mutex::new(logger)).is_err() {
+        // A logger is already installed for this process; do not leave the
+        // just-created empty file behind.
+        let _ = std::fs::remove_file(&created_path);
+        let existing = path().unwrap_or(created_path);
+        return Ok(Guard { path: existing });
+    }
+    set_current_path(created_path.clone());
+    install_panic_hook();
     log(format!("brain start {}", env!("CARGO_PKG_VERSION")));
-    Ok(Guard { path })
+    Ok(Guard { path: created_path })
+}
+
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log_panic(info);
+            previous(info);
+        }));
+    });
+}
+
+fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let payload = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map_or_else(
+            || {
+                info.payload()
+                    .downcast_ref::<String>()
+                    .map_or_else(|| "unknown panic".to_owned(), Clone::clone)
+            },
+            |text| (*text).to_owned(),
+        );
+    let location = info.location().map_or_else(
+        || "unknown location".to_owned(),
+        |location| {
+            format!(
+                "{}:{}:{}",
+                location.file(),
+                location.line(),
+                location.column()
+            )
+        },
+    );
+    let message = format!("panic at {location}: {payload}")
+        .replace(['\n', '\r'], " ");
+    let line = writer::format_log_line(&message);
+    if let Some(mutex) = LOGGER.get()
+        && let Ok(mut logger) = mutex.try_lock()
+    {
+        logger.write_formatted_line(&line);
+        return;
+    }
+    // The logger lock is held (possibly by the panicking thread) or
+    // poisoned: append directly so the panic is still recorded.
+    if let Some(path) = path() {
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&path) {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+    if stdout_enabled() {
+        println!("{line}");
+    }
+}
+
+/// Rename the open log file to the canonical workspace and record the
+/// binding. A no-op when no logger is installed.
+pub fn bind_workspace(canonical_workspace: &str, workspace_id: Option<&str>) {
+    let outcome = with_logger(|logger| {
+        logger.bind_workspace(canonical_workspace, workspace_id);
+        (
+            logger.current_path().to_path_buf(),
+            logger.take_notification(),
+        )
+    });
+    if let Some((current, notification)) = outcome {
+        set_current_path(current);
+        invoke_notification(notification);
+    }
+}
+
+/// Register the callback fired (outside the logger lock) whenever the
+/// session file list changes.
+pub fn set_on_session_change(callback: Option<writer::SessionChangeCallback>) {
+    let notification = with_logger(|logger| {
+        logger.set_on_session_change(callback);
+        logger.take_notification()
+    })
+    .flatten();
+    invoke_notification(notification);
 }
 
 pub fn log(message: impl AsRef<str>) {
@@ -77,16 +203,26 @@ pub fn log(message: impl AsRef<str>) {
             lines.push(message.to_owned());
         }
     });
-    let line = format!(
-        "{} {message}",
-        Local::now().to_rfc3339_opts(SecondsFormat::Nanos, false)
-    );
-    if let Some(logger) = LOGGER.get() {
-        let _ = logger.lock().map(|mut logger| logger.write(&line));
+    let line = writer::format_log_line(message);
+    let outcome = with_logger(|logger| {
+        logger.write_formatted_line(&line);
+        (
+            logger.current_path().to_path_buf(),
+            logger.take_notification(),
+        )
+    });
+    if let Some((current, notification)) = outcome {
+        set_current_path(current);
+        invoke_notification(notification);
     }
     if stdout_enabled() {
         println!("{line}");
     }
+}
+
+/// Log an error with its full cause chain on one line.
+pub fn log_error(context: &str, error: &anyhow::Error) {
+    log(format!("{context}: {}", format_error_chain(error.as_ref())));
 }
 
 /// Emit one stable content-free receiver transition record.
@@ -103,11 +239,109 @@ pub(crate) fn log_receiver_lifecycle(event: ReceiverLifecycleEvent) {
     log(line);
 }
 
+/// The log file this process is currently writing.
+#[must_use]
+pub fn path() -> Option<PathBuf> {
+    let current = CURRENT_PATH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    current.or_else(|| with_logger(|logger| logger.current_path().to_path_buf()))
+}
+
+/// Every file tracked for this session, plus the workspace daily hook log
+/// when hooks wrote to it during this session.
+#[must_use]
+pub fn session_files() -> Vec<SessionLogFile> {
+    let Some(mut files) = with_logger(|logger: &mut Logger| logger.session_files()) else {
+        return Vec::new();
+    };
+    if let Some(hook_file) = daily_hook_session_file(&files) {
+        files.push(hook_file);
+    }
+    files
+}
+
+fn daily_hook_session_file(files: &[SessionLogFile]) -> Option<SessionLogFile> {
+    let current = files.iter().find(|file| file.is_current)?;
+    let started = files.iter().map(|file| file.started_at).min()?;
+    let logs_dir = current.path.parent()?.to_path_buf();
+    let today = chrono::Local::now().date_naive();
+    for date in [started.date_naive(), today] {
+        let candidate = daily_hook_log_path(&logs_dir, &current.workspace, date);
+        if files.iter().any(|file| file.path == candidate) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if metadata.len() == 0 {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        let modified_local = chrono::DateTime::<chrono::Local>::from(modified);
+        if modified_local < started {
+            continue;
+        }
+        return Some(SessionLogFile {
+            path: candidate,
+            role: ProcessRole::Hook,
+            workspace: current.workspace.clone(),
+            started_at: started,
+            ended_at: None,
+            is_current: false,
+        });
+    }
+    None
+}
+
+/// Register a related file (shared server, runner, or child log) as part
+/// of this session.
+pub fn register_related_file(file: SessionLogFile) {
+    let notification = with_logger(|logger| {
+        logger.register_related_file(file);
+        logger.take_notification()
+    })
+    .flatten();
+    invoke_notification(notification);
+}
+
+/// Stamp a related file as ended when its writer goes away.
+pub fn mark_related_file_ended(path: &Path, ended_at: chrono::DateTime<chrono::Local>) {
+    let notification = with_logger(|logger| {
+        logger.mark_related_file_ended(path, ended_at);
+        logger.take_notification()
+    })
+    .flatten();
+    invoke_notification(notification);
+}
+
+pub fn set_stdout_enabled(enabled: bool) {
+    STDOUT_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+fn stdout_enabled() -> bool {
+    STDOUT_ENABLED.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 thread_local! {
+    static TEST_CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     static RECEIVER_LIFECYCLE_CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const {
         std::cell::RefCell::new(None)
     };
+}
+
+#[cfg(test)]
+pub(crate) fn capture_logs(operation: impl FnOnce()) -> Vec<String> {
+    TEST_CAPTURE.with(|capture| {
+        assert!(capture.borrow().is_none());
+        *capture.borrow_mut() = Some(Vec::new());
+    });
+    operation();
+    TEST_CAPTURE.with(|capture| capture.borrow_mut().take().unwrap())
 }
 
 #[cfg(test)]
@@ -128,103 +362,6 @@ pub(crate) fn capture_receiver_lifecycle(operation: impl FnOnce()) -> Vec<String
     })
 }
 
-/// Redact private command-line values before they cross the logging boundary.
-#[must_use]
-pub fn redact_argv(argv: &[String]) -> Vec<String> {
-    let mut redact_next = false;
-    argv.iter()
-        .map(|argument| {
-            if redact_next {
-                redact_next = false;
-                return "[REDACTED]".to_owned();
-            }
-            if let Some((flag, _)) = argument.split_once('=')
-                && is_private_setup_flag(flag)
-            {
-                return format!("{flag}=[REDACTED]");
-            }
-            if is_private_setup_flag(argument) {
-                redact_next = true;
-                return argument.clone();
-            }
-            if let Some((name, _)) = argument.split_once('=')
-                && {
-                    let canonical = crate::settings::normalize_name(name);
-                    is_private_receiver_field(&canonical) || crate::env::is_sensitive(&canonical)
-                }
-            {
-                return format!("{name}=[REDACTED]");
-            }
-            argument.clone()
-        })
-        .collect()
-}
-
-fn is_private_setup_flag(value: &str) -> bool {
-    matches!(
-        value,
-        "--public-url"
-            | "--twilio-account-sid"
-            | "--twilio-auth-token"
-            | "--twilio-from-number"
-            | "--resend-sending-api-key"
-            | "--resend-from-email"
-            | "--resend-webhook-signing-secret"
-            | "--phone"
-            | "--email"
-            | "--response-email"
-            | "--user-name"
-            | "--b2-key-id"
-            | "--b2-app-key"
-    )
-}
-
-fn is_private_receiver_field(value: &str) -> bool {
-    matches!(
-        value,
-        "brain_receiver_public_url"
-            | "twilio_account_sid"
-            | "twilio_auth_token"
-            | "twilio_from_number"
-            | "resend_sending_api_key"
-            | "resend_full_access_api_key"
-            | "resend_from_email"
-            | "resend_webhook_signing_secret"
-    )
-}
-
-pub fn path() -> Option<PathBuf> {
-    LOG_PATH.get().cloned()
-}
-
-pub fn set_stdout_enabled(enabled: bool) {
-    STDOUT_ENABLED.store(enabled, Ordering::Relaxed);
-}
-
-fn stdout_enabled() -> bool {
-    STDOUT_ENABLED.load(Ordering::Relaxed)
-}
-
-#[must_use]
-pub(crate) fn log_path_for(timestamp: &str) -> PathBuf {
-    PathBuf::from("/tmp").join(format!("{timestamp}-{}.log", std::process::id()))
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn capture_logs(operation: impl FnOnce()) -> Vec<String> {
-    TEST_CAPTURE.with(|capture| {
-        assert!(capture.borrow().is_none());
-        *capture.borrow_mut() = Some(Vec::new());
-    });
-    operation();
-    TEST_CAPTURE.with(|capture| capture.borrow_mut().take().unwrap())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,11 +369,6 @@ mod tests {
 
     #[test]
     fn receiver_lifecycle_records_have_stable_content_free_fields() {
-        use super::{
-            ReceiverDeliveryPhase, ReceiverLifecycleEvent, ReceiverLifecyclePhase,
-            ReceiverLifecycleReason,
-        };
-
         let cases = [
             (
                 ReceiverLifecycleEvent::ingress(Some(4)),
@@ -301,8 +433,6 @@ mod tests {
 
     #[test]
     fn receiver_lifecycle_enrichment_failure_is_explicit_without_losing_core_events() {
-        use super::{ReceiverLifecycleEvent, ReceiverLifecyclePhase, ReceiverLifecycleReason};
-
         let cases = [
             (
                 ReceiverLifecycleEvent::ingress(None),
@@ -347,9 +477,9 @@ mod tests {
     fn receiver_lifecycle_types_cannot_carry_private_identity_or_content() {
         let rendered = format!(
             "{:?}",
-            super::ReceiverLifecycleEvent::delivery_result(
-                super::ReceiverDeliveryPhase::Acknowledged,
-                super::ReceiverLifecycleReason::ProviderAcknowledged,
+            ReceiverLifecycleEvent::delivery_result(
+                ReceiverDeliveryPhase::Acknowledged,
+                ReceiverLifecycleReason::ProviderAcknowledged,
             )
         );
 
@@ -366,13 +496,12 @@ mod tests {
     }
 
     #[test]
-    fn log_path_uses_tmp_and_the_exact_timestamp_as_filename() {
-        let path = log_path_for("2026-07-26T10:11:12.123456789-04:00");
-        assert!(
-            path.to_string_lossy()
-                .starts_with("/tmp/2026-07-26T10:11:12.123456789-04:00-")
+    fn default_logs_dir_is_under_home_cache() {
+        let home = std::path::Path::new("/home/tester");
+        assert_eq!(
+            logs_dir_from_home(home),
+            home.join(".cache").join("brain").join("logs")
         );
-        assert!(path.extension().is_some_and(|ext| ext == "log"));
     }
 
     #[test]

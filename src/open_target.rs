@@ -14,9 +14,8 @@
 //! open a file — a text file opens in a fresh terminal tab, everything else
 //! hands off to the system `open`.
 
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use anyhow::{Result, bail};
 
@@ -108,36 +107,17 @@ pub fn finder_target(path: &Path, is_file: bool) -> &Path {
     }
 }
 
-/// Copy an absolute path to the macOS clipboard without shell interpolation.
+/// Copy an absolute path to the clipboard without shell interpolation.
+///
+/// Delegates to the smart clipboard: native tools locally, OSC 52 over
+/// SSH and tmux.
 pub fn copy_to_clipboard(path: &Path) -> Result<()> {
-    copy_bytes_to_clipboard(path.as_os_str().as_encoded_bytes())
+    crate::clipboard::copy_path(path).map(|_| ())
 }
 
 /// Copy text without treating it as a path or interpolating a shell command.
 pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
-    copy_bytes_to_clipboard(text.as_bytes())
-}
-
-fn copy_bytes_to_clipboard(bytes: &[u8]) -> Result<()> {
-    let mut child = Command::new("pbcopy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let write_result = child.stdin.take().map_or_else(
-        || Err(io::Error::other("pbcopy stdin was unavailable")),
-        |mut stdin| stdin.write_all(bytes),
-    );
-    let output = child.wait_with_output()?;
-    write_result?;
-    if !output.status.success() {
-        bail!(
-            "pbcopy exited with status {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(())
+    crate::clipboard::copy_text(text).map(|_| ())
 }
 
 /// Single-quote a string for safe inclusion in a `sh`/`zsh` command line.

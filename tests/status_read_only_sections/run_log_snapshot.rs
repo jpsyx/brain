@@ -16,11 +16,27 @@ struct RunLogEntry {
     sha256: [u8; 32],
 }
 
+fn run_log_scan_dirs() -> Vec<PathBuf> {
+    // Run logs now live in `$HOME/.cache/brain/logs/`; each status test also
+    // snapshots the subprocess home tree directly, so scanning the process
+    // home logs dir plus `/tmp` keeps the PID observer honest for both the
+    // new location and any legacy `/tmp` regression.
+    let mut dirs = vec![PathBuf::from("/tmp")];
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        dirs.push(
+            PathBuf::from(home)
+                .join(".cache")
+                .join("brain")
+                .join("logs"),
+        );
+    }
+    dirs
+}
+
 fn run_log_snapshot() -> BTreeMap<PathBuf, RunLogEntry> {
-    std::fs::read_dir("/tmp")
-        .into_iter()
-        .flatten()
-        .flatten()
+    run_log_scan_dirs()
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
         .filter_map(|entry| {
             let path = entry.path();
             let name = path.file_name()?.to_string_lossy();
@@ -55,6 +71,19 @@ fn is_brain_run_log_name(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".log") else {
         return false;
     };
+    // Current format: `<ts>__<role>__<workspace>__p<pid>[__r<part>]`.
+    let parts: Vec<&str> = stem.split("__").collect();
+    if parts.len() >= 4
+        && parts[0].contains('T')
+        && parts[3]
+            .strip_prefix('p')
+            .is_some_and(|pid| {
+                !pid.is_empty() && pid.chars().all(|character| character.is_ascii_digit())
+            })
+    {
+        return true;
+    }
+    // Legacy `/tmp/<timestamp>-<pid>.log` format.
     let Some((timestamp, pid)) = stem.rsplit_once('-') else {
         return false;
     };
@@ -65,12 +94,15 @@ fn pid_run_logs(
     pid: u32,
     snapshot: &BTreeMap<PathBuf, RunLogEntry>,
 ) -> BTreeMap<PathBuf, RunLogEntry> {
-    let suffix = format!("-{pid}.log");
+    let current = format!("__p{pid}");
+    let legacy_suffix = format!("-{pid}.log");
     snapshot
         .iter()
         .filter(|(path, _)| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().ends_with(&suffix))
+            path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.contains(&current) || name.ends_with(&legacy_suffix)
+            })
         })
         .map(|(path, entry)| (path.clone(), entry.clone()))
         .collect()
