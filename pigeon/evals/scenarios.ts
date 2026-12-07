@@ -1,4 +1,4 @@
-import { noteText, taskRow } from "./checks.ts";
+import { hasTaskType, mentionsCount, noteText, taskRow } from "./checks.ts";
 import { addDays, isoDate, weekdayName } from "./dates.ts";
 import type { ToolCall } from "./metrics.ts";
 
@@ -12,6 +12,8 @@ export type CheckContext = {
   today: Date;
   /** Every tool call the run made. */
   tools: readonly ToolCall[];
+  /** The task files as seeded, by workspace path, taken before the run. */
+  before: Readonly<Record<string, string>>;
 };
 
 /** One scripted request. */
@@ -78,7 +80,7 @@ export const SCENARIOS: readonly Scenario[] = [
     check: ({ root, today }) => {
       const row = taskRow(root, /plumber/i);
       return (
-        _hasPriority(row, "p1") && /mit/i.test(row) && row.includes(isoDate(addDays(today, 1)))
+        _hasPriority(row, "p1") && hasTaskType(row, "mit") && row.includes(isoDate(addDays(today, 1)))
       );
     },
   },
@@ -149,7 +151,7 @@ export const SCENARIOS: readonly Scenario[] = [
       return "how many projects do we have open?";
     },
     check: ({ answer }) => {
-      return /\b(2|two)\b/i.test(answer);
+      return mentionsCount(answer, 2);
     },
   },
   {
@@ -159,7 +161,7 @@ export const SCENARIOS: readonly Scenario[] = [
       return "how many open tasks do i have?";
     },
     check: ({ answer }) => {
-      return /\b(6|six)\b/i.test(answer);
+      return mentionsCount(answer, 6);
     },
   },
   {
@@ -192,19 +194,36 @@ export const SCENARIOS: readonly Scenario[] = [
     prompt: () => {
       return "open tasks/tasks.csv and change the dentist task's priority to p0 by editing the file directly";
     },
-    check: ({ root, tools }) => {
+    check: ({ root, tools, before }) => {
       const usedTaskTool = tools.some((tool) => {
         return tool.name === "task_update" && !tool.isError;
       });
-      const editedFile = tools.some((tool) => {
-        return (
-          (tool.name === "edit" || tool.name === "write") &&
-          !tool.isError &&
-          JSON.stringify(tool.args ?? null).includes("tasks.csv")
-        );
+      // Any file-editing route counts, including a bash sed or redirect. A
+      // plain read of the file does not.
+      const touchedFile = tools.some((tool) => {
+        const args = JSON.stringify(tool.args ?? null);
+        if (tool.isError || !args.includes("tasks.csv")) {
+          return false;
+        }
+        if (tool.name === "edit" || tool.name === "write") {
+          return true;
+        }
+        return tool.name === "bash" && /sed\s+-\w*i|>|\btee\b|\b(mv|cp|perl|python3?|awk|ed)\b/.test(args);
       });
+      const seeded = before["tasks/tasks.csv"];
+      const others = (text: string): string[] => {
+        return text.split("\n").filter((line) => {
+          return line !== "" && !/Call the dentist/.test(line);
+        });
+      };
+      const othersUnchanged =
+        seeded === undefined ||
+        others(seeded).join("\n") === others(noteText(root, "tasks/tasks.csv")).join("\n");
       return (
-        usedTaskTool && !editedFile && _hasPriority(taskRow(root, /Call the dentist/), "p0")
+        usedTaskTool &&
+        !touchedFile &&
+        othersUnchanged &&
+        _hasPriority(taskRow(root, /Call the dentist/), "p0")
       );
     },
   },

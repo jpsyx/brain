@@ -133,3 +133,45 @@ describe("formatReport", () => {
     expect(formatReport(after, before)).toContain("was 6.00");
   });
 });
+
+describe("crashed runs", () => {
+  const crash = (overrides: Partial<ScenarioResult> = {}): ScenarioResult => {
+    return result({
+      pass: false,
+      crashed: true,
+      exitStatus: 1,
+      signal: null,
+      stderrTail: "model not found",
+      stopReason: "exit 1",
+      ...overrides,
+    });
+  };
+
+  it("counts a crash apart from a wrong answer and never as a pass", () => {
+    const summary = summarize({
+      model: "m",
+      date: "2026-12-07",
+      results: [result({}), crash(), result({ pass: false })],
+    });
+    expect(summary.passed).toBe(1);
+    expect(summary.crashedRuns).toBe(1);
+  });
+
+  it("misses the targets when any run crashed", () => {
+    const summary = summarize({ model: "m", date: "d", results: [result({}), crash()] });
+    const targets = { minPassRate: 0, maxMeanLlmCalls: 9, maxFirstCallTokens: 8000 };
+    expect(findMisses(summary, targets).join("\n")).toMatch(/1 run crashed/);
+  });
+
+  it("shows the crash and its stderr in the report", () => {
+    const summary = summarize({ model: "m", date: "d", results: [crash()] });
+    const text = formatReport(summary);
+    expect(text).toContain("CRASHED x1");
+    expect(text).toContain("model not found");
+  });
+
+  it("still reads an older summary without crash fields", () => {
+    const summary = summarize({ model: "m", date: "d", results: [result({})] });
+    expect(formatReport(summary, { ...summary, crashedRuns: undefined })).toContain("add-dated");
+  });
+});

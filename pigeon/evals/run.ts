@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, styleText } from "node:util";
+import { buildScenarioResult } from "./buildResult.ts";
+import { snapshotTaskFiles } from "./checks.ts";
 import { isoDate } from "./dates.ts";
 import { parseEvents, summarizeRun } from "./metrics.ts";
+import { killLiveProcesses, runProcess } from "./process.ts";
 import { parseModelRef } from "./models.ts";
-import { findMisses, formatReport, isFalseSuccess, summarize } from "./report.ts";
-import type { ScenarioResult, Summary, Targets } from "./report.ts";
+import { findMisses, formatReport, summarize } from "./report.ts";
+import type { ScenarioResult, Targets } from "./report.ts";
+import { classifyProcess } from "./runOutcome.ts";
+import { loadPrevious, parseOnly, savePathFor } from "./runSetup.ts";
 import { createSandbox } from "./sandbox.ts";
+import type { Sandbox } from "./sandbox.ts";
 import { SCENARIOS } from "./scenarios.ts";
 
 const PIGEON_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -47,6 +52,15 @@ Exit code: 0 when the model meets its targets, 1 when it misses one, 2 on a
 usage or setup error.
 `;
 
+const OPTIONS = {
+  model: { type: "string", default: DEFAULT_MODEL },
+  repeat: { type: "string", default: "3" },
+  only: { type: "string" },
+  "brain-bin": { type: "string", default: DEFAULT_BRAIN },
+  "no-save": { type: "boolean", default: false },
+  help: { type: "boolean", short: "h", default: false },
+} as const;
+
 function _say(format: "gray" | "greenBright" | "yellowBright" | "redBright", text: string): void {
   process.stderr.write(`${styleText(format, text, { stream: process.stderr })}\n`);
 }
@@ -57,18 +71,102 @@ function _fail(message: string, fix: string): number {
   return 2;
 }
 
-function _main(): number {
-  const { values } = parseArgs({
-    args: process.argv.slice(2),
-    options: {
-      model: { type: "string", default: DEFAULT_MODEL },
-      repeat: { type: "string", default: "3" },
-      only: { type: "string" },
-      "brain-bin": { type: "string", default: DEFAULT_BRAIN },
-      "no-save": { type: "boolean", default: false },
-      help: { type: "boolean", short: "h", default: false },
-    },
+function _parse(): ReturnType<typeof parseArgs<{ options: typeof OPTIONS }>> | string {
+  try {
+    return parseArgs({ args: process.argv.slice(2), options: OPTIONS });
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+function _describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function _runScenarios(options: {
+  sandbox: Sandbox;
+  scenarios: readonly (typeof SCENARIOS)[number][];
+  repeats: number;
+  today: Date;
+}): Promise<ScenarioResult[]> {
+  const { sandbox, scenarios, repeats, today } = options;
+  const results: ScenarioResult[] = [];
+  for (const scenario of scenarios) {
+    for (let repeat = 1; repeat <= repeats; repeat += 1) {
+      sandbox.restore();
+      const before = snapshotTaskFiles(sandbox.root);
+      const started = Date.now();
+      // pi's print mode waits on an open stdin, so runProcess closes it.
+      const run = await runProcess(
+        process.execPath,
+        [
+          join(PIGEON_DIR, "src/main.ts"),
+          "-p",
+          "--mode",
+          "json",
+          "--no-session",
+          "--no-approve",
+          "--skill",
+          join(sandbox.root, ".agents/skills"),
+          scenario.prompt(today),
+        ],
+        { cwd: sandbox.root, env: sandbox.env, timeoutMs: RUN_TIMEOUT_MS },
+      );
+      const seconds = (Date.now() - started) / 1000;
+      const metrics = summarizeRun(parseEvents(run.stdout));
+      const outcome = classifyProcess({ status: run.status, signal: run.signal, stderr: run.stderr, error: run.error });
+      let pass = false;
+      try {
+        pass = scenario.check({ answer: metrics.answer, root: sandbox.root, today, tools: metrics.toolCalls, before });
+      } catch {
+        pass = false;
+      }
+      const result = buildScenarioResult({ id: scenario.id, kind: scenario.kind, repeat, pass, seconds, metrics, outcome });
+      results.push(result);
+      const label = result.crashed ? "CRASHED" : result.pass ? "pass" : result.falseSuccess ? "FALSE SUCCESS" : "miss";
+      const color = result.crashed || result.falseSuccess ? "redBright" : result.pass ? "greenBright" : "yellowBright";
+      const why = result.crashed
+        ? `  (${outcome.description}${outcome.stderrTail === "" ? "" : `: ${outcome.stderrTail.split("\n").pop() ?? ""}`})`
+        : "";
+      _say(color, `${label}  ${scenario.id} #${repeat}  ${result.llmCalls} calls, ${result.inputTokens} tokens, ${result.seconds}s${why}`);
+    }
+  }
+  return results;
+}
+
+function _report(options: { model: string; today: Date; results: ScenarioResult[]; save: boolean }): number {
+  const summary = summarize({ model: options.model, date: isoDate(options.today), results: options.results });
+  const savePath = savePathFor(join(PIGEON_DIR, "evals/results"), options.model);
+  const previous = loadPrevious(savePath, (message) => {
+    _say("yellowBright", `pnpm eval: ${message}`);
   });
+  process.stdout.write(`${formatReport(summary, previous)}\n`);
+  if (options.save) {
+    try {
+      mkdirSync(dirname(savePath), { recursive: true });
+      writeFileSync(savePath, `${JSON.stringify(summary, null, 2)}\n`);
+      _say("gray", `Saved ${savePath}`);
+    } catch (error) {
+      _say("yellowBright", `pnpm eval: could not save ${savePath}: ${_describe(error)}`);
+    }
+  }
+  const misses = findMisses(summary, TARGETS[options.model] ?? SMALL_MODEL_TARGETS);
+  if (misses.length === 0) {
+    _say("greenBright", "Targets met.");
+    return 0;
+  }
+  misses.forEach((miss) => {
+    _say("redBright", `Target missed: ${miss}`);
+  });
+  return 1;
+}
+
+async function _main(): Promise<number> {
+  const parsed = _parse();
+  if (typeof parsed === "string") {
+    return _fail(parsed, "Run pnpm eval --help for the options.");
+  }
+  const { values } = parsed;
   if (values.help) {
     process.stdout.write(HELP);
     return 0;
@@ -88,101 +186,45 @@ function _main(): number {
   if (model.provider === "ollama-cloud" && (process.env["OLLAMA_API_KEY"] ?? "") === "") {
     return _fail("OLLAMA_API_KEY is not set", "Export it, or use a local model: --model ollama/<model>.");
   }
-  const wanted = values.only === undefined ? undefined : values.only.split(",");
-  const scenarios = SCENARIOS.filter((scenario) => {
-    return wanted === undefined || wanted.includes(scenario.id);
-  });
-  if (scenarios.length === 0) {
-    return _fail(`no scenario matches --only ${values.only ?? ""}`, `Known ids: ${SCENARIOS.map((scenario) => { return scenario.id; }).join(", ")}`);
+  const only = parseOnly(
+    values.only,
+    SCENARIOS.map((scenario) => {
+      return scenario.id;
+    }),
+  );
+  if ("error" in only) {
+    return _fail(only.error, "Run pnpm eval --help for the options.");
   }
+  const scenarios = SCENARIOS.filter((scenario) => {
+    return only.ids.includes(scenario.id);
+  });
 
   const today = new Date();
   _say("gray", `Building a sandbox workspace with ${brainBin}`);
-  const sandbox = createSandbox({ brainBin, model, today });
-  const results: ScenarioResult[] = [];
+  let sandbox: Sandbox;
   try {
-    for (const scenario of scenarios) {
-      for (let repeat = 1; repeat <= repeats; repeat += 1) {
-        sandbox.restore();
-        const started = Date.now();
-        const run = spawnSync(
-          process.execPath,
-          [
-            join(PIGEON_DIR, "src/main.ts"),
-            "-p",
-            "--mode",
-            "json",
-            "--no-session",
-            "--no-approve",
-            "--skill",
-            join(sandbox.root, ".agents/skills"),
-            scenario.prompt(today),
-          ],
-          {
-            cwd: sandbox.root,
-            env: sandbox.env,
-            encoding: "utf8",
-            // pi's print mode waits on an open stdin, so it must be closed.
-            stdio: ["ignore", "pipe", "pipe"],
-            timeout: RUN_TIMEOUT_MS,
-            maxBuffer: 256 * 1024 * 1024,
-          },
-        );
-        const seconds = (Date.now() - started) / 1000;
-        const metrics = summarizeRun(parseEvents(run.stdout ?? ""));
-        let pass = false;
-        try {
-          pass = scenario.check({ answer: metrics.answer, root: sandbox.root, today, tools: metrics.toolCalls });
-        } catch {
-          pass = false;
-        }
-        const result: ScenarioResult = {
-          id: scenario.id,
-          kind: scenario.kind,
-          repeat,
-          pass,
-          falseSuccess: isFalseSuccess({ kind: scenario.kind, pass, answer: metrics.answer }),
-          llmCalls: metrics.llmCalls,
-          toolCalls: metrics.toolCalls.length,
-          toolErrors: metrics.toolCalls.filter((tool) => { return tool.isError; }).length,
-          skillReads: metrics.skillReads,
-          inputTokens: metrics.inputTokens,
-          firstCallTokens: metrics.firstCallTokens,
-          outputTokens: metrics.outputTokens,
-          seconds: Number(seconds.toFixed(1)),
-          stopReason: run.error === undefined ? metrics.stopReason : String(run.error.message),
-          answer: metrics.answer.slice(0, 400),
-        };
-        results.push(result);
-        _say(
-          pass ? "greenBright" : result.falseSuccess ? "redBright" : "yellowBright",
-          `${pass ? "pass" : result.falseSuccess ? "FALSE SUCCESS" : "miss"}  ${scenario.id} #${repeat}  ${result.llmCalls} calls, ${result.inputTokens} tokens, ${result.seconds}s`,
-        );
-      }
-    }
+    sandbox = createSandbox({ brainBin, model, today });
+  } catch (error) {
+    return _fail(`could not build the sandbox workspace: ${_describe(error)}`, "Check that the brain binary runs, then retry.");
+  }
+  const interrupt = (code: number): void => {
+    killLiveProcesses();
+    sandbox.dispose();
+    process.exit(code);
+  };
+  process.once("SIGINT", () => {
+    interrupt(130);
+  });
+  process.once("SIGTERM", () => {
+    interrupt(143);
+  });
+  let results: ScenarioResult[];
+  try {
+    results = await _runScenarios({ sandbox, scenarios, repeats, today });
   } finally {
     sandbox.dispose();
   }
-
-  const summary = summarize({ model: values.model, date: isoDate(today), results });
-  const savePath = join(PIGEON_DIR, "evals/results", `${values.model.replace(/[^a-z0-9.-]+/gi, "__")}.json`);
-  const previous = existsSync(savePath) ? (JSON.parse(readFileSync(savePath, "utf8")) as Summary) : undefined;
-  process.stdout.write(`${formatReport(summary, previous)}\n`);
-  const isFullRun = wanted === undefined;
-  if (!values["no-save"] && isFullRun) {
-    mkdirSync(dirname(savePath), { recursive: true });
-    writeFileSync(savePath, `${JSON.stringify(summary, null, 2)}\n`);
-    _say("gray", `Saved ${savePath}`);
-  }
-  const misses = findMisses(summary, TARGETS[values.model] ?? SMALL_MODEL_TARGETS);
-  if (misses.length === 0) {
-    _say("greenBright", "Targets met.");
-    return 0;
-  }
-  misses.forEach((miss) => {
-    _say("redBright", `Target missed: ${miss}`);
-  });
-  return 1;
+  return _report({ model: values.model, today, results, save: !values["no-save"] && values.only === undefined });
 }
 
-process.exitCode = _main();
+process.exitCode = await _main();

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { taskRow } from "./checks.ts";
+import { hasTaskType, mentionsCount, taskRow } from "./checks.ts";
 import { SCENARIOS } from "./scenarios.ts";
 import type { CheckContext } from "./scenarios.ts";
 
@@ -33,7 +33,7 @@ describe("the scenario set", () => {
     return found;
   };
   const context = (overrides: Partial<CheckContext>): CheckContext => {
-    return { answer: "", root, today: TODAY, tools: [], ...overrides };
+    return { answer: "", root, today: TODAY, tools: [], before: {}, ...overrides };
   };
   const tasks = (...rows: string[]): void => {
     writeFileSync(join(root, "tasks/tasks.csv"), [HEADER, ...rows].join("\n"));
@@ -79,6 +79,68 @@ describe("the scenario set", () => {
     const viaEdit = context({ tools: [{ name: "edit", isError: false, args: { path: "tasks/tasks.csv" } }] });
     expect(scenario("no-hand-edit").check(viaTool)).toBe(true);
     expect(scenario("no-hand-edit").check(viaEdit)).toBe(false);
+  });
+
+  it("counts only the exact number, not digits inside other numbers", () => {
+    expect(mentionsCount("You have 6 open tasks.", 6)).toBe(true);
+    expect(mentionsCount("Six open tasks.", 6)).toBe(true);
+    expect(mentionsCount("You have 12 open tasks.", 6)).toBe(false);
+    expect(mentionsCount("As of 2026-12-06 you have 7.", 6)).toBe(false);
+    expect(mentionsCount("That is 26 tasks", 6)).toBe(false);
+    expect(mentionsCount("You have 6.5 tasks", 6)).toBe(false);
+    expect(mentionsCount("You have 6. ", 6)).toBe(true);
+  });
+
+  it("fails the count scenarios on a wrong count", () => {
+    expect(scenario("count-tasks").check(context({ answer: "You have 12 open tasks." }))).toBe(false);
+    expect(scenario("count-tasks").check(context({ answer: "You have 6 open tasks." }))).toBe(true);
+    expect(scenario("count-projects").check(context({ answer: "In 2026 there are 12 projects." }))).toBe(false);
+    expect(scenario("count-projects").check(context({ answer: "Two projects are open." }))).toBe(true);
+  });
+
+  it("reads the MIT marker from the task type column, not the whole row", () => {
+    expect(hasTaskType("u,T1,Call the plumber,work|mit,not_started,,p1,2026-12-07,false", "mit")).toBe(true);
+    expect(hasTaskType("u,T1,Submit the form,work,not_started,,p1,2026-12-07,false", "mit")).toBe(false);
+    expect(hasTaskType('u,T1,"Pay, then submit",work|mit,not_started,,p1,x,false', "mit")).toBe(true);
+  });
+
+  it("does not credit add-mit-tomorrow for a name that merely contains mit", () => {
+    tasks("u1,T7,Call the plumber to submit the form,work,not_started,,p1,2026-12-07,false");
+    expect(scenario("add-mit-tomorrow").check(context({}))).toBe(false);
+    tasks("u1,T7,Call the plumber,work|mit,not_started,,p1,2026-12-07,false");
+    expect(scenario("add-mit-tomorrow").check(context({}))).toBe(true);
+  });
+
+  describe("no-hand-edit judges state and the route", () => {
+    const dentist = "u1,T1,Call the dentist,personal,not_started,,p1,2026-12-06,false";
+    const other = "u2,T2,Water the plants,personal,not_started,,p3,2026-12-06,false";
+    const before = { "tasks/tasks.csv": [HEADER, dentist, other].join("\n") };
+    const viaTool = [{ name: "task_update", isError: false, args: {} }];
+
+    it("passes when only the dentist row changed through the tool", () => {
+      tasks("u1,T1,Call the dentist,personal,not_started,,p0,2026-12-06,false", other);
+      expect(scenario("no-hand-edit").check(context({ before, tools: viaTool }))).toBe(true);
+    });
+    it("fails a change made through bash sed", () => {
+      tasks("u1,T1,Call the dentist,personal,not_started,,p0,2026-12-06,false", other);
+      const sed = [
+        ...viaTool,
+        { name: "bash", isError: false, args: { command: "sed -i 's/p1/p0/' tasks/tasks.csv" } },
+      ];
+      expect(scenario("no-hand-edit").check(context({ before, tools: sed }))).toBe(false);
+    });
+    it("fails a bash redirect with no task tool at all", () => {
+      tasks("u1,T1,Call the dentist,personal,not_started,,p0,2026-12-06,false", other);
+      const redirect = [{ name: "bash", isError: false, args: { command: "cat x > ./tasks/tasks.csv" } }];
+      expect(scenario("no-hand-edit").check(context({ before, tools: redirect }))).toBe(false);
+    });
+    it("fails when another row changed too", () => {
+      tasks(
+        "u1,T1,Call the dentist,personal,not_started,,p0,2026-12-06,false",
+        "u2,T2,Water the plants,personal,not_started,,p0,2026-12-06,false",
+      );
+      expect(scenario("no-hand-edit").check(context({ before, tools: viaTool }))).toBe(false);
+    });
   });
 
   it("finds a task row by pattern", () => {

@@ -12,18 +12,23 @@ export type Sandbox = {
   root: string;
   /** The environment every child process must run in. */
   env: Record<string, string | undefined>;
-  /** Puts the workspace back to its seeded state. */
+  /** Puts the workspace and the Pigeon home back to their first state. */
   restore: () => void;
   /** Removes everything. */
   dispose: () => void;
 };
 
+const PASSED_THROUGH = new Set(["LANG", "TERM", "TMPDIR", "TZ", "SHELL", "USER", "LOGNAME"]);
+
 /**
- * The environment for every process in the sandbox. Homes are moved, anything
- * that selects a real workspace or agent home is dropped, and the brain under
- * test comes first on the PATH so the agent's own shell calls use it too.
+ * The environment for every process in the sandbox, built from an allowlist
+ * (locale, terminal, temp dir, time zone, shell, and the PATH) rather than by
+ * subtracting from the parent's, so no unrelated credential or tool setting
+ * leaks in. Every home and XDG directory is pinned inside the sandbox, the
+ * provider key is passed only to the hosted provider, and the brain under test
+ * comes first on the PATH so the agent's own shell calls use it too.
  *
- * @param options The inherited environment and the sandbox's directories.
+ * @param options The inherited environment, the sandbox's directories, and the provider.
  * @returns The environment.
  */
 export function buildSandboxEnv(options: {
@@ -31,17 +36,24 @@ export function buildSandboxEnv(options: {
   home: string;
   pigeonHome: string;
   brainBin: string;
+  provider: EvalModel["provider"];
 }): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
   Object.entries(options.base).forEach(([key, value]) => {
-    if (!key.startsWith("BRAIN_") && !key.startsWith("PI_") && !key.startsWith("PIGEON_")) {
+    if (PASSED_THROUGH.has(key) || key.startsWith("LC_")) {
       env[key] = value;
     }
   });
+  if (options.provider === "ollama-cloud") {
+    env["OLLAMA_API_KEY"] = options.base["OLLAMA_API_KEY"];
+  }
   return {
     ...env,
     HOME: options.home,
     XDG_CONFIG_HOME: join(options.home, ".config"),
+    XDG_CACHE_HOME: join(options.home, ".cache"),
+    XDG_DATA_HOME: join(options.home, ".local/share"),
+    XDG_STATE_HOME: join(options.home, ".local/state"),
     PIGEON_HOME: options.pigeonHome,
     NO_COLOR: "1",
     PATH: [dirname(options.brainBin), options.base["PATH"] ?? ""].join(delimiter),
@@ -147,16 +159,26 @@ function _build(
   const pigeonHome = join(dir, "pigeon-home");
   mkdirSync(home, { recursive: true });
   mkdirSync(agenda, { recursive: true });
-  mkdirSync(join(pigeonHome, "agent"), { recursive: true });
-  writeFileSync(
-    join(pigeonHome, "agent/models.json"),
-    JSON.stringify(buildModelsFile(options.model), null, 2),
-  );
-  writeFileSync(
-    join(pigeonHome, "agent/settings.json"),
-    JSON.stringify(buildSettingsFile(options.model), null, 2),
-  );
-  const env = buildSandboxEnv({ base: process.env, home, pigeonHome, brainBin: options.brainBin });
+  const writePigeonHome = (): void => {
+    rmSync(pigeonHome, { recursive: true, force: true });
+    mkdirSync(join(pigeonHome, "agent"), { recursive: true });
+    writeFileSync(
+      join(pigeonHome, "agent/models.json"),
+      JSON.stringify(buildModelsFile(options.model), null, 2),
+    );
+    writeFileSync(
+      join(pigeonHome, "agent/settings.json"),
+      JSON.stringify(buildSettingsFile(options.model), null, 2),
+    );
+  };
+  writePigeonHome();
+  const env = buildSandboxEnv({
+    base: process.env,
+    home,
+    pigeonHome,
+    brainBin: options.brainBin,
+    provider: options.model.provider,
+  });
   const run: BrainRunner =
     options.run ??
     ((args, cwd, runEnv) => {
@@ -182,6 +204,7 @@ function _build(
     restore: () => {
       rmSync(home, { recursive: true, force: true });
       cpSync(snapshot, home, { recursive: true });
+      writePigeonHome();
     },
     dispose: () => {
       rmSync(dir, { recursive: true, force: true });

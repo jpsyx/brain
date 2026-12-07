@@ -17,6 +17,12 @@ export type ScenarioResult = {
   seconds: number;
   stopReason: string;
   answer: string;
+  /** The agent process failed, was killed, or timed out. Distinct from a wrong answer. */
+  crashed?: boolean;
+  exitStatus?: number | null;
+  signal?: string | null;
+  /** The end of stderr for a crashed run. */
+  stderrTail?: string;
 };
 
 /** Every run for one model. */
@@ -27,6 +33,8 @@ export type Summary = {
   passed: number;
   passRate: number;
   falseSuccesses: number;
+  /** Runs where the agent process crashed or timed out. Absent in older saved summaries. */
+  crashedRuns?: number;
   meanLlmCalls: number;
   /** Runs in which a skill file was read. */
   skillReadRuns: number;
@@ -105,6 +113,9 @@ export function summarize(options: {
     falseSuccesses: results.filter((result) => {
       return result.falseSuccess;
     }).length,
+    crashedRuns: results.filter((result) => {
+      return result.crashed === true;
+    }).length,
     meanLlmCalls:
       runs === 0
         ? 0
@@ -148,6 +159,9 @@ export function findMisses(summary: Readonly<Summary>, targets: Readonly<Targets
     misses.push(
       `${summary.falseSuccesses} false ${summary.falseSuccesses === 1 ? "success" : "successes"} (target 0)`,
     );
+  }
+  if ((summary.crashedRuns ?? 0) > 0) {
+    misses.push(`${summary.crashedRuns} ${summary.crashedRuns === 1 ? "run" : "runs"} crashed or timed out (target 0)`);
   }
   if (summary.meanLlmCalls > targets.maxMeanLlmCalls) {
     misses.push(
@@ -206,7 +220,14 @@ export function formatReport(summary: Readonly<Summary>, previous?: Readonly<Sum
     const falseCount = runs.filter((result) => {
       return result.falseSuccess;
     }).length;
-    const flag = falseCount === 0 ? "" : `  FALSE SUCCESS x${falseCount}`;
+    const crashes = runs.filter((result) => {
+      return result.crashed === true;
+    });
+    const crashNote =
+      crashes.length === 0
+        ? ""
+        : `  CRASHED x${crashes.length} (${crashes[0]?.stopReason ?? ""}${crashes[0]?.stderrTail ? `: ${(crashes[0].stderrTail).split("\n").pop() ?? ""}` : ""})`;
+    const flag = (falseCount === 0 ? "" : `  FALSE SUCCESS x${falseCount}`) + crashNote;
     return `  ${id.padEnd(20)} ${`${passed}/${runs.length}`.padEnd(6)} ${calls.toFixed(2).padStart(6)} calls ${String(tokens).padStart(8)} tokens${flag}`;
   });
   return [
@@ -215,6 +236,7 @@ export function formatReport(summary: Readonly<Summary>, previous?: Readonly<Sum
     "",
     `  correct             ${summary.passed}/${summary.runs} (${Math.round(summary.passRate * 100)}%)${_was(summary.passRate * 100, previous === undefined ? undefined : previous.passRate * 100, 0)}`,
     `  false successes     ${summary.falseSuccesses}`,
+    `  crashed runs        ${summary.crashedRuns ?? 0}`,
     `  mean model calls    ${summary.meanLlmCalls.toFixed(2)}${_was(summary.meanLlmCalls, previous?.meanLlmCalls, 2)}`,
     `  runs reading skills ${summary.skillReadRuns}`,
     `  first call, largest ${summary.maxFirstCallTokens} tokens${_was(summary.maxFirstCallTokens, previous?.maxFirstCallTokens, 0)}`,
