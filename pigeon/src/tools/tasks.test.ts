@@ -1,7 +1,9 @@
+import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import type { BrainResult, BrainRunner } from "../brain/runBrain.ts";
 import {
   addTasks,
+  addTasksSchema,
   completeTasks,
   deferTask,
   listTasks,
@@ -101,6 +103,37 @@ describe("addTasks", () => {
   });
 });
 
+describe("addTasks safety", () => {
+  it("does not report failure, or invite a duplicate, when brain added the task but its reply is unreadable", async () => {
+    const { run } = fakeRunner([{ stdout: "not json at all" }]);
+    const text = await addTasks(run, { tasks: [{ name: "Renew passport", priority: "p2" }] });
+    expect(text).toContain("brain added");
+    expect(text).toContain("tasks_list");
+    expect(text).toContain("Renew passport");
+    expect(text).not.toContain("not json");
+  });
+
+  it("rejects a type containing | before running brain, so categories cannot be smuggled", async () => {
+    const { run, calls } = fakeRunner([]);
+    await expect(
+      addTasks(run, {
+        tasks: [
+          { name: "A", priority: "p2" },
+          { name: "B", priority: "p2", type: "work|mit" },
+        ],
+      }),
+    ).rejects.toThrow('type must be one category without "|"');
+    expect(calls).toEqual([]);
+  });
+
+  it("requires a whole, positive duration", () => {
+    const task = { name: "A", priority: "p2" };
+    expect(Value.Check(addTasksSchema, { tasks: [{ ...task, duration_minutes: 30 }] })).toBe(true);
+    expect(Value.Check(addTasksSchema, { tasks: [{ ...task, duration_minutes: 0 }] })).toBe(false);
+    expect(Value.Check(addTasksSchema, { tasks: [{ ...task, duration_minutes: 1.5 }] })).toBe(false);
+  });
+});
+
 describe("updateTask", () => {
   it("sends only the fields given and reports what changed", async () => {
     const { run, calls } = fakeRunner([
@@ -110,7 +143,7 @@ describe("updateTask", () => {
       },
     ]);
     const text = await updateTask(run, { id: "t3", due: "wednesday" });
-    expect(calls).toEqual([["tasks", "set", "t3", "--json", "--due=wednesday"]]);
+    expect(calls).toEqual([["tasks", "set", "--json", "--due=wednesday", "--", "t3"]]);
     expect(text).toBe(
       "Updated T3 Draft Q1 budget: due_date 2026-12-07 -> 2026-12-09. Now due Wed 2026-12-09.",
     );
@@ -121,8 +154,29 @@ describe("updateTask", () => {
       { stdout: '{"task_id":"T3","task_name":"X","kind":"task","changed":[{"field":"due_date","from":"2026-12-07","to":""}],"due":null}' },
     ]);
     const text = await updateTask(run, { id: "T3", due: "" });
-    expect(calls[0]).toEqual(["tasks", "set", "T3", "--json", "--due="]);
+    expect(calls[0]).toEqual(["tasks", "set", "--json", "--due=", "--", "T3"]);
     expect(text).toBe("Updated T3 X: due_date 2026-12-07 -> (empty). Now no due date.");
+  });
+
+  it("puts a flag-like id after -- so it cannot be read as a flag", async () => {
+    const { run, calls } = fakeRunner([{ code: 1, stderr: "no task matched '--no-count'" }]);
+    await expect(updateTask(run, { id: "--no-count", name: "X" })).rejects.toThrow(
+      "no task matched '--no-count'",
+    );
+    expect(calls).toEqual([["tasks", "set", "--json", "--name=X", "--", "--no-count"]]);
+  });
+
+  it("throws brain's own message when the update fails", async () => {
+    const { run } = fakeRunner([{ code: 1, stderr: "no task matched 'T99'" }]);
+    await expect(updateTask(run, { id: "T99", name: "X" })).rejects.toThrow("no task matched 'T99'");
+  });
+
+  it("does not surface raw JSON or fail when brain applied the change but its reply is unreadable", async () => {
+    const { run } = fakeRunner([{ stdout: '{"surprise":true}' }]);
+    const text = await updateTask(run, { id: "T3", name: "X" });
+    expect(text).toContain("brain applied the update");
+    expect(text).toContain("tasks_list");
+    expect(text).not.toContain("surprise");
   });
 
   it("refuses a call that changes nothing, before running brain", async () => {
@@ -136,17 +190,17 @@ describe("updateTask", () => {
 
 describe("completeTasks", () => {
   it("completes each id and reports brain's confirmation", async () => {
-    const { run, calls } = fakeRunner([{ stdout: "Completed T1 Call the dentist" }, { stdout: "" }]);
+    const { run, calls } = fakeRunner([{ stdout: "done: T1  Renew passport" }, { stdout: "" }]);
     const text = await completeTasks(run, { ids: ["T1", " h3 "] });
     expect(calls).toEqual([
-      ["tasks", "complete", "T1"],
-      ["tasks", "complete", "h3"],
+      ["tasks", "complete", "--", "T1"],
+      ["tasks", "complete", "--", "h3"],
     ]);
-    expect(text).toBe("Completed T1 Call the dentist\nCompleted h3");
+    expect(text).toBe("done: T1  Renew passport\nCompleted h3");
   });
 
   it("says what was already completed when one fails", async () => {
-    const { run } = fakeRunner([{ stdout: "Completed T1" }, { code: 1, stderr: "no task T99" }]);
+    const { run } = fakeRunner([{ stdout: "done: T1  Renew passport" }, { code: 1, stderr: "no task T99" }]);
     await expect(completeTasks(run, { ids: ["T1", "T99"] })).rejects.toThrow(
       "Could not complete T99: no task T99. Already completed: T1.",
     );
@@ -154,11 +208,30 @@ describe("completeTasks", () => {
 });
 
 describe("deferTask", () => {
+  it("puts a flag-like id or target after -- so neither can be read as a flag", async () => {
+    const { run, calls } = fakeRunner([{ code: 1, stderr: "unknown defer target '--no-count'" }]);
+    await expect(deferTask(run, { id: "-x", to: "--no-count" })).rejects.toThrow(
+      "unknown defer target",
+    );
+    expect(calls).toEqual([["tasks", "defer", "--", "-x", "--no-count"]]);
+  });
+
+  it("throws brain's own message when the defer fails", async () => {
+    const { run } = fakeRunner([{ code: 1, stderr: "no task matched 'T99'" }]);
+    await expect(deferTask(run, { id: "T99", to: "friday" })).rejects.toThrow(
+      "no task matched 'T99'",
+    );
+  });
+
   it("passes the target through for brain to resolve", async () => {
-    const { run, calls } = fakeRunner([{ stdout: "Deferred T3 to 2026-12-09\ndefer_count 0 -> 1" }]);
+    const { run, calls } = fakeRunner([
+      { stdout: "deferred: T3  Draft Q1 budget\n  due_date: 2026-12-07 → 2026-12-09\n  defer_count: 0 → 1" },
+    ]);
     const text = await deferTask(run, { id: "T3", to: "next wednesday" });
-    expect(calls).toEqual([["tasks", "defer", "T3", "next wednesday"]]);
-    expect(text).toBe("Deferred T3 to 2026-12-09\ndefer_count 0 -> 1");
+    expect(calls).toEqual([["tasks", "defer", "--", "T3", "next wednesday"]]);
+    expect(text).toBe(
+      "deferred: T3  Draft Q1 budget\n  due_date: 2026-12-07 → 2026-12-09\n  defer_count: 0 → 1",
+    );
   });
 });
 

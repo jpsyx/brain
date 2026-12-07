@@ -44,7 +44,7 @@ const newTaskSchema = Type.Object({
   ),
   mit: Type.Optional(Type.Boolean({ description: "True when the person calls it a MIT." })),
   hard_deadline: Type.Optional(Type.Boolean()),
-  duration_minutes: Type.Optional(Type.Number()),
+  duration_minutes: Type.Optional(Type.Integer({ minimum: 1 })),
   notes: Type.Optional(Type.String()),
   project: Type.Optional(Type.String({ description: "A project slug." })),
 });
@@ -63,7 +63,7 @@ export const updateTaskSchema = Type.Object({
   status: Type.Optional(stringEnum(STATUSES)),
   notes: Type.Optional(Type.String({ description: "Replaces the notes." })),
   project: Type.Optional(Type.String({ description: "A project slug. Empty unlinks." })),
-  duration_minutes: Type.Optional(Type.Number()),
+  duration_minutes: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export type UpdateTaskParams = Static<typeof updateTaskSchema>;
 
@@ -104,8 +104,23 @@ export async function listTasks(run: BrainRunner, params: ListTasksParams): Prom
   });
 }
 
-function _addArgs(task: Readonly<NewTask>): string[] {
+/**
+ * brain joins categories with "|", so a model-supplied "work|mit" would smuggle
+ * extra categories (and the MIT flag). Rejecting is clearer than guessing which
+ * half the model meant; `mit` has its own field.
+ */
+function _typeOf(task: Readonly<NewTask>): string {
   const type = task.type?.trim() ?? "";
+  if (type.includes("|")) {
+    throw new Error(
+      `type must be one category without "|" (got "${type}" on "${task.name}"). Use the mit field for MITs.`,
+    );
+  }
+  return type;
+}
+
+function _addArgs(task: Readonly<NewTask>): string[] {
+  const type = _typeOf(task);
   const types = [type === "" ? "unassigned" : type, ...(task.mit === true ? ["mit"] : [])];
   const args = [
     "tasks",
@@ -143,11 +158,20 @@ function _addArgs(task: Readonly<NewTask>): string[] {
  * @returns One line per task added.
  */
 export async function addTasks(run: BrainRunner, params: AddTasksParams): Promise<string> {
+  const argvs = params.tasks.map(_addArgs);
   const lines: string[] = [];
   const added: string[] = [];
-  for (const task of params.tasks) {
-    const result = await run(_addArgs(task));
+  for (const [index, task] of params.tasks.entries()) {
+    const result = await run(argvs[index] ?? []);
     const report = result.code === 0 ? parseAddReport(result.stdout) : undefined;
+    if (report === undefined && result.code === 0) {
+      // brain created the task; an error here would make the model retry and duplicate it.
+      added.push(task.name);
+      lines.push(
+        `brain added "${task.name}" but its reply was unreadable. Check with tasks_list before retrying.`,
+      );
+      continue;
+    }
     if (report === undefined) {
       const done =
         added.length === 0 ? "" : ` Already added, do not add again: ${added.join(", ")}.`;
@@ -203,10 +227,14 @@ export async function updateTask(run: BrainRunner, params: UpdateTaskParams): Pr
       "Give at least one field to change: name, due, priority, status, notes, project, or duration_minutes.",
     );
   }
-  const result = await run(["tasks", "set", params.id.trim(), "--json", ...fields]);
-  const report = result.code === 0 ? parseSetReport(result.stdout) : undefined;
-  if (report === undefined) {
+  // "--" so a model-supplied id such as "--no-count" stays a positional.
+  const result = await run(["tasks", "set", "--json", ...fields, "--", params.id.trim()]);
+  if (result.code !== 0) {
     throw new Error(describeFailure(result));
+  }
+  const report = parseSetReport(result.stdout);
+  if (report === undefined) {
+    return `brain applied the update to ${params.id.trim()} but its reply was unreadable. Check with tasks_list before retrying.`;
   }
   const changes =
     report.changed.length === 0
@@ -234,7 +262,7 @@ export async function completeTasks(
   const done: string[] = [];
   for (const raw of params.ids) {
     const id = raw.trim();
-    const result = await run(["tasks", "complete", id]);
+    const result = await run(["tasks", "complete", "--", id]);
     if (result.code !== 0) {
       const already = done.length === 0 ? "" : ` Already completed: ${done.join(", ")}.`;
       throw new Error(`Could not complete ${id}: ${describeFailure(result)}.${already}`);
@@ -256,7 +284,7 @@ export async function completeTasks(
 export async function deferTask(run: BrainRunner, params: DeferTaskParams): Promise<string> {
   const id = params.id.trim();
   const to = params.to.trim();
-  const result = await run(["tasks", "defer", id, to]);
+  const result = await run(["tasks", "defer", "--", id, to]);
   if (result.code !== 0) {
     throw new Error(describeFailure(result));
   }
