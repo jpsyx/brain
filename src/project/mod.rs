@@ -11,6 +11,7 @@
 //! way this tree goes out of sync with itself.
 
 pub(crate) mod model;
+pub mod scan;
 
 #[cfg(test)]
 mod tests;

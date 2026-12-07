@@ -1679,8 +1679,11 @@ remains machine-local and retained for forensic or coordinated recovery.
 
 ### `project/`
 The PARA project record: `model` (the `.METADATA.json` schema, its validators,
-and the README template) and the mutations over it (`create`, `set`, `archive`,
-`show`). Keyed on an explicit root; unknown metadata fields round-trip through a
+and the README template), the mutations over it (`create`, `set`, `archive`,
+`show`), and `scan` (every record under `projects/` and, when asked,
+`archive/projects/`, read tolerantly through
+`reindex::projects::parse_project_meta`, with `StatusCounts`, the open and
+by-status tally). Keyed on an explicit root; unknown metadata fields round-trip through a
 serde flatten rather than being dropped. `show` composes the project's task list
 with `tasks::scan::chronic` to answer whether every open task has gone quiet.
 
