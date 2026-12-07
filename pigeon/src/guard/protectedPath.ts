@@ -30,7 +30,7 @@ export function findProtection(options: {
   const fold = (text: string): string => {
     return platform === "darwin" || platform === "win32" ? text.toLowerCase() : text;
   };
-  const inside = fold(relative(options.root, absolute).split(sep).join("/"));
+  const inside = relative(fold(options.root), fold(absolute)).split(sep).join("/");
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) {
     return undefined;
   }

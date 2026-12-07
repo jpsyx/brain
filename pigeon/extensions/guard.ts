@@ -1,12 +1,42 @@
 import { realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { resolveWorkspaceRoot } from "../src/brain/root.ts";
 import { findProtection } from "../src/guard/protectedPath.ts";
 
 /** What the guard needs from the outside world. */
-export type GuardDeps = { resolveRoot: (cwd: string) => string };
+export type GuardDeps = {
+  resolveRoot: (cwd: string) => string;
+  /** The home directory a leading `~` means. Defaults to the real one. */
+  homeDir?: () => string;
+  /** The platform whose case rules apply. Defaults to the real one. */
+  platform?: NodeJS.Platform;
+};
+
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * Where pi's `edit` and `write` will actually act: the same normalization
+ * pi applies (unicode spaces, `@`, `~`, `file://`), then resolution against
+ * the session directory.
+ */
+function _toolPath(input: string, cwd: string, home: string): string {
+  let path = input.replace(UNICODE_SPACES, " ");
+  if (path.startsWith("@")) {
+    path = path.slice(1);
+  }
+  if (path === "~") {
+    path = home;
+  } else if (path.startsWith("~/")) {
+    path = join(home, path.slice(2));
+  } else if (/^file:\/\//.test(path)) {
+    path = fileURLToPath(path);
+  }
+  return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
+}
 
 /**
  * The path with symbolic links resolved in its deepest existing part, so a
@@ -18,7 +48,7 @@ function _realPath(absolute: string): string {
   let current = absolute;
   for (;;) {
     try {
-      return join(realpathSync(current), ...tail);
+      return join(realpathSync.native(current), ...tail);
     } catch {
       const parent = dirname(current);
       if (parent === current) {
@@ -56,10 +86,16 @@ export function createGuardExtension(deps: GuardDeps) {
         return undefined;
       }
       const root = deps.resolveRoot(ctx.cwd);
-      const absolute = resolve(ctx.cwd, path.replace(/^@/, ""));
+      let absolute: string;
+      try {
+        absolute = _toolPath(path, ctx.cwd, (deps.homeDir ?? homedir)());
+      } catch {
+        return { block: true, reason: `The path ${path} could not be understood, so it was not written.` };
+      }
+      const platform = deps.platform;
       const reason =
-        findProtection({ root, path: absolute }) ??
-        findProtection({ root: _realPath(root), path: _realPath(absolute) });
+        findProtection({ root, path: absolute, platform }) ??
+        findProtection({ root: _realPath(root), path: _realPath(absolute), platform });
       return reason === undefined ? undefined : { block: true, reason };
     });
   };

@@ -95,4 +95,13 @@ describe("findProtection", () => {
   it("tolerates a root with a trailing slash", () => {
     expect(findProtection({ root: "/workspace/", path: "tasks/tasks.csv" })).toContain("tasks_add");
   });
+
+  it("folds case on the root as well as the path where the file system does", () => {
+    const judge = (path: string, platform: NodeJS.Platform) => {
+      return findProtection({ root: ROOT, path, platform });
+    };
+    expect(judge("/WORKSPACE/tasks/tasks.csv", "darwin")).toContain("tasks_add");
+    expect(judge("/Workspace/Tasks/Habits.csv", "win32")).toContain("task_update");
+    expect(judge("/WORKSPACE/tasks/tasks.csv", "linux")).toBeUndefined();
+  });
 });

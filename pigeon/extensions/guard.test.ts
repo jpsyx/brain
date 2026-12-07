@@ -100,4 +100,33 @@ describe("the guard extension", () => {
       }
     });
   });
+
+  it("expands a tilde and a file URL the way pi does before judging", async () => {
+    const pi = createFakePi();
+    createGuardExtension({
+      resolveRoot: () => "/home/tester/ws",
+      homeDir: () => "/home/tester",
+    })(pi.api);
+    const paths = [
+      "~/ws/tasks/tasks.csv",
+      "@~/ws/tasks/tasks.csv",
+      "file:///home/tester/ws/tasks/tasks.csv",
+      "file:///home/tester/ws/tasks/%74asks.csv",
+    ];
+    for (const path of paths) {
+      const [result] = await pi.emit("tool_call", call("write", { path, content: "x" }), { cwd: "/elsewhere" });
+      expect(result, path).toMatchObject({ block: true });
+    }
+    const [home] = await pi.emit("tool_call", call("write", { path: "~", content: "x" }), { cwd: "/elsewhere" });
+    expect(home).toBeUndefined();
+  });
+
+  it("is not fooled by letter case on a case-insensitive platform", async () => {
+    const pi = createFakePi();
+    createGuardExtension({ resolveRoot: () => "/workspace", platform: "darwin" })(pi.api);
+    const [result] = await pi.emit("tool_call", call("write", { path: "/WORKSPACE/Tasks/tasks.csv", content: "x" }), {
+      cwd: "/workspace",
+    });
+    expect(result).toMatchObject({ block: true });
+  });
 });
