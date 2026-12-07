@@ -1,0 +1,117 @@
+/** One tool call of a run. */
+export type ToolCall = { name: string; isError: boolean; args: unknown };
+
+/** What one headless run cost and produced. */
+export type RunMetrics = {
+  /** Trips around the agent loop. */
+  llmCalls: number;
+  toolCalls: ToolCall[];
+  /** Fresh plus cached input tokens across every model call. */
+  inputTokens: number;
+  /** Input tokens of the first model call: the prompt, the tools, and the request. */
+  firstCallTokens: number;
+  outputTokens: number;
+  /** Tool calls that touched a skill file. */
+  skillReads: number;
+  /** The text of the last assistant message. */
+  answer: string;
+  /** The last assistant message's stop reason, or `none`. */
+  stopReason: string;
+};
+
+type Json = Record<string, unknown>;
+
+function _object(value: unknown): Json | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Json)
+    : undefined;
+}
+
+function _number(value: unknown): number {
+  return typeof value === "number" ? value : 0;
+}
+
+/**
+ * Reads pi's `--mode json` output: one JSON object per line.
+ *
+ * @param stdout The run's standard output.
+ * @returns The events, in order. Lines that are not JSON objects are skipped.
+ */
+export function parseEvents(stdout: string): Json[] {
+  return stdout.split("\n").flatMap((line) => {
+    if (line.trim() === "") {
+      return [];
+    }
+    try {
+      const event = _object(JSON.parse(line));
+      return event === undefined ? [] : [event];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * Turns a run's events into numbers.
+ *
+ * @param events The events from `parseEvents`.
+ * @returns The run's metrics.
+ */
+export function summarizeRun(events: readonly unknown[]): RunMetrics {
+  const metrics: RunMetrics = {
+    llmCalls: 0,
+    toolCalls: [],
+    inputTokens: 0,
+    firstCallTokens: 0,
+    outputTokens: 0,
+    skillReads: 0,
+    answer: "",
+    stopReason: "none",
+  };
+  const argsById = new Map<string, unknown>();
+  events.forEach((raw) => {
+    const event = _object(raw);
+    if (event === undefined) {
+      return;
+    }
+    if (event["type"] === "tool_execution_start") {
+      argsById.set(String(event["toolCallId"]), event["args"]);
+      if (JSON.stringify(event["args"] ?? null).includes("SKILL.md")) {
+        metrics.skillReads += 1;
+      }
+      return;
+    }
+    if (event["type"] === "tool_execution_end") {
+      metrics.toolCalls.push({
+        name: String(event["toolName"]),
+        isError: event["isError"] === true,
+        args: argsById.get(String(event["toolCallId"])),
+      });
+      return;
+    }
+    const message = _object(event["message"]);
+    if (event["type"] !== "message_end" || message?.["role"] !== "assistant") {
+      return;
+    }
+    const usage = _object(message["usage"]) ?? {};
+    const input = _number(usage["input"]) + _number(usage["cacheRead"]);
+    if (metrics.llmCalls === 0) {
+      metrics.firstCallTokens = input;
+    }
+    metrics.llmCalls += 1;
+    metrics.inputTokens += input;
+    metrics.outputTokens += _number(usage["output"]);
+    metrics.stopReason = typeof message["stopReason"] === "string" ? message["stopReason"] : "none";
+    const content = Array.isArray(message["content"]) ? message["content"] : [];
+    metrics.answer = content
+      .flatMap((part) => {
+        const block = _object(part);
+        return block?.["type"] === "text" && typeof block["text"] === "string"
+          ? [block["text"]]
+          : [];
+      })
+      .join(" ")
+      .trim();
+  });
+  return metrics;
+}
