@@ -1,0 +1,103 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createFakePi } from "../src/testing/fakePi.ts";
+import { createGuardExtension } from "./guard.ts";
+
+function setup() {
+  const pi = createFakePi();
+  createGuardExtension({
+    resolveRoot: () => {
+      return "/workspace";
+    },
+  })(pi.api);
+  return pi;
+}
+
+const call = (toolName: string, input: unknown) => {
+  return { type: "tool_call", toolCallId: "c1", toolName, input };
+};
+
+describe("the guard extension", () => {
+  it("blocks a hand edit of the task file and says what to use", async () => {
+    const [result] = await setup().emit(
+      "tool_call",
+      call("edit", { path: "tasks/tasks.csv", edits: [] }),
+      { cwd: "/workspace" },
+    );
+    expect(result).toEqual({
+      block: true,
+      reason: expect.stringContaining("Task files are never edited by hand"),
+    });
+  });
+
+  it("blocks a write to generated skills", async () => {
+    const [result] = await setup().emit(
+      "tool_call",
+      call("write", { path: ".agents/skills/todo/SKILL.md", content: "x" }),
+      { cwd: "/workspace" },
+    );
+    expect(result).toMatchObject({ block: true });
+  });
+
+  it("lets ordinary notes, other tools, and paths outside the workspace through", async () => {
+    const pi = setup();
+    expect(
+      await pi.emit("tool_call", call("edit", { path: "areas/home/car.md", edits: [] }), { cwd: "/workspace" }),
+    ).toEqual([undefined]);
+    expect(
+      await pi.emit("tool_call", call("bash", { command: "ls tasks" }), { cwd: "/workspace" }),
+    ).toEqual([undefined]);
+    expect(
+      await pi.emit("tool_call", call("write", { path: "/elsewhere/out.md", content: "x" }), { cwd: "/workspace" }),
+    ).toEqual([undefined]);
+  });
+
+  it("judges a relative path from the session directory, not the workspace root", async () => {
+    const pi = setup();
+    const cwd = "/workspace/tasks";
+    for (const path of ["tasks.csv", "../tasks/tasks.csv", "./habits.csv"]) {
+      for (const tool of ["edit", "write"]) {
+        const [result] = await pi.emit("tool_call", call(tool, { path, content: "x", edits: [] }), { cwd });
+        expect(result, `${tool} ${path}`).toMatchObject({ block: true });
+      }
+    }
+    const [other] = await pi.emit("tool_call", call("write", { path: "notes.md", content: "x" }), { cwd });
+    expect(other).toBeUndefined();
+  });
+
+  it("only guards the tools that write", async () => {
+    const pi = setup();
+    for (const tool of ["read", "grep", "find", "ls", "bash"]) {
+      const [result] = await pi.emit("tool_call", call(tool, { path: "tasks/tasks.csv" }), { cwd: "/workspace" });
+      expect(result, tool).toBeUndefined();
+    }
+  });
+
+  describe("with real files", () => {
+    let dir = "";
+
+    beforeEach(() => {
+      dir = realpathSync(mkdtempSync(join(tmpdir(), "pigeon-guard-")));
+      mkdirSync(join(dir, "tasks"));
+      writeFileSync(join(dir, "tasks/tasks.csv"), "id\n");
+      mkdirSync(join(dir, "areas"));
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("blocks a write through a symlink that points at a protected file", async () => {
+      symlinkSync(join(dir, "tasks/tasks.csv"), join(dir, "areas/alias.md"));
+      symlinkSync(join(dir, "tasks"), join(dir, "areas/dir"));
+      const pi = createFakePi();
+      createGuardExtension({ resolveRoot: () => dir })(pi.api);
+      for (const path of ["areas/alias.md", "areas/dir/tasks.csv", "areas/dir/new.csv"]) {
+        const [result] = await pi.emit("tool_call", call("write", { path, content: "x" }), { cwd: dir });
+        expect(result, path).toMatchObject({ block: true });
+      }
+    });
+  });
+});
