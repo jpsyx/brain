@@ -161,7 +161,10 @@ mod tests {
     #[test]
     fn a_workspace_without_the_buckets_finds_nothing() {
         let temp = tempfile::tempdir().expect("tempdir");
-        assert!(collect_hits(temp.path(), &Bucket::ALL, &oil_change()).is_empty());
+        assert_eq!(
+            collect_hits(temp.path(), &Bucket::ALL, &oil_change()),
+            vec![]
+        );
     }
 
     #[test]
