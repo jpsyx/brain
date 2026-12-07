@@ -143,12 +143,17 @@ impl ReceiverAttachmentCoordinator {
         message: &InboundJob,
     ) -> ReceiverAttachmentEffect {
         if self.stopped {
+            crate::logging::log("receiver attachment staging failed reason=stopped");
             return ReceiverAttachmentEffect::Failed;
         }
         if message.attachments.is_empty() {
             return ReceiverAttachmentEffect::Ready(PreparedReceiverAttachments::empty());
         }
         if message.attachments.len() > crate::server::receiver::MAX_ATTACHMENT_COUNT {
+            crate::logging::log(format!(
+                "receiver attachment staging failed reason=too-many count={}",
+                message.attachments.len()
+            ));
             return ReceiverAttachmentEffect::Failed;
         }
         if let Some(active) = self.active.filter(|active| active.job_id != job_id) {
@@ -164,13 +169,25 @@ impl ReceiverAttachmentCoordinator {
             self.active = None;
             return match result.outcome {
                 ReceiverAttachmentWorkerOutcome::Ready(staged) => {
-                    validate_staged_attachments(command.workspace.as_ref(), message, staged).map_or(
-                        ReceiverAttachmentEffect::Failed,
-                        ReceiverAttachmentEffect::Ready,
-                    )
+                    match validate_staged_attachments(command.workspace.as_ref(), message, staged) {
+                        Ok(prepared) => ReceiverAttachmentEffect::Ready(prepared),
+                        Err(error) => {
+                            crate::logging::log(format!(
+                                "receiver attachment validation failed detail={}",
+                                crate::logging::format_error_chain(error.as_ref())
+                            ));
+                            ReceiverAttachmentEffect::Failed
+                        }
+                    }
                 }
-                ReceiverAttachmentWorkerOutcome::Failed
-                | ReceiverAttachmentWorkerOutcome::Cancelled => ReceiverAttachmentEffect::Failed,
+                ReceiverAttachmentWorkerOutcome::Failed => {
+                    crate::logging::log("receiver attachment staging failed reason=worker");
+                    ReceiverAttachmentEffect::Failed
+                }
+                ReceiverAttachmentWorkerOutcome::Cancelled => {
+                    crate::logging::log("receiver attachment staging failed reason=cancelled");
+                    ReceiverAttachmentEffect::Failed
+                }
             };
         }
         if let Some(stale) = self.runtime.poll() {
@@ -193,7 +210,13 @@ impl ReceiverAttachmentCoordinator {
                 ReceiverAttachmentEffect::Pending
             }
             Ok(false) => ReceiverAttachmentEffect::Pending,
-            Err(_) => ReceiverAttachmentEffect::Failed,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "receiver attachment worker start failed detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                ReceiverAttachmentEffect::Failed
+            }
         }
     }
 
@@ -272,7 +295,13 @@ impl ReceiverAttachmentRuntime for SystemReceiverAttachmentRuntime {
                             ReceiverAttachmentWorkerOutcome::Cancelled
                         }
                         Ok(staged) => ReceiverAttachmentWorkerOutcome::Ready(staged),
-                        Err(_) => ReceiverAttachmentWorkerOutcome::Failed,
+                        Err(error) => {
+                            crate::logging::log(format!(
+                                "receiver attachment download failed detail={}",
+                                crate::logging::format_error_chain(error.as_ref())
+                            ));
+                            ReceiverAttachmentWorkerOutcome::Failed
+                        }
                     }
                 };
                 let _ = sender.send(ReceiverAttachmentWorkerResult { stage, outcome });
@@ -291,14 +320,19 @@ impl ReceiverAttachmentRuntime for SystemReceiverAttachmentRuntime {
         match received {
             Ok(result) => {
                 let worker = self.worker.take().expect("attachment worker exists");
-                let _ = worker.thread.join();
+                if worker.thread.join().is_err() {
+                    crate::logging::log("receiver attachment worker panicked");
+                }
                 Some(result)
             }
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
+                crate::logging::log("receiver attachment worker disconnected");
                 let worker = self.worker.take().expect("attachment worker exists");
                 let stage = worker.stage;
-                let _ = worker.thread.join();
+                if worker.thread.join().is_err() {
+                    crate::logging::log("receiver attachment worker panicked");
+                }
                 Some(ReceiverAttachmentWorkerResult::failure(stage))
             }
         }
@@ -313,7 +347,9 @@ impl ReceiverAttachmentRuntime for SystemReceiverAttachmentRuntime {
     fn shutdown(&mut self) {
         if let Some(worker) = self.worker.take() {
             worker.cancel.cancel();
-            let _ = worker.thread.join();
+            if worker.thread.join().is_err() {
+                crate::logging::log("receiver attachment worker panicked on shutdown");
+            }
         }
     }
 }

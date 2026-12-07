@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 
-use super::{to_i64, validated_owner};
+use super::{diag, to_i64, validated_owner};
 use crate::agent::{AgentSession, SessionScope};
 use crate::state::{Db, ReceiverConversationId, ReceiverSessionAttribution};
 
@@ -95,6 +95,7 @@ impl Db {
             ],
         )?;
         if changed != 1 {
+            diag::log_rejected("claim-session", "cas-miss");
             return Ok(None);
         }
         insert_registration(
@@ -184,6 +185,7 @@ impl Db {
             ReceiverBindingTarget::Current,
             observed_at_unix_ms,
         )? {
+            diag::log_rejected("replace-binding", "cas-miss");
             return Ok(false);
         }
         transaction.commit()?;
@@ -283,12 +285,14 @@ pub(super) fn replace_receiver_binding_in_transaction(
         )
         .optional()?;
     let Some((native_session, confirms_resume)) = native_session else {
+        diag::log_rejected("replace-binding", "no-live-native-session");
         return Ok(false);
     };
     if native_session == registration.registered_session().as_str()
         && scope.agent_kind() != crate::agent::AgentKind::Claude
         && !confirms_resume
     {
+        diag::log_rejected("replace-binding", "resume-unconfirmed");
         return Ok(false);
     }
     let native_session = AgentSession::new(native_session)?;
@@ -309,6 +313,7 @@ pub(super) fn replace_receiver_binding_in_transaction(
         ],
     )?;
     if registration_changed != 1 {
+        diag::log_rejected("replace-binding", "registration-miss");
         return Ok(false);
     }
     let conversation_changed = transaction.execute(
@@ -327,6 +332,7 @@ pub(super) fn replace_receiver_binding_in_transaction(
         ],
     )?;
     if conversation_changed != 1 {
+        diag::log_rejected("replace-binding", "conversation-miss");
         return Ok(false);
     }
     Ok(true)

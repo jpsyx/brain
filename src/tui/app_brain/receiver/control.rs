@@ -33,7 +33,7 @@ impl App {
                     self.claim_receiver_run();
                 }
             }
-            Ok(false) => {}
+            Ok(false) => super::diag::note("control", "new-session-miss"),
             Err(error) => {
                 crate::logging::log(format!(
                     "durable receiver new-session control failed: {error:#}"

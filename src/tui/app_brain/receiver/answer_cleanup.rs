@@ -11,7 +11,10 @@ impl App {
         match self.services.next_receiver_answer_cleanup() {
             Ok(Some(cleanup)) => self.continue_receiver_answer_cleanup(cleanup),
             Ok(None) => {}
-            Err(_) => crate::logging::log("receiver answer cleanup failed boundary=load"),
+            Err(error) => crate::logging::log(format!(
+                "receiver answer cleanup failed boundary=load detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            )),
         }
     }
 
@@ -86,7 +89,10 @@ impl App {
         match self.services.receiver_answer_cleanup(job_id) {
             Ok(Some(cleanup)) => self.continue_receiver_answer_cleanup(cleanup),
             Ok(None) => {}
-            Err(_) => crate::logging::log("receiver answer cleanup failed boundary=load-exact"),
+            Err(error) => crate::logging::log(format!(
+                "receiver answer cleanup failed boundary=load-exact detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            )),
         }
     }
 
@@ -231,6 +237,7 @@ impl App {
     }
 
     fn defer_receiver_answer_cleanup(&self, cleanup: &ReceiverAnswerCleanup) {
+        super::diag::note_edge(&cleanup.job_id().to_string(), "answer-cleanup", "deferred");
         if !self
             .services
             .defer_receiver_answer_cleanup(cleanup, self.receiver_now_unix_ms())
@@ -244,6 +251,11 @@ impl App {
     }
 
     fn defer_receiver_answer_controller_cleanup(&mut self, active: ActiveReceiverRun) {
+        super::diag::note_edge(
+            &active.claim.job().id().to_string(),
+            "answer-cleanup",
+            "controller-deferred",
+        );
         crate::logging::log(format!(
             "receiver answer cleanup incomplete job={} boundary=controller-shutdown",
             active.claim.job().id()

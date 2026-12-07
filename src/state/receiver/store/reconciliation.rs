@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::{load::load_receiver_job, to_i64, validated_owner};
+use super::{diag, load::load_receiver_job, to_i64, validated_owner};
 use crate::state::{
     Db, ReceiverJobId, ReceiverJobState, ReceiverReconciliationAction,
     ReceiverReconciliationEffect, ReceiverReconciliationReason, ReceiverRecoveryDecision,
@@ -47,6 +47,7 @@ impl Db {
         };
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, candidate.job_id)?
         else {
+            diag::log_rejected("reconcile", "missing-job");
             return Ok(None);
         };
         match decide_receiver_recovery(job.recovery_snapshot(now_unix_ms)) {
@@ -61,7 +62,10 @@ impl Db {
                 let retry_from = match candidate.state {
                     ReceiverJobState::Claimed => "claimed",
                     ReceiverJobState::Launching | ReceiverJobState::Launched => "launching",
-                    _ => return Ok(None),
+                    _ => {
+                        diag::log_rejected("reconcile-requeue", "state-mismatch");
+                        return Ok(None);
+                    }
                 };
                 let cleanup_instance = job
                     .observation_instance()
@@ -107,8 +111,12 @@ impl Db {
                     ],
                 )?;
                 if changed != 1 {
+                    diag::log_rejected("reconcile-requeue", "cas-miss");
                     return Ok(None);
                 }
+                crate::logging::log(format!(
+                    "receiver reconcile requeue-pre-acceptance retry_at={retry_at}"
+                ));
                 release_registration(
                     &transaction,
                     &self.workspace_id,
@@ -207,8 +215,12 @@ impl Db {
                     ],
                 )?;
                 if changed != 1 {
+                    diag::log_rejected("reconcile-recovery", "cas-miss");
                     return Ok(None);
                 }
+                crate::logging::log(format!(
+                    "receiver reconcile schedule-recovery expires={recovery_expires}"
+                ));
                 transaction.commit()?;
                 self.log_receiver_summary(|summary| {
                     crate::logging::ReceiverLifecycleEvent::recovery(
@@ -343,9 +355,11 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_rejected("fail-recovery", "missing-candidate");
             return Ok(None);
         };
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_rejected("fail-recovery", "missing-job");
             return Ok(None);
         };
         let eligible_state = matches!(
@@ -359,6 +373,7 @@ impl Db {
                 .is_none_or(|expires_at| expires_at <= now)
             || job.attempt_kind() != crate::state::ReceiverAttemptKind::Recovery
         {
+            diag::log_rejected("fail-recovery", "ineligible");
             return Ok(None);
         }
         if candidate.state == ReceiverJobState::Launched {

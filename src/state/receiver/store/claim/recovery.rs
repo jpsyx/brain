@@ -9,7 +9,11 @@ use crate::state::{
     receiver_launch_expires_at,
 };
 
-use super::super::{load::load_receiver_job, to_i64, validated_owner};
+use super::super::{
+    diag::{self, BlockedReason},
+    load::load_receiver_job,
+    to_i64, validated_owner,
+};
 
 impl Db {
     /// Find and claim the oldest due recovery persisted by reconciliation.
@@ -32,6 +36,7 @@ impl Db {
         let now = to_i64(now_unix_ms, "receiver recovery discovery time")?;
         let job_id = oldest_workspace_claim_candidate(&self.conn, &self.workspace_id, now)?;
         let Some(job_id) = job_id else {
+            diag::log_unblocked(&self.workspace_id, "claim-recovery");
             return Ok(None);
         };
         self.claim_receiver_recovery_run(
@@ -71,30 +76,51 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         if has_live_receiver_claim(&transaction, &self.workspace_id, now)? {
+            diag::log_blocked_once(
+                &self.workspace_id,
+                "claim-recovery",
+                BlockedReason::LiveClaim,
+            );
             return Ok(None);
         }
         if oldest_workspace_claim_candidate(&transaction, &self.workspace_id, now)?.as_deref()
             != Some(job_id.to_string().as_str())
         {
+            diag::log_blocked_once(&self.workspace_id, "claim-recovery", BlockedReason::NotHead);
             return Ok(None);
         }
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_blocked_once(
+                &self.workspace_id,
+                "claim-recovery",
+                BlockedReason::MissingJob,
+            );
             return Ok(None);
         };
-        if job.state() != ReceiverJobState::Retrying
+        let blocked = if job.recovery_cleanup_instance().is_some()
+            || job.recovery_cleanup_session_id().is_some()
+        {
+            Some(BlockedReason::CleanupPending)
+        } else if job
+            .recovery_expires_at_unix_ms()
+            .is_none_or(|expires_at| expires_at <= now_unix_ms)
+            || job
+                .absolute_work_expires_at_unix_ms()
+                .is_none_or(|expires_at| expires_at <= now_unix_ms)
+        {
+            Some(BlockedReason::Expired)
+        } else if job.state() != ReceiverJobState::Retrying
             || job.attempt_kind() != ReceiverAttemptKind::Recovery
             || job
                 .retry_at_unix_ms()
                 .is_none_or(|retry_at| retry_at > now_unix_ms)
-            || job
-                .recovery_expires_at_unix_ms()
-                .is_none_or(|expires_at| expires_at <= now_unix_ms)
-            || job
-                .absolute_work_expires_at_unix_ms()
-                .is_none_or(|expires_at| expires_at <= now_unix_ms)
-            || job.recovery_cleanup_instance().is_some()
-            || job.recovery_cleanup_session_id().is_some()
         {
+            Some(BlockedReason::NotDue)
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
+            diag::log_blocked_once(&self.workspace_id, "claim-recovery", reason);
             return Ok(None);
         }
         let changed = transaction.execute(
@@ -139,8 +165,10 @@ impl Db {
             ],
         )?;
         if changed != 1 {
+            diag::log_blocked_once(&self.workspace_id, "claim-recovery", BlockedReason::CasMiss);
             return Ok(None);
         }
+        diag::log_unblocked(&self.workspace_id, "claim-recovery");
         commit_loaded_claim(
             transaction,
             &self.workspace_id,

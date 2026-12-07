@@ -25,10 +25,12 @@ pub(super) fn receiver_transport(app: &mut App) -> Box<dyn crate::agent::AgentTr
 }
 
 pub(super) fn cleanup_unregistered(controller: &mut AgentController) {
-    let _ = cleanup_receiver_launch(
+    if let Err(error) = cleanup_receiver_launch(
         None::<ReceiverSessionRegistration<'_, AppServices>>,
         controller,
-    );
+    ) {
+        super::diag::failed("launch-cleanup", error.as_ref());
+    }
 }
 
 impl App {
@@ -54,7 +56,11 @@ impl App {
             .filter(|paths| paths.len() == claimed.claim.job().inbound().attachments.len())
         else {
             crate::logging::log("receiver attachment prompt preparation failed");
-            let _ = self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning);
+            if let Err(error) =
+                self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
+            {
+                super::diag::failed("launch-retry", error.as_ref());
+            }
             return;
         };
         let capability_plan = self.launch_capability_plan();
@@ -64,7 +70,10 @@ impl App {
         );
         match self.authorize_receiver_owner_now(&claimed.claim) {
             Ok(Some(_)) => {}
-            Ok(None) => return,
+            Ok(None) => {
+                super::diag::note("launch", "owner-lost-capability");
+                return;
+            }
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver post-capability claim validation failed: {error:#}"
@@ -80,8 +89,11 @@ impl App {
                 crate::logging::log(format!(
                     "receiver launch capability planning failed: {error:#}"
                 ));
-                let _ =
-                    self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning);
+                if let Err(error) =
+                    self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
+                {
+                    super::diag::failed("launch-retry", error.as_ref());
+                }
                 return;
             }
         };
@@ -97,6 +109,7 @@ impl App {
         match self.authorize_receiver_owner_now(&claimed.claim) {
             Ok(Some(_)) => {}
             Ok(None) => {
+                super::diag::note("launch", "owner-lost-availability");
                 cleanup_unregistered(&mut controller);
                 return;
             }
@@ -113,7 +126,11 @@ impl App {
         if let Err(error) = availability {
             crate::logging::log(format!("receiver frontend unavailable: {error}"));
             cleanup_unregistered(&mut controller);
-            let _ = self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning);
+            if let Err(error) =
+                self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
+            {
+                super::diag::failed("launch-retry", error.as_ref());
+            }
             return;
         }
 
@@ -152,6 +169,7 @@ impl App {
                 registration,
             } => (Some(session), Some(registration)),
             super::resume::ReceiverResumeDecision::Lost => {
+                super::diag::note("launch", "resume-owner-lost");
                 cleanup_unregistered(&mut controller);
                 return;
             }
@@ -163,8 +181,11 @@ impl App {
             }
             super::resume::ReceiverResumeDecision::RegistrationFailed => {
                 cleanup_unregistered(&mut controller);
-                let _ = self
-                    .retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Registration);
+                if let Err(error) = self
+                    .retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Registration)
+                {
+                    super::diag::failed("launch-retry", error.as_ref());
+                }
                 return;
             }
         };
@@ -176,11 +197,18 @@ impl App {
                 .expect("a fresh native session UUID is non-blank"),
             resume_session,
         ) else {
+            super::diag::note("launch", "planning-failed");
             if let Some(registration) = resume_registration {
-                let _ = registration.cleanup();
+                if let Err(error) = registration.cleanup() {
+                    super::diag::failed("launch-cleanup", error.as_ref());
+                }
             }
             cleanup_unregistered(&mut controller);
-            let _ = self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning);
+            if let Err(error) =
+                self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
+            {
+                super::diag::failed("launch-retry", error.as_ref());
+            }
             return;
         };
 
@@ -201,6 +229,7 @@ impl App {
             match self.authorize_receiver_owner_now(&claimed.claim) {
                 Ok(Some(_)) => {}
                 Ok(None) => {
+                    super::diag::note("launch", "owner-lost-registration");
                     cleanup_unregistered(&mut controller);
                     return;
                 }
@@ -219,10 +248,12 @@ impl App {
                 Err(error) => {
                     crate::logging::log(format!("receiver session registration failed: {error:#}"));
                     cleanup_unregistered(&mut controller);
-                    let _ = self.retry_receiver_owner_now(
+                    if let Err(error) = self.retry_receiver_owner_now(
                         &claimed.claim,
                         ReceiverLaunchFailure::Registration,
-                    );
+                    ) {
+                        super::diag::failed("launch-retry", error.as_ref());
+                    }
                     return;
                 }
             }
@@ -231,23 +262,35 @@ impl App {
         let owner = match self.authorize_receiver_owner_now(&claimed.claim) {
             Ok(Some(owner)) if self.receiver.is_enabled() => owner,
             Ok(Some(_)) => {
-                let _ = registration.cleanup();
-                let _ = controller.shutdown();
+                if let Err(error) = registration.cleanup() {
+                    super::diag::failed("launch-cleanup", error.as_ref());
+                }
+                if let Err(error) = controller.shutdown() {
+                    super::diag::failed("launch-shutdown", &error);
+                }
                 self.receiver
                     .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 return;
             }
             Ok(None) => {
-                let _ = registration.cleanup();
-                let _ = controller.shutdown();
+                if let Err(error) = registration.cleanup() {
+                    super::diag::failed("launch-cleanup", error.as_ref());
+                }
+                if let Err(error) = controller.shutdown() {
+                    super::diag::failed("launch-shutdown", &error);
+                }
                 return;
             }
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver pre-launch claim validation failed: {error:#}"
                 ));
-                let _ = registration.cleanup();
-                let _ = controller.shutdown();
+                if let Err(error) = registration.cleanup() {
+                    super::diag::failed("launch-cleanup", error.as_ref());
+                }
+                if let Err(error) = controller.shutdown() {
+                    super::diag::failed("launch-shutdown", &error);
+                }
                 self.receiver
                     .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 return;
@@ -260,14 +303,22 @@ impl App {
         ) {
             Ok(true) => {}
             Ok(false) => {
-                let _ = registration.cleanup();
-                let _ = controller.shutdown();
+                if let Err(error) = registration.cleanup() {
+                    super::diag::failed("launch-cleanup", error.as_ref());
+                }
+                if let Err(error) = controller.shutdown() {
+                    super::diag::failed("launch-shutdown", &error);
+                }
                 return;
             }
             Err(error) => {
                 crate::logging::log(format!("receiver launch preparation failed: {error:#}"));
-                let _ = registration.cleanup();
-                let _ = controller.shutdown();
+                if let Err(error) = registration.cleanup() {
+                    super::diag::failed("launch-cleanup", error.as_ref());
+                }
+                if let Err(error) = controller.shutdown() {
+                    super::diag::failed("launch-shutdown", &error);
+                }
                 return;
             }
         }
@@ -284,6 +335,12 @@ impl App {
             request = request.with_capability_plan(capability_plan);
         }
         request = request.with_hook_metadata(hooks);
+        crate::logging::log(format!(
+            "receiver launch start job={} prompt_bytes={} attachments={}",
+            claimed.claim.job().id(),
+            plan.initial_prompt().len(),
+            local_attachment_paths.len()
+        ));
         super::launch_effects::ReceiverLaunchEffects::new(
             &mut self.brain,
             &mut self.receiver,

@@ -13,7 +13,10 @@ impl App {
         match self.services.reconcile_next_receiver_job(now) {
             Ok(Some(effect)) => self.execute_receiver_reconciliation_effect(&effect),
             Ok(None) => {}
-            Err(_) => crate::logging::log("receiver reconciliation failed boundary=durable-store"),
+            Err(error) => crate::logging::log(format!(
+                "receiver reconciliation failed boundary=durable-store detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            )),
         }
     }
 
@@ -190,6 +193,10 @@ impl App {
             ) {
                 Ok(true) => pending.shutdown_complete = true,
                 Ok(false) => {
+                    crate::logging::log(format!(
+                        "receiver recovery cleanup incomplete job={} boundary=shutdown reason=tab-miss",
+                        pending.effect.job_id()
+                    ));
                     self.defer_receiver_cleanup(pending);
                     return;
                 }
@@ -240,6 +247,10 @@ impl App {
             {
                 Ok(true) => {}
                 Ok(false) => {
+                    crate::logging::log(format!(
+                        "receiver recovery cleanup incomplete job={} boundary=acknowledgement reason=stale-proof-changed",
+                        pending.effect.job_id()
+                    ));
                     self.defer_receiver_cleanup(pending);
                     return;
                 }
@@ -267,6 +278,11 @@ impl App {
     }
 
     fn defer_receiver_cleanup(&mut self, mut pending: CleanupPendingReceiverRun) {
+        super::diag::note_edge(
+            &pending.effect.job_id().to_string(),
+            "recovery-cleanup",
+            "deferred",
+        );
         pending.defer_once = true;
         self.receiver
             .store_durable_run(DurableReceiverRun::CleanupPending(pending));

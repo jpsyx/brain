@@ -193,6 +193,7 @@ fn terminalize_with_cleanup(
         ],
     )?;
     if changed != 1 {
+        super::super::diag::log_rejected("terminalize", "cas-miss");
         return Ok(None);
     }
     if !cleanup_is_fenced && job.attempt_kind() != ReceiverAttemptKind::Recovery {
@@ -237,12 +238,15 @@ pub(super) fn terminalize_launched_recovery(
     let (Some(instance), Some(session_id)) =
         (job.observation_instance(), job.observation_session_id())
     else {
+        super::super::diag::log_rejected("terminalize-launched", "missing-observation");
         return Ok(None);
     };
     if job.recovery_cleanup_instance().is_some() || job.recovery_cleanup_session_id().is_some() {
+        super::super::diag::log_rejected("terminalize-launched", "cleanup-pending");
         return Ok(None);
     }
     if !insert_unavailable_notice(&transaction, job, ReceiverDeliveryState::CleanupGated, now)? {
+        super::super::diag::log_rejected("terminalize-launched", "notice-exists");
         return Ok(None);
     }
     let sql = format!(
@@ -277,6 +281,7 @@ pub(super) fn terminalize_launched_recovery(
         ],
     )? != 1
     {
+        super::super::diag::log_rejected("terminalize-launched", "cas-miss");
         return Ok(None);
     }
     let queue_depth = agent_queue_depth(&transaction, workspace_id)?;

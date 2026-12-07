@@ -49,7 +49,16 @@ pub(super) fn forward_provider_delivery(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .begin(key.clone());
     match reservation {
-        ProviderReservation::Duplicate => return Ok(()),
+        ProviderReservation::Duplicate => {
+            let channel = match key.1 {
+                super::super::Channel::Sms => "sms",
+                super::super::Channel::Email => "email",
+            };
+            crate::logging::log(format!(
+                "receiver job deduplicated source=memory channel={channel}"
+            ));
+            return Ok(());
+        }
         ProviderReservation::InFlight => {
             anyhow::bail!("provider delivery is already being accepted")
         }

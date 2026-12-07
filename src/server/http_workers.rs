@@ -1,7 +1,7 @@
 //! Fixed admission workers for the shared process's loopback HTTP listener.
 
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -38,6 +38,7 @@ impl HttpWorkers {
         let listener = Arc::new(listener);
         let gate = Arc::new(StartGate::default());
         let stop = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(AtomicUsize::new(HTTP_CONNECTION_LIMIT));
         let mut joins = Vec::with_capacity(HTTP_CONNECTION_LIMIT);
         for index in 0..HTTP_CONNECTION_LIMIT {
             let worker = HttpWorker {
@@ -45,6 +46,7 @@ impl HttpWorkers {
                 control: Arc::clone(control),
                 gate: Arc::clone(&gate),
                 stop: Arc::clone(&stop),
+                live: Arc::clone(&live),
             };
             match spawner.spawn(
                 format!("brain-server-http-{}", index + 1),
@@ -80,11 +82,16 @@ struct HttpWorker {
     control: Arc<Mutex<ControlServer>>,
     gate: Arc<StartGate>,
     stop: Arc<AtomicBool>,
+    live: Arc<AtomicUsize>,
 }
 
 impl HttpWorker {
     fn serve(self) {
         if !self.gate.wait_until_started() {
+            let remaining = self.live.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
+            crate::logging::log(format!(
+                "shared-server HTTP worker exited reason=start-aborted remaining={remaining}"
+            ));
             return;
         }
         while !self.stop.load(Ordering::Acquire) {
@@ -92,25 +99,48 @@ impl HttpWorker {
                 Ok((stream, _)) => stream,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => {
-                    crate::logging::log(format!("shared-server HTTP accept failed: {error}"));
+                    let remaining = self.live.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
+                    crate::logging::log(format!(
+                        "shared-server HTTP accept failed kind={:?} remaining={remaining}: {error}",
+                        error.kind()
+                    ));
                     return;
                 }
             };
             let mut request = match super::http::Request::read(stream) {
                 Ok(request) => request,
                 Err(super::http::RequestError::Io(error)) => {
-                    crate::logging::log(format!("shared-server HTTP request failed: {error}"));
+                    crate::logging::log(format!(
+                        "shared-server HTTP request failed kind={:?}: {error}",
+                        error.kind()
+                    ));
                     continue;
                 }
-                Err(super::http::RequestError::Malformed | super::http::RequestError::TooLarge) => {
+                Err(super::http::RequestError::Malformed) => {
+                    crate::logging::log(
+                        "shared-server HTTP request rejected reason=malformed-head",
+                    );
+                    continue;
+                }
+                Err(super::http::RequestError::TooLarge) => {
+                    crate::logging::log(
+                        "shared-server HTTP request rejected reason=head-too-large",
+                    );
                     continue;
                 }
             };
             let response = super::respond(&mut request, &self.control, std::time::Instant::now());
             if let Err(error) = request.write_response(&response) {
-                crate::logging::log(format!("shared-server HTTP response failed: {error}"));
+                crate::logging::log(format!(
+                    "shared-server HTTP response failed kind={:?}: {error}",
+                    error.kind()
+                ));
             }
         }
+        let remaining = self.live.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
+        crate::logging::log(format!(
+            "shared-server HTTP worker exited reason=stop remaining={remaining}"
+        ));
     }
 }
 

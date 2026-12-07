@@ -242,7 +242,17 @@ impl DispatchPipeline for SharedReceiverPipeline<'_> {
             let db = crate::state::Db::open_for_receiver_ingress(workspace.context(), remaining)?;
             let remaining = handoff_deadline.ensure_open()?;
             db.rebind_receiver_ingress_busy_timeout(remaining)?;
-            db.accept_receiver_job(job, &identity)?;
+            let acceptance = db.accept_receiver_job(job, &identity)?;
+            if !acceptance.was_inserted() {
+                let channel = match job.channel {
+                    crate::server::receiver::Channel::Sms => "sms",
+                    crate::server::receiver::Channel::Email => "email",
+                };
+                crate::logging::log(format!(
+                    "receiver job deduplicated source=db channel={channel} job={}",
+                    acceptance.job_id()
+                ));
+            }
             handoff_deadline.ensure_open()?;
             Ok(())
         };

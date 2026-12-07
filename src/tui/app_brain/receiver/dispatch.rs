@@ -91,8 +91,10 @@ impl App {
 
     pub(super) fn claim_receiver_run(&mut self) {
         if !self.brain.receiver_run_observations().is_empty() {
+            super::diag::note_edge("dispatch-claim", "dispatch", "orphaned-tab-block");
             return;
         }
+        super::diag::clear("dispatch-claim");
         let identity = ReceiverRunIdentity::new(self.brain.instance());
         let now = self.receiver_now_unix_ms();
         match self.services.claim_receiver_run(
@@ -122,6 +124,7 @@ impl App {
         ) {
             Ok(true) => {}
             Ok(false) => {
+                super::diag::note("dispatch", "claim-renewal-lost");
                 self.services
                     .cancel_receiver_attachment_stage(claimed.claim.job().id());
                 return;
@@ -137,10 +140,16 @@ impl App {
             if self.execute_receiver_freshness_effect(claimed.claim.job().id())
                 == crate::tui::receiver::ReceiverEffectOutcome::FreshnessPending
             {
+                super::diag::note_edge(
+                    &claimed.claim.job().id().to_string(),
+                    "dispatch",
+                    "freshness-pending",
+                );
                 self.receiver
                     .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 return;
             }
+            super::diag::clear(&claimed.claim.job().id().to_string());
             claimed.freshness_ready = true;
         }
         if crate::server::receiver::parse_control_command(&claimed.claim.job().inbound().prompt)
@@ -150,6 +159,7 @@ impl App {
             return;
         }
         if !self.receiver.is_enabled() {
+            super::diag::note_edge("dispatch-enabled", "dispatch", "receiver-disabled");
             self.services
                 .cancel_receiver_attachment_stage(claimed.claim.job().id());
             self.receiver
@@ -167,10 +177,15 @@ impl App {
             now,
             now.saturating_add(CLAIM_LIFETIME_MS),
         ) {
-            Ok(true) | Err(_) => self
+            Ok(true) => self
                 .receiver
                 .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed)),
-            Ok(false) => {}
+            Ok(false) => super::diag::note("dispatch", "recovery-hold-lost"),
+            Err(error) => {
+                super::diag::failed("dispatch-recovery-hold", error.as_ref());
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
+            }
         }
     }
 

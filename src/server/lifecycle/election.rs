@@ -86,12 +86,15 @@ impl ElectionGuard {
         };
         if let Some(observed) = read_lock(paths) {
             if pid_alive(observed.pid) {
+                crate::logging::log("shared-server election held by live owner");
                 return Ok(None);
             }
+            crate::logging::log("shared-server election reaping stale owner lock");
             if !remove_lock_if_observed(paths, observed)? {
                 return Ok(None);
             }
         } else if paths.election_lock().exists() {
+            crate::logging::log("shared-server election lock corrupt; removing");
             fs::remove_file(paths.election_lock())
                 .context("removing malformed server election lock")?;
         }

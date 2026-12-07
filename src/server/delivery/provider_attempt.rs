@@ -13,6 +13,33 @@ use super::super::provider::CurlRequest;
 pub(crate) const PROVIDER_RESPONSE_LIMIT: usize = 16 * 1024;
 const HTTP_STATUS_MARKER: &str = "\n__brain_http_status__:";
 
+#[cfg(not(test))]
+use super::curl_class::classify_curl_stderr;
+
+const fn provider_label(provider: ReceiverProviderCapability) -> &'static str {
+    match provider {
+        ReceiverProviderCapability::Resend => "resend",
+        ReceiverProviderCapability::Twilio => "twilio",
+    }
+}
+
+#[cfg(not(test))]
+fn log_missing(provider: &str, var: &str) {
+    crate::logging::log(format!(
+        "receiver delivery credentials missing provider={provider} var={var}"
+    ));
+}
+
+#[cfg(not(test))]
+fn result_label(result: &ReceiverProviderResultClass) -> &'static str {
+    match result {
+        ReceiverProviderResultClass::Acknowledged(_) => "acknowledged",
+        ReceiverProviderResultClass::DefinitelyNotAccepted(_) => "not-accepted",
+        ReceiverProviderResultClass::PermanentlyRejected(_) => "rejected",
+        ReceiverProviderResultClass::Ambiguous(_) => "ambiguous",
+    }
+}
+
 /// Content-free process boundary failure for one provider attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReceiverProviderProcessFailure {
@@ -47,6 +74,11 @@ pub(crate) fn classify_provider_http_response(
     body: &[u8],
 ) -> ReceiverProviderResultClass {
     if body.len() > PROVIDER_RESPONSE_LIMIT {
+        crate::logging::log(format!(
+            "receiver delivery malformed ack provider={} status={status} reason=response-too-large bytes={}",
+            provider_label(provider),
+            body.len()
+        ));
         return malformed_acknowledgement();
     }
     if status == 429 {
@@ -75,6 +107,13 @@ pub(crate) fn classify_provider_http_response(
             .ok()
             .and_then(|success| parse_twilio_sid(&success.sid)),
     };
+    if reference.is_none() {
+        crate::logging::log(format!(
+            "receiver delivery malformed ack provider={} status={status} reason=unparseable-ack bytes={}",
+            provider_label(provider),
+            body.len()
+        ));
+    }
     reference.map_or_else(
         malformed_acknowledgement,
         ReceiverProviderResultClass::Acknowledged,
@@ -84,6 +123,14 @@ pub(crate) fn classify_provider_http_response(
 fn classify_resend_conflict(body: &[u8]) -> ReceiverProviderResultClass {
     let concurrent = serde_json::from_slice::<ResendError>(body)
         .is_ok_and(|error| error.name == "concurrent_idempotent_requests");
+    let subtype = if concurrent {
+        "concurrent-idempotent"
+    } else {
+        "other"
+    };
+    crate::logging::log(format!(
+        "receiver delivery conflict provider=resend status=409 subtype={subtype}"
+    ));
     if concurrent {
         ReceiverProviderResultClass::Ambiguous(ReceiverDeliveryAmbiguity::ProviderAcceptanceUnknown)
     } else {
@@ -149,12 +196,31 @@ pub(crate) fn deliver_receiver_claim(
     claim: &crate::state::ReceiverDeliveryClaim,
     cancellation: &CurlCancellation,
 ) -> ReceiverProviderResultClass {
-    match claim.envelope() {
+    let started = std::time::Instant::now();
+    let (channel, provider) = match claim.envelope() {
+        ReceiverDeliveryEnvelope::Sms { .. } => ("sms", ReceiverProviderCapability::Twilio),
+        ReceiverDeliveryEnvelope::Email { .. } => ("email", ReceiverProviderCapability::Resend),
+    };
+    crate::logging::log(format!(
+        "receiver delivery attempt start channel={channel} provider={} attempt={} job={}",
+        provider_label(provider),
+        claim.attempt_count(),
+        claim.job_id()
+    ));
+    let result = match claim.envelope() {
         ReceiverDeliveryEnvelope::Sms { value } => deliver_sms(command, value, cancellation),
         ReceiverDeliveryEnvelope::Email { value } => {
             deliver_email(command, claim.delivery_id(), value, cancellation)
         }
-    }
+    };
+    crate::logging::log(format!(
+        "receiver delivery attempt done channel={channel} provider={} attempt={} result={} ms={}",
+        provider_label(provider),
+        claim.attempt_count(),
+        result_label(&result),
+        started.elapsed().as_millis()
+    ));
+    result
 }
 
 #[cfg(not(test))]
@@ -164,9 +230,11 @@ fn deliver_sms(
     cancellation: &CurlCancellation,
 ) -> ReceiverProviderResultClass {
     let Some(account) = super::super::provider::get(command, "twilio_account_sid") else {
+        log_missing("twilio", "twilio_account_sid");
         return classify_provider_process_failure(ReceiverProviderProcessFailure::Credentials);
     };
     let Some(token) = super::super::provider::get(command, "twilio_auth_token") else {
+        log_missing("twilio", "twilio_auth_token");
         return classify_provider_process_failure(ReceiverProviderProcessFailure::Credentials);
     };
     let endpoint = format!("https://api.twilio.com/2010-04-01/Accounts/{account}/Messages.json");
@@ -192,9 +260,13 @@ fn deliver_email(
     cancellation: &CurlCancellation,
 ) -> ReceiverProviderResultClass {
     let Some(key) = super::super::provider::get(command, "resend_sending_api_key") else {
+        log_missing("resend", "resend_sending_api_key");
         return classify_provider_process_failure(ReceiverProviderProcessFailure::Credentials);
     };
     let Ok(request) = resend_request(&key, delivery_id, envelope) else {
+        crate::logging::log(
+            "receiver delivery preflight failed provider=resend reason=invalid-request",
+        );
         return classify_provider_process_failure(ReceiverProviderProcessFailure::Preflight);
     };
     run_provider_request(ReceiverProviderCapability::Resend, request, cancellation)
@@ -238,12 +310,26 @@ fn run_provider_request(
 ) -> ReceiverProviderResultClass {
     let output_limit = PROVIDER_RESPONSE_LIMIT.saturating_add(HTTP_STATUS_MARKER.len() + 3);
     match request.output_limited_cancellable(output_limit, cancellation) {
-        Ok(output) => classify_provider_process_output(
-            provider,
-            output.status.success(),
-            output.status.code(),
-            &output.stdout,
-        ),
+        Ok(output) => {
+            if !output.status.success() {
+                let class = classify_curl_stderr(&output.stderr);
+                let code = output
+                    .status
+                    .code()
+                    .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+                crate::logging::log(format!(
+                    "receiver delivery curl failed provider={} exit={code} class={}",
+                    provider_label(provider),
+                    class.as_str()
+                ));
+            }
+            classify_provider_process_output(
+                provider,
+                output.status.success(),
+                output.status.code(),
+                &output.stdout,
+            )
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             classify_provider_process_failure(ReceiverProviderProcessFailure::Spawn)
         }
@@ -277,8 +363,22 @@ pub(crate) fn classify_provider_process_output(
         return classify_provider_process_failure(failure);
     }
     split_http_output(output).map_or_else(
-        || classify_provider_process_failure(ReceiverProviderProcessFailure::ProcessExit),
-        |(body, status)| classify_provider_http_response(provider, status, body),
+        || {
+            crate::logging::log(format!(
+                "receiver delivery malformed ack provider={} reason=missing-status-marker bytes={}",
+                provider_label(provider),
+                output.len()
+            ));
+            classify_provider_process_failure(ReceiverProviderProcessFailure::ProcessExit)
+        },
+        |(body, status)| {
+            crate::logging::log(format!(
+                "receiver delivery http provider={} status={status} bytes={}",
+                provider_label(provider),
+                body.len()
+            ));
+            classify_provider_http_response(provider, status, body)
+        },
     )
 }
 

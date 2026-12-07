@@ -9,6 +9,7 @@ use crate::state::{
 };
 
 use super::super::{
+    diag::{self, BlockedReason},
     load::{load_receiver_conversation, load_receiver_job},
     to_i64, validated_owner,
 };
@@ -55,22 +56,39 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         if has_ready_restart(&transaction, &self.workspace_id)? {
+            diag::log_blocked_once(
+                &self.workspace_id,
+                "claim-next",
+                BlockedReason::ReadyRestart,
+            );
             return Ok(None);
         }
         if has_live_receiver_claim(&transaction, &self.workspace_id, now)? {
+            diag::log_blocked_once(&self.workspace_id, "claim-next", BlockedReason::LiveClaim);
             return Ok(None);
         }
         let candidate = oldest_ready_candidate(&transaction, &self.workspace_id, now)?;
         let Some(candidate) = candidate else {
+            diag::log_unblocked(&self.workspace_id, "claim-next");
             return Ok(None);
         };
         if candidate.attempt_kind == "recovery" {
+            diag::log_blocked_once(
+                &self.workspace_id,
+                "claim-next",
+                BlockedReason::RecoveryHead,
+            );
             return Ok(None);
         }
         if matches!(
             candidate.state.as_str(),
             "launching" | "launched" | "accepted" | "processing"
         ) {
+            diag::log_blocked_once(
+                &self.workspace_id,
+                "claim-next",
+                BlockedReason::PostSpawnState,
+            );
             return Ok(None);
         }
         if !replace_candidate_lease(
@@ -82,8 +100,10 @@ impl Db {
             expires,
             launch_expires,
         )? {
+            diag::log_blocked_once(&self.workspace_id, "claim-next", BlockedReason::LeaseMiss);
             return Ok(None);
         }
+        diag::log_unblocked(&self.workspace_id, "claim-next");
         commit_loaded_claim(
             transaction,
             &self.workspace_id,

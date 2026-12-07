@@ -50,12 +50,18 @@ impl App {
         let owner = match self.recovery_owner_decision(&run.claimed) {
             super::super::RecoveryOwnerDecision::Current(owner) => owner,
             super::super::RecoveryOwnerDecision::StoreUnavailable => {
+                super::super::super::diag::note_edge(
+                    &run.claimed.claim.job().id().to_string(),
+                    "recovery-activation",
+                    "store-unavailable",
+                );
                 run.stage = SpawnedRecoveryStage::PostSpawnOwner(controller);
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoverySpawned(run));
                 return;
             }
             super::super::RecoveryOwnerDecision::Lost => {
+                super::super::super::diag::note("recovery-activation", "owner-lost");
                 run.stage = SpawnedRecoveryStage::CleanupDetached(controller);
                 self.continue_spawned_recovery_cleanup(run);
                 return;
@@ -85,19 +91,24 @@ impl App {
             ) {
                 Ok(true) => run.durable_launch_committed = true,
                 Ok(false) => {
+                    super::super::super::diag::note("recovery-activation", "launch-not-exact");
                     run.stage = SpawnedRecoveryStage::CleanupDetached(controller);
                     self.continue_spawned_recovery_cleanup(run);
                     return;
                 }
-                Err(_) => {
+                Err(error) => {
+                    super::super::super::diag::failed("recovery-activation-exact", error.as_ref());
                     run.stage = SpawnedRecoveryStage::PostSpawnOwner(controller);
                     self.receiver
                         .store_durable_run(DurableReceiverRun::RecoverySpawned(run));
                     return;
                 }
             },
-            Err(_) => {
-                crate::logging::log("receiver recovery deferred boundary=launch-commit-store");
+            Err(error) => {
+                crate::logging::log(format!(
+                    "receiver recovery deferred boundary=launch-commit-store detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 run.stage = SpawnedRecoveryStage::PostSpawnOwner(controller);
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoverySpawned(run));
@@ -147,11 +158,17 @@ impl App {
                     }));
             }
             super::super::RecoveryOwnerDecision::StoreUnavailable => {
+                super::super::super::diag::note_edge(
+                    &run.claimed.claim.job().id().to_string(),
+                    "recovery-final-owner",
+                    "store-unavailable",
+                );
                 run.stage = SpawnedRecoveryStage::PostAllocationOwner(tab_id);
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoverySpawned(run));
             }
             super::super::RecoveryOwnerDecision::Lost => {
+                super::super::super::diag::note("recovery-final-owner", "owner-lost");
                 run.stage = SpawnedRecoveryStage::CleanupTabbed(tab_id);
                 self.continue_spawned_recovery_cleanup(run);
             }

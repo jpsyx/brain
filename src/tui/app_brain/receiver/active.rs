@@ -103,10 +103,14 @@ impl App {
         match poll {
             Ok((poll, _)) if !poll.observation.has_updates() => {
                 if poll.exited {
+                    super::diag::clear(&active.claim.job().id().to_string());
                     self.log_receiver_observation(&active, None, "child-exit");
                     self.clean_exited_receiver_run_locally(active);
                 } else {
-                    self.log_receiver_observation(&active, None, "pending");
+                    // Edge-triggered: one pending record per entry, never per tick.
+                    if super::diag::edge(&active.claim.job().id().to_string(), "pending") {
+                        self.log_receiver_observation(&active, None, "pending");
+                    }
                     self.receiver.store_durable_run(
                         crate::tui::receiver::DurableReceiverRun::Active(active),
                     );
@@ -176,6 +180,7 @@ impl App {
         poll: &crate::tui::state::ReceiverRunPoll,
         prior_state: ReceiverJobState,
     ) {
+        super::diag::clear(&active.claim.job().id().to_string());
         let boundary = poll.observation.boundaries().last().map_or_else(
             || {
                 if poll.observation.progress_pulse().is_some() {

@@ -70,14 +70,31 @@ pub(crate) fn apply_receiver_action_with(
     action: crate::workspace::ReceiverAction,
     refresher: &dyn ReceiverIntentRefresher,
 ) -> Result<ReceiverActionOutcome> {
-    let enabled = context
+    let enabled = match context
         .registry_store
         .transition_receiver(context.workspace.name(), context.workspace.id(), action)
-        .context("persisting receiver intent for the selected workspace")?;
+        .context("persisting receiver intent for the selected workspace")
+    {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            crate::logging::log(format!(
+                "receiver enablement persist failed detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            return Err(error);
+        }
+    };
+    crate::logging::log(format!("receiver enablement persisted enabled={enabled}"));
     let refresh_warning = refresher
         .refresh_enabled(context.workspace.id())
         .err()
-        .map(|error| format!("refreshing receiver intent in the live shared server: {error:#}"));
+        .map(|error| {
+            crate::logging::log(format!(
+                "receiver enablement refresh failed detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            format!("refreshing receiver intent in the live shared server: {error:#}")
+        });
     Ok(ReceiverActionOutcome {
         enabled,
         refresh_warning,

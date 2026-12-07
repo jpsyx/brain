@@ -109,6 +109,8 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
     background: bool,
 ) -> Result<ProcessRecord> {
     let mut legacy_protocol_observed = false;
+    let mut protocol_mismatch_logged = false;
+    let mut wait_logged = false;
     loop {
         let record = super::state::read_record(client.paths());
         let process_live = record.as_ref().is_some_and(|state| pid_alive(state.pid));
@@ -124,9 +126,14 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
                     }
                 });
         if process_live && socket_live {
+            crate::logging::log("shared-server election decision=reuse");
             return Ok(record.expect("live probes require a process record"));
         }
         if process_live && legacy_protocol_observed {
+            if !protocol_mismatch_logged {
+                protocol_mismatch_logged = true;
+                crate::logging::log("shared-server election protocol mismatch with live process");
+            }
             if Instant::now() >= deadline {
                 return Err(anyhow::Error::new(crate::server::control::ProtocolMismatch));
             }
@@ -142,17 +149,29 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
             socket_live,
             election.is_some(),
         ) {
-            StartDecision::Reuse(record) => return Ok(record),
+            StartDecision::Reuse(record) => {
+                crate::logging::log("shared-server election decision=reuse");
+                return Ok(record);
+            }
             StartDecision::Start { remove_stale_state } => {
                 let guard = election.expect("start decision requires election ownership");
                 if remove_stale_state {
+                    crate::logging::log("shared-server election decision=start stale_cleanup=true");
                     if let Some(stale) = record {
                         super::state::remove_generation(client.paths(), stale.generation)?;
                     }
                 } else {
+                    crate::logging::log(
+                        "shared-server election decision=start stale_cleanup=false",
+                    );
                     remove_stale_socket(client.paths())?;
                 }
                 let port = choose_port(preferred_is_free(PREFERRED_PORT), PREFERRED_PORT);
+                if port == 0 {
+                    crate::logging::log(
+                        "shared-server election preferred port busy; using ephemeral port",
+                    );
+                }
                 let mut starter = client.spawn(guard.generation(), port, background)?;
                 let handoff = guard.handoff();
                 let connection = wait_for_started_connection(client, deadline, &mut starter);
@@ -163,7 +182,12 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
                         handoff.cleanup()?;
                         return Ok(found);
                     }
-                    Ok(None) => handoff.cleanup()?,
+                    Ok(None) => {
+                        crate::logging::log(
+                            "shared-server election starter exited before publishing",
+                        );
+                        handoff.cleanup()?;
+                    }
                     Err(error) => {
                         handoff.cleanup()?;
                         return Err(error);
@@ -171,6 +195,10 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
                 }
             }
             StartDecision::WaitForWinner => {
+                if !wait_logged {
+                    wait_logged = true;
+                    crate::logging::log("shared-server election decision=wait-for-winner");
+                }
                 if let Some(found) = wait_for_winner(client, deadline)? {
                     return Ok(found);
                 }
@@ -298,10 +326,21 @@ pub fn run_process(
     };
     super::state::write_record(paths, &record)?;
     wait_at_test_startup_gate()?;
+    publish_active_log_pointer(paths, generation);
+    let run_log = crate::logging::path().map_or_else(
+        || "unavailable".to_owned(),
+        |path| path.display().to_string(),
+    );
     append_log(
         paths,
-        &format!("server generation {generation} started on port {actual_port}"),
+        &format!(
+            "server generation {generation} started on port {actual_port} background={background} run_log={run_log}"
+        ),
     );
+    crate::logging::log(format!(
+        "shared-server started port={actual_port} background={background}"
+    ));
+    trigger_retention(paths);
     let runtime_home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let control_server = Arc::new(Mutex::new(ControlServer::new(
         generation,
@@ -315,38 +354,95 @@ pub fn run_process(
         Watchdog::new(Instant::now(), INITIAL_REGISTRATION_TIMEOUT)
     };
 
-    while !terminate.load(Ordering::Relaxed) {
-        let decision = {
+    let mut shutdown_reason = "signal";
+    let mut last_retention = Instant::now();
+    let loop_result: Result<()> = (|| {
+        while !terminate.load(Ordering::Relaxed) {
+            if last_retention.elapsed() >= Duration::from_secs(6 * 60 * 60) {
+                last_retention = Instant::now();
+                trigger_retention(paths);
+            }
             let control_decision = control.drain(&control_server)?;
             if control_decision == ServerDecision::ShutdownNow {
-                control_decision
-            } else {
-                let now = Instant::now();
-                let deadline = now + Duration::from_secs(2);
-                let expiry_decision = ControlServer::expire_shared_until(
-                    &control_server,
-                    now,
-                    deadline,
-                    &Instant::now,
-                )?;
-                if expiry_decision == ServerDecision::ShutdownNow {
-                    expiry_decision
-                } else {
-                    let mut control_server = control_server
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    watchdog.tick(control_server.leases_mut(), now)?
-                }
+                shutdown_reason = "control_shutdown_now";
+                return Ok(());
             }
-        };
-        if decision == ServerDecision::ShutdownNow {
-            break;
+            let now = Instant::now();
+            let deadline = now + Duration::from_secs(2);
+            let expiry_decision =
+                ControlServer::expire_shared_until(&control_server, now, deadline, &Instant::now)?;
+            if expiry_decision == ServerDecision::ShutdownNow {
+                shutdown_reason = "lease_expired";
+                return Ok(());
+            }
+            let watchdog_decision = {
+                let mut locked = control_server
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let decision = watchdog.tick(locked.leases_mut(), now)?;
+                (decision, locked.leases_mut().is_empty())
+            };
+            if watchdog_decision.0 == ServerDecision::ShutdownNow {
+                shutdown_reason = if watchdog_decision.1 && watchdog.initial_deadline_passed(now) {
+                    "watchdog_timeout"
+                } else {
+                    "lease_expired"
+                };
+                return Ok(());
+            }
+            std::thread::park_timeout(POLL_INTERVAL);
         }
-        std::thread::park_timeout(POLL_INTERVAL);
+        Ok(())
+    })();
+    if loop_result.is_err() {
+        shutdown_reason = "io_error";
     }
+    crate::logging::log(format!(
+        "shared-server shutting down reason={shutdown_reason}"
+    ));
+    append_log(
+        paths,
+        &format!("server generation {generation} stopped reason={shutdown_reason}"),
+    );
+    crate::logging::set_on_session_change(None);
+    crate::logging::index::remove_active_pointer(&crate::logging::index::server_active_log_path(
+        paths,
+    ));
     http_workers.finish_process_exit();
-    append_log(paths, &format!("server generation {generation} stopped"));
-    Ok(())
+    loop_result
+}
+
+fn publish_active_log_pointer(paths: &ServerPaths, generation: ServerGeneration) {
+    let pointer_path = crate::logging::index::server_active_log_path(paths);
+    let write_pointer = move |files: &[crate::logging::SessionLogFile]| {
+        let Some(current) = files.iter().find(|file| file.is_current) else {
+            return;
+        };
+        let pointer = crate::logging::index::ActiveSessionPointer {
+            pid: std::process::id(),
+            generation: Some(generation.to_string()),
+            started_at: current.started_at,
+            current_path: current.path.clone(),
+            files: files.to_vec(),
+        };
+        if let Err(error) = crate::logging::index::write_active_pointer(&pointer_path, &pointer) {
+            crate::logging::log(format!(
+                "shared-server active-log publish failed kind={:?}",
+                error.kind()
+            ));
+        }
+    };
+    write_pointer(&crate::logging::session_files());
+    crate::logging::set_on_session_change(Some(std::sync::Arc::new(write_pointer)));
+}
+
+fn trigger_retention(paths: &ServerPaths) {
+    let protected = crate::logging::path().into_iter().collect();
+    crate::logging::retention::spawn_background_cleanup_if_due(
+        crate::logging::default_logs_dir(),
+        Some(paths.log()),
+        protected,
+    );
 }
 
 fn wait_at_test_startup_gate() -> Result<()> {

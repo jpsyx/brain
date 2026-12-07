@@ -229,7 +229,16 @@ impl Db {
     /// Release locks held by dead brain shells so their sessions become
     /// resumable again. Best-effort; called on startup before `pick_resume`.
     pub fn reap_dead_locks(&self) -> Result<()> {
-        self.reap_dead_locks_after_sample(|| {})
+        match self.reap_dead_locks_after_sample(|| {}) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "state reap dead locks failed detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                Err(error)
+            }
+        }
     }
 
     #[cfg(test)]
@@ -268,6 +277,7 @@ impl Db {
         if dead.is_empty() {
             return Ok(());
         }
+        crate::logging::log(format!("state reap dead locks count={}", dead.len()));
         after_sample();
         let transaction = rusqlite::Transaction::new_unchecked(
             &self.conn,

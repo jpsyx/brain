@@ -53,6 +53,29 @@ pub fn route(method: &str, path: &str) -> Route {
     }
 }
 
+/// Structural class of a request target for logs. Never echoes an ingress,
+/// capability, or query value.
+#[must_use]
+pub fn route_class(method: &str, path: &str) -> &'static str {
+    match route(method, path) {
+        Route::HabitsPage { .. } => "habits-page",
+        Route::HabitsDone { .. } => "habits-done",
+        Route::SkillSessionDone { .. } => "session-done",
+        Route::Sms => "sms",
+        Route::Email => "email",
+        Route::NotFound => {
+            let path = path.split('?').next().unwrap_or(path);
+            if path.starts_with("/local/") {
+                "local-unknown"
+            } else if path == "/sms" || path == "/email" {
+                "provider-wrong-method"
+            } else {
+                "unknown"
+            }
+        }
+    }
+}
+
 fn local_route(method: &str, path: &str) -> Option<Route> {
     let components = path.split('/').collect::<Vec<_>>();
     let [

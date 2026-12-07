@@ -75,21 +75,26 @@ impl SessionStore for Db {
         session: &AgentSession,
         scope: &SessionScope,
     ) -> Option<CompletionStatus> {
-        self.conn
-            .query_row(
-                "SELECT completion_status FROM brain_sessions
+        let result = self.conn.query_row(
+            "SELECT completion_status FROM brain_sessions
                  WHERE agent_kind = ?1 AND agent_session_id = ?2
                    AND workspace_id = ?3 AND actor_id = ?4 AND channel = ?5",
-                rusqlite::params![
-                    scope.agent_kind().as_str(),
-                    session.as_str(),
-                    scope.workspace_id().to_string(),
-                    scope.actor().user_id().as_str(),
-                    scope.actor().channel().as_str(),
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|status| CompletionStatus::parse(&status))
+            rusqlite::params![
+                scope.agent_kind().as_str(),
+                session.as_str(),
+                scope.workspace_id().to_string(),
+                scope.actor().user_id().as_str(),
+                scope.actor().channel().as_str(),
+            ],
+            |row| row.get::<_, String>(0),
+        );
+        match result {
+            Ok(status) => CompletionStatus::parse(&status),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => {
+                crate::logging::log(format!("state completion status failed detail={error}"));
+                None
+            }
+        }
     }
 }

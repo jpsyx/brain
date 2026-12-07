@@ -4,7 +4,12 @@ use crate::tui::App;
 
 impl App {
     pub(super) fn cleanup_receiver_instance_files(&self, instance: &str) {
-        let _ = self.cleanup_receiver_instance_files_checked(instance);
+        if let Err(error) = self.cleanup_receiver_instance_files_checked(instance) {
+            crate::logging::log(format!(
+                "receiver instance file cleanup failed kind={:?}",
+                error.kind()
+            ));
+        }
     }
 
     pub(super) fn cleanup_receiver_instance_files_checked(

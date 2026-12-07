@@ -72,6 +72,7 @@ impl ControlServer {
             .generation()
             .is_some_and(|generation| generation != self.generation)
         {
+            crate::logging::log("shared-server control rejected reason=stale-generation");
             return ControlResponse::StaleGeneration;
         }
 
@@ -93,9 +94,15 @@ impl ControlServer {
                 live_leases: status.live_leases,
                 receiver_enabled: status.receiver_enabled,
             },
-            Err(error) => ControlResponse::Rejected {
-                message: error.to_string(),
-            },
+            Err(error) => {
+                crate::logging::log(format!(
+                    "shared-server control rejected reason=error detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                ControlResponse::Rejected {
+                    message: error.to_string(),
+                }
+            }
         }
     }
 
@@ -116,9 +123,16 @@ impl ControlServer {
             ControlRequest::Register(registration) => {
                 let lease = self.validate_registration(&registration, now, deadline)?;
                 let decision = self.leases.apply(LeaseAction::Register { lease, now })?;
+                crate::logging::log(format!(
+                    "shared-server control op=register leases={}",
+                    self.leases.live_tui_count_at(now)
+                ));
                 ControlOutcome::Decision(decision)
             }
             ControlRequest::BackgroundStart(_) => {
+                crate::logging::log(
+                    "shared-server control op=background-start rejected reason=wrong-path",
+                );
                 anyhow::bail!("background server startup must use the shared control path")
             }
             ControlRequest::Heartbeat { lease_id, .. } => {
@@ -150,17 +164,27 @@ impl ControlServer {
                     receiver_enabled,
                     now,
                 )?;
+                crate::logging::log(format!(
+                    "shared-server control op=refresh-enabled enabled={receiver_enabled}"
+                ));
                 ControlOutcome::Decision(ServerDecision::KeepRunning)
             }
             ControlRequest::Unregister { lease_id, .. } => {
                 for admission in self.admissions_for_lease(lease_id) {
                     if !admission.revoke_or_wait_until(deadline, &Instant::now) {
+                        crate::logging::log(
+                            "shared-server control op=unregister rejected reason=deadline",
+                        );
                         anyhow::bail!("shared-server control request deadline elapsed");
                     }
                 }
                 let decision = self
                     .leases
                     .apply(LeaseAction::Unregister { lease_id, now })?;
+                crate::logging::log(format!(
+                    "shared-server control op=unregister leases={}",
+                    self.leases.live_tui_count_at(now)
+                ));
                 ControlOutcome::Decision(decision)
             }
             ControlRequest::WorkspaceIngress { workspace_id, .. } => {

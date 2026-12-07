@@ -52,6 +52,36 @@ import sys
 import time
 
 
+
+def _hook_log(event: str, reason: str) -> None:
+    """Best-effort content-free daily hook log. Never raises, never prints."""
+    try:
+        import datetime
+        import fcntl
+
+        logs_dir = os.path.join(os.path.expanduser("~"), ".cache", "brain", "logs")
+        os.makedirs(logs_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(logs_dir, 0o700)
+        except OSError:
+            pass
+        raw = (os.environ.get("BRAIN_WORKSPACE") or "global").lower()
+        slug = "".join(c if c.isascii() and (c.islower() or c.isdigit()) else "-" for c in raw)
+        slug = "-".join(part for part in slug.split("-") if part)[:48] or "global"
+        date = datetime.date.today().isoformat()
+        log_path = os.path.join(logs_dir, f"{date}T00-00-00__hook__{slug}__daily.log")
+        descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+            kind = os.environ.get("BRAIN_AGENT_KIND") or "unknown"
+            line = f"{stamp} hook event={event} reason={reason} frontend={kind}\n"
+            os.write(descriptor, line.encode())
+        finally:
+            os.close(descriptor)
+    except Exception:
+        pass
+
 def main() -> None:
     required = (
         "BRAIN_WORKSPACE_ID",
@@ -65,20 +95,24 @@ def main() -> None:
     )
     launch = {name: os.environ.get(name) for name in required}
     if not all(launch.values()):
+        _hook_log("session-start", "missing-env")
         return
     db_path = launch["BRAIN_STATE_DB"]
     instance = launch["BRAIN_INSTANCE_ID"]
 
     try:
         data = json.load(sys.stdin)
-    except Exception:
+    except Exception as error:
+        _hook_log("session-start", f"bad-stdin-{type(error).__name__}")
         return
     if data.get("parent_session_id") or data.get("parentID") or data.get("parent_id"):
+        _hook_log("session-start", "parent-ignored")
         return
     session_id = data.get("session_id")
     if not session_id and launch["BRAIN_AGENT_KIND"] == "codex":
         session_id = data.get("thread_id")
     if not session_id:
+        _hook_log("session-start", "no-session")
         return
     source = data.get("source")
     # A fork branches into a *new* conversation rather than continuing this
@@ -86,6 +120,7 @@ def main() -> None:
     # environment, so without this the fork would take over the lineage's
     # registration and free the panel's own row.
     if source == "fork":
+        _hook_log("session-start", "fork-ignored")
         return
 
     pid_raw = os.environ.get("BRAIN_PID", "")
@@ -94,7 +129,8 @@ def main() -> None:
 
     try:
         conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
-    except Exception:
+    except Exception as error:
+        _hook_log("session-start", f"db-connect-{type(error).__name__}")
         return
     try:
         conn.execute("PRAGMA busy_timeout = 5000;")
@@ -140,6 +176,7 @@ def main() -> None:
                 (*scope, instance),
             ).fetchone()
             if not lineage:
+                _hook_log("session-start", "no-lineage")
                 conn.rollback()
                 return
             target = conn.execute(
@@ -151,6 +188,7 @@ def main() -> None:
                 (scope[0], session_id, scope[1], scope[2], scope[3]),
             ).fetchone()
             if target and target[0] != instance and target[1] is not None:
+                _hook_log("session-start", "target-conflict")
                 conn.rollback()
                 return
 
@@ -219,7 +257,9 @@ def main() -> None:
             ),
         )
         conn.commit()
-    except Exception:
+        _hook_log("session-start", "recorded")
+    except Exception as error:
+        _hook_log("session-start", f"error-{type(error).__name__}")
         try:
             if conn.in_transaction:
                 conn.rollback()

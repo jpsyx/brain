@@ -79,12 +79,19 @@ impl Db {
             }
         }
         transaction.commit()?;
+        let repaired = structurally_invalid
+            .saturating_add(invalid)
+            .saturating_add(terminalized)
+            .saturating_add(expired.len());
+        if repaired > 0 {
+            crate::logging::log(format!(
+                "receiver delivery reconcile repaired={repaired} malformed={structurally_invalid} invalid={invalid} terminalized={terminalized} expired={}",
+                expired.len()
+            ));
+        }
         for event in lifecycle {
             event.log(self);
         }
-        Ok(structurally_invalid
-            .saturating_add(invalid)
-            .saturating_add(terminalized)
-            .saturating_add(expired.len()))
+        Ok(repaired)
     }
 }

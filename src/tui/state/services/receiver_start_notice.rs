@@ -16,7 +16,10 @@ impl AppServices {
                     crate::logging::log("receiver start notice was not acknowledged");
                 }
             }
-            ReceiverDeliveryExecutionPoll::Disconnected => self.receiver_start_active = false,
+            ReceiverDeliveryExecutionPoll::Disconnected => {
+                crate::logging::log("receiver start notice worker disconnected");
+                self.receiver_start_active = false;
+            }
             ReceiverDeliveryExecutionPoll::Pending => {}
         }
         if self.receiver_start_active {
@@ -34,11 +37,15 @@ impl AppServices {
             .receiver_start_execution
             .reserve(command.clone(), notice.clone())
         else {
+            crate::logging::log("receiver start notice reserve failed");
             return false;
         };
         match self.db.consume_receiver_start_notice(&notice) {
             Ok(true) => {}
-            Ok(false) => return false,
+            Ok(false) => {
+                crate::logging::log("receiver start notice already consumed");
+                return false;
+            }
             Err(error) => {
                 crate::logging::log(format!("receiver start notice claim failed: {error:#}"));
                 return false;

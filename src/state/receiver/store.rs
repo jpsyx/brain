@@ -12,6 +12,7 @@ mod claim;
 mod completion;
 mod control;
 mod delivery;
+pub(super) mod diag;
 mod load;
 mod observation;
 mod reconciliation;

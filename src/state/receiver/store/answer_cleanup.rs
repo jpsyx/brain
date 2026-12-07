@@ -3,7 +3,7 @@ use rusqlite::OptionalExtension as _;
 
 use crate::state::{Db, ReceiverAnswerCleanup, ReceiverJobId};
 
-use super::to_i64;
+use super::{diag, to_i64};
 
 mod ordering;
 
@@ -136,9 +136,11 @@ impl Db {
         )?;
         let stored = load_cleanup_identity(&transaction, &self.workspace_id, cleanup)?;
         let Some(stored) = stored else {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         };
         if !controller_handoff_is_eligible(&transaction, &self.workspace_id, cleanup)? {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         }
         if stored.session_released {
@@ -178,6 +180,7 @@ impl Db {
             |row| row.get(0),
         )?;
         if !proof {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         }
         transaction.execute(
@@ -221,6 +224,7 @@ impl Db {
             ],
         )?;
         if registration_changed != 1 {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         }
         let cleanup_changed = transaction.execute(
@@ -237,6 +241,7 @@ impl Db {
             ],
         )?;
         if cleanup_changed != 1 {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         }
         transaction.commit()?;
@@ -254,6 +259,7 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         if !controller_handoff_is_eligible(&transaction, &self.workspace_id, cleanup)? {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         }
         let changed = transaction.execute(
@@ -280,6 +286,7 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         if !controller_handoff_is_eligible(&transaction, &self.workspace_id, cleanup)? {
+            diag::log_rejected("answer-cleanup", "guard");
             return Ok(false);
         }
         let changed = transaction.execute(

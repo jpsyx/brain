@@ -250,6 +250,7 @@ pub(super) fn authenticate(
         Channel::Email,
         pending_email.webhook_id(),
     ) {
+        crate::logging::log("receiver event ignored source=discarded-unavailable channel=email");
         return Err(ProviderError::IgnoredEvent);
     }
     request

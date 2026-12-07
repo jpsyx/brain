@@ -105,19 +105,23 @@ fn verify_payload(
             "Resend security is not configured",
         ));
     }
-    let authenticated = crate::server::security::verify_resend(
+    if let Err(failure) = crate::server::security::verify_resend_detailed(
         &config.resend_signing_secret,
         headers.webhook_id,
         headers.timestamp,
         body,
         headers.signature,
-    );
-    if !authenticated {
+    ) {
+        crate::logging::log(format!(
+            "receiver signature rejected channel=email reason={}",
+            failure.as_str()
+        ));
         return Err(ProviderError::InvalidSignature("invalid Resend signature"));
     }
     let webhook: ResendWebhook = serde_json::from_slice(body)
         .map_err(|_| ProviderError::InvalidRequest("invalid Resend webhook JSON"))?;
     if webhook.event_type != "email.received" {
+        crate::logging::log("receiver event ignored source=non-received-event channel=email");
         return Err(ProviderError::IgnoredEvent);
     }
     if webhook.data.from.trim().is_empty() {

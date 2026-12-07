@@ -46,17 +46,22 @@ impl<'app> ReceiverLaunchEffects<'app> {
         receiver.run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Spawn);
         if let Err(error) = launch {
             crate::logging::log(format!("receiver process spawn failed: {error}"));
-            let _ = cleanup_receiver_launch(Some(registration), &mut controller);
-            let _ = super::ownership::retry_receiver_owner_now(
+            if let Err(error) = cleanup_receiver_launch(Some(registration), &mut controller) {
+                super::diag::failed("launch-effects-cleanup", error.as_ref());
+            }
+            if let Err(error) = super::ownership::retry_receiver_owner_now(
                 services,
                 &claimed.claim,
                 ReceiverLaunchFailure::Spawn,
-            );
+            ) {
+                super::diag::failed("launch-effects-retry", error.as_ref());
+            }
             return;
         }
         let owner = match super::ownership::authorize_receiver_owner_now(services, &claimed.claim) {
             Ok(Some(owner)) => owner,
             Ok(None) => {
+                super::diag::note("launch-effects", "post-spawn-owner-lost");
                 preserve_successful_spawn(registration, &mut controller);
                 return;
             }
@@ -83,6 +88,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
         ) {
             Ok(true) => {}
             Ok(false) => {
+                super::diag::note("launch-effects", "launch-commit-miss");
                 preserve_successful_spawn(registration, &mut controller);
                 return;
             }
@@ -121,7 +127,10 @@ impl<'app> ReceiverLaunchEffects<'app> {
         match super::ownership::authorize_receiver_owner_now(services, &claimed.claim) {
             Ok(Some(_)) => {}
             Ok(None) => {
-                let _ = brain.remove_receiver_run(tab_id);
+                super::diag::note("launch-effects", "post-allocation-owner-lost");
+                if brain.remove_receiver_run(tab_id).is_none() {
+                    super::diag::note("launch-effects", "remove-tab-miss");
+                }
                 let _ = registration.commit();
                 return;
             }
@@ -150,6 +159,9 @@ fn preserve_successful_spawn(
     registration: ReceiverSessionRegistration<'_, AppServices>,
     controller: &mut AgentController,
 ) {
+    super::diag::note("launch-effects", "preserve-spawn-shutdown");
     let _ = registration.commit();
-    let _ = controller.shutdown();
+    if let Err(error) = controller.shutdown() {
+        super::diag::failed("launch-effects-shutdown", &error);
+    }
 }

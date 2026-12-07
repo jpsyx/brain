@@ -171,6 +171,11 @@ fn stage_attachments_with(
         match refresh(cancellation) {
             Ok(attachments) => attachments,
             Err(error) => {
+                crate::logging::log(format!(
+                    "receiver attachment refresh failed count={} detail={}",
+                    message.attachments.len(),
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 return Ok(StagedAttachmentBatch::new(
                     directory.to_owned(),
                     message
@@ -211,6 +216,10 @@ fn stage_attachments_with(
                 },
                 Err(error) => {
                     let _ = std::fs::remove_file(&partial);
+                    crate::logging::log(format!(
+                        "receiver attachment download failed index={index} detail={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     StagedAttachment {
                         source: attachment.url.clone(),
                         path: None,

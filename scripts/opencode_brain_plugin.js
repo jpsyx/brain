@@ -3,6 +3,27 @@
 // Frontend event and SDK details stay here. Brain's existing Python hooks own
 // session rotation, attribution, deduplication, and response publication.
 
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const hookLog = (event, reason) => {
+  try {
+    const logsDir = path.join(os.homedir(), ".cache", "brain", "logs");
+    fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(logsDir, 0o700); } catch {}
+    const raw = (process.env.BRAIN_WORKSPACE || "global").toLowerCase();
+    const slug = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "global";
+  const now = new Date();
+    const date = now.toISOString().slice(0, 10);
+    const file = path.join(logsDir, `${date}T00-00-00__hook__${slug}__daily.log`);
+    const kind = process.env.BRAIN_AGENT_KIND || "unknown";
+    fs.appendFileSync(file, `${now.toISOString()} hook event=${event} reason=${reason} frontend=${kind}\n`, { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch {}
+  } catch {}
+};
+
 const RUNTIME_ENVIRONMENT = [
   "PATH",
   "HOME",
@@ -96,6 +117,7 @@ const responseData = (response) =>
   response && Object.prototype.hasOwnProperty.call(response, "data") ? response.data : response;
 
 const logFailure = async (client, operation) => {
+  hookLog("opencode", operation);
   try {
     await client.app.log({
       body: {
@@ -111,11 +133,16 @@ const logFailure = async (client, operation) => {
 };
 
 const invokeHook = async (client, operation, hook, payload) => {
-  if (!hook) return false;
+  if (!hook) {
+    hookLog("opencode", "missing-hook-path");
+    return false;
+  }
   try {
     await runHook(hook, payload);
+    hookLog("opencode", `${operation}-ok`);
     return true;
-  } catch {
+  } catch (error) {
+    hookLog("opencode", `${operation}-${error?.constructor?.name ?? "Error"}`);
     await logFailure(client, operation);
     return false;
   }

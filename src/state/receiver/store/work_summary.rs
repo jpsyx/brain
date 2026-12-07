@@ -55,7 +55,13 @@ impl Db {
         &self,
         event: impl FnOnce(Option<ReceiverWorkSummary>) -> crate::logging::ReceiverLifecycleEvent,
     ) {
-        let summary = self.receiver_work_summary().ok();
+        let summary = match self.receiver_work_summary() {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                super::diag::log_failed("work-summary", &error);
+                None
+            }
+        };
         crate::logging::log_receiver_lifecycle(event(summary));
     }
 }

@@ -22,11 +22,13 @@ enum RecoveryOwnerDecision {
 impl App {
     pub(super) fn launch_claimed_receiver_recovery(&mut self, claimed: ClaimedReceiverRun) {
         let Some(binding) = claimed.claim.conversation().binding() else {
+            super::diag::note("recovery-launch", "no-binding");
             self.fail_receiver_recovery_resume(&claimed.claim);
             return;
         };
         let kind = binding.frontend();
         let Ok(session) = AgentSession::new(binding.native_session_id()) else {
+            super::diag::note("recovery-launch", "invalid-binding");
             self.fail_receiver_recovery_resume(&claimed.claim);
             return;
         };
@@ -135,6 +137,7 @@ impl App {
         match validation {
             Ok(true) => {}
             Ok(false) => {
+                super::diag::note("recovery-launch", "resume-candidate-missing");
                 pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                     &mut self.receiver,
                     &self.services,
@@ -145,8 +148,10 @@ impl App {
                 );
                 return;
             }
-            Err(_) => {
-                crate::logging::log("receiver recovery failed boundary=resume-validation");
+            Err(error) => {
+                crate::logging::log(format!(
+                    "receiver recovery failed boundary=resume-validation detail={error}"
+                ));
                 pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                     &mut self.receiver,
                     &self.services,
@@ -207,6 +212,7 @@ impl App {
                     return;
                 }
                 (RecoveryOwnerDecision::Current(_), Ok(None)) => {
+                    super::diag::note("recovery-launch", "registration-miss");
                     pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                         &mut self.receiver,
                         &self.services,
@@ -217,8 +223,11 @@ impl App {
                     );
                     return;
                 }
-                (RecoveryOwnerDecision::Current(_), Err(_)) => {
-                    crate::logging::log("receiver recovery failed boundary=session-registration");
+                (RecoveryOwnerDecision::Current(_), Err(error)) => {
+                    crate::logging::log(format!(
+                        "receiver recovery failed boundary=session-registration detail={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                         &mut self.receiver,
                         &self.services,
@@ -293,6 +302,7 @@ impl App {
             ) {
                 Ok(true) => {}
                 Ok(false) => {
+                    super::diag::note("recovery-launch", "prepare-miss");
                     let attribution = registration.commit();
                     pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                         &mut self.receiver,
@@ -304,10 +314,11 @@ impl App {
                     );
                     return;
                 }
-                Err(_) => {
-                    crate::logging::log(
-                        "receiver recovery failed boundary=launch-preparation-store",
-                    );
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "receiver recovery failed boundary=launch-preparation-store detail={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     let attribution = registration.commit();
                     pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                         &mut self.receiver,
@@ -357,8 +368,11 @@ impl App {
         match self.authorize_receiver_owner_now(&claimed.claim) {
             Ok(Some(owner)) => RecoveryOwnerDecision::Current(owner),
             Ok(None) => RecoveryOwnerDecision::Lost,
-            Err(_) => {
-                crate::logging::log("receiver recovery deferred boundary=owner-store");
+            Err(error) => {
+                crate::logging::log(format!(
+                    "receiver recovery deferred boundary=owner-store detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 RecoveryOwnerDecision::StoreUnavailable
             }
         }

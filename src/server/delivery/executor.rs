@@ -69,6 +69,7 @@ where
                         break;
                     }
                 }
+                crate::logging::log("receiver delivery executor worker exited");
             })?;
         Ok(Self {
             sender: Some(sender),
@@ -89,14 +90,19 @@ where
             operation: Box::new(operation),
         };
         let Some(sender) = &self.sender else {
+            crate::logging::log("receiver delivery reserve failed reason=disconnected");
             return Err(DeliveryExecutorFull(work.input));
         };
         match sender.try_send(work) {
             Ok(()) => Ok(DeliveryExecutorPermit { start: Some(start) }),
-            Err(
-                std::sync::mpsc::TrySendError::Full(work)
-                | std::sync::mpsc::TrySendError::Disconnected(work),
-            ) => Err(DeliveryExecutorFull(work.input)),
+            Err(std::sync::mpsc::TrySendError::Full(work)) => {
+                crate::logging::log("receiver delivery reserve failed reason=full");
+                Err(DeliveryExecutorFull(work.input))
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(work)) => {
+                crate::logging::log("receiver delivery reserve failed reason=disconnected");
+                Err(DeliveryExecutorFull(work.input))
+            }
         }
     }
 

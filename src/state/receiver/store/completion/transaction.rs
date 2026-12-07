@@ -89,6 +89,7 @@ pub(super) fn complete(
         )
         .optional()?;
     let Some(stored) = stored else {
+        super::super::diag::log_rejected("complete", "scope-mismatch");
         return Ok(None);
     };
     validate_inbound_scope(&stored.inbound, request)?;
@@ -119,6 +120,7 @@ pub(super) fn complete(
         u64::try_from(merged.completed)
             .map_err(|_| anyhow::anyhow!("receiver completion time is negative"))?,
     )? {
+        super::super::diag::log_rejected("complete", "binding-miss");
         return Ok(None);
     }
     let conversation_changed = transaction.execute(
@@ -141,6 +143,7 @@ pub(super) fn complete(
         ],
     )?;
     if conversation_changed != 1 {
+        super::super::diag::log_rejected("complete", "conversation-miss");
         return Ok(None);
     }
     let delivery_id = ReceiverDeliveryId::new();
@@ -220,13 +223,28 @@ pub(super) fn complete(
         ],
     )?;
     if changed != 1 {
+        super::super::diag::log_rejected("complete", "job-miss");
         return Ok(None);
     }
     transaction.commit()?;
-    db.log_receiver_summary(|summary| {
-        crate::logging::ReceiverLifecycleEvent::answer_ready(
-            summary.map(crate::state::ReceiverWorkSummary::cleanup_gated_responses),
-        )
-    });
+    if prepared.job_state() == "failed" {
+        let reason = match prepared.error_category() {
+            Some("authorization") => crate::logging::ReceiverLifecycleReason::Authorization,
+            _ => crate::logging::ReceiverLifecycleReason::InvalidRequest,
+        };
+        db.log_receiver_summary(|summary| {
+            crate::logging::ReceiverLifecycleEvent::terminal(
+                crate::logging::ReceiverLifecyclePhase::Failed,
+                summary.map(crate::state::ReceiverWorkSummary::agent_queue_depth),
+                reason,
+            )
+        });
+    } else {
+        db.log_receiver_summary(|summary| {
+            crate::logging::ReceiverLifecycleEvent::answer_ready(
+                summary.map(crate::state::ReceiverWorkSummary::cleanup_gated_responses),
+            )
+        });
+    }
     Ok(Some(ReceiverCompletionOutcome::recorded(delivery_id)))
 }
