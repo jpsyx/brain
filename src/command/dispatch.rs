@@ -89,7 +89,11 @@ pub fn run(
         return super::server::killall();
     }
     if let Some(Cmd::Logs(args)) = &cli.command {
-        return super::logs::run(args);
+        if args.is_data_stdout_action() {
+            crate::logging::set_stdout_enabled(false);
+        }
+        crate::logging::log("dispatch logs");
+        return super::logs::run(args, cli.workspace_selector.as_deref());
     }
     let context = ready_context(capability)?;
     if let Some(Cmd::Config(args)) = &cli.command {
