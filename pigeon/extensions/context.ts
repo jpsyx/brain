@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { defaultRootResolver, rootedRunnerFactory } from "../src/brain/root.ts";
 import { createBrainRunner } from "../src/brain/runBrain.ts";
 import type { BrainRunner } from "../src/brain/runBrain.ts";
 import { loadStats } from "../src/brain/stats.ts";
@@ -41,9 +42,12 @@ export function createContextExtension(deps: ContextDeps) {
 }
 
 export default createContextExtension({
-  createRunner: (cwd) => {
-    return createBrainRunner({ cwd });
-  },
+  createRunner: rootedRunnerFactory({
+    resolveRoot: defaultRootResolver,
+    create: (root) => {
+      return createBrainRunner({ cwd: root });
+    },
+  }),
   now: () => {
     return new Date();
   },

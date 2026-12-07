@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createRootResolver } from "../src/brain/root.ts";
 import type { BrainRunner } from "../src/brain/runBrain.ts";
 import { createFakePi } from "../src/testing/fakePi.ts";
 import { createNotesExtension } from "./notes.ts";
@@ -62,6 +63,33 @@ describe("the notes extension", () => {
       { cwd: join(root, "areas") },
     );
     expect(readFileSync(join(root, "areas/log.md"), "utf8")).toBe("first\nsecond\n");
+    expect(result?.content[0]?.text).toBe("Appended 1 line to areas/log.md");
+  });
+
+  it("resolves a workspace-relative path against the root brain reports when started in a subfolder", async () => {
+    const pi = createFakePi();
+    const resolveRoot = createRootResolver({
+      env: {},
+      askBrain: (cwd) => {
+        return cwd.startsWith(root) ? root : undefined;
+      },
+    });
+    createNotesExtension({
+      createRunner: () => {
+        return async () => {
+          return { stdout: "", stderr: "", code: 0 };
+        };
+      },
+      resolveRoot,
+    })(pi.api);
+    const result = await pi.tools[1]?.execute(
+      "c3",
+      { path: "areas/log.md", text: "third" },
+      undefined,
+      undefined,
+      { cwd: join(root, "areas") },
+    );
+    expect(readFileSync(join(root, "areas/log.md"), "utf8")).toBe("first\nthird\n");
     expect(result?.content[0]?.text).toBe("Appended 1 line to areas/log.md");
   });
 });

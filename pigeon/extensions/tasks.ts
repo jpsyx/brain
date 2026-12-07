@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { defaultRootResolver, rootedRunnerFactory } from "../src/brain/root.ts";
 import { createBrainRunner } from "../src/brain/runBrain.ts";
 import type { BrainRunner } from "../src/brain/runBrain.ts";
 import { TOOL_NAMES } from "../src/tools/names.ts";
@@ -99,7 +100,10 @@ export function createTasksExtension(deps: TasksDeps) {
 }
 
 export default createTasksExtension({
-  createRunner: (cwd) => {
-    return createBrainRunner({ cwd });
-  },
+  createRunner: rootedRunnerFactory({
+    resolveRoot: defaultRootResolver,
+    create: (root) => {
+      return createBrainRunner({ cwd: root });
+    },
+  }),
 });

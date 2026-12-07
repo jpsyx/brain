@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createRootResolver } from "../src/brain/root.ts";
 import { createFakePi } from "../src/testing/fakePi.ts";
 import { createGuardExtension } from "./guard.ts";
 
@@ -128,5 +129,33 @@ describe("the guard extension", () => {
       cwd: "/workspace",
     });
     expect(result).toMatchObject({ block: true });
+  });
+});
+
+describe("the guard extension started inside a workspace subfolder", () => {
+  const pi = createFakePi();
+  const resolveRoot = createRootResolver({
+    env: {},
+    askBrain: (cwd) => {
+      return cwd.startsWith("/workspace") ? "/workspace" : undefined;
+    },
+  });
+  createGuardExtension({ resolveRoot })(pi.api);
+
+  it("blocks a path that climbs back to the task file", async () => {
+    const [result] = await pi.emit(
+      "tool_call",
+      call("edit", { path: "../tasks/tasks.csv", edits: [] }),
+      { cwd: "/workspace/areas" },
+    );
+    expect(result).toMatchObject({ block: true });
+  });
+
+  it("still lets an ordinary note in the subfolder through", async () => {
+    expect(
+      await pi.emit("tool_call", call("edit", { path: "home/car.md", edits: [] }), {
+        cwd: "/workspace/areas",
+      }),
+    ).toEqual([undefined]);
   });
 });

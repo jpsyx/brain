@@ -1,6 +1,6 @@
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { resolveWorkspaceRoot } from "../src/brain/root.ts";
+import { defaultRootResolver, rootedRunnerFactory } from "../src/brain/root.ts";
 import { createBrainRunner } from "../src/brain/runBrain.ts";
 import type { BrainRunner } from "../src/brain/runBrain.ts";
 import { TOOL_NAMES } from "../src/tools/names.ts";
@@ -58,10 +58,11 @@ export function createNotesExtension(deps: NotesDeps) {
 }
 
 export default createNotesExtension({
-  createRunner: (cwd) => {
-    return createBrainRunner({ cwd });
-  },
-  resolveRoot: (cwd) => {
-    return resolveWorkspaceRoot({ env: process.env, cwd });
-  },
+  createRunner: rootedRunnerFactory({
+    resolveRoot: defaultRootResolver,
+    create: (root) => {
+      return createBrainRunner({ cwd: root });
+    },
+  }),
+  resolveRoot: defaultRootResolver,
 });

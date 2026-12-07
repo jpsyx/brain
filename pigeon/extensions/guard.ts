@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { resolveWorkspaceRoot } from "../src/brain/root.ts";
+import { defaultRootResolver } from "../src/brain/root.ts";
 import { findProtection } from "../src/guard/protectedPath.ts";
 
 /** What the guard needs from the outside world. */
@@ -102,7 +102,5 @@ export function createGuardExtension(deps: GuardDeps) {
 }
 
 export default createGuardExtension({
-  resolveRoot: (cwd) => {
-    return resolveWorkspaceRoot({ env: process.env, cwd });
-  },
+  resolveRoot: defaultRootResolver,
 });

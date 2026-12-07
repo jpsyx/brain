@@ -1,14 +1,97 @@
+import { execFileSync } from "node:child_process";
+import { isAbsolute } from "node:path";
+import type { BrainRunner } from "./runBrain.ts";
+
+/** Finds the workspace root that contains a directory, or says it cannot. */
+export type AskBrain = (cwd: string) => string | undefined;
+
 /**
- * The workspace root: the one brain launched Pigeon with, or the session's
- * directory when Pigeon was started by hand inside a workspace.
+ * Asks the real `brain` which workspace contains a directory, the same way
+ * every brain command run there decides, by running `brain env get root`.
  *
- * @param options The environment and the session directory.
+ * @param cwd The directory to ask from.
+ * @param options Another command, for tests.
+ * @returns The absolute root, or undefined when brain failed or printed anything else.
+ */
+export function askBrainForRoot(
+  cwd: string,
+  options: { command?: string; args?: readonly string[] } = {},
+): string | undefined {
+  try {
+    const out = execFileSync(options.command ?? "brain", [...(options.args ?? ["env", "get", "root"])], {
+      cwd,
+      env: { ...process.env, NO_COLOR: "1" },
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 10_000,
+      encoding: "utf8",
+    }).trim();
+    return out !== "" && isAbsolute(out) ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The workspace root: the one brain launched Pigeon with, else the one brain
+ * says contains the session directory (Pigeon may be started in a subfolder
+ * such as `areas/`), else the session directory itself.
+ *
+ * @param options The environment, the session directory, and how to ask brain.
  * @returns The root directory.
  */
 export function resolveWorkspaceRoot(options: {
   env: Readonly<Record<string, string | undefined>>;
   cwd: string;
+  askBrain?: AskBrain;
 }): string {
   const fromBrain = options.env["BRAIN_ROOT"];
-  return fromBrain !== undefined && fromBrain !== "" ? fromBrain : options.cwd;
+  if (fromBrain !== undefined && fromBrain !== "") {
+    return fromBrain;
+  }
+  return options.askBrain?.(options.cwd) ?? options.cwd;
+}
+
+/**
+ * A resolver that asks brain once per directory, so the tools, the guard and
+ * `note_append` all use one root for a session.
+ *
+ * @param options The environment and how to ask brain.
+ * @returns A function from session directory to root.
+ */
+export function createRootResolver(options: {
+  env: Readonly<Record<string, string | undefined>>;
+  askBrain: AskBrain;
+}): (cwd: string) => string {
+  const cache = new Map<string, string>();
+  return (cwd) => {
+    const known = cache.get(cwd);
+    if (known !== undefined) {
+      return known;
+    }
+    const root = resolveWorkspaceRoot({ ...options, cwd });
+    cache.set(cwd, root);
+    return root;
+  };
+}
+
+/** The resolver every extension uses: the real environment and the real brain. */
+export const defaultRootResolver: (cwd: string) => string = createRootResolver({
+  env: process.env,
+  askBrain: askBrainForRoot,
+});
+
+/**
+ * Makes runners that always run brain at the workspace root, whatever
+ * directory the session started in.
+ *
+ * @param options How to find the root and how to build a runner there.
+ * @returns A function from session directory to runner.
+ */
+export function rootedRunnerFactory(options: {
+  resolveRoot: (cwd: string) => string;
+  create: (root: string) => BrainRunner;
+}): (cwd: string) => BrainRunner {
+  return (cwd) => {
+    return options.create(options.resolveRoot(cwd));
+  };
 }
