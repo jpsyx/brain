@@ -1,19 +1,14 @@
 //! Thin process, control-socket, and client shells around lifecycle decisions.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::fs;
+use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{
-    ElectionGuard, ProcessRecord, ServerClient, ServerDecision, ServerGeneration, ServerPaths,
-    StartDecision, decide_start, pid_alive, watchdog::Watchdog,
+    ElectionGuard, ProcessRecord, ServerClient, ServerGeneration, ServerPaths, StartDecision,
+    decide_start, pid_alive,
 };
-use crate::server::control::{ControlListener, ControlServer};
 use crate::theme::Theme;
 use anyhow::{Context, Result};
 

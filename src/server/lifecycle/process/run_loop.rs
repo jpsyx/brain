@@ -1,7 +1,20 @@
 //! The shared server process loop: bind, publish, serve, and shut down.
 
+use std::io::{Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+
+use super::super::watchdog::Watchdog;
+use super::super::{ElectionGuard, ProcessRecord, ServerDecision, ServerGeneration, ServerPaths};
 use super::active_log::{append_log, publish_active_log_pointer, trigger_retention};
-use super::*;
+use super::{INITIAL_REGISTRATION_TIMEOUT, POLL_INTERVAL};
+use crate::server::control::{ControlListener, ControlServer};
 
 /// Run the token-guarded shared server process until final lease shutdown.
 ///

@@ -293,5 +293,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../coordinator_preparation_tests.rs"]
 mod preparation_tests;

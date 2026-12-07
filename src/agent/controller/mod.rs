@@ -157,7 +157,42 @@ impl AgentController {
         crate::logging::log(format!(
             "agent launch start frontend={frontend} plan={plan}"
         ));
-        let result = self.launch_inner(request);
+        let result = (|| -> Result<(), AgentError> {
+            if request.workspace().id() != self.workspace.id() || request.actor() != &self.actor {
+                return Err(AgentError::ContextMismatch);
+            }
+            if !request
+                .access_policy()
+                .matches_capability_context(self.workspace.id())
+            {
+                return Err(AgentError::ContextMismatch);
+            }
+            let prepared = request.prepare_instructions()?;
+            let request = &prepared;
+            self.frontend.ensure_available()?;
+            let spec = self.frontend.launch_spec(request)?;
+            if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
+                let error = AgentError::Frontend(
+                    "agent launch command exceeds the 96 KiB shell argument safety limit"
+                        .to_owned(),
+                );
+                return Err(match rollback_launch_logged(&*self.frontend, request) {
+                    Ok(()) => error,
+                    Err(rollback_error) => AgentError::Frontend(format!(
+                        "{error}; launch rollback failed: {rollback_error}"
+                    )),
+                });
+            }
+            if let Err(spawn_error) = self.transport.spawn(&spec) {
+                return Err(match rollback_launch_logged(&*self.frontend, request) {
+                    Ok(()) => spawn_error,
+                    Err(rollback_error) => AgentError::Frontend(format!(
+                        "{spawn_error}; launch rollback failed: {rollback_error}"
+                    )),
+                });
+            }
+            Ok(())
+        })();
         let elapsed_ms = started.elapsed().as_millis();
         match &result {
             Ok(()) => crate::logging::log(format!(
@@ -165,57 +200,6 @@ impl AgentController {
             )),
             Err(error) => crate::logging::log(format!(
                 "agent launch failed frontend={frontend} plan={plan} elapsed_ms={elapsed_ms} error={error}"
-            )),
-        }
-        result
-    }
-
-    fn launch_inner(&mut self, request: &LaunchRequest) -> Result<(), AgentError> {
-        if request.workspace().id() != self.workspace.id() || request.actor() != &self.actor {
-            return Err(AgentError::ContextMismatch);
-        }
-        if !request
-            .access_policy()
-            .matches_capability_context(self.workspace.id())
-        {
-            return Err(AgentError::ContextMismatch);
-        }
-        let prepared = request.prepare_instructions()?;
-        let request = &prepared;
-        self.frontend.ensure_available()?;
-        let spec = self.frontend.launch_spec(request)?;
-        if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
-            let error = AgentError::Frontend(
-                "agent launch command exceeds the 96 KiB shell argument safety limit".to_owned(),
-            );
-            return Err(match self.rollback_launch_logged(request) {
-                Ok(()) => error,
-                Err(rollback_error) => AgentError::Frontend(format!(
-                    "{error}; launch rollback failed: {rollback_error}"
-                )),
-            });
-        }
-        if let Err(spawn_error) = self.transport.spawn(&spec) {
-            return Err(match self.rollback_launch_logged(request) {
-                Ok(()) => spawn_error,
-                Err(rollback_error) => AgentError::Frontend(format!(
-                    "{spawn_error}; launch rollback failed: {rollback_error}"
-                )),
-            });
-        }
-        Ok(())
-    }
-
-    fn rollback_launch_logged(&self, request: &LaunchRequest) -> Result<(), AgentError> {
-        let result = self.frontend.rollback_launch(request);
-        match &result {
-            Ok(()) => crate::logging::log(format!(
-                "agent launch rollback ok frontend={}",
-                self.frontend.kind().as_str()
-            )),
-            Err(error) => crate::logging::log(format!(
-                "agent launch rollback failed frontend={} error={error}",
-                self.frontend.kind().as_str()
             )),
         }
         result
@@ -475,6 +459,24 @@ impl AgentController {
         self.frontend.ensure_available()?;
         Ok(self.transport.terminal_rows())
     }
+}
+
+fn rollback_launch_logged(
+    frontend: &dyn AgentFrontend,
+    request: &LaunchRequest,
+) -> Result<(), AgentError> {
+    let result = frontend.rollback_launch(request);
+    match &result {
+        Ok(()) => crate::logging::log(format!(
+            "agent launch rollback ok frontend={}",
+            frontend.kind().as_str()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "agent launch rollback failed frontend={} error={error}",
+            frontend.kind().as_str()
+        )),
+    }
+    result
 }
 
 #[cfg(test)]

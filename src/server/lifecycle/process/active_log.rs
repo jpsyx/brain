@@ -1,6 +1,9 @@
 //! The server's active-log pointer, retention trigger, and event log.
 
-use super::*;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+
+use super::super::{ServerGeneration, ServerPaths};
 
 pub(super) fn publish_active_log_pointer(paths: &ServerPaths, generation: ServerGeneration) {
     let pointer_path = crate::logging::index::server_active_log_path(paths);
