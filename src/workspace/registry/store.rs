@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::lock;
 use super::model::RawMachineRegistry;
 use super::{MachineRegistry, ReceiverAction, RegistryError, RegistryOperation, validate_registry};
+use crate::durable::SyncDurably as _;
 use crate::workspace::{WorkspaceId, WorkspaceName};
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -293,7 +294,7 @@ fn write_and_replace(
             &error,
         )
     })?;
-    file.sync_all().map_err(|error| {
+    file.sync_durably().map_err(|error| {
         io_error(
             RegistryOperation::SyncTemporary,
             temporary,
@@ -313,7 +314,7 @@ fn write_and_replace(
 
     let parent = parent_or_current_dir(destination);
     if let Ok(directory) = fs::File::open(parent) {
-        let _ = directory.sync_all();
+        let _ = directory.sync_durably();
     }
     Ok(())
 }

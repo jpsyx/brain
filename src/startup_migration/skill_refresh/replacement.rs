@@ -1,6 +1,7 @@
 //! Final executable handoff inside the existing refresh coordinator's ownership.
 use super::target::{Target, digest};
 use crate::cli::{RefreshPhase, RefreshWorkspaceSkillsArgs};
+use crate::durable::SyncDurably as _;
 use anyhow::{Result, ensure};
 use std::{fs, path::PathBuf};
 
@@ -70,7 +71,7 @@ impl Replacement {
         self.verify_before()?;
         let expected = digest(&target.path)?;
         fs::rename(&target.path, &self.path)?;
-        fs::File::open(self.path.parent().expect("absolute executable parent"))?.sync_all()?;
+        fs::File::open(self.path.parent().expect("absolute executable parent"))?.sync_durably()?;
         ensure!(
             digest(&self.path)? == expected,
             "installed executable digest changed"

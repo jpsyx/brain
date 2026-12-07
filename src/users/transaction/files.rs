@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::users::UsersError;
 
 use super::PreparedChange;
+use crate::durable::SyncDurably as _;
 
 pub(super) fn cleanup_orphans(root: &Path) -> Result<(), UsersError> {
     for directory in [root.join(".config"), root.join("tasks")] {
@@ -67,7 +68,7 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), User
         .map_err(|error| io_error("create user transaction file", path, &error))?;
     file.write_all(bytes)
         .map_err(|error| io_error("write user transaction file", path, &error))?;
-    file.sync_all()
+    file.sync_durably()
         .map_err(|error| io_error("sync user transaction file", path, &error))?;
     Ok(())
 }
@@ -143,7 +144,7 @@ pub(super) fn sync_parent(path: &Path) -> Result<(), UsersError> {
     let directory = fs::File::open(parent)
         .map_err(|error| io_error("open user transaction parent", parent, &error))?;
     directory
-        .sync_all()
+        .sync_durably()
         .map_err(|error| io_error("sync user transaction parent", parent, &error))
 }
 

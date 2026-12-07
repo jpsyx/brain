@@ -1850,6 +1850,25 @@ git diff --check
 cargo test --release -- --nocapture
 ```
 
+### Plain fsync under cargo
+
+`.cargo/config.toml` sets `BRAIN_TEST_PLAIN_FSYNC=1` for every process cargo
+runs: test binaries and the `brain` processes they spawn. Durable writes in
+`src/durable.rs` and `crates/brain-sync/src/durable.rs` (and the sync ledger's
+SQLite `fullfsync`) then use a plain `fsync` instead of macOS `F_FULLFSYNC`,
+which waits for the drive to empty its whole write cache. Every fresh test
+workspace installs the bundled skills with dozens of such flushes, and the
+drive serves them one at a time, so parallel tests used to stall each other:
+`workspace_cli` took 60 s instead of 9 s, and a loaded run of
+`receiver_setup_security` took 80 s. Only the exact value `1` switches it on.
+A test binary run directly, without cargo, gets real `F_FULLFSYNC`; export the
+variable to match cargo. `brain` started by `run.sh`, `install.sh` or a shell
+never sees it.
+
+Tests wait on a condition by sleeping a few milliseconds between checks,
+never by spinning on `yield_now`: a spinning waiter competes for the CPU with
+the very process it waits for.
+
 ## Adding a test the right way
 
 1. RED first. Add the assertion, build, confirm the failure matches what

@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::durable::SyncDurably as _;
 use anyhow::{Context, Result};
 
 fn hook_lock_path(path: &Path) -> PathBuf {
@@ -120,7 +121,7 @@ fn write_and_replace_json(temporary: &Path, destination: &Path, bytes: &[u8]) ->
     let result = (|| {
         file.write_all(bytes)
             .with_context(|| format!("write temporary hook settings {}", temporary.display()))?;
-        file.sync_all()
+        file.sync_durably()
             .with_context(|| format!("sync temporary hook settings {}", temporary.display()))?;
         drop(file);
         std::fs::rename(temporary, &write_destination).with_context(|| {
@@ -133,7 +134,7 @@ fn write_and_replace_json(temporary: &Path, destination: &Path, bytes: &[u8]) ->
         if let Some(parent) = write_destination.parent()
             && let Ok(directory) = std::fs::File::open(parent)
         {
-            let _ = directory.sync_all();
+            let _ = directory.sync_durably();
         }
         Ok(())
     })();

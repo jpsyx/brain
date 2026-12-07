@@ -3254,12 +3254,19 @@ the existing bounded 30-second contention policy; explicit contention stays imme
 Before explicit publication, existing snapshot ancestry and file-shape checks reject
 a redirected sync directory or final lock path before lock acquisition.
 
+`durable.rs` routes every durable `sync_all` through one helper so tests can
+ask for a plain `fsync` (`BRAIN_TEST_PLAIN_FSYNC`, see
+[testing.md](testing.md#plain-fsync-under-cargo)); production always flushes
+with `F_FULLFSYNC` on macOS.
+
 `sqlite_snapshot.rs` supplies internal read-only receive and receipt evidence. It
 captures the database and WAL without following symlinks, requires stable repeated
 content fingerprints and file identity/timestamps, and lets SQLite read only
 private copies. Each pass streams through an 8 KiB buffer, bounded by the initial
-file length plus one byte; a growing file is refused. Database size has no arbitrary
-ceiling. Capture retries at most three times. The temporary directory is 0700,
+file length plus one byte; a file that grows or changes during a pass starts the
+next pass. Database size has no arbitrary ceiling. Capture retries at most three
+times, then fails with the typed `SnapshotChanged`, which skill refresh treats as
+contention with another writer, like a busy lock. The temporary directory is 0700,
 files are 0600, and cleanup follows success or failure. No live source sidecars are
 created and committed WAL evidence is retained. Machine skill ownership preparation
 parses only typed skill declarations; full MCP validation remains in launch planning.

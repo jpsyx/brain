@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
 
+use crate::durable::SyncDurably as _;
 use anyhow::{Context, Result, bail};
 
 const TASKS: &str = "tasks/tasks.csv";
@@ -135,7 +136,7 @@ fn write_baseline(path: &Path, bytes: &[u8]) -> Result<()> {
                 temporary.display()
             )
         })?;
-        file.sync_all().with_context(|| {
+        file.sync_durably().with_context(|| {
             format!(
                 "syncing task CSV baseline temporary {}",
                 temporary.display()
@@ -149,7 +150,7 @@ fn write_baseline(path: &Path, bytes: &[u8]) -> Result<()> {
             )
         })?;
         fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+            .and_then(|directory| directory.sync_durably())
             .with_context(|| format!("syncing task CSV baseline directory {}", parent.display()))
     })();
     if result.is_err() {

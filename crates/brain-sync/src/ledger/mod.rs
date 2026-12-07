@@ -63,6 +63,9 @@ pub struct Ledger {
     durable_commits: u64,
     /// How many blob rows this connection turned from not remote to remote.
     newly_remote: u64,
+    /// Whether [`Ledger::durably`] asks SQLite for `F_FULLFSYNC`: always,
+    /// unless the `BRAIN_TEST_PLAIN_FSYNC` test switch is set.
+    full_fsync: bool,
 }
 
 impl Ledger {
@@ -83,6 +86,7 @@ impl Ledger {
             stream,
             durable_commits: 0,
             newly_remote: 0,
+            full_fsync: !crate::durable::plain_fsync(),
         })
     }
 
@@ -113,6 +117,7 @@ impl Ledger {
             stream,
             durable_commits: 0,
             newly_remote: 0,
+            full_fsync: !crate::durable::plain_fsync(),
         }))
     }
 
@@ -161,13 +166,15 @@ impl Ledger {
     /// placement names a segment uploaded right after, and an apply row
     /// precedes a swap on disk (final review I3). Those commits go through
     /// here: `synchronous = FULL` with `fullfsync`, so the WAL is flushed
-    /// with `F_FULLFSYNC` on macOS, and back to `NORMAL` after.
+    /// with `F_FULLFSYNC` on macOS (a plain `fsync` under
+    /// `BRAIN_TEST_PLAIN_FSYNC`), and back to `NORMAL` after.
     fn durably<T>(
         &mut self,
         work: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
-        self.conn.pragma_update(None, "fullfsync", true)?;
+        self.conn
+            .pragma_update(None, "fullfsync", self.full_fsync)?;
         let result = self
             .write()
             .map_err(anyhow::Error::from)

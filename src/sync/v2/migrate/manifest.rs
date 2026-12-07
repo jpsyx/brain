@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use brain_sync::remote::{JobId, JobState, PutMode, Remote, RemoteError};
 
+use crate::durable::SyncDurably as _;
 use crate::startup_migration::SYNC_ENGINE_VERSION;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST};
 use crate::workspace::{WorkspaceId, WorkspaceManifest};
@@ -230,7 +231,7 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             .mode(0o600)
             .open(&part)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        file.sync_durably()?;
         fs::rename(&part, path)
     })();
     if written.is_err() {

@@ -2,6 +2,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::durable::SyncDurably as _;
 use anyhow::{Context, Result};
 
 /// Whether a lifecycle artifact has to be replaced at all. Pure.
@@ -47,7 +48,7 @@ pub(super) fn write_static_file(
     let result = (|| {
         file.write_all(contents.as_bytes())
             .with_context(|| format!("write lifecycle temporary {}", temporary.display()))?;
-        file.sync_all()
+        file.sync_durably()
             .with_context(|| format!("sync lifecycle temporary {}", temporary.display()))?;
         drop(file);
         std::fs::rename(&temporary, write_destination).with_context(|| {
@@ -58,7 +59,7 @@ pub(super) fn write_static_file(
             )
         })?;
         if let Ok(directory) = std::fs::File::open(parent) {
-            let _ = directory.sync_all();
+            let _ = directory.sync_durably();
         }
         Ok(())
     })();

@@ -1,4 +1,5 @@
 //! Complete, non-following fingerprints and copies of transaction artifacts.
+use crate::durable::SyncDurably as _;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -112,7 +113,7 @@ pub(super) fn remove(path: &Path, expected: &Snapshot) -> Result<()> {
 }
 
 pub(super) fn sync_dir(path: &Path) -> Result<()> {
-    Ok(fs::File::open(path)?.sync_all()?)
+    Ok(fs::File::open(path)?.sync_durably()?)
 }
 
 pub(super) const STATE_FILE_LIMIT: usize = 16 * 1024 * 1024;
@@ -137,7 +138,7 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .mode(0o600)
         .open(&temporary)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    file.sync_durably()?;
     fs::rename(&temporary, path)?;
     sync_dir(parent)
 }
@@ -278,7 +279,7 @@ fn write_regular(path: &Path, mode: u32, source: &mut dyn Read) -> Result<()> {
         .open(path)?;
     std::io::copy(source, &mut file)?;
     file.set_permissions(fs::Permissions::from_mode(mode))?;
-    file.sync_all()?;
+    file.sync_durably()?;
     Ok(())
 }
 

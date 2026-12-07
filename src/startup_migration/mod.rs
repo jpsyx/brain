@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::durable::SyncDurably as _;
 use version::Version;
 
 const LIFECYCLE_VERSION: Version = Version::new(0, 71, 0);
@@ -364,7 +365,7 @@ fn write_state(path: &Path, version: Version) -> Result<()> {
     let result = (|| {
         writeln!(file, "{version}")
             .with_context(|| format!("write migration state {}", temporary.display()))?;
-        file.sync_all()
+        file.sync_durably()
             .with_context(|| format!("sync migration state {}", temporary.display()))?;
         drop(file);
         std::fs::rename(&temporary, path).with_context(|| {

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use brain_sync::EngineConfig;
 
+use crate::durable::SyncDurably as _;
 use crate::sync::config::SyncConfig;
 use crate::workspace::WorkspaceContext;
 
@@ -280,7 +281,7 @@ fn created_identity(path: &Path) -> Result<String> {
             .mode(0o600)
             .open(&temporary)?;
         file.write_all(candidate.as_bytes())?;
-        file.sync_all()?;
+        file.sync_durably()?;
         match std::fs::hard_link(&temporary, path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),

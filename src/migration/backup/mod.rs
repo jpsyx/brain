@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
 
 const INVENTORY: [(&str, bool); 9] = [
@@ -231,7 +232,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
         )
     })?;
     fs::File::open(parent)
-        .and_then(|directory| directory.sync_all())
+        .and_then(|directory| directory.sync_durably())
         .with_context(|| {
             format!(
                 "syncing migration backup directory parent {}",
@@ -284,7 +285,7 @@ fn write_verified_with_hook(
         file.write_all(bytes).with_context(|| {
             format!("writing migration backup temporary {}", temporary.display())
         })?;
-        file.sync_all().with_context(|| {
+        file.sync_durably().with_context(|| {
             format!("syncing migration backup temporary {}", temporary.display())
         })?;
         if fs::read(&temporary).with_context(|| {
@@ -333,7 +334,7 @@ fn write_verified_with_hook(
                 format!("publishing migration backup {}", destination.display())
             })?;
             fs::File::open(parent)
-                .and_then(|directory| directory.sync_all())
+                .and_then(|directory| directory.sync_durably())
                 .with_context(|| format!("syncing migration backup parent {}", parent.display()))
         }
     })();

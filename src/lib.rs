@@ -18,6 +18,7 @@ pub mod command;
 pub mod config;
 pub mod confirm;
 pub mod contacts;
+pub(crate) mod durable;
 pub mod entry;
 pub mod env;
 pub mod logging;

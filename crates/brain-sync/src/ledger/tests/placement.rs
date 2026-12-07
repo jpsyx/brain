@@ -110,6 +110,7 @@ fn pragma(ledger: &crate::ledger::Ledger, name: &str) -> i64 {
 #[test]
 fn a_durable_commit_runs_with_full_sync_and_full_fsync_then_restores_normal() {
     let (_dir, mut ledger) = fresh();
+    ledger.full_fsync = true;
     let seen = ledger
         .durably(|tx| {
             let level: i64 = tx.pragma_query_value(None, "synchronous", |row| row.get(0))?;
@@ -121,6 +122,20 @@ fn a_durable_commit_runs_with_full_sync_and_full_fsync_then_restores_normal() {
     assert_eq!(pragma(&ledger, "synchronous"), 1, "back to NORMAL");
     assert_eq!(pragma(&ledger, "fullfsync"), 0);
     assert_eq!(ledger.durable_commits(), 1);
+}
+
+#[test]
+fn under_the_test_switch_a_durable_commit_stays_full_but_skips_full_fsync() {
+    let (_dir, mut ledger) = fresh();
+    ledger.full_fsync = false;
+    let seen = ledger
+        .durably(|tx| {
+            let level: i64 = tx.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+            let full: i64 = tx.pragma_query_value(None, "fullfsync", |row| row.get(0))?;
+            Ok((level, full))
+        })
+        .unwrap();
+    assert_eq!(seen, (2, 0), "FULL, with a plain fsync");
 }
 
 /// A placement names a segment that is uploaded right after, and an apply

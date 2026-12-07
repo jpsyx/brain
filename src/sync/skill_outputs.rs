@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::durable::SyncDurably as _;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 
@@ -101,14 +102,14 @@ pub fn reconcile_baselines(workdir: &Path) -> Result<usize> {
             update.original.as_bytes(),
         )?;
     }
-    File::open(&backup)?.sync_all()?;
-    File::open(&backup_root)?.sync_all()?;
-    File::open(workdir)?.sync_all()?;
+    File::open(&backup)?.sync_durably()?;
+    File::open(&backup_root)?.sync_durably()?;
+    File::open(workdir)?.sync_durably()?;
     for update in &updates {
         let staged = workdir.join(format!(".brain-skill-filter-{}.tmp", uuid::Uuid::new_v4()));
         write_new(&staged, update.filtered.as_bytes())?;
         fs::rename(&staged, &update.path)?;
-        File::open(workdir)?.sync_all()?;
+        File::open(workdir)?.sync_durably()?;
     }
     Ok(updates.len())
 }
@@ -196,7 +197,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    file.sync_durably()?;
     Ok(())
 }
 

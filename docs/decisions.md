@@ -7398,3 +7398,23 @@ text and stderr otherwise, drop the persona reminder brain prints first, and
 `defer_task` appends the resolved date with its weekday so the model never
 states a date it worked out itself.
 
+## A plain fsync for tests, full flushes for people
+
+On macOS `sync_all` is `F_FULLFSYNC`: the drive empties its whole write cache
+before brain continues. That is what makes a save survive a power cut, so
+`brain` keeps it everywhere. It is also slow, and a fresh workspace's skill
+install issues dozens of them; parallel tests queued behind each other's
+flushes until single commands took tens of seconds. Tests now get a plain
+`fsync` through `BRAIN_TEST_PLAIN_FSYNC=1`, set only in `.cargo/config.toml`.
+Batching the installer's flushes into one barrier per commit would keep the
+same guarantee and speed up real use too; it was deferred until a first run or
+skill refresh is slow enough for people to notice.
+
+Faster tests exposed three races the slow flushes had hidden, each fixed in
+the product: a new `state.db` migrated by several processes at once (its first
+steps now run under one write lock that re-reads the version, and switching to
+WAL retries a busy answer within the lock-wait budget); a skills receipt that
+keeps changing while it is copied (typed as contention, so automatic refresh
+defers); and a skills parent directory another writer created between the
+check and the create (accepted when it is a real directory).
+

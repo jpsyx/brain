@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::Step;
+use crate::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
 
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
@@ -173,7 +174,7 @@ impl MigrationJournal {
             .parent()
             .ok_or_else(|| anyhow!("migration journal has no parent: {}", self.path.display()))?;
         fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+            .and_then(|directory| directory.sync_durably())
             .with_context(|| {
                 format!(
                     "syncing completed migration journal directory {}",
@@ -266,7 +267,7 @@ fn write_document_with_hook(
                 temporary.display()
             )
         })?;
-        file.sync_all().with_context(|| {
+        file.sync_durably().with_context(|| {
             format!(
                 "syncing migration journal temporary {}",
                 temporary.display()
@@ -286,7 +287,7 @@ fn write_document_with_hook(
         fs::rename(&temporary, path)
             .with_context(|| format!("publishing migration journal {}", path.display()))?;
         fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+            .and_then(|directory| directory.sync_durably())
             .with_context(|| format!("syncing migration journal directory {}", parent.display()))
     })();
     if result.is_err() {
