@@ -1,0 +1,597 @@
+# Pigeon architecture
+
+> **A living document.** It describes Pigeon as it will be when the roadmap is
+> finished, not as it is today. Every part carries a status, and the table in
+> [section 9](#9-status-by-part) is the quick view. Whoever builds a milestone
+> updates this file in the same change: the status of what was built, and any
+> design that turned out different.
+>
+> **Today:** only the launcher and the look of the startup header exist.
+> Milestone 1 is planned task by task. Milestones 2 to 5 are scoped, and
+> their details here may change when each gets its own spec.
+
+Pigeon is brain's own agent: a program you talk to in plain language that
+reads your notes and keeps your tasks, inside the brain TUI, in a terminal, or
+over a text message. This document explains how it is put together and why,
+for someone who has not built an agent before.
+
+Related: [pigeon.md](pigeon.md) (what exists today and how to run it), the
+[roadmap](superpowers/plans/2026-12-06-pigeon-roadmap.md) (what gets built
+when), and the [design spec](superpowers/specs/2026-12-06-pigeon-agent-design.md)
+(milestone 1 in full, with the measurements behind it).
+
+**Status words used below**
+
+| Word | Meaning |
+| --- | --- |
+| Built | In the repository and working |
+| Planned (M1) | Designed and planned task by task; not built yet |
+| Scoped (M2 to M5) | Agreed in outline only; its own spec comes later and may change it |
+
+---
+
+## 1. The whole thing on one page
+
+```
+                              you
+        ┌──────────────────────┼───────────────────────┐
+   brain panel            a terminal           text message or email
+   (inside brain)         (`pigeon`)           (brain's receiver)
+        └──────────────────────┬───────────────────────┘
+                               ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ PIGEON                                                           │
+ │                                                                  │
+ │  launcher      starts the engine as "Pigeon": its own home       │
+ │                directory, look, and environment                  │
+ │                                                                  │
+ │  ┌────────────────────────────────────────────────────────────┐  │
+ │  │ engine (pi)         the agent loop, sessions, terminal UI  │  │
+ │  │                                                            │  │
+ │  │    context ──▶ model ──▶ tool call ──▶ run the tool ──┐    │  │
+ │  │       ▲                                               │    │  │
+ │  │       └──────────────── result ◀──────────────────────┘    │  │
+ │  └────────────────────────────────────────────────────────────┘  │
+ │                                                                  │
+ │  extensions    Pigeon's own code, plugged into the loop:         │
+ │                prompt · facts · tools · guard · look ·           │
+ │                models · bridge                                   │
+ └───────────────┬──────────────────────────────────┬───────────────┘
+                 ▼                                  ▼
+        the `brain` command                  a model provider
+        (all brain logic lives here)         (local Ollama, or a cloud)
+                 ▼
+        your workspace: notes, tasks, projects, skills
+```
+
+Three ideas carry the whole design:
+
+1. **Pigeon does not contain an agent loop.** It borrows one (pi) and shapes
+   what goes into it.
+2. **Pigeon does not contain brain logic.** Every tool hands the real work to
+   the `brain` command.
+3. **What is left is the agent itself:** deciding what the model sees, what it
+   may do, and what is refused.
+
+## 2. Vocabulary
+
+| Term | Meaning |
+| --- | --- |
+| Model | The language model. It reads text and writes text, and remembers nothing between calls |
+| Harness, or engine | The program that runs the loop around the model. Here it is pi |
+| Agent loop | Send the context to the model; if it asks for a tool, run it, add the result, and send again; stop when it answers |
+| Context | Everything sent to the model on one call |
+| System prompt | The standing instructions at the top of the context |
+| Tool | A function the engine can run when the model asks: a name, a description, and a checked argument shape |
+| Tool call | The model's structured request to run one tool |
+| Skill | A how-to document the model reads on demand. Only its one-line description is always present |
+| Extension | A small program plugged into the engine. It can add tools, change the prompt, inspect tool calls, or draw interface |
+| Guardrail | Code that checks a tool call before it runs and can refuse it |
+| Eval | A fixed set of requests with checkable outcomes, run repeatedly to measure the agent |
+| Token | The unit models read and are billed in, roughly four characters of English |
+| Prompt cache | Reuse of the work for the part of the context that is identical to the previous call, counted from the top |
+
+## 3. One request, start to finish
+
+You type: *add a p2 task to renew my passport, due next friday.*
+
+```
+ you ─▶ (1) engine receives the message
+        (2) facts extension: asks `brain stats`, reads the clock
+            · stable facts  ─▶ a section of the system prompt
+            · changing facts ─▶ a hidden note placed after your message
+        (3) engine assembles the context and calls the model        [call 1]
+        (4) model replies with a tool call:
+              tasks_add { tasks: [{ name: "Renew passport",
+                                    priority: "p2", due: "next friday" }] }
+        (5) engine checks the arguments against the tool's schema
+            (the tool first forgives harmless slips, such as "P2")
+        (6) guard extension looks at the call; nothing protected, so it passes
+        (7) the tool runs:  brain tasks add --name=… --priority=p2
+                                            --due="next friday" --json
+        (8) brain works out the date and writes the task
+        (9) the tool returns one line to the model:
+              Added T128 Renew passport · p2 · due Fri 2026-12-11
+       (10) engine calls the model again with that result            [call 2]
+       (11) model answers: "Added T128, due Friday the 11th."
+       (12) look extension refreshes the status line                 (from M2)
+       (13) bridge extension tells brain the answer is ready         (from M3)
+ you ◀─ the answer
+```
+
+Two model calls. The model made one decision: which tool, with which words
+from your sentence. Everything else was code. The same request with a general
+coding agent and a long skill took nine calls when it was measured, because
+the agent first had to read the skill, look up the date, read the command's
+help, and recover from a wrong flag.
+
+## 4. The parts
+
+Each part below says what it is in any agent, what Pigeon's version is, where
+it lives, and its status.
+
+### 4.1 The model and its provider
+
+**In any agent:** the model is a service the engine calls. A provider entry
+tells the engine where it is, how to authenticate, and its limits (how much
+context it accepts, whether it can think before answering, whether it reads
+images).
+
+**In Pigeon:** the target is a small model on your own machine,
+`inkling-2-mini` served by a local Ollama, with a faster hosted model as the
+reference. The design assumes the model is weak: it will misspell an argument,
+copy a date wrongly, lose the thread in a long document, and sometimes claim
+success it did not achieve. Every other part exists to make those failures
+impossible or visible.
+
+| Piece | Where | Status |
+| --- | --- | --- |
+| Provider and model settings | `~/.pigeon/agent/models.json` and `settings.json` | Built (by hand today) |
+| Models found and registered automatically, with a clear first-run message | `pigeon/extensions/models.ts` | Scoped (M2.3, built with M3) |
+| A check that the model is reachable and loads enough context | `brain` | Scoped (M5.2) |
+| Routing: the small model for everyday requests, a larger one for long workflows | a virtual model in pi | Scoped (M5.3, optional) |
+
+### 4.2 The engine
+
+**In any agent:** the loop, the conversation store, the terminal interface,
+and the plumbing to each provider. Writing this well is a large project of
+its own, so most agents borrow one.
+
+**In Pigeon:** [pi](https://pi.dev), used as a library and never forked. pi
+gives Pigeon the loop, saved sessions that can be resumed, compaction (a
+summary that replaces old conversation when the context fills), a headless
+mode that prints events as JSON, and an extension API with hooks at every
+step of the loop.
+
+| Piece | Where | Status |
+| --- | --- | --- |
+| pi 1.8.0 | a dependency of `@avandar/aiviary-core` | Built |
+
+### 4.3 The launcher
+
+**In any agent:** whatever makes the borrowed engine start as *your* program.
+
+**In Pigeon:** `runBird` from `@avandar/aiviary-core`. It gives Pigeon its
+own home directory (`~/.pigeon`), so its settings, logins, and sessions are
+never shared with plain pi or another agent; drops environment variables
+meant for pi; and hands pi Pigeon's extensions.
+
+| Piece | Where | Status |
+| --- | --- | --- |
+| The `pigeon` command | `pigeon/src/main.ts` | Built |
+| Picture, name, colors | `pigeon/src/brand.ts` | Built |
+| A build that runs from a fresh clone, installed with brain | packaging | Scoped (M5.1) |
+
+### 4.4 The context
+
+**In any agent:** this is the part that matters most. The model knows only
+what is in the context, and pays for all of it on every call. Building an
+agent is mostly deciding what goes in, in what order, and what stays out.
+
+**In Pigeon,** one model call sees the following, top to bottom. Sizes are
+from the sandbox workspace with a prototype of this design.
+
+| # | What | Comes from | Changes | About |
+| --- | --- | --- | --- | --- |
+| 1 | Identity: "You are Pigeon…", an assistant for notes and tasks, not a programmer | `pigeon/src/prompt/identity.ts` | never | 80 tokens |
+| 2 | Launch instructions: who is acting, which channel, how to format replies | brain, when it starts Pigeon | per session | varies |
+| 3 | The workspace's own instructions | the workspace's `AGENTS.md` | rarely | 2,200 tokens |
+| 4 | The skill index: one line per skill | the workspace's rendered skills | rarely | 1,700 tokens |
+| 5 | Workspace facts: its name, the task categories in use | `brain stats`, through `pigeon/extensions/context.ts` | rarely | 30 tokens |
+| 6 | Rules: which tool answers which request, when a skill is worth reading | `pigeon/src/prompt/identity.ts` | never | 420 tokens |
+| 7 | Tool definitions | pi's four file and shell tools, plus Pigeon's | never | 2,500 tokens |
+| 8 | The conversation so far | the session | grows | varies |
+| 9 | Your message, then a hidden note: the date, the time, and the counts | `pigeon/extensions/context.ts` | every request | 60 tokens |
+
+Two rules shape this table.
+
+**Tell it up front.** Anything code can know before the model starts goes in
+the context, so the model never spends a call finding it out. That is rows 5
+and 9.
+
+**Stable first, changing last.** A provider, and a local model's own cache,
+reuses the work for whatever part of the context matches the previous call,
+counted from the top. Rows 1 to 7 almost never change, so they are processed
+once per session. The clock and the counts change constantly, so they go at
+the very end (row 9), where a change costs nothing above it. A clock in the
+system prompt would make a local model re-read everything on every request.
+
+Rows 3 and 4 are about half of the standing cost and belong to the
+workspace, not to Pigeon. Shortening them is part of milestone 4.
+
+| Piece | Where | Status |
+| --- | --- | --- |
+| Identity and rules | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` | Planned (M1b.2) |
+| Facts | `pigeon/src/prompt/facts.ts`, `pigeon/extensions/context.ts` | Planned (M1b.2) |
+| Workspace instructions delivered once when brain launches Pigeon | the brain adapter | Scoped (M3.5) |
+
+### 4.5 Tools
+
+**In any agent:** tools are the agent's hands, and their design decides how
+well a weak model performs. A general tool such as a shell can do anything,
+which means the model must know everything. A narrow tool can do one thing,
+and its definition teaches the model how.
+
+**In Pigeon,** every tool has the same anatomy:
+
+```
+ schema              the argument shape, checked before anything runs
+ prepare arguments   forgive harmless slips: "P2" → "p2", one task sent
+                     without its list
+ execute             build one `brain` command, run it
+ result              one line per item, the id or path first, capped in
+                     length, an error that says what the valid choices are
+ rendering           how the call looks to you in the terminal
+```
+
+The rules every tool follows, each one traced to a failure seen in testing:
+
+1. **Small, flat arguments.** A small model could not form a call to a
+   nested editing tool. "Append this line to that note" takes two strings.
+2. **Accept loosely, then check.** A rejected argument costs a whole extra
+   model call.
+3. **Never ask the model for arithmetic.** "next friday" is passed through
+   and `brain` works out the date. The result names the weekday, so a wrong
+   date is visible.
+4. **Do not invite guesses.** A field the request did not mention is left
+   out, not filled with something plausible.
+5. **Small results.** Each line starts with what the next call would need.
+6. **Errors teach.** A failure says what was wrong and what is valid.
+
+The tools at the end state. Names from milestone 4 on are proposals.
+
+| Family | Tools | Status |
+| --- | --- | --- |
+| Tasks, everyday | `tasks_list`, `tasks_add`, `task_update`, `task_complete`, `task_defer` | Planned (M1b.3) |
+| Notes, everyday | `notes_search`, `note_append` | Planned (M1b.4) |
+| Projects, everyday | `projects_list` | Planned (M1b.4) |
+| Session | a completion tool that ends a one-shot skill session | Scoped (M3.7) |
+| Skills | load one section of a skill by its heading | Scoped (M4.2) |
+| Tasks, complete | remove with consent in two steps, backlog park and restore, habit skip and defer, "what next" | Scoped (M4.3) |
+| Triage | get the computed daily plan, apply it with your exceptions | Scoped (M4.4) |
+| Agenda | get the day's inputs, write the agenda from a structured plan | Scoped (M4.5) |
+| Projects, capture, notes | create, update, archive a project; in-basket inventory and safe removal; save and move a note with links repaired | Scoped (M4.6) |
+| Contacts and sync | find and edit contacts; run sync, read its status, settle conflicts | Scoped (M4.7) |
+| File and shell | pi's own `read`, `bash`, `edit`, `write` | Built (part of pi) |
+
+A long tool list has its own cost: more to read on every call, and more to
+choose between. The intended answer, to be settled in milestone 4's spec, is
+the same idea skills use: the everyday tools are always on, and a workflow's
+tools turn on only while that workflow is running.
+
+Where tool code lives: the schema and logic for a family are in
+`pigeon/src/tools/<family>.ts`, tested with a fake `brain`. The file in
+`pigeon/extensions/` only registers them.
+
+### 4.6 The `brain` command
+
+**In any agent:** tools need something to call. If that something is the
+application's own command line or API, the agent stays thin and every other
+client gets the same capability.
+
+**In Pigeon,** this is a rule: a tool validates its arguments, runs one
+`brain` command, and shapes the output. If a tool would need to parse one of
+brain's files or know one of its rules, the missing piece is a `brain`
+command. Claude, Codex, and a person at a terminal then get it too.
+
+| Capability | Command | Status |
+| --- | --- | --- |
+| Add, change, complete, defer, list tasks | `brain tasks …` | Built |
+| One grammar for due dates ("tomorrow", "next friday", "in 2 weeks") | `brain tasks add / set / defer` | Planned (M1a.1) |
+| List projects with counts | `brain project list` | Planned (M1a.2) |
+| A snapshot of counts and categories | `brain stats` | Planned (M1a.3) |
+| Search notes by content and path | `brain search` | Planned (M1a.4) |
+| Sync state in the snapshot | `brain stats` | Scoped (M2.1) |
+| Setters for every task field, complete by name, a JSON task listing | `brain tasks …` | Scoped (M4.1) |
+| The daily triage plan, computed and applied | `brain triage …` | Scoped (M4.4) |
+| The day's agenda inputs; writing the agenda from a plan | `brain tasks …` agenda commands | Scoped (M4.5) |
+| JSON for sync status | `brain sync status` | Scoped (M4.7) |
+
+### 4.7 Guardrails
+
+**In any agent:** a sentence in the prompt saying "never do X" is a request.
+The engine lets code look at every tool call before it runs and refuse it,
+which is a guarantee. Use the prompt to guide and code to forbid.
+
+**In Pigeon:**
+
+| Guard | What it does | Status |
+| --- | --- | --- |
+| Generated files | Refuses hand edits to the task files, lookup files, the generated `AGENTS.md`, and generated skill directories, and names the tool or command to use instead | Planned (M1b.4) |
+| Deletion needs consent | Removing tasks is two steps: a preview you approve, then the removal, matched by a fingerprint the model never has to copy | Scoped (M4.3) |
+| Honest completion | A one-shot session reports itself finished through the completion tool, which names the outputs the session promised. brain closes the session only once they exist | Scoped (M3.7) |
+
+The guard is a backstop for the file tools, not a sandbox. A shell command
+can still write anywhere, and writes outside the workspace are left alone on
+purpose, because a workspace's own skills may legitimately make them.
+
+### 4.8 Skills
+
+**In any agent:** a skill is a document of instructions loaded only when
+needed, so its length costs nothing until then. The trap is a skill that is
+mostly command syntax and lookups: that is a tool waiting to be written.
+
+**In Pigeon:** skills belong to the workspace. brain renders its bundled
+skills, fills their extension points with the workspace's own additions, and
+installs the workspace's plugin skills beside them. Pigeon loads whatever is
+there and treats bundled and personal skills alike. It knows nothing about
+any particular workspace's extensions.
+
+| Piece | What it means | Status |
+| --- | --- | --- |
+| Skills on demand | Only the index is in the context; a skill is read for multi-step work, never for a simple task change or a lookup | Built (pi), steered by Pigeon's rules (M1b.2) |
+| Help for any skill, seen or unseen | The facts skills start by looking up are already present; task commands are typed tools; generated files are guarded whichever skill is running | Planned (M1) |
+| One section at a time | A tool loads a single section, since skills constantly point at sections of each other | Scoped (M4.2) |
+| Short variants | brain renders a short version of a bundled skill for an agent that has the tools, with every extension point kept, so a workspace's additions flow in unchanged | Scoped (M4.2 to M4.7) |
+
+The sorting rule for what stays in a skill: if code can do it, it becomes a
+tool; if it is a fact, it goes in a tool's definition or the context; if it
+needs judgement, it stays in the skill; if it needs you, it stays, with code
+enforcing the confirmation where a mistake would be costly. Applied to the
+bundled skills, about 3,500 lines of instructions become an estimated 420.
+
+### 4.9 Memory and state
+
+**In any agent:** "memory" is just text that gets put back into the context.
+The design question is what is kept, where, and when it is read again.
+
+**In Pigeon** there is no separate memory system, by choice. The workspace is
+the memory.
+
+| What | Where it lives | Read again |
+| --- | --- | --- |
+| What you know and what you have to do | the workspace: notes, tasks, projects | by search and the task tools, every time |
+| This conversation | a session file under `~/.pigeon/agent/sessions/` | on resume; old turns are summarized when the context fills |
+| Which session belongs to which brain panel, and whether it finished (from M3) | brain's state database | by brain, to resume or deliver an answer |
+| The date, time, and counts | computed fresh | every request |
+| Standing instructions | the workspace's `AGENTS.md` and Pigeon's rules | every call |
+
+A fact worth keeping is saved as a note, where you can see it, edit it, and
+sync it, and where every other agent can find it. Nothing is stored where
+only the agent can read it.
+
+### 4.10 The look
+
+**In any agent:** the interface tells you what the agent is doing and whether
+to trust it. For a specialized agent it should show the user's world, not the
+engine's.
+
+**In Pigeon:**
+
+```
+ brain · alex    ☀ 3 today   ⚠ 1 overdue   ★ 1 MIT   in-basket 2    synced 4m ago
+ inkling-2-mini · low                              context 2% · ↑12.4k ↓310
+```
+
+```
+ ＋ T128  Renew passport            p2 · due Fri 11 Dec
+ ✓ T1    Call the dentist          done
+ ⌕ notes "oil change"            2 matches · areas/home/car-maintenance.md
+```
+
+| Piece | Where | Status |
+| --- | --- | --- |
+| Startup header: picture and name | `pigeon/src/brand.ts`, drawn by the core's branding extension | Built |
+| Status line for a brain user | `pigeon/extensions/look.ts` | Scoped (M2.1) |
+| One plain line per tool call | renderers on each tool | Scoped (M2.2) |
+| Today's summary at startup; working messages that say what is happening | `pigeon/extensions/look.ts` | Scoped (M2.4) |
+
+Every piece of output is a pure function with a test, so the look cannot
+drift without a test failing.
+
+### 4.11 Living inside brain
+
+**In any agent:** an agent embedded in an application needs a contract with
+it: how it is started, how the application knows a session began and ended,
+and how an answer gets back.
+
+**In Pigeon:** brain already runs several agents in its panel through one
+facade, `AgentController`, and a written contract
+([adding-an-agent-frontend.md](adding-an-agent-frontend.md)). Pigeon becomes
+one more registered frontend, then the default.
+
+```
+ brain panel ──▶ AgentController ──▶ Pigeon adapter ──▶ `pigeon …flags… -- prompt`
+      ▲                                                        │
+      │        session started · answer ready · progress       │
+      └──────────────── bridge extension ◀─────────────────────┘
+```
+
+| Piece | What it does | Status |
+| --- | --- | --- |
+| Adapter | Builds Pigeon's launch command, knows where its sessions live, how to resume one, and which keys submit a prompt | Scoped (M3.2) |
+| Bridge | Reports session start, the final answer, and receiver progress back to brain | Scoped (M3.3) |
+| Selectors | `--pigeon`, `pigeon_cmd`, `default_agent_frontend=pigeon`, with a reversible migration | Scoped (M3.4) |
+| Channels | A text message or email arrives through brain's receiver, Pigeon answers in that channel's format, and brain sends the reply | Scoped (M3.6) |
+| Skill sessions | A one-shot session, such as the daily triage, runs in its own tab and ends through the completion tool | Scoped (M3.7) |
+| The switch | Pigeon becomes the default frontend, with a fallback when it cannot run | Scoped (M5.4) |
+
+### 4.12 Evals
+
+**In any agent:** models are not deterministic, and a prompt change that
+fixes one request can break another. An eval suite is the only way to know.
+It is to an agent what a test suite is to ordinary code, with one difference:
+it reports rates, not a single pass or fail.
+
+**In Pigeon:** `pnpm eval` builds a throwaway workspace in a temporary home,
+seeds it through `brain` commands, and runs scripted requests through the
+real launcher, three times each. A script checks the outcome in the
+workspace, not the agent's word for it.
+
+| Measure | Why it is tracked |
+| --- | --- |
+| Correct | The workspace or the answer passes a scripted check |
+| False success | The answer claimed a change the workspace does not show. The dangerous failure; the target is zero |
+| Model calls per request | Speed and cost |
+| First call size | The standing cost of every request |
+| Skill reads on everyday requests | Should be none |
+
+| Suite | Covers | Status |
+| --- | --- | --- |
+| Everyday requests | Fourteen scenarios: adding, listing, completing, deferring, recall, counts, appending to a note, a temptation to hand edit | Planned (M1b.5) |
+| Channels | Short replies for text messages, latency | Scoped (M3.6) |
+| Workflows | Multi-turn scenarios with a scripted person answering, including a full daily triage | Scoped (M4.8) |
+| Real use | A before and after on real request shapes | Scoped (M5.5) |
+
+A change to Pigeon's prompt or tools is accepted on these numbers, never on
+one good run.
+
+## 5. Four journeys
+
+**An everyday request** ("how many projects are open?"). Facts are injected;
+the model calls `projects_list`; the tool runs `brain project list --json`
+and returns a count line; the model answers. Two calls. A question the facts
+already answer ("what day is it?") takes one call and no tool.
+
+**A workflow** ("let's do triage"). The model sees triage in the skill index
+and reads the short triage skill. The skill's judgement steps call triage
+tools: one returns the plan `brain` computed (what is overdue, what is at
+risk, what fits which day), you give exceptions in plain words, another
+applies the result. The arithmetic never passes through the model.
+
+**A text message** ("add a task to call the plumber tomorrow"). brain's
+receiver accepts the message and starts Pigeon through the adapter with the
+channel's reply format in the launch instructions. Pigeon handles it as an
+everyday request. The bridge reports the final answer and brain sends it
+back as a text.
+
+**A one-shot skill session** (the daily triage alert). brain opens a tab
+running Pigeon with one prompt. Pigeon does the work and calls the completion
+tool, which tells brain the session is done and which outputs it promised.
+brain closes the tab once those exist.
+
+## 6. Where the code lives
+
+At the end state. Entries marked with a milestone do not exist yet, and
+names from M2 on are indicative.
+
+```
+pigeon/
+  src/
+    main.ts              the `pigeon` command                          built
+    brand.ts             picture, name, colors                         built
+    brain/               run `brain`, read its JSON                    M1b.1
+    prompt/              identity, rules, facts                        M1b.2
+    tools/               one file per tool family: schema and logic    M1b.3 on
+    guard/               which paths are protected                     M1b.4
+    look/                status line and tool renderings               M2
+    models/              finding and registering models                M2.3
+  extensions/            thin files that plug src/ into the engine
+    prompt.ts  context.ts  tasks.ts  notes.ts  projects.ts  guard.ts   M1b
+    models.ts  look.ts                                                 M2
+    bridge.ts  session.ts                                              M3
+    triage.ts  agenda.ts  capture.ts  contacts.ts  sync.ts             M4
+  evals/                 sandbox, scenarios, runner, saved results     M1b.5 on
+
+src/                     brain itself (Rust)
+  tasks/due_phrase.rs    the due-date grammar                          M1a.1
+  project/               project scan and list                         M1a.2
+  stats/                 the workspace snapshot                        M1a.3
+  search/                note search                                   M1a.4
+  agent/pigeon.rs        the frontend adapter                          M3
+  skills/                rendering short skill variants                M4.2
+
+skills/                  the bundled skills; short variants arrive in  M4
+```
+
+The split inside `pigeon/` is the pattern to copy: `src/` holds logic that
+can be tested without an engine or a model, and `extensions/` holds a few
+lines each that connect it.
+
+## 7. The rules of the design
+
+| Rule | The general lesson |
+| --- | --- |
+| Tell the model up front what code already knows | Every lookup the model performs is a full extra call |
+| Narrow tools with checked arguments, not a shell and a manual | The tool's definition is the best documentation a model will ever read |
+| Code does anything code can decide: dates, validation, parsing, sorting | A weak model fails at exactly these, and code never does |
+| Prose is for judgement | A skill that explains syntax is a tool waiting to be written |
+| Forbid in code, guide in prose | A rule in the prompt can be ignored; a refused tool call cannot |
+| Stable context first, changing context last | It keeps the cache, which is most of the speed on a local model |
+| Logic lives in the application, not the agent | The agent stays replaceable and every other client benefits |
+| Know nothing about any one user's setup | Mechanisms are generic and behave the same when nothing is customized |
+| Accept changes on measured rates | One good run proves nothing about a system that is not deterministic |
+
+## 8. What is deliberately not here
+
+- **No memory store of its own.** No vector database and no hidden notes.
+  What is worth remembering is a note in the workspace.
+- **No orchestration of several agents.** One loop and one model per request.
+  Model routing in milestone 5 picks a model; it does not add agents.
+- **No fork of the engine.** Everything Pigeon does goes through pi's
+  extension API.
+- **No knowledge of personal extensions.** No path, skill name, or service
+  belonging to one workspace appears in Pigeon.
+- **Not a coding agent.** It can edit a file because notes are files. It is
+  not told how to write software.
+
+## 9. Status by part
+
+The quick view. Update it with every milestone.
+
+| Part | Section | Status |
+| --- | --- | --- |
+| Engine (pi 1.8.0) | 4.2 | Built |
+| Launcher and startup header | 4.3, 4.10 | Built |
+| Due-date grammar, `brain project list`, `brain stats`, `brain search` | 4.6 | Planned (M1a) |
+| Identity, rules, injected facts | 4.4 | Planned (M1b.2) |
+| Everyday tools: tasks, notes, projects | 4.5 | Planned (M1b.3, M1b.4) |
+| Guard for generated files | 4.7 | Planned (M1b.4) |
+| Everyday eval suite | 4.12 | Planned (M1b.5) |
+| Brain frontend: adapter, bridge, selectors | 4.11 | Scoped (M3) |
+| Automatic model setup | 4.1 | Scoped (M2.3, built with M3) |
+| Receiver channels | 4.11 | Scoped (M3.6) |
+| Completion tool for skill sessions | 4.5, 4.7 | Scoped (M3.7) |
+| Status line, tool renderings | 4.10 | Scoped (M2) |
+| Complete task commands | 4.6 | Scoped (M4.1) |
+| Short skill variants in the pipeline | 4.8 | Scoped (M4.2) |
+| Workflow tools: triage, agenda, projects, capture, contacts, sync | 4.5 | Scoped (M4.3 to M4.7) |
+| Workflow evals | 4.12 | Scoped (M4.8) |
+| Packaging, model health, model routing | 4.1, 4.3 | Scoped (M5.1 to M5.3) |
+| Pigeon as the default frontend | 4.11 | Scoped (M5.4) |
+
+## 10. Using this shape for another agent
+
+The parts are the same whatever the application. To design a new agent, work
+down this list:
+
+1. **Borrow an engine.** Do not write the loop.
+2. **List what people will really ask**, from records if you have them, and
+   sort the list by how often each kind comes up.
+3. **Write the most common requests as scripted checks first.** That is the
+   eval suite, and it tells you when you are done.
+4. **For each kind of request, ask what the model must decide.** Everything
+   else is a tool, a fact in the context, or a guard.
+5. **Put the logic in the application** as commands or an API with machine
+   output, and keep each tool to one call.
+6. **Write the identity and rules last**, and only the lines that prevent a
+   mistake you saw.
+7. **Order the context** stable first, changing last.
+8. **Test on a model weaker than the one you plan to use.** It shows what
+   still depends on the model being clever.
+
+## Change log
+
+| Date | Change |
+| --- | --- |
+| 2026-12-06 | First version, written before milestone 1. Describes the intended end state; only the launcher and header are built |

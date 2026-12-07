@@ -5045,7 +5045,9 @@ git commit -m "feat(pigeon): add the everyday-request scenarios and the eval run
 - Create: `pigeon/evals/results/ollama__inkling-2-mini.json` (written by the runner)
 - Create: `pigeon/evals/results/ollama-cloud__inkling-2-small.json` (written by the runner)
 - Modify: `docs/pigeon.md`
+- Modify: `docs/pigeon-architecture.md`
 - Modify: `docs/decisions.md`
+- Modify: `docs/superpowers/plans/2026-12-06-pigeon-roadmap.md`
 - Modify: files under `pigeon/src/prompt/` or `pigeon/src/tools/` only if tuning is needed
 
 This task needs the M1a commands built into `target/release/brain`.
@@ -5197,7 +5199,35 @@ In "Still to do", replace the bullet `- Give Pigeon its brain-specific skills an
   (milestone 2).
 ```
 
-- [ ] **Step 7: Final verification**
+- [ ] **Step 7: Update the living architecture doc and the roadmap**
+
+`docs/pigeon-architecture.md` describes the end state and marks each part's
+status. Milestone 1 is now built, so:
+
+- In section 9, "Status by part", change the status of these five rows from
+  `Planned (...)` to `Built`: the due-date grammar and the three `brain`
+  commands; identity, rules, injected facts; everyday tools; guard for
+  generated files; everyday eval suite.
+- In sections 4.4, 4.5, 4.6, 4.7, 4.8, and 4.12, change the status cell of
+  every row marked `Planned (M1a...)` or `Planned (M1b...)` to `Built`.
+- In section 6, replace the `M1a.1` to `M1a.4` and `M1b.1` to `M1b.5` markers
+  at the right of the tree with `built`.
+- In the opening note, replace the **Today** paragraph with: `**Today:**
+  milestone 1 is built: the brain commands, Pigeon's prompt, facts, everyday
+  tools, guard, and eval suite. Milestones 2 to 5 are scoped, and their
+  details here may change when each gets its own spec.`
+- If anything was built differently from what a section says (a tool's name
+  or arguments, where a fact is injected, a measured size in the context
+  table of section 4.4), correct that section. Replace the sizes in 4.4 with
+  the ones the eval report shows.
+- Add a row to the change log with today's date and one sentence on what
+  changed.
+
+In `docs/superpowers/plans/2026-12-06-pigeon-roadmap.md`, in "Status and what
+is next", set M1 to `Done` and change **Next** to name the following
+milestone in the build order.
+
+- [ ] **Step 8: Final verification**
 
 Run, in `pigeon/`: `pnpm check`
 Expected: type-check passes, every test passes.
@@ -5205,10 +5235,10 @@ Expected: type-check passes, every test passes.
 Run: `pnpm dev --version`
 Expected: `pigeon 0.1.0 (pi 1.8.0)`.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```sh
-git add evals/results ../docs/pigeon.md ../docs/decisions.md src extensions
+git add evals/results ../docs/pigeon.md ../docs/pigeon-architecture.md ../docs/decisions.md ../docs/superpowers/plans/2026-12-06-pigeon-roadmap.md src extensions
 git commit -m "docs(pigeon): record the eval results and the tools-first decision"
 ```
 

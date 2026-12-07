@@ -8,8 +8,12 @@ one delivers, and the gate that says it is done.
 better, faster, and cheaper than a general coding agent, on a small local
 model.
 
+**Architecture:** [`docs/pigeon-architecture.md`](../../pigeon-architecture.md)
+is the living description of the end state: every part of the agent and
+whether it is built yet.
+
 **Design:** [`docs/superpowers/specs/2026-12-06-pigeon-agent-design.md`](../specs/2026-12-06-pigeon-agent-design.md)
-holds the architecture and the full design of milestone 1.
+holds the full design of milestone 1 and the measurements behind it.
 
 **How detailed this is.** Milestone 1 is specified and planned task by task.
 Milestones 2 to 5 are scoped here at the sub-milestone level only. Each gets
@@ -177,6 +181,9 @@ and reverts cleanly; the full release suite passes.
   contract tests.
 - **One milestone, one cycle.** Spec, plan, implementation, review, and a
   code walkthrough, per the repository's finishing steps.
+- **The architecture doc moves with the code.** Each milestone's docs task
+  updates `docs/pigeon-architecture.md`: the status of every part it built,
+  any design that turned out different, and a line in its change log.
 
 ## Open questions for later specs
 

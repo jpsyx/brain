@@ -12,6 +12,11 @@ knowledge management, personal assistance) rather than coding. It is built on
 `pigeon` feels like its own program: its own command, home directory, theme,
 ASCII-art header, and system prompt. Nothing about it says "pi".
 
+For how the finished agent is put together, part by part, and what is built
+so far, read [pigeon-architecture.md](pigeon-architecture.md). For what gets
+built when, read the
+[roadmap](superpowers/plans/2026-12-06-pigeon-roadmap.md).
+
 ## What exists
 
 | Piece | Where |

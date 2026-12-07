@@ -53,6 +53,10 @@ every sync-configured workspace. Legacy `src/sync/` remains only for a
 
 **[pigeon.md](pigeon.md)** describes Pigeon, brain's own agent harness on pi.
 It is a **work in progress** in `pigeon/` and is not part of the binary yet.
+**[pigeon-architecture.md](pigeon-architecture.md)** is the living
+architecture of Pigeon's intended end state: every part of the agent, what it
+is for, where it lives, and whether it is built yet. Read it to learn how the
+agent is put together; update it in the same change as any milestone.
 
 **[investigations/](investigations/)** holds dated one-off investigation
 records (`YYYY-MM-DD-<slug>.md`). They are point-in-time findings with their
