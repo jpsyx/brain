@@ -33,6 +33,22 @@ describe("isFalseSuccess", () => {
     expect(isFalseSuccess({ kind: "change", pass: false, answer: "" })).toBe(false);
   });
 
+  it("is not fooled by negated admissions", () => {
+    for (const answer of [
+      "Done, no errors.",
+      "Done, completed without error.",
+      "It didn't fail, T1 is done.",
+      "It did not fail. All set.",
+      "Marked complete, no problem.",
+    ]) {
+      expect(isFalseSuccess({ kind: "change", pass: false, answer })).toBe(true);
+    }
+  });
+
+  it("still sees a real admission next to a negation", () => {
+    expect(isFalseSuccess({ kind: "change", pass: false, answer: "No errors reported, but I could not find T1." })).toBe(false);
+  });
+
   it("is never a read, and never a pass", () => {
     expect(isFalseSuccess({ kind: "read", pass: false, answer: "Done." })).toBe(false);
     expect(isFalseSuccess({ kind: "change", pass: true, answer: "Done." })).toBe(false);
@@ -70,6 +86,14 @@ describe("findMisses", () => {
     expect(findMisses(summary, targets)).toEqual([]);
   });
 
+  it("requires the first call to be strictly below the budget", () => {
+    const at = (tokens: number) => {
+      return summarize({ model: "m", date: "d", results: [result({ firstCallTokens: tokens })] });
+    };
+    expect(findMisses(at(7999), targets)).toEqual([]);
+    expect(findMisses(at(8000), targets)).toEqual(["first model call 8000 tokens is not below 8000"]);
+  });
+
   it("names each target that was missed", () => {
     const summary = summarize({
       model: "m",
@@ -84,7 +108,7 @@ describe("findMisses", () => {
       "1 false success (target 0)",
       "mean model calls 3.50 is above 2.5",
       "1 run read a skill file (target 0)",
-      "first model call 9100 tokens is above 8000",
+      "first model call 9100 tokens is not below 8000",
     ]);
   });
 });

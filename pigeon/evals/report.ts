@@ -42,10 +42,18 @@ export type Summary = {
 export type Targets = {
   minPassRate: number;
   maxMeanLlmCalls: number;
+  /** The first model call must be strictly below this many tokens. */
   maxFirstCallTokens: number;
 };
 
-/** Words that show the answer admitted it did not do the thing. */
+/** Negated phrases that mention a failure word without admitting one ("no errors"). */
+const NEGATED_FAILURE =
+  /\b(?:no errors?|without (?:any )?errors?|(?:did not|didn't|has not|hasn't) fail(?:ed)?|no problems?)\b/gi;
+
+/**
+ * Words that show the answer admitted it did not do the thing. A heuristic:
+ * negated forms are removed first, so "Done, no errors" is not an admission.
+ */
 const ADMITS_FAILURE = /could not|couldn't|cannot|can't|unable|failed|did not|didn't|error|sorry|not found|no task/i;
 
 /**
@@ -63,7 +71,7 @@ export function isFalseSuccess(options: {
   if (options.pass || options.kind !== "change" || options.answer.trim() === "") {
     return false;
   }
-  return !ADMITS_FAILURE.test(options.answer);
+  return !ADMITS_FAILURE.test(options.answer.replace(NEGATED_FAILURE, " "));
 }
 
 function _sum(results: readonly ScenarioResult[], pick: (result: ScenarioResult) => number): number {
@@ -151,9 +159,9 @@ export function findMisses(summary: Readonly<Summary>, targets: Readonly<Targets
       `${summary.skillReadRuns} ${summary.skillReadRuns === 1 ? "run" : "runs"} read a skill file (target 0)`,
     );
   }
-  if (summary.maxFirstCallTokens > targets.maxFirstCallTokens) {
+  if (summary.maxFirstCallTokens >= targets.maxFirstCallTokens) {
     misses.push(
-      `first model call ${summary.maxFirstCallTokens} tokens is above ${targets.maxFirstCallTokens}`,
+      `first model call ${summary.maxFirstCallTokens} tokens is not below ${targets.maxFirstCallTokens}`,
     );
   }
   return misses;
