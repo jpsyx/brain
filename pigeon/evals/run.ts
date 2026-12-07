@@ -35,8 +35,10 @@ Usage:
             [--brain-bin <path>] [--no-save]
 
 Each scenario runs from the same seeded sandbox workspace in a temporary home.
-Nothing outside that temporary directory is read or written, except the
-summary saved under evals/results/.
+HOME and the config directories point inside that temporary directory, so the
+real workspace and settings are not used. This is not a filesystem sandbox:
+every brain call also writes its usual log under /tmp, and the agent's bash
+tool can reach any path you can. The summary is saved under evals/results/.
 
 Options:
   --model <ref>       ollama/<model> for a local Ollama, or ollama-cloud/<model>

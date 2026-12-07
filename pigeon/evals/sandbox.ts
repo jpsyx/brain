@@ -120,9 +120,11 @@ export type BrainRunner = (args: string[], cwd: string, env: Record<string, stri
 /**
  * Builds a throwaway workspace in a temporary home, seeds it only through
  * brain commands and a few invented notes, and snapshots the whole home.
- * Nothing outside the temporary directory is read or written: the agenda
- * markdown directory (which brain otherwise places in the machine-shared
- * `/tmp`) is pointed inside the sandbox before anything is seeded.
+ * The home, the XDG directories, and the agenda markdown directory (which
+ * brain otherwise places in the machine-shared `/tmp`) all point inside the
+ * sandbox before anything is seeded, so the real workspace and settings are
+ * never used. It is not a filesystem sandbox: every brain call also writes
+ * its usual log under `/tmp`, and a process can still reach any path the user can.
  *
  * Brain decides what "today" is from the local clock, so seed dates come from
  * `options.today` and callers must pass the real current date (the default).
