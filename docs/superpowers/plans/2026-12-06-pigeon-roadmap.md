@@ -26,7 +26,7 @@ lands or its scope moves.
 | ID | Milestone | Status |
 | --- | --- | --- |
 | M0 | Foundations | Done |
-| M1 | Everyday requests | Specified and planned. In progress: M1a.2 `brain project list` and M1a.3 `brain stats` are built |
+| M1 | Everyday requests | Specified and planned. In progress: M1a.2 `brain project list`, M1a.3 `brain stats`, and M1a.4 `brain search` are built |
 | M2 | Look and setup | Scoped here only |
 | M3 | Inside brain | Scoped here only |
 | M4 | Workflows | Scoped here only |

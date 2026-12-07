@@ -7331,3 +7331,13 @@ which every view reads as no date.
 | `tasks.types` lists every category on any row, without `mit` | It is how a caller offers valid categories without hardcoding any; `mit` is a flag, not a category. |
 | Note counts are bounded walks | The snapshot runs before every agent turn, so its cost must not grow without limit with the workspace. A count past the limit is a floor, which is enough for context. |
 | No lock, no remote | It writes nothing, and waiting on a sync or a mutation would make a cheap read slow at exactly the wrong moment. |
+
+## `brain search` matches words on one line, with no index
+
+| Choice | Why |
+| --- | --- |
+| Every word on one line, or all of them in the path | Deterministic and easy to predict, which a small model needs more than ranking. A fact split across lines is missed; if recall needs it, the fix is a whole-file fallback here, not logic in a caller. |
+| A path-only hit only when no line of the file matches | A file named for the topic is still found, and a file with matching lines is not reported twice. |
+| A plain walk with a size cap, no index | Workspaces are small enough for a walk to be fast, and an index would be one more thing that goes stale or has to sync. |
+| Active buckets before `archive/` | Retired material stays findable but never crowds current notes out of a `--limit`. |
+| It shares nothing with the picker | The picker ranks names fuzzily for a person; this matches contents exactly for a script. |

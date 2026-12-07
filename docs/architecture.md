@@ -1304,6 +1304,20 @@ the same walk without the prune, for the tree's hidden-files toggle; plain
 `collect` (`Hidden::Skip`) is unchanged and is what the search picker always
 uses. Missing roots are silently skipped.
 
+### `search/`
+The pure core behind `brain search`. `bucket` names the places a search covers
+(`Bucket`, whose declaration order is the result order with `archive/` last,
+and `Bucket::selected` for `--in`); `matcher` owns `Query` (whitespace-split
+words matched ignoring case) and the per-file hits (every matching line, else
+one path-only hit); `walk` reads the files (`walkdir` under each bucket with
+the dotted-name rule from `entry::hidden_below`, `.md`, `.txt`, and `.csv`
+only, at most `MAX_FILE_BYTES`, unreadable or non-UTF-8 files skipped); and
+`report` orders, counts, and truncates into the serializable `Report`. `run` in
+`mod.rs` is the glue. The CLI is `cli/search.rs` (`NotesSearchArgs`); the
+shell, the interactive fallback for missing terms, the narration line, and the
+themed rows are `command::search`. It shares nothing with the picker: the
+picker fuzzy-matches names for a person, this reads contents for a script.
+
 ### `picker/`
 The ratatui fuzzy picker. The `App` type lives in `picker/mod.rs` (so every
 submodule reaches its private fields); the impl is split into `haystack`

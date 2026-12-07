@@ -470,6 +470,7 @@ management and reporting commands stay outside the persistent shell.
 | `brain stats [--json]` | One cheap, read-only snapshot of the selected workspace: task, habit, project, note, and in-basket counts, plus the task categories in use. Every task count equals what the matching view lists, and file counts are bounded. It takes no lock and contacts no remote. See [`brain stats`](#brain-stats). |
 | `brain tasks doctor` | Run the state/hook health check, no TUI. |
 | `brain tasks search <q>` | Open the shell with an initial search over all tasks. |
+| `brain search <terms...> [--json] [--limit <n>] [--in <bucket>]...` | Find notes by content and by path without the TUI: every word on one line of a note, or all of them in its path, over the buckets and the root `scratch.md`, with `archive/` last. With no terms a person at a terminal is asked. See [`brain search`](#brain-search). |
 | `brain config [list\|get\|set]` | Read or change persistent, portable config (see below). |
 | `brain env [list\|get\|set]` | Read or change your machine-local brain env. Bare `brain env` (and `env list`) breaks the whole machine down: machine-global values plus one block per registered workspace. `get`/`set` act on the selected workspace only; use `brain env set name=value` for direct or dotted updates, or omit the assignment to choose a variable interactively. |
 | *(any ordinary command)* | Before running, Brain makes the selected workspace usable: it **creates the root directory** when this machine has never had it (`env.json` rides between machines, so registering a workspace on one registers it on all), writes the portable manifest from the UUID the registry already holds, pulls from the configured sync, and seeds PARA + the task/habit CSVs + ID counters when there is nothing to pull. See [Workspace setup on first use](#workspace-setup-on-first-use). |
@@ -596,11 +597,50 @@ The themed summary goes to stderr; `--json` prints one object on stdout:
 {"workspace": "scratch", "date": "2026-12-06",
  "tasks": {"open": 6, "due_today": 1, "overdue": 1, "mit": 1, "waiting": 0, "backlog": 0,
            "types": ["finance", "personal", "work"]},
- "habits": {"due_today": 1, "done_today": 0},
- "projects": {"open": 2, "by_status": {"in-progress": 1, "not-started": 1, "done": 1}},
+ "habits": {"due_today": 3, "done_today": 0},
+ "projects": {"open": 2, "by_status": {"done": 1, "in-progress": 1, "not-started": 1}},
  "notes": {"projects": 3, "areas": 2, "resources": 2, "archive": 0, "capture": 0},
  "inbox": {"capture_items": 0, "scratch_lines": 2}}
 ```
+
+### `brain search`
+
+```
+brain search <terms...> [--json] [--limit <n>] [--in <bucket>]...
+```
+
+Finds notes by content and by path without the TUI. It walks `projects/`,
+`areas/`, `resources/`, `capture/`, `archive/`, and the root `scratch.md`,
+skipping dotted names and any file that is not `.md`, `.txt`, or `.csv` (in any
+case) or is larger than 1 MiB. A file that cannot be read or is not UTF-8 is
+skipped. Like the other read commands it contacts no remote.
+
+- **Matching:** the terms are split into words, and every word must appear,
+  ignoring case, on one line, or all of them in the file's workspace-relative
+  path (which includes the bucket name, such as `areas/`). A path-only hit is
+  reported only when no line of that file matches; it has `line` and `text` set
+  to `null`.
+- **Order:** by bucket (`projects`, `areas`, `resources`, `capture`,
+  `scratch`, then `archive`), then path, then line. `--limit` (default 50, at
+  least 1; `--limit 0` is refused) caps the hits printed; `total` still counts
+  them all and `truncated` says whether any were left out. `--in` (repeatable)
+  searches only the named buckets.
+- **Output:** a themed narration line on stderr says what is being searched,
+  then a count (`1 hit` or `N hits`) and `path:line  text` rows grouped by
+  bucket, also on stderr. With `--json` one object goes to stdout instead:
+
+```json
+{"query": "oil change", "total": 2, "truncated": false, "hits": [
+  {"path": "areas/home/car-maintenance.md", "line": 7, "text": "| 2026-09-14 | Oil change | ...", "bucket": "areas"},
+  {"path": "resources/cars/oil-change-intervals/notes.md", "line": null, "text": null, "bucket": "resources"}
+]}
+```
+
+A line is trimmed and, past 200 characters, cut and ended with `...`. The human
+rows drop control characters from a note line so a note cannot inject terminal
+escapes. With no terms, a person at a terminal is asked for them; anywhere else
+the command exits with its usage line. It is not the brain search view: that
+view fuzzy-matches names inside the TUI, while this command reads contents.
 
 ### `brain config`
 
