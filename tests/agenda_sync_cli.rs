@@ -5,6 +5,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/brain_command.rs"]
+mod brain_command;
+
 const TASKS_HEADER: &str = "task_id,task_name,task_type,status,priority,due_date,hard_deadline,start_date,assignee,see_also,notes,project,energy_level,context,estimated_duration,blocked_by,defer_count,created_date,completed_date,last_touched,linear_issue";
 const HABITS_HEADER: &str = "task_id,task_name,status,priority,due_date,hard_deadline,assignee,see_also,notes,project,energy_level,context,estimated_duration,ideal_time,recur_interval,recur_unit,created_date,completed_date,last_touched";
 
@@ -18,12 +21,7 @@ struct Workspace {
 
 impl Workspace {
     fn brain(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
-        command
-            .env("HOME", &self.home)
-            .env("XDG_CONFIG_HOME", &self.config)
-            .env("NO_COLOR", "1");
-        command
+        brain_command::isolated(&self.home, &self.config)
     }
 
     fn run(&self, args: &[&str]) -> String {

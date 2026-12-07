@@ -222,17 +222,45 @@ fn incomplete_setup_request_does_not_migrate_legacy_registry_or_stamp() {
     let flat = serde_json::to_vec(&serde_json::json!({"root":root})).unwrap();
     fs::write(f.registry_path(), &flat).unwrap();
     stamp(&f, "0.101.0");
-    let output = f
-        .command()
-        .args(["workspace", "create"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let output = output_without_controlling_tty(&f, &["workspace", "create"]);
     assert!(!output.status.success());
     assert_eq!(fs::read(f.registry_path()).unwrap(), flat);
     assert_eq!(recorded(&f), "0.101.0");
     assert!(!root.join(".config/workspace.json").exists());
     assert!(!f.root("config/brain/env.json.legacy-backup").exists());
+}
+
+#[cfg(unix)]
+fn output_without_controlling_tty(f: &Fixture, args: &[&str]) -> std::process::Output {
+    // A child with null stdin still inherits the parent session's controlling
+    // terminal (/dev/tty). Start a fresh session with setsid so /dev/tty fails
+    // with ENXIO even when cargo test runs in an interactive terminal.
+    let mut command = f.command();
+    command.args(args);
+    let mut detached = std::process::Command::new("python3");
+    detached
+        .args([
+            "-c",
+            "import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])",
+        ])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(std::process::Stdio::null());
+    if let Some(dir) = command.get_current_dir() {
+        detached.current_dir(dir);
+    }
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => detached.env(key, value),
+            None => detached.env_remove(key),
+        };
+    }
+    detached.output().unwrap()
+}
+
+#[cfg(not(unix))]
+fn output_without_controlling_tty(f: &Fixture, args: &[&str]) -> std::process::Output {
+    f.run(args)
 }
 
 #[test]

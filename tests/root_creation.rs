@@ -2,13 +2,11 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+#[path = "support/brain_command.rs"]
+mod brain_bin;
+
 fn brain_command(home: &TempDir, xdg_config_home: &TempDir) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
-    command
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", xdg_config_home.path())
-        .env("NO_COLOR", "1");
-    command
+    brain_bin::isolated(home.path(), xdg_config_home.path())
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -25,6 +25,7 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
         command
+            .stdin(Stdio::null())
             .env("HOME", self.home.path())
             .env("XDG_CONFIG_HOME", self.config_home.path())
             .env("NO_COLOR", "1")
@@ -40,6 +41,7 @@ impl Fixture {
     fn barrier_command(&self, release: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("sh");
         command
+            .stdin(Stdio::null())
             .arg("-c")
             .arg("while [ ! -e \"$1\" ]; do :; done; shift; exec \"$@\"")
             .arg("brain-workspace-test")

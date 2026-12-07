@@ -6,12 +6,8 @@ mod support;
 use support::Fixture;
 
 fn run_with_log(fixture: &Fixture, args: &[&str]) -> (std::process::Output, std::path::PathBuf) {
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_brain"))
-        .args(args)
-        .env("HOME", fixture.home.path())
-        .env("XDG_CONFIG_HOME", fixture.config_home.path())
-        .env("XDG_CACHE_HOME", fixture.cache_home.path())
-        .env("NO_COLOR", "1")
+    let child = fixture
+        .command(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

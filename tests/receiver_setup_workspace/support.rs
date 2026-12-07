@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "../support/brain_command.rs"]
+mod brain_command;
+
 use brain::users::{EmailIdentity, PhoneIdentity, User, UserId, Users, UsersStore};
 use brain::workspace::{
     MachineRegistry, REGISTRY_SCHEMA_VERSION, RegistryStore, WorkspaceContext, WorkspaceId,
@@ -75,15 +78,17 @@ impl Fixture {
         }
     }
 
-    pub(super) fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_brain"))
+    #[allow(dead_code)]
+    pub(super) fn command(&self, args: &[&str]) -> Command {
+        let mut command = brain_command::isolated(self.home.path(), self.config_home.path());
+        command
             .args(args)
-            .env("HOME", self.home.path())
-            .env("XDG_CONFIG_HOME", self.config_home.path())
-            .env("XDG_CACHE_HOME", self.cache_home.path())
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap()
+            .env("XDG_CACHE_HOME", self.cache_home.path());
+        command
+    }
+
+    pub(super) fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     pub(super) fn registry(&self) -> MachineRegistry {

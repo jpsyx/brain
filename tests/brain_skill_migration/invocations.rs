@@ -94,7 +94,7 @@ fn ordinary_command_already_waiting_for_sync_prevents_installer_replacement() {
     std::fs::create_dir_all(&extensions).unwrap();
     std::fs::write(extensions.join("agenda.md"), "[agenda:anchors]\nWAITING\n").unwrap();
     let sync = brain::sync::lock::try_acquire(&f.cache().join("sync/sync.lock")).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_brain"))
+    let child = brain_command::command()
         .args(["server", "status"])
         .env_clear()
         .env("HOME", &f.home)

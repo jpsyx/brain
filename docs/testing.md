@@ -1869,6 +1869,14 @@ Tests wait on a condition by sleeping a few milliseconds between checks,
 never by spinning on `yield_now`: a spinning waiter competes for the CPU with
 the very process it waits for.
 
+Spawned `brain` processes in tests must never inherit the terminal's stdin: use
+`tests/support/brain_command.rs` or configure `.stdin(Stdio::null())` (or a
+closed pipe) so interactive prompts such as missing-persona onboarding cannot
+hang a terminal test run, and detach the controlling terminal (`setsid`) when a
+test explicitly expects a direct `/dev/tty` prompt to fail.
+`tests/test_stdin_isolation.rs` enforces the stdin rule across `tests/` and
+`crates/brain-sync/tests/`.
+
 ## Adding a test the right way
 
 1. RED first. Add the assertion, build, confirm the failure matches what
