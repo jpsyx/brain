@@ -29,14 +29,16 @@ execution surfaces are a persistent TUI and short-lived command families:
   [glossary.md](glossary.md) for the main-view / sub-view / panel vocabulary.
 - **Short-lived command families** cover non-TUI task utilities, config, env,
   workspace, portable users, sync, personalization, skills, server/receiver,
-  habits, checks, and reindexing. They mutate or report through their focused handlers, then
+  habits, checks, reindexing, note search (`brain search`), and the workspace
+  snapshot (`brain stats`). They mutate or report through their focused handlers, then
   exit without opening the persistent shell. `brain tasks complete`,
   `brain tasks add`, `brain tasks set`, `brain tasks doctor`, and
   `brain tasks --no-tui` are short-lived; `brain tasks search` opens the
   persistent TUI.
 
 There are **no** shell-mutating one-shot commands: no `cd`, `msg`, or
-per-bucket search subcommand, and no freeform note search. Interactive
+per-bucket search subcommand. Freeform note search is `brain search`, a
+short-lived read-only command. Interactive
 file-open, Finder-reveal, PDF, trash, and agent-launch actions happen inside
 the persistent shell by spawning processes. The binary therefore needs no
 parent-shell cooperation, wrapper, or plan protocol.

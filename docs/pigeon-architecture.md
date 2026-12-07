@@ -25,7 +25,7 @@ when), and the [design spec](superpowers/specs/2026-12-06-pigeon-agent-design.md
 | Word | Meaning |
 | --- | --- |
 | Built | In the repository and working |
-| Built | Designed and planned task by task; not built yet (none left: M1 is built) |
+| Planned | Designed and planned task by task; not built yet (none left: M1 is built) |
 | Scoped (M2 to M5) | Agreed in outline only; its own spec comes later and may change it |
 
 ---
@@ -605,4 +605,5 @@ down this list:
 | 2026-12-07 | `brain project list` (M1a.2) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | `brain stats` (M1a.3) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | `brain search` (M1a.4) built: status marked Built in the capability table, module map, and status table |
-| 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and search_notes rules tuned from the eval numbers; gate met on both models, the small model at exactly 2.5 mean calls and the mini model flaky on a provider error (see pigeon.md) |
+| 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and search_notes rules tuned from the eval numbers |
+| 2026-12-07 | Whole-branch review fixes: tools read brain's stderr reports (defer and complete), one workspace root for tools, guard and `append_note`, provider errors reported apart from misses, tools renamed verb first after the mini model's `inkling2` parser errors were traced to the shared `tasks_` prefix. Re-run gate met on both models: 42/42 each, 2.45 mean calls (see pigeon.md) |
