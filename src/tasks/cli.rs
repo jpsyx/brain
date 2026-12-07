@@ -153,6 +153,8 @@ pub struct AddArgs {
     pub task_type: Option<String>,
     #[arg(long)]
     pub priority: String,
+    /// Due date: YYYY-MM-DD, today, tomorrow, a weekday (friday), next
+    /// <weekday>, in N days, or in N weeks. Stored as YYYY-MM-DD.
     #[arg(long)]
     pub due: Option<String>,
     #[arg(long)]

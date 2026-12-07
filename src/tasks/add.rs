@@ -89,6 +89,9 @@ pub struct CreatedRow {
     pub id: String,
     pub name: String,
     pub kind: String,
+    /// The stored due date (`YYYY-MM-DD`), or `None` (JSON `null`) when the
+    /// row has none.
+    pub due: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -138,11 +141,18 @@ pub fn create_in_root_for_actor_with_today(
     today: NaiveDate,
 ) -> Result<CreateResult> {
     validate(request)?;
+    let due = request
+        .due
+        .as_deref()
+        .map(|raw| crate::tasks::due_phrase::resolve_due_phrase(raw, today))
+        .transpose()?
+        .flatten()
+        .map(|date| date.to_string());
     let tasks_dir = root.join("tasks");
     std::fs::create_dir_all(&tasks_dir)
         .with_context(|| format!("create task directory {}", tasks_dir.display()))?;
     let assigned_to = assignment(root, actor, request.assigned_to.as_deref())?;
-    let common = common_row(request, &assigned_to, today);
+    let common = common_row(request, &assigned_to, due.as_deref(), today);
 
     if request.habit {
         let path = tasks_dir.join("habits.csv");
@@ -166,6 +176,7 @@ pub fn create_in_root_for_actor_with_today(
                 id,
                 name: request.name.clone(),
                 kind: "habit".to_owned(),
+                due,
             }],
         });
     }
@@ -219,6 +230,7 @@ pub fn create_in_root_for_actor_with_today(
             id: id.clone(),
             name,
             kind: "task".to_owned(),
+            due: due.clone(),
         });
         previous_id = id;
         if count == 0 {
@@ -285,14 +297,19 @@ fn validate(request: &CreateRequest) -> Result<()> {
     Ok(())
 }
 
-fn common_row(request: &CreateRequest, assigned_to: &str, today: NaiveDate) -> Row {
+fn common_row(
+    request: &CreateRequest,
+    assigned_to: &str,
+    due: Option<&str>,
+    today: NaiveDate,
+) -> Row {
     let today = today.to_string();
     let mut row = Row::new();
     row.insert("task_uuid".to_owned(), TaskUuid::new().to_string());
     row.insert("task_name".to_owned(), request.name.clone());
     row.insert("status".to_owned(), "not_started".to_owned());
     row.insert("priority".to_owned(), request.priority.clone());
-    row.insert("due_date".to_owned(), value(request.due.as_deref()));
+    row.insert("due_date".to_owned(), due.unwrap_or_default().to_owned());
     row.insert(
         "hard_deadline".to_owned(),
         request.hard_deadline.to_string(),
