@@ -3,7 +3,7 @@
 //! Records are read the way the lookup rebuild reads them
 //! (`reindex::projects`): a record missing a field still lists, with that
 //! field empty and a missing `due` reading `none`, because a hand-written
-//! `.METADATA.json` is still a project. A file that is not JSON is reported
+//! `.METADATA.json` is still a project. A file that cannot be read or is not JSON is reported
 //! back instead of failing the scan.
 
 use std::collections::BTreeMap;
@@ -31,7 +31,7 @@ pub struct ProjectRecord {
 pub struct ProjectScan {
     /// Active projects first, then archived ones, each group by slug.
     pub records: Vec<ProjectRecord>,
-    /// Root-relative paths of `.METADATA.json` files that are not JSON.
+    /// Root-relative paths of `.METADATA.json` files that cannot be read or are not JSON.
     pub unreadable: Vec<String>,
 }
 
@@ -261,7 +261,7 @@ mod tests {
         std::fs::write(path, [0xff, 0xfe, 0xfd]).expect("file");
 
         let found = scan(root, false).expect("scan");
-        assert!(found.records.is_empty());
+        assert_eq!(found.records, Vec::new());
         assert_eq!(found.unreadable, ["projects/home__binary/.METADATA.json"]);
     }
 

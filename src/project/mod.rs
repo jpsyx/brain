@@ -10,6 +10,7 @@
 //! `.METADATA.json` the lookup does not know about is the single most common
 //! way this tree goes out of sync with itself.
 
+pub mod list;
 pub(crate) mod model;
 pub mod scan;
 
