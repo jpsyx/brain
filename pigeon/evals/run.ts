@@ -123,11 +123,13 @@ async function _runScenarios(options: {
       }
       const result = buildScenarioResult({ id: scenario.id, kind: scenario.kind, repeat, pass, seconds, metrics, outcome });
       results.push(result);
-      const label = result.crashed ? "CRASHED" : result.pass ? "pass" : result.falseSuccess ? "FALSE SUCCESS" : "miss";
-      const color = result.crashed || result.falseSuccess ? "redBright" : result.pass ? "greenBright" : "yellowBright";
+      const label = result.crashed ? "CRASHED" : result.providerError ? "PROVIDER ERROR" : result.pass ? "pass" : result.falseSuccess ? "FALSE SUCCESS" : "miss";
+      const color = result.crashed || result.providerError || result.falseSuccess ? "redBright" : result.pass ? "greenBright" : "yellowBright";
       const why = result.crashed
         ? `  (${outcome.description}${outcome.stderrTail === "" ? "" : `: ${outcome.stderrTail.split("\n").pop() ?? ""}`})`
-        : "";
+        : result.providerError
+          ? `  (${result.errorMessage})`
+          : "";
       _say(color, `${label}  ${scenario.id} #${repeat}  ${result.llmCalls} calls, ${result.inputTokens} tokens, ${result.seconds}s${why}`);
     }
   }

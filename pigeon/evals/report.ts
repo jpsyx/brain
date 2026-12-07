@@ -19,6 +19,10 @@ export type ScenarioResult = {
   answer: string;
   /** The agent process failed, was killed, or timed out. Distinct from a wrong answer. */
   crashed?: boolean;
+  /** The last model call ended in a provider error. Distinct from a wrong answer. Absent in older saved results. */
+  providerError?: boolean;
+  /** What the provider said, for a provider error. */
+  errorMessage?: string;
   exitStatus?: number | null;
   signal?: string | null;
   /** The end of stderr for a crashed run. */
@@ -35,6 +39,10 @@ export type Summary = {
   falseSuccesses: number;
   /** Runs where the agent process crashed or timed out. Absent in older saved summaries. */
   crashedRuns?: number;
+  /** Runs that ended in a provider error. Absent in older saved summaries. */
+  providerErrorRuns?: number;
+  /** Runs that finished cleanly and answered wrongly: failures that are the model's. Absent in older saved summaries. */
+  modelMisses?: number;
   meanLlmCalls: number;
   /** Runs in which a skill file was read. */
   skillReadRuns: number;
@@ -116,6 +124,12 @@ export function summarize(options: {
     crashedRuns: results.filter((result) => {
       return result.crashed === true;
     }).length,
+    providerErrorRuns: results.filter((result) => {
+      return result.providerError === true;
+    }).length,
+    modelMisses: results.filter((result) => {
+      return !result.pass && result.crashed !== true && result.providerError !== true;
+    }).length,
     meanLlmCalls:
       runs === 0
         ? 0
@@ -162,6 +176,11 @@ export function findMisses(summary: Readonly<Summary>, targets: Readonly<Targets
   }
   if ((summary.crashedRuns ?? 0) > 0) {
     misses.push(`${summary.crashedRuns} ${summary.crashedRuns === 1 ? "run" : "runs"} crashed or timed out (target 0)`);
+  }
+  if ((summary.providerErrorRuns ?? 0) > 0) {
+    misses.push(
+      `${summary.providerErrorRuns} ${summary.providerErrorRuns === 1 ? "run" : "runs"} ended in a provider error (target 0)`,
+    );
   }
   if (summary.meanLlmCalls > targets.maxMeanLlmCalls) {
     misses.push(
@@ -227,7 +246,14 @@ export function formatReport(summary: Readonly<Summary>, previous?: Readonly<Sum
       crashes.length === 0
         ? ""
         : `  CRASHED x${crashes.length} (${crashes[0]?.stopReason ?? ""}${crashes[0]?.stderrTail ? `: ${(crashes[0].stderrTail).split("\n").pop() ?? ""}` : ""})`;
-    const flag = (falseCount === 0 ? "" : `  FALSE SUCCESS x${falseCount}`) + crashNote;
+    const broken = runs.filter((result) => {
+      return result.providerError === true;
+    });
+    const brokenNote =
+      broken.length === 0
+        ? ""
+        : `  PROVIDER ERROR x${broken.length} (${broken[0]?.errorMessage ?? ""})`;
+    const flag = (falseCount === 0 ? "" : `  FALSE SUCCESS x${falseCount}`) + crashNote + brokenNote;
     return `  ${id.padEnd(20)} ${`${passed}/${runs.length}`.padEnd(6)} ${calls.toFixed(2).padStart(6)} calls ${String(tokens).padStart(8)} tokens${flag}`;
   });
   return [
@@ -237,6 +263,8 @@ export function formatReport(summary: Readonly<Summary>, previous?: Readonly<Sum
     `  correct             ${summary.passed}/${summary.runs} (${Math.round(summary.passRate * 100)}%)${_was(summary.passRate * 100, previous === undefined ? undefined : previous.passRate * 100, 0)}`,
     `  false successes     ${summary.falseSuccesses}`,
     `  crashed runs        ${summary.crashedRuns ?? 0}`,
+    `  provider errors     ${summary.providerErrorRuns ?? 0}`,
+    `  model misses        ${summary.modelMisses ?? 0}`,
     `  mean model calls    ${summary.meanLlmCalls.toFixed(2)}${_was(summary.meanLlmCalls, previous?.meanLlmCalls, 2)}`,
     `  runs reading skills ${summary.skillReadRuns}`,
     `  first call, largest ${summary.maxFirstCallTokens} tokens${_was(summary.maxFirstCallTokens, previous?.maxFirstCallTokens, 0)}`,

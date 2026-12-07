@@ -97,4 +97,22 @@ describe("summarizeRun", () => {
     expect(reads("grep", { pattern: "SKILL.md" })).toBe(0);
     expect(reads("read", { path: 5 })).toBe(0);
   });
+
+  it("keeps the provider's error message when the last call ended in an error", () => {
+    const failed = {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [],
+        usage: { input: 0, output: 0 },
+        stopReason: "error",
+        errorMessage: 'invalid tool name "x"',
+      },
+    };
+    expect(summarizeRun([failed])).toMatchObject({
+      stopReason: "error",
+      errorMessage: 'invalid tool name "x"',
+    });
+    expect(summarizeRun(EVENTS).errorMessage).toBe("");
+  });
 });

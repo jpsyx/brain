@@ -17,6 +17,8 @@ export type RunMetrics = {
   answer: string;
   /** The last assistant message's stop reason, or `none`. */
   stopReason: string;
+  /** What the provider said when the last model call ended in an error, else empty. */
+  errorMessage: string;
 };
 
 type Json = Record<string, unknown>;
@@ -81,6 +83,7 @@ export function summarizeRun(events: readonly unknown[]): RunMetrics {
     skillReads: 0,
     answer: "",
     stopReason: "none",
+    errorMessage: "",
   };
   const argsById = new Map<string, unknown>();
   events.forEach((raw) => {
@@ -116,6 +119,10 @@ export function summarizeRun(events: readonly unknown[]): RunMetrics {
     metrics.inputTokens += input;
     metrics.outputTokens += _number(usage["output"]);
     metrics.stopReason = typeof message["stopReason"] === "string" ? message["stopReason"] : "none";
+    metrics.errorMessage =
+      metrics.stopReason === "error" && typeof message["errorMessage"] === "string"
+        ? message["errorMessage"]
+        : "";
     const content = Array.isArray(message["content"]) ? message["content"] : [];
     metrics.answer = content
       .flatMap((part) => {

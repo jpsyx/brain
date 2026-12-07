@@ -175,3 +175,43 @@ describe("crashed runs", () => {
     expect(formatReport(summary, { ...summary, crashedRuns: undefined })).toContain("add-dated");
   });
 });
+
+describe("provider errors", () => {
+  const broken = (overrides: Partial<ScenarioResult> = {}): ScenarioResult => {
+    return result({
+      pass: false,
+      providerError: true,
+      errorMessage: "bad tool name",
+      stopReason: "error",
+      llmCalls: 1,
+      inputTokens: 0,
+      ...overrides,
+    });
+  };
+
+  it("counts a provider error apart from a model miss, and never as a pass", () => {
+    const summary = summarize({
+      model: "m",
+      date: "d",
+      results: [result({}), broken(), result({ pass: false })],
+    });
+    expect(summary.passed).toBe(1);
+    expect(summary.providerErrorRuns).toBe(1);
+    expect(summary.modelMisses).toBe(1);
+  });
+
+  it("misses the targets and says how many runs the provider ended", () => {
+    const summary = summarize({ model: "m", date: "d", results: [result({}), broken(), broken()] });
+    const targets = { minPassRate: 0, maxMeanLlmCalls: 9, maxFirstCallTokens: 8000 };
+    expect(findMisses(summary, targets)).toContain("2 runs ended in a provider error (target 0)");
+  });
+
+  it("shows the error and the split in the report", () => {
+    const summary = summarize({ model: "m", date: "d", results: [result({}), broken(), result({ pass: false })] });
+    const text = formatReport(summary);
+    expect(text).toContain("PROVIDER ERROR x1");
+    expect(text).toContain("bad tool name");
+    expect(text).toMatch(/provider errors\s+1/);
+    expect(text).toMatch(/model misses\s+1/);
+  });
+});
