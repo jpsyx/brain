@@ -12,6 +12,7 @@ mod logs;
 mod project;
 mod server;
 mod share;
+mod stats;
 mod sync;
 mod tasks;
 mod users;
@@ -25,6 +26,7 @@ pub use logs::LogsArgs;
 pub use project::*;
 pub use server::*;
 pub use share::ShareArgs;
+pub use stats::StatsArgs;
 pub use sync::*;
 pub use tasks::*;
 pub use users::*;
@@ -137,6 +139,11 @@ pub enum Cmd {
     /// which namespace, which outcome, whether it is really done — stays with
     /// you; the record-keeping does not.
     Project(ProjectArgs),
+
+    /// One cheap, read-only snapshot of the selected workspace: task, habit,
+    /// project, note, and in-basket counts, plus the task categories in use.
+    /// Takes no lock and contacts no remote.
+    Stats(StatsArgs),
 
     /// The deterministic bookkeeping behind triage. Running a triage pass is
     /// judgement work an agent does; this owns only the state that must

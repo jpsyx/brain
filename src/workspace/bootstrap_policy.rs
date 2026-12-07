@@ -39,6 +39,7 @@ pub enum Invocation {
     Clean,
     Share,
     Project,
+    Stats,
     Reindex,
     Tasks,
     TasksDoctor,
@@ -101,6 +102,7 @@ pub(super) const fn registry_only_prompt_order(
         | Invocation::Clean
         | Invocation::Share
         | Invocation::Project
+        | Invocation::Stats
         | Invocation::Reindex
         | Invocation::Tasks
         | Invocation::TasksDoctor
@@ -150,6 +152,7 @@ pub const fn bootstrap_policy(invocation: Invocation) -> BootstrapPolicy {
         | Invocation::Clean
         | Invocation::Share
         | Invocation::Project
+        | Invocation::Stats
         | Invocation::Reindex
         | Invocation::Tasks
         | Invocation::Tui => BootstrapPolicy::ReadyWorkspace,
@@ -222,6 +225,7 @@ pub fn invocation_for(cli: &crate::cli::Cli) -> Invocation {
         Some(Cmd::Clean(_)) => Invocation::Clean,
         Some(Cmd::Share(_)) => Invocation::Share,
         Some(Cmd::Project(_)) => Invocation::Project,
+        Some(Cmd::Stats(_)) => Invocation::Stats,
         Some(Cmd::Reindex(_)) => Invocation::Reindex,
         Some(Cmd::Tasks(args)) => {
             if tasks_doctor(&args.rest) {
