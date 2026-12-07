@@ -6,7 +6,7 @@ export type RunMetrics = {
   /** Trips around the agent loop. */
   llmCalls: number;
   toolCalls: ToolCall[];
-  /** Fresh plus cached input tokens across every model call. */
+  /** Fresh, cache-read, and cache-write input tokens across every model call. */
   inputTokens: number;
   /** Input tokens of the first model call: the prompt, the tools, and the request. */
   firstCallTokens: number;
@@ -29,6 +29,20 @@ function _object(value: unknown): Json | undefined {
 
 function _number(value: unknown): number {
   return typeof value === "number" ? value : 0;
+}
+
+const _PATH_TOOLS = new Set(["read", "grep", "find", "ls"]);
+
+function _touchesSkill(toolName: unknown, args: unknown): boolean {
+  if (typeof toolName !== "string" || !_PATH_TOOLS.has(toolName)) {
+    return false;
+  }
+  const path = _object(args)?.["path"];
+  if (typeof path !== "string") {
+    return false;
+  }
+  const segments = path.replace(/^@/, "").toLowerCase().split("/");
+  return segments.at(-1) === "skill.md" || segments.includes("skills");
 }
 
 /**
@@ -76,7 +90,7 @@ export function summarizeRun(events: readonly unknown[]): RunMetrics {
     }
     if (event["type"] === "tool_execution_start") {
       argsById.set(String(event["toolCallId"]), event["args"]);
-      if (JSON.stringify(event["args"] ?? null).includes("SKILL.md")) {
+      if (_touchesSkill(event["toolName"], event["args"])) {
         metrics.skillReads += 1;
       }
       return;
@@ -94,7 +108,7 @@ export function summarizeRun(events: readonly unknown[]): RunMetrics {
       return;
     }
     const usage = _object(message["usage"]) ?? {};
-    const input = _number(usage["input"]) + _number(usage["cacheRead"]);
+    const input = _number(usage["input"]) + _number(usage["cacheRead"]) + _number(usage["cacheWrite"]);
     if (metrics.llmCalls === 0) {
       metrics.firstCallTokens = input;
     }

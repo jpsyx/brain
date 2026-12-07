@@ -32,7 +32,9 @@ const EVENTS = [
 
 describe("parseEvents", () => {
   it("reads one JSON object per line and skips anything else", () => {
-    expect(parseEvents('{"type":"a"}\nnot json\n\n{"type":"b"}\n')).toEqual([
+    expect(
+      parseEvents('{"type":"a"}\nnot json\n123\n[]\nnull\n\n{"type":"b"}\n{"type":"c","x'),
+    ).toEqual([
       { type: "a" },
       { type: "b" },
     ]);
@@ -57,5 +59,42 @@ describe("summarizeRun", () => {
 
   it("reports an empty run as no answer", () => {
     expect(summarizeRun([])).toMatchObject({ llmCalls: 0, answer: "", stopReason: "none" });
+  });
+
+  it("counts cache writes as input tokens", () => {
+    const metrics = summarizeRun([
+      {
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [],
+          usage: { input: 100, output: 5, cacheRead: 0, cacheWrite: 7000 },
+          stopReason: "stop",
+        },
+      },
+    ]);
+    expect(metrics.firstCallTokens).toBe(7100);
+    expect(metrics.inputTokens).toBe(7100);
+  });
+
+  const reads = (toolName: string, args: unknown) => {
+    return summarizeRun([{ type: "tool_execution_start", toolCallId: "x", toolName, args }]).skillReads;
+  };
+
+  it("counts only path arguments of file tools that point at skill files", () => {
+    expect(reads("read", { path: "@~/.agents/skills/todo/notes.txt" })).toBe(1);
+    expect(reads("read", { path: "/w/docs/skill.md" })).toBe(1);
+    expect(reads("read", { path: "~/x/SKILL.MD" })).toBe(1);
+    expect(reads("ls", { path: "/w/.agents/skills" })).toBe(1);
+    expect(reads("grep", { pattern: "x", path: "/w/skills/todo" })).toBe(1);
+    expect(reads("find", { pattern: "*.md", path: "/w/Skills/a" })).toBe(1);
+  });
+
+  it("ignores skill mentions outside file tool paths", () => {
+    expect(reads("note_append", { path: "a.md", text: "see SKILL.md" })).toBe(0);
+    expect(reads("note_append", { path: "/w/skills/x.md" })).toBe(0);
+    expect(reads("read", { path: "/w/notes/my-skills.md" })).toBe(0);
+    expect(reads("grep", { pattern: "SKILL.md" })).toBe(0);
+    expect(reads("read", { path: 5 })).toBe(0);
   });
 });
