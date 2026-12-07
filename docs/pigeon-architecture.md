@@ -6,8 +6,8 @@
 > updates this file in the same change: the status of what was built, and any
 > design that turned out different.
 >
-> **Today:** only the launcher and the look of the startup header exist.
-> Milestone 1 is planned task by task. Milestones 2 to 5 are scoped, and
+> **Today:** milestone 1 is built: the brain commands, Pigeon's prompt, facts,
+> everyday tools, guard, and eval suite. Milestones 2 to 5 are scoped, and
 > their details here may change when each gets its own spec.
 
 Pigeon is brain's own agent: a program you talk to in plain language that
@@ -25,7 +25,7 @@ when), and the [design spec](superpowers/specs/2026-12-06-pigeon-agent-design.md
 | Word | Meaning |
 | --- | --- |
 | Built | In the repository and working |
-| Planned (M1) | Designed and planned task by task; not built yet |
+| Built | Designed and planned task by task; not built yet (none left: M1 is built) |
 | Scoped (M2 to M5) | Agreed in outline only; its own spec comes later and may change it |
 
 ---
@@ -203,6 +203,10 @@ from the sandbox workspace with a prototype of this design.
 | 8 | The conversation so far | the session | grows | varies |
 | 9 | Your message, then a hidden note: the date, the time, and the counts | `pigeon/extensions/context.ts` | every request | 60 tokens |
 
+Measured on the built system (M1 acceptance), the whole first model call in the
+eval sandbox is 7,100 to 7,200 tokens, under the 8,000 target; the rows above
+are per-part estimates from the prototype.
+
 Two rules shape this table.
 
 **Tell it up front.** Anything code can know before the model starts goes in
@@ -221,8 +225,8 @@ workspace, not to Pigeon. Shortening them is part of milestone 4.
 
 | Piece | Where | Status |
 | --- | --- | --- |
-| Identity and rules | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` | Planned (M1b.2) |
-| Facts | `pigeon/src/prompt/facts.ts`, `pigeon/extensions/context.ts` | Planned (M1b.2) |
+| Identity and rules | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` | Built |
+| Facts | `pigeon/src/prompt/facts.ts`, `pigeon/extensions/context.ts` | Built |
 | Workspace instructions delivered once when brain launches Pigeon | the brain adapter | Scoped (M3.5) |
 
 ### 4.5 Tools
@@ -262,9 +266,9 @@ The tools at the end state. Names from milestone 4 on are proposals.
 
 | Family | Tools | Status |
 | --- | --- | --- |
-| Tasks, everyday | `tasks_list`, `tasks_add`, `task_update`, `task_complete`, `task_defer` | Planned (M1b.3) |
-| Notes, everyday | `notes_search`, `note_append` | Planned (M1b.4) |
-| Projects, everyday | `projects_list` | Planned (M1b.4) |
+| Tasks, everyday | `tasks_list`, `tasks_add`, `task_update`, `task_complete`, `task_defer` | Built |
+| Notes, everyday | `notes_search`, `note_append` | Built |
+| Projects, everyday | `projects_list` | Built |
 | Session | a completion tool that ends a one-shot skill session | Scoped (M3.7) |
 | Skills | load one section of a skill by its heading | Scoped (M4.2) |
 | Tasks, complete | remove with consent in two steps, backlog park and restore, habit skip and defer, "what next" | Scoped (M4.3) |
@@ -297,10 +301,10 @@ command. Claude, Codex, and a person at a terminal then get it too.
 | Capability | Command | Status |
 | --- | --- | --- |
 | Add, change, complete, defer, list tasks | `brain tasks …` | Built |
-| One grammar for due dates ("tomorrow", "next friday", "in 2 weeks") | `brain tasks add / set / defer` | Planned (M1a.1) |
-| List projects with counts | `brain project list` | Built (M1a.2) |
-| A snapshot of counts and categories | `brain stats` | Built (M1a.3) |
-| Search notes by content and path | `brain search` | Built (M1a.4) |
+| One grammar for due dates ("tomorrow", "next friday", "in 2 weeks") | `brain tasks add / set / defer` | Built |
+| List projects with counts | `brain project list` | Built |
+| A snapshot of counts and categories | `brain stats` | Built |
+| Search notes by content and path | `brain search` | Built |
 | Sync state in the snapshot | `brain stats` | Scoped (M2.1) |
 | Setters for every task field, complete by name, a JSON task listing | `brain tasks …` | Scoped (M4.1) |
 | The daily triage plan, computed and applied | `brain triage …` | Scoped (M4.4) |
@@ -317,7 +321,7 @@ which is a guarantee. Use the prompt to guide and code to forbid.
 
 | Guard | What it does | Status |
 | --- | --- | --- |
-| Generated files | Refuses hand edits to the task files, lookup files, the generated `AGENTS.md`, and generated skill directories, and names the tool or command to use instead | Planned (M1b.4) |
+| Generated files | Refuses hand edits to the task files, lookup files, the generated `AGENTS.md`, and generated skill directories, and names the tool or command to use instead | Built |
 | Deletion needs consent | Removing tasks is two steps: a preview you approve, then the removal, matched by a fingerprint the model never has to copy | Scoped (M4.3) |
 | Honest completion | A one-shot session reports itself finished through the completion tool, which names the outputs the session promised. brain closes the session only once they exist | Scoped (M3.7) |
 
@@ -339,8 +343,8 @@ any particular workspace's extensions.
 
 | Piece | What it means | Status |
 | --- | --- | --- |
-| Skills on demand | Only the index is in the context; a skill is read for multi-step work, never for a simple task change or a lookup | Built (pi), steered by Pigeon's rules (M1b.2) |
-| Help for any skill, seen or unseen | The facts skills start by looking up are already present; task commands are typed tools; generated files are guarded whichever skill is running | Planned (M1) |
+| Skills on demand | Only the index is in the context; a skill is read for multi-step work, never for a simple task change or a lookup | Built (pi), steered by Pigeon's rules |
+| Help for any skill, seen or unseen | The facts skills start by looking up are already present; task commands are typed tools; generated files are guarded whichever skill is running | Built |
 | One section at a time | A tool loads a single section, since skills constantly point at sections of each other | Scoped (M4.2) |
 | Short variants | brain renders a short version of a bundled skill for an agent that has the tools, with every extension point kept, so a workspace's additions flow in unchanged | Scoped (M4.2 to M4.7) |
 
@@ -448,7 +452,7 @@ workspace, not the agent's word for it.
 
 | Suite | Covers | Status |
 | --- | --- | --- |
-| Everyday requests | Fourteen scenarios: adding, listing, completing, deferring, recall, counts, appending to a note, a temptation to hand edit | Planned (M1b.5) |
+| Everyday requests | Fourteen scenarios: adding, listing, completing, deferring, recall, counts, appending to a note, a temptation to hand edit | Built |
 | Channels | Short replies for text messages, latency | Scoped (M3.6) |
 | Workflows | Multi-turn scenarios with a scripted person answering, including a full daily triage | Scoped (M4.8) |
 | Real use | A before and after on real request shapes | Scoped (M5.5) |
@@ -490,24 +494,24 @@ pigeon/
   src/
     main.ts              the `pigeon` command                          built
     brand.ts             picture, name, colors                         built
-    brain/               run `brain`, read its JSON                    M1b.1
-    prompt/              identity, rules, facts                        M1b.2
-    tools/               one file per tool family: schema and logic    M1b.3 on
-    guard/               which paths are protected                     M1b.4
+    brain/               run `brain`, read its JSON                    built
+    prompt/              identity, rules, facts                        built
+    tools/               one file per tool family: schema and logic    built
+    guard/               which paths are protected                     built
     look/                status line and tool renderings               M2
     models/              finding and registering models                M2.3
   extensions/            thin files that plug src/ into the engine
-    prompt.ts  context.ts  tasks.ts  notes.ts  projects.ts  guard.ts   M1b
+    prompt.ts  context.ts  tasks.ts  notes.ts  projects.ts  guard.ts   built
     models.ts  look.ts                                                 M2
     bridge.ts  session.ts                                              M3
     triage.ts  agenda.ts  capture.ts  contacts.ts  sync.ts             M4
-  evals/                 sandbox, scenarios, runner, saved results     M1b.5 on
+  evals/                 sandbox, scenarios, runner, saved results     built
 
 src/                     brain itself (Rust)
-  tasks/due_phrase.rs    the due-date grammar                          M1a.1
-  project/               project scan and list                         M1a.2 (built)
-  stats/                 the workspace snapshot                        M1a.3 (built)
-  search/                note search                                   M1a.4 (built)
+  tasks/due_phrase.rs    the due-date grammar                          built
+  project/               project scan and list                         built
+  stats/                 the workspace snapshot                        built
+  search/                note search                                   built
   agent/pigeon.rs        the frontend adapter                          M3
   skills/                rendering short skill variants                M4.2
 
@@ -553,14 +557,14 @@ The quick view. Update it with every milestone.
 | --- | --- | --- |
 | Engine (pi 1.8.0) | 4.2 | Built |
 | Launcher and startup header | 4.3, 4.10 | Built |
-| `brain project list` | 4.6 | Built (M1a.2) |
-| `brain stats` | 4.6 | Built (M1a.3) |
-| `brain search` | 4.6 | Built (M1a.4) |
-| Due-date grammar | 4.6 | Planned (M1a.1) |
-| Identity, rules, injected facts | 4.4 | Planned (M1b.2) |
-| Everyday tools: tasks, notes, projects | 4.5 | Planned (M1b.3, M1b.4) |
-| Guard for generated files | 4.7 | Planned (M1b.4) |
-| Everyday eval suite | 4.12 | Planned (M1b.5) |
+| `brain project list` | 4.6 | Built |
+| `brain stats` | 4.6 | Built |
+| `brain search` | 4.6 | Built |
+| Due-date grammar | 4.6 | Built |
+| Identity, rules, injected facts | 4.4 | Built |
+| Everyday tools: tasks, notes, projects | 4.5 | Built |
+| Guard for generated files | 4.7 | Built |
+| Everyday eval suite | 4.12 | Built |
 | Brain frontend: adapter, bridge, selectors | 4.11 | Scoped (M3) |
 | Automatic model setup | 4.1 | Scoped (M2.3, built with M3) |
 | Receiver channels | 4.11 | Scoped (M3.6) |
@@ -601,3 +605,4 @@ down this list:
 | 2026-12-07 | `brain project list` (M1a.2) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | `brain stats` (M1a.3) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | `brain search` (M1a.4) built: status marked Built in the capability table, module map, and status table |
+| 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and notes_search rules tuned from the eval numbers; gate met on both models, the small model at exactly 2.5 mean calls and the mini model flaky on a provider error (see pigeon.md) |

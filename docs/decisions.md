@@ -7341,3 +7341,42 @@ which every view reads as no date.
 | A plain walk with a size cap, no index | Workspaces are small enough for a walk to be fast, and an index would be one more thing that goes stale or has to sync. |
 | Active buckets before `archive/` | Retired material stays findable but never crowds current notes out of a `--limit`. |
 | It shares nothing with the picker | The picker ranks names fuzzily for a person; this matches contents exactly for a script. |
+
+## Pigeon: typed tools over brain commands, skills only for workflows
+
+**Date:** 2026-12-06
+
+**Decision.** Pigeon answers everyday requests (task changes, recall from
+notes, counts) through typed tools that each wrap one `brain` command. It
+loads a skill only for multi-step work. Any logic a tool needs lives in the
+`brain` CLI as a non-interactive command, never in Pigeon.
+
+**Why.** Measured on recorded use and in a sandbox, most of what an agent
+read while doing brain work was instructions and command syntax, not
+workspace data, and a small model following long skills with general tools
+failed most requests, sometimes claiming success. Narrow tools with checked
+arguments, facts injected up front, and deterministic work done in code cut
+model calls to about a third and made the same requests succeed on a small
+model. Keeping the logic in `brain` gives every other agent frontend and
+every person at a terminal the same capability, and keeps one source of
+truth for brain's own files.
+
+**Consequences.** New agent-facing capability starts as a `brain` command
+with `--json`. Pigeon's prompt, tool descriptions, and eval data name nothing
+that belongs to one workspace's extensions. Changes to Pigeon's prompt or
+tools are accepted on the eval suite's numbers (`pnpm eval` in `pigeon/`),
+not on a single good run.
+
+**Facts that change often go last.** The clock and the counts are sent as a
+hidden message at the end of each request, not in the system prompt. A change
+at the top of the context forces the model, and a local model's cache in
+particular, to re-read everything after it.
+
+**Measured outcome (2026-12-07).** On the final prompt the small model scored
+42/42 with a mean of 2.50 calls (target 2.5, no margin; 2.81 before tuning)
+and the mini model 39/42 (93%) with a mean of 2.33 calls. One tuning round
+came from reading failing traces: counts are answered from the facts, and
+`notes_search` is given one distinctive word. A rule telling the model to pass
+a task name straight to `task_update` and `task_defer` was tried and reverted
+because brain's fuzzy name match missed a reordered name.
+

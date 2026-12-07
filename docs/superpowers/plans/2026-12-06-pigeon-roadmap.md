@@ -26,7 +26,7 @@ lands or its scope moves.
 | ID | Milestone | Status |
 | --- | --- | --- |
 | M0 | Foundations | Done |
-| M1 | Everyday requests | Specified and planned. In progress: M1a.2 `brain project list`, M1a.3 `brain stats`, and M1a.4 `brain search` are built |
+| M1 | Everyday requests | Done (2026-12-07). M1a built. M1b built; gate met on both models in the final runs: `inkling-2-mini` 93% correct, 2.33 mean calls; `inkling-2-small` 100% correct, 2.50 mean calls (no margin). The mini model sometimes ends a `tasks_add` request with a provider error, which cost it a run at 88% |
 | M2 | Look and setup | Scoped here only |
 | M3 | Inside brain | Scoped here only |
 | M4 | Workflows | Scoped here only |
@@ -37,7 +37,7 @@ Milestone IDs are stable names, not the order: M3 is built before M2 so that
 Pigeon is in daily use sooner and real use informs the look (decided
 2026-12-06).
 
-**Next:** implement M1a, then M1b.
+**Next:** M3 together with M2.3 (Pigeon inside brain, and automatic model setup).
 
 ## Dependency order
 
