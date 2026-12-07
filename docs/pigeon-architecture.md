@@ -299,7 +299,7 @@ command. Claude, Codex, and a person at a terminal then get it too.
 | Add, change, complete, defer, list tasks | `brain tasks …` | Built |
 | One grammar for due dates ("tomorrow", "next friday", "in 2 weeks") | `brain tasks add / set / defer` | Planned (M1a.1) |
 | List projects with counts | `brain project list` | Built (M1a.2) |
-| A snapshot of counts and categories | `brain stats` | Planned (M1a.3) |
+| A snapshot of counts and categories | `brain stats` | Built (M1a.3) |
 | Search notes by content and path | `brain search` | Planned (M1a.4) |
 | Sync state in the snapshot | `brain stats` | Scoped (M2.1) |
 | Setters for every task field, complete by name, a JSON task listing | `brain tasks …` | Scoped (M4.1) |
@@ -506,7 +506,7 @@ pigeon/
 src/                     brain itself (Rust)
   tasks/due_phrase.rs    the due-date grammar                          M1a.1
   project/               project scan and list                         M1a.2 (built)
-  stats/                 the workspace snapshot                        M1a.3
+  stats/                 the workspace snapshot                        M1a.3 (built)
   search/                note search                                   M1a.4
   agent/pigeon.rs        the frontend adapter                          M3
   skills/                rendering short skill variants                M4.2
@@ -554,7 +554,8 @@ The quick view. Update it with every milestone.
 | Engine (pi 1.8.0) | 4.2 | Built |
 | Launcher and startup header | 4.3, 4.10 | Built |
 | `brain project list` | 4.6 | Built (M1a.2) |
-| Due-date grammar, `brain stats`, `brain search` | 4.6 | Planned (M1a.1, M1a.3, M1a.4) |
+| `brain stats` | 4.6 | Built (M1a.3) |
+| Due-date grammar, `brain search` | 4.6 | Planned (M1a.1, M1a.4) |
 | Identity, rules, injected facts | 4.4 | Planned (M1b.2) |
 | Everyday tools: tasks, notes, projects | 4.5 | Planned (M1b.3, M1b.4) |
 | Guard for generated files | 4.7 | Planned (M1b.4) |
@@ -597,3 +598,4 @@ down this list:
 | --- | --- |
 | 2026-12-06 | First version, written before milestone 1. Describes the intended end state; only the launcher and header are built |
 | 2026-12-07 | `brain project list` (M1a.2) built: status marked Built in the capability table, module map, and status table |
+| 2026-12-07 | `brain stats` (M1a.3) built: status marked Built in the capability table, module map, and status table |

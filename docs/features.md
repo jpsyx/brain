@@ -467,6 +467,7 @@ management and reporting commands stay outside the persistent shell.
 | `brain project show <slug> [--json]` | Describe a project, plus how many of its tasks are open and how many the chronic-ignore sweep flags. When *every* open task has been ignored it says so outright (`died_quietly`): a project whose tasks all went quiet stopped rather than finished, and archiving it should be a decision rather than a way of papering over rot. |
 | `brain project list [--status <status>]... [--archived] [--json]` | List every project under `projects/` (and `archive/projects/` with `--archived`) with its status, priority, and due date, headed by a count by status. "Open" is any status other than `done`; `--status` narrows the list and the counts describe exactly what is listed. Read-only: it takes no lock. See [`brain project list`](#brain-project-list). |
 | `brain clean [--dry-run]` | Remove tool byproducts (Finder metadata, Python caches, editor scratch) from the workspace root. Idempotent; the pattern list is conservative and closed. |
+| `brain stats [--json]` | One cheap, read-only snapshot of the selected workspace: task, habit, project, note, and in-basket counts, plus the task categories in use. Every task count equals what the matching view lists, and file counts are bounded. It takes no lock and contacts no remote. See [`brain stats`](#brain-stats). |
 | `brain tasks doctor` | Run the state/hook health check, no TUI. |
 | `brain tasks search <q>` | Open the shell with an initial search over all tasks. |
 | `brain config [list\|get\|set]` | Read or change persistent, portable config (see below). |
@@ -567,6 +568,38 @@ Lists the selected workspace's projects straight from their records:
 {"total": 3, "open": 2, "by_status": {"done": 1, "in-progress": 1, "not-started": 1},
  "projects": [{"slug": "home__fix-the-gate", "title": "Fix the garden gate",
                "status": "not-started", "priority": "p3", "due": "none", "archived": false}]}
+```
+
+### `brain stats`
+
+One read-only snapshot of the selected workspace, cheap enough to run before
+every agent turn and small enough for a status line. It takes no lock (neither
+the sync lock nor the task-store lock), contacts no remote, and writes nothing.
+
+| Field | Meaning |
+| --- | --- |
+| `tasks.open` | What the `all` view lists, minus the backlog: not done, not parked, and not deferred to a later start date |
+| `tasks.due_today` | What the `today` view lists that is due today (the rest of that view is past due) |
+| `tasks.overdue` | What the `past_due` view lists |
+| `tasks.mit` | What the `mit` view lists |
+| `tasks.waiting` | Open tasks whose status is `waiting` |
+| `tasks.backlog` | What the `backlog` view lists |
+| `tasks.types` | Every category on any row of `tasks.csv`, sorted, without `mit`. A caller offers these instead of hardcoding any |
+| `habits.due_today`, `habits.done_today` | What the `habits` view lists, and the habits completed today. A fresh workspace seeds two managed triage habits, so `habits.due_today` counts them |
+| `projects.open`, `projects.by_status` | Active projects (not archived); open is any status other than `done`. A project record that cannot be read is skipped from every count |
+| `notes.<bucket>` | Markdown and text files under `projects/`, `areas/`, `resources/`, `archive/`, and `capture/`, skipping dotted names. Each walk stops after 50,000 entries, so a count past that is a floor. The JSON has no truncation flag, by design of its contract |
+| `inbox.capture_items`, `inbox.scratch_lines` | Entries directly in `capture/`, and non-blank lines in the root `scratch.md` |
+
+The themed summary goes to stderr; `--json` prints one object on stdout:
+
+```json
+{"workspace": "scratch", "date": "2026-12-06",
+ "tasks": {"open": 6, "due_today": 1, "overdue": 1, "mit": 1, "waiting": 0, "backlog": 0,
+           "types": ["finance", "personal", "work"]},
+ "habits": {"due_today": 1, "done_today": 0},
+ "projects": {"open": 2, "by_status": {"in-progress": 1, "not-started": 1, "done": 1}},
+ "notes": {"projects": 3, "areas": 2, "resources": 2, "archive": 0, "capture": 0},
+ "inbox": {"capture_items": 0, "scratch_lines": 2}}
 ```
 
 ### `brain config`

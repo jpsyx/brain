@@ -1689,6 +1689,20 @@ listing returns before the task-store lock the mutations take). Keyed on an expl
 serde flatten rather than being dropped. `show` composes the project's task list
 with `tasks::scan::chronic` to answer whether every open task has gone quiet.
 
+### `stats/`
+The read-only workspace snapshot behind `brain stats`. `snapshot` holds the
+pure counts and the assembly: `task_counts` and `habit_counts` count with the
+views' own pieces (`View::selector`, `selector::matches`, `view::view_filter`,
+and the default hide-done, hide-deferred visibility), so a count always equals
+what the matching view lists, and `assemble` turns already-loaded tasks,
+habits, project records, and file counts into the serializable `Snapshot`.
+`files` holds the bounded walks: notes per bucket under `entry::hidden_below`'s
+dotted-name rule, capped at `WALK_LIMIT` entries, and the in-basket counts.
+`collect` in `mod.rs` is the thin loader (`tasks::task::{load_tasks,
+load_habits}`, `project::scan::scan`, and the two walks). It takes no lock and
+contacts no remote. The CLI is `cli/stats.rs`; the shell and the themed summary
+are `command::stats`.
+
 ### `contacts/` and `clean.rs`
 `contacts/` is the workspace's local contacts book: `model` (the CSV and id
 allocation), `find` (staged resolution and search), `render` (the table). It is

@@ -7322,3 +7322,12 @@ which every view reads as no date.
 | Records are read with the lookup rebuild's tolerant parser, not the strict `project::model::load` that `show` and `set` use | A hand-written `.METADATA.json` missing `due` or `status` is still a project, and `projects-lookup.csv` already lists it. A listing that dropped it would disagree with the lookup. Only a file that cannot be read as JSON is skipped, and it is named on stderr. |
 | With `--status`, the counts describe the listed projects | `total` always equals the number of rows, so a caller never reconciles two different sets. |
 | It takes no lock | It writes nothing. `show` holding the task-store lock comes from sharing a dispatcher with the mutations, not from a need. |
+
+## `brain stats` counts what the views show
+
+| Choice | Why |
+| --- | --- |
+| Each task and habit count runs the views' own selector, filter, and default visibility | A count that disagreed with the list a person or agent opens next would be a false fact in every request's context. |
+| `tasks.types` lists every category on any row, without `mit` | It is how a caller offers valid categories without hardcoding any; `mit` is a flag, not a category. |
+| Note counts are bounded walks | The snapshot runs before every agent turn, so its cost must not grow without limit with the workspace. A count past the limit is a floor, which is enough for context. |
+| No lock, no remote | It writes nothing, and waiting on a sync or a mutation would make a cheap read slow at exactly the wrong moment. |
