@@ -102,25 +102,51 @@ function _seed(options: { root: string; today: Date; brain: (args: string[]) => 
   brain(["reindex"]);
 }
 
+/** Runs one brain command. The default runs the real binary. */
+export type BrainRunner = (args: string[], cwd: string, env: Record<string, string | undefined>) => void;
+
 /**
  * Builds a throwaway workspace in a temporary home, seeds it only through
- * brain commands and a few invented notes, and snapshots it. Nothing outside
- * the temporary directory is read or written.
+ * brain commands and a few invented notes, and snapshots the whole home.
+ * Nothing outside the temporary directory is read or written: the agenda
+ * markdown directory (which brain otherwise places in the machine-shared
+ * `/tmp`) is pointed inside the sandbox before anything is seeded.
  *
- * @param options The brain binary under test, the model, and the date to seed around.
+ * Brain decides what "today" is from the local clock, so seed dates come from
+ * `options.today` and callers must pass the real current date (the default).
+ * If setup fails the temporary folder is removed and the error rethrown.
+ *
+ * @param options The brain binary under test, the model, and optionally the date
+ *   to seed around, the parent of the temporary folder, and a command runner.
  * @returns The sandbox.
  */
 export function createSandbox(options: {
   brainBin: string;
   model: Readonly<EvalModel>;
-  today: Date;
+  today?: Date;
+  parentDir?: string;
+  run?: BrainRunner;
 }): Sandbox {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pigeon-eval-")));
+  const dir = realpathSync(mkdtempSync(join(options.parentDir ?? tmpdir(), "pigeon-eval-")));
+  try {
+    return _build(dir, options);
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function _build(
+  dir: string,
+  options: { brainBin: string; model: Readonly<EvalModel>; today?: Date; run?: BrainRunner },
+): Sandbox {
   const home = join(dir, "home");
   const root = join(home, "scratch");
+  const agenda = join(home, "agenda");
   const snapshot = join(dir, "snapshot");
   const pigeonHome = join(dir, "pigeon-home");
   mkdirSync(home, { recursive: true });
+  mkdirSync(agenda, { recursive: true });
   mkdirSync(join(pigeonHome, "agent"), { recursive: true });
   writeFileSync(
     join(pigeonHome, "agent/models.json"),
@@ -131,25 +157,31 @@ export function createSandbox(options: {
     JSON.stringify(buildSettingsFile(options.model), null, 2),
   );
   const env = buildSandboxEnv({ base: process.env, home, pigeonHome, brainBin: options.brainBin });
+  const run: BrainRunner =
+    options.run ??
+    ((args, cwd, runEnv) => {
+      execFileSync(options.brainBin, args, { cwd, env: runEnv, stdio: ["ignore", "pipe", "pipe"] });
+    });
   const brain = (args: string[], cwd: string): void => {
-    execFileSync(options.brainBin, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    run(args, cwd, env);
   };
   brain(["workspace", "create", "--name", "scratch", "--root", root], home);
   brain(["-w", "scratch", "workspace", "repair", "--manifest", "--local-user-id", "test-user"], home);
+  brain(["-w", "scratch", "env", "set", `agenda_markdown_dir=${agenda}`], home);
   _seed({
     root,
-    today: options.today,
+    today: options.today ?? new Date(),
     brain: (args) => {
       brain(args, root);
     },
   });
-  cpSync(root, snapshot, { recursive: true });
+  cpSync(home, snapshot, { recursive: true });
   return {
     root,
     env,
     restore: () => {
-      rmSync(root, { recursive: true, force: true });
-      cpSync(snapshot, root, { recursive: true });
+      rmSync(home, { recursive: true, force: true });
+      cpSync(snapshot, home, { recursive: true });
     },
     dispose: () => {
       rmSync(dir, { recursive: true, force: true });
