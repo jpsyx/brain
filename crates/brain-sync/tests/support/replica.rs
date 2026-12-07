@@ -65,6 +65,7 @@ pub fn config(dir: &Path, workspace: WorkspaceId, hardware: &str) -> EngineConfi
         large_threshold: DEFAULT_LARGE_THRESHOLD,
         legacy_reuse: false,
         join_base: None,
+        log: brain_sync::log::noop_sink(),
     }
 }
 

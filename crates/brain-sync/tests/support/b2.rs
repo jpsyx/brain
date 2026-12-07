@@ -136,6 +136,7 @@ impl B2Run {
             fs: self.fs(mode),
             legacy_fs: Some(self.legacy_fs(mode)),
             state_dir: self.scratch.path().join("state").join(name),
+            log: brain_sync::log::noop_sink(),
         }
     }
 

@@ -38,10 +38,21 @@ impl Drop for Guard {
     fn drop(&mut self) {
         drop(self.heartbeat.take());
         let still_ours = read_owner_path(&self.path).as_deref() == Some(self.owner.as_str());
-        if still_ours {
-            let _ = fs::remove_file(&self.path);
+        if still_ours
+            && let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::log(format!(
+                "sync lock: removing {} on release failed: {error}",
+                self.path.display()
+            ));
         }
-        let _ = fs2::FileExt::unlock(&self.file);
+        if let Err(error) = fs2::FileExt::unlock(&self.file) {
+            crate::logging::log(format!(
+                "sync lock: unlocking {} on release failed: {error}",
+                self.path.display()
+            ));
+        }
     }
 }
 
@@ -53,8 +64,10 @@ struct Heartbeat {
 impl Drop for Heartbeat {
     fn drop(&mut self) {
         let _ = self.stop.send(());
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+        if let Some(handle) = self.handle.take()
+            && handle.join().is_err()
+        {
+            crate::logging::log("sync lock: the heartbeat thread panicked while stopping");
         }
     }
 }
@@ -96,9 +109,22 @@ fn start_heartbeat(path: PathBuf, owner: String, mut file: File, interval: Durat
 
 fn refresh_lock_if_owned(path: &Path, owner: &str, file: &mut File) -> bool {
     if read_owner_path(path).as_deref() != Some(owner) {
+        crate::logging::log(format!(
+            "sync lock: heartbeat for {} stopping; the lock is no longer ours",
+            path.display()
+        ));
         return false;
     }
-    write_owner(file, owner).is_ok()
+    match write_owner(file, owner) {
+        Ok(()) => true,
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync lock: heartbeat refresh of {} failed: {error}",
+                path.display()
+            ));
+            false
+        }
+    }
 }
 
 /// Try to acquire the lock without blocking.
@@ -152,11 +178,23 @@ fn try_acquire_with_existing_hook(
     heartbeat_interval: Duration,
     before_existing_lock: impl FnOnce(),
 ) -> Option<Guard> {
-    if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
+    if let Some(dir) = path.parent()
+        && let Err(error) = fs::create_dir_all(dir)
+    {
+        crate::logging::log(format!(
+            "sync lock: creating {} failed: {error}",
+            dir.display()
+        ));
     }
     match publish_new(path, heartbeat_interval) {
-        Publish::Acquired(guard) => Some(guard),
+        Publish::Acquired(guard) => {
+            crate::logging::log(format!(
+                "sync lock: acquired {} pid={}",
+                path.display(),
+                std::process::id()
+            ));
+            Some(guard)
+        }
         Publish::Failed => None,
         Publish::Exists => try_takeover_existing(path, heartbeat_interval, before_existing_lock),
     }
@@ -186,25 +224,40 @@ fn publish_new_with_writer(
         .and_then(|name| name.to_str())
         .unwrap_or("lock");
     let pending = parent.join(format!(".{file_name}.{}.pending", uuid::Uuid::new_v4()));
-    let Ok(mut file) = OpenOptions::new()
+    let mut file = match OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
         .open(&pending)
-    else {
-        return Publish::Failed;
-    };
-    if writer(&mut file, &owner).is_err()
-        || file.sync_data().is_err()
-        || fs2::FileExt::try_lock_exclusive(&file).is_err()
     {
+        Ok(file) => file,
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync lock: creating the pending lock {} failed: {error}",
+                pending.display()
+            ));
+            return Publish::Failed;
+        }
+    };
+    let prepared = writer(&mut file, &owner)
+        .and_then(|()| file.sync_data())
+        .and_then(|()| fs2::FileExt::try_lock_exclusive(&file));
+    if let Err(error) = prepared {
+        crate::logging::log(format!(
+            "sync lock: preparing the pending lock {} failed: {error}",
+            pending.display()
+        ));
         let _ = fs::remove_file(&pending);
         return Publish::Failed;
     }
     let published = match fs::hard_link(&pending, path) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-        Err(_) => {
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync lock: publishing {} failed: {error}",
+                path.display()
+            ));
             let _ = fs::remove_file(&pending);
             return Publish::Failed;
         }
@@ -214,7 +267,11 @@ fn publish_new_with_writer(
         return Publish::Exists;
     }
     guard_for(path, owner, file, heartbeat_interval).map_or_else(
-        |_| {
+        |error| {
+            crate::logging::log(format!(
+                "sync lock: starting the heartbeat for {} failed: {error}",
+                path.display()
+            ));
             let _ = fs::remove_file(path);
             Publish::Failed
         },
@@ -227,9 +284,26 @@ fn try_takeover_existing(
     heartbeat_interval: Duration,
     before_existing_lock: impl FnOnce(),
 ) -> Option<Guard> {
-    let mut existing = OpenOptions::new().read(true).write(true).open(path).ok()?;
+    let mut existing = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!(
+                    "sync lock: opening the existing lock {} failed: {error}",
+                    path.display()
+                ));
+            }
+            return None;
+        }
+    };
     before_existing_lock();
-    if fs2::FileExt::try_lock_exclusive(&existing).is_err() {
+    if let Err(error) = fs2::FileExt::try_lock_exclusive(&existing) {
+        if error.kind() != std::io::ErrorKind::WouldBlock {
+            crate::logging::log(format!(
+                "sync lock: locking the existing lock {} failed: {error}",
+                path.display()
+            ));
+        }
         return None;
     }
     let observed = read_owner_file(&mut existing)?;
@@ -238,7 +312,17 @@ fn try_takeover_existing(
     {
         return None;
     }
-    fs::remove_file(path).ok()?;
+    crate::logging::log(format!(
+        "sync lock: reaping the stale lock {} (owner {observed})",
+        path.display()
+    ));
+    if let Err(error) = fs::remove_file(path) {
+        crate::logging::log(format!(
+            "sync lock: removing the stale lock {} failed: {error}",
+            path.display()
+        ));
+        return None;
+    }
     match publish_new(path, heartbeat_interval) {
         Publish::Acquired(guard) => Some(guard),
         Publish::Exists | Publish::Failed => None,

@@ -202,6 +202,11 @@ impl LockedInstall {
         let journal = Journal::planned(&self.identity, previous, plan)?;
         journal.retain_package(&self.identity.cache)?;
         let transaction_id = &journal.transaction_id;
+        crate::logging::log(format!(
+            "skills install: publishing transaction {transaction_id} with {} entries for {}",
+            plan.entries.len(),
+            self.identity.root.display()
+        ));
         legacy::backup(&self.identity, transaction_id, &plan.legacy)?;
         for (index, entry) in plan.entries.iter().enumerate() {
             snapshot::ensure_parent(&self.identity.root, &entry.live)?;
@@ -216,6 +221,9 @@ impl LockedInstall {
             snapshot::sync_dir(stage.parent().expect("validated artifact parent"))?;
         }
         if let Err(error) = checkpoint(Checkpoint::Staged) {
+            crate::logging::log(format!(
+                "skills install: transaction {transaction_id} aborted at the staged checkpoint: {error:#}; removing staged files"
+            ));
             for (index, entry) in plan.entries.iter().enumerate() {
                 snapshot::remove(
                     &entry.slot(&self.identity.root, transaction_id, index, "stage"),
@@ -228,6 +236,11 @@ impl LockedInstall {
         validation::journal(&journal, &self.identity)?;
         journal.verify_before(&self.identity.root)?;
         let result = self.apply(&journal, stamp, checkpoint);
+        if let Err(error) = &result {
+            crate::logging::log(format!(
+                "skills install: applying transaction {transaction_id} failed: {error:#}; recovering"
+            ));
+        }
         if result.is_err()
             && (snapshot::read_optional_file(&self.identity.cache.join("managed.json"))?.as_ref()
                 != Some(&journal.next)
@@ -288,6 +301,11 @@ impl LockedInstall {
             .map_err(|_| super::diagnostic::Diagnostic::receipt_write())?;
         published.transition(Phase::DisposingCommitted, &self.identity.cache)?;
         published.cleanup(&self.identity.root, &self.identity.cache)?;
+        crate::logging::log(format!(
+            "skills install: committed transaction {} ({} entries)",
+            journal.transaction_id,
+            journal.entries.len()
+        ));
         Ok(receipt)
     }
 
@@ -301,7 +319,16 @@ impl LockedInstall {
         let Some(bytes) = snapshot::read_optional_file(&path)? else {
             return Ok(None);
         };
-        let mut journal: Journal = serde_json::from_slice(&bytes)?;
+        let mut journal: Journal = serde_json::from_slice(&bytes).inspect_err(|error| {
+            crate::logging::log(format!(
+                "skills install: the pending transaction journal {} does not parse: {error}",
+                path.display()
+            ));
+        })?;
+        crate::logging::log(format!(
+            "skills install: recovering transaction {} in phase {:?}",
+            journal.transaction_id, journal.phase
+        ));
         validation::journal(&journal, &self.identity)?;
         journal.validate_slots(&self.identity.root)?;
         let actual = snapshot::read_optional_file(&self.identity.cache.join("managed.json"))?;
@@ -326,6 +353,11 @@ impl LockedInstall {
                         || journal.verify_after(&self.identity.root).is_ok())
             }
         };
+        crate::logging::log(format!(
+            "skills install: recovery decides transaction {} {}",
+            journal.transaction_id,
+            if committed { "commits" } else { "rolls back" }
+        ));
         let recovered = if committed {
             journal.verify_after(&self.identity.root)?;
             let receipt = journal.receipt()?;
@@ -350,6 +382,11 @@ impl LockedInstall {
             None
         };
         journal.cleanup(&self.identity.root, &self.identity.cache)?;
+        crate::logging::log(format!(
+            "skills install: recovery of transaction {} complete (recovered={})",
+            journal.transaction_id,
+            recovered.is_some()
+        ));
         Ok(recovered)
     }
 }

@@ -72,19 +72,56 @@ pub(crate) fn discover_checked(dir: &Path) -> Result<Vec<Skill>> {
 /// entries are left untouched for the user to repair.
 #[must_use]
 pub fn discover_names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!(
+                    "skills: discovering user skills in {} failed: {error}",
+                    dir.display()
+                ));
+            }
+            return Vec::new();
+        }
     };
     let mut names = entries
-        .flatten()
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "skills: skipping an unreadable entry while discovering user skills: {error}"
+                ));
+                None
+            }
+        })
         .filter_map(|entry| {
             let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).ok()?;
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "skills: skipping {}: its metadata could not be read: {error}",
+                        path.display()
+                    ));
+                    return None;
+                }
+            };
             if !metadata.is_dir() || metadata.file_type().is_symlink() {
                 return None;
             }
             let skill = path.join("SKILL.md");
-            let skill_metadata = fs::symlink_metadata(skill).ok()?;
+            let skill_metadata = match fs::symlink_metadata(&skill) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        crate::logging::log(format!(
+                            "skills: skipping {}: its SKILL.md metadata could not be read: {error}",
+                            path.display()
+                        ));
+                    }
+                    return None;
+                }
+            };
             if skill_metadata.is_file() && !skill_metadata.file_type().is_symlink() {
                 entry
                     .file_name()

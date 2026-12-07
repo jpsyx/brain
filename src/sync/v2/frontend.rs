@@ -4,7 +4,7 @@
 //! does not exit when idle.
 
 use anyhow::Result;
-use brain_sync::client::{FrontendLease, hold_open};
+use brain_sync::client::{FrontendLease, hold_open_with_log};
 
 use crate::workspace::WorkspaceContext;
 
@@ -21,9 +21,21 @@ impl Lease {
     ///
     /// When the ledger cannot be opened or the heartbeat cannot start.
     pub fn hold(workspace: &WorkspaceContext) -> Result<Self> {
-        Ok(Self {
-            _lease: hold_open(&super::client::state_dir(workspace))?,
-        })
+        let lease = hold_open_with_log(
+            &super::client::state_dir(workspace),
+            &super::log_sink(),
+        )
+        .inspect_err(|error| {
+            crate::logging::log(format!(
+                "sync v2 frontend: holding the runner of {} open failed: {error:#}",
+                workspace.name().as_str()
+            ));
+        })?;
+        crate::logging::log(format!(
+            "sync v2 frontend: holding the runner of {} open",
+            workspace.name().as_str()
+        ));
+        Ok(Self { _lease: lease })
     }
 }
 

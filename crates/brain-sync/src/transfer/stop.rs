@@ -40,17 +40,38 @@ impl Transfers {
     /// then polls it. Its slot is free once it has ended, or once the remote
     /// does not know it; until then it is held.
     pub(super) fn stop(&mut self, remote: &dyn Remote, slot: Slot, now: Instant) {
+        let sink = std::sync::Arc::clone(&self.log);
         let Some(running) = self.running.get_mut(&slot) else {
             return;
         };
         if running.stopping != Some(Stopping::Sent) {
             match remote.cancel(running.job) {
-                Ok(()) => running.stopping = Some(Stopping::Sent),
+                Ok(()) => {
+                    crate::log::log_line(
+                        &sink,
+                        &format!("brain-sync transfer: told {} to stop", running.label),
+                    );
+                    running.stopping = Some(Stopping::Sent);
+                }
                 Err(RemoteError::NotFound(_)) => {
+                    crate::log::log_line(
+                        &sink,
+                        &format!(
+                            "brain-sync transfer: {} is already gone from the remote; freeing its slot",
+                            running.label
+                        ),
+                    );
                     self.running.remove(&slot);
                     return;
                 }
-                Err(_) => {
+                Err(error) => {
+                    crate::log::log_line(
+                        &sink,
+                        &format!(
+                            "brain-sync transfer: telling {} to stop failed: {error}; asking again later",
+                            running.label
+                        ),
+                    );
                     running.stopping = Some(Stopping::Unsent);
                     running.pace(slot, now);
                     return;
@@ -65,6 +86,13 @@ impl Transfers {
                 | Err(RemoteError::Immutable(_) | RemoteError::NotFound(_))
         );
         if ended {
+            crate::log::log_line(
+                &sink,
+                &format!(
+                    "brain-sync transfer: {} ended after its stop; freeing its slot",
+                    running.label
+                ),
+            );
             self.running.remove(&slot);
         } else {
             running.pace(slot, now);

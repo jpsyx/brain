@@ -25,16 +25,47 @@ pub fn bisync_workdir(paths: &crate::workspace::WorkspacePaths) -> PathBuf {
 /// `.lst` listings are left intact so a normal run can still resume. Missing
 /// workdir or unreadable entries degrade to a no-op.
 pub fn reap_stale_bisync_locks(workdir: &Path) {
-    let Ok(entries) = std::fs::read_dir(workdir) else {
-        return;
+    let entries = match std::fs::read_dir(workdir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!(
+                    "sync run: reading the bisync work directory {} failed: {error}",
+                    workdir.display()
+                ));
+            }
+            return;
+        }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync run: reading a bisync work directory entry failed: {error}"
+                ));
+                continue;
+            }
+        };
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "lck") {
             crate::logging::log(format!("reap stale rclone bisync lock {}", path.display()));
-            let _ = std::fs::remove_file(&path);
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::log(format!(
+                    "sync run: removing the stale bisync lock {} failed: {error}",
+                    path.display()
+                ));
+            }
         }
     }
+}
+
+/// The signal that ended a child, on unix.
+fn status_signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt as _;
+    status.signal()
 }
 
 /// Why a bisync aborted, when it did.
@@ -183,15 +214,18 @@ pub fn run_rclone(
     cmd.stdout(Stdio::inherit());
     cmd.stderr(Stdio::piped());
 
-    let Ok(mut child) = cmd.spawn() else {
-        crate::logging::log("spawn rclone failed");
-        return RunOutcome {
-            exit_ok: false,
-            transferred: 0,
-            deleted: 0,
-            errors: 0,
-            abort: Some(AbortKind::Other),
-        };
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            crate::logging::log(format!("spawn rclone failed: {error}"));
+            return RunOutcome {
+                exit_ok: false,
+                transferred: 0,
+                deleted: 0,
+                errors: 0,
+                abort: Some(AbortKind::Other),
+            };
+        }
     };
 
     let theme = crate::theme::Theme::active();
@@ -199,7 +233,16 @@ pub fn run_rclone(
     let mut copied = 0_usize;
     let mut deleted = 0_usize;
     if let Some(stderr) = child.stderr.take() {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        for line in BufReader::new(stderr).lines() {
+            let line = match line {
+                Ok(line) => line,
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "sync run: reading rclone stderr failed: {error}"
+                    ));
+                    break;
+                }
+            };
             crate::logging::log(format!("rclone stderr {line}"));
             captured.push_str(&line);
             captured.push('\n');
@@ -219,8 +262,35 @@ pub fn run_rclone(
         }
     }
 
-    let exit_ok = child.wait().is_ok_and(|status| status.success());
-    crate::logging::log(format!("rclone exited success={exit_ok}"));
+    let exit_ok = match child.wait() {
+        Ok(status) => {
+            crate::logging::log(format!(
+                "rclone exited status={status} code={:?} signal={:?} success={}",
+                status.code(),
+                status_signal(status),
+                status.success()
+            ));
+            if !status.success() {
+                let tail: Vec<&str> = captured
+                    .lines()
+                    .rev()
+                    .take(5)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                crate::logging::log(format!(
+                    "rclone failure stderr tail: {}",
+                    tail.join(" | ")
+                ));
+            }
+            status.success()
+        }
+        Err(error) => {
+            crate::logging::log(format!("rclone wait failed: {error}"));
+            false
+        }
+    };
     let mut outcome = parse_outcome(exit_ok, &captured);
     outcome.transferred = u64::try_from(copied).unwrap_or(0);
     outcome.deleted = u64::try_from(deleted).unwrap_or(0);
@@ -248,7 +318,10 @@ pub fn run_rclone_capture(env: &[(String, String)], args: &[String]) -> (bool, S
             let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&o.stderr));
             crate::logging::log(format!(
-                "rclone capture exited success={} bytes={}",
+                "rclone capture exited status={} code={:?} signal={:?} success={} bytes={}",
+                o.status,
+                o.status.code(),
+                status_signal(o.status),
                 o.status.success(),
                 text.len()
             ));

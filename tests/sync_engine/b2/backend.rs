@@ -210,6 +210,7 @@ fn start_janitor(rclone: &Path, env: &B2Env, state_dir: &Path) -> RcloneDaemon {
         fs: format!("BRAIN:{}", env.bucket),
         legacy_fs: None,
         state_dir: state_dir.to_path_buf(),
+        log: brain_sync::log::noop_sink(),
     };
     RcloneDaemon::start(spec).expect("start the B2 janitor daemon")
 }

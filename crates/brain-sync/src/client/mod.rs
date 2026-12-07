@@ -13,7 +13,7 @@ mod lease;
 mod stop;
 
 pub use crate::ledger::{AttemptDetail, AttemptRow, Phase, Status};
-pub use lease::{FrontendLease, hold_open};
+pub use lease::{FrontendLease, hold_open, hold_open_with_log};
 pub use stop::stop_runner;
 
 use std::path::Path;

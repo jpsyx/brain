@@ -181,6 +181,7 @@ mod tests {
             large_threshold: 1024,
             legacy_reuse: false,
             join_base: None,
+            log: crate::log::noop_sink(),
         })
     }
 

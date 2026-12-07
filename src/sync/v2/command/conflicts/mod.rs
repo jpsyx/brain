@@ -260,6 +260,7 @@ fn dismissals(found: &ConflictList, paths: &[String]) -> Result<Vec<Choice>> {
 }
 
 fn cancelled(theme: Theme) {
+    crate::logging::log("sync v2 conflicts: cancelled by the user; nothing changed");
     eprintln!("{}", theme.muted("Cancelled; nothing changed."));
 }
 
@@ -280,11 +281,29 @@ fn apply(workspace: &WorkspaceContext, choices: &[Choice]) -> Result<()> {
         let (kind, args) = choice.request();
         let id = client::submit(workspace, kind, &args)?;
         match client::follow(workspace, id, FOLLOW_LIMIT, &mut |_| {})? {
-            RequestOutcome::Done => {}
+            RequestOutcome::Done => {
+                crate::logging::log(format!(
+                    "sync v2 conflicts: {} of {what} done (request {})",
+                    kind.as_str(),
+                    id.0
+                ));
+            }
             RequestOutcome::Failed(error) => {
+                crate::logging::log(format!(
+                    "sync v2 conflicts: {} of {what} failed (request {}): {error}",
+                    kind.as_str(),
+                    id.0
+                ));
                 bail!("could not {} {what}: {error}", kind.as_str());
             }
-            RequestOutcome::TimedOut => bail!("the runner did not {} {what}", kind.as_str()),
+            RequestOutcome::TimedOut => {
+                crate::logging::log(format!(
+                    "sync v2 conflicts: {} of {what} timed out (request {})",
+                    kind.as_str(),
+                    id.0
+                ));
+                bail!("the runner did not {} {what}", kind.as_str());
+            }
         }
     }
     let mut narrator = Narrator::new(RequestKind::Sync);

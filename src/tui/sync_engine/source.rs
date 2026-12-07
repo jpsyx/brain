@@ -34,7 +34,21 @@ struct Stamp {
 
 impl SyncModeSource for RegistrySyncModeSource {
     fn read(&mut self, registry: &Path, workspace: &WorkspaceContext) -> Option<SyncMode> {
-        let metadata = std::fs::metadata(registry).ok()?;
+        let metadata = match std::fs::metadata(registry) {
+            Ok(metadata) => {
+                super::note_polled_ok("sync mode registry");
+                metadata
+            }
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    super::log_polled_error(
+                        "sync mode registry",
+                        &format!("reading {} failed: {error}", registry.display()),
+                    );
+                }
+                return None;
+            }
+        };
         let stamp = Stamp {
             modified: metadata.modified().ok(),
             len: metadata.len(),
@@ -53,20 +67,50 @@ impl SyncModeSource for RegistrySyncModeSource {
 /// block; `None` when the registry cannot be read or parsed, does not hold
 /// this workspace by name and UUID, or its `sync` block does not parse.
 fn mode_in(path: &Path, workspace: &WorkspaceContext) -> Option<SyncMode> {
-    let registry = RegistryStore::load_from(path).ok()?;
-    let selected = registry.select(Some(workspace.name().as_str())).ok()?;
+    let registry = match RegistryStore::load_from(path) {
+        Ok(registry) => registry,
+        Err(error) => {
+            super::log_polled_error(
+                "sync mode registry",
+                &format!("loading {} failed: {error:#}; keeping the current mode", path.display()),
+            );
+            return None;
+        }
+    };
+    let selected = match registry.select(Some(workspace.name().as_str())) {
+        Ok(selected) => selected,
+        Err(error) => {
+            super::log_polled_error(
+                "sync mode registry",
+                &format!(
+                    "selecting {} in {} failed: {error:#}; keeping the current mode",
+                    workspace.name().as_str(),
+                    path.display()
+                ),
+            );
+            return None;
+        }
+    };
     if selected.record().workspace_id != workspace.id() {
+        super::log_polled_error(
+            "sync mode registry",
+            "the registry record's UUID does not match this workspace; keeping the current mode",
+        );
         return None;
     }
-    selected
-        .record()
-        .env
-        .get("sync")
-        .map_or(Some(SyncMode::Off), |block| {
-            serde_json::from_value::<SyncConfig>(block.clone())
-                .ok()
-                .map(|config| SyncMode::of(&config))
-        })
+    selected.record().env.get("sync").map_or(
+        Some(SyncMode::Off),
+        |block| match serde_json::from_value::<SyncConfig>(block.clone()) {
+            Ok(config) => Some(SyncMode::of(&config)),
+            Err(error) => {
+                super::log_polled_error(
+                    "sync mode registry",
+                    &format!("the sync block does not parse: {error}; keeping the current mode"),
+                );
+                None
+            }
+        },
+    )
 }
 
 #[cfg(test)]

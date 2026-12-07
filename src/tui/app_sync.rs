@@ -31,6 +31,30 @@ pub(crate) trait ReceiverSyncRuntime: Send {
 
 pub(crate) struct SystemReceiverSyncRuntime;
 
+/// The last journal query error logged from a polled reader, so a journal
+/// that stays unreadable logs once per distinct error, not once per poll.
+static LAST_JOURNAL_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn log_journal_error(scope: &str, error: &anyhow::Error) {
+    let message = format!("{scope}: {error:#}");
+    let mut last = LAST_JOURNAL_ERROR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_deref() != Some(message.as_str()) {
+        crate::logging::log(format!("app sync: {message}"));
+        *last = Some(message);
+    }
+}
+
+fn note_journal_ok() {
+    let mut last = LAST_JOURNAL_ERROR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.take().is_some() {
+        crate::logging::log("app sync: the sync journal reads again after the error");
+    }
+}
+
 impl ReceiverSyncRuntime for SystemReceiverSyncRuntime {
     fn monotonic_now(&self) -> std::time::Instant {
         std::time::Instant::now()
@@ -52,20 +76,34 @@ impl ReceiverSyncRuntime for SystemReceiverSyncRuntime {
         &self,
         paths: &crate::workspace::WorkspacePaths,
     ) -> Option<i64> {
-        Journal::open(&paths.sync_journal())
-            .ok()
-            .and_then(|journal| journal.latest_successful_downstream_id().ok())
-            .flatten()
+        let journal = Journal::open(&paths.sync_journal())
+            .inspect(|_| note_journal_ok())
+            .inspect_err(|error| log_journal_error("opening the sync journal", error))
+            .ok()?;
+        match journal.latest_successful_downstream_id() {
+            Ok(id) => id,
+            Err(error) => {
+                log_journal_error("reading the latest downstream sync id", &error);
+                None
+            }
+        }
     }
 
     fn latest_downstream_completion(
         &self,
         paths: &crate::workspace::WorkspacePaths,
     ) -> Option<String> {
-        Journal::open(&paths.sync_journal())
-            .ok()
-            .and_then(|journal| journal.latest_downstream_completion().ok())
-            .flatten()
+        let journal = Journal::open(&paths.sync_journal())
+            .inspect(|_| note_journal_ok())
+            .inspect_err(|error| log_journal_error("opening the sync journal", error))
+            .ok()?;
+        match journal.latest_downstream_completion() {
+            Ok(completion) => completion,
+            Err(error) => {
+                log_journal_error("reading the latest downstream completion", &error);
+                None
+            }
+        }
     }
 
     fn spawn_detached_sync(
@@ -174,7 +212,14 @@ impl App {
                 crate::tui::receiver::SyncGatePoll::Completed => {
                     crate::logging::log("receiver freshness pull completed; dispatch may continue");
                     self.status.set_sync_status(None);
-                    let _ = self.reload_tasks();
+                    if let Err(error) = self.reload_tasks() {
+                        crate::logging::log(format!(
+                            "app sync: reload after sync failed: {error:#}"
+                        ));
+                        self.status.set_flash(FlashKind::Error(format!(
+                            "post-sync task refresh failed: {error}"
+                        )));
+                    }
                     return ReceiverEffectOutcome::Completed;
                 }
                 crate::tui::receiver::SyncGatePoll::Exhausted => {
@@ -225,6 +270,9 @@ impl App {
             .spawn_detached_sync(self.context.workspace(), Direction::Pull)
             .is_none()
         {
+            crate::logging::log(
+                "app sync: the receiver freshness pull could not be spawned; processing with local brain state",
+            );
             self.status.set_flash(FlashKind::Error(
                 "receiver sync could not start; processing with local brain state".to_owned(),
             ));

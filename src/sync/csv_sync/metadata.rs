@@ -25,11 +25,28 @@ pub(super) fn prepare_project_metadata(
     let project_ids = project_task_lists(tables.iter());
     let mut staged = Vec::new();
     for base in [root.join("projects"), root.join("archive/projects")] {
-        let Ok(entries) = std::fs::read_dir(base) else {
-            continue;
+        let entries = match std::fs::read_dir(&base) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    crate::logging::log(format!(
+                        "csv sync: reading project metadata directory {} failed: {error}",
+                        base.display()
+                    ));
+                }
+                continue;
+            }
         };
         let mut metadata_paths = entries
-            .filter_map(Result::ok)
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry),
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "csv sync: reading a project metadata entry failed: {error}"
+                    ));
+                    None
+                }
+            })
             .map(|entry| entry.path().join(".METADATA.json"))
             .filter(|path| path.is_file())
             .collect::<Vec<_>>();
@@ -74,15 +91,25 @@ pub(super) fn publish_project_metadata(
     update_local: bool,
     mut push: impl FnMut(&str, &str) -> bool,
 ) -> std::result::Result<usize, MetadataPublishError> {
-    let mut written = Vec::new();
+    let mut written: Vec<(&PathBuf, &Vec<u8>)> = Vec::new();
     if update_local {
         for update in staged {
             if !update.locally_changed {
                 continue;
             }
             if let Err(error) = std::fs::write(&update.path, &update.after) {
+                crate::logging::log(format!(
+                    "csv sync: writing project metadata {} failed: {error}; rolling back {} written file(s)",
+                    update.path.display(),
+                    written.len()
+                ));
                 for (written_path, original) in written.into_iter().rev() {
-                    let _ = std::fs::write(written_path, original);
+                    if let Err(rollback) = std::fs::write(written_path, original) {
+                        crate::logging::log(format!(
+                            "csv sync: rolling back project metadata {} failed: {rollback}",
+                            written_path.display()
+                        ));
+                    }
                 }
                 return Err(MetadataPublishError::Local(format!(
                     "writing project metadata {}: {error}",
@@ -95,6 +122,10 @@ pub(super) fn publish_project_metadata(
     for update in staged {
         let text = String::from_utf8_lossy(&update.after);
         if !push(&update.relative, &text) {
+            crate::logging::log(format!(
+                "csv sync: publishing project metadata {} to the remote failed",
+                update.relative
+            ));
             return Err(MetadataPublishError::Remote(update.relative.clone()));
         }
     }

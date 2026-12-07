@@ -327,8 +327,26 @@ fn bootstrap_with_io_and_hook(
         BootstrapPolicy::ReadyWorkspace => {}
     }
 
-    let registry = RegistryStore::load_from(store.path())?;
-    let selected = registry.select(cli.workspace_selector.as_deref())?;
+    let registry = RegistryStore::load_from(store.path()).inspect_err(|error| {
+        crate::logging::log(format!(
+            "workspace: loading the registry {} failed: {error}",
+            store.path().display()
+        ));
+    })?;
+    let selected = registry
+        .select(cli.workspace_selector.as_deref())
+        .inspect_err(|error| {
+            crate::logging::log(format!(
+                "workspace: selecting {:?} failed: {error}",
+                cli.workspace_selector
+            ));
+        })?;
+    crate::logging::log(format!(
+        "workspace: selected {} ({}) at {} interaction={interaction:?}",
+        selected.canonical_name(),
+        selected.record().workspace_id,
+        selected.record().root.display()
+    ));
     let canonical_name = selected.canonical_name().clone();
     let workspace_id = selected.record().workspace_id;
     let record = selected.record().clone();
@@ -379,17 +397,34 @@ fn bootstrap_with_io_and_hook(
         users,
         interaction,
     )?;
+    crate::logging::log(format!(
+        "workspace: readiness for {} is {action:?}",
+        selected.canonical_name()
+    ));
     match action {
         ReadinessAction::Ready(_) => {
             after_readiness()?;
             context_from_record(&store, canonical_name, &record, home, current_dir)
         }
         ReadinessAction::AdoptLocalUser(user_id) => {
-            adopt_local_user(&store, canonical_name.as_str(), workspace_id, &user_id)?;
+            crate::logging::log(format!(
+                "workspace: adopting the sole portable user {user_id} as the local actor of {}",
+                canonical_name.as_str()
+            ));
+            adopt_local_user(&store, canonical_name.as_str(), workspace_id, &user_id)
+                .inspect_err(|error| {
+                    crate::logging::log(format!(
+                        "workspace: adopting the local user failed: {error:#}"
+                    ));
+                })?;
             after_readiness()?;
             repaired_context(&store, &canonical_name, workspace_id, home, current_dir)
         }
         ReadinessAction::Prompt(fields) => {
+            crate::logging::log(format!(
+                "workspace: repairing {} interactively (fields: {fields:?})",
+                canonical_name.as_str()
+            ));
             repair_interactively(
                 &store,
                 canonical_name.as_str(),

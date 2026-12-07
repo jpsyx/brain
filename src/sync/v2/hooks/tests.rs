@@ -145,6 +145,7 @@ fn an_install_recovered_at_open_is_rendered() {
         large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
         legacy_reuse: false,
         join_base: None,
+        log: brain_sync::log::noop_sink(),
     };
     let open = |config: &EngineConfig| {
         std::fs::create_dir_all(&config.root).expect("a root");
@@ -289,6 +290,7 @@ fn dropping_the_engine_waits_for_a_render_already_running() {
         large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
         legacy_reuse: false,
         join_base: None,
+        log: brain_sync::log::noop_sink(),
     };
     std::fs::create_dir_all(&config.root).expect("a root");
     std::fs::create_dir_all(&config.state_dir).expect("a state directory");

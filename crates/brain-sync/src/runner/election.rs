@@ -34,12 +34,23 @@ const PAUSE: Duration = Duration::from_millis(10);
 
 /// The held election lock. Dropping it empties the file, then releases
 /// the lock, so `owner` never reads a gone runner's process ID.
-#[derive(Debug)]
 pub struct RunnerLock {
     /// Holds the `flock` for as long as it is open.
     file: File,
     state_dir: PathBuf,
     info: RunnerInfo,
+    /// Where diagnostic lines go.
+    log: crate::log::LogSink,
+}
+
+impl std::fmt::Debug for RunnerLock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunnerLock")
+            .field("state_dir", &self.state_dir)
+            .field("info", &self.info)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the lock file says about its holder.
@@ -68,6 +79,15 @@ impl RunnerLock {
 /// Takes the election lock for this process, or `None` when another holds
 /// it. Creates the state directory and the lock file when missing.
 pub fn try_lock(state_dir: &Path, version: &str) -> anyhow::Result<Option<RunnerLock>> {
+    try_lock_with_log(state_dir, version, &crate::log::noop_sink())
+}
+
+/// [`try_lock`], recording lock contention and release through `log`.
+pub fn try_lock_with_log(
+    state_dir: &Path,
+    version: &str,
+    log: &crate::log::LogSink,
+) -> anyhow::Result<Option<RunnerLock>> {
     fs::create_dir_all(state_dir)
         .with_context(|| format!("creating the state directory {}", state_dir.display()))?;
     let path = state_dir.join(LOCK_FILE);
@@ -83,9 +103,34 @@ pub fn try_lock(state_dir: &Path, version: &str) -> anyhow::Result<Option<Runner
         tries += 1;
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => break,
-            Err(Errno::WOULDBLOCK) if tries < TRIES => thread::sleep(PAUSE),
-            Err(Errno::WOULDBLOCK) => return Ok(None),
+            Err(Errno::WOULDBLOCK) if tries < TRIES => {
+                crate::log::log_line(
+                    log,
+                    &format!(
+                        "brain-sync election: {} is held; retry {tries}/{TRIES}",
+                        path.display()
+                    ),
+                );
+                thread::sleep(PAUSE);
+            }
+            Err(Errno::WOULDBLOCK) => {
+                crate::log::log_line(
+                    log,
+                    &format!(
+                        "brain-sync election: {} stayed held after {TRIES} tries; another runner serves it",
+                        path.display()
+                    ),
+                );
+                return Ok(None);
+            }
             Err(errno) => {
+                crate::log::log_line(
+                    log,
+                    &format!(
+                        "brain-sync election: locking {} failed: {errno}",
+                        path.display()
+                    ),
+                );
                 return Err(io::Error::from(errno))
                     .with_context(|| format!("locking {}", path.display()));
             }
@@ -104,16 +149,48 @@ pub fn try_lock(state_dir: &Path, version: &str) -> anyhow::Result<Option<Runner
     file.write_all_at(&bytes, 0)
         .and_then(|()| file.set_len(bytes.len() as u64))
         .with_context(|| format!("writing {}", path.display()))?;
+    crate::log::log_line(
+        log,
+        &format!(
+            "brain-sync election: took {} pid={}",
+            path.display(),
+            info.pid
+        ),
+    );
     Ok(Some(RunnerLock {
         file,
         state_dir: state_dir.to_path_buf(),
         info,
+        log: std::sync::Arc::clone(log),
     }))
+}
+
+impl RunnerLock {
+    /// The sink this lock was taken with.
+    #[must_use]
+    pub const fn log_sink(&self) -> &crate::log::LogSink {
+        &self.log
+    }
 }
 
 impl Drop for RunnerLock {
     fn drop(&mut self) {
-        let _ = self.file.set_len(0);
+        if let Err(error) = self.file.set_len(0) {
+            crate::log::log_line(
+                &self.log,
+                &format!(
+                    "brain-sync election: emptying the lock file on release failed: {error}"
+                ),
+            );
+        } else {
+            crate::log::log_line(
+                &self.log,
+                &format!(
+                    "brain-sync election: released the runner lock for {}",
+                    self.state_dir.display()
+                ),
+            );
+        }
     }
 }
 

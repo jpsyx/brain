@@ -84,6 +84,7 @@ pub fn daemon_spec(sync: &SyncConfig, state_dir: &Path, rclone: PathBuf) -> Daem
         fs: store,
         legacy_fs: Some(legacy),
         state_dir: state_dir.to_path_buf(),
+        log: super::log_sink(),
     }
 }
 

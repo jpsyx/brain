@@ -37,8 +37,10 @@ impl Drop for WatchHandle {
     fn drop(&mut self) {
         let _ = self.stop.send(Input::Stop);
         drop(self.watcher.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            crate::logging::log("sync v2 watch: the watcher thread panicked while stopping");
         }
     }
 }
@@ -122,6 +124,8 @@ fn changes_content(kind: EventKind) -> bool {
 struct Batch {
     paths: BTreeSet<RelPath>,
     overflow: bool,
+    /// The first watcher error of this batch, for the log.
+    error: Option<String>,
 }
 
 impl Batch {
@@ -140,7 +144,12 @@ impl Batch {
                         .extend(event.paths.iter().filter_map(|path| filter.relative(path)));
                 }
             }
-            Err(_) => self.overflow = true,
+            Err(error) => {
+                self.overflow = true;
+                if self.error.is_none() {
+                    self.error = Some(error.to_string());
+                }
+            }
         }
     }
 }
@@ -167,6 +176,14 @@ fn run<S: Fn(&RelPath) -> bool>(
             }
         }
         if batch.overflow {
+            match &batch.error {
+                Some(error) => crate::logging::log(format!(
+                    "sync v2 watch: the watcher reported an error ({error}); requesting a reconcile"
+                )),
+                None => crate::logging::log(
+                    "sync v2 watch: the watcher asked for a rescan; requesting a reconcile",
+                ),
+            }
             overflow();
         }
         if !batch.paths.is_empty() && hints.send(batch.paths.into_iter().collect()).is_err() {

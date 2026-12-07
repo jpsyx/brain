@@ -195,7 +195,17 @@ fn incoming_identities(table: &Table, current: &Table) -> BTreeMap<String, Strin
 /// value.
 pub(super) fn raise_counter(root: &Path, kind: TableKind, top: u32) {
     let path = root.join(kind.counter());
-    let read = fs::read(&path).ok();
+    let read = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            log(format!(
+                "sync: the ID counter {} is unreadable: {error}; treating it as absent",
+                kind.counter()
+            ));
+            None
+        }
+    };
     let local = read
         .as_deref()
         .and_then(|bytes| std::str::from_utf8(bytes).ok())

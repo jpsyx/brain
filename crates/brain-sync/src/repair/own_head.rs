@@ -51,7 +51,12 @@ pub(super) fn fetched(ctx: &Ctx<'_>) -> anyhow::Result<Stage> {
     let last = last_durable(ctx)?;
     let behind = match Head::parse(&bytes) {
         Ok(head) => head.last_seq < last,
-        Err(_) => true,
+        Err(error) => {
+            ctx.log(&format!(
+                "brain-sync repair: this stream's fetched head does not parse ({error:#}); rewriting it"
+            ));
+            true
+        }
     };
     Ok(if behind {
         Stage::Rewrite

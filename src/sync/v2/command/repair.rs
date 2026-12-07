@@ -31,6 +31,15 @@ pub fn run(workspace: &WorkspaceContext, args: &SyncArgs) -> Result<()> {
     let id = client::submit(workspace, RequestKind::Repair, &request)?;
     finish(workspace, id, RequestKind::Repair, &mut narrator)?;
     let report = client::status(workspace)?.last_repair.unwrap_or_default();
+    crate::logging::log(format!(
+        "sync v2 repair of {name}: streams={} objects={} head_rewritten={} reuploaded={} gaps={} missing={}",
+        report.streams,
+        report.objects,
+        report.head_rewritten,
+        report.reuploaded.len(),
+        report.gaps.len(),
+        report.missing.len()
+    ));
     for (warning, line) in lines(&report, name) {
         let line = if warning {
             theme.warning(&line)

@@ -16,6 +16,7 @@ fn spec(state_dir: &Path, env: Vec<(String, String)>) -> Option<DaemonSpec> {
         fs: state_dir.join("remote").to_str()?.to_owned(),
         legacy_fs: None,
         state_dir: state_dir.join("state"),
+        log: crate::log::noop_sink(),
     })
 }
 
@@ -61,6 +62,7 @@ fn credentials_are_not_in_the_child_arguments() {
         fs: "BRAIN:bucket/brain-sync-v2".to_owned(),
         legacy_fs: None,
         state_dir: PathBuf::from("/state"),
+        log: crate::log::noop_sink(),
     };
     let command = command(
         &spec,

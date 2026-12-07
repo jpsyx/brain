@@ -112,6 +112,11 @@ impl<'a> Loop<'a> {
         self.began.elapsed()
     }
 
+    /// Record one diagnostic line through the runner's sink.
+    pub(super) fn log(&self, line: &str) {
+        crate::log::log_line(&self.options.log, line);
+    }
+
     pub(super) fn drive(
         &mut self,
         engine: &mut Engine,
@@ -201,7 +206,13 @@ impl<'a> Loop<'a> {
                 if asks.repair {
                     engine.request_repair();
                 }
-                let covers = self.open.keys().copied().collect();
+                let covers: Vec<i64> = self.open.keys().copied().collect();
+                self.log(&format!(
+                    "brain-sync pass started reconcile={reconcile} requests={} discover={} repair={}",
+                    covers.len(),
+                    asks.discover,
+                    asks.repair
+                ));
                 self.poll_started = None;
                 self.poll_counts = PassCounts::default();
                 self.pass = Some(Pass::start(
@@ -330,6 +341,11 @@ impl<'a> Loop<'a> {
         if let Some(pass) = self.pass.take() {
             self.last_done = at;
             let counts = serde_json::to_string(&pass.counts)?;
+            self.log(&format!(
+                "brain-sync pass finished duration_ms={} counts={counts} served_requests={}",
+                wall.saturating_sub(pass.started_ms),
+                pass.covers.len()
+            ));
             self.board
                 .report(&[(key::LAST_PASS, Some(counts.clone()))], None, wall)?;
             let (failed, served): (Vec<i64>, Vec<i64>) = pass.covers.iter().partition(|id| {

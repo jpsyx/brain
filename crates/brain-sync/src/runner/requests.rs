@@ -29,18 +29,35 @@ impl Loop<'_> {
             let (kind, args) = match parse(&row) {
                 Ok(parsed) => parsed,
                 Err(error) => {
+                    self.log(&format!(
+                        "brain-sync request id={} kind={:?} unreadable: {error}",
+                        row.id, row.kind
+                    ));
                     self.board.finish_requests(&[row.id], wall, &error)?;
                     continue;
                 }
             };
+            self.log(&format!(
+                "brain-sync request id={} kind={} paths={}",
+                row.id,
+                kind.as_str(),
+                args.paths.len()
+            ));
             match kind {
                 RequestKind::Stop if args.runner.is_some_and(|ms| ms != self.started_ms) => {
                     self.board.finish_requests(&[row.id], wall, DONE)?;
                 }
                 RequestKind::Stop => stops.push(row.id),
                 RequestKind::Restore | RequestKind::Dismiss => {
-                    let outcome = choose(engine, kind, &args)
-                        .map_or_else(|error| format!("{error:#}"), |()| DONE.to_owned());
+                    let outcome = choose(engine, kind, &args).map_or_else(
+                        |error| format!("{error:#}"),
+                        |()| DONE.to_owned(),
+                    );
+                    self.log(&format!(
+                        "brain-sync request id={} kind={} outcome={outcome}",
+                        row.id,
+                        kind.as_str()
+                    ));
                     self.board.finish_requests(&[row.id], wall, &outcome)?;
                     self.summary.invalidate();
                     // A pass publishes the revision it recorded.

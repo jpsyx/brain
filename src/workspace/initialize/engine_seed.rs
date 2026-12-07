@@ -64,7 +64,13 @@ pub(super) fn owe(workspace: &WorkspaceContext) -> Result<()> {
     let parent = path.parent().context("the sync state directory")?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create the sync state directory {}", parent.display()))?;
-    std::fs::write(&path, b"").with_context(|| format!("record {}", path.display()))
+    std::fs::write(&path, b"").with_context(|| format!("record {}", path.display()))?;
+    crate::logging::log(format!(
+        "workspace: {} is owed its seed until the engine settles ({})",
+        workspace.name().as_str(),
+        path.display()
+    ));
+    Ok(())
 }
 
 /// Seeds an owed root once [`ready`], then asks the runner to publish it.
@@ -78,7 +84,17 @@ pub(super) fn settle(
         return Ok(());
     }
     let theme = crate::theme::Theme::active();
-    if !ready(crate::sync::v2::client::status(workspace).ok().as_ref()) {
+    let status = crate::sync::v2::client::status(workspace).inspect_err(|error| {
+        crate::logging::log(format!(
+            "workspace: reading the sync status of {} for seeding failed: {error:#}",
+            workspace.name().as_str()
+        ));
+    });
+    if !ready(status.ok().as_ref()) {
+        crate::logging::log(format!(
+            "workspace: {} still owes its seed; the engine has not settled",
+            workspace.name().as_str()
+        ));
         eprintln!(
             "{}",
             theme.info(&format!(
@@ -88,6 +104,10 @@ pub(super) fn settle(
         );
         return Ok(());
     }
+    crate::logging::log(format!(
+        "workspace: seeding the owed empty workspace {}",
+        workspace.name().as_str()
+    ));
     seed_empty_workspace(workspace)?;
     std::fs::remove_file(&owed).with_context(|| format!("remove {}", owed.display()))?;
     eprintln!("{}", theme.success("Initialized the empty workspace"));

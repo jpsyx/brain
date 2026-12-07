@@ -125,8 +125,18 @@ impl MigrationJournal {
         }
         let mut candidate = self.document.clone();
         candidate.completed.push(step);
-        write_document_with_hook(&self.path, &candidate, hook)?;
+        write_document_with_hook(&self.path, &candidate, hook).inspect_err(|error| {
+            crate::logging::log(format!(
+                "workspace migration: recording step {step:?} in {} failed: {error:#}",
+                self.path.display()
+            ));
+        })?;
         self.document = candidate;
+        crate::logging::log(format!(
+            "workspace migration: journal recorded step {step:?} ({}/{} done)",
+            self.document.completed.len(),
+            self.document.plan.len()
+        ));
         Ok(())
     }
 
@@ -162,6 +172,10 @@ impl MigrationJournal {
         if self.remaining_steps() != [Step::MarkComplete] {
             bail!("migration journal cannot complete before final verification");
         }
+        crate::logging::log(format!(
+            "workspace migration: removing the completed journal {}",
+            self.path.display()
+        ));
         fs::remove_file(&self.path).with_context(|| {
             format!(
                 "removing completed migration journal {}",

@@ -113,6 +113,7 @@ impl World {
                 large_threshold: LARGE_THRESHOLD,
                 legacy_reuse: false,
                 join_base: None,
+                log: crate::log::noop_sink(),
             };
             fs::create_dir_all(&config.root).context("creating a replica root")?;
             let mut node = Node {

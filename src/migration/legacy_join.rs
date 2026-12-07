@@ -143,12 +143,18 @@ fn fetch_remote_csv(
     relative: &str,
 ) -> Option<String> {
     let temporary_dir = paths.sync_dir().join("tmp");
-    fs::create_dir_all(&temporary_dir).ok()?;
+    if let Err(error) = fs::create_dir_all(&temporary_dir) {
+        crate::logging::log(format!(
+            "workspace migration: creating {} for the legacy join failed: {error}",
+            temporary_dir.display()
+        ));
+        return None;
+    }
     let temporary = temporary_dir.join(format!(
         "legacy-join-fetch-{}",
         crate::workspace::WorkspaceId::new()
     ));
-    let (success, _) = crate::sync::run::run_rclone_capture(
+    let (success, output) = crate::sync::run::run_rclone_capture(
         &remote.env,
         &[
             "copyto".to_owned(),
@@ -156,10 +162,33 @@ fn fetch_remote_csv(
             temporary.to_string_lossy().into_owned(),
         ],
     );
-    let result = success
-        .then(|| fs::read_to_string(&temporary).ok())
-        .flatten();
-    let _ = fs::remove_file(temporary);
+    let result = if success {
+        match fs::read_to_string(&temporary) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    crate::logging::log(format!(
+                        "workspace migration: reading the fetched {relative} for the legacy join failed: {error}"
+                    ));
+                }
+                None
+            }
+        }
+    } else {
+        crate::logging::log(format!(
+            "workspace migration: fetching the remote {relative} for the legacy join failed; rclone tail: {}",
+            output.lines().next_back().unwrap_or_default()
+        ));
+        None
+    };
+    if let Err(error) = fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "workspace migration: removing the legacy-join fetch file {} failed: {error}",
+            temporary.display()
+        ));
+    }
     result
 }
 
@@ -206,8 +235,14 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
             .and_then(|directory| directory.sync_all())
             .with_context(|| format!("syncing legacy join directory {}", parent.display()))
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
+    if result.is_err()
+        && let Err(error) = fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "workspace migration: removing the legacy join temporary {} failed: {error}",
+            temporary.display()
+        ));
     }
     result
 }

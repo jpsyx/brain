@@ -38,7 +38,7 @@ const QUIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
 
 /// What the daemon needs to start.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DaemonSpec {
     /// The `rclone` executable.
     pub rclone: PathBuf,
@@ -50,10 +50,26 @@ pub struct DaemonSpec {
     /// The legacy root, for M6.
     pub legacy_fs: Option<String>,
     pub state_dir: PathBuf,
+    /// Where diagnostic lines go ([`crate::log::noop_sink`] to drop them).
+    pub log: crate::log::LogSink,
+}
+
+impl std::fmt::Debug for DaemonSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `env` carries credentials: name its size, never its contents.
+        formatter
+            .debug_struct("DaemonSpec")
+            .field("rclone", &self.rclone)
+            .field("env", &format_args!("<{} variables>", self.env.len()))
+            .field("fs", &self.fs)
+            .field("legacy_fs", &self.legacy_fs)
+            .field("state_dir", &self.state_dir)
+            .field("log", &"<sink>")
+            .finish()
+    }
 }
 
 /// A running `rclone rcd`. Dropping it stops the child.
-#[derive(Debug)]
 pub struct RcloneDaemon {
     child: Child,
     socket: PathBuf,
@@ -71,6 +87,18 @@ pub struct RcloneDaemon {
     verifier: verify::Verifier,
     /// Listing jobs not read yet (M7.5).
     listings: names::Listings,
+    /// Where diagnostic lines go.
+    log: crate::log::LogSink,
+}
+
+impl std::fmt::Debug for RcloneDaemon {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RcloneDaemon")
+            .field("socket", &self.socket)
+            .field("state_dir", &self.state_dir)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The first `rclone` on `PATH`.
@@ -95,9 +123,45 @@ impl RcloneDaemon {
             .uid();
         let socket = socket_path(&std::env::temp_dir(), &state_dir);
         prepare_socket_dir(&socket, owner)?;
+        // The daemon appends to `rcd.log` forever; move an oversized one
+        // aside before spawning. A failed rotation never blocks the start.
+        let rcd_log = state_dir.join("rcd.log");
+        match crate::log::rotate_if_large(&rcd_log, crate::log::RCD_LOG_MAX_BYTES) {
+            Ok(true) => crate::log::log_line(
+                &spec.log,
+                &format!(
+                    "brain-sync daemon: rotated {} past {} bytes",
+                    rcd_log.display(),
+                    crate::log::RCD_LOG_MAX_BYTES
+                ),
+            ),
+            Ok(false) => {}
+            Err(error) => crate::log::log_line(
+                &spec.log,
+                &format!(
+                    "brain-sync daemon: rotating {} failed: {error}",
+                    rcd_log.display()
+                ),
+            ),
+        }
+        crate::log::log_line(
+            &spec.log,
+            &format!(
+                "brain-sync daemon: spawning {} rcd (env_keys={})",
+                spec.rclone.display(),
+                spec.env.len()
+            ),
+        );
         let child = command(&spec, &socket, &state_dir)
             .spawn()
             .map_err(|error| {
+                crate::log::log_line(
+                    &spec.log,
+                    &format!(
+                        "brain-sync daemon: spawning {} failed: {error}",
+                        spec.rclone.display()
+                    ),
+                );
                 RemoteError::Unavailable(format!("start {}: {error}", spec.rclone.display()))
             })?;
         let mut daemon = Self {
@@ -112,8 +176,22 @@ impl RcloneDaemon {
             hashless: OnceLock::new(),
             verifier: verify::Verifier::default(),
             listings: names::Listings::default(),
+            log: spec.log,
         };
-        daemon.wait_ready()?;
+        if let Err(error) = daemon.wait_ready() {
+            crate::log::log_line(
+                &daemon.log,
+                &format!("brain-sync daemon: not ready: {error}"),
+            );
+            return Err(error);
+        }
+        crate::log::log_line(
+            &daemon.log,
+            &format!(
+                "brain-sync daemon: ready pid={}",
+                daemon.child.id()
+            ),
+        );
         Ok(daemon)
     }
 
@@ -394,18 +472,52 @@ impl Remote for RcloneDaemon {
 
 impl Drop for RcloneDaemon {
     fn drop(&mut self) {
-        if self.call("core/quit", &json!({})).is_ok() {
-            let deadline = Instant::now() + QUIT;
-            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
-                thread::sleep(POLL);
+        let pid = self.child.id();
+        match self.call("core/quit", &json!({})) {
+            Ok(_) => {
+                let deadline = Instant::now() + QUIT;
+                while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                    thread::sleep(POLL);
+                }
             }
+            Err(error) => crate::log::log_line(
+                &self.log,
+                &format!("brain-sync daemon: core/quit for pid={pid} failed: {error:?}"),
+            ),
         }
         if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
+            crate::log::log_line(
+                &self.log,
+                &format!("brain-sync daemon: pid={pid} did not quit; killing it"),
+            );
+            if let Err(error) = self.child.kill() {
+                crate::log::log_line(
+                    &self.log,
+                    &format!("brain-sync daemon: killing pid={pid} failed: {error}"),
+                );
+            }
         }
-        let _ = self.child.wait();
-        if let Some(dir) = self.socket.parent() {
-            let _ = fs::remove_dir_all(dir);
+        match self.child.wait() {
+            Ok(status) => crate::log::log_line(
+                &self.log,
+                &format!("brain-sync daemon: pid={pid} exited status={status}"),
+            ),
+            Err(error) => crate::log::log_line(
+                &self.log,
+                &format!("brain-sync daemon: waiting for pid={pid} failed: {error}"),
+            ),
+        }
+        if let Some(dir) = self.socket.parent()
+            && let Err(error) = fs::remove_dir_all(dir)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            crate::log::log_line(
+                &self.log,
+                &format!(
+                    "brain-sync daemon: removing the socket directory {} failed: {error}",
+                    dir.display()
+                ),
+            );
         }
     }
 }

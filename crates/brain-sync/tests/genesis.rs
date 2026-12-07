@@ -244,6 +244,7 @@ fn local_daemon(remote_dir: &Path, state: &Path) -> Option<RcloneDaemon> {
         fs: format!("{legacy}/brain-sync-v2"),
         legacy_fs: Some(legacy),
         state_dir: state.to_path_buf(),
+        log: brain_sync::log::noop_sink(),
     };
     Some(RcloneDaemon::start(spec).expect("start the rclone daemon"))
 }

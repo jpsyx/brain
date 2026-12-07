@@ -39,6 +39,9 @@ impl Loop<'_> {
             let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
             wall.saturating_add(wait)
         });
+        self.log(&format!(
+            "brain-sync step failed phase={phase} backoff_until_ms={until:?}: {error}"
+        ));
         self.reporter.failed(error.to_owned(), until);
         Ok(())
     }
@@ -67,6 +70,9 @@ impl Loop<'_> {
             let wait = i64::try_from(at.saturating_sub(now).as_millis()).unwrap_or(i64::MAX);
             wall.saturating_add(wait)
         });
+        self.log(&format!(
+            "brain-sync poll failed backoff_until_ms={until:?}: {error}"
+        ));
         self.reporter.failed(error.to_owned(), until);
         Ok(())
     }

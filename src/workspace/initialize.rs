@@ -141,6 +141,11 @@ pub(crate) fn initialize_workspace_directory(
     match root_setup(root.is_dir(), root.parent().is_some_and(Path::is_dir)) {
         RootSetup::Ready => {}
         RootSetup::Create => {
+            crate::logging::log(format!(
+                "workspace: creating the missing root {} for {}",
+                root.display(),
+                workspace.name().as_str()
+            ));
             std::fs::create_dir(root)
                 .with_context(|| format!("create workspace root {}", root.display()))?;
             eprintln!(
@@ -152,11 +157,17 @@ pub(crate) fn initialize_workspace_directory(
                 ))
             );
         }
-        RootSetup::Unavailable => anyhow::bail!(
+        RootSetup::Unavailable => {
+            crate::logging::log(format!(
+                "workspace: root {} and its parent are both missing; refusing to invent a workspace",
+                root.display()
+            ));
+            anyhow::bail!(
             "workspace root {} is unavailable and its parent directory does not exist either; \
              restore it (or the volume holding it) or detach the workspace",
             root.display()
-        ),
+            )
+        }
     }
 
     // Before the `may_populate` gate, and unconditionally: `capture/` is where
@@ -175,9 +186,19 @@ pub(crate) fn initialize_workspace_directory(
     // selected has none yet. That is readiness's problem to report, with its own
     // actionable message, so setup does what it can and leaves sync to the next
     // command rather than failing here with an identity error.
-    let command =
-        super::CommandContext::new_read_only(Arc::new(workspace.clone()), registry_store.clone())
-            .ok();
+    let command = match super::CommandContext::new_read_only(
+        Arc::new(workspace.clone()),
+        registry_store.clone(),
+    ) {
+        Ok(command) => Some(command),
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: no local actor for {} yet ({error:#}); leaving the setup sync to readiness",
+                workspace.name().as_str()
+            ));
+            None
+        }
+    };
     let config = command
         .as_ref()
         .map(crate::sync::config::SyncConfig::load)
@@ -244,7 +265,14 @@ pub(crate) fn initialize_workspace_directory(
     if !local_is_empty {
         return Ok(());
     }
-    seed_empty_workspace(workspace)?;
+    crate::logging::log(format!(
+        "workspace: seeding the empty workspace {} at {}",
+        workspace.name().as_str(),
+        root.display()
+    ));
+    seed_empty_workspace(workspace).inspect_err(|error| {
+        crate::logging::log(format!("workspace: seeding failed: {error:#}"));
+    })?;
     eprintln!(
         "{}",
         crate::theme::Theme::active().success("Initialized the empty workspace")

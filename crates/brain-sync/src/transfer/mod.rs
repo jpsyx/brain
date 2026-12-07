@@ -91,7 +91,6 @@ struct Running {
 }
 
 /// The slots, their running jobs and the per-object retry times.
-#[derive(Debug)]
 pub(crate) struct Transfers {
     large_threshold: u64,
     running: BTreeMap<Slot, Running>,
@@ -108,10 +107,32 @@ pub(crate) struct Transfers {
     /// Test hook: every poll asks the remote, so a run does not depend on
     /// how much wall-clock time passed between steps.
     unpaced: bool,
+    /// Where diagnostic lines go.
+    log: crate::log::LogSink,
+}
+
+impl std::fmt::Debug for Transfers {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Transfers")
+            .field("large_threshold", &self.large_threshold)
+            .field("running", &self.running)
+            .field("retries", &self.retries)
+            .field("wanted", &self.wanted)
+            .field("turns", &self.turns)
+            .field("generation", &self.generation)
+            .field("unpaced", &self.unpaced)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Transfers {
+    #[cfg(test)]
     pub fn new(large_threshold: u64) -> Self {
+        Self::new_with_log(large_threshold, crate::log::noop_sink())
+    }
+
+    pub fn new_with_log(large_threshold: u64, log: crate::log::LogSink) -> Self {
         Self {
             large_threshold,
             running: BTreeMap::new(),
@@ -120,7 +141,13 @@ impl Transfers {
             turns: Turns::default(),
             generation: None,
             unpaced: false,
+            log,
         }
+    }
+
+    /// Record one diagnostic line through the transfers' sink.
+    pub(crate) fn log(&self, line: &str) {
+        crate::log::log_line(&self.log, line);
     }
 
     /// Polls every running job on every step, for deterministic tests.
@@ -187,7 +214,16 @@ impl Transfers {
             return Ok(None);
         }
         let generation = self.generation(remote)?;
-        let job = start(remote).with_context(|| format!("starting the transfer of {label}"))?;
+        let job = start(remote)
+            .inspect_err(|error| {
+                self.log(&format!(
+                    "brain-sync transfer: starting {label} in {slot:?} failed: {error}"
+                ));
+            })
+            .with_context(|| format!("starting the transfer of {label}"))?;
+        self.log(&format!(
+            "brain-sync transfer: started {label} in {slot:?} job={job:?} total={total:?}"
+        ));
         self.wanted.remove(&slot);
         self.turns.leave(slot, &label);
         self.running.insert(
@@ -211,6 +247,7 @@ impl Transfers {
     /// poll failed otherwise is told to stop and leaves its slot once it has
     /// ended.
     pub fn poll(&mut self, remote: &dyn Remote, job: JobId) -> Poll {
+        let sink = std::sync::Arc::clone(&self.log);
         let Some(slot) = self.slot_of(job) else {
             return Poll::Lost;
         };
@@ -231,19 +268,29 @@ impl Transfers {
                 Poll::Running
             }
             Ok(JobState::Done) => {
+                crate::log::log_line(&sink, &format!("brain-sync transfer: {label} done"));
                 self.running.remove(&slot);
                 Poll::Done
             }
             Ok(JobState::Failed(text)) => {
+                crate::log::log_line(&sink, &format!("brain-sync transfer: {label} failed: {text}"));
                 self.running.remove(&slot);
                 Poll::Failed(anyhow::anyhow!("the transfer of {label} failed: {text}"))
             }
             // The job may still run, and may still land: it keeps its slot.
-            Err(RemoteError::Unavailable(_)) => {
+            Err(RemoteError::Unavailable(text)) => {
+                crate::log::log_line(
+                    &sink,
+                    &format!("brain-sync transfer: polling {label} unavailable: {text}"),
+                );
                 running.pace(slot, now);
                 Poll::Running
             }
             Err(error) => {
+                crate::log::log_line(
+                    &sink,
+                    &format!("brain-sync transfer: polling {label} failed: {error}"),
+                );
                 // An immutable violation is how a job ends (contract 5.6).
                 // Any other error says nothing of the job.
                 if matches!(error, RemoteError::Immutable(_)) {
@@ -266,8 +313,15 @@ impl Transfers {
             return Ok(());
         }
         let current = self.generation(remote)?;
+        let before = self.running.len();
         self.running
             .retain(|_, running| running.generation == current);
+        let dropped = before - self.running.len();
+        if dropped > 0 {
+            self.log(&format!(
+                "brain-sync transfer: the remote generation changed; forgetting {dropped} job(s) to restart their work"
+            ));
+        }
         Ok(())
     }
 
@@ -285,8 +339,20 @@ impl Transfers {
 
     /// Cancels every running job, best effort, and forgets them.
     pub fn shutdown(&mut self, remote: &dyn Remote) {
-        for running in std::mem::take(&mut self.running).into_values() {
-            let _ = remote.cancel(running.job);
+        let running: Vec<Running> = std::mem::take(&mut self.running).into_values().collect();
+        if !running.is_empty() {
+            self.log(&format!(
+                "brain-sync transfer: cancelling {} running job(s) at shutdown",
+                running.len()
+            ));
+        }
+        for job in running {
+            if let Err(error) = remote.cancel(job.job) {
+                self.log(&format!(
+                    "brain-sync transfer: cancelling {} at shutdown failed: {error}",
+                    job.label
+                ));
+            }
         }
         self.generation = None;
     }

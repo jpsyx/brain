@@ -35,6 +35,14 @@ pub struct FrontendLease {
 /// and deleted when the last lease of this process on `state_dir` drops. A
 /// row older than 30 s counts as dead.
 pub fn hold_open(state_dir: &Path) -> anyhow::Result<FrontendLease> {
+    hold_open_with_log(state_dir, &crate::log::noop_sink())
+}
+
+/// [`hold_open`], recording heartbeat failures through `log`.
+pub fn hold_open_with_log(
+    state_dir: &Path,
+    log: &crate::log::LogSink,
+) -> anyhow::Result<FrontendLease> {
     let pid = std::process::id();
     let board = Board::open(state_dir)?;
     let dir = key(state_dir);
@@ -44,13 +52,20 @@ pub fn hold_open(state_dir: &Path) -> anyhow::Result<FrontendLease> {
         *leases.entry(dir.clone()).or_default() += 1;
     }
     let (stop, stopped) = mpsc::channel();
+    let thread_log = std::sync::Arc::clone(log);
     let thread = thread::Builder::new()
         .name("brain-sync-lease".to_owned())
         .spawn({
             let dir = dir.clone();
-            move || refresh(&dir, pid, &stopped)
+            move || refresh(&dir, pid, &stopped, &thread_log)
         })
-        .inspect_err(|_| release(&dir, pid))
+        .inspect_err(|error| {
+            crate::log::log_line(
+                log,
+                &format!("brain-sync client lease: starting the heartbeat thread failed: {error}"),
+            );
+            release(&dir, pid, log);
+        })
         .context("starting the frontend heartbeat")?;
     Ok(FrontendLease {
         stop: Some(stop),
@@ -69,30 +84,67 @@ impl Drop for FrontendLease {
 
 /// The lease thread. A heartbeat that fails is tried again at the next
 /// beat; the runner may exit meanwhile, and the next request starts one.
-fn refresh(dir: &Path, pid: u32, stopped: &Receiver<()>) {
-    let mut board = Board::open(dir).ok();
+fn refresh(dir: &Path, pid: u32, stopped: &Receiver<()>, log: &crate::log::LogSink) {
+    let mut board = match Board::open(dir) {
+        Ok(board) => Some(board),
+        Err(error) => {
+            crate::log::log_line(
+                log,
+                &format!(
+                    "brain-sync client lease: opening {} for the heartbeat failed: {error:#}",
+                    dir.display()
+                ),
+            );
+            None
+        }
+    };
+    let mut failing = false;
     while stopped.recv_timeout(HEARTBEAT) == Err(RecvTimeoutError::Timeout) {
-        beat(&mut board, dir, pid);
+        let failed = beat(&mut board, dir, pid, log);
+        if failed && !failing {
+            crate::log::log_line(
+                log,
+                "brain-sync client lease: the heartbeat is failing; the runner may exit until it recovers",
+            );
+        }
+        if !failed && failing {
+            crate::log::log_line(log, "brain-sync client lease: the heartbeat recovered");
+        }
+        failing = failed;
     }
-    release(dir, pid);
+    release(dir, pid, log);
 }
 
 /// One heartbeat. Opens the ledger when it is not open, and drops a
 /// connection whose heartbeat failed, so the next beat opens it again.
-fn beat(board: &mut Option<Board>, dir: &Path, pid: u32) {
+/// True when this beat failed.
+fn beat(board: &mut Option<Board>, dir: &Path, pid: u32, log: &crate::log::LogSink) -> bool {
     if board.is_none() {
-        *board = Board::open(dir).ok();
+        match Board::open(dir) {
+            Ok(open) => *board = Some(open),
+            Err(error) => {
+                crate::log::log_line(
+                    log,
+                    &format!(
+                        "brain-sync client lease: reopening {} for the heartbeat failed: {error:#}",
+                        dir.display()
+                    ),
+                );
+                return true;
+            }
+        }
     }
-    if board
+    let failed = board
         .as_ref()
-        .is_some_and(|open| open.heartbeat(pid, SystemClock.now_ms()).is_err())
-    {
+        .is_some_and(|open| open.heartbeat(pid, SystemClock.now_ms()).is_err());
+    if failed {
         *board = None;
     }
+    failed
 }
 
 /// One lease of this process on `dir` ended: the last one removes the row.
-fn release(dir: &Path, pid: u32) {
+fn release(dir: &Path, pid: u32, log: &crate::log::LogSink) {
     let mut leases = LEASES.lock().unwrap_or_else(PoisonError::into_inner);
     let left = leases.get_mut(dir).map_or(0, |count| {
         *count = count.saturating_sub(1);
@@ -100,8 +152,24 @@ fn release(dir: &Path, pid: u32) {
     });
     if left == 0 {
         // Under the count's lock, so a lease taken meanwhile keeps its row.
-        if let Ok(board) = Board::open(dir) {
-            let _ = board.remove_frontend(pid);
+        match Board::open(dir) {
+            Ok(board) => {
+                if let Err(error) = board.remove_frontend(pid) {
+                    crate::log::log_line(
+                        log,
+                        &format!(
+                            "brain-sync client lease: removing the frontend row failed: {error:#}"
+                        ),
+                    );
+                }
+            }
+            Err(error) => crate::log::log_line(
+                log,
+                &format!(
+                    "brain-sync client lease: opening {} to remove the frontend row failed: {error:#}",
+                    dir.display()
+                ),
+            ),
         }
         leases.remove(dir);
     }
@@ -123,11 +191,11 @@ mod tests {
         std::fs::write(&state, "a file where the state directory goes").unwrap();
         let mut board = None;
 
-        beat(&mut board, &state, 7);
+        beat(&mut board, &state, 7, &crate::log::noop_sink());
         assert!(board.is_none());
 
         std::fs::remove_file(&state).unwrap();
-        beat(&mut board, &state, 7);
+        beat(&mut board, &state, 7, &crate::log::noop_sink());
         assert!(board.is_some());
         assert_eq!(Board::open(&state).unwrap().live_frontends(0).unwrap(), 1);
     }

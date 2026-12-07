@@ -57,6 +57,7 @@ fn daemon_on(fs: &str, state_dir: &Path) -> Option<RcloneDaemon> {
         fs: fs.to_owned(),
         legacy_fs: None,
         state_dir: state_dir.to_path_buf(),
+        log: brain_sync::log::noop_sink(),
     };
     Some(RcloneDaemon::start(spec).expect("start the rclone daemon"))
 }
@@ -87,6 +88,7 @@ pub fn local_crypt_daemon(remote_dir: &Path, state_dir: &Path) -> Option<RcloneD
         fs: "LOCALCRYPT:brain-sync-v2".to_owned(),
         legacy_fs: Some("LOCALCRYPT:".to_owned()),
         state_dir: state_dir.to_path_buf(),
+        log: brain_sync::log::noop_sink(),
     };
     Some(RcloneDaemon::start(spec).expect("start the rclone daemon"))
 }

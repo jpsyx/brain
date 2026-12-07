@@ -58,6 +58,15 @@ pub(crate) struct Ctx<'a> {
     pub genesis: &'a mut Genesis,
     /// Whether first sights are noted for a join (M6.3).
     pub join: &'a mut Join,
+    /// Where diagnostic lines go.
+    pub log: &'a crate::log::LogSink,
+}
+
+impl Ctx<'_> {
+    /// Record one diagnostic line through the engine's sink.
+    pub fn log(&self, line: &str) {
+        crate::log::log_line(self.log, line);
+    }
 }
 
 type AppliedCallback = Box<dyn FnMut(&[RelPath]) + Send>;
@@ -98,6 +107,8 @@ pub struct Engine {
     leases: Leases,
     genesis: Genesis,
     join: Join,
+    /// Where diagnostic lines go.
+    log: crate::log::LogSink,
 }
 
 impl Engine {
@@ -105,6 +116,17 @@ impl Engine {
     #[must_use]
     pub const fn ledger(&self) -> &Ledger {
         &self.ledger
+    }
+
+    /// The sink diagnostic lines go to.
+    #[must_use]
+    pub const fn log_sink(&self) -> &crate::log::LogSink {
+        &self.log
+    }
+
+    /// Record one diagnostic line through the engine's sink.
+    pub fn log_line(&self, line: &str) {
+        crate::log::log_line(&self.log, line);
     }
 
     /// Cumulative remote calls and downloads started through the transport.
@@ -127,6 +149,10 @@ impl Engine {
     /// Cancels every running transfer job. A later step starts what is
     /// still needed again.
     pub fn shutdown(&mut self) {
+        self.log_line(&format!(
+            "brain-sync engine: shutdown in_flight={}",
+            self.transfers.in_flight()
+        ));
         self.transfers.shutdown(self.remote.as_ref());
     }
 
@@ -191,6 +217,7 @@ impl Engine {
             leases: &mut self.leases,
             genesis: &mut self.genesis,
             join: &mut self.join,
+            log: &self.log,
         };
         // A remote that lost its jobs: every pump starts its work again.
         ctx.transfers.begin_step();

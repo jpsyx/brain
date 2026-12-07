@@ -142,6 +142,13 @@ fn clean_remote(
 ) -> RemoteResolution {
     let mut run = |args: &[String]| crate::sync::run::run_rclone_capture(&remote.env, args);
     let resolution = resolve_remote::resolve_remote_with(&remote.arg, original, &mut run);
+    crate::logging::log(format!(
+        "sync resolve: remote cleanup for {} listed={} deleted={} failed={}",
+        original.display(),
+        resolution.listed,
+        resolution.deleted.len(),
+        resolution.failed.len()
+    ));
     for failed in &resolution.failed {
         eprintln!(
             "{}",
@@ -208,8 +215,18 @@ fn resolve_one(
             let mut removed = 0usize;
             for copy in &copies {
                 match fs::remove_file(root.join(copy)) {
-                    Ok(()) => removed += 1,
+                    Ok(()) => {
+                        crate::logging::log(format!(
+                            "sync resolve: removed local conflict copy {}",
+                            copy.display()
+                        ));
+                        removed += 1;
+                    }
                     Err(e) => {
+                        crate::logging::log(format!(
+                            "sync resolve: removing {} failed: {e}",
+                            copy.display()
+                        ));
                         eprintln!(
                             "{}",
                             theme.warning(&format!("could not remove {}: {e}", copy.display()))
@@ -217,12 +234,19 @@ fn resolve_one(
                     }
                 }
             }
+            crate::logging::log(format!(
+                "sync resolve: {original} removed {removed} of {} local copies",
+                copies.len()
+            ));
             println!(
                 "{}",
                 resolve_summary(original, removed, cleaned.as_ref(), theme)
             );
         }
         ResolveDecision::CanonicalMissing => {
+            crate::logging::log(format!(
+                "sync resolve: refused {original}: the canonical file does not exist"
+            ));
             println!(
                 "{}",
                 theme.warning(&format!(
@@ -268,6 +292,7 @@ fn resolve_interactive(root: &Path, cfg: &SyncConfig) -> Result<()> {
     )?;
     let answer = answer.trim();
     if answer.is_empty() {
+        crate::logging::log("sync resolve: the interactive picker was cancelled");
         println!("{}", theme.muted("cancelled."));
         return Ok(());
     }
@@ -283,6 +308,7 @@ fn resolve_interactive(root: &Path, cfg: &SyncConfig) -> Result<()> {
                 vec![groups[n - 1].original.display().to_string()]
             }
             _ => {
+                crate::logging::log("sync resolve: the interactive picker got an invalid choice");
                 println!("{}", theme.warning("not a valid choice."));
                 return Ok(());
             }

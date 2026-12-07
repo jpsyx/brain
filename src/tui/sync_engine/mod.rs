@@ -26,6 +26,35 @@ use crate::workspace::WorkspaceContext;
 /// How often the footer reads a v2 status.
 pub(crate) const STATUS_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// The last error each polled reader logged, so a status read that keeps
+/// failing at the 500 ms poll logs once per distinct error, not per tick.
+static POLLED_ERRORS: std::sync::Mutex<
+    std::collections::BTreeMap<&'static str, String>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Log `error` for the polled reader `scope`, unless that exact error was
+/// the last one it logged.
+pub(crate) fn log_polled_error(scope: &'static str, error: &str) {
+    let mut errors = POLLED_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if errors.get(scope).map(String::as_str) != Some(error) {
+        crate::logging::log(format!("sync v2 {scope}: {error}"));
+        errors.insert(scope, error.to_owned());
+    }
+}
+
+/// Note that the polled reader `scope` read cleanly again, logging the
+/// recovery when it had been failing.
+pub(crate) fn note_polled_ok(scope: &'static str) {
+    let mut errors = POLLED_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if errors.remove(scope).is_some() {
+        crate::logging::log(format!("sync v2 {scope}: reading again after the error"));
+    }
+}
+
 /// A held frontend lease; dropping it ends the hold.
 pub(crate) trait SyncHold: Send {}
 

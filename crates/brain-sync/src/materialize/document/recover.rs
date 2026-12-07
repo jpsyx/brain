@@ -13,6 +13,10 @@ pub(in crate::materialize) fn recover(ctx: &mut Ctx<'_>) -> anyhow::Result<()> {
             if error.is::<Crashed>() {
                 return Err(error);
             }
+            ctx.log(&format!(
+                "brain-sync materialize: recovering the interrupted write of {} failed: {error:#}",
+                write.path.as_str()
+            ));
             let now = ctx.clock.now_ms();
             let detail = format!("recovering an interrupted table write: {error:#}");
             ctx.ledger
@@ -53,7 +57,13 @@ fn recover_one(ctx: &mut Ctx<'_>, write: &DocumentWrite) -> anyhow::Result<()> {
                 file
             }
             // Capture reports what it cannot read.
-            Err(_) => return ctx.ledger.drop_document_write(doc),
+            Err(error) => {
+                ctx.log(&format!(
+                    "brain-sync materialize: reading {} while recovering its interrupted write failed: {error:#}; dropping the journal row",
+                    doc.as_str()
+                ));
+                return ctx.ledger.drop_document_write(doc);
+            }
         },
     };
     finish(ctx, adapter, doc, &write.desired, &written)?;

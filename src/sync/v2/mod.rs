@@ -28,6 +28,13 @@ pub mod watch;
 use crate::sync::config::SyncConfig;
 use crate::workspace::{RegistryStore, WorkspaceContext};
 
+/// The sink every v2 engine, runner, daemon, and lease in this process
+/// records through: Brain's run log. A no-op until a logger is installed,
+/// so read-only status probes stay side-effect free.
+pub(crate) fn log_sink() -> brain_sync::log::LogSink {
+    std::sync::Arc::new(|line| crate::logging::log(line))
+}
+
 /// Which engine syncs a workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {

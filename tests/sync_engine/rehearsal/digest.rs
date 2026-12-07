@@ -40,6 +40,7 @@ impl Rules {
             large_threshold: LARGE_THRESHOLD,
             legacy_reuse: false,
             join_base: None,
+            log: brain_sync::log::noop_sink(),
         };
         Self {
             skip: SkipRules::new(&config),

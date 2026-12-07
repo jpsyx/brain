@@ -41,7 +41,14 @@ impl PrivateDirectory {
 }
 impl Drop for PrivateDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if let Err(error) = fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::log(format!(
+                "startup migration: removing the private skill-refresh directory {} failed: {error}",
+                self.0.display()
+            ));
+        }
     }
 }
 pub(super) struct Target {

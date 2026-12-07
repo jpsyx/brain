@@ -34,7 +34,11 @@ impl Transfers {
                 .retries
                 .get(object)
                 .map_or(1, |retry| retry.failures.saturating_add(1));
-            let at_ms = now_ms.saturating_add(retry_delay_ms(failures));
+            let delay_ms = retry_delay_ms(failures);
+            let at_ms = now_ms.saturating_add(delay_ms);
+            self.log(&format!(
+                "brain-sync transfer: {object} failed {failures} time(s); retrying after {delay_ms} ms"
+            ));
             self.retries
                 .insert(object.to_owned(), Retry { failures, at_ms });
         }

@@ -62,9 +62,19 @@ impl App {
         }
         self.status.schedule_next_sync_poll_in(now, STATUS_POLL);
         self.poll_sync_conflict_choice();
-        let Ok(status) = self.services.sync_engine_status(self.context.workspace()) else {
-            self.status.set_sync_status(None);
-            return;
+        let status = match self.services.sync_engine_status(self.context.workspace()) {
+            Ok(status) => {
+                super::note_polled_ok("status poll");
+                status
+            }
+            Err(error) => {
+                super::log_polled_error(
+                    "status poll",
+                    &format!("reading the sync status failed: {error:#}"),
+                );
+                self.status.set_sync_status(None);
+                return;
+            }
         };
         let stamp = task_table_stamp(self.context.workspace().root());
         let edited = self
@@ -153,7 +163,12 @@ impl App {
                 &status,
                 self.services.utc_now().timestamp_millis(),
             ),
-            Err(error) => vec![format!("The sync status could not be read: {error:#}")],
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync v2: reading the status for the modal failed: {error:#}"
+                ));
+                vec![format!("The sync status could not be read: {error:#}")]
+            }
         }
     }
 
@@ -179,9 +194,14 @@ impl App {
                     Overlay::SyncConflicts(ConflictReview::new(name, list)),
                 );
             }
-            Err(error) => self.status.set_flash(FlashKind::Error(format!(
-                "sync conflicts could not be read: {error}"
-            ))),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync v2: reading the conflicts for review failed: {error:#}"
+                ));
+                self.status.set_flash(FlashKind::Error(format!(
+                    "sync conflicts could not be read: {error}"
+                )));
+            }
         }
     }
 
@@ -245,9 +265,16 @@ impl App {
             RequestOutcome::Failed(reason) => Some(reason),
             RequestOutcome::TimedOut => return,
         };
-        let fresh = refused
-            .as_ref()
-            .and_then(|_| self.services.sync_conflicts(&workspace).ok());
+        let fresh = refused.as_ref().and_then(|_| {
+            self.services
+                .sync_conflicts(&workspace)
+                .inspect_err(|error| {
+                    crate::logging::log(format!(
+                        "sync v2: re-reading the conflicts after a refusal failed: {error:#}"
+                    ));
+                })
+                .ok()
+        });
         let Some(Overlay::SyncConflicts(review)) = self.overlay.as_mut() else {
             return;
         };

@@ -31,6 +31,26 @@ pub struct Journal {
 impl Journal {
     /// Open (creating parent dirs + schema). WAL like the state DB.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_at(path).inspect_err(|error| {
+            // Polled readers open the journal again and again: one line
+            // per distinct failure, not one per poll.
+            static LAST_OPEN_ERROR: std::sync::Mutex<Option<String>> =
+                std::sync::Mutex::new(None);
+            let message = format!("{error:#}");
+            let mut last = LAST_OPEN_ERROR
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.as_deref() != Some(message.as_str()) {
+                crate::logging::log(format!(
+                    "sync journal: opening {} failed: {message}",
+                    path.display()
+                ));
+                *last = Some(message);
+            }
+        })
+    }
+
+    fn open_at(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -90,7 +110,7 @@ impl Journal {
     }
 
     pub fn record(&self, r: &SyncRun) -> Result<()> {
-        self.conn.execute(
+        let recorded = self.conn.execute(
             "INSERT INTO sync_runs
                (started_at, finished_at, direction, outcome, transferred, deleted, conflicts, errors, note)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -98,8 +118,22 @@ impl Journal {
                 r.started_at, r.finished_at, r.direction, r.outcome,
                 r.transferred, r.deleted, r.conflicts, r.errors, r.note
             ],
-        )?;
-        Ok(())
+        );
+        match recorded {
+            Ok(_) => {
+                crate::logging::log(format!(
+                    "sync journal: recorded run direction={} outcome={} transferred={} deleted={} conflicts={} errors={}",
+                    r.direction, r.outcome, r.transferred, r.deleted, r.conflicts, r.errors
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync journal: recording the run failed: {error}"
+                ));
+                Err(error.into())
+            }
+        }
     }
 
     /// The highest row id recorded, or `None` when the journal is empty.
@@ -162,7 +196,16 @@ impl Journal {
                 note: row.get(8)?,
             })
         })?;
-        Ok(rows.filter_map(Result::ok).collect())
+        let mut runs = Vec::new();
+        for row in rows {
+            match row {
+                Ok(run) => runs.push(run),
+                Err(error) => crate::logging::log(format!(
+                    "sync journal: skipping an unreadable run row: {error}"
+                )),
+            }
+        }
+        Ok(runs)
     }
 }
 

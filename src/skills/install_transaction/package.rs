@@ -109,9 +109,23 @@ impl LockedInstall {
         stamp: &mut dyn StampStore,
         checkpoint: &mut dyn FnMut(super::Checkpoint) -> Result<()>,
     ) -> Result<InstallReceipt> {
-        let _recovered = self.recover(stamp)?;
+        crate::logging::log(format!(
+            "skills install: starting a package install for {} (binary {})",
+            self.identity.root.display(),
+            version.binary_version
+        ));
+        let recovered = self.recover(stamp).inspect_err(|error| {
+            crate::logging::log(format!(
+                "skills install: recovering a pending transaction failed: {error:#}"
+            ));
+        })?;
+        if recovered.is_some() {
+            crate::logging::log("skills install: a pending transaction was recovered first");
+        }
         let previous = self.manifest()?;
-        let plan = plan(&self.identity, previous.as_ref(), package, version)?;
+        let plan = plan(&self.identity, previous.as_ref(), package, version).inspect_err(|error| {
+            crate::logging::log(format!("skills install: planning failed: {error:#}"));
+        })?;
         let previous = snapshot::read_optional_file(&self.identity.cache.join("managed.json"))?;
         self.publish(&plan, previous, stamp, checkpoint)
     }

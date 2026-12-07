@@ -29,11 +29,11 @@ use crate::model::RelPath;
 use crate::scheduler::Timing;
 use serve::Loop;
 
-pub use election::{LOCK_FILE, RunnerInfo, RunnerLock, owner, try_lock};
+pub use election::{LOCK_FILE, RunnerInfo, RunnerLock, owner, try_lock, try_lock_with_log};
 pub use pass::PassCounts;
 
 /// How the runner is paced.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RunOptions {
     /// Quiet time after the last hint before a capture.
     pub debounce: Duration,
@@ -49,6 +49,25 @@ pub struct RunOptions {
     pub retry: Duration,
     /// Set by a signal handler: the runner stops at its next tick.
     pub stop: Arc<AtomicBool>,
+    /// Where diagnostic lines go. [`RunOptions::new`] defaults it to
+    /// [`crate::log::noop_sink`]; a host that wants runner lines installs
+    /// its own sink (usually the same one as the engine's).
+    pub log: crate::log::LogSink,
+}
+
+impl std::fmt::Debug for RunOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunOptions")
+            .field("debounce", &self.debounce)
+            .field("idle_exit", &self.idle_exit)
+            .field("tick", &self.tick)
+            .field("reconcile_every", &self.reconcile_every)
+            .field("retry", &self.retry)
+            .field("stop", &self.stop)
+            .field("log", &"<sink>")
+            .finish()
+    }
 }
 
 impl RunOptions {
@@ -63,6 +82,7 @@ impl RunOptions {
             reconcile_every: timing.reconcile_every,
             retry: timing.retry,
             stop,
+            log: crate::log::noop_sink(),
         }
     }
 
@@ -102,17 +122,50 @@ pub fn run(
     hints: Receiver<Vec<RelPath>>,
     options: &RunOptions,
 ) -> anyhow::Result<ExitReason> {
-    let board = Board::open(lock.state_dir())?;
+    let started = Instant::now();
+    crate::log::log_line(
+        &options.log,
+        &format!(
+            "brain-sync runner started pid={} state_dir={}",
+            std::process::id(),
+            lock.state_dir().display()
+        ),
+    );
+    let board = Board::open(lock.state_dir()).inspect_err(|error| {
+        crate::log::log_line(
+            &options.log,
+            &format!("brain-sync runner: opening the status board failed: {error:#}"),
+        );
+    })?;
     let mut runner = Loop::new(board, options, lock.info().started_ms);
     let result = runner.drive(&mut engine, &hints);
     drop(hints);
     drop(engine);
-    if result.is_ok() {
+    let flush = if result.is_ok() {
         runner.reporter.set_phase(Phase::Stopped);
         runner
             .reporter
-            .flush(&mut runner.board, Instant::now(), SystemClock.now_ms())?;
+            .flush(&mut runner.board, Instant::now(), SystemClock.now_ms())
+    } else {
+        Ok(())
+    };
+    match &result {
+        Ok(reason) => crate::log::log_line(
+            &options.log,
+            &format!(
+                "brain-sync runner stopped reason={reason:?} duration_ms={}",
+                started.elapsed().as_millis()
+            ),
+        ),
+        Err(error) => crate::log::log_line(
+            &options.log,
+            &format!(
+                "brain-sync runner stopped with an error after {} ms: {error:#}",
+                started.elapsed().as_millis()
+            ),
+        ),
     }
     drop(lock);
+    flush?;
     result
 }
