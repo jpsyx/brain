@@ -212,7 +212,13 @@ pub(crate) struct LogPathModalState {
 }
 
 impl LogPathModalState {
-    pub(crate) fn new(files: Vec<SessionLogFile>, copy_status: LogCopyStatus) -> Self {
+    pub(crate) fn new(mut files: Vec<SessionLogFile>, copy_status: LogCopyStatus) -> Self {
+        files.sort_by(|left, right| {
+            right
+                .is_current
+                .cmp(&left.is_current)
+                .then_with(|| right.started_at.cmp(&left.started_at))
+        });
         let selected = files.iter().position(|file| file.is_current).unwrap_or(0);
         Self {
             files,
@@ -262,10 +268,10 @@ impl LogPathModalState {
         self.selected = self.files.len().saturating_sub(1);
     }
 
-    /// Jump straight to the 1-based row `n`, when it exists.
-    pub(crate) fn select_number(&mut self, n: usize) -> bool {
-        if n >= 1 && n <= self.files.len() {
-            self.selected = n - 1;
+    /// Jump straight to the 1-based row `row_number`, when it exists.
+    pub(crate) fn select_number(&mut self, row_number: usize) -> bool {
+        if row_number >= 1 && row_number <= self.files.len() {
+            self.selected = row_number - 1;
             true
         } else {
             false

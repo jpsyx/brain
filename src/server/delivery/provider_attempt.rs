@@ -14,7 +14,7 @@ pub(crate) const PROVIDER_RESPONSE_LIMIT: usize = 16 * 1024;
 const HTTP_STATUS_MARKER: &str = "\n__brain_http_status__:";
 
 #[cfg(not(test))]
-use super::curl_class::classify_curl_stderr;
+use super::curl_class::classify_curl_failure;
 
 const fn provider_label(provider: ReceiverProviderCapability) -> &'static str {
     match provider {
@@ -240,6 +240,7 @@ fn deliver_sms(
     let endpoint = format!("https://api.twilio.com/2010-04-01/Accounts/{account}/Messages.json");
     let request = CurlRequest::new()
         .flag("silent")
+        .flag("show-error")
         .option("connect-timeout", "10")
         .option("max-time", "30")
         .option("user", &format!("{account}:{token}"))
@@ -291,6 +292,7 @@ fn resend_request(
     );
     Ok(CurlRequest::new()
         .flag("silent")
+        .flag("show-error")
         .option("connect-timeout", "10")
         .option("max-time", "30")
         .option("request", "POST")
@@ -312,7 +314,7 @@ fn run_provider_request(
     match request.output_limited_cancellable(output_limit, cancellation) {
         Ok(output) => {
             if !output.status.success() {
-                let class = classify_curl_stderr(&output.stderr);
+                let class = classify_curl_failure(output.status.code(), &output.stderr);
                 let code = output
                     .status
                     .code()
@@ -330,16 +332,20 @@ fn run_provider_request(
                 &output.stdout,
             )
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            classify_provider_process_failure(ReceiverProviderProcessFailure::Spawn)
+        Err(error) => {
+            let label = provider_label(provider);
+            crate::logging::log(format!(
+                "receiver delivery curl io failed provider={label} kind={:?}",
+                error.kind()
+            ));
+            let failure = match error.kind() {
+                std::io::ErrorKind::NotFound => ReceiverProviderProcessFailure::Spawn,
+                std::io::ErrorKind::Interrupted => ReceiverProviderProcessFailure::Cancelled,
+                std::io::ErrorKind::InvalidData => ReceiverProviderProcessFailure::ResponseTooLarge,
+                _ => ReceiverProviderProcessFailure::ProcessExit,
+            };
+            classify_provider_process_failure(failure)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-            classify_provider_process_failure(ReceiverProviderProcessFailure::Cancelled)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            classify_provider_process_failure(ReceiverProviderProcessFailure::ResponseTooLarge)
-        }
-        Err(_) => classify_provider_process_failure(ReceiverProviderProcessFailure::ProcessExit),
     }
 }
 
@@ -399,6 +405,7 @@ fn split_http_output(output: &[u8]) -> Option<(&[u8], u16)> {
 #[derive(PartialEq, Eq)]
 pub(super) struct ResendRequestProof {
     digest: [u8; 32],
+    show_error: bool,
     exact_delivery_key: bool,
     idempotency_header_count: usize,
     frozen_sender: bool,
@@ -407,6 +414,10 @@ pub(super) struct ResendRequestProof {
 
 #[cfg(test)]
 impl ResendRequestProof {
+    pub(super) const fn has_show_error(&self) -> bool {
+        self.show_error
+    }
+
     pub(super) const fn has_exact_delivery_key(&self) -> bool {
         self.exact_delivery_key
     }
@@ -453,6 +464,7 @@ pub(super) fn resend_request_for_test(
     .to_string();
     Ok(ResendRequestProof {
         digest: request.redacted_digest_for_test(),
+        show_error: request.has_flag_for_test("show-error"),
         exact_delivery_key: request.has_exact_option_for_test("header", &delivery_key),
         idempotency_header_count: request
             .option_prefix_count_for_test("header", "Idempotency-Key:"),

@@ -1,4 +1,4 @@
-//! Task 5 diagnostics: controller, probe, PTY, skill-signal, and sidecar
+//! Diagnostics: controller, probe, PTY, skill-signal, and sidecar
 //! logging must be recorded without leaking configured commands, env
 //! values, or signal contents.
 

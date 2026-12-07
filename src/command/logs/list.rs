@@ -10,6 +10,8 @@ use chrono::{Local, TimeDelta};
 use crate::cli::LogsArgs;
 use crate::logging::ProcessRole;
 use crate::logging::index::{LogFileEntry, discover_logs, matches_query};
+
+pub(crate) use crate::logging::index::format_size;
 use crate::logging::naming::sanitize_workspace_slug;
 use crate::theme::Theme;
 
@@ -163,21 +165,6 @@ pub(crate) fn format_time_range(entry: &LogFileEntry) -> String {
         |ended| ended.format("%H:%M").to_string(),
     );
     format!("{}-{}", entry.started_at.format("%H:%M"), end)
-}
-
-/// A short human size: bytes, then one-decimal KiB, MiB, or GiB.
-#[must_use]
-#[allow(clippy::cast_precision_loss)]
-pub(crate) fn format_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KiB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
 }
 
 fn pad_end(text: &str, width: usize) -> String {

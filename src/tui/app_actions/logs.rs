@@ -13,9 +13,10 @@ use crate::tui::{App, modal_state::FlashKind};
 impl App {
     pub(super) fn export_brain_logs(&mut self, copy: bool) {
         let result: Result<()> = (|| {
-            let path = self
-                .context
-                .log_path()
+            let active_path = crate::logging::path();
+            let path = active_path
+                .as_deref()
+                .or_else(|| self.context.log_path())
                 .context("this run has no log file")?;
             if copy {
                 crate::logging::log("copy recent brain logs requested");

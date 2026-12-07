@@ -537,7 +537,8 @@ submodule.
 
 ### `startup_migration/`
 
-`startup_migration/mod.rs` owns a small ordered table of version boundaries.
+`startup_migration/mod.rs` owns a small ordered table of version boundaries,
+and `startup_migration/runner.rs` owns step execution and the version stamp.
 `workspace/setup.rs` owns the four explicit preparatory routes: Repair,
 Create, Attach and Migrate. The first three reuse registry-only preflight and
 transactions; Migrate reuses migration-only bootstrap and the complete rollout
@@ -720,11 +721,15 @@ pure parser, the daily hook log path builder, and the logs-dir resolver
 `writer` owns `Logger`: mode `0700` directory and mode `0600` `create_new`
 open with collision retries (`__r001` through `__r999`), 10 MiB rotation,
 the atomic `bind_workspace` rename, the `SessionLogFile` history, write-error
-recovery with a dropped-line counter, and mutex poison recovery. `index`
+recovery with a dropped-line counter, and mutex poison recovery; segment
+opening, rotation, and the rename live in `writer/rotation.rs`. Only the
+owning process's active segment is `is_current`: companion files register
+with `is_current` cleared. `index`
 owns the scanner over the logs directory, the `LogFileEntry` model,
 multi-word search and filtering, and the PID-verified
 `active-logs.json` / `server/active-log.json` / `sync-v2/active-log.json`
-readers and writers. `retention` owns the non-blocking sweep (10 days,
+readers and writers, plus `collect_live_active_paths`, the machine-wide
+PID-verified live-path set every retention sweep protects. `retention` owns the non-blocking sweep (10 days,
 500 MiB total cap, 6-hour `.last-cleanup` stamp, symlink-safe regular-file-only
 deletion, active-file protection) and the `server.log` size-rotation archive
 helper. `error_fmt` owns the single-line full cause-chain formatter

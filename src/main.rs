@@ -67,7 +67,10 @@ fn main() -> Result<()> {
     let role = process_role(&cli);
     let read_only_status = brain::workspace::is_read_only_status(&cli);
     let is_logs_command = matches!(&cli.command, Some(brain::cli::Cmd::Logs(_)));
-    if is_logs_command && cli.verbose {
+    if let Some(brain::cli::Cmd::Logs(args)) = &cli.command
+        && cli.verbose
+        && !args.is_data_stdout_action()
+    {
         brain::logging::set_stdout_enabled(true);
     }
     let create_run_log = !read_only_status && !is_logs_command;
@@ -127,10 +130,11 @@ fn main() -> Result<()> {
         exit_with_error(&error, log_guard, removal_json);
     }
     if role == brain::logging::ProcessRole::Cli && log_guard.is_some() {
-        let protected: std::collections::HashSet<std::path::PathBuf> = brain::logging::session_files()
-            .into_iter()
-            .map(|file| file.path)
-            .collect();
+        let protected: std::collections::HashSet<std::path::PathBuf> =
+            brain::logging::session_files()
+                .into_iter()
+                .map(|file| file.path)
+                .collect();
         let _ = brain::logging::retention::run_cleanup_if_due(
             &brain::logging::default_logs_dir(),
             brain::logging::retention::CLI_CLEANUP_INTERVAL_SECS,
@@ -176,9 +180,7 @@ fn process_role(cli: &brain::cli::Cli) -> brain::logging::ProcessRole {
                 ProcessRole::Cli
             }
         }
-        Some(Cmd::InternalMigration(_) | Cmd::RefreshWorkspaceSkills(_)) => {
-            ProcessRole::Migration
-        }
+        Some(Cmd::InternalMigration(_) | Cmd::RefreshWorkspaceSkills(_)) => ProcessRole::Migration,
         Some(_) => ProcessRole::Cli,
     }
 }

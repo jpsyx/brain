@@ -157,13 +157,10 @@ pub fn parse_log_filename(name: &str) -> Option<ParsedLogFilename> {
         .from_local_datetime(&naive)
         .single()
         .or_else(|| Local.from_local_datetime(&naive).earliest())?;
-    if role != "hook" && parts.len() > 3 && parts[3] == "daily" {
+    if parts.len() > 3 && parts[3] == "daily" && !(parts.len() == 4 && role == "hook") {
         return None;
     }
     if parts.len() == 4 && parts[3] == "daily" {
-        if role != "hook" {
-            return None;
-        }
         return Some(ParsedLogFilename {
             started_at,
             date: naive.date(),
@@ -261,8 +258,7 @@ pub(crate) mod serde_local_datetime_opt {
         let wrapped: Option<String> = serde::Deserialize::deserialize(deserializer)?;
         wrapped
             .map(|text| {
-                DateTime::parse_from_rfc3339(&text)
-                    .map(|parsed| parsed.with_timezone(&Local))
+                DateTime::parse_from_rfc3339(&text).map(|parsed| parsed.with_timezone(&Local))
             })
             .transpose()
             .map_err(serde::de::Error::custom)

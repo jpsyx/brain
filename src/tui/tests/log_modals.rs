@@ -136,11 +136,13 @@ fn the_log_path_state_selects_the_current_file_and_moves() {
             detail: "pbcopy".to_owned(),
         },
     );
-    assert_eq!(state.selected(), 1);
+    assert_eq!(state.selected(), 0, "the current file sorts to the top row");
     assert_eq!(
         state.selected_path(),
         Some(PathBuf::from("/logs/current.log").as_path())
     );
+    state.move_down();
+    assert_eq!(state.selected(), 1);
     state.move_down();
     assert_eq!(state.selected(), 2);
     state.move_down();

@@ -1,19 +1,13 @@
 //! `brain logs`: exact live paths, history listing and search, the
 //! interactive browser, and the backwards-compatible open/copy forms.
 
-use std::collections::HashSet;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use crate::cli::LogsArgs;
-use crate::logging::index::{
-    ActiveSessionPointer, read_live_active_pointer, runner_active_log_path, server_active_log_path,
-    workspace_active_logs_path,
-};
 use crate::logging::naming::sanitize_workspace_slug;
-use crate::server::lifecycle::ServerPaths;
 use crate::theme::Theme;
 use crate::workspace::{MachineRegistry, RegistryStore, WorkspacePaths};
 
@@ -133,52 +127,7 @@ pub(crate) fn resolve_workspace(selector: Option<&str>) -> Option<ResolvedWorksp
     })
 }
 
-/// Every registered workspace, for collecting live pointers machine-wide.
-pub(crate) fn all_workspaces() -> Vec<ResolvedWorkspace> {
-    let Some(registry) = load_registry() else {
-        return Vec::new();
-    };
-    let home = home_dir();
-    registry
-        .workspaces
-        .iter()
-        .map(|(name, record)| ResolvedWorkspace {
-            slug: sanitize_workspace_slug(name.as_str()),
-            paths: WorkspacePaths::new(&home, record.workspace_id),
-        })
-        .collect()
-}
-
-fn insert_pointer_paths(paths: &mut HashSet<PathBuf>, pointer: &ActiveSessionPointer) {
-    paths.insert(pointer.current_path.clone());
-    for file in &pointer.files {
-        if file.is_current && file.ended_at.is_none() {
-            paths.insert(file.path.clone());
-        }
-    }
-}
-
-/// Live log paths from the shared server pointer and every workspace's
-/// shell and runner pointers, PID-verified.
-pub(crate) fn collect_live_active_paths() -> HashSet<PathBuf> {
-    let mut paths = HashSet::new();
-    if let Some(pointer) =
-        read_live_active_pointer(&server_active_log_path(&ServerPaths::default()))
-    {
-        insert_pointer_paths(&mut paths, &pointer);
-    }
-    for workspace in all_workspaces() {
-        for pointer_path in [
-            workspace_active_logs_path(&workspace.paths),
-            runner_active_log_path(&workspace.paths),
-        ] {
-            if let Some(pointer) = read_live_active_pointer(&pointer_path) {
-                insert_pointer_paths(&mut paths, &pointer);
-            }
-        }
-    }
-    paths
-}
+pub(crate) use crate::logging::index::collect_live_active_paths;
 
 /// True on a human interactive terminal where the browser may open:
 /// stdout and stderr are terminals, `NO_COLOR` is unset, `TERM` is not dumb.

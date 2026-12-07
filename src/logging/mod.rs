@@ -17,8 +17,8 @@ mod receiver_lifecycle;
 
 pub use error_fmt::{format_error_chain, redact_argv};
 pub use naming::{ProcessRole, daily_hook_log_path, default_logs_dir, logs_dir_from_home};
-pub use writer::SessionLogFile;
 pub(crate) use writer::Logger;
+pub use writer::SessionLogFile;
 
 pub(crate) use receiver_lifecycle::{
     ReceiverDeliveryPhase, ReceiverLifecycleEvent, ReceiverLifecyclePhase, ReceiverLifecycleReason,
@@ -26,6 +26,7 @@ pub(crate) use receiver_lifecycle::{
 };
 
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+static NOTIFICATION_LOCK: Mutex<()> = Mutex::new(());
 static CURRENT_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 static STDOUT_ENABLED: AtomicBool = AtomicBool::new(false);
 static PANIC_HOOK: Once = Once::new();
@@ -72,10 +73,22 @@ fn set_current_path(path: PathBuf) {
     *current = Some(path);
 }
 
-fn invoke_notification(
-    notification: Option<(writer::SessionChangeCallback, Vec<SessionLogFile>)>,
-) {
-    if let Some((callback, files)) = notification {
+fn invoke_notification(notification: Option<(writer::SessionChangeCallback, Vec<SessionLogFile>)>) {
+    if notification.is_none() {
+        return;
+    }
+    // Serialize callbacks so sidecar writes never race or reorder. Lock
+    // order is always NOTIFICATION_LOCK -> LOGGER: re-read the latest
+    // state briefly under LOGGER, release it, then invoke the callback
+    // while still holding NOTIFICATION_LOCK.
+    let _notification_guard = NOTIFICATION_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let latest =
+        with_logger(|logger| (logger.on_session_change_callback(), logger.session_files()));
+    if let Some((Some(callback), files)) = latest {
+        callback(&files);
+    } else if let Some((callback, files)) = notification {
         callback(&files);
     }
 }
@@ -97,7 +110,12 @@ pub fn init_with(config: LogInitConfig) -> io::Result<Guard> {
     let max_file_bytes = config
         .max_file_bytes
         .unwrap_or(writer::DEFAULT_MAX_FILE_BYTES);
-    let logger = Logger::create(&logs_dir, config.role, config.workspace.as_deref(), max_file_bytes)?;
+    let logger = Logger::create(
+        &logs_dir,
+        config.role,
+        config.workspace.as_deref(),
+        max_file_bytes,
+    )?;
     let created_path = logger.current_path().to_path_buf();
     if LOGGER.set(Mutex::new(logger)).is_err() {
         // A logger is already installed for this process; do not leave the
@@ -123,17 +141,14 @@ fn install_panic_hook() {
 }
 
 fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
-    let payload = info
-        .payload()
-        .downcast_ref::<&str>()
-        .map_or_else(
-            || {
-                info.payload()
-                    .downcast_ref::<String>()
-                    .map_or_else(|| "unknown panic".to_owned(), Clone::clone)
-            },
-            |text| (*text).to_owned(),
-        );
+    let payload = info.payload().downcast_ref::<&str>().map_or_else(
+        || {
+            info.payload()
+                .downcast_ref::<String>()
+                .map_or_else(|| "unknown panic".to_owned(), Clone::clone)
+        },
+        |text| (*text).to_owned(),
+    );
     let location = info.location().map_or_else(
         || "unknown location".to_owned(),
         |location| {
@@ -145,8 +160,7 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
             )
         },
     );
-    let message = format!("panic at {location}: {payload}")
-        .replace(['\n', '\r'], " ");
+    let message = format!("panic at {location}: {payload}").replace(['\n', '\r'], " ");
     let line = writer::format_log_line(&message);
     if let Some(mutex) = LOGGER.get()
         && let Ok(mut logger) = mutex.try_lock()
@@ -156,7 +170,7 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     }
     // The logger lock is held (possibly by the panicking thread) or
     // poisoned: append directly so the panic is still recorded.
-    if let Some(path) = path() {
+    if let Some(path) = CURRENT_PATH.try_lock().ok().and_then(|guard| guard.clone()) {
         use std::io::Write as _;
         if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&path) {
             let _ = writeln!(file, "{line}");
@@ -256,45 +270,56 @@ pub fn session_files() -> Vec<SessionLogFile> {
     let Some(mut files) = with_logger(|logger: &mut Logger| logger.session_files()) else {
         return Vec::new();
     };
-    if let Some(hook_file) = daily_hook_session_file(&files) {
-        files.push(hook_file);
-    }
+    files.extend(daily_hook_session_files(&files));
     files
 }
 
-fn daily_hook_session_file(files: &[SessionLogFile]) -> Option<SessionLogFile> {
-    let current = files.iter().find(|file| file.is_current)?;
-    let started = files.iter().map(|file| file.started_at).min()?;
-    let logs_dir = current.path.parent()?.to_path_buf();
-    let today = chrono::Local::now().date_naive();
-    for date in [started.date_naive(), today] {
+fn daily_hook_session_files(files: &[SessionLogFile]) -> Vec<SessionLogFile> {
+    daily_hook_session_files_at(files, chrono::Local::now().date_naive())
+}
+
+fn daily_hook_session_files_at(
+    files: &[SessionLogFile],
+    today: chrono::NaiveDate,
+) -> Vec<SessionLogFile> {
+    let Some(current) = files.iter().find(|file| file.is_current) else {
+        return Vec::new();
+    };
+    let Some(started) = files.iter().map(|file| file.started_at).min() else {
+        return Vec::new();
+    };
+    let Some(logs_dir) = current.path.parent().map(Path::to_path_buf) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut date = started.date_naive();
+    // Cap the span so a clock jump cannot make this loop unbounded.
+    for _ in 0..=31 {
+        if date > today {
+            break;
+        }
         let candidate = daily_hook_log_path(&logs_dir, &current.workspace, date);
-        if files.iter().any(|file| file.path == candidate) {
-            continue;
+        if !files.iter().any(|file| file.path == candidate)
+            && let Ok(metadata) = std::fs::metadata(&candidate)
+            && metadata.len() > 0
+            && let Ok(modified) = metadata.modified()
+            && chrono::DateTime::<chrono::Local>::from(modified) >= started
+        {
+            found.push(SessionLogFile {
+                path: candidate,
+                role: ProcessRole::Hook,
+                workspace: current.workspace.clone(),
+                started_at: started,
+                ended_at: None,
+                is_current: false,
+            });
         }
-        let Ok(metadata) = std::fs::metadata(&candidate) else {
-            continue;
+        let Some(next) = date.checked_add_signed(chrono::TimeDelta::days(1)) else {
+            break;
         };
-        if metadata.len() == 0 {
-            continue;
-        }
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        let modified_local = chrono::DateTime::<chrono::Local>::from(modified);
-        if modified_local < started {
-            continue;
-        }
-        return Some(SessionLogFile {
-            path: candidate,
-            role: ProcessRole::Hook,
-            workspace: current.workspace.clone(),
-            started_at: started,
-            ended_at: None,
-            is_current: false,
-        });
+        date = next;
     }
-    None
+    found
 }
 
 /// Register a related file (shared server, runner, or child log) as part
@@ -502,6 +527,39 @@ mod tests {
             logs_dir_from_home(home),
             home.join(".cache").join("brain").join("logs")
         );
+    }
+
+    #[test]
+    fn daily_hook_files_span_midnight_and_every_day_between() {
+        use chrono::TimeZone as _;
+        let directory = tempfile::tempdir().unwrap();
+        let started = chrono::Local
+            .with_ymd_and_hms(2026, 12, 5, 23, 30, 0)
+            .single()
+            .expect("unambiguous");
+        // Hook files must have mtime >= started; write them now (real now is
+        // after the fixture start) and pass an explicit `today`.
+        for (day, contents) in [(5, "day one\n"), (6, "day two\n"), (7, "day three\n")] {
+            let date = chrono::NaiveDate::from_ymd_opt(2026, 12, day).expect("date");
+            std::fs::write(
+                daily_hook_log_path(directory.path(), "brain", date),
+                contents,
+            )
+            .unwrap();
+        }
+        let files = vec![SessionLogFile {
+            path: directory.path().join("run.log"),
+            role: ProcessRole::Tui,
+            workspace: "brain".to_owned(),
+            started_at: started,
+            ended_at: None,
+            is_current: true,
+        }];
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).expect("today");
+        let found = daily_hook_session_files_at(&files, today);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(|file| file.role == ProcessRole::Hook));
+        assert!(found.iter().all(|file| !file.is_current));
     }
 
     #[test]

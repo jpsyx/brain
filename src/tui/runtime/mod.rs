@@ -7,6 +7,7 @@ use crate::tui::draw::draw;
 use crate::tui::singleton::Guard;
 use crate::tui::{App, TuiLaunch};
 
+mod active_logs;
 pub(super) mod builder;
 mod legacy;
 mod shutdown;

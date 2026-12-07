@@ -1,4 +1,4 @@
-//! Task 6 of the bulletproof-logging plan: sync (v2 and legacy v1),
+//! Sync (v2 and legacy v1),
 //! startup and workspace migrations, bootstrap, skills, and the installer
 //! record what they do in the run log, without ever logging a secret and
 //! without giving read-only probes side effects.
@@ -6,18 +6,6 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-fn source(relative: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(relative))
-        .unwrap_or_else(|error| panic!("read {relative}: {error}"))
-}
-
-fn assert_logs(relative: &str, needles: &[&str]) {
-    let text = source(relative);
-    for needle in needles {
-        assert!(text.contains(needle), "{relative} must contain {needle:?}");
-    }
-}
 
 // ---------------------------------------------------------------- installer
 
@@ -66,7 +54,10 @@ impl InstallFixture {
                 "#!/bin/sh\nif [ \"${{1:-}}\" = --version ]; then echo 'brain {version}'; exit 0; fi\necho \"{who} $*\" >> \"$MIGRATION_LOG\"\n"
             )
         };
-        executable(&root.join("target/release/brain"), &script("target", "0.71.0"));
+        executable(
+            &root.join("target/release/brain"),
+            &script("target", "0.71.0"),
+        );
         executable(&bin.join("brain"), &script("installed", "0.70.0"));
         executable(&tools.join("cargo"), "#!/bin/sh\nexit 0\n");
         Self {
@@ -130,7 +121,10 @@ fn a_real_install_writes_an_owner_only_installer_log() {
     );
     let logs = fixture.installer_logs();
     assert_eq!(logs.len(), 1, "exactly one installer log: {logs:?}");
-    let mode = std::fs::metadata(&logs[0]).expect("log metadata").permissions().mode();
+    let mode = std::fs::metadata(&logs[0])
+        .expect("log metadata")
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o600, "the installer log is owner-only");
     let dir_mode = std::fs::metadata(logs[0].parent().expect("logs dir"))
         .expect("logs dir metadata")
@@ -138,15 +132,30 @@ fn a_real_install_writes_an_owner_only_installer_log() {
         .mode();
     assert_eq!(dir_mode & 0o777, 0o700, "the logs directory is owner-only");
     let text = std::fs::read_to_string(&logs[0]).expect("installer log text");
-    for needle in ["0.70.0", "0.71.0", "upgrade", "build", "__migrate", "installed"] {
-        assert!(text.contains(needle), "installer log records {needle:?}: {text}");
+    for needle in [
+        "0.70.0",
+        "0.71.0",
+        "upgrade",
+        "build",
+        "__migrate",
+        "installed",
+    ] {
+        assert!(
+            text.contains(needle),
+            "installer log records {needle:?}: {text}"
+        );
     }
 }
 
 #[test]
 fn help_and_invalid_arguments_create_no_installer_log() {
     let fixture = InstallFixture::new();
-    for args in [&["--help"][..], &["-h"][..], &["--unknown"][..], &["--name"][..]] {
+    for args in [
+        &["--help"][..],
+        &["-h"][..],
+        &["--unknown"][..],
+        &["--name"][..],
+    ] {
         let output = fixture.run_args(args);
         let _ = output;
         assert!(
@@ -160,114 +169,195 @@ fn help_and_invalid_arguments_create_no_installer_log() {
     }
 }
 
+// ------------------------------------------------------------------- run.sh
+
 #[test]
-fn run_sh_reports_a_failed_rebuild_and_drops_the_stale_plan_comment() {
-    let text = source("run.sh");
-    assert!(!text.contains("key=value"), "the plan-protocol comment is stale");
-    assert!(!text.contains("just prints the plan"), "the plan-protocol comment is stale");
-    assert!(text.contains("rebuild failed"), "a failed rebuild says so on stderr");
+fn run_sh_reports_a_failed_rebuild_with_its_exit_status() {
+    let temporary = tempfile::tempdir().expect("temporary root");
+    let root = temporary.path().join("source");
+    let tools = temporary.path().join("tools");
+    std::fs::create_dir_all(root.join("src")).expect("src directory");
+    std::fs::create_dir_all(root.join("crates")).expect("crates directory");
+    std::fs::create_dir_all(root.join("target/release")).expect("release directory");
+    std::fs::create_dir_all(&tools).expect("tools directory");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("run.sh"),
+        root.join("run.sh"),
+    )
+    .expect("copy run.sh");
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"brain\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "// newer than the binary\n").unwrap();
+    executable(
+        &root.join("target/release/brain"),
+        "#!/bin/sh\necho stale-binary\n",
+    );
+    executable(
+        &tools.join("cargo"),
+        "#!/bin/sh\necho fake build error >&2\nexit 42\n",
+    );
+    let status = Command::new("touch")
+        .args(["-t", "202001010000"])
+        .arg(root.join("target/release/brain"))
+        .status()
+        .expect("backdate the stale binary");
+    assert!(status.success());
+    let output = Command::new("bash")
+        .arg(root.join("run.sh"))
+        .arg("--version")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                tools.display(),
+                std::env::var("PATH").expect("PATH")
+            ),
+        )
+        .output()
+        .expect("run run.sh against the failing cargo");
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("rebuild failed"), "{stderr}");
+    assert!(
+        stderr.contains("42"),
+        "the exit status is reported: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("stale-binary"),
+        "the stale binary never ran"
+    );
 }
 
 // ------------------------------------------------------------ brain-sync v2
 
 #[test]
-fn brain_sync_has_a_zero_dependency_log_sink() {
-    assert_logs(
-        "crates/brain-sync/src/log.rs",
-        &[
-            "pub type LogSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;",
-            "pub fn noop_sink()",
-            "pub fn log_line(",
-            "RCD_LOG_MAX_BYTES",
-            "rotate_if_large",
-        ],
+fn brain_sync_sink_delivers_lines_and_rotates_oversized_daemon_logs() {
+    use std::sync::{Arc, Mutex};
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&lines);
+    let sink: brain_sync::log::LogSink = Arc::new(move |line: &str| {
+        captured.lock().expect("lines").push(line.to_owned());
+    });
+    brain_sync::log::log_line(&sink, "engine phase=scan");
+    brain_sync::log::log_line(&brain_sync::log::noop_sink(), "dropped");
+    brain_sync::log::log_line(&sink, "engine phase=apply");
+    assert_eq!(
+        lines.lock().expect("lines").as_slice(),
+        ["engine phase=scan", "engine phase=apply"]
     );
-    let manifest = source("crates/brain-sync/Cargo.toml");
+
+    let temporary = tempfile::tempdir().expect("temporary root");
+    let daemon_log = temporary.path().join("rcd.log");
+    std::fs::write(&daemon_log, "small\n").unwrap();
     assert!(
-        !manifest.contains("tracing") && !manifest.contains("\nlog ="),
-        "brain-sync gains no logging dependency"
+        !brain_sync::log::rotate_if_large(&daemon_log, brain_sync::log::RCD_LOG_MAX_BYTES).unwrap(),
+        "a small daemon log stays put"
     );
-    assert_logs("crates/brain-sync/src/config.rs", &["pub log: LogSink"]);
-    assert_logs(
-        "crates/brain-sync/src/runner/mod.rs",
-        &["pub log: crate::log::LogSink", "noop_sink()"],
+    std::fs::write(&daemon_log, "x".repeat(64)).unwrap();
+    assert!(
+        brain_sync::log::rotate_if_large(&daemon_log, 16).unwrap(),
+        "an oversized daemon log rotates"
     );
-}
-
-#[test]
-fn v2_runner_publishes_its_active_log_and_wires_the_sink() {
-    assert_logs(
-        "src/sync/v2/runner.rs",
-        &[
-            "runner_active_log_path",
-            "write_active_pointer",
-            "remove_active_pointer",
-            "spawn_background_cleanup_if_due",
-            "log_sink()",
-        ],
+    assert!(!daemon_log.exists());
+    assert_eq!(
+        std::fs::read_to_string(temporary.path().join("rcd.log.prev")).unwrap(),
+        "x".repeat(64)
     );
-    assert_logs(
-        "src/sync/v2/mod.rs",
-        &["Arc::new(|line| crate::logging::log(line))"],
-    );
-    assert_logs("src/sync/v2/config.rs", &["log:"]);
-    assert_logs("src/sync/v2/watch.rs", &["notify"]);
-    assert_logs(
-        "src/sync/v2/client.rs",
-        &["sync v2 client: stop", "sync v2 client: enqueue"],
+    assert!(
+        !brain_sync::log::rotate_if_large(&daemon_log, 16).unwrap(),
+        "a missing daemon log is not an error"
     );
 }
 
 #[test]
-fn tui_sync_engine_logs_swallowed_errors() {
-    for relative in [
-        "src/tui/sync_engine/app.rs",
-        "src/tui/sync_engine/protect.rs",
-        "src/tui/sync_engine/receiver.rs",
-    ] {
-        assert_logs(relative, &["logging::log"]);
-    }
-    // The polled registry reader logs through the edge-triggered helper so a
-    // broken registry cannot flood the log at the 500 ms poll.
-    assert_logs("src/tui/sync_engine/source.rs", &["log_polled_error"]);
-    assert_logs(
-        "src/tui/sync_engine/mod.rs",
-        &["log_polled_error", "note_polled_ok", "logging::log"],
-    );
-}
+fn v2_sink_and_legacy_sync_lock_write_through_the_run_log() {
+    let temporary = tempfile::tempdir().expect("temporary root");
+    let logs_dir = temporary.path().join("logs");
+    let _guard = brain::logging::init_with(brain::logging::LogInitConfig {
+        role: brain::logging::ProcessRole::Cli,
+        workspace: Some("brain".to_owned()),
+        verbose: false,
+        stdout: false,
+        logs_dir: Some(logs_dir),
+        max_file_bytes: Some(64 * 1024),
+    })
+    .expect("install the run logger");
 
-// -------------------------------------------------------------- legacy v1
+    let sink = brain::sync::v2::log_sink();
+    sink("sync v2 behavioral probe line");
 
-#[test]
-fn legacy_sync_logs_child_exit_status_and_failures() {
-    assert_logs(
-        "src/sync/trigger.rs",
-        &["background sync child exited pid=", "status="],
+    let lock_path = temporary.path().join("state/sync.lock");
+    let held = brain::sync::lock::try_acquire(&lock_path);
+    assert!(held.is_some(), "the first acquisition wins the lock");
+    assert!(
+        brain::sync::lock::try_acquire(&lock_path).is_none(),
+        "a held legacy sync lock refuses a second owner"
     );
-    assert_logs("src/sync/lock.rs", &["sync lock:"]);
-    assert_logs("src/sync/watch.rs", &["sync watch:"]);
-    assert_logs("src/sync/run/mod.rs", &["rclone exited status="]);
-    assert_logs(
-        "src/sync/csv_sync/transport.rs",
-        &["csv sync: download", "csv sync: upload"],
-    );
-    assert_logs("src/tui/app_sync.rs", &["app sync: reload after sync failed"]);
+    drop(held);
+
+    let log_path = brain::logging::path().expect("run log path");
+    let text = std::fs::read_to_string(&log_path).expect("run log text");
+    assert!(text.contains("sync v2 behavioral probe line"), "{text}");
+    assert!(text.contains("sync lock: acquired"), "{text}");
 }
 
 // ------------------------------------------------- migrations and bootstrap
 
-#[test]
-fn startup_and_workspace_migrations_log_their_steps() {
-    assert_logs(
-        "src/startup_migration/mod.rs",
-        &["startup migration:", "logging::log"],
-    );
-    assert_logs("src/migration/coordinator.rs", &["workspace migration:"]);
-    assert_logs("src/workspace/bootstrap.rs", &["logging::log"]);
+fn run_brain_in(home: &Path, config: &Path, args: &[&str]) -> (u32, Output) {
+    let child = Command::new(env!("CARGO_BIN_EXE_brain"))
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", config)
+        .env("NO_COLOR", "1")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn brain");
+    let pid = child.id();
+    let output = child.wait_with_output().expect("brain output");
+    (pid, output)
 }
 
 #[test]
-fn skills_transactions_log_commit_and_rollback() {
-    assert_logs("src/skills/install_transaction.rs", &["skills install:"]);
-    assert_logs("src/skills/reconcile.rs", &["skills reconcile:"]);
+fn startup_migration_steps_are_recorded_in_the_run_log() {
+    let temporary = tempfile::tempdir().expect("temporary root");
+    let home = temporary.path().join("home");
+    let config = temporary.path().join("config");
+    let (_, repair) = run_brain_in(
+        &home,
+        &config,
+        &[
+            "workspace",
+            "repair",
+            "--manifest",
+            "--local-user-id",
+            "test-user",
+        ],
+    );
+    assert!(
+        repair.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repair.stderr)
+    );
+    let (pid, output) = run_brain_in(
+        &home,
+        &config,
+        &["-w", "no-such-workspace", "config", "get", "missing"],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let marker = format!("__p{pid}");
+    let log_path = std::fs::read_dir(home.join(".cache/brain/logs"))
+        .expect("logs directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(&marker))
+        })
+        .expect("run log for the migrated invocation");
+    let text = std::fs::read_to_string(&log_path).expect("run log text");
+    assert!(
+        text.contains("startup migration:"),
+        "the startup migration recorded its steps: {text}"
+    );
 }

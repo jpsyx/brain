@@ -42,8 +42,9 @@ impl App {
 
     pub(crate) fn show_logs_view(&mut self, kind: LogKind) {
         crate::logging::log(format!("open logs view kind={kind:?}"));
-        self.shell
-            .show_logs(LogsView::load(kind, self.context.log_path()));
+        let active_path = crate::logging::path();
+        let path = active_path.as_deref().or_else(|| self.context.log_path());
+        self.shell.show_logs(LogsView::load(kind, path));
     }
 
     /// Ctrl+A entry point. Calls the injected `agenda_runner`; on a

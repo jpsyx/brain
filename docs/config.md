@@ -513,7 +513,7 @@ constants in `src/logging/retention.rs` (`RETENTION_DAYS = 10`,
 `MAX_TOTAL_BYTES = 500 * 1024 * 1024`, `CLEANUP_INTERVAL_SECS = 6 hours`,
 `CLI_CLEANUP_INTERVAL_SECS = 24 hours`,
 `SERVER_LOG_ROTATE_BYTES = 10 * 1024 * 1024`) plus the 10 MiB per-file
-rotation limit in `src/logging/writer.rs`. There is no `brain config` or
+rotation limit in `src/logging/writer/mod.rs`. There is no `brain config` or
 `brain env` variable for them, so every machine cleans up the same way and
 the sweep can run before any workspace config is readable. Log content
 follows one redaction policy: `src/logging/error_fmt.rs::redact_argv`

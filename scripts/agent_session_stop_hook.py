@@ -26,7 +26,7 @@ def _hook_log(event: str, reason: str) -> None:
             pass
         raw = (os.environ.get("BRAIN_WORKSPACE") or "global").lower()
         slug = "".join(c if c.isascii() and (c.islower() or c.isdigit()) else "-" for c in raw)
-        slug = "-".join(part for part in slug.split("-") if part)[:48] or "global"
+        slug = "-".join(part for part in slug.split("-") if part)[:48].rstrip("-") or "global"
         date = datetime.date.today().isoformat()
         log_path = os.path.join(logs_dir, f"{date}T00-00-00__hook__{slug}__daily.log")
         descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

@@ -256,6 +256,11 @@ impl CurlRequest {
     }
 
     #[cfg(test)]
+    pub(super) fn has_flag_for_test(&self, name: &str) -> bool {
+        self.config.lines().any(|line| line == name)
+    }
+
+    #[cfg(test)]
     pub(super) fn has_exact_option_for_test(&self, name: &str, value: &str) -> bool {
         let exact = Self::new().option(name, value).config;
         self.config

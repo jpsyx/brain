@@ -3,7 +3,6 @@
 // Frontend event and SDK details stay here. Brain's existing Python hooks own
 // session rotation, attribution, deduplication, and response publication.
 
-
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,9 +13,9 @@ const hookLog = (event, reason) => {
     fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
     try { fs.chmodSync(logsDir, 0o700); } catch {}
     const raw = (process.env.BRAIN_WORKSPACE || "global").toLowerCase();
-    const slug = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "global";
-  const now = new Date();
-    const date = now.toISOString().slice(0, 10);
+    const slug = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "") || "global";
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const file = path.join(logsDir, `${date}T00-00-00__hook__${slug}__daily.log`);
     const kind = process.env.BRAIN_AGENT_KIND || "unknown";
     fs.appendFileSync(file, `${now.toISOString()} hook event=${event} reason=${reason} frontend=${kind}\n`, { mode: 0o600 });

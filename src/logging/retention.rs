@@ -34,8 +34,9 @@ struct Candidate {
 }
 
 fn is_recent(modified: SystemTime, now: SystemTime) -> bool {
-    now.duration_since(modified)
-        .map_or(true, |age| age < Duration::from_secs(RECENT_PROTECTION_SECS))
+    now.duration_since(modified).map_or(true, |age| {
+        age < Duration::from_secs(RECENT_PROTECTION_SECS)
+    })
 }
 
 fn is_older_than(modified: SystemTime, now: SystemTime, max_age_secs: u64) -> bool {
@@ -95,16 +96,17 @@ pub fn run_cleanup(
             && !deleted.contains(&candidate.path)
             && !is_recent(candidate.modified, now)
     };
-    let delete_one = |candidate: &Candidate, summary: &mut CleanupSummary, deleted: &mut HashSet<PathBuf>| {
-        match std::fs::remove_file(&candidate.path) {
-            Ok(()) => {
-                summary.deleted_files += 1;
-                summary.freed_bytes = summary.freed_bytes.saturating_add(candidate.size_bytes);
-                deleted.insert(candidate.path.clone());
+    let delete_one =
+        |candidate: &Candidate, summary: &mut CleanupSummary, deleted: &mut HashSet<PathBuf>| {
+            match std::fs::remove_file(&candidate.path) {
+                Ok(()) => {
+                    summary.deleted_files += 1;
+                    summary.freed_bytes = summary.freed_bytes.saturating_add(candidate.size_bytes);
+                    deleted.insert(candidate.path.clone());
+                }
+                Err(_) => summary.errors += 1,
             }
-            Err(_) => summary.errors += 1,
-        }
-    };
+        };
 
     for candidate in &candidates {
         if summary.deleted_files >= limit {
@@ -181,13 +183,15 @@ pub fn run_cleanup_if_due(
         return None;
     }
     touch_stamp(logs_dir);
+    let mut protected = protected.clone();
+    protected.extend(super::index::collect_live_active_paths());
     let summary = run_cleanup(
         logs_dir,
         now,
         retention_max_age_secs(),
         MAX_TOTAL_BYTES,
         max_deletes,
-        protected,
+        &protected,
     );
     if summary.deleted_files > 0 || summary.errors > 0 {
         super::log(format!(
@@ -211,11 +215,7 @@ pub fn spawn_background_cleanup_if_due(
         .spawn(move || {
             let _ = run_cleanup_if_due(&logs_dir, CLEANUP_INTERVAL_SECS, None, &protected);
             if let Some(server_log) = &server_log {
-                let _ = rotate_server_log_if_large(
-                    server_log,
-                    &logs_dir,
-                    SERVER_LOG_ROTATE_BYTES,
-                );
+                let _ = rotate_server_log_if_large(server_log, &logs_dir, SERVER_LOG_ROTATE_BYTES);
             }
         });
 }

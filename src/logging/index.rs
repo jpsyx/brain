@@ -38,8 +38,25 @@ pub struct ActiveSessionPointer {
     pub files: Vec<SessionLogFile>,
 }
 
+static NEXT_TEMP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn system_time_to_local(time: SystemTime) -> DateTime<Local> {
     DateTime::<Local>::from(time)
+}
+
+/// A short human size: bytes, then one-decimal KiB, MiB, or GiB.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
 }
 
 /// Discover every `.log` file directly inside `logs_dir`, newest first.
@@ -58,8 +75,16 @@ pub fn discover_logs(
     };
     let mut entries = Vec::new();
     for entry in read_dir {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
         if !file_type.is_file() {
             continue;
         }
@@ -67,7 +92,11 @@ pub fn discover_logs(
         if path.extension().is_none_or(|ext| ext != "log") {
             continue;
         }
-        let metadata = entry.metadata()?;
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
         let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let modified_local = system_time_to_local(modified);
         let active = active_paths.contains(&path);
@@ -167,10 +196,14 @@ pub fn matches_query(entry: &LogFileEntry, words: &[String], today: NaiveDate) -
 pub fn write_active_pointer(path: &Path, pointer: &ActiveSessionPointer) -> io::Result<()> {
     use std::io::Write as _;
 
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         super::writer::ensure_logs_dir(parent)?;
     }
-    let temp_path = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    let seq = NEXT_TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp_path = path.with_extension(format!("json.tmp-{}-{seq}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(pointer).map_err(io::Error::other)?;
     {
         let mut options = std::fs::OpenOptions::new();
@@ -238,9 +271,7 @@ pub fn workspace_active_logs_path(workspace_paths: &crate::workspace::WorkspaceP
 
 /// `~/.cache/brain/server/active-log.json`.
 #[must_use]
-pub fn server_active_log_path(
-    server_paths: &crate::server::lifecycle::ServerPaths,
-) -> PathBuf {
+pub fn server_active_log_path(server_paths: &crate::server::lifecycle::ServerPaths) -> PathBuf {
     server_paths.directory().join("active-log.json")
 }
 
@@ -248,4 +279,46 @@ pub fn server_active_log_path(
 #[must_use]
 pub fn runner_active_log_path(workspace_paths: &crate::workspace::WorkspacePaths) -> PathBuf {
     workspace_paths.sync_v2_dir().join("active-log.json")
+}
+
+fn insert_pointer_paths(paths: &mut HashSet<PathBuf>, pointer: &ActiveSessionPointer) {
+    paths.insert(pointer.current_path.clone());
+    for file in &pointer.files {
+        if file.is_current || file.ended_at.is_none() {
+            paths.insert(file.path.clone());
+        }
+    }
+}
+
+/// Live log paths from the given PID-verified pointer files.
+#[must_use]
+#[allow(clippy::implicit_hasher)]
+pub fn collect_live_active_paths_from(pointer_paths: &[PathBuf]) -> HashSet<PathBuf> {
+    let mut paths = HashSet::new();
+    for pointer_path in pointer_paths {
+        if let Some(pointer) = read_live_active_pointer(pointer_path) {
+            insert_pointer_paths(&mut paths, &pointer);
+        }
+    }
+    paths
+}
+
+/// Live log paths machine-wide: the shared server pointer plus every
+/// registered workspace's shell and runner pointers, PID-verified.
+#[must_use]
+#[allow(clippy::implicit_hasher)]
+pub fn collect_live_active_paths() -> HashSet<PathBuf> {
+    let mut pointer_paths = vec![server_active_log_path(
+        &crate::server::lifecycle::ServerPaths::default(),
+    )];
+    let store = crate::workspace::RegistryStore::real();
+    if let Ok(registry) = crate::workspace::RegistryStore::load_readable(store.path()) {
+        let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+        for record in registry.workspaces.values() {
+            let paths = crate::workspace::WorkspacePaths::new(&home, record.workspace_id);
+            pointer_paths.push(workspace_active_logs_path(&paths));
+            pointer_paths.push(runner_active_log_path(&paths));
+        }
+    }
+    collect_live_active_paths_from(&pointer_paths)
 }

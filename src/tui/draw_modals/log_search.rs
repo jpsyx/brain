@@ -9,26 +9,12 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 
-use crate::logging::index::LogFileEntry;
+use crate::logging::index::{LogFileEntry, format_size};
 use crate::render::{ACCENT_CYAN, ACCENT_YELLOW, TEXT_DIM, TEXT_PRIMARY, TEXT_VERY_DIM};
 use crate::tui::draw::layout::centered_rect;
 use crate::tui::modal_state::LogSearchState;
 
 const FOOTER: &str = " Enter: view  ^O: open in editor  ^Y: copy path  Esc: close";
-
-fn format_size(size_bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * 1024;
-    if size_bytes < KIB {
-        format!("{size_bytes} B")
-    } else if size_bytes < MIB {
-        let tenths = size_bytes.saturating_mul(10) / KIB;
-        format!("{}.{} KiB", tenths / 10, tenths % 10)
-    } else {
-        let tenths = size_bytes.saturating_mul(10) / MIB;
-        format!("{}.{} MiB", tenths / 10, tenths % 10)
-    }
-}
 
 fn row_text(entry: &LogFileEntry) -> String {
     let end = entry.ended_at.map_or_else(

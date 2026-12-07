@@ -101,6 +101,10 @@ impl Db {
             || job.recovery_cleanup_session_id().is_some()
         {
             Some(BlockedReason::CleanupPending)
+        } else if job.state() != ReceiverJobState::Retrying
+            || job.attempt_kind() != ReceiverAttemptKind::Recovery
+        {
+            Some(BlockedReason::NotDue)
         } else if job
             .recovery_expires_at_unix_ms()
             .is_none_or(|expires_at| expires_at <= now_unix_ms)
@@ -109,11 +113,9 @@ impl Db {
                 .is_none_or(|expires_at| expires_at <= now_unix_ms)
         {
             Some(BlockedReason::Expired)
-        } else if job.state() != ReceiverJobState::Retrying
-            || job.attempt_kind() != ReceiverAttemptKind::Recovery
-            || job
-                .retry_at_unix_ms()
-                .is_none_or(|retry_at| retry_at > now_unix_ms)
+        } else if job
+            .retry_at_unix_ms()
+            .is_none_or(|retry_at| retry_at > now_unix_ms)
         {
             Some(BlockedReason::NotDue)
         } else {
