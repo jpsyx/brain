@@ -298,7 +298,9 @@ impl AgentController {
         })();
         match &result {
             Ok(()) => {
-                crate::logging::log(format!("agent start_new_session ok frontend={frontend}"))
+                crate::logging::log(format!(
+                    "agent start_new_session ok frontend={frontend}"
+                ));
             }
             Err(error) => crate::logging::log(format!(
                 "agent start_new_session failed frontend={frontend} error={error}"

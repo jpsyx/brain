@@ -59,7 +59,7 @@ user types `brain …`
        └─ exec target/release/brain "$@"   (forwards every argument)
 
 the binary:
-  ├─ ordinary run → writes a timestamped `/tmp` log; `--verbose` mirrors logs to stdout
+  ├─ ordinary run → writes a timestamped log under `~/.cache/brain/logs/`; `--verbose` mirrors logs to stdout
   ├─ server/receiver status, receiver url, receiver details/email/phone → literal
   │    read-only probe, no run log or repair
   ├─ help / version → print and exit without opening the TUI
@@ -79,7 +79,10 @@ The intentional stdout families are `config/env/version`, `workspace list`,
 explicit plain-task output, and help. `--verbose` mirrors logs to stdout for
 non-TUI commands. Clap errors and diagnostics go to stderr. The TUI renders to
 `/dev/tty`; TUI runs keep stdout quiet and expose the log through the tasks
-command palette. The binary
+command palette.
+`brain logs path`, `brain logs list`, and `brain logs search` also print
+intentional stdout output (clean paths, tables, or JSON only, with progress
+and errors on stderr). The binary
 opens files, cds its own PTY, launches the selected agent frontend, and reveals in Finder itself,
 from inside the running shell. See [decisions.md](decisions.md) for why Brain
 needs no wrapper or plan protocol, and [integrations.md](integrations.md) for
@@ -92,12 +95,17 @@ argv
  └─→ Cli::parse                          (cli/)
       ├─→ help / -v / --version / Cmd::Version
       │    └─→ print and exit before workspace bootstrap or command gates
-      ├─→ startup_migration::run_current
+      ├─→ logging::init_with             (ordinary runs: early init before recovery
+      │    └─→ classify ProcessRole and tentative workspace slug, open a
+      │         `~/.cache/brain/logs/` file, install the panic hook; read-only
+      │         status probes and `Cmd::Logs` create no run log file)
+      ├─→ startup_migration::recover_interrupted_pull, then run_current
       │    └─→ migrate by version, clean obsolete machine state, and reconcile
       │         managed artifacts in every existing configured workspace
       ├─→ status classifier              (server/receiver status and the receiver
       │                                   details/address routes skip write boundaries)
-      ├─→ logging::init                  (other commands: `/tmp` log; optional stdout mirror)
+      ├─→ logging::bind_workspace        (after bootstrap: atomic rename onto the
+      │    └─→ canonical workspace slug, one inode per run)
       ├─→ workspace::bootstrap            (explicit per-invocation policy)
       │    ├─ context-free/internal → no registry, root, or prompt
       │    ├─ create/attach/remove/repair → registry capability only
@@ -320,8 +328,9 @@ boundaries:
 | --- | --- | --- |
 | Portable workspace | `<workspace-root>/` | Notes, tasks, `.config/workspace.json`, `.config/users.json`, config, personalization, extensions, and plugins |
 | Machine registry | `$XDG_CONFIG_HOME/brain/env.json` (fallback `~/.config/brain/env.json`) | Schema-v2 default plus each canonical record's UUID, root, aliases, local user, receiver switch, and siloed env object |
-| Workspace runtime | `~/.cache/brain/workspaces/<workspace-uuid>/` | State DB, TUI/task/user locks, inbox, responses, capability artifacts, migration journal/backups, and sync lock/journal/current state/workdir/baselines |
-| Shared infrastructure | `~/.cache/brain/server/` | Generation-tagged process coordination and an infrastructure-only log, never a default workspace payload path |
+| Workspace runtime | `~/.cache/brain/workspaces/<workspace-uuid>/` | State DB, TUI/task/user locks, inbox, responses, capability artifacts, migration journal/backups, sync lock/journal/current state/workdir/baselines, `active-logs.json` (live TUI session pointer), and `sync-v2/active-log.json` (live runner pointer) |
+| Machine run logs | `~/.cache/brain/logs/` | Active run logs live under `~/.cache/brain/logs/`: every role's timestamped `.log` files (mode `0600` in a mode `0700` directory), daily hook logs, installer logs, and the `.last-cleanup` retention stamp. Machine-wide, never synced. |
+| Shared infrastructure | `~/.cache/brain/server/` | Generation-tagged process coordination, an infrastructure-only `server.log`, and `server/active-log.json` (live shared-server pointer), never a default workspace payload path |
 
 Each workspace state DB now contains the durable receiver foundation. An
 authenticated `InboundJob` can be inserted with its logical conversation in
@@ -439,9 +448,13 @@ does not match the selected registry record. Integrations receive
 `BRAIN_WORKSPACE_ID`, `BRAIN_WORKSPACE`, `BRAIN_ROOT`, `BRAIN_ACTOR_ID`, and
 `BRAIN_CHANNEL`, with agent-session values added separately.
 
-Active run logs remain under `/tmp` through `logging.rs`.
+Active run logs live under `~/.cache/brain/logs/` through `src/logging/`.
 `WorkspacePaths::logs_dir` is reserved and unused; current diagnostic logs do
-not use that UUID-scoped path.
+not use that UUID-scoped path. Each live session publishes a PID-verified
+pointer next to its runtime state (`active-logs.json` for the TUI,
+`server/active-log.json` for the shared server, and
+`sync-v2/active-log.json` for the sync v2 runner) so `brain logs path` and
+the TUI modals resolve the exact open file without guessing from mtimes.
 
 The frontend-neutral `agent` facade, concrete Claude/Codex/OpenCode/pi adapters,
 registry-driven construction and lifecycle metadata, PTY transport, main and
@@ -480,12 +493,25 @@ stores through `src/sync/v2/` (see "`sync/`"). Only a workspace whose
 `sync` block says `"protocol": 2` runs the engine; from 0.112.0 the startup
 migration binds every complete legacy block (see "`startup_migration/`"). See
 [sync-engine.md](sync-engine.md) for its boundary and test commands.
+For diagnostics the engine exposes a zero-dependency `LogSink` callback
+(`Arc<dyn Fn(&str) + Send + Sync>`, default no-op) threaded through the
+runner, election, transfer, daemon, and lease code; Brain wires it to
+`logging::log` in `src/sync/v2/`. The daemon spawn path rotates `rcd.log`
+when it exceeds 10 MiB so the `rclone rcd` log cannot grow without bound.
 
 ### `main.rs`
 The binary entry point is intentionally thin: parse, context-free help/version
-exit, startup migration, logging, one workspace bootstrap, one dispatch call,
-and one top-level error
-boundary. It links the library modules instead of declaring a duplicate module
+exit, early logging init (`logging::init_with` before
+`recover_interrupted_pull` and `startup_migration::run_current()` so neither
+runs blind), one workspace bootstrap followed by `logging::bind_workspace`,
+one dispatch call, and one top-level error
+boundary. `exit_with_error` records the fatal error through
+`logging::log_error("fatal exit", error)` before dropping the log guard.
+Read-only status probes and `Cmd::Logs` create no run log file; with
+`--verbose`, `Cmd::Logs` still mirrors diagnostic lines to stdout through
+`logging::set_stdout_enabled`. Short-lived `Cli` runs finish with a capped,
+throttled retention check (24-hour interval, at most 50 deletions) so cleanup
+stays sub-5ms and never blocks exit. It links the library modules instead of declaring a duplicate module
 tree. `command/dispatch.rs` owns the exhaustive `Cmd` routing, while focused
 `command/{configuration,tasks,sync,server,workspace,users,reindex}` modules own the
 existing handlers. `command/server/` further separates receiver setup, HTTP
@@ -680,23 +706,102 @@ positional; `--` stops extraction. Clap retains the exact raw selector, and
 registry-aware dispatch resolves it case-insensitively as a canonical name or
 alias. Bare `brain` remains equivalent to `brain tasks`.
 
-### `logging.rs`
-Per-run logging. `logging::init` always creates a timestamped
-mode-`0600` `/tmp/<rfc3339-nanos>.log` file, and `--verbose` mirrors log
-lines to stdout for non-TUI commands, and prints the final log path at process
-exit. Before the persistent shell takes over `/dev/tty`, `main.rs` disables the
-stdout mirror; the TUI keeps the log path in `App` and offers receiver and brain
-log actions in the command palette that switch the main panel to a log view.
-the tasks command palette. Command handlers and thin IO shells call
-`logging::log` at phase boundaries: dispatch, config/env/persona actions,
-task CSV loads and writes, sync/rclone work, server lifecycle probes, doctor
-checks, and skill installation. `main.rs` passes argv through the pure central
-redactor before either file logging or verbose mirroring, so receiver provider
-credentials and portable phone/email values never cross the log boundary.
-Env assignment redaction delegates to the authoritative env sensitivity
-classifier, including whole `agent_capabilities` values and nested MCP
-credential fields, after the same case-and-dash canonicalization as the env
-command.
+### `logging/` and `clipboard.rs`
+Per-run logging lives in `src/logging/`; the former single `logging.rs` file
+no longer exists. `mod` owns the public API (`init`, `init_with`,
+`bind_workspace`, `log`, `log_error`, `log_receiver_lifecycle`, `path`,
+`session_files`, `register_related_file`, `mark_related_file_ended`,
+`set_stdout_enabled`, `redact_argv`, `Guard`) and the chained panic hook.
+`naming` owns `ProcessRole` (`tui`, `server`, `runner`, `cli`, `migration`,
+`hook`, `install`, `unknown`), workspace slug sanitization (lowercase ASCII
+`[a-z0-9-]`, at most 48 chars, fallback `global`), the filename builder and
+pure parser, the daily hook log path builder, and the logs-dir resolver
+(`~/.cache/brain/logs/`, with a temp fallback only when `HOME` is unset).
+`writer` owns `Logger`: mode `0700` directory and mode `0600` `create_new`
+open with collision retries (`__r001` through `__r999`), 10 MiB rotation,
+the atomic `bind_workspace` rename, the `SessionLogFile` history, write-error
+recovery with a dropped-line counter, and mutex poison recovery. `index`
+owns the scanner over the logs directory, the `LogFileEntry` model,
+multi-word search and filtering, and the PID-verified
+`active-logs.json` / `server/active-log.json` / `sync-v2/active-log.json`
+readers and writers. `retention` owns the non-blocking sweep (10 days,
+500 MiB total cap, 6-hour `.last-cleanup` stamp, symlink-safe regular-file-only
+deletion, active-file protection) and the `server.log` size-rotation archive
+helper. `error_fmt` owns the single-line full cause-chain formatter
+(`format_error_chain`) and the central `redact_argv`. `export` owns the
+bounded 2,000-line / 256 KiB recent-log exporter, and `receiver_lifecycle`
+owns the content-free `ReceiverLifecycleEvent` types; both keep their prior
+contracts.
+
+Every ordinary run starts with early logging init: `main.rs` classifies the
+`ProcessRole` and a tentative workspace slug from `Cli`, then calls
+`logging::init_with` before `recover_interrupted_pull()` and
+`startup_migration::run_current()`. After bootstrap succeeds,
+`logging::bind_workspace(canonical_name, Some(uuid))` atomically renames the
+open file onto the canonical workspace slug when it changed (for example
+`global` or an alias onto the canonical name), updating the in-memory
+`SessionLogFile` path while keeping one inode per run; on rename failure it
+keeps writing to the original descriptor and logs the failure. Filenames are
+`<YYYY-MM-DD>T<HH-MM-SS>__<role>__<workspace>__p<pid>[__r<part>].log`. When
+the active segment reaches 10 MiB, the writer closes it, stamps its
+`ended_at`, opens the next `__r<part>` segment starting at `r002`, and fires
+the optional session-change callback that the TUI, server, and runner use to
+refresh their sidecar pointers. `init_with` also installs a chained panic
+hook that logs panic location and payload without panicking recursively, and
+`exit_with_error` records the fatal error before dropping the guard, so
+background-thread panics and fatal exits are never silent.
+
+A running session tracks `Vec<SessionLogFile>`: its own segments plus any
+related server, runner, detached sync child, and daily hook files registered
+through `register_related_file` (with `mark_related_file_ended` on restart).
+The TUI mirrors that list to `~/.cache/brain/workspaces/<uuid>/active-logs.json`,
+the shared server publishes `~/.cache/brain/server/active-log.json`, and the
+sync v2 runner publishes `~/.cache/brain/workspaces/<uuid>/sync-v2/active-log.json`
+(all mode `0600`, atomically replaced, removed on clean shutdown;
+`process.json` is untouched). `brain logs path` and the TUI modals trust a
+pointer only after verifying its PID is live.
+
+Retention never blocks the TUI, server, or CLI. Long-lived processes (TUI
+startup plus a 6-hour tick, shared server startup plus a 6-hour loop, sync v2
+runner startup plus a 6-hour loop) spawn a detached `brain-log-cleanup`
+thread throttled by the `.last-cleanup` stamp; short-lived non-read-only CLI
+commands check only when the stamp is over 24 hours stale and cap deletions
+at 50 files. The sweep deletes finished `.log` files older than 10 days and
+enforces the 500 MiB cap oldest-first, and the shared server rotates an
+oversized `server.log` (over 10 MiB) under lock into the logs directory on
+the same cadence so it ages out under the same rule. Lifecycle hooks append
+to one daily file (`<YYYY-MM-DD>T00-00-00__hook__<workspace>__daily.log`) in
+the same directory. `WorkspacePaths::logs_dir` is reserved and unused and is
+not the destination for any current log.
+
+`--verbose` mirrors log lines to stdout for non-TUI commands and prints the
+final log path at process exit. Before the persistent shell takes over
+`/dev/tty`, `main.rs` disables the stdout mirror; the TUI keeps the log path
+in `App` and offers receiver and brain log actions in the command palette
+that switch the main panel to a log view. Command handlers and thin IO
+shells call `logging::log` at phase boundaries: dispatch, config/env/persona
+actions, task CSV loads and writes, sync/rclone work, server lifecycle
+probes, doctor checks, and skill installation. `main.rs` passes argv through
+the pure central redactor (`logging::error_fmt::redact_argv`) before either
+file logging or verbose mirroring, so receiver provider credentials and
+portable phone/email values never cross the log boundary. Env assignment
+redaction delegates to the authoritative env sensitivity classifier,
+including whole `agent_capabilities` values and nested MCP credential
+fields, after the same case-and-dash canonicalization as the env command.
+
+`src/clipboard.rs` owns the environment-aware clipboard used by log export,
+log-path copy, and file-path copy. A pure classifier
+(`select_clipboard_backend`) reads `ClipboardEnv` (`SSH_CONNECTION`,
+`SSH_TTY`, `TMUX`, `TERM`, `WAYLAND_DISPLAY`, `DISPLAY`, OS) plus probed
+tmux options (`allow-passthrough`, `set-clipboard`) and picks `pbcopy` on
+local macOS, `wl-copy` / `xclip` / `xsel` on local Linux, or OSC 52 over
+`/dev/tty` for SSH and tmux sessions (direct, tmux DCS passthrough, or tmux
+clipboard, with an honest unavailable result when tmux disables both or
+`TERM` is `dumb`). OSC 52 payloads are capped at 74,000 raw bytes; an
+oversized recent-logs excerpt over SSH or tmux fails honestly and points at
+`Copy current log path` or `Open brain logs as text file` instead.
+`open_target` keeps compatible `copy_to_clipboard` and
+`copy_text_to_clipboard` wrappers that delegate to this module.
 
 ### `paths.rs`
 Legacy single-root resolution only. `brain_root()` / `brain_root_path()` retain
@@ -1478,8 +1583,10 @@ itself down — text → a new iTerm2 tab, everything else → system `open`.
 On a sync protocol 2 workspace the tab line first runs `brain sync protect
 --owner-pid $$` and then `exec`s the editor (`EditProtection`, plan unit
 M5.8; see integrations.md). The
-thin `copy_to_clipboard` spawner writes a selected absolute path directly to
-`pbcopy` stdin without shell interpolation.
+thin `copy_to_clipboard` and `copy_text_to_clipboard` wrappers delegate to
+`crate::clipboard` without shell interpolation: `pbcopy` locally on macOS,
+`wl-copy` / `xclip` / `xsel` on local Linux, and OSC 52 over `/dev/tty` for
+SSH and tmux sessions (see "`logging/` and `clipboard.rs`").
 The PDF path lives here too: pure `is_markdown` (strictly `.md`) and
 `pdf_output_path` (colocated, same stem, `.pdf`), plus the impure `create_pdf`
 (drop any existing same-name PDF, then shell out to the user's
@@ -3261,10 +3368,34 @@ lock.
 feedback from complete per-run diagnostics. `tui/logs_view` clamps scrolling to
 the wrapped content's last page, including on initial opening and resizing.
 `logging/export` owns bounded recent-file reads and diagnostic excerpt context;
-`command/logs` and `tui/app_actions/logs` share that exporter and the text-file
-and clipboard adapters in `open_target`. Log palette commands are global and
+`command/logs` (`mod`, `path`, `list`, `interactive`) and
+`tui/app_actions/logs` share that exporter and the text-file adapter in
+`open_target` plus the clipboard in `clipboard`. Log palette commands are global and
 require no task or directory target. `brain logs FILE [--copy]` has no workspace
 bootstrap requirement and still follows ordinary machine migration ordering.
+
+The palette adds two palette-only global actions with no direct shortcuts:
+`GlobalAction::CopyCurrentLogPath` ("Copy current log path") opens
+`Overlay::LogPath(LogPathModalState)`, which reads `logging::session_files()`,
+copies the current segment path immediately through `clipboard::copy_path`,
+and lists every session file (current first, `[current]` badge, role,
+workspace, and time range) when rotation or related server/runner/hook files
+exist. Its width is a pure function (`log_path_modal_width`) that fits the
+full path on one line whenever the terminal allows it and wraps only on
+genuinely narrow terminals. `GlobalAction::SearchBrainLogs` ("Search brain
+logs") opens `Overlay::LogSearch(LogSearchState)`, which discovers retained
+files through `logging::index::discover_logs` and live-filters by date, time
+range, role, workspace, filename, and PID (including `today` and
+`yesterday`); `Enter` views the file in the Logs view, `Ctrl+O` opens it in
+the editor, and `Ctrl+Y` copies its path. Cycling into `MainView::Logs` with
+`Ctrl+L` or `Ctrl+H` auto-loads the current run log when no `LogsView` exists
+yet, so the view never renders blank, and `LogsView` shows the displayed
+file path in its title bar with bounded tail reads for the receiver log.
+CLI parity is exact: `brain logs path` resolves PID-verified live pointers
+before falling back to the newest matching finished file, `brain logs list`
+(alias `ls`) and `brain logs search` share one filter/table/JSON engine,
+`brain logs open` is the explicit form of `brain logs [FILE] [--copy]`, and
+bare `brain logs` on a terminal opens the interactive `/dev/tty` browser.
 
 
 ### Speculative removal previews

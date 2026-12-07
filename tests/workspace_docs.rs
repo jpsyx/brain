@@ -110,7 +110,7 @@ fn docs_index_calls_paths_a_legacy_only_compatibility_module() {
 #[test]
 fn current_docs_distinguish_active_run_logs_from_the_reserved_workspace_path() {
     let docs = current_docs();
-    assert!(docs.contains("Active run logs remain under `/tmp`"));
+    assert!(docs.contains("Active run logs live under `~/.cache/brain/logs/`"));
     assert!(docs.contains("`WorkspacePaths::logs_dir` is reserved and unused"));
 }
 

@@ -501,11 +501,27 @@ descendants, and the sync transport secrets `sync.b2_app_key`,
 `twilio_account_sid`, `sync.b2_bucket`, and `sync.b2_key_id` stay visible on
 purpose: a user needs them to confirm which account and bucket a workspace
 points at. The argv line every invocation writes to the Brain log is
-stricter (`redact_argv` in `src/logging.rs`): it also hides the values of the
+stricter (`redact_argv` in `src/logging/error_fmt.rs`): it also hides the values of the
 private setup flags, among them `--b2-key-id` and `--b2-app-key`, in both
 the `--flag value` and `--flag=value` forms. `brain sync setup` reads the
 application key from `BRAIN_B2_APP_KEY` when the flag is absent, so a script
 can keep the key out of the process list.
+
+**Run-log retention and redaction are fixed policy, not configuration.**
+Active run logs live under `~/.cache/brain/logs/` and are governed by code
+constants in `src/logging/retention.rs` (`RETENTION_DAYS = 10`,
+`MAX_TOTAL_BYTES = 500 * 1024 * 1024`, `CLEANUP_INTERVAL_SECS = 6 hours`,
+`CLI_CLEANUP_INTERVAL_SECS = 24 hours`,
+`SERVER_LOG_ROTATE_BYTES = 10 * 1024 * 1024`) plus the 10 MiB per-file
+rotation limit in `src/logging/writer.rs`. There is no `brain config` or
+`brain env` variable for them, so every machine cleans up the same way and
+the sweep can run before any workspace config is readable. Log content
+follows one redaction policy: `src/logging/error_fmt.rs::redact_argv`
+strips credential values from argv before file or verbose-mirror output,
+receiver lifecycle events stay content-free and post-commit only, and hook
+and probe diagnostics record only finite reason codes, frontend names, exit
+codes, and exception classes. Secrets, message bodies, prompts, answers,
+transcripts, and receiver job tokens are never written to any log.
 
 `brain env get` and `brain env set` are unchanged: both still act on the
 **selected** workspace only, so `-w <workspace>` picks which record a write

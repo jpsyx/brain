@@ -17,6 +17,7 @@ struct Fixture {
     bin: PathBuf,
     tools: PathBuf,
     log: PathBuf,
+    home: PathBuf,
 }
 
 impl Fixture {
@@ -26,9 +27,11 @@ impl Fixture {
         let bin = temporary.path().join("bin");
         let tools = temporary.path().join("tools");
         let log = temporary.path().join("migrations.log");
+        let home = temporary.path().join("home");
         std::fs::create_dir_all(root.join("target/release")).expect("release directory");
         std::fs::create_dir_all(&bin).expect("bin directory");
         std::fs::create_dir_all(&tools).expect("tools directory");
+        std::fs::create_dir_all(&home).expect("home directory");
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"),
             root.join("install.sh"),
@@ -56,6 +59,7 @@ impl Fixture {
             bin,
             tools,
             log,
+            home,
         }
     }
 
@@ -74,6 +78,7 @@ impl Fixture {
             .args(args)
             .env("BIN_DIR", &self.bin)
             .env("MIGRATION_LOG", &self.log)
+            .env("HOME", &self.home)
             .env("PATH", path)
             .output()
             .expect("run installer")
@@ -245,6 +250,7 @@ fn help_and_invalid_arguments_leave_installation_untouched() {
             .arg(fixture.root.join("install.sh"))
             .args(args)
             .env("BIN_DIR", fixture.bin.join("absent"))
+            .env("HOME", &fixture.home)
             .env("PATH", "")
             .output()
             .expect("run installer without tools");
@@ -257,6 +263,13 @@ fn help_and_invalid_arguments_leave_installation_untouched() {
         assert!(String::from_utf8_lossy(usage).contains("Usage:"));
         assert_eq!(std::fs::read_dir(&fixture.bin).unwrap().count(), 0);
         assert!(fixture.migration_log().is_empty());
+        assert!(
+            !fixture.home.join(".cache/brain/logs").exists()
+                || std::fs::read_dir(fixture.home.join(".cache/brain/logs")).is_ok_and(
+                    |mut entries| entries.next().is_none()
+                ),
+            "help and invalid invocations must not create installer logs"
+        );
     }
 }
 

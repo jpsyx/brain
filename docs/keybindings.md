@@ -436,9 +436,42 @@ automatically after sync releases ownership; no second keypress is required.
 
 ## Log commands
 
-The palette always lists **Show brain logs**, **Open brain logs as text file**,
-and **Copy recent brain logs to clipboard**, without direct shortcuts or a
+The palette always lists **Show brain logs**, **Copy current log path**,
+**Search brain logs**, **Open brain logs as text file**, and
+**Copy recent brain logs to clipboard**, without direct shortcuts or a
 required selection. Show reloads the current run log and starts at the latest
-page. Open hands the actual file to the system text editor. Copy includes the
+page; cycling into Logs with `Ctrl-L` or `Ctrl-H` loads the current run log
+automatically when nothing is loaded yet. Open hands the actual file to the
+system text editor. Copy recent includes the
 latest 2,000 lines, capped at 256 KiB, plus version, source path and omission
 context. These commands work from Tasks, Brain Search, Logs and panel focus.
+
+**Copy current log path** opens a captive modal and copies the current log
+path right away, showing the honest clipboard result. Its keys are:
+
+| Key | Action |
+| --- | --- |
+| `j` / `↓` | Select the next session file (multi-file list) |
+| `k` / `↑` | Select the previous session file |
+| `g` / `G` | Select the first / last session file |
+| `1` to `9` | Select session file by number |
+| `Enter` or `c` | Copy the highlighted file's path and update the status line |
+| `o` | Open the highlighted file in the system text editor |
+| `v` | Close the modal and view the highlighted file in the Logs view |
+| `Esc`, `q`, or `Ctrl-C` | Close the modal |
+
+**Search brain logs** opens a live-filter modal over `~/.cache/brain/logs/`.
+Plain letters always edit the filter (they never trigger commands). Its keys
+are:
+
+| Key | Action |
+| --- | --- |
+| Characters, `Backspace` | Edit the filter query |
+| `Ctrl-U` | Clear the filter query |
+| `Ctrl-W` | Delete the previous filter word |
+| `↑` / `↓`, `Ctrl-K` / `Ctrl-J`, `Ctrl-P` / `Ctrl-N` | Move the selection up / down |
+| `PgUp` / `PgDn` | Move the selection by a page |
+| `Enter` | Close the modal and view the highlighted file in the Logs view |
+| `Ctrl-O` | Open the highlighted file in the system text editor |
+| `Ctrl-Y` or `Alt-C` | Copy the highlighted file's full path and show the result in the footer |
+| `Esc` or `Ctrl-C` | Close the modal |

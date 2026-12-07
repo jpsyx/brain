@@ -387,7 +387,8 @@ The "ask which one" step is a picker of its own:
   in-basket, *Search projects*, *areas*, *resources*, *archive*), *Global
   search* across all five, and *Refresh the brain directory* `[^R]`.
 - **Views and layout.** *Show the tasks view* `[^T]`, *Show the brain
-  directory* `[^B]`, *Show brain logs*, *Open brain logs as text file*,
+  directory* `[^B]`, *Show brain logs*, *Copy current log path*,
+  *Search brain logs*, *Open brain logs as text file*,
   *Copy recent brain logs to clipboard*, *Move brain panel to the left / right*
   (the label names the direction it would move), *Focus the brain panel* `[⌥L]`,
   *Focus the main view* `[⌥H]`, *Next / Previous brain tab* `[⌥]` / `[⌥[`].
@@ -396,6 +397,26 @@ The "ask which one" step is a picker of its own:
   Disable receiver*, *Show
   receiver server status*, *Show receiver logs*, *Disable / Enable daily triage
   alert*, *Show keyboard shortcuts* `[⌥S]`, and *Quit brain* `[^Q]`.
+
+**Copy current log path** and **Search brain logs** are palette-only (no
+direct shortcuts) and are listed from every main view. *Copy current log
+path* copies the exact file this session is writing right away and shows a
+modal with the honest clipboard result. With a single log file it shows the
+role, workspace, start time, and the full path on one line. With several
+session files (rotated segments plus any session-owned server, runner, or
+hook logs) it lists each file newest first with date, time range, role,
+workspace, and full path, with the current file selected and badged
+`[current]`; you can copy, open in the editor, or view the highlighted file.
+The modal is sized to show the full path on one line and wraps only when the
+terminal is genuinely too narrow to fit it. *Search brain logs* opens a
+live-filtered picker over every retained log in `~/.cache/brain/logs/`:
+typed words filter by date (including `today` and `yesterday`), time range,
+role, workspace, filename, and PID, and each row shows date, time range,
+role, workspace, and size (live runs show `now` and `[active]`) with the full
+path of the highlighted file in the footer. Path copies from both modals use
+the environment-aware clipboard: `pbcopy` locally on macOS, native tools on
+local Linux, and OSC 52 over SSH and inside tmux, with an honest failure
+message when no clipboard is available instead of a silent success.
 
 The only rows a workspace can be missing are the assignment controls (*Add
 task*, *Filter by assignee*, *Reassign*), which a single-member workspace has
@@ -480,7 +501,11 @@ management and reporting commands stay outside the persistent shell.
 | `brain persona [show\|list\|get\|set\|edit]` | Read or change one workspace member's persona (identity + tag styles), keyed by portable user ID. Bare `brain persona` runs onboarding when the person at this machine has nothing set, else shows their current values (see below). `brain personalize` is a hidden alias. |
 | `brain skills sync [--root <dir>]` | Render + install bundled skills into the selected brain root's `.agents/skills`, then link them into that root's `.claude/skills`, `.codex/skills`, and `.opencode/skills`, and prune skills brain rendered before but no longer produces. `--root` selects a sandbox workspace (see below). |
 | `brain skills sync --all-workspaces [--json]` | Repair every registered root independently, including when the default root is unavailable. JSON is one aggregate document; unavailable roots remain pending. |
-| `brain logs [FILE] [--copy]` | Open the selected run log in the system text editor, or copy up to its latest 2,000 lines / 256 KiB. Prompts for FILE when omitted. |
+| `brain logs [FILE] [--copy]` | Open the selected run log in the system text editor, or copy up to its latest 2,000 lines / 256 KiB. Bare `brain logs` on a terminal opens the interactive log browser; without a terminal it prints a usage hint. Backwards-compatible: an explicit FILE never exports the new invocation's own log. |
+| `brain logs path [-w <ws>] [--role <role>] [--all] [--copy] [--json]` | Print the exact log path a live session is writing (PID-verified `active-logs.json` / `server/active-log.json` / `sync-v2/active-log.json`), or the newest finished log when nothing is live. `--all` prints every session file (rotated segments and related server/runner logs); `--copy` also copies the current path. Stdout carries only paths or JSON. |
+| `brain logs list [QUERY...] [-w <ws>] [--role <role>] [--days <n>] [--limit <n>] [--json]` (alias `ls`) | List retained logs under `~/.cache/brain/logs/`, newest first (date, time range, role, workspace, size, path). QUERY words filter by date, time range, role, workspace, filename, or PID. Unfiltered on a terminal it opens the interactive browser; filtered, piped, or `--json` prints a table or JSON and exits 1 on no matches. |
+| `brain logs search [QUERY...] [same flags as list]` | Same engine, filters, table, `--json` output, and exit codes as `list`. Bare `search` on a terminal opens the interactive browser with its live filter input already focused. |
+| `brain logs open <FILE> [--copy]` | Explicit form of `brain logs <FILE> [--copy]`: open FILE in the system text editor, or copy its latest 2,000 lines / 256 KiB. |
 | `brain skills status` | Show each selected workspace capability's requested state, machine availability, and separate Claude/Codex/OpenCode/pi enforcement level without printing connection material or credentials. |
 
 After a Brain version update, the first ordinary invocation migrates the core
@@ -502,24 +527,51 @@ before opening the brain panel.
 `brain tasks mark <id> [as] done` is rewritten to `brain tasks complete <id>`
 before clap parses it.
 
-Every run writes brain's diagnostic log to a timestamped file under `/tmp/`.
+Every run writes brain's diagnostic log to a timestamped file under
+`~/.cache/brain/logs/` (directory mode `0700`, files mode `0600`), named
+`<YYYY-MM-DD>T<HH-MM-SS>__<role>__<workspace>__p<pid>[__r<part>].log` where
+role is `tui`, `server`, `runner`, `cli`, `migration`, `hook`, or `install`
+and workspace is the sanitized workspace slug (`global` before binding or
+when no workspace applies). A run that reaches 10 MiB rotates into the next
+`__r<part>` segment in the same directory, so one long session can span
+several files. Finished logs are cleaned up automatically without ever
+blocking the TUI, server, or CLI: files older than 10 days are deleted and
+total size is capped at 500 MiB (oldest finished files first), checked on a
+6-hour cadence by long-lived processes and in a capped daily check by
+short-lived CLI commands. Active files and files touched in the last five
+minutes are never deleted.
 `--verbose` additionally mirrors that log to stdout and prints the log path at
 exit. In the persistent TUI, logs still go to the file but never to stdout;
 use the command palette's **Show receiver logs** or **Show brain logs** rows
-for a scrollable view that opens at the latest entries. Brain logs use the same
+for a scrollable view that opens at the latest entries. Cycling into the Logs
+view with `Ctrl+L` or `Ctrl+H` loads the current run log automatically, and
+the view title names the file on display (including a historical file picked
+through **Search brain logs**). Brain logs use the same
 bounded recent window as clipboard export so days-long runs stay readable.
 Reopening a row reloads the file. `g` goes to the beginning and `G` to the latest page; `q` or `Ctrl-C`
 returns to tasks. The complete command palette remains available in Logs.
+**Copy current log path** copies this session's exact current log path (and
+shows every session file when rotation or related server, runner, or hook
+logs exist). **Search brain logs** finds any retained log by date, time,
+role, or workspace and can view it, open it in the editor, or copy its path.
 **Open brain logs as text file** opens this run's actual file in the system's
 text editor, outside the TUI. **Copy recent brain logs to clipboard** copies up
 to the latest 2,000 lines and 256 KiB of log content, preceded by the Brain
 version, source path, and an explicit notice when older content was omitted.
 The excerpt retains chronological order and full diagnostic text within that
 window. No finite excerpt guarantees every earlier cause; use the complete
-file when the failure predates the copied window.
-The equivalent CLI commands are `brain logs FILE` and `brain logs FILE --copy`.
-Omitting FILE prompts for the log path on a terminal. They use an explicit file,
-so they cannot accidentally export the new CLI invocation's own log.
+file when the failure predates the copied window. Clipboard copies use
+`pbcopy` locally on macOS (native tools on local Linux) and OSC 52 over SSH
+and inside tmux, and report honestly when copying is unavailable or an
+excerpt is too large for OSC 52.
+The equivalent CLI commands are `brain logs path` (the live session's exact
+path, or the newest finished log), `brain logs list` (alias `ls`) and
+`brain logs search` (filterable history, with an interactive browser on a
+terminal), `brain logs open <FILE>`, and the backwards-compatible
+`brain logs [FILE] [--copy]`. They use an explicit file where one is given,
+so they cannot accidentally export the new CLI invocation's own log, and
+every form works without a ready workspace so a broken setup can still hand
+over its logs.
 The log includes command dispatch, normalized
 arguments, task CSV paths and mutation results, sync/rclone phases, server
 lifecycle decisions, doctor probes, and skill install counts.
