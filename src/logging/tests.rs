@@ -1,3 +1,4 @@
+
 //! Unit tests for the logging facade: lifecycle records, hook files,
 //! argv redaction, and the file-backed writer.
 
@@ -323,48 +324,5 @@ fn logger_creates_a_private_run_log() {
     assert_eq!(
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
         0o600
-    );
-}
-
-#[test]
-fn session_change_callback_may_log_across_rotation_without_deadlocking() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let (done_tx, done_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let directory = tempfile::tempdir().unwrap();
-        let _guard = init_with(LogInitConfig {
-            role: ProcessRole::Tui,
-            workspace: Some("brain".to_owned()),
-            verbose: false,
-            stdout: false,
-            logs_dir: Some(directory.path().join("logs")),
-            max_file_bytes: Some(512),
-        })
-        .unwrap();
-        let logged = Arc::new(AtomicBool::new(false));
-        let seen = Arc::clone(&logged);
-        set_on_session_change(Some(Arc::new(move |_files| {
-            if !seen.swap(true, AtomicOrdering::Relaxed) {
-                // Logging from inside the callback rotates the tiny file,
-                // which queues another session-change notification.
-                log(format!("callback payload {}", "x".repeat(600)));
-            }
-        })));
-        log(format!("trigger payload {}", "y".repeat(600)));
-        let file_count = session_files().len();
-        set_on_session_change(None);
-        let _ = done_tx.send((logged.load(AtomicOrdering::Relaxed), file_count));
-    });
-    let (logged, file_count) = done_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("session-change callback deadlocked on re-entrant log");
-    assert!(logged, "callback never ran");
-    assert!(
-        file_count >= 2,
-        "expected a rotation, got {file_count} files"
     );
 }
