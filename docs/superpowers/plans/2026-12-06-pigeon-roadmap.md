@@ -28,21 +28,24 @@ lands or its scope moves.
 | M4 | Workflows | Scoped here only |
 | M5 | Default | Scoped here only |
 
+**Build order:** M1a, M1b, M3 together with M2.3, the rest of M2, M4, M5.
+Milestone IDs are stable names, not the order: M3 is built before M2 so that
+Pigeon is in daily use sooner and real use informs the look (decided
+2026-12-06).
+
 **Next:** implement M1a, then M1b.
 
 ## Dependency order
 
 ```
-M0 ──▶ M1a ──▶ M1b ──┬──▶ M2 ──┐
-                     ├──▶ M3 ──┼──▶ M5
-                     └──▶ M4 ──┘
-                          ▲
-              M3.7 ───────┘  (workflow skills end with the completion tool)
+M0 ──▶ M1a ──▶ M1b ──▶ M3 + M2.3 ──▶ M2 (rest) ──▶ M4 ──▶ M5
 ```
 
-M2, M3, and M4 each need only M1. They can be built in any order, with one
-tie: M4's workflow skills finish through the completion tool from M3.7. M5
-needs all three.
+M2, M3, and M4 each depend only on M1, so this order is a choice, not a
+constraint. Two ties shaped it: Pigeon needs a model without hand-edited
+files before it is launched from brain, so M2.3 moves up with M3; and M4's
+workflow skills finish through the completion tool from M3.7. M5 needs all
+three.
 
 ---
 
@@ -96,7 +99,7 @@ What a person sees, and getting a model connected without editing files.
 | --- | --- | --- |
 | M2.1 | Status line | A footer for a brain user in place of pi's folder and git branch: workspace and acting person, tasks due today, overdue, and MIT, in-basket size, sync state, then model and context use. Refreshed after every request. Needs sync state added to `brain stats` |
 | M2.2 | Tool renderings | Each tool call shown as one plain line (a task added, a task completed, a search and its match count) in place of raw arguments. Skill reads shown collapsed |
-| M2.3 | Model setup | Local Ollama models discovered and registered automatically; Ollama's cloud registered when its key is set; a clear first-run message when no model is reachable; a warning when the local model loads with a context smaller than the prompt |
+| M2.3 | Model setup (built with M3) | Local Ollama models discovered and registered automatically; Ollama's cloud registered when its key is set; a clear first-run message when no model is reachable; a warning when the local model loads with a context smaller than the prompt |
 | M2.4 | Header and working message | Today's summary under the banner at startup; working messages that say what is happening ("searching notes") |
 | M2.5 | Render tests | Every piece of output above is a pure function with a test, so the look cannot drift silently |
 
@@ -177,8 +180,6 @@ and reverts cleanly; the full release suite passes.
 
 ## Open questions for later specs
 
-- M2 and M3 are independent. Building M3 first gets Pigeon into daily use
-  sooner; building M2 first means it looks finished when it arrives.
 - Whether short skill variants (M4.2) should replace the long ones for every
   agent once the task commands are complete, not only for Pigeon.
 - Whether model routing (M5.3) is worth its complexity once M4's numbers are
