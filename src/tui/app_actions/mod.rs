@@ -18,3 +18,6 @@ mod receiver;
 mod targets;
 mod task_commands;
 mod triage;
+
+#[cfg(test)]
+pub(crate) use logs::log_search_active_paths;

@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Local, NaiveDate, TimeDelta};
 
-use super::naming::{ProcessRole, parse_log_filename};
+use super::naming::{ProcessRole, daily_hook_log_path, parse_log_filename};
 use super::writer::SessionLogFile;
 
 /// One discovered log file and the facts filters and lists render.
@@ -321,4 +321,54 @@ pub fn collect_live_active_paths() -> HashSet<PathBuf> {
         }
     }
     collect_live_active_paths_from(&pointer_paths)
+}
+
+/// Daily hook logs this session's workspace hooks wrote to, one entry per
+/// day from the session start through today.
+pub(crate) fn daily_hook_session_files(files: &[SessionLogFile]) -> Vec<SessionLogFile> {
+    daily_hook_session_files_at(files, Local::now().date_naive())
+}
+
+pub(crate) fn daily_hook_session_files_at(
+    files: &[SessionLogFile],
+    today: NaiveDate,
+) -> Vec<SessionLogFile> {
+    let Some(current) = files.iter().find(|file| file.is_current) else {
+        return Vec::new();
+    };
+    let Some(started) = files.iter().map(|file| file.started_at).min() else {
+        return Vec::new();
+    };
+    let Some(logs_dir) = current.path.parent().map(Path::to_path_buf) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut date = started.date_naive();
+    // Cap the span so a clock jump cannot make this loop unbounded.
+    for _ in 0..=31 {
+        if date > today {
+            break;
+        }
+        let candidate = daily_hook_log_path(&logs_dir, &current.workspace, date);
+        if !files.iter().any(|file| file.path == candidate)
+            && let Ok(metadata) = std::fs::metadata(&candidate)
+            && metadata.len() > 0
+            && let Ok(modified) = metadata.modified()
+            && DateTime::<Local>::from(modified) >= started
+        {
+            found.push(SessionLogFile {
+                path: candidate,
+                role: ProcessRole::Hook,
+                workspace: current.workspace.clone(),
+                started_at: started,
+                ended_at: None,
+                is_current: false,
+            });
+        }
+        let Some(next) = date.checked_add_signed(TimeDelta::days(1)) else {
+            break;
+        };
+        date = next;
+    }
+    found
 }

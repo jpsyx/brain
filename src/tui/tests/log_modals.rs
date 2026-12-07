@@ -9,6 +9,7 @@ use chrono::{Local, TimeZone as _};
 use crate::logging::index::LogFileEntry;
 use crate::logging::{ProcessRole, SessionLogFile};
 use crate::tui::action::GlobalAction;
+use crate::tui::app_actions::log_search_active_paths;
 use crate::tui::draw_modals::log_path::log_path_modal_width;
 use crate::tui::draw_modals::{draw_log_path, draw_log_search};
 use crate::tui::logs_view::{LogKind, LogsView, draw_logs};
@@ -339,4 +340,56 @@ fn receiver_load_is_bounded_and_keeps_only_receiver_lines() {
         "{}",
         logs.text.lines().count()
     );
+}
+
+#[test]
+fn log_search_does_not_mark_the_ended_startup_segment_active_after_rotation() {
+    let temp = tempfile::tempdir().unwrap();
+    let startup = temp
+        .path()
+        .join("2026-12-06T09-30-45__tui__brain__p4321.log");
+    let rotated = temp
+        .path()
+        .join("2026-12-06T09-30-45__tui__brain__p4321__r002.log");
+    std::fs::write(&startup, "startup segment\n").unwrap();
+    std::fs::write(&rotated, "rotated segment\n").unwrap();
+    let files = vec![
+        SessionLogFile {
+            path: startup.clone(),
+            role: ProcessRole::Tui,
+            workspace: "brain".to_owned(),
+            started_at: at(2026, 12, 6, 9, 30, 45),
+            ended_at: Some(at(2026, 12, 6, 10, 0, 0)),
+            is_current: false,
+        },
+        SessionLogFile {
+            path: rotated.clone(),
+            role: ProcessRole::Tui,
+            workspace: "brain".to_owned(),
+            started_at: at(2026, 12, 6, 10, 0, 0),
+            ended_at: None,
+            is_current: true,
+        },
+    ];
+
+    // The App context still holds the startup path; the live rotated
+    // segment must win so the finished segment is not badged [active].
+    let active = log_search_active_paths(files, Some(rotated.clone()), Some(&startup));
+    assert!(active.contains(&rotated), "{active:?}");
+    assert!(!active.contains(&startup), "{active:?}");
+    let entries = crate::logging::index::discover_logs(temp.path(), &active).unwrap();
+    let startup_entry = entries
+        .iter()
+        .find(|entry| entry.path == startup)
+        .expect("startup entry");
+    assert!(!startup_entry.active, "{startup_entry:?}");
+    let rotated_entry = entries
+        .iter()
+        .find(|entry| entry.path == rotated)
+        .expect("rotated entry");
+    assert!(rotated_entry.active, "{rotated_entry:?}");
+
+    // With no live session files, the context path still stands in.
+    let fallback = log_search_active_paths(Vec::new(), None, Some(&startup));
+    assert!(fallback.contains(&startup), "{fallback:?}");
 }

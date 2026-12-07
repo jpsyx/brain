@@ -35,7 +35,9 @@ impl App {
             })),
             Err(error) => {
                 crate::logging::log(format!("brain log export failed copy={copy}: {error:#}"));
-                self.status.set_error(if self.context.log_path().is_none() {
+                self.status.set_error(if crate::logging::path().is_none()
+                    && self.context.log_path().is_none()
+                {
                     "No log file is available for this Brain run.".to_owned()
                 } else if copy {
                     "Could not copy logs. Check clipboard access; choose 'Show brain logs' for details.".to_owned()
@@ -77,17 +79,11 @@ impl App {
             .log_path()
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .unwrap_or_else(crate::logging::default_logs_dir);
-        let mut active_paths: HashSet<PathBuf> = crate::logging::session_files()
-            .into_iter()
-            .filter(|file| file.is_current || file.ended_at.is_none())
-            .map(|file| file.path)
-            .collect();
-        if let Some(path) = crate::logging::path() {
-            active_paths.insert(path);
-        }
-        if let Some(path) = self.context.log_path() {
-            active_paths.insert(path.to_path_buf());
-        }
+        let active_paths = log_search_active_paths(
+            crate::logging::session_files(),
+            crate::logging::path(),
+            self.context.log_path(),
+        );
         let entries = crate::logging::index::discover_logs(&logs_dir, &active_paths)
             .unwrap_or_else(|error| {
                 crate::logging::log(format!("discover brain logs failed: {error}"));
@@ -118,6 +114,31 @@ impl App {
             })
             .unwrap_or_default()
     }
+}
+
+/// Log paths the search modal badges as live: this session's current
+/// files plus the path being written now. The context path is the startup
+/// segment, so it only stands in when nothing live is known; after a
+/// rotation or workspace bind it must not keep the finished segment active.
+pub(crate) fn log_search_active_paths(
+    session_files: Vec<SessionLogFile>,
+    current_path: Option<PathBuf>,
+    context_path: Option<&Path>,
+) -> HashSet<PathBuf> {
+    let mut active_paths: HashSet<PathBuf> = session_files
+        .into_iter()
+        .filter(|file| file.is_current || file.ended_at.is_none())
+        .map(|file| file.path)
+        .collect();
+    if let Some(path) = current_path {
+        active_paths.insert(path);
+    }
+    if active_paths.is_empty()
+        && let Some(path) = context_path
+    {
+        active_paths.insert(path.to_path_buf());
+    }
+    active_paths
 }
 
 fn file_started_at(path: &Path) -> chrono::DateTime<chrono::Local> {

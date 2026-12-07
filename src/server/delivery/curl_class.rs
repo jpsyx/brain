@@ -49,8 +49,8 @@ pub fn classify_curl_stderr(stderr: &[u8]) -> CurlFailureClass {
 }
 
 /// Classify a curl failure, falling back to the process exit code when
-/// stderr carries no `curl: (<code>)` prefix (for example when `--silent`
-/// suppressed it before `--show-error` was added).
+/// stderr carries no `curl: (<code>)` prefix (for example when stderr is
+/// empty or truncated).
 #[must_use]
 pub fn classify_curl_failure(exit_code: Option<i32>, stderr: &[u8]) -> CurlFailureClass {
     let from_stderr = classify_curl_stderr(stderr);
