@@ -94,7 +94,7 @@ fn actor() -> brain::actor::ActorContext {
 pub fn poll_until(deadline: Instant, mut condition: impl FnMut() -> bool) {
     while !condition() {
         assert!(Instant::now() < deadline, "condition was not reached");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

@@ -324,7 +324,7 @@ fn elected_starter_exit_retries(remove_token: bool) {
         || paths.election_lock().exists()
     {
         assert!(Instant::now() < deadline, "replacement cleanup timed out");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

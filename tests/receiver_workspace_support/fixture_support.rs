@@ -68,7 +68,7 @@ pub(super) fn poll_value<T>(deadline: Instant, mut value: impl FnMut() -> Option
             return value;
         }
         assert!(Instant::now() < deadline, "value was not produced");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 use std::collections::{BTreeMap, BTreeSet};
