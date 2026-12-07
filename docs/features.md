@@ -626,8 +626,10 @@ skipped. Like the other read commands it contacts no remote.
   them all and `truncated` says whether any were left out. `--in` (repeatable)
   searches only the named buckets.
 - **Output:** a themed narration line on stderr says what is being searched,
-  then a count (`1 hit` or `N hits`) and `path:line  text` rows grouped by
-  bucket, also on stderr. With `--json` one object goes to stdout instead:
+  then a heading (`1 hit for "<query>"` or `N hits for "<query>"`) and
+  `path:line  text` rows grouped by bucket, also on stderr; with no match the
+  line is `No notes match "<query>".`. With `--json` the narration line still
+  goes to stderr and only the human rows are replaced by one stdout object:
 
 ```json
 {"query": "oil change", "total": 2, "truncated": false, "hits": [

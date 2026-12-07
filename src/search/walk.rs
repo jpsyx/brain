@@ -173,4 +173,46 @@ mod tests {
             assert!(!is_text_file(Path::new(name)), "{name}");
         }
     }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_skipped_not_an_error() {
+        let temp = notes();
+        let bad = temp.path().join("areas/home/latin1.md");
+        std::fs::write(bad, b"oil change \xff\xfe\n").expect("file");
+        assert_eq!(
+            paths(temp.path(), &[Bucket::Areas]),
+            ["areas/home/car-maintenance.md"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_skipped_not_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = notes();
+        let locked = temp.path().join("areas/home/locked.md");
+        std::fs::write(&locked, "oil change\n").expect("file");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::read_to_string(&locked).is_ok() {
+            return;
+        }
+        assert_eq!(
+            paths(temp.path(), &[Bucket::Areas]),
+            ["areas/home/car-maintenance.md"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_inside_a_bucket_is_not_followed() {
+        let temp = notes();
+        let target = temp.path().join("scratch.md");
+        let link = temp.path().join("areas/home/linked.md");
+        std::os::unix::fs::symlink(target, link).expect("symlink");
+        assert_eq!(
+            paths(temp.path(), &[Bucket::Areas]),
+            ["areas/home/car-maintenance.md"]
+        );
+    }
 }
