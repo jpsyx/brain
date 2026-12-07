@@ -27,4 +27,9 @@ describe("Pigeon's standing prompt", () => {
     expect(PIGEON_RULES).not.toContain("Projects and their counts");
     expect(PIGEON_RULES).toContain("The open project and task counts are in the facts");
   });
+
+  it("tells the model to search one distinctive word, since every word must share a line", () => {
+    expect(PIGEON_RULES).toContain("one distinctive word");
+    expect(PIGEON_RULES).toContain("every word must be on one line");
+  });
 });
