@@ -5,11 +5,12 @@
 //! runs the search, and prints grouped, themed rows or the JSON report.
 
 use std::io::IsTerminal as _;
+use std::path::Path;
 
 use anyhow::{Result, bail};
 
 use crate::cli::NotesSearchArgs;
-use crate::search::{Query, Report};
+use crate::search::{Bucket, Query, Report};
 use crate::theme::Theme;
 use crate::workspace::CommandContext;
 
@@ -21,6 +22,10 @@ pub fn run(args: &NotesSearchArgs, context: &CommandContext) -> Result<()> {
     let query = resolve_query(&args.terms, std::io::stdin().is_terminal(), || {
         crate::command::prompt_tty_line(&theme.prompt("search for: "))
     })?;
+    eprintln!(
+        "{}",
+        narration_line(&args.buckets, context.workspace.root(), theme)
+    );
     let report = crate::search::run(context.workspace.root(), &query, &args.buckets, args.limit);
     if args.json {
         println!("{}", serde_json::to_string(&report)?);
@@ -49,6 +54,27 @@ fn resolve_query(
     bail!("{USAGE}")
 }
 
+/// The one progress line printed before the walk starts.
+fn narration_line(buckets: &[Bucket], root: &Path, theme: Theme) -> String {
+    let names = Bucket::selected(buckets)
+        .iter()
+        .map(|bucket| bucket.label())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} {} {} {}",
+        theme.muted("Searching"),
+        theme.accent(&names),
+        theme.muted("under"),
+        theme.value(&format!("{}.", root.display()))
+    )
+}
+
+/// A note line with control characters (ESC included) dropped.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 fn render(report: &Report, theme: Theme) -> String {
     use std::fmt::Write as _;
 
@@ -60,7 +86,12 @@ fn render(report: &Report, theme: Theme) -> String {
     }
     let mut out = format!(
         "{}\n",
-        theme.heading(&format!("{} hit(s) for \"{}\"", report.total, report.query))
+        theme.heading(&format!(
+            "{} {} for \"{}\"",
+            report.total,
+            if report.total == 1 { "hit" } else { "hits" },
+            report.query
+        ))
     );
     let mut current = None;
     for hit in &report.hits {
@@ -73,7 +104,7 @@ fn render(report: &Report, theme: Theme) -> String {
                 out,
                 "  {}  {}",
                 theme.accent(&format!("{}:{line}", hit.path)),
-                theme.value(text)
+                theme.value(&printable(text))
             );
         } else {
             let _ = writeln!(
@@ -100,7 +131,7 @@ fn render(report: &Report, theme: Theme) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{render, resolve_query};
+    use super::{narration_line, render, resolve_query};
     use crate::search::{Bucket, Hit, Report};
     use crate::theme::Theme;
     use crate::workspace::{BootstrapPolicy, Invocation, bootstrap_policy, invocation_for};
@@ -147,10 +178,49 @@ mod tests {
         assert_eq!(args.limit, 5);
         assert!(args.json);
         assert_eq!(invocation_for(&cli), Invocation::Search);
+    }
+
+    #[test]
+    fn search_runs_against_a_ready_workspace() {
         assert_eq!(
             bootstrap_policy(Invocation::Search),
             BootstrapPolicy::ReadyWorkspace
         );
+    }
+
+    #[test]
+    fn narration_names_every_bucket_and_the_root_by_default() {
+        assert_eq!(
+            narration_line(&[], std::path::Path::new("/brain"), Theme::dark(false)),
+            "Searching projects, areas, resources, capture, scratch, archive under /brain."
+        );
+    }
+
+    #[test]
+    fn narration_names_only_the_selected_buckets() {
+        assert_eq!(
+            narration_line(
+                &[Bucket::Areas, Bucket::Archive],
+                std::path::Path::new("/brain"),
+                Theme::dark(false)
+            ),
+            "Searching areas, archive under /brain."
+        );
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let mut hit = line_hit();
+        hit.text = Some("evil\u{1b}[2Jtext\u{7}\tend".to_owned());
+        let out = render(&report(1, vec![hit]), Theme::dark(false));
+        assert!(!out.contains('\u{1b}') && !out.contains('\u{7}'), "{out:?}");
+        assert!(out.contains("evil[2Jtext"), "{out:?}");
+    }
+
+    #[test]
+    fn one_hit_is_singular() {
+        let out = render(&report(1, vec![line_hit()]), Theme::dark(false));
+        assert!(out.starts_with("1 hit for \"oil change\"\n"), "{out}");
     }
 
     #[test]
@@ -207,7 +277,7 @@ mod tests {
         assert_eq!(
             render(&report(2, vec![line_hit(), path_hit()]), Theme::dark(false)),
             concat!(
-                "2 hit(s) for \"oil change\"\n",
+                "2 hits for \"oil change\"\n",
                 "areas\n",
                 "  areas/home/car-maintenance.md:4  | 2026-09-14 | Oil change |\n",
                 "resources\n",
@@ -219,7 +289,7 @@ mod tests {
     #[test]
     fn a_truncated_report_says_how_many_were_left_out() {
         let out = render(&report(3, vec![line_hit()]), Theme::dark(false));
-        assert!(out.starts_with("3 hit(s) for \"oil change\"\n"), "{out}");
+        assert!(out.starts_with("3 hits for \"oil change\"\n"), "{out}");
         assert!(out.contains("showing 1 of 3"), "{out}");
     }
 
