@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 use chrono::NaiveDate;
 use serde::Serialize;
 
+use super::files::{InboxCounts, NoteCounts};
+use crate::project::scan::{ProjectRecord, StatusCounts};
 use crate::tasks::selector;
 use crate::tasks::task::Task;
 use crate::tasks::view::{View, view_filter};
@@ -90,11 +92,52 @@ pub fn habit_counts(habits: &[Task], today: NaiveDate) -> HabitCounts {
     }
 }
 
+/// The whole `brain stats` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Snapshot {
+    pub workspace: String,
+    /// Today's local date, `YYYY-MM-DD`.
+    pub date: String,
+    pub tasks: TaskCounts,
+    pub habits: HabitCounts,
+    /// Active projects only.
+    pub projects: StatusCounts,
+    pub notes: NoteCounts,
+    pub inbox: InboxCounts,
+}
+
+/// Everything the snapshot is assembled from, already loaded.
+#[derive(Debug, Clone, Copy)]
+pub struct Sources<'a> {
+    pub workspace: &'a str,
+    pub today: NaiveDate,
+    pub tasks: &'a [Task],
+    pub habits: &'a [Task],
+    pub projects: &'a [ProjectRecord],
+    pub notes: NoteCounts,
+    pub inbox: InboxCounts,
+}
+
+#[must_use]
+pub fn assemble(sources: &Sources<'_>) -> Snapshot {
+    Snapshot {
+        workspace: sources.workspace.to_owned(),
+        date: sources.today.to_string(),
+        tasks: task_counts(sources.tasks, sources.today),
+        habits: habit_counts(sources.habits, sources.today),
+        projects: StatusCounts::of(sources.projects),
+        notes: sources.notes,
+        inbox: sources.inbox,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
 
-    use super::{HabitCounts, TaskCounts, habit_counts, task_counts};
+    use super::{HabitCounts, Sources, TaskCounts, assemble, habit_counts, task_counts};
+    use crate::project::scan::ProjectRecord;
+    use crate::stats::{InboxCounts, NoteCounts};
     use crate::tasks::task::{Task, test_task};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -173,5 +216,54 @@ mod tests {
     fn an_empty_workspace_counts_zero() {
         assert_eq!(task_counts(&[], today()), TaskCounts::default());
         assert_eq!(habit_counts(&[], today()), HabitCounts::default());
+    }
+
+    #[test]
+    fn the_json_shape_is_the_contract() {
+        let project = |status: &str| ProjectRecord {
+            slug: format!("home__{status}"),
+            title: "A project".to_owned(),
+            status: status.to_owned(),
+            priority: "p2".to_owned(),
+            due: "none".to_owned(),
+            archived: false,
+        };
+        let tasks = [task("T1", "not_started", &["finance"], Some(today()))];
+        let projects = [
+            project("in-progress"),
+            project("not-started"),
+            project("done"),
+        ];
+
+        let snapshot = assemble(&Sources {
+            workspace: "scratch",
+            today: today(),
+            tasks: &tasks,
+            habits: &[],
+            projects: &projects,
+            notes: NoteCounts {
+                projects: 3,
+                areas: 2,
+                resources: 2,
+                archive: 0,
+                capture: 0,
+            },
+            inbox: InboxCounts {
+                capture_items: 0,
+                scratch_lines: 2,
+            },
+        });
+
+        assert_eq!(
+            serde_json::to_string(&snapshot).expect("serialize"),
+            concat!(
+                r#"{"workspace":"scratch","date":"2026-12-06","#,
+                r#""tasks":{"open":1,"due_today":1,"overdue":0,"mit":0,"waiting":0,"backlog":0,"types":["finance"]},"#,
+                r#""habits":{"due_today":0,"done_today":0},"#,
+                r#""projects":{"open":2,"by_status":{"done":1,"in-progress":1,"not-started":1}},"#,
+                r#""notes":{"projects":3,"areas":2,"resources":2,"archive":0,"capture":0},"#,
+                r#""inbox":{"capture_items":0,"scratch_lines":2}}"#
+            )
+        );
     }
 }
