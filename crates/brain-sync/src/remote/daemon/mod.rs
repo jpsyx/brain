@@ -29,13 +29,17 @@ use serde_json::{Value, json};
 
 use crate::layout;
 use crate::remote::{JobId, JobState, PutMode, Remote, RemoteCounts, RemoteEntry, RemoteError};
-use socket::{prepare_socket_dir, socket_path};
-use spawn::command;
+use socket::{prepare_socket_dir, quit_late_daemon, socket_path};
+use spawn::{NotReady, command};
 
 /// How long a daemon may take to exit after `core/quit` (rclone waits
 /// 1.5 s): `drop` then kills its child, `start` stops waiting for a stale one.
 const QUIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
+/// How long `start` waits for the first successful `rc/noop`.
+const READY: Duration = Duration::from_secs(10);
+/// How many daemons `start` spawns before giving up on one that exits.
+const START_ATTEMPTS: u32 = 3;
 
 /// What the daemon needs to start.
 #[derive(Clone, Debug)]
@@ -94,17 +98,39 @@ impl RcloneDaemon {
             .map_err(|e| io_error("read the state directory", e))?
             .uid();
         let socket = socket_path(&std::env::temp_dir(), &state_dir);
-        prepare_socket_dir(&socket, owner)?;
-        let child = command(&spec, &socket, &state_dir)
+        let mut attempt = 1;
+        loop {
+            prepare_socket_dir(&socket, owner)?;
+            let mut daemon = Self::spawn(&spec, socket.clone(), state_dir.clone())?;
+            match daemon.wait_ready() {
+                Ok(()) => {
+                    daemon.fs = spec.fs;
+                    daemon.legacy_fs = spec.legacy_fs;
+                    return Ok(daemon);
+                }
+                // A crashed owner's daemon that was still starting can bind
+                // the socket after `prepare_socket_dir` looked, so ours cannot.
+                // Quit that one before ours is dropped and unlinks its socket.
+                Err(NotReady::Displaced(_)) if attempt < START_ATTEMPTS => {
+                    quit_late_daemon(&socket);
+                    attempt += 1;
+                }
+                Err(not_ready) => return Err(not_ready.into_error()),
+            }
+        }
+    }
+
+    fn spawn(spec: &DaemonSpec, socket: PathBuf, state_dir: PathBuf) -> Result<Self, RemoteError> {
+        let child = command(spec, &socket, &state_dir)
             .spawn()
             .map_err(|error| {
                 RemoteError::Unavailable(format!("start {}: {error}", spec.rclone.display()))
             })?;
-        let mut daemon = Self {
+        Ok(Self {
             child,
             socket,
-            fs: spec.fs,
-            legacy_fs: spec.legacy_fs,
+            fs: String::new(),
+            legacy_fs: None,
             state_dir,
             lists: AtomicU64::new(0),
             remote_calls: AtomicU64::new(0),
@@ -112,9 +138,7 @@ impl RcloneDaemon {
             hashless: OnceLock::new(),
             verifier: verify::Verifier::default(),
             listings: names::Listings::default(),
-        };
-        daemon.wait_ready()?;
-        Ok(daemon)
+        })
     }
 
     /// One rc call with a JSON body, for tests and diagnostics.

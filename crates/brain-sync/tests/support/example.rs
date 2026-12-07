@@ -35,32 +35,43 @@ pub fn binary() -> &'static Path {
     BUILT.get_or_init(build)
 }
 
+// Cargo reports where it put the example, because the test binary's own
+// location no longer implies it: newer cargo keeps test binaries under a
+// separate build directory instead of `<target>/<profile>/deps`.
 fn build() -> PathBuf {
-    let exe = std::env::current_exe().expect("the test binary's path");
-    // <target>/<profile>/deps/<test binary>
-    let profile = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("the test binary sits in <target>/<profile>/deps");
-    let target = profile.parent().expect("a target directory");
     let mut command = Command::new(env!("CARGO"));
     command
         .args([
             "build",
             "--quiet",
+            "--message-format=json",
             "-p",
             "brain-sync",
             "--example",
             "engine",
         ])
-        .env("CARGO_TARGET_DIR", target)
+        .stderr(Stdio::inherit())
         .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile.file_name().is_some_and(|name| name == "release") {
+    if !cfg!(debug_assertions) {
         command.arg("--release");
     }
-    let status = command.status().expect("run cargo build");
-    assert!(status.success(), "building the engine example failed");
-    profile.join("examples").join("engine")
+    let output = command.output().expect("run cargo build");
+    assert!(
+        output.status.success(),
+        "building the engine example failed"
+    );
+    example_executable(&String::from_utf8_lossy(&output.stdout))
+        .expect("cargo reports the engine example's executable")
+}
+
+/// The `executable` cargo's JSON messages give for the `engine` example.
+fn example_executable(messages: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter(|message| message["target"]["name"] == "engine")
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
 }
 
 /// The example's command line for `space` on the local remote `remote`,
@@ -120,10 +131,11 @@ pub fn once(space: &Space, remote: &Path, home: &Path) -> Output {
         .expect("run the engine example");
     assert!(
         output.status.success(),
-        "the engine example failed: {}\nstdout:\n{}\nstderr:\n{}",
+        "the engine example failed: {}\nstdout:\n{}\nstderr:\n{}\nrcd.log:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&output.stderr),
+        fs::read_to_string(space.state.join("rcd.log")).unwrap_or_default()
     );
     output
 }
