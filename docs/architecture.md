@@ -1698,7 +1698,9 @@ legacy identity), `schema` (a coordinator-only, backup-owning task-schema
 migration helper split into canonical columns, path validation, pure transformation, and durable
 transaction/recovery modules), `task` (CSV model, legacy-compatible load, and pure
 assignment defaults/membership/UI visibility), `view` (sub-views +
-`build_view`), `selector` (date parsing), `render` (task-card lines, chrome,
+`build_view`), `selector` (the view selector's date tokens), `due_phrase` (the one due-date
+grammar `tasks add`, `set`, and `defer` share with the selector's weekday
+names), `render` (task-card lines, chrome,
 markdown), `shortcuts` (the help/footer catalogue), `complete` (native
 task/habit completion), `chunk_family` (shared parsed session families, scoped
 ambiguity validation, and gap-aware unfinished-successor selection), `agenda` (the section-preserving agenda-markdown sync

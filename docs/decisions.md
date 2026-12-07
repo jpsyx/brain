@@ -7299,3 +7299,18 @@ pinned workspace kept the new engine's runner alive beside legacy syncs.
 | While draining, a receiver message starts on local state and an answer starts no push | Both would otherwise start legacy work beside the stopping runner. The drain's first pull is a bisync, so the answer's files still go up. |
 | Every move away from an engine drains, both ways, which departs from spec 3.2's table: Legacy to Engine waits for no live legacy sync before `StartEngine`; Legacy to Off and Engine to Off drain too; a drain moving back to its outgoing engine waits like any other target. `RouteReceiverToEngine` is gone: leaving Legacy releases the receiver wait, and every `StartEngine` drops a legacy gate (M7.6 review I2, M1, M2, M3) | `StopLegacy` only drops the watcher and puller; a detached legacy pull or push they started keeps running, and the runner does not take the legacy sync lock, so starting it at once would sync the tree beside that bisync. Draining to `Off` keeps a quick second change (Off, then the other engine) from starting beside the one still stopping. A move back to the engine during its drain cannot cancel the `Stop` already enqueued: taking the lease at once would leave it with no runner once the old one exits, so the lease and the `Discover` wait for that runner to go, and the `Discover` then starts a fresh one. The legacy check reads `current.json` with a live owner, read-only; a legacy sync spawned less than one poll before the change that has not yet recorded itself is the one residual window, and the change itself lands at least one poll after the services stop. |
 | The legacy watcher is built on a helper thread and installed by a later tick | On macOS the watcher is a `PollWatcher`, whose first `watch` stats every file under the root. Built in the tick, a mid-session legacy start would freeze the shell for that scan (M7.6 review I1). The channel that hands it back also stops it: a stop before it is ready drops the receiver, so the late watcher is dropped. |
+
+## One due-date grammar, and `+Nd` stays defer's own
+
+`tasks add --due` stored whatever it was given, `tasks set --due` took four
+spellings, `tasks defer` took two, and the view selector took weekday names. A
+small model writing `--due tomorrow` put the word `tomorrow` in `due_date`,
+which every view reads as no date.
+
+| Choice | Why |
+| --- | --- |
+| One pure `resolve_due_phrase` owns every spelling, and `add` refuses what it cannot read | Code decides dates, never the model and never a guess. A refusal that lists the accepted forms turns a bad call into one corrected retry instead of a row no view shows. |
+| The forms are ISO dates, `today`, `tomorrow`, weekday names, `next <weekday>`, and `in N days` or `in N weeks` | They cover the phrases recorded requests use, and each has exactly one reading. Phrases such as "next week" or "end of month" have more than one, so they are refused rather than guessed. |
+| A bare weekday includes today; `next <weekday>` excludes it | It is the selector's existing rule, and keeping it means `brain tasks friday` and `--due friday` agree. |
+| `+Nd` is not part of the shared grammar | In `defer` it counts from the task's current due date. Shared, it would count from today somewhere else, and one spelling would mean two days. |
+| The JSON of `add` and `set` echoes the resolved `due` | A caller can show the weekday a phrase landed on, so a wrong date is visible in the answer rather than discovered later. |

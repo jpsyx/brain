@@ -439,11 +439,11 @@ management and reporting commands stay outside the persistent shell.
 | `brain tasks --no-tui …` | Print the resolved task list as plain text (no TUI). |
 | `brain tasks complete <id>` | Mark a task or habit complete natively, no TUI. Also re-syncs the day's agenda markdown the completion just invalidated (see [Keeping the day's agenda in sync](#keeping-the-days-agenda-in-sync)). |
 | `brain tasks sync-agenda [<id>] [--action done\|defer\|touch] [--date YYYY-MM-DD]` | Re-sync the day's agenda after any task/habit mutation, without mutating anything itself. This is the one implementation of that sync; native completion runs the same code in-process and the bundled `/todo` mutator scripts shell out to it. Omitting the id refreshes only the CSV-derived snapshot sections; `--action` defaults to `touch`, which never edits the plan. |
-| `brain tasks add --name <name> --type <type> --priority <p0..p4> [OPTIONS]` | Create a task or habit through native Brain logic, preserving assignment, project/Linear metadata, chunking, validation, and CSV behavior. `--habit` (with `--interval`/`--unit`) creates a recurring habit and accepts `--ideal-time "6:45 AM"` to place it in the habits views' Morning/Afternoon/Evening grouping; `--ideal-time` is rejected for a plain task. Use `--json` for automation; plain output prints each created ID. |
-| `brain tasks set <id> [--name\|--due\|--priority\|--status\|--notes\|--project\|--linear-issue\|--duration\|--ideal-time]` | Edit fields on one existing task or habit by absolute value (aliases: `edit`, `update`). Accepts `t123`/`H43`/a unique fuzzy name; `--due` takes `YYYY-MM-DD`, `today`, `tomorrow`, or empty to clear. Deliberately never touches `defer_count` — this is the surface an external tracker mirrors onto, and someone else's reschedule is not the user's slip. A habit row requires `--habit`. Reports each `before → after`; `--json` for automation, and a no-op edit writes nothing. Omitting every field drops a human into an interactive field picker. |
+| `brain tasks add --name <name> --type <type> --priority <p0..p4> [OPTIONS]` | Create a task or habit through native Brain logic, preserving assignment, project/Linear metadata, chunking, validation, and CSV behavior. `--habit` (with `--interval`/`--unit`) creates a recurring habit and accepts `--ideal-time "6:45 AM"` to place it in the habits views' Morning/Afternoon/Evening grouping; `--ideal-time` is rejected for a plain task. `--due` takes any [due-date phrase](#due-date-phrases) and stores the resolved `YYYY-MM-DD`; a phrase Brain cannot read is refused before anything is written. Use `--json` for automation (each created row carries its resolved `due`, or `null`); plain output prints each created ID. |
+| `brain tasks set <id> [--name\|--due\|--priority\|--status\|--notes\|--project\|--linear-issue\|--duration\|--ideal-time]` | Edit fields on one existing task or habit by absolute value (aliases: `edit`, `update`). Accepts `t123`/`H43`/a unique fuzzy name; `--due` takes any [due-date phrase](#due-date-phrases), or empty to clear. Deliberately never touches `defer_count` — this is the surface an external tracker mirrors onto, and someone else's reschedule is not the user's slip. A habit row requires `--habit`. Reports each `before → after`; `--json` for automation (it adds a top-level `due`, the row's date after the edit or `null`), and a no-op edit writes nothing. Omitting every field drops a human into an interactive field picker. |
 | `brain tasks all --no-tui --linear-issue <ID>` | Find the local task mirroring an issue-tracker identifier (case-insensitive exact match on `linear_issue`). `--linear-issue` is a global filter, so it composes with any view and with `--include-done` / `--include-deferred` to reach closed or parked mirrors. |
 | `brain tasks remove <target>... [--habit] [--dependents reject\|unlink\|rewire] [--linked-issue configured\|keep\|cancel] [--dry-run] [--yes] [--expect-plan HASH] [--json]` | Preview or remove an explicit batch (aliases: `rm`, `drop`). Defaults reject surviving dependents and use configured linked-issue policy. Habits require `--habit`; managed triage remains protected. |
-| `brain tasks defer <id> <+Nd\|YYYY-MM-DD> [--no-count]` | Push a task out, with the defer penalty: `defer_count` climbs, the `mit` tag is shed, and a `p0` drops to `p1`. A task that is `waiting` or `blocked_by` another defers for free, as does `--no-count`. Later chunks of a chunked task cascade forward only when they would otherwise land before it, and never inherit the penalty. |
+| `brain tasks defer <id> <+Nd\|phrase> [--no-count]` | Push a task out, with the defer penalty: `defer_count` climbs, the `mit` tag is shed, and a `p0` drops to `p1`. A task that is `waiting` or `blocked_by` another defers for free, as does `--no-count`. `+Nd` counts from the task's current due date (or today when it has none); any other target is a [due-date phrase](#due-date-phrases). Later chunks of a chunked task cascade forward only when they would otherwise land before it, and never inherit the penalty. |
 | `brain tasks touch <id>` | Bump `last_touched` to today and change nothing else — the chronic-ignore "yes, I still care" acknowledgement. |
 | `brain tasks assign <id> <user>` | Hand a task or habit to another portable workspace member. The user ID must name a real member. |
 | `brain tasks lint [--fix]` | Check the task automation rules over both CSVs and the task ↔ project links; `--fix` applies what can be applied mechanically. What the check reports is exactly what the fix would do. Exits non-zero when a check finds issues. |
@@ -523,6 +523,27 @@ so they cannot accidentally export the new CLI invocation's own log.
 The log includes command dispatch, normalized
 arguments, task CSV paths and mutation results, sync/rclone phases, server
 lifecycle decisions, doctor probes, and skill install counts.
+
+### Due-date phrases
+
+`brain tasks add --due`, `brain tasks set --due`, and `brain tasks defer` read
+one grammar, resolved against today's local date:
+
+| Phrase | Means |
+| --- | --- |
+| `YYYY-MM-DD` | That date |
+| `today`, `tomorrow` | Today, and today plus one day |
+| a weekday (`friday`, `fri`) | The next such day, today included |
+| `next <weekday>` | The next such day, today excluded |
+| `in N days`, `in N weeks` | Today plus N days or weeks (`in 1 day` and `in 1 week` work too) |
+| empty | No due date on `add`; clears the date on `set` |
+
+Case and surrounding spaces do not matter. Anything else is refused with the
+list above, so a word such as `someday` never lands in `due_date`; the CSV
+always stores the resolved `YYYY-MM-DD`. `defer` also takes `+Nd`, which counts
+N days from the task's current due date (or today when it has none). `+Nd` is
+not part of the shared grammar, so it never means two things. The tasks view
+selector (`brain tasks friday`) reads weekday names with the same rule.
 
 ### `brain config`
 
