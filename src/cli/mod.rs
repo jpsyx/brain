@@ -10,6 +10,7 @@ mod global;
 mod internal;
 mod logs;
 mod project;
+mod search;
 mod server;
 mod share;
 mod stats;
@@ -24,6 +25,7 @@ pub use global::{AgentSelectionError, Cli};
 pub use internal::{InternalMigrationArgs, RefreshPhase, RefreshWorkspaceSkillsArgs};
 pub use logs::LogsArgs;
 pub use project::*;
+pub use search::NotesSearchArgs;
 pub use server::*;
 pub use share::ShareArgs;
 pub use stats::StatsArgs;
@@ -139,6 +141,11 @@ pub enum Cmd {
     /// which namespace, which outcome, whether it is really done — stays with
     /// you; the record-keeping does not.
     Project(ProjectArgs),
+
+    /// Find notes by content and by path, without the TUI. Every word must
+    /// appear on one line of a note, or all of them in its path. Not the
+    /// brain search view, which fuzzy-matches names inside the TUI.
+    Search(NotesSearchArgs),
 
     /// One cheap, read-only snapshot of the selected workspace: task, habit,
     /// project, note, and in-basket counts, plus the task categories in use.

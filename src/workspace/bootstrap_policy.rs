@@ -39,6 +39,7 @@ pub enum Invocation {
     Clean,
     Share,
     Project,
+    Search,
     Stats,
     Reindex,
     Tasks,
@@ -102,6 +103,7 @@ pub(super) const fn registry_only_prompt_order(
         | Invocation::Clean
         | Invocation::Share
         | Invocation::Project
+        | Invocation::Search
         | Invocation::Stats
         | Invocation::Reindex
         | Invocation::Tasks
@@ -152,6 +154,7 @@ pub const fn bootstrap_policy(invocation: Invocation) -> BootstrapPolicy {
         | Invocation::Clean
         | Invocation::Share
         | Invocation::Project
+        | Invocation::Search
         | Invocation::Stats
         | Invocation::Reindex
         | Invocation::Tasks
@@ -225,6 +228,7 @@ pub fn invocation_for(cli: &crate::cli::Cli) -> Invocation {
         Some(Cmd::Clean(_)) => Invocation::Clean,
         Some(Cmd::Share(_)) => Invocation::Share,
         Some(Cmd::Project(_)) => Invocation::Project,
+        Some(Cmd::Search(_)) => Invocation::Search,
         Some(Cmd::Stats(_)) => Invocation::Stats,
         Some(Cmd::Reindex(_)) => Invocation::Reindex,
         Some(Cmd::Tasks(args)) => {

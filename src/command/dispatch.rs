@@ -160,6 +160,10 @@ pub fn run(
         crate::logging::log("dispatch project");
         return super::project::run(args, context);
     }
+    if let Some(Cmd::Search(args)) = &cli.command {
+        crate::logging::log("dispatch search");
+        return super::search::run(args, context);
+    }
     if let Some(Cmd::Stats(args)) = &cli.command {
         crate::logging::log("dispatch stats");
         return super::stats::run(args, context);
@@ -245,6 +249,7 @@ pub fn run(
             | Cmd::Share(_)
             | Cmd::Clean(_)
             | Cmd::Project(_)
+            | Cmd::Search(_)
             | Cmd::Stats(_)
             | Cmd::Check
             | Cmd::Killall

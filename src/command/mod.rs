@@ -7,6 +7,7 @@ pub mod dispatch;
 pub mod logs;
 pub mod project;
 pub mod reindex;
+pub mod search;
 pub mod server;
 pub mod share;
 pub mod stats;
