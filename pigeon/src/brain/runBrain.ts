@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 
 /** What one `brain` invocation produced. */
 export type BrainResult = { stdout: string; stderr: string; code: number };
@@ -9,38 +9,79 @@ export type BrainRunner = (args: readonly string[]) => Promise<BrainResult>;
 /** More output than this means the arguments were wrong, not that there is data. */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
+/** A brain command that has not finished by now is waiting on something it will never get. */
+const DEFAULT_TIMEOUT_MS = 30_000;
+
 /**
  * Builds a runner bound to one directory, normally the workspace root, so
- * brain selects that workspace.
+ * brain selects that workspace. Each run gets a closed stdin and is killed
+ * after `timeoutMs`, so a command that prompts or opens a TUI cannot hang it.
  *
- * @param options The directory to run in, and the command when it is not `brain` on the PATH.
+ * @param options The directory to run in, the command when it is not `brain` on the PATH, and the limits.
  * @returns The runner.
  */
 export function createBrainRunner(options: {
   cwd: string;
   command?: string;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
 }): BrainRunner {
-  const { cwd, command = "brain" } = options;
+  const {
+    cwd,
+    command = "brain",
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    maxOutputBytes = MAX_OUTPUT_BYTES,
+  } = options;
   return (args) => {
     return new Promise((resolve) => {
-      execFile(
+      const child = execFile(
         command,
         [...args],
         {
           cwd,
           env: { ...process.env, NO_COLOR: "1" },
-          maxBuffer: MAX_OUTPUT_BYTES,
+          maxBuffer: maxOutputBytes,
+          timeout: timeoutMs,
+          killSignal: "SIGKILL",
         },
         (error, stdout, stderr) => {
-          const code =
-            error === null ? 0 : typeof error.code === "number" ? error.code : 1;
-          const errorText =
-            stderr.trim() === "" && error !== null ? error.message : stderr.trim();
-          resolve({ stdout: stdout.trim(), stderr: errorText, code });
+          const errorText = stderr.trimEnd();
+          if (error === null) {
+            resolve({ stdout: stdout.trim(), stderr: errorText, code: 0 });
+            return;
+          }
+          const code = typeof error.code === "number" ? error.code : 1;
+          resolve({
+            stdout: stdout.trim(),
+            stderr: errorText === "" ? explain(error, timeoutMs, maxOutputBytes) : errorText,
+            code,
+          });
         },
       );
+      child.stdin?.end();
     });
   };
+}
+
+/** Says why a run failed when brain itself said nothing. */
+function explain(
+  error: Readonly<ExecFileException>,
+  timeoutMs: number,
+  maxOutputBytes: number,
+): string {
+  if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    return `brain printed more than ${maxOutputBytes} bytes`;
+  }
+  if (error.killed === true && error.signal === "SIGKILL") {
+    return `brain timed out after ${timeoutMs}ms`;
+  }
+  if (typeof error.signal === "string") {
+    return `brain was killed by ${error.signal}`;
+  }
+  if (typeof error.code === "number") {
+    return `brain exited with code ${error.code}`;
+  }
+  return error.message;
 }
 
 /**

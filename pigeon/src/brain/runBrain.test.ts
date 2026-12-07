@@ -29,6 +29,47 @@ describe("createBrainRunner", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("ENOENT");
   });
+
+  it("kills a child that outlives the timeout and says so", async () => {
+    const run = createBrainRunner({
+      cwd: process.cwd(),
+      command: process.execPath,
+      timeoutMs: 300,
+    });
+    const result = await run(["-e", "setInterval(() => {}, 1000)"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe("brain timed out after 300ms");
+  });
+
+  it("gives the child a closed stdin so it cannot wait for input", async () => {
+    const result = await node()([
+      "-e",
+      "process.stdin.on('end', () => process.stdout.write('eof')); process.stdin.resume()",
+    ]);
+    expect(result).toEqual({ stdout: "eof", stderr: "", code: 0 });
+  });
+
+  it("reports output over the buffer limit as a failure with a plain exit code", async () => {
+    const run = createBrainRunner({
+      cwd: process.cwd(),
+      command: process.execPath,
+      maxOutputBytes: 100,
+    });
+    const result = await run(["-e", "process.stdout.write('x'.repeat(10000))"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("more than 100 bytes");
+  });
+
+  it("names the signal when the child is killed by one", async () => {
+    const result = await node()(["-e", "process.kill(process.pid, 'SIGTERM')"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe("brain was killed by SIGTERM");
+  });
+
+  it("reports a bare exit code instead of the failed argv", async () => {
+    const result = await node()(["-e", "process.exit(4)"]);
+    expect(result).toEqual({ stdout: "", stderr: "brain exited with code 4", code: 4 });
+  });
 });
 
 describe("describeFailure", () => {
