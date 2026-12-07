@@ -23,7 +23,7 @@ built when, read the
 | --- | --- |
 | The `pigeon` command | `pigeon/src/main.ts` (calls `runBird` from `@avandar/aiviary-core`) |
 | Look: picture, block-letter name, palette, working message | `pigeon/src/brand.ts` (the picture is a rock pigeon in quadrant block characters, two-toned with an `artHighlight` mask: the accent for the iridescent head, neck, wingtips, and tail band, the theme's text color for the pale gray body) |
-| Instructions, appended to pi's system prompt | `pigeon/SYSTEM.md` |
+| Identity and rules, replacing pi's own preamble | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` |
 | Home: settings, sessions, logins, theme | `~/.pigeon/agent` (override with `PIGEON_HOME`) |
 
 Pigeon is an independent agent. It shares code with the other aiviary birds
