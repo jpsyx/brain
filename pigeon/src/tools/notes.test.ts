@@ -197,6 +197,14 @@ describe("appendNote safety", () => {
     expect(readFileSync(join(outside, "n.md"), "utf8")).toBe("keep\n");
   });
 
+  it("refuses a symlinked parent that points at a hidden folder inside the workspace", async () => {
+    mkdirSync(join(root, ".private"));
+    writeFileSync(join(root, ".private/n.md"), "keep\n");
+    symlinkSync(join(root, ".private"), join(root, "areas/pv"));
+    await expect(appendNote({ root, path: "areas/pv/n.md", text: "x" })).rejects.toThrow("hidden");
+    expect(readFileSync(join(root, ".private/n.md"), "utf8")).toBe("keep\n");
+  });
+
   it("still allows a symlink that stays inside and is an ordinary note", async () => {
     writeFileSync(join(root, "areas/real.md"), "a\n");
     symlinkSync(join(root, "areas/real.md"), join(root, "areas/alias.md"));

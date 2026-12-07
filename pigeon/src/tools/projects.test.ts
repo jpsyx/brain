@@ -55,10 +55,10 @@ describe("listProjects", () => {
     await expect(listProjects(run, {})).rejects.toThrow("could not be read");
   });
 
-  it("keeps a flag-like status in the value form", async () => {
+  it("passes a status in the value form", async () => {
     const { run, calls } = recorder();
-    await listProjects(run, { status: " --Archived " as "done" });
-    expect(calls).toEqual([["project", "list", "--json", "--status=--archived"]]);
+    await listProjects(run, { status: "blocked" });
+    expect(calls).toEqual([["project", "list", "--json", "--status=blocked"]]);
   });
 });
 

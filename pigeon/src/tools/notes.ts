@@ -93,6 +93,12 @@ function isInside(relativePath: string): boolean {
   return normal !== "" && normal !== ".." && !normal.startsWith("../") && !isAbsolute(normal);
 }
 
+function hasHiddenSegment(relativePath: string): boolean {
+  return relativePath.split(sep).join("/").split("/").some((segment) => {
+    return segment.startsWith(".") && segment !== "." && !segment.startsWith("..");
+  });
+}
+
 function describeOpenFailure(error: unknown, relativePath: string): Error {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   switch (code) {
@@ -137,13 +143,11 @@ export async function appendNote(options: {
   if (protection !== undefined) {
     throw new Error(protection);
   }
-  const segments = note.relative.split("/");
-  if (segments.some((segment) => {
-    return segment.startsWith(".") && segment !== "." && !segment.startsWith("..");
-  })) {
-    throw new Error(
-      `${note.relative} is inside a hidden folder or is a hidden file. ${TOOL_NAMES.noteAppend} only edits ordinary notes.`,
-    );
+  const hidden = new Error(
+    `${note.relative} is inside a hidden folder or is a hidden file. ${TOOL_NAMES.noteAppend} only edits ordinary notes.`,
+  );
+  if (hasHiddenSegment(note.relative)) {
+    throw hidden;
   }
   if (!NOTE_EXTENSIONS.includes(extname(note.relative).toLowerCase())) {
     throw new Error(`Only .md and .txt notes can be appended to, not ${note.relative}.`);
@@ -165,6 +169,9 @@ export async function appendNote(options: {
   const realRelative = relative(realRoot, realTarget);
   if (!isInside(realRelative)) {
     throw outside;
+  }
+  if (hasHiddenSegment(realRelative)) {
+    throw hidden;
   }
   const realProtection = findProtection({ root: realRoot, path: realTarget });
   if (realProtection !== undefined) {
