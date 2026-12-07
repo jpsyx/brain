@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createBrainRunner, describeFailure } from "./runBrain.ts";
+import { createBrainRunner, describeFailure, reportText } from "./runBrain.ts";
 
 /** Node stands in for brain: these tests are about capturing a child process. */
 const node = (): ReturnType<typeof createBrainRunner> => {
@@ -79,5 +79,30 @@ describe("describeFailure", () => {
     expect(describeFailure({ stdout: "", stderr: "", code: 2 })).toBe(
       "brain exited with code 2",
     );
+  });
+});
+
+describe("reportText", () => {
+  it("uses stdout when brain printed there", () => {
+    expect(reportText({ stdout: "out", stderr: "err", code: 0 })).toBe("out");
+  });
+
+  it("falls back to stderr, where brain writes its mutation reports", () => {
+    expect(reportText({ stdout: "", stderr: "done: T1  Call the dentist", code: 0 })).toBe(
+      "done: T1  Call the dentist",
+    );
+  });
+
+  it("drops the persona reminder brain prints before every command", () => {
+    const stderr =
+      "test-user has no persona yet. run `brain persona set role=<ROLE>`\n\ndone: T1  Call the dentist\n";
+    expect(reportText({ stdout: "", stderr, code: 0 })).toBe("done: T1  Call the dentist");
+    expect(describeFailure({ stdout: "", stderr: `${stderr}no task matched 'T9'`, code: 1 })).toBe(
+      "done: T1  Call the dentist\nno task matched 'T9'",
+    );
+  });
+
+  it("is empty when brain printed nothing", () => {
+    expect(reportText({ stdout: "", stderr: "", code: 0 })).toBe("");
   });
 });

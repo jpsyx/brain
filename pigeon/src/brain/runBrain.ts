@@ -84,6 +84,33 @@ function explain(
   return error.message;
 }
 
+/** brain's reminder that the local user has no persona; it prints one before every command. */
+const PERSONA_REMINDER = /\bhas no persona yet\b/;
+
+function _cleanLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => {
+      return line.trim() !== "" && !PERSONA_REMINDER.test(line);
+    })
+    .join("\n")
+    .trim();
+}
+
+/**
+ * brain's own report of what a command did. Listings go to stdout, but the
+ * mutation commands (`defer`, `complete`) print their report to stderr, so
+ * this takes stdout when it has text and stderr otherwise, without the
+ * persona reminder.
+ *
+ * @param result A finished run.
+ * @returns The report, or an empty string when brain printed nothing.
+ */
+export function reportText(result: Readonly<BrainResult>): string {
+  const out = result.stdout.trim();
+  return out !== "" ? out : _cleanLines(result.stderr);
+}
+
 /**
  * The text to hand the model when brain failed: what brain said, or its exit code.
  *
@@ -91,8 +118,9 @@ function explain(
  * @returns One message.
  */
 export function describeFailure(result: Readonly<BrainResult>): string {
-  if (result.stderr !== "") {
-    return result.stderr;
+  const err = _cleanLines(result.stderr);
+  if (err !== "") {
+    return err;
   }
   return result.stdout !== "" ? result.stdout : `brain exited with code ${result.code}`;
 }

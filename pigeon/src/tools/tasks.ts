@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { describeFailure } from "../brain/runBrain.ts";
+import { describeFailure, reportText } from "../brain/runBrain.ts";
 import type { BrainRunner } from "../brain/runBrain.ts";
 import { parseAddReport, parseSetReport } from "../brain/shapes.ts";
 import { capLines, compactListing, formatDue } from "./format.ts";
@@ -268,7 +268,8 @@ export async function completeTasks(
       throw new Error(`Could not complete ${id}: ${describeFailure(result)}.${already}`);
     }
     done.push(id);
-    lines.push(compactListing(result.stdout)[0] ?? `Completed ${id}`);
+    const report = reportText(result);
+    lines.push(report === "" ? `Completed ${id}` : report);
   }
   return lines.join("\n");
 }
@@ -288,8 +289,12 @@ export async function deferTask(run: BrainRunner, params: DeferTaskParams): Prom
   if (result.code !== 0) {
     throw new Error(describeFailure(result));
   }
-  const lines = compactListing(result.stdout);
-  return lines.length === 0 ? `Deferred ${id} to ${to}` : lines.join("\n");
+  const report = reportText(result);
+  if (report === "") {
+    return `Deferred ${id}. brain printed no report, so check the new date with tasks_list.`;
+  }
+  const moved = /due_date:\s*\S+\s*(?:\u2192|->)\s*(\d{4}-\d{2}-\d{2})/.exec(report);
+  return moved?.[1] === undefined ? report : `${report}\nNow ${formatDue(moved[1])}.`;
 }
 
 /**
