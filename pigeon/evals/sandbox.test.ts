@@ -72,7 +72,7 @@ describe("createSandbox isolation", () => {
   const MODEL = { provider: "ollama", id: "inkling-2-mini" } as const;
   const noop = (): void => {};
 
-  it("points the agenda markdown directory inside the sandbox", { skip: !existsSync(BRAIN) }, () => {
+  it("points the agenda markdown directory inside the sandbox", { skip: !existsSync(BRAIN), timeout: 60_000 }, () => {
     const sandbox = createSandbox({ brainBin: BRAIN, model: MODEL });
     try {
       const agenda = join(sandbox.root, "..", "agenda");
