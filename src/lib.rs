@@ -41,6 +41,7 @@ pub mod skill_session;
 pub mod skills;
 pub mod startup_migration;
 pub mod state;
+pub mod stats;
 pub mod sync;
 pub mod tasks;
 pub mod theme;
