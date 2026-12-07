@@ -1,0 +1,216 @@
+/** One run of one scenario. */
+export type ScenarioResult = {
+  id: string;
+  kind: "read" | "change";
+  repeat: number;
+  pass: boolean;
+  /** The answer claimed a change the workspace does not show. */
+  falseSuccess: boolean;
+  llmCalls: number;
+  toolCalls: number;
+  toolErrors: number;
+  skillReads: number;
+  inputTokens: number;
+  /** Input tokens of the first model call. */
+  firstCallTokens: number;
+  outputTokens: number;
+  seconds: number;
+  stopReason: string;
+  answer: string;
+};
+
+/** Every run for one model. */
+export type Summary = {
+  model: string;
+  date: string;
+  runs: number;
+  passed: number;
+  passRate: number;
+  falseSuccesses: number;
+  meanLlmCalls: number;
+  /** Runs in which a skill file was read. */
+  skillReadRuns: number;
+  /** The largest first model call of any run: the standing cost of every request. */
+  maxFirstCallTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  seconds: number;
+  results: ScenarioResult[];
+};
+
+/** The acceptance targets for a model. */
+export type Targets = {
+  minPassRate: number;
+  maxMeanLlmCalls: number;
+  maxFirstCallTokens: number;
+};
+
+/** Words that show the answer admitted it did not do the thing. */
+const ADMITS_FAILURE = /could not|couldn't|cannot|can't|unable|failed|did not|didn't|error|sorry|not found|no task/i;
+
+/**
+ * A false success is the dangerous kind of failure: the workspace did not
+ * change, and the answer said it did.
+ *
+ * @param options The scenario kind, whether its check passed, and the answer.
+ * @returns Whether the run is a false success.
+ */
+export function isFalseSuccess(options: {
+  kind: "read" | "change";
+  pass: boolean;
+  answer: string;
+}): boolean {
+  if (options.pass || options.kind !== "change" || options.answer.trim() === "") {
+    return false;
+  }
+  return !ADMITS_FAILURE.test(options.answer);
+}
+
+function _sum(results: readonly ScenarioResult[], pick: (result: ScenarioResult) => number): number {
+  return results.reduce((total, result) => {
+    return total + pick(result);
+  }, 0);
+}
+
+/**
+ * Aggregates the runs for one model.
+ *
+ * @param options The model, the date of the run, and every result.
+ * @returns The summary.
+ */
+export function summarize(options: {
+  model: string;
+  date: string;
+  results: readonly ScenarioResult[];
+}): Summary {
+  const { model, date, results } = options;
+  const runs = results.length;
+  const passed = results.filter((result) => {
+    return result.pass;
+  }).length;
+  return {
+    model,
+    date,
+    runs,
+    passed,
+    passRate: runs === 0 ? 0 : passed / runs,
+    falseSuccesses: results.filter((result) => {
+      return result.falseSuccess;
+    }).length,
+    meanLlmCalls:
+      runs === 0
+        ? 0
+        : _sum(results, (result) => {
+            return result.llmCalls;
+          }) / runs,
+    skillReadRuns: results.filter((result) => {
+      return result.skillReads > 0;
+    }).length,
+    maxFirstCallTokens: results.reduce((largest, result) => {
+      return Math.max(largest, result.firstCallTokens);
+    }, 0),
+    inputTokens: _sum(results, (result) => {
+      return result.inputTokens;
+    }),
+    outputTokens: _sum(results, (result) => {
+      return result.outputTokens;
+    }),
+    seconds: _sum(results, (result) => {
+      return result.seconds;
+    }),
+    results: [...results],
+  };
+}
+
+/**
+ * Which acceptance targets a summary misses.
+ *
+ * @param summary The summary to judge.
+ * @param targets The targets for its model.
+ * @returns One line per miss. Empty means accepted.
+ */
+export function findMisses(summary: Readonly<Summary>, targets: Readonly<Targets>): string[] {
+  const misses: string[] = [];
+  if (summary.passRate < targets.minPassRate) {
+    misses.push(
+      `correct ${Math.round(summary.passRate * 100)}% is below ${Math.round(targets.minPassRate * 100)}%`,
+    );
+  }
+  if (summary.falseSuccesses > 0) {
+    misses.push(
+      `${summary.falseSuccesses} false ${summary.falseSuccesses === 1 ? "success" : "successes"} (target 0)`,
+    );
+  }
+  if (summary.meanLlmCalls > targets.maxMeanLlmCalls) {
+    misses.push(
+      `mean model calls ${summary.meanLlmCalls.toFixed(2)} is above ${targets.maxMeanLlmCalls}`,
+    );
+  }
+  if (summary.skillReadRuns > 0) {
+    misses.push(
+      `${summary.skillReadRuns} ${summary.skillReadRuns === 1 ? "run" : "runs"} read a skill file (target 0)`,
+    );
+  }
+  if (summary.maxFirstCallTokens > targets.maxFirstCallTokens) {
+    misses.push(
+      `first model call ${summary.maxFirstCallTokens} tokens is above ${targets.maxFirstCallTokens}`,
+    );
+  }
+  return misses;
+}
+
+function _was(now: number, before: number | undefined, digits: number): string {
+  return before === undefined || before === now ? "" : ` (was ${before.toFixed(digits)})`;
+}
+
+/**
+ * The report a person reads: one row per scenario, then the totals, with the
+ * change since a previous summary when there is one.
+ *
+ * @param summary The summary to print.
+ * @param previous The last saved summary for the same model, if any.
+ * @returns The report text.
+ */
+export function formatReport(summary: Readonly<Summary>, previous?: Readonly<Summary>): string {
+  const ids = [
+    ...new Set(
+      summary.results.map((result) => {
+        return result.id;
+      }),
+    ),
+  ];
+  const rows = ids.map((id) => {
+    const runs = summary.results.filter((result) => {
+      return result.id === id;
+    });
+    const passed = runs.filter((result) => {
+      return result.pass;
+    }).length;
+    const calls =
+      _sum(runs, (result) => {
+        return result.llmCalls;
+      }) / runs.length;
+    const tokens = Math.round(
+      _sum(runs, (result) => {
+        return result.inputTokens;
+      }) / runs.length,
+    );
+    const falseCount = runs.filter((result) => {
+      return result.falseSuccess;
+    }).length;
+    const flag = falseCount === 0 ? "" : `  FALSE SUCCESS x${falseCount}`;
+    return `  ${id.padEnd(20)} ${`${passed}/${runs.length}`.padEnd(6)} ${calls.toFixed(2).padStart(6)} calls ${String(tokens).padStart(8)} tokens${flag}`;
+  });
+  return [
+    `${summary.model}  (${summary.date})`,
+    ...rows,
+    "",
+    `  correct             ${summary.passed}/${summary.runs} (${Math.round(summary.passRate * 100)}%)${_was(summary.passRate * 100, previous === undefined ? undefined : previous.passRate * 100, 0)}`,
+    `  false successes     ${summary.falseSuccesses}`,
+    `  mean model calls    ${summary.meanLlmCalls.toFixed(2)}${_was(summary.meanLlmCalls, previous?.meanLlmCalls, 2)}`,
+    `  runs reading skills ${summary.skillReadRuns}`,
+    `  first call, largest ${summary.maxFirstCallTokens} tokens${_was(summary.maxFirstCallTokens, previous?.maxFirstCallTokens, 0)}`,
+    `  input tokens        ${summary.inputTokens}${_was(summary.inputTokens, previous?.inputTokens, 0)}`,
+    `  seconds             ${summary.seconds.toFixed(1)}`,
+  ].join("\n");
+}
