@@ -62,6 +62,9 @@ pub struct SetPlan {
     pub task_name: String,
     pub is_habit: bool,
     pub changes: Vec<FieldChange>,
+    /// The row's due date after the edit (`YYYY-MM-DD`), or `None` when it
+    /// has none. Reported whether or not this edit moved it.
+    pub due: Option<String>,
 }
 
 impl SetPlan {
@@ -131,8 +134,9 @@ pub fn plan(row: &Row, edit: &Edit, is_habit: bool, today: NaiveDate) -> Result<
         set("task_name", Some(name))?;
     }
     if let Some(due) = &edit.due {
-        let normalized = normalize_due(due, today)?;
-        set("due_date", Some(&normalized))?;
+        let resolved = crate::tasks::due_phrase::resolve_due_phrase(due, today)?
+            .map_or_else(String::new, |date| date.to_string());
+        set("due_date", Some(&resolved))?;
     }
     if let Some(priority) = &edit.priority {
         let normalized = priority.trim().to_ascii_lowercase();
@@ -157,30 +161,15 @@ pub fn plan(row: &Row, edit: &Edit, is_habit: bool, today: NaiveDate) -> Result<
     set("estimated_duration", edit.duration.as_ref())?;
     set("ideal_time", edit.ideal_time.as_ref())?;
 
+    let due_after = changes
+        .iter()
+        .find(|change| change.column == "due_date")
+        .map_or_else(|| field(row, "due_date"), |change| change.after.clone());
     Ok(SetPlan {
         task_id,
         task_name: field(row, "task_name"),
         is_habit,
         changes,
+        due: crate::tasks::complete::parse_date(&due_after).map(|date| date.to_string()),
     })
-}
-
-/// Accept `YYYY-MM-DD`, `today`, `tomorrow`, or an empty string (clear the
-/// date). Rejects anything else rather than guessing.
-fn normalize_due(raw: &str, today: NaiveDate) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    match trimmed.to_ascii_lowercase().as_str() {
-        "today" => return Ok(today.to_string()),
-        "tomorrow" => {
-            return Ok((today + chrono::Days::new(1)).to_string());
-        }
-        _ => {}
-    }
-    match NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        Ok(date) => Ok(date.to_string()),
-        Err(_) => bail!("invalid --due '{raw}'; expected YYYY-MM-DD, today, tomorrow, or empty"),
-    }
 }

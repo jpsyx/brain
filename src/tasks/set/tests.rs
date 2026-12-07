@@ -148,7 +148,7 @@ fn rejects_an_empty_edit_and_invalid_field_values_without_writing() {
             ..Edit::default()
         },
         Edit {
-            due: Some("next tuesday".to_owned()),
+            due: Some("someday".to_owned()),
             ..Edit::default()
         },
         Edit {
@@ -263,4 +263,40 @@ fn can_attach_or_repoint_the_mirrored_issue_identifier() {
     .unwrap();
 
     assert_eq!(field(&task_row(root.path()), "linear_issue"), "AVA-456");
+}
+
+#[test]
+fn accepts_every_due_phrase_and_reports_the_rows_due_after_the_edit() {
+    // today() is Friday 2026-08-07; T4 starts due 2026-08-10.
+    let root = one_task();
+    let due = |phrase: &str| Edit {
+        due: Some(phrase.to_owned()),
+        ..Edit::default()
+    };
+
+    let moved = set_in_root_with_today(root.path(), "T4", &due("next friday"), today()).unwrap();
+    assert_eq!(moved.due.as_deref(), Some("2026-08-14"));
+    assert_eq!(field(&task_row(root.path()), "due_date"), "2026-08-14");
+
+    let later = set_in_root_with_today(root.path(), "T4", &due("in 2 weeks"), today()).unwrap();
+    assert_eq!(later.due.as_deref(), Some("2026-08-21"));
+
+    let renamed = set_in_root_with_today(
+        root.path(),
+        "T4",
+        &Edit {
+            name: Some("Fix the rounding bug".to_owned()),
+            ..Edit::default()
+        },
+        today(),
+    )
+    .unwrap();
+    assert_eq!(
+        renamed.due.as_deref(),
+        Some("2026-08-21"),
+        "an edit that leaves the date alone still reports it"
+    );
+
+    let cleared = set_in_root_with_today(root.path(), "T4", &due(""), today()).unwrap();
+    assert_eq!(cleared.due, None);
 }

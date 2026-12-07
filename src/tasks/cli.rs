@@ -210,7 +210,8 @@ pub struct SetArgs {
     #[arg(long)]
     pub name: Option<String>,
 
-    /// New due date: YYYY-MM-DD, `today`, `tomorrow`, or empty to clear it.
+    /// New due date: YYYY-MM-DD, today, tomorrow, a weekday (friday), next
+    /// <weekday>, in N days, in N weeks, or empty to clear it.
     #[arg(long)]
     pub due: Option<String>,
 
