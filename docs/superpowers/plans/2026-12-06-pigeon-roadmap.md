@@ -26,7 +26,7 @@ lands or its scope moves.
 | ID | Milestone | Status |
 | --- | --- | --- |
 | M0 | Foundations | Done |
-| M1 | Everyday requests | Done (2026-12-07). M1a built. M1b built; gate met on both models in the final runs: `inkling-2-mini` 93% correct, 2.33 mean calls; `inkling-2-small` 100% correct, 2.50 mean calls (no margin). The mini model sometimes ends a `add_tasks` request with a provider error, which cost it a run at 88% |
+| M1 | Everyday requests | Done (2026-12-07), gate met after the whole-branch review fixes. M1a built. M1b built; final runs: `inkling-2-mini` 42/42 (100%), 2.45 mean calls, 0 provider errors; `inkling-2-small` 42/42 (100%), 2.45 mean calls, 0 false successes. The earlier 93% on the mini model was a provider error caused by Pigeon's tool names (a shared `tasks_` prefix), fixed by renaming the tools verb first (see `docs/pigeon.md`) |
 | M2 | Look and setup | Scoped here only |
 | M3 | Inside brain | Scoped here only |
 | M4 | Workflows | Scoped here only |

@@ -7372,11 +7372,29 @@ hidden message at the end of each request, not in the system prompt. A change
 at the top of the context forces the model, and a local model's cache in
 particular, to re-read everything after it.
 
-**Measured outcome (2026-12-07).** On the final prompt the small model scored
-42/42 with a mean of 2.50 calls (target 2.5, no margin; 2.81 before tuning)
-and the mini model 39/42 (93%) with a mean of 2.33 calls. One tuning round
+**Measured outcome (2026-12-07, after the whole-branch review).** The small
+model scored 42/42 with a mean of 2.45 calls and the mini model 42/42 with a
+mean of 2.45 calls, with no provider errors (before the review fixes: 42/42 at
+2.50 and 39/42, 93%, with provider errors). One tuning round
 came from reading failing traces: counts are answered from the facts, and
 `search_notes` is given one distinctive word. A rule telling the model to pass
 a task name straight to `update_task` and `defer_task` was tried and reverted
 because brain's fuzzy name match missed a reordered name.
+
+**Tool names do not share a prefix.** Local `inkling-2-mini` often wrote a
+tool call's name as `tasks` while the header said `tasks_add`, and Ollama's
+`inkling2` parser rejected it: replaying one captured request, 6 of 10 failed
+with `tasks_list` and `tasks_add` both registered, 7 of 10 with camel-case
+names, 0 of 30 with verb-first names (`add_tasks`, `list_tasks`, ...) and 0 of
+10 with no separator. The underscore is not the cause; the shared leading word
+is. The tools are named verb first so no two share a prefix. This is inferred
+from the replay, not from Ollama's source, so a new tool name is checked with
+the replay before it ships.
+
+**brain's mutation reports are read from stderr.** `brain tasks defer` and
+`complete` print their report to stderr, as the other human-facing
+mutations do. Rather than change brain, the tools take stdout when it has
+text and stderr otherwise, drop the persona reminder brain prints first, and
+`defer_task` appends the resolved date with its weekday so the model never
+states a date it worked out itself.
 

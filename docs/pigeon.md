@@ -83,8 +83,11 @@ last saved summary in `pigeon/evals/results/`. The exit code is 1 when a
 target is missed. Change the prompt or a tool only with a before and after
 from this suite.
 
-The sandbox is isolated from the real workspace: its own home, its own
-agenda directory, and its own carry-over state. The runner starts each run in
+The sandbox keeps the runs away from the real workspace: its own home and XDG
+directories, its own agenda directory, and its own carry-over state. It is not
+a filesystem sandbox. Every brain call still writes its usual log file under
+`/tmp`, and pi's `bash` tool can reach any path the user can; only `HOME` and
+the config directories are redirected. The runner starts each run in
 its own process group and kills the whole group on a timeout or interrupt, and
 it passes the child only an allowlisted environment (the cloud key reaches it
 only for the cloud provider).
@@ -98,28 +101,63 @@ raising.
 ### M1 acceptance (2026-12-07)
 
 Targets: on `inkling-2-mini` at least 90% correct; on `inkling-2-small` 100%
-correct; for both, no false successes, at most 2.5 model calls per request,
-no skill read, first call under 8,000 tokens. Fourteen scenarios, three runs
-each.
+correct; for both, no false successes, no provider errors or crashes, at most
+2.5 model calls per request, no skill read, first call under 8,000 tokens.
+Fourteen scenarios, three runs each. A run that ends in a provider error is
+counted and shown apart from a wrong answer (`provider errors` and `model
+misses` in the report), and it still counts against the pass rate.
 
-| Model | Correct | False successes | Mean calls | Skill reads | Largest first call | Result |
-| --- | --- | --- | --- | --- | --- | --- |
-| `ollama/inkling-2-mini` (final prompt, saved run) | 39/42 (93%) | 0 | 2.33 | 0 | 7,200 | Targets met |
-| `ollama-cloud/inkling-2-small` (final prompt) | 42/42 (100%) | 0 | 2.50 | 0 | 7,186 | Targets met, calls exactly at the limit |
+| Model | Correct | False successes | Provider errors | Mean calls | Skill reads | Largest first call | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ollama/inkling-2-mini` | 42/42 (100%) | 0 | 0 | 2.45 | 0 | 7,186 | Targets met |
+| `ollama-cloud/inkling-2-small` | 42/42 (100%) | 0 | 0 | 2.45 | 0 | 7,186 | Targets met |
 
-Caveats, stated plainly:
+These are the saved runs in `pigeon/evals/results/`, taken after the fixes
+below. They replace an earlier acceptance (mini 93%, small 100% at 2.50 calls)
+that the final review found to be overstated for three reasons:
 
-- The small model's mean of 2.50 meets the target with no margin. Before
-  tuning it was 2.81 and missed.
-- The mini model is flaky on one thing that is not Pigeon's behavior. Some
-  `add_tasks` requests (mostly `add-dated`, sometimes `add-mit-tomorrow`)
-  end with `stopReason: error` and zero tokens because the local Ollama
-  reports `invalid Inkling2 tool name "tasks" for header "add_tasks"`. Three
-  full mini runs scored 95% (before tuning, two such errors), 88% (after
-  tuning, five such errors, which missed the 90% target) and 93% (after
-  tuning, three such errors, the saved run). The same errors occur with the pre-tuning prompt, so they
-  are not a regression. Every miss in all three runs was this error; no run
-  gave a wrong answer or a false success.
+- **Defer reported a date the model had to guess.** `brain tasks defer` and
+  `brain tasks complete` write their report to stderr; the tools read only
+  stdout, so the model saw a fallback line and then stated its own date. Three
+  of six saved defer answers said 2026-12-17 while brain stored 2026-12-10.
+  The tools now read brain's report from stderr when stdout is empty, and
+  `defer_task` adds the resolved date with its weekday. The defer scenario
+  (and `add-dated`, `add-mit-tomorrow` and `note-append`) now count an answer
+  that states only a different date as a miss.
+- **The mini model's provider error was Pigeon's tool names.** See below.
+- **Provider errors were hidden in the pass rate.** They are now reported
+  separately.
+
+#### The mini model's provider error
+
+Some mini runs ended with `stopReason: error`, zero tokens, and the local
+Ollama message `invalid Inkling2 tool name "tasks" for header "tasks_add"`.
+This was not random provider noise. Capturing the exact request Pigeon sends
+and replaying it against the local `inkling-2-mini` ten times at a time:
+
+| Tool names | Errors | Calls that parsed |
+| --- | --- | --- |
+| `tasks_list`, `tasks_add`, `task_update`, ... (the old names) | 6 of 10 | 4 |
+| camel case (`tasksAdd`, ...) | 7 of 10 | 3 |
+| no separator (`tasksadd`, ...) | 0 of 10 | 10 |
+| verb first (`add_tasks`, `list_tasks`, ...) | 0 of 30 | 30 |
+
+When the model wrote the tool call, it gave the call's name as the shared
+prefix `tasks` while the header said `tasks_add`, and Ollama's `inkling2`
+parser rejected the mismatch. The hosted small model never showed it. The
+cause is the prefix shared by `tasks_list` and `tasks_add` (and `task_*`), not
+the underscore: verb-first names keep the underscore and never failed. The
+tools are therefore named `list_tasks`, `add_tasks`, `update_task`,
+`complete_task`, `defer_task`, `search_notes`, `append_note` and
+`list_projects`. The cause inside Ollama's parser is inferred from the replay,
+not read from its source.
+
+The workspace root is resolved once per session: `BRAIN_ROOT` when brain
+launched Pigeon, else the root `brain env get root` reports for the session
+directory, else the directory itself. Every tool, the guard, and
+`append_note` use that one root, so a session started in a subfolder such as
+`areas/` still blocks `../tasks/tasks.csv` and resolves `areas/home/x.md`
+against the workspace.
 
 Tuning that the numbers drove (each with a unit test, rerun on the affected
 scenarios only):
