@@ -4,7 +4,7 @@ import { createFakePi } from "../src/testing/fakePi.ts";
 import { createProjectsExtension } from "./projects.ts";
 
 describe("the projects extension", () => {
-  it("registers projects_list and runs it through brain", async () => {
+  it("registers list_projects and runs it through brain", async () => {
     const pi = createFakePi();
     const calls: string[][] = [];
     const run: BrainRunner = async (args) => {
@@ -17,7 +17,7 @@ describe("the projects extension", () => {
       },
     })(pi.api);
 
-    expect(pi.tools[0]?.name).toBe("projects_list");
+    expect(pi.tools[0]?.name).toBe("list_projects");
     const result = await pi.tools[0]?.execute("c1", {}, undefined, undefined, { cwd: "/w" });
     expect(calls).toEqual([["project", "list", "--json"]]);
     expect(result?.content[0]?.text).toBe("0 projects, 0 open.");

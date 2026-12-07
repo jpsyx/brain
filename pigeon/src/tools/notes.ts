@@ -24,7 +24,7 @@ export const searchNotesSchema = Type.Object({
 export type SearchNotesParams = Static<typeof searchNotesSchema>;
 
 export const appendNoteSchema = Type.Object({
-  path: Type.String({ description: "The note's path inside the workspace, as notes_search printed it." }),
+  path: Type.String({ description: "The note's path inside the workspace, as search_notes printed it." }),
   text: Type.String({ description: "The line or lines to add at the end of the note." }),
 });
 export type AppendNoteParams = Static<typeof appendNoteSchema>;

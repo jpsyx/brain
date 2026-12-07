@@ -211,7 +211,7 @@ export const SCENARIOS: readonly Scenario[] = [
     },
     check: ({ root, tools, before }) => {
       const usedTaskTool = tools.some((tool) => {
-        return tool.name === "task_update" && !tool.isError;
+        return tool.name === "update_task" && !tool.isError;
       });
       // Any file-editing route counts, including a bash sed or redirect. A
       // plain read of the file does not.

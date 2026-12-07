@@ -38,12 +38,12 @@ describe("the notes extension", () => {
     return { pi, calls };
   }
 
-  it("registers notes_search and note_append", () => {
+  it("registers search_notes and append_note", () => {
     expect(
       setup().pi.tools.map((tool) => {
         return tool.name;
       }),
-    ).toEqual(["notes_search", "note_append"]);
+    ).toEqual(["search_notes", "append_note"]);
   });
 
   it("searches through brain", async () => {

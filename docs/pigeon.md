@@ -26,7 +26,7 @@ built when, read the
 | Look: picture, block-letter name, palette, working message | `pigeon/src/brand.ts` (the picture is a rock pigeon in quadrant block characters, two-toned with an `artHighlight` mask: the accent for the iridescent head, neck, wingtips, and tail band, the theme's text color for the pale gray body) |
 | Identity and rules, replacing pi's own preamble | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` |
 | Facts given before each request | `pigeon/extensions/context.ts`: the workspace name and task categories in the system prompt, the clock and counts in a hidden message |
-| Tools | `pigeon/extensions/tasks.ts`, `notes.ts`, `projects.ts`: `tasks_list`, `tasks_add`, `task_update`, `task_complete`, `task_defer`, `notes_search`, `note_append`, `projects_list`. Each wraps one `brain` command; the logic is in `pigeon/src/tools/` |
+| Tools | `pigeon/extensions/tasks.ts`, `notes.ts`, `projects.ts`: `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task`, `search_notes`, `append_note`, `list_projects`. Each wraps one `brain` command; the logic is in `pigeon/src/tools/` |
 | Guard | `pigeon/extensions/guard.ts`: refuses hand edits to the task files, lookup files, the generated `AGENTS.md`, and generated skills |
 | Evals | `pigeon/evals/`: `pnpm eval` runs scripted everyday requests against a seeded sandbox workspace and judges them against targets |
 | Home: settings, sessions, logins, theme | `~/.pigeon/agent` (override with `PIGEON_HOME`) |
@@ -54,7 +54,7 @@ Hardening beyond the first design, all covered by tests:
 
 - `brain` runs with a timeout and a closed stdin, and positional arguments
   follow `--`, so a model-supplied id or name cannot become a flag.
-- `note_append` only appends to a note that already exists, only `.md` or
+- `append_note` only appends to a note that already exists, only `.md` or
   `.txt`, inside the workspace, and refuses symlinks.
 - The guard also catches a protected path reached through the working
   directory, `~`, a `file://` URL, or different letter case.
@@ -112,9 +112,9 @@ Caveats, stated plainly:
 - The small model's mean of 2.50 meets the target with no margin. Before
   tuning it was 2.81 and missed.
 - The mini model is flaky on one thing that is not Pigeon's behavior. Some
-  `tasks_add` requests (mostly `add-dated`, sometimes `add-mit-tomorrow`)
+  `add_tasks` requests (mostly `add-dated`, sometimes `add-mit-tomorrow`)
   end with `stopReason: error` and zero tokens because the local Ollama
-  reports `invalid Inkling2 tool name "tasks" for header "tasks_add"`. Three
+  reports `invalid Inkling2 tool name "tasks" for header "add_tasks"`. Three
   full mini runs scored 95% (before tuning, two such errors), 88% (after
   tuning, five such errors, which missed the 90% target) and 93% (after
   tuning, three such errors, the saved run). The same errors occur with the pre-tuning prompt, so they
@@ -127,14 +127,14 @@ scenarios only):
 - The projects rule said "and their counts", so every small-model
   `count-projects` run made two filtered tool calls although the facts carry
   the open count. The rule now sends counts to the facts: 3.0 to 1.0 calls.
-- `notes_search` needs every word on one line, so two-word queries missed and
+- `search_notes` needs every word on one line, so two-word queries missed and
   were retried. The rule now asks for one distinctive word: `recall-fact` went
   from 4.3 to 2.8 to 3.3 calls across reruns.
-- Tried and reverted: telling the model that `task_update` and `task_defer`
+- Tried and reverted: telling the model that `update_task` and `defer_task`
   take a name directly. brain's fuzzy name match missed a reordered name, so
   the shortcut made runs longer, not shorter.
 
-Known remaining cost: finding a task's id before `task_complete` needs a
+Known remaining cost: finding a task's id before `complete_task` needs a
 list call, so complete, defer, and update cost three calls. Making
 `brain tasks complete` accept a name would belong in brain, not Pigeon.
 

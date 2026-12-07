@@ -126,7 +126,7 @@ describe("appendNote", () => {
 
   it("refuses a note that does not exist, and says how to find or create one", async () => {
     await expect(appendNote({ root, path: "areas/home/missing.md", text: "x" })).rejects.toThrow(
-      "No note at areas/home/missing.md. Find it with notes_search, or create a new note with the write tool.",
+      "No note at areas/home/missing.md. Find it with search_notes, or create a new note with the write tool.",
     );
   });
 
@@ -139,7 +139,7 @@ describe("appendNote", () => {
 
   it("refuses to leave the workspace", async () => {
     await expect(appendNote({ root, path: "../outside.md", text: "x" })).rejects.toThrow(
-      "note_append only writes inside the workspace",
+      "append_note only writes inside the workspace",
     );
   });
 

@@ -53,7 +53,7 @@ export function resolveWorkspaceRoot(options: {
 
 /**
  * A resolver that asks brain once per directory, so the tools, the guard and
- * `note_append` all use one root for a session.
+ * `append_note` all use one root for a session.
  *
  * @param options The environment and how to ask brain.
  * @returns A function from session directory to root.

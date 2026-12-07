@@ -7376,7 +7376,7 @@ particular, to re-read everything after it.
 42/42 with a mean of 2.50 calls (target 2.5, no margin; 2.81 before tuning)
 and the mini model 39/42 (93%) with a mean of 2.33 calls. One tuning round
 came from reading failing traces: counts are answered from the facts, and
-`notes_search` is given one distinctive word. A rule telling the model to pass
-a task name straight to `task_update` and `task_defer` was tried and reverted
+`search_notes` is given one distinctive word. A rule telling the model to pass
+a task name straight to `update_task` and `defer_task` was tried and reverted
 because brain's fuzzy name match missed a reordered name.
 

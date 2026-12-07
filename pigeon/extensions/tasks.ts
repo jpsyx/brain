@@ -77,7 +77,7 @@ export function createTasksExtension(deps: TasksDeps) {
       name: TOOL_NAMES.taskComplete,
       label: "Complete tasks",
       description:
-        "Mark one or more tasks or habits done by id. Look the id up with tasks_list first when you only have a name.",
+        "Mark one or more tasks or habits done by id. Look the id up with list_tasks first when you only have a name.",
       parameters: completeTasksSchema,
       executionMode: "sequential",
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -89,7 +89,7 @@ export function createTasksExtension(deps: TasksDeps) {
       name: TOOL_NAMES.taskDefer,
       label: "Defer a task",
       description:
-        "Push a task's due date later because it slipped. brain may apply a defer penalty and reports it. For a plain correction of the date, use task_update.",
+        "Push a task's due date later because it slipped. brain may apply a defer penalty and reports it. For a plain correction of the date, use update_task.",
       parameters: deferTaskSchema,
       executionMode: "sequential",
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

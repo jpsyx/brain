@@ -4,7 +4,7 @@ import { classifyProcess } from "./runOutcome.ts";
 
 const metrics = {
   llmCalls: 2,
-  toolCalls: [{ name: "task_update", isError: true, args: {} }],
+  toolCalls: [{ name: "update_task", isError: true, args: {} }],
   inputTokens: 100,
   firstCallTokens: 50,
   outputTokens: 10,

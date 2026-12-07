@@ -25,8 +25,8 @@ const EVENTS = [
   assistant({ input: 7000, output: 100, stopReason: "toolUse" }),
   { type: "tool_execution_start", toolCallId: "a", toolName: "read", args: { path: "/w/.agents/skills/todo/SKILL.md" } },
   { type: "tool_execution_end", toolCallId: "a", toolName: "read", isError: false },
-  { type: "tool_execution_start", toolCallId: "b", toolName: "tasks_add", args: { tasks: [] } },
-  { type: "tool_execution_end", toolCallId: "b", toolName: "tasks_add", isError: true },
+  { type: "tool_execution_start", toolCallId: "b", toolName: "add_tasks", args: { tasks: [] } },
+  { type: "tool_execution_end", toolCallId: "b", toolName: "add_tasks", isError: true },
   assistant({ text: " Added T7. ", input: 200, output: 30, cacheRead: 7000, stopReason: "stop" }),
 ];
 
@@ -47,7 +47,7 @@ describe("summarizeRun", () => {
     expect(metrics.llmCalls).toBe(2);
     expect(metrics.toolCalls).toEqual([
       { name: "read", isError: false, args: { path: "/w/.agents/skills/todo/SKILL.md" } },
-      { name: "tasks_add", isError: true, args: { tasks: [] } },
+      { name: "add_tasks", isError: true, args: { tasks: [] } },
     ]);
     expect(metrics.inputTokens).toBe(14200);
     expect(metrics.firstCallTokens).toBe(7000);
@@ -91,8 +91,8 @@ describe("summarizeRun", () => {
   });
 
   it("ignores skill mentions outside file tool paths", () => {
-    expect(reads("note_append", { path: "a.md", text: "see SKILL.md" })).toBe(0);
-    expect(reads("note_append", { path: "/w/skills/x.md" })).toBe(0);
+    expect(reads("append_note", { path: "a.md", text: "see SKILL.md" })).toBe(0);
+    expect(reads("append_note", { path: "/w/skills/x.md" })).toBe(0);
     expect(reads("read", { path: "/w/notes/my-skills.md" })).toBe(0);
     expect(reads("grep", { pattern: "SKILL.md" })).toBe(0);
     expect(reads("read", { path: 5 })).toBe(0);

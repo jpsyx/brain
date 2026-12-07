@@ -8,9 +8,9 @@ const at = (path: string): string | undefined => {
 
 describe("findProtection", () => {
   it("protects the task files and names the tools to use instead", () => {
-    expect(at("tasks/tasks.csv")).toContain("tasks_add");
-    expect(at("/workspace/tasks/habits.csv")).toContain("task_update");
-    expect(at("@tasks/tasks.csv")).toContain("task_complete");
+    expect(at("tasks/tasks.csv")).toContain("add_tasks");
+    expect(at("/workspace/tasks/habits.csv")).toContain("update_task");
+    expect(at("@tasks/tasks.csv")).toContain("complete_task");
   });
 
   it("protects derived lookup files anywhere in the workspace", () => {
@@ -39,10 +39,10 @@ describe("findProtection", () => {
   });
 
   it("sees through dot segments, redundant separators, and traversal", () => {
-    expect(at("./tasks/tasks.csv")).toContain("tasks_add");
-    expect(at("tasks//tasks.csv")).toContain("tasks_add");
-    expect(at("areas/../tasks/tasks.csv")).toContain("tasks_add");
-    expect(at("tasks/sub/../tasks.csv")).toContain("tasks_add");
+    expect(at("./tasks/tasks.csv")).toContain("add_tasks");
+    expect(at("tasks//tasks.csv")).toContain("add_tasks");
+    expect(at("areas/../tasks/tasks.csv")).toContain("add_tasks");
+    expect(at("tasks/sub/../tasks.csv")).toContain("add_tasks");
     expect(at("/workspace/areas/../../workspace/AGENTS.md")).toContain("brain skills sync");
     expect(at("@./AGENTS.md")).toContain("brain skills sync");
     expect(at(".agents/")).toContain("brain skills sync");
@@ -62,7 +62,7 @@ describe("findProtection", () => {
 
   it("protects every brain-managed file under tasks/ except markdown notes", () => {
     for (const name of ["SCHEMA.json", ".tasks_next_id", ".habits_next_id", ".monthly_triage.json", ".streaks/run.json", "sub/data.csv"]) {
-      expect(at(`tasks/${name}`)).toContain("tasks_add");
+      expect(at(`tasks/${name}`)).toContain("add_tasks");
     }
     expect(at("tasks/notes.md")).toBeUndefined();
     expect(at("tasks/sub/idea.md")).toBeUndefined();
@@ -83,7 +83,7 @@ describe("findProtection", () => {
     const on = (platform: NodeJS.Platform, path: string): string | undefined => {
       return findProtection({ root: ROOT, path, platform });
     };
-    expect(on("darwin", "Tasks/Tasks.CSV")).toContain("tasks_add");
+    expect(on("darwin", "Tasks/Tasks.CSV")).toContain("add_tasks");
     expect(on("win32", "agents.MD")).toContain("brain skills sync");
     expect(on("linux", "agents.md")).toBeUndefined();
     expect(on("win32", "agents.md")).toContain("brain skills sync");
@@ -93,15 +93,15 @@ describe("findProtection", () => {
   });
 
   it("tolerates a root with a trailing slash", () => {
-    expect(findProtection({ root: "/workspace/", path: "tasks/tasks.csv" })).toContain("tasks_add");
+    expect(findProtection({ root: "/workspace/", path: "tasks/tasks.csv" })).toContain("add_tasks");
   });
 
   it("folds case on the root as well as the path where the file system does", () => {
     const judge = (path: string, platform: NodeJS.Platform) => {
       return findProtection({ root: ROOT, path, platform });
     };
-    expect(judge("/WORKSPACE/tasks/tasks.csv", "darwin")).toContain("tasks_add");
-    expect(judge("/Workspace/Tasks/Habits.csv", "win32")).toContain("task_update");
+    expect(judge("/WORKSPACE/tasks/tasks.csv", "darwin")).toContain("add_tasks");
+    expect(judge("/Workspace/Tasks/Habits.csv", "win32")).toContain("update_task");
     expect(judge("/WORKSPACE/tasks/tasks.csv", "linux")).toBeUndefined();
   });
 });

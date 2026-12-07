@@ -168,7 +168,7 @@ export async function addTasks(run: BrainRunner, params: AddTasksParams): Promis
       // brain created the task; an error here would make the model retry and duplicate it.
       added.push(task.name);
       lines.push(
-        `brain added "${task.name}" but its reply was unreadable. Check with tasks_list before retrying.`,
+        `brain added "${task.name}" but its reply was unreadable. Check with list_tasks before retrying.`,
       );
       continue;
     }
@@ -234,7 +234,7 @@ export async function updateTask(run: BrainRunner, params: UpdateTaskParams): Pr
   }
   const report = parseSetReport(result.stdout);
   if (report === undefined) {
-    return `brain applied the update to ${params.id.trim()} but its reply was unreadable. Check with tasks_list before retrying.`;
+    return `brain applied the update to ${params.id.trim()} but its reply was unreadable. Check with list_tasks before retrying.`;
   }
   const changes =
     report.changed.length === 0
@@ -291,14 +291,14 @@ export async function deferTask(run: BrainRunner, params: DeferTaskParams): Prom
   }
   const report = reportText(result);
   if (report === "") {
-    return `Deferred ${id}. brain printed no report, so check the new date with tasks_list.`;
+    return `Deferred ${id}. brain printed no report, so check the new date with list_tasks.`;
   }
   const moved = /due_date:\s*\S+\s*(?:\u2192|->)\s*(\d{4}-\d{2}-\d{2})/.exec(report);
   return moved?.[1] === undefined ? report : `${report}\nNow ${formatDue(moved[1])}.`;
 }
 
 /**
- * Forgives the two mistakes small models make with `tasks_add`: an upper-case
+ * Forgives the two mistakes small models make with `add_tasks`: an upper-case
  * priority, and a single task sent without its array.
  *
  * @param args The raw tool arguments.
@@ -325,7 +325,7 @@ export function prepareAddArguments(args: unknown): unknown {
 }
 
 /**
- * Forgives upper-case and spaced spellings on `task_update`.
+ * Forgives upper-case and spaced spellings on `update_task`.
  *
  * @param args The raw tool arguments.
  * @returns Arguments for the schema to validate.

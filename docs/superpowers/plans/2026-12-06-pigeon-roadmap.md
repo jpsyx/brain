@@ -26,7 +26,7 @@ lands or its scope moves.
 | ID | Milestone | Status |
 | --- | --- | --- |
 | M0 | Foundations | Done |
-| M1 | Everyday requests | Done (2026-12-07). M1a built. M1b built; gate met on both models in the final runs: `inkling-2-mini` 93% correct, 2.33 mean calls; `inkling-2-small` 100% correct, 2.50 mean calls (no margin). The mini model sometimes ends a `tasks_add` request with a provider error, which cost it a run at 88% |
+| M1 | Everyday requests | Done (2026-12-07). M1a built. M1b built; gate met on both models in the final runs: `inkling-2-mini` 93% correct, 2.33 mean calls; `inkling-2-small` 100% correct, 2.50 mean calls (no margin). The mini model sometimes ends a `add_tasks` request with a provider error, which cost it a run at 88% |
 | M2 | Look and setup | Scoped here only |
 | M3 | Inside brain | Scoped here only |
 | M4 | Workflows | Scoped here only |
@@ -85,8 +85,8 @@ Plan: [`2026-12-06-pigeon-m1b-pigeon-extensions.md`](2026-12-06-pigeon-m1b-pigeo
 | --- | --- | --- |
 | M1b.1 | Plumbing | Run a `brain` command without ever throwing; read its JSON tolerantly |
 | M1b.2 | Identity and facts | Pigeon's own preamble and rules in place of pi's coding prompt; stable facts in the prompt, the clock and counts in a hidden note per request |
-| M1b.3 | Task tools | `tasks_list`, `tasks_add`, `task_update`, `task_complete`, `task_defer` |
-| M1b.4 | Note and project tools, guard | `notes_search`, `note_append`, `projects_list`; hand edits to generated files refused |
+| M1b.3 | Task tools | `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task` |
+| M1b.4 | Note and project tools, guard | `search_notes`, `append_note`, `list_projects`; hand edits to generated files refused |
 | M1b.5 | Eval suite | A seeded sandbox, fourteen scripted requests, a runner, a report, and targets |
 | M1b.6 | Acceptance | The suite run on the target and reference models, tuning, docs |
 

@@ -37,12 +37,12 @@ describe("the tasks extension", () => {
       pi.tools.map((tool) => {
         return tool.name;
       }),
-    ).toEqual(["tasks_list", "tasks_add", "task_update", "task_complete", "task_defer"]);
+    ).toEqual(["list_tasks", "add_tasks", "update_task", "complete_task", "defer_task"]);
   });
 
   it("runs brain in the session's directory and returns text for the model", async () => {
     const { tool, calls, cwds } = setup("[T1] P1 Call the dentist");
-    const result = await tool("tasks_list").execute("call-1", { view: "today" }, undefined, undefined, {
+    const result = await tool("list_tasks").execute("call-1", { view: "today" }, undefined, undefined, {
       cwd: "/workspace",
     });
     expect(cwds).toEqual(["/workspace"]);
@@ -52,10 +52,10 @@ describe("the tasks extension", () => {
 
   it("normalizes loose arguments before the schema sees them", () => {
     const { tool } = setup("");
-    expect(tool("tasks_add").prepareArguments?.({ name: "A", priority: "P2" })).toEqual({
+    expect(tool("add_tasks").prepareArguments?.({ name: "A", priority: "P2" })).toEqual({
       tasks: [{ name: "A", priority: "p2" }],
     });
-    expect(tool("task_update").prepareArguments?.({ id: "T1", priority: "P0" })).toEqual({
+    expect(tool("update_task").prepareArguments?.({ id: "T1", priority: "P0" })).toEqual({
       id: "T1",
       priority: "p0",
     });

@@ -108,7 +108,7 @@ describe("addTasks safety", () => {
     const { run } = fakeRunner([{ stdout: "not json at all" }]);
     const text = await addTasks(run, { tasks: [{ name: "Renew passport", priority: "p2" }] });
     expect(text).toContain("brain added");
-    expect(text).toContain("tasks_list");
+    expect(text).toContain("list_tasks");
     expect(text).toContain("Renew passport");
     expect(text).not.toContain("not json");
   });
@@ -175,7 +175,7 @@ describe("updateTask", () => {
     const { run } = fakeRunner([{ stdout: '{"surprise":true}' }]);
     const text = await updateTask(run, { id: "T3", name: "X" });
     expect(text).toContain("brain applied the update");
-    expect(text).toContain("tasks_list");
+    expect(text).toContain("list_tasks");
     expect(text).not.toContain("surprise");
   });
 
@@ -265,7 +265,7 @@ describe("deferTask", () => {
   it("says so, without a date, when brain printed nothing", async () => {
     const { run } = fakeRunner([{}]);
     expect(await deferTask(run, { id: "T3", to: "friday" })).toBe(
-      "Deferred T3. brain printed no report, so check the new date with tasks_list.",
+      "Deferred T3. brain printed no report, so check the new date with list_tasks.",
     );
   });
 });

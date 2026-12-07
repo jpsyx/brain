@@ -102,7 +102,7 @@ You type: *add a p2 task to renew my passport, due next friday.*
             · changing facts ─▶ a hidden note placed after your message
         (3) engine assembles the context and calls the model        [call 1]
         (4) model replies with a tool call:
-              tasks_add { tasks: [{ name: "Renew passport",
+              add_tasks { tasks: [{ name: "Renew passport",
                                     priority: "p2", due: "next friday" }] }
         (5) engine checks the arguments against the tool's schema
             (the tool first forgives harmless slips, such as "P2")
@@ -266,9 +266,9 @@ The tools at the end state. Names from milestone 4 on are proposals.
 
 | Family | Tools | Status |
 | --- | --- | --- |
-| Tasks, everyday | `tasks_list`, `tasks_add`, `task_update`, `task_complete`, `task_defer` | Built |
-| Notes, everyday | `notes_search`, `note_append` | Built |
-| Projects, everyday | `projects_list` | Built |
+| Tasks, everyday | `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task` | Built |
+| Notes, everyday | `search_notes`, `append_note` | Built |
+| Projects, everyday | `list_projects` | Built |
 | Session | a completion tool that ends a one-shot skill session | Scoped (M3.7) |
 | Skills | load one section of a skill by its heading | Scoped (M4.2) |
 | Tasks, complete | remove with consent in two steps, backlog park and restore, habit skip and defer, "what next" | Scoped (M4.3) |
@@ -463,7 +463,7 @@ one good run.
 ## 5. Four journeys
 
 **An everyday request** ("how many projects are open?"). Facts are injected;
-the model calls `projects_list`; the tool runs `brain project list --json`
+the model calls `list_projects`; the tool runs `brain project list --json`
 and returns a count line; the model answers. Two calls. A question the facts
 already answer ("what day is it?") takes one call and no tool.
 
@@ -605,4 +605,4 @@ down this list:
 | 2026-12-07 | `brain project list` (M1a.2) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | `brain stats` (M1a.3) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | `brain search` (M1a.4) built: status marked Built in the capability table, module map, and status table |
-| 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and notes_search rules tuned from the eval numbers; gate met on both models, the small model at exactly 2.5 mean calls and the mini model flaky on a provider error (see pigeon.md) |
+| 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and search_notes rules tuned from the eval numbers; gate met on both models, the small model at exactly 2.5 mean calls and the mini model flaky on a provider error (see pigeon.md) |
