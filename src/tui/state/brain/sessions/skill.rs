@@ -103,7 +103,11 @@ impl SessionTabs {
             .iter()
             .position(|tab| tab.id == id && matches!(&tab.metadata, SessionTabKind::Skill(_)))?;
         let mut tab = self.tabs.remove(index);
-        let _ = tab.controller.shutdown();
+        if let Err(error) = tab.controller.shutdown() {
+            crate::logging::log(format!(
+                "skill session tab removal shutdown failed error={error}"
+            ));
+        }
         let SessionTabKind::Skill(session) = tab.metadata else {
             unreachable!("the located tab was a skill session")
         };

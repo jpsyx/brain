@@ -122,14 +122,21 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         if self.status.is_none() && self.child.try_wait().ok().flatten().is_none() {
-            if let Ok(pid) = i32::try_from(self.child.id()) {
-                let _ = nix::sys::signal::killpg(
+            crate::logging::log("share worker dropped while running; terminating child");
+            if let Ok(pid) = i32::try_from(self.child.id())
+                && let Err(error) = nix::sys::signal::killpg(
                     nix::unistd::Pid::from_raw(pid),
                     nix::sys::signal::Signal::SIGKILL,
-                );
+                )
+            {
+                crate::logging::log(format!("share worker killpg failed error={error}"));
             }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            if let Err(error) = self.child.kill() {
+                crate::logging::log(format!("share worker kill failed error={error}"));
+            }
+            if let Err(error) = self.child.wait() {
+                crate::logging::log(format!("share worker wait failed error={error}"));
+            }
         }
     }
 }

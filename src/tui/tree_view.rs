@@ -127,7 +127,19 @@ impl App {
     /// and any walk that has to include hidden entries.
     fn brain_dir_entries(&self) -> Vec<Entry> {
         let root = self.context.workspace_root();
-        crate::entry::collect_with(root, &all_bucket_roots(root), self.shell.tree_hidden_mode())
-            .unwrap_or_default()
+        match crate::entry::collect_with(
+            root,
+            &all_bucket_roots(root),
+            self.shell.tree_hidden_mode(),
+        ) {
+            Ok(entries) => entries,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "brain directory tree walk failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                Vec::new()
+            }
+        }
     }
 }

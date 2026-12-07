@@ -50,7 +50,13 @@ impl App {
     fn copy_path(&mut self, path: &Path) {
         let flash = match open_target::copy_to_clipboard(path) {
             Ok(()) => FlashKind::Info(format!("✓ copied {}", path.display())),
-            Err(error) => FlashKind::Error(format!("⚠ copy failed: {error}")),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "clipboard copy failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                FlashKind::Error(format!("⚠ copy failed: {error}"))
+            }
         };
         self.status.set_flash(flash);
     }

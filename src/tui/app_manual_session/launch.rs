@@ -292,7 +292,13 @@ impl App {
                 "manual session is already in use"
             );
             if !saved && let Err(error) = self.services.attach_manual_session(&record, &scope) {
-                let _ = SessionStore::release(&self.services, record.id.as_str());
+                if let Err(release_error) =
+                    SessionStore::release(&self.services, record.id.as_str())
+                {
+                    crate::logging::log(format!(
+                        "manual session attach rollback release failed error={release_error:#}"
+                    ));
+                }
                 return Err(error);
             }
         } else if saved {
@@ -303,7 +309,11 @@ impl App {
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
         if let Err(error) = controller.launch(&request) {
-            let _ = controller.shutdown();
+            if let Err(shutdown_error) = controller.shutdown() {
+                crate::logging::log(format!(
+                    "manual session failed-launch shutdown failed error={shutdown_error}"
+                ));
+            }
             let cleanup = if !saved && matches!(target, ManualLaunchTarget::Additional { .. }) {
                 self.services
                     .rollback_fresh_manual_session(&record, pid, &scope)
@@ -317,6 +327,10 @@ impl App {
         }
         match target {
             ManualLaunchTarget::Main => {
+                crate::logging::log(format!(
+                    "manual session launch ok target=main resumed={}",
+                    resumed_session_id.is_some()
+                ));
                 self.brain.record_interactive_session_started(
                     response_id,
                     record.agent_session.as_str().to_owned(),
@@ -345,11 +359,15 @@ impl App {
                 };
                 match attached {
                     Ok(id) => {
+                        crate::logging::log("manual session launch ok target=additional");
                         self.brain
                             .arm_manual_startup(id, self.services.monotonic_now());
                         Ok(BrainTab::Session(id))
                     }
                     Err(error) => {
+                        crate::logging::log(format!(
+                            "manual session tab attach failed error={error:#}"
+                        ));
                         self.services.release_manual_session(&manual_id, &scope)?;
                         Err(error)
                     }

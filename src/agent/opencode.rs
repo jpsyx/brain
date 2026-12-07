@@ -211,8 +211,15 @@ impl AgentFrontend for OpenCodeFrontend {
     }
 
     fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        self.discover_once()
-            .map(|snapshot| snapshot.contains(session))
+        let exists = self
+            .discover_once()
+            .map(|snapshot| snapshot.contains(session))?;
+        if !exists {
+            crate::logging::log(
+                "opencode resume candidate rejected reason=not_in_workspace_sessions",
+            );
+        }
+        Ok(exists)
     }
 
     fn response_id(&self, session: &AgentSession) -> Result<String, AgentError> {
@@ -221,7 +228,13 @@ impl AgentFrontend for OpenCodeFrontend {
     }
 
     fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        session::discover(&self.command, Path::new(&self.workspace_root))
-            .map(|snapshot| snapshot.contains(session))
+        let exists = session::discover(&self.command, Path::new(&self.workspace_root))
+            .map(|snapshot| snapshot.contains(session))?;
+        if !exists {
+            crate::logging::log(
+                "opencode response resume rejected reason=not_in_workspace_sessions",
+            );
+        }
+        Ok(exists)
     }
 }

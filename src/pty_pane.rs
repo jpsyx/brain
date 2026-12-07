@@ -102,7 +102,24 @@ impl PtyPane {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        self.start(cmd)
+        // Env values never reach the log; only how many keys were injected.
+        let env_keys = env.len() + 1;
+        match self.start(cmd) {
+            Ok(()) => {
+                crate::logging::log(format!(
+                    "pty spawn rows={} cols={} env_keys={env_keys}",
+                    self.rows, self.cols
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "pty spawn failed rows={} cols={} env_keys={env_keys} error={error:#}",
+                    self.rows, self.cols
+                ));
+                Err(error)
+            }
+        }
     }
 
     fn start(&mut self, cmd: CommandBuilder) -> Result<()> {
@@ -120,6 +137,12 @@ impl PtyPane {
             .slave
             .spawn_command(cmd)
             .map_err(|e| anyhow::anyhow!("spawn_command failed: {e}"))?;
+        crate::logging::log(format!(
+            "pty child spawned pid={}",
+            child
+                .process_id()
+                .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
+        ));
         // Keep `slave` alive only long enough to spawn; dropping it lets the
         // child see EOF on its controlling tty when it exits.
         drop(pair.slave);
@@ -141,10 +164,18 @@ impl PtyPane {
             let parser = Arc::clone(&parser);
             thread::spawn(move || {
                 let mut buf = [0u8; 8192];
+                let mut total_bytes: u64 = 0;
                 loop {
                     match reader.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) => break,
+                        Err(error) => {
+                            crate::logging::log(format!(
+                                "pty reader error bytes_read={total_bytes} error={error}"
+                            ));
+                            break;
+                        }
                         Ok(n) => {
+                            total_bytes = total_bytes.saturating_add(u64::try_from(n).unwrap_or(0));
                             if let Ok(mut p) = parser.write() {
                                 p.process(&buf[..n]);
                             }
@@ -165,10 +196,17 @@ impl PtyPane {
                     if !write.settle.is_zero() {
                         thread::sleep(write.settle);
                     }
-                    if writer.write_all(&write.bytes).is_err() {
+                    if let Err(error) = writer.write_all(&write.bytes) {
+                        crate::logging::log(format!(
+                            "pty writer error bytes={} error={error}",
+                            write.bytes.len()
+                        ));
                         break;
                     }
-                    let _ = writer.flush();
+                    if let Err(error) = writer.flush() {
+                        crate::logging::log(format!("pty writer flush error={error}"));
+                        break;
+                    }
                 }
             });
         }
@@ -176,13 +214,23 @@ impl PtyPane {
         // Waiter: child.wait() → exit_status.
         {
             let exit_status = Arc::clone(&exit_status);
-            thread::spawn(move || {
-                if let Ok(status) = child.wait() {
+            thread::spawn(move || match child.wait() {
+                Ok(status) => {
+                    crate::logging::log(format!(
+                        "pty child exited exit_code={} success={}",
+                        status.exit_code(),
+                        status.success()
+                    ));
                     let (slot, exited) = &*exit_status;
                     if let Ok(mut slot) = slot.lock() {
                         *slot = Some(status);
                         exited.notify_all();
+                    } else {
+                        crate::logging::log("pty child exit state lock unavailable");
                     }
+                }
+                Err(error) => {
+                    crate::logging::log(format!("pty child wait error={error}"));
                 }
             });
         }
@@ -201,13 +249,17 @@ impl PtyPane {
         }
         self.rows = rows;
         self.cols = cols;
-        if let Some(master) = self.master.as_ref() {
-            let _ = master.resize(PtySize {
+        if let Some(master) = self.master.as_ref()
+            && let Err(error) = master.resize(PtySize {
                 rows,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
-            });
+            })
+        {
+            crate::logging::log(format!(
+                "pty resize failed rows={rows} cols={cols} error={error}"
+            ));
         }
         if let Ok(mut p) = self.parser.write() {
             p.set_size(rows, cols);
@@ -216,10 +268,18 @@ impl PtyPane {
 
     pub fn send(&self, bytes: Vec<u8>) {
         if let Some(writer_tx) = self.writer_tx.as_ref() {
-            let _ = writer_tx.send(InputWrite {
-                settle: std::time::Duration::ZERO,
-                bytes,
-            });
+            let byte_count = bytes.len();
+            if writer_tx
+                .send(InputWrite {
+                    settle: std::time::Duration::ZERO,
+                    bytes,
+                })
+                .is_err()
+            {
+                crate::logging::log(format!(
+                    "pty send failed bytes={byte_count} error=input channel closed"
+                ));
+            }
         }
     }
 
@@ -313,16 +373,18 @@ impl AgentTransport for PtyPane {
 
     fn send(&mut self, input: InputSequence) -> Result<(), AgentError> {
         if !self.is_alive() {
+            crate::logging::log("pty transport send failed error=child not running");
             return Err(AgentError::Transport("PTY child is not running".to_owned()));
         }
-        let writer_tx = self
-            .writer_tx
-            .as_ref()
-            .ok_or_else(|| AgentError::Transport("PTY child is not running".to_owned()))?;
+        let writer_tx = self.writer_tx.as_ref().ok_or_else(|| {
+            crate::logging::log("pty transport send failed error=child not running");
+            AgentError::Transport("PTY child is not running".to_owned())
+        })?;
         for write in input.into_writes() {
-            writer_tx
-                .send(write)
-                .map_err(|_| AgentError::Transport("PTY input channel is closed".to_owned()))?;
+            writer_tx.send(write).map_err(|_| {
+                crate::logging::log("pty transport send failed error=input channel closed");
+                AgentError::Transport("PTY input channel is closed".to_owned())
+            })?;
         }
         Ok(())
     }
@@ -339,12 +401,32 @@ impl AgentTransport for PtyPane {
         if !self.is_alive() {
             return Ok(());
         }
-        self.killer
-            .as_mut()
-            .ok_or_else(|| AgentError::Transport("PTY child terminator is unavailable".to_owned()))?
-            .kill()
-            .map_err(|_| AgentError::Transport("PTY child termination failed".to_owned()))?;
-        self.wait_for_exit()
+        crate::logging::log("pty shutdown killing child");
+        let started = std::time::Instant::now();
+        let killer = self.killer.as_mut().ok_or_else(|| {
+            crate::logging::log("pty shutdown failed error=terminator unavailable");
+            AgentError::Transport("PTY child terminator is unavailable".to_owned())
+        })?;
+        killer.kill().map_err(|error| {
+            crate::logging::log(format!("pty shutdown kill failed error={error}"));
+            AgentError::Transport("PTY child termination failed".to_owned())
+        })?;
+        match self.wait_for_exit() {
+            Ok(()) => {
+                crate::logging::log(format!(
+                    "pty shutdown ok elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "pty shutdown timed out elapsed_ms={} error={error}",
+                    started.elapsed().as_millis()
+                ));
+                Err(error)
+            }
+        }
     }
 
     fn terminal_screen(&self) -> Option<Arc<RwLock<vt100::Parser>>> {

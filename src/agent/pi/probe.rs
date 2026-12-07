@@ -15,7 +15,9 @@ use std::{
 
 use crate::agent::{
     AgentError,
-    command_probe::{ProbeOutput, ProbeRunError, ProbeRunner as _, ShellProbeRunner},
+    command_probe::{
+        ProbeOutput, ProbeRunError, ProbeRunner as _, ShellProbeRunner, probe_run_error_label,
+    },
 };
 
 #[cfg(test)]
@@ -74,37 +76,75 @@ fn inspect_cached(command: &str, cache: &ProbeCache) -> Result<String, AgentErro
 }
 
 fn inspect(command: &str) -> Result<String, AgentError> {
+    // The configured command string never reaches the log.
+    let started = std::time::Instant::now();
     let runner = ShellProbeRunner::default();
     let version = runner
         .run_isolated(command, &["--version"])
-        .map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
+        .map_err(|error| {
+            crate::logging::log(format!(
+                "pi probe failed stage=version elapsed_ms={} error={}",
+                started.elapsed().as_millis(),
+                probe_run_error_label(error)
+            ));
+            AgentError::Frontend(UNAVAILABLE.to_owned())
+        })?;
     if !version.success {
+        crate::logging::log(format!(
+            "pi probe failed stage=version elapsed_ms={} error=non_zero_exit",
+            started.elapsed().as_millis()
+        ));
         return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
     }
-    let (label, parsed) =
-        parse_version(&version.combined_output()).ok_or_else(|| incompatible_version(None))?;
+    let Some((label, parsed)) = parse_version(&version.combined_output()) else {
+        crate::logging::log("pi probe failed stage=version error=unrecognized_version");
+        return Err(incompatible_version(None));
+    };
     if parsed < MINIMUM_VERSION {
+        crate::logging::log(format!(
+            "pi probe incompatible version={label} minimum={MINIMUM_VERSION_LABEL}"
+        ));
         return Err(incompatible_version(Some(&label)));
     }
-    let help = runner
-        .run_isolated(command, &["--help"])
-        .map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
+    let help = runner.run_isolated(command, &["--help"]).map_err(|error| {
+        crate::logging::log(format!(
+            "pi probe failed stage=help elapsed_ms={} error={}",
+            started.elapsed().as_millis(),
+            probe_run_error_label(error)
+        ));
+        AgentError::Frontend(UNAVAILABLE.to_owned())
+    })?;
     if !help.success {
+        crate::logging::log("pi probe failed stage=help error=non_zero_exit");
         return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
     }
     let help_output = help.combined_output();
     for flag in REQUIRED_FLAGS {
         if !advertises(&help_output, flag) {
+            crate::logging::log(format!("pi probe incompatible missing={flag}"));
             return Err(missing_flag(flag));
         }
     }
-    let catalog = run_catalog(command).map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
+    let catalog = run_catalog(command).map_err(|error| {
+        crate::logging::log(format!(
+            "pi probe failed stage=catalog elapsed_ms={} error={}",
+            started.elapsed().as_millis(),
+            probe_run_error_label(error)
+        ));
+        AgentError::Frontend(UNAVAILABLE.to_owned())
+    })?;
     if !catalog.success {
+        crate::logging::log("pi probe failed stage=catalog error=non_zero_exit");
         return Err(AgentError::Frontend(UNREADABLE_CATALOG.to_owned()));
     }
     if !lists_a_model(&catalog.stdout) {
+        crate::logging::log("pi probe failed stage=catalog error=no_models");
         return Err(AgentError::Frontend(NO_MODELS.to_owned()));
     }
+    crate::logging::log(format!(
+        "pi probe ok version={label} elapsed_ms={}",
+        started.elapsed().as_millis()
+    ));
     Ok(label)
 }
 

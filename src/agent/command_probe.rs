@@ -41,6 +41,15 @@ pub(super) enum ProbeRunError {
     TimedOut,
 }
 
+pub(super) const fn probe_run_error_label(error: ProbeRunError) -> &'static str {
+    match error {
+        ProbeRunError::Start => "start",
+        ProbeRunError::Wait => "wait",
+        ProbeRunError::Capture => "capture",
+        ProbeRunError::TimedOut => "timed_out",
+    }
+}
+
 pub(super) trait ProbeRunner {
     fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError>;
 
@@ -76,6 +85,40 @@ impl ShellProbeRunner {
     }
 
     pub(super) fn run_at_with_environment(
+        &self,
+        command: &str,
+        arguments: &[&str],
+        cwd: Option<&std::path::Path>,
+        environment: Option<&[(String, String)]>,
+    ) -> Result<ProbeOutput, ProbeRunError> {
+        // The configured command string and argument values never reach the
+        // log; only their shape, timing, and outcome do.
+        let started = Instant::now();
+        crate::logging::log(format!(
+            "agent probe start args_n={} timeout_ms={}",
+            arguments.len(),
+            self.timeout.as_millis()
+        ));
+        let result = self.run_probe_inner(command, arguments, cwd, environment);
+        let elapsed_ms = started.elapsed().as_millis();
+        match &result {
+            Ok(output) => crate::logging::log(format!(
+                "agent probe done args_n={} elapsed_ms={elapsed_ms} success={} stdout_bytes={} stderr_bytes={}",
+                arguments.len(),
+                output.success,
+                output.stdout.len(),
+                output.stderr.len(),
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent probe failed args_n={} elapsed_ms={elapsed_ms} error={}",
+                arguments.len(),
+                probe_run_error_label(*error),
+            )),
+        }
+        result
+    }
+
+    fn run_probe_inner(
         &self,
         command: &str,
         arguments: &[&str],
@@ -120,6 +163,12 @@ impl ShellProbeRunner {
                 None => thread::sleep(Duration::from_millis(5)),
             }
         };
+        crate::logging::log(format!(
+            "agent probe exited exit_code={}",
+            status
+                .code()
+                .map_or_else(|| "signal".to_owned(), |code| code.to_string())
+        ));
         let stdout = receive_capture(&stdout_rx, deadline)?;
         let stderr = receive_capture(&stderr_rx, deadline)?;
         Ok(ProbeOutput {

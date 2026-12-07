@@ -135,9 +135,26 @@ impl ClaudeFrontend {
     /// A transcript Claude can actually resume: present *and* holding at least
     /// one real turn.
     fn resumable_transcript(&self, session: &AgentSession) -> Option<PathBuf> {
-        let path = self.existing_transcript(session)?;
-        let contents = std::fs::read_to_string(&path).ok()?;
-        transcript_has_conversation(&contents).then_some(path)
+        // Transcript contents never reach the log; only the rejection reason.
+        let Some(path) = self.existing_transcript(session) else {
+            crate::logging::log("claude resume candidate rejected reason=missing_transcript");
+            return None;
+        };
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "claude resume candidate rejected reason=transcript_unreadable error={error}"
+                ));
+                return None;
+            }
+        };
+        if transcript_has_conversation(&contents) {
+            Some(path)
+        } else {
+            crate::logging::log("claude resume candidate rejected reason=no_turns");
+            None
+        }
     }
 
     fn existing_transcript(&self, session: &AgentSession) -> Option<PathBuf> {
@@ -146,8 +163,16 @@ impl ClaudeFrontend {
             return Some(primary);
         }
         let file = format!("{}.jsonl", session.as_str());
-        std::fs::read_dir(self.projects_dir.as_ref()?)
-            .ok()?
+        let entries = match std::fs::read_dir(self.projects_dir.as_ref()?) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    crate::logging::log(format!("claude transcript search failed error={error}"));
+                }
+                return None;
+            }
+        };
+        entries
             .flatten()
             .map(|entry| entry.path().join(&file))
             .find(|candidate| candidate.is_file())
@@ -272,10 +297,14 @@ impl AgentFrontend for ClaudeFrontend {
     }
 
     fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        Ok(
-            self.resumable_transcript(session).is_some()
-                && !self.session_is_held_elsewhere(session),
-        )
+        if self.resumable_transcript(session).is_none() {
+            return Ok(false);
+        }
+        if self.session_is_held_elsewhere(session) {
+            crate::logging::log("claude resume candidate rejected reason=live_pid_lock");
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn response_id(&self, session: &AgentSession) -> Result<String, AgentError> {

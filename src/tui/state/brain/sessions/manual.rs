@@ -57,7 +57,11 @@ impl SessionTabs {
             .iter()
             .position(|tab| tab.id == id && matches!(tab.metadata, SessionTabKind::Manual(_)))?;
         let mut tab = self.tabs.remove(index);
-        let _ = tab.controller.shutdown();
+        if let Err(error) = tab.controller.shutdown() {
+            crate::logging::log(format!(
+                "manual session tab removal shutdown failed error={error}"
+            ));
+        }
         let SessionTabKind::Manual(manual) = tab.metadata else {
             unreachable!("the located tab was a manual session")
         };
@@ -75,11 +79,23 @@ impl SessionTabs {
             tab.id == id
                 && matches!(&tab.metadata, SessionTabKind::Manual(manual) if manual.id == record.id)
         }) else {
-            let _ = controller.shutdown();
+            if let Err(error) = controller.shutdown() {
+                crate::logging::log(format!(
+                    "manual session replacement orphan shutdown failed error={error}"
+                ));
+            }
+            crate::logging::log("manual session replace rejected: tab identity changed");
             anyhow::bail!("manual tab identity changed");
         };
         if let Err(error) = tab.controller.shutdown() {
-            let _ = controller.shutdown();
+            crate::logging::log(format!(
+                "manual session replace old controller shutdown failed error={error}"
+            ));
+            if let Err(orphan_error) = controller.shutdown() {
+                crate::logging::log(format!(
+                    "manual session replacement orphan shutdown failed error={orphan_error}"
+                ));
+            }
             return Err(error.into());
         }
         tab.controller = controller;

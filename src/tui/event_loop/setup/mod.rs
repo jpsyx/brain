@@ -7,7 +7,23 @@ use crate::tui::TuiLaunch;
 pub(crate) fn run_tui(launch: TuiLaunch) -> Result<()> {
     let mut runtime = crate::tui::runtime::TuiRuntime::start(launch)?;
     let run_result = runtime.run();
-    runtime.shutdown()?;
+    let shutdown_result = runtime.shutdown();
+    // Neither failure may swallow the other: both chains land in the log,
+    // and the shutdown error keeps precedence for the caller (a terminal
+    // left unrestored is the more urgent problem).
+    if let Err(error) = &run_result {
+        crate::logging::log(format!(
+            "tui event loop failed error={}",
+            crate::logging::format_error_chain(error.as_ref())
+        ));
+    }
+    if let Err(error) = &shutdown_result {
+        crate::logging::log(format!(
+            "tui shutdown failed error={}",
+            crate::logging::format_error_chain(error.as_ref())
+        ));
+    }
+    shutdown_result?;
     run_result
 }
 

@@ -14,6 +14,7 @@ impl App {
             },
             self.tasks.snapshot_revision(),
         ) else {
+            crate::logging::log("task completion not started: mutation service declined");
             return;
         };
         self.tasks

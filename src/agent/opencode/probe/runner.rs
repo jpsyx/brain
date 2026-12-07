@@ -120,19 +120,34 @@ pub(in crate::agent::opencode) fn read_only_output(
     cwd: &std::path::Path,
     operation: &str,
 ) -> Result<String, AgentError> {
+    let started = std::time::Instant::now();
     let output = ShellProbeRunner::default()
         .run_at(command, arguments, Some(cwd))
         .map_err(|error| {
+            crate::logging::log(format!(
+                "opencode {operation} failed elapsed_ms={} error={}",
+                started.elapsed().as_millis(),
+                run_error_label(error)
+            ));
             AgentError::Frontend(format!(
                 "OpenCode {operation} could not complete ({})",
                 run_error_label(error)
             ))
         })?;
     if !output.success {
+        crate::logging::log(format!(
+            "opencode {operation} failed elapsed_ms={} error=non_zero_exit",
+            started.elapsed().as_millis()
+        ));
         return Err(AgentError::Frontend(format!(
             "OpenCode {operation} failed; run `opencode session list --format json` in the selected workspace"
         )));
     }
+    crate::logging::log(format!(
+        "opencode {operation} ok elapsed_ms={} stdout_bytes={}",
+        started.elapsed().as_millis(),
+        output.stdout.len()
+    ));
     Ok(output.stdout)
 }
 

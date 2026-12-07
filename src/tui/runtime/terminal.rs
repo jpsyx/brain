@@ -62,6 +62,11 @@ impl<O: TerminalOps> ManagedTerminal<O> {
 
         self.ops.disable_mouse_motion_reporting();
         self.enabled.keyboard_enhancement = self.ops.push_keyboard_enhancement();
+        if !self.enabled.keyboard_enhancement {
+            crate::logging::log(
+                "terminal kitty keyboard enhancement unavailable; continuing without it",
+            );
+        }
 
         self.ops.build_terminal()?;
         self.enabled.cursor_restore = true;
@@ -83,6 +88,10 @@ impl<O: TerminalOps> ManagedTerminal<O> {
             match self.ops.disable_raw_mode() {
                 Ok(()) => self.enabled.raw = false,
                 Err(error) => {
+                    crate::logging::log(format!(
+                        "terminal restore disable raw mode failed error={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     first_error.get_or_insert(error);
                 }
             }
@@ -91,6 +100,10 @@ impl<O: TerminalOps> ManagedTerminal<O> {
             match self.ops.disable_mouse_and_leave_alternate_screen() {
                 Ok(()) => self.enabled.alternate_screen_and_mouse = false,
                 Err(error) => {
+                    crate::logging::log(format!(
+                        "terminal restore leave alternate screen failed error={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     first_error.get_or_insert(error);
                 }
             }
@@ -99,6 +112,10 @@ impl<O: TerminalOps> ManagedTerminal<O> {
             match self.ops.show_cursor() {
                 Ok(()) => self.enabled.cursor_restore = false,
                 Err(error) => {
+                    crate::logging::log(format!(
+                        "terminal restore show cursor failed error={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     first_error.get_or_insert(error);
                 }
             }
@@ -172,8 +189,16 @@ impl TerminalOps for SystemTerminalOps {
         // button and wheel reporting so native terminal links can still work.
         // This adjustment has no inverse; unsupported terminals ignore it.
         let control = self.control_mut();
-        let _ = control.write_all(b"\x1b[?1002l\x1b[?1003l");
-        let _ = control.flush();
+        if let Err(error) = control.write_all(b"\x1b[?1002l\x1b[?1003l") {
+            crate::logging::log(format!(
+                "terminal mouse motion adjustment write failed error={error}"
+            ));
+        }
+        if let Err(error) = control.flush() {
+            crate::logging::log(format!(
+                "terminal mouse motion adjustment flush failed error={error}"
+            ));
+        }
     }
 
     fn push_keyboard_enhancement(&mut self) -> bool {
@@ -224,7 +249,19 @@ pub(crate) struct TerminalSession {
 
 impl TerminalSession {
     pub(crate) fn acquire() -> Result<Self> {
-        ManagedTerminal::acquire(SystemTerminalOps::default()).map(|managed| Self { managed })
+        match ManagedTerminal::acquire(SystemTerminalOps::default()) {
+            Ok(managed) => {
+                crate::logging::log("terminal acquired");
+                Ok(Self { managed })
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "terminal acquire failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<File>> {

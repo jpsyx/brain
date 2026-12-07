@@ -6,7 +6,38 @@
 //! completion protocol, tearing one down, and the per-tick poll that closes a tab
 //! when its run signals completion or its child exits.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Tokens whose unmet-`require` hold was already logged. The completion
+/// poll runs every tick, so a held signal logs once, not once per tick.
+static REPORTED_UNMET_REQUIRE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+/// Edge trigger for the legacy-sync lock probe, also polled per tick while
+/// skill starts are pending.
+static LEGACY_SYNC_PROBE_FAILING: AtomicBool = AtomicBool::new(false);
+
+fn log_unmet_require_once(token: &str, title: &str, unmet: usize, total: usize) {
+    let reported = REPORTED_UNMET_REQUIRE.get_or_init(|| Mutex::new(HashSet::new()));
+    let first = reported
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(token.to_owned());
+    if first {
+        crate::logging::log(format!(
+            "skill session {title}: completion signal held unmet_require={unmet}/{total}"
+        ));
+    }
+}
+
+fn forget_unmet_require(token: &str) {
+    if let Some(reported) = REPORTED_UNMET_REQUIRE.get() {
+        reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(token);
+    }
+}
 
 #[cfg(test)]
 use crate::agent::AgentController;
@@ -162,6 +193,10 @@ impl App {
                 ));
             }
             Err(crate::agent::AgentError::WorkspaceSyncBusy) => {
+                crate::logging::log(format!(
+                    "skill session {} deferred: workspace sync busy",
+                    spec.title
+                ));
                 crate::skill_session::signal::clear(self.context.workspace(), &token);
                 self.brain.defer_skill_start(spec);
                 self.status.set_flash(FlashKind::Info(format!(
@@ -194,6 +229,8 @@ impl App {
         let Some(removed) = self.brain.remove_skill_session(id) else {
             return;
         };
+        forget_unmet_require(&removed.token);
+        crate::logging::log("skill session tab closed");
         crate::skill_session::signal::clear(self.context.workspace(), &removed.token);
         if was_showing {
             let open = self.brain.session_tab_ids();
@@ -233,8 +270,26 @@ impl App {
     /// waits. Never for a workspace whose sync needs no quiet.
     fn legacy_sync_active(&self) -> bool {
         let workspace = self.context.workspace();
-        crate::sync::v2::quiet::needs_quiet(workspace)
-            && crate::sync::lock::is_active(&workspace.paths().sync_lock()).unwrap_or(false)
+        if !crate::sync::v2::quiet::needs_quiet(workspace) {
+            return false;
+        }
+        match crate::sync::lock::is_active(&workspace.paths().sync_lock()) {
+            Ok(active) => {
+                if LEGACY_SYNC_PROBE_FAILING.swap(false, Ordering::Relaxed) {
+                    crate::logging::log("skill session sync lock probe recovered");
+                }
+                active
+            }
+            Err(error) => {
+                if !LEGACY_SYNC_PROBE_FAILING.swap(true, Ordering::Relaxed) {
+                    crate::logging::log(format!(
+                        "skill session sync lock probe failed error={}",
+                        crate::logging::format_error_chain(&error)
+                    ));
+                }
+                false
+            }
+        }
     }
 
     /// One event-loop tick of the skill-session auto-close. No-op with no tabs
@@ -263,11 +318,19 @@ impl App {
             // printable, a report, …) that must exist first. Hold the signal —
             // leave the file, keep the tab open — and re-check next tick, so a
             // premature POST can't close the tab before those outputs land. An
-            // empty `require` list closes immediately.
+            // empty `require` list closes immediately. Required paths
+            // themselves never reach the log; only the unmet count does.
             if crate::skill_session::signal::ready_to_close(&signal.require, |p| {
                 std::path::Path::new(p).exists()
             }) {
                 completed.push((session.id, session.title));
+            } else {
+                let unmet = signal
+                    .require
+                    .iter()
+                    .filter(|p| !std::path::Path::new(p.as_str()).exists())
+                    .count();
+                log_unmet_require_once(&session.token, &session.title, unmet, signal.require.len());
             }
         }
         for (id, title) in exited {

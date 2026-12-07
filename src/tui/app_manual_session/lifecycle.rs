@@ -18,10 +18,23 @@ impl App {
             .manual_session_id(tab_id)
             .cloned()
             .context("manual session was not found")?;
-        let record =
-            self.services
-                .rename_manual_session(&id, name, &self.manual_session_scope())?;
-        self.brain.rename_manual_session(tab_id, &record)
+        let record = self
+            .services
+            .rename_manual_session(&id, name, &self.manual_session_scope())
+            .map_err(|error| {
+                crate::logging::log(format!(
+                    "manual session rename persist failed error={error:#}"
+                ));
+                error
+            })?;
+        self.brain
+            .rename_manual_session(tab_id, &record)
+            .map_err(|error| {
+                crate::logging::log(format!(
+                    "manual session rename tab update failed error={error:#}"
+                ));
+                error
+            })
     }
 
     pub(crate) fn close_manual_session(&mut self, id: SessionTabId) {
@@ -79,6 +92,14 @@ impl App {
             else {
                 continue;
             };
+            crate::logging::log(format!(
+                "manual session tab exited outcome={}",
+                match &outcome {
+                    ExitedPanel::Close => "close",
+                    ExitedPanel::StartupFailed => "startup_failed",
+                    ExitedPanel::RetryFresh { .. } => "retry_fresh",
+                }
+            ));
             match outcome {
                 ExitedPanel::Close => self.close_manual_session(observation.id),
                 ExitedPanel::StartupFailed => {

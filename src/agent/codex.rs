@@ -50,10 +50,15 @@ impl CodexFrontend {
 
     /// Whether Codex still holds a rollout for this session.
     fn rollout_exists(&self, session: &AgentSession) -> bool {
-        self.sessions_dir
-            .as_deref()
-            .and_then(|root| sessions::find_rollout(root, session.as_str()))
-            .is_some()
+        let Some(root) = self.sessions_dir.as_deref() else {
+            crate::logging::log("codex resume candidate rejected reason=no_sessions_dir");
+            return false;
+        };
+        let found = sessions::find_rollout(root, session.as_str()).is_some();
+        if !found {
+            crate::logging::log("codex resume candidate rejected reason=missing_rollout");
+        }
+        found
     }
 
     pub(super) fn command_for(command: &str, plan: &SessionPlan, prompt: Option<&str>) -> String {

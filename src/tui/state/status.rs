@@ -174,6 +174,12 @@ impl StatusState {
     }
 
     pub(crate) fn set_error(&mut self, message: String) {
+        // Every user-visible error banner is also a log line, so a failure
+        // the user saw can always be found in the run log. Re-setting the
+        // identical banner does not re-log.
+        if self.error.as_deref() != Some(message.as_str()) {
+            crate::logging::log(format!("tui error banner: {message}"));
+        }
         self.error = Some(message);
     }
 
@@ -316,6 +322,24 @@ mod tests {
             status.persistent_warning(),
             Some("receiver phone is incomplete")
         );
+    }
+
+    #[test]
+    fn set_error_logs_the_banner_once_per_distinct_message() {
+        let mut status = status();
+        let logs = crate::logging::capture_logs(|| {
+            status.set_error("disk full".to_owned());
+            status.set_error("disk full".to_owned());
+            status.set_error("network down".to_owned());
+        });
+        assert_eq!(
+            logs,
+            vec![
+                "tui error banner: disk full".to_owned(),
+                "tui error banner: network down".to_owned(),
+            ]
+        );
+        assert_eq!(status.error(), Some("network down"));
     }
 
     #[test]

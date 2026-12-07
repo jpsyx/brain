@@ -29,9 +29,15 @@ impl App {
     /// palette rows and `Ctrl+P` works from the tree, so a rescope with the
     /// tree in front has to move the tree to the new scope too.
     pub(crate) fn search_rescope(&mut self, roots: &[(Bucket, std::path::PathBuf)]) {
-        if let Ok(entries) = entry::collect(self.context.workspace_root(), roots) {
-            self.shell.replace_search_entries(&entries);
-            self.resync_brain_dir_tree();
+        match entry::collect(self.context.workspace_root(), roots) {
+            Ok(entries) => {
+                self.shell.replace_search_entries(&entries);
+                self.resync_brain_dir_tree();
+            }
+            Err(error) => crate::logging::log(format!(
+                "brain directory rescope walk failed error={}",
+                crate::logging::format_error_chain(error.as_ref())
+            )),
         }
     }
 
@@ -42,12 +48,18 @@ impl App {
     /// rescope uses: a refresh must not leave the search sub-view holding a
     /// deleted entry, nor the tree rooted in a scope the picker has left.
     pub(crate) fn search_refresh(&mut self) {
-        if let Ok(entries) = entry::collect(
+        match entry::collect(
             self.context.workspace_root(),
             &all_bucket_roots(self.context.workspace_root()),
         ) {
-            self.shell.reload_search_entries(&entries);
-            self.resync_brain_dir_tree();
+            Ok(entries) => {
+                self.shell.reload_search_entries(&entries);
+                self.resync_brain_dir_tree();
+            }
+            Err(error) => crate::logging::log(format!(
+                "brain directory refresh walk failed error={}",
+                crate::logging::format_error_chain(error.as_ref())
+            )),
         }
     }
 }
@@ -121,7 +133,12 @@ pub(crate) fn route_search_confirm(app: &mut App, k: &KeyEvent) {
                 match confirm.kind {
                     confirm::ConfirmKind::Pdf => create_pdf_inline(app, &confirm.path),
                     confirm::ConfirmKind::Delete => {
-                        let _ = open_target::move_to_trash(&confirm.path);
+                        if let Err(error) = open_target::move_to_trash(&confirm.path) {
+                            crate::logging::log(format!(
+                                "brain directory trash failed error={}",
+                                crate::logging::format_error_chain(error.as_ref())
+                            ));
+                        }
                     }
                 }
                 app.search_refresh();
@@ -131,34 +148,66 @@ pub(crate) fn route_search_confirm(app: &mut App, k: &KeyEvent) {
 }
 
 pub(crate) fn create_pdf_inline(app: &App, md: &Path) {
-    if let Ok(pdf) = open_target::create_pdf(app.context.command(), md) {
-        let _ = open_target::open_with_system(&pdf);
+    match open_target::create_pdf(app.context.command(), md) {
+        Ok(pdf) => {
+            if let Err(error) = open_target::open_with_system(&pdf) {
+                crate::logging::log(format!(
+                    "brain directory PDF open failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+            }
+        }
+        Err(error) => crate::logging::log(format!(
+            "brain directory PDF creation failed error={}",
+            crate::logging::format_error_chain(error.as_ref())
+        )),
+    }
+}
+
+fn log_open_result(action: &str, result: anyhow::Result<()>) {
+    if let Err(error) = result {
+        crate::logging::log(format!(
+            "brain directory {action} failed error={}",
+            crate::logging::format_error_chain(error.as_ref())
+        ));
     }
 }
 
 /// Open a picked path without tearing down the shell: directories reveal in
 /// Finder, text files open in a new iTerm2 tab, everything else hands off to
-/// the system `open`. Best-effort — a failed spawn is silently ignored. An
+/// the system `open`. Best-effort — a failed spawn is logged. An
 /// editor tab registers `protection` for its file (a v2 workspace).
 pub(crate) fn open_selection(path: &Path, protection: Option<&open_target::EditProtection>) {
     if path.is_dir() {
-        let _ = open_target::open_with_system(path);
+        log_open_result("open", open_target::open_with_system(path));
     } else if open_target::is_textlike(path) {
-        let _ = open_target::open_in_editor_tab(path, protection);
+        log_open_result(
+            "editor open",
+            open_target::open_in_editor_tab(path, protection),
+        );
     } else {
-        let _ = open_target::open_with_system(path);
+        log_open_result("open", open_target::open_with_system(path));
     }
 }
 
 pub(crate) fn reveal_in_finder(path: &Path) {
     let target = open_target::finder_target(path, path.is_file());
-    let _ = open_target::open_with_system(target);
+    log_open_result("Finder reveal", open_target::open_with_system(target));
 }
 
 /// Build the search picker for the brain-directory view over the full bucket
 /// set. Called once at startup by `run_tui`.
 pub(crate) fn build_search(brain_root: &Path) -> picker::App {
-    let entries = entry::collect(brain_root, &all_bucket_roots(brain_root)).unwrap_or_default();
+    let entries = match entry::collect(brain_root, &all_bucket_roots(brain_root)) {
+        Ok(entries) => entries,
+        Err(error) => {
+            crate::logging::log(format!(
+                "brain directory initial walk failed error={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            Vec::new()
+        }
+    };
     picker::App::new(&entries, "")
 }
 

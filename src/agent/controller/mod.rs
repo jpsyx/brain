@@ -131,7 +131,14 @@ impl AgentController {
 
     /// Check that the selected frontend can service facade operations.
     pub fn ensure_available(&self) -> Result<(), AgentError> {
-        self.frontend.ensure_available()
+        let result = self.frontend.ensure_available();
+        if let Err(error) = &result {
+            crate::logging::log(format!(
+                "agent ensure_available failed frontend={} error={error}",
+                self.frontend.kind().as_str()
+            ));
+        }
+        result
     }
 
     /// Build a frontend launch spec and start it through the transport.
@@ -141,6 +148,29 @@ impl AgentController {
     /// Returns an error when the request context differs from this controller,
     /// the frontend rejects the request, or the transport cannot spawn it.
     pub fn launch(&mut self, request: &LaunchRequest) -> Result<(), AgentError> {
+        let frontend = self.frontend.kind().as_str();
+        let plan = match request.session_plan() {
+            crate::agent::SessionPlan::Fresh(_) => "fresh",
+            crate::agent::SessionPlan::Resume(_) => "resume",
+        };
+        let started = std::time::Instant::now();
+        crate::logging::log(format!(
+            "agent launch start frontend={frontend} plan={plan}"
+        ));
+        let result = self.launch_inner(request);
+        let elapsed_ms = started.elapsed().as_millis();
+        match &result {
+            Ok(()) => crate::logging::log(format!(
+                "agent launch ok frontend={frontend} plan={plan} elapsed_ms={elapsed_ms}"
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent launch failed frontend={frontend} plan={plan} elapsed_ms={elapsed_ms} error={error}"
+            )),
+        }
+        result
+    }
+
+    fn launch_inner(&mut self, request: &LaunchRequest) -> Result<(), AgentError> {
         if request.workspace().id() != self.workspace.id() || request.actor() != &self.actor {
             return Err(AgentError::ContextMismatch);
         }
@@ -158,22 +188,37 @@ impl AgentController {
             let error = AgentError::Frontend(
                 "agent launch command exceeds the 96 KiB shell argument safety limit".to_owned(),
             );
-            if let Err(rollback_error) = self.frontend.rollback_launch(request) {
-                return Err(AgentError::Frontend(format!(
+            return Err(match self.rollback_launch_logged(request) {
+                Ok(()) => error,
+                Err(rollback_error) => AgentError::Frontend(format!(
                     "{error}; launch rollback failed: {rollback_error}"
-                )));
-            }
-            return Err(error);
+                )),
+            });
         }
         if let Err(spawn_error) = self.transport.spawn(&spec) {
-            if let Err(rollback_error) = self.frontend.rollback_launch(request) {
-                return Err(AgentError::Frontend(format!(
+            return Err(match self.rollback_launch_logged(request) {
+                Ok(()) => spawn_error,
+                Err(rollback_error) => AgentError::Frontend(format!(
                     "{spawn_error}; launch rollback failed: {rollback_error}"
-                )));
-            }
-            return Err(spawn_error);
+                )),
+            });
         }
         Ok(())
+    }
+
+    fn rollback_launch_logged(&self, request: &LaunchRequest) -> Result<(), AgentError> {
+        let result = self.frontend.rollback_launch(request);
+        match &result {
+            Ok(()) => crate::logging::log(format!(
+                "agent launch rollback ok frontend={}",
+                self.frontend.kind().as_str()
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent launch rollback failed frontend={} error={error}",
+                self.frontend.kind().as_str()
+            )),
+        }
+        result
     }
 
     /// Type literal text into the active agent without submitting it.
@@ -245,9 +290,21 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the frontend input.
     pub fn start_new_session(&mut self) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
-        self.transport
-            .send(self.frontend.input_for(AgentAction::StartNewSession)?)
+        let frontend = self.frontend.kind().as_str();
+        let result = (|| {
+            self.frontend.ensure_available()?;
+            self.transport
+                .send(self.frontend.input_for(AgentAction::StartNewSession)?)
+        })();
+        match &result {
+            Ok(()) => {
+                crate::logging::log(format!("agent start_new_session ok frontend={frontend}"))
+            }
+            Err(error) => crate::logging::log(format!(
+                "agent start_new_session failed frontend={frontend} error={error}"
+            )),
+        }
+        result
     }
 
     /// The selected frontend's completion mechanism.
@@ -312,9 +369,26 @@ impl AgentController {
         if self.shutdown {
             return Ok(());
         }
+        let frontend = self.frontend.kind().as_str();
+        let started = std::time::Instant::now();
         let availability = self.frontend.ensure_available();
-        self.transport.shutdown()?;
+        let transport_result = self.transport.shutdown();
+        let elapsed_ms = started.elapsed().as_millis();
+        match &transport_result {
+            Ok(()) => crate::logging::log(format!(
+                "agent shutdown ok frontend={frontend} elapsed_ms={elapsed_ms}"
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent shutdown failed frontend={frontend} elapsed_ms={elapsed_ms} error={error}"
+            )),
+        }
+        transport_result?;
         self.shutdown = true;
+        if let Err(error) = &availability {
+            crate::logging::log(format!(
+                "agent shutdown availability check failed frontend={frontend} error={error}"
+            ));
+        }
         availability
     }
 
@@ -332,8 +406,20 @@ impl AgentController {
 
     /// Whether a known frontend session can be resumed.
     pub fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        self.frontend.ensure_available()?;
-        self.frontend.resume_candidate_exists(session)
+        let frontend = self.frontend.kind().as_str();
+        let result = (|| {
+            self.frontend.ensure_available()?;
+            self.frontend.resume_candidate_exists(session)
+        })();
+        match &result {
+            Ok(exists) => crate::logging::log(format!(
+                "agent resume_candidate_exists frontend={frontend} exists={exists}"
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent resume_candidate_exists failed frontend={frontend} error={error}"
+            )),
+        }
+        result
     }
 
     /// Stable response artifact identity for a frontend session.

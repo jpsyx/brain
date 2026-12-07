@@ -26,9 +26,36 @@
 //! The parsing and the close gate are pure (unit-tested); the file IO is a thin
 //! shell around them.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::json;
+
+/// Signal paths already reported as malformed or unreadable. `read_signal`
+/// runs on every event-loop tick, so a broken file is logged once, not once
+/// per tick; the entry clears when the file parses or disappears.
+static REPORTED_SIGNALS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn report_signal_problem_once(path: &std::path::Path, message: String) {
+    let reported = REPORTED_SIGNALS.get_or_init(|| Mutex::new(HashSet::new()));
+    let first = reported
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf());
+    if first {
+        crate::logging::log(message);
+    }
+}
+
+fn forget_signal_problem(path: &std::path::Path) {
+    if let Some(reported) = REPORTED_SIGNALS.get() {
+        reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(path);
+    }
+}
 
 /// A parsed completion signal: the one-time token, plus the paths this run
 /// declared must exist before its tab may close (empty when none were declared).
@@ -155,25 +182,68 @@ pub fn record_done(
 ///
 /// `None` when the file is absent or unparseable, or when the stored token
 /// somehow differs from the one asked for. Impure (the disk read); the parse is
-/// [`parse_signal`].
+/// [`parse_signal`]. A missing file is the normal per-tick outcome and stays
+/// silent; a present but malformed or unreadable file is logged once (never
+/// its contents) so a stuck tab is diagnosable from the run log.
 #[must_use]
 pub fn read_signal(workspace: &crate::workspace::WorkspaceContext, token: &str) -> Option<Signal> {
-    let raw = std::fs::read_to_string(done_path(workspace, token)?).ok()?;
-    parse_signal(&raw).filter(|signal| signal.token == token)
+    let path = done_path(workspace, token)?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            forget_signal_problem(&path);
+            return None;
+        }
+        Err(error) => {
+            report_signal_problem_once(
+                &path,
+                format!("skill session signal unreadable error={error}"),
+            );
+            return None;
+        }
+    };
+    match parse_signal(&raw) {
+        Some(signal) if signal.token == token => {
+            forget_signal_problem(&path);
+            Some(signal)
+        }
+        Some(_) => {
+            report_signal_problem_once(&path, "skill session signal token mismatch".to_owned());
+            None
+        }
+        None => {
+            report_signal_problem_once(
+                &path,
+                format!("skill session signal malformed bytes={}", raw.len()),
+            );
+            None
+        }
+    }
 }
 
 /// Remove one session's signal file so a consumed (or superseded) signal cannot
 /// fire again. Missing file is not an error.
 pub fn clear(workspace: &crate::workspace::WorkspaceContext, token: &str) {
     if let Some(path) = done_path(workspace, token) {
-        let _ = std::fs::remove_file(path);
+        forget_signal_problem(&path);
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::log(format!("skill session signal clear failed error={error}"));
+        }
     }
 }
 
 /// Drop every pending signal for this workspace. Called when the shell starts,
 /// so a signal left behind by a crashed run can't close a tab opened later.
 pub fn clear_all(workspace: &crate::workspace::WorkspaceContext) {
-    let _ = std::fs::remove_dir_all(done_dir(workspace));
+    if let Err(error) = std::fs::remove_dir_all(done_dir(workspace))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "skill session signal clear_all failed error={error}"
+        ));
+    }
 }
 
 #[cfg(test)]

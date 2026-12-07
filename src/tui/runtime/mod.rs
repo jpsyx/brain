@@ -50,7 +50,13 @@ impl TuiRuntime {
     pub(super) fn draw(&mut self) -> Result<()> {
         let terminal = &mut self.terminal;
         let app = &mut self.app;
-        terminal.terminal_mut().draw(|frame| draw(frame, app))?;
+        if let Err(error) = terminal.terminal_mut().draw(|frame| draw(frame, app)) {
+            crate::logging::log(format!(
+                "tui draw failed error={}",
+                crate::logging::format_error_chain(&error)
+            ));
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -59,8 +65,15 @@ impl TuiRuntime {
     }
 
     pub(crate) fn shutdown(&mut self) -> Result<()> {
+        let stages = self.lifecycle.begin_shutdown();
+        if stages.is_empty() {
+            return Ok(());
+        }
+        let shutdown_started = std::time::Instant::now();
+        crate::logging::log("tui shutdown start");
         let mut terminal_result = Ok(());
-        for stage in self.lifecycle.begin_shutdown() {
+        for stage in stages {
+            let stage_started = std::time::Instant::now();
             match stage {
                 ShutdownStage::StopServerLease => {
                     if let Some(mut server_lease) = self.server_lease.take()
@@ -89,7 +102,27 @@ impl TuiRuntime {
                 }
                 ShutdownStage::RestoreTerminal => terminal_result = self.terminal.restore(),
             }
+            crate::logging::log(format!(
+                "tui shutdown stage={stage:?} elapsed_ms={}",
+                stage_started.elapsed().as_millis()
+            ));
         }
+        crate::logging::set_on_session_change(None);
+        crate::logging::index::remove_active_pointer(
+            &crate::logging::index::workspace_active_logs_path(
+                self.app.context.workspace().paths(),
+            ),
+        );
+        if let Err(error) = &terminal_result {
+            crate::logging::log(format!(
+                "tui shutdown terminal restore failed error={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+        }
+        crate::logging::log(format!(
+            "tui shutdown complete elapsed_ms={}",
+            shutdown_started.elapsed().as_millis()
+        ));
         terminal_result
     }
 }

@@ -22,8 +22,11 @@ pub(super) trait LegacyStarts: Send + Sync {
     /// The one detached pull a start makes.
     fn pull(&self, workspace: &WorkspaceContext);
     /// Builds the watcher. On macOS this scans the whole root.
-    fn watcher(&self, workspace: Arc<WorkspaceContext>, config: &SyncConfig)
-    -> Result<WatcherHandle>;
+    fn watcher(
+        &self,
+        workspace: Arc<WorkspaceContext>,
+        config: &SyncConfig,
+    ) -> Result<WatcherHandle>;
     fn puller(&self, workspace: Arc<WorkspaceContext>) -> PeriodicPullHandle;
 }
 
@@ -31,10 +34,11 @@ struct SystemLegacyStarts;
 
 impl LegacyStarts for SystemLegacyStarts {
     fn pull(&self, workspace: &WorkspaceContext) {
-        let _ = crate::sync::trigger::spawn_detached_sync(
-            workspace,
-            crate::sync::args::Direction::Pull,
-        );
+        if crate::sync::trigger::spawn_detached_sync(workspace, crate::sync::args::Direction::Pull)
+            .is_none()
+        {
+            crate::logging::log("legacy sync startup pull spawn failed");
+        }
     }
 
     fn watcher(
@@ -122,7 +126,10 @@ impl LegacyServices {
                 crate::logging::log("legacy sync watcher ready");
             }
             Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => self.building = None,
+            Err(TryRecvError::Disconnected) => {
+                crate::logging::log("legacy sync watcher build disconnected");
+                self.building = None;
+            }
         }
     }
 
@@ -152,14 +159,25 @@ fn build_watcher(
     config: SyncConfig,
 ) -> Receiver<WatcherHandle> {
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || match starts.watcher(workspace, &config) {
-        Ok(watcher) => {
-            let _ = sender.send(watcher);
-        }
-        Err(error) => {
-            crate::logging::log(format!("legacy sync watcher could not start: {error:#}"));
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("brain-legacy-watcher-build".to_owned())
+        .spawn(move || match starts.watcher(workspace, &config) {
+            Ok(watcher) => {
+                if sender.send(watcher).is_err() {
+                    crate::logging::log(
+                        "legacy sync watcher build finished after stop; dropping watcher",
+                    );
+                }
+            }
+            Err(error) => {
+                crate::logging::log(format!("legacy sync watcher could not start: {error:#}"));
+            }
+        });
+    if let Err(error) = spawned {
+        crate::logging::log(format!(
+            "legacy sync watcher build spawn failed error={error}"
+        ));
+    }
     receiver
 }
 

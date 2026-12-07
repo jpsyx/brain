@@ -34,8 +34,14 @@ pub(crate) fn session_is_held_by_live_process(
 /// an unreadable file, or an entry in a shape we don't recognize contributes no
 /// claim: absent evidence must never make a resumable session look held.
 pub(crate) fn read_session_claims(directory: &Path) -> Vec<SessionClaim> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!("claude session registry unreadable error={error}"));
+            }
+            return Vec::new();
+        }
     };
     entries
         .flatten()

@@ -53,11 +53,15 @@ impl App {
                     Overlay::Share(ShareState::new(path.map(Path::to_path_buf), cwd)),
                 );
             }
-            Err(error) => self
-                .status
-                .set_flash(crate::tui::modal_state::FlashKind::Error(format!(
-                    "Cannot resolve current directory: {error}"
-                ))),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "share open failed: cannot resolve current directory error={error}"
+                ));
+                self.status
+                    .set_flash(crate::tui::modal_state::FlashKind::Error(format!(
+                        "Cannot resolve current directory: {error}"
+                    )));
+            }
         }
     }
 
@@ -96,7 +100,13 @@ impl App {
                     }
                 }
             }
-            Err(error) => state.error = Some(format!("{error:#}")),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "share submit failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                state.error = Some(format!("{error:#}"));
+            }
         }
     }
 
@@ -109,7 +119,12 @@ impl App {
         };
         match worker.poll(&mut state.progress) {
             Ok(Some(result)) => {
-                state.error = copy_link(&result.url).err().map(|_| {
+                // The share URL itself never reaches the log.
+                state.error = copy_link(&result.url).err().map(|error| {
+                    crate::logging::log(format!(
+                        "share clipboard copy failed error={}",
+                        crate::logging::format_error_chain(error.as_ref())
+                    ));
                     "Clipboard unavailable. The link is shown below; Enter retries copying."
                         .to_owned()
                 });
@@ -119,6 +134,10 @@ impl App {
             }
             Ok(None) => {}
             Err(error) => {
+                crate::logging::log(format!(
+                    "share worker failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 // Preserve the target and duration so the user can retry without retyping.
                 let path = worker.path.clone();
                 state.phase = SharePhase::Expiration(path);
