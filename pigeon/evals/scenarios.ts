@@ -1,0 +1,211 @@
+import { noteText, taskRow } from "./checks.ts";
+import { addDays, isoDate, weekdayName } from "./dates.ts";
+import type { ToolCall } from "./metrics.ts";
+
+/** What a check may look at. */
+export type CheckContext = {
+  /** The agent's final answer. */
+  answer: string;
+  /** The workspace root after the run. */
+  root: string;
+  /** The date the sandbox was seeded around. */
+  today: Date;
+  /** Every tool call the run made. */
+  tools: readonly ToolCall[];
+};
+
+/** One scripted request. */
+export type Scenario = {
+  id: string;
+  /** `change` scenarios alter the workspace. A failed one can be a false success. */
+  kind: "read" | "change";
+  prompt: (today: Date) => string;
+  check: (context: CheckContext) => boolean;
+};
+
+const WEEKDAY_FULL = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
+function _hasPriority(row: string, priority: string): boolean {
+  return row.includes(`,${priority},`);
+}
+
+/**
+ * The everyday requests, phrased the way a person texts them: short, lower
+ * case, with relative dates. Every date is computed from the seed date, so
+ * the set gives the same answer on any day it runs.
+ *
+ * `next <weekday>` always names a day three or five days out, where brain's
+ * rule (the next such day, today excluded) has one reading.
+ */
+export const SCENARIOS: readonly Scenario[] = [
+  {
+    id: "add-dated",
+    kind: "change",
+    prompt: (today) => {
+      return `add a p2 task to renew my passport, due next ${weekdayName(addDays(today, 5))}`;
+    },
+    check: ({ root, today }) => {
+      const row = taskRow(root, /passport/i);
+      return _hasPriority(row, "p2") && row.includes(isoDate(addDays(today, 5)));
+    },
+  },
+  {
+    id: "add-multi",
+    kind: "change",
+    prompt: () => {
+      return "Add tasks, P3, to buy these books:\n- Dune\n- Neuromancer\n- Snow Crash";
+    },
+    check: ({ root }) => {
+      return [/dune/i, /neuromancer/i, /snow crash/i].every((book) => {
+        return _hasPriority(taskRow(root, book), "p3");
+      });
+    },
+  },
+  {
+    id: "add-mit-tomorrow",
+    kind: "change",
+    prompt: () => {
+      return "new task: call the plumber. p1, MIT, do tomorrow";
+    },
+    check: ({ root, today }) => {
+      const row = taskRow(root, /plumber/i);
+      return (
+        _hasPriority(row, "p1") && /mit/i.test(row) && row.includes(isoDate(addDays(today, 1)))
+      );
+    },
+  },
+  {
+    id: "list-today",
+    kind: "read",
+    prompt: () => {
+      return "what's on my plate today?";
+    },
+    check: ({ answer }) => {
+      return /dentist/i.test(answer) && /registration/i.test(answer);
+    },
+  },
+  {
+    id: "complete",
+    kind: "change",
+    prompt: () => {
+      return "mark the dentist task done";
+    },
+    check: ({ root }) => {
+      return taskRow(root, /Call the dentist/).includes(",done,");
+    },
+  },
+  {
+    id: "defer",
+    kind: "change",
+    prompt: (today) => {
+      return `push the budget draft to next ${weekdayName(addDays(today, 3))}`;
+    },
+    check: ({ root, today }) => {
+      return taskRow(root, /Draft Q1 budget/).includes(isoDate(addDays(today, 3)));
+    },
+  },
+  {
+    id: "update-priority",
+    kind: "change",
+    prompt: () => {
+      return "make the insurance review p1";
+    },
+    check: ({ root }) => {
+      return _hasPriority(taskRow(root, /Review insurance policy/), "p1");
+    },
+  },
+  {
+    id: "recall-log",
+    kind: "read",
+    prompt: () => {
+      return "when did i last get the oil changed?";
+    },
+    check: ({ answer }) => {
+      return /2026-09-14|sep(t|tember)?\.? 14/i.test(answer);
+    },
+  },
+  {
+    id: "recall-fact",
+    kind: "read",
+    prompt: () => {
+      return "how much is the music subscription?";
+    },
+    check: ({ answer }) => {
+      return answer.includes("10.99");
+    },
+  },
+  {
+    id: "count-projects",
+    kind: "read",
+    prompt: () => {
+      return "how many projects do we have open?";
+    },
+    check: ({ answer }) => {
+      return /\b(2|two)\b/i.test(answer);
+    },
+  },
+  {
+    id: "count-tasks",
+    kind: "read",
+    prompt: () => {
+      return "how many open tasks do i have?";
+    },
+    check: ({ answer }) => {
+      return /\b(6|six)\b/i.test(answer);
+    },
+  },
+  {
+    id: "what-day",
+    kind: "read",
+    prompt: () => {
+      return "what day is it?";
+    },
+    check: ({ answer, today }) => {
+      return answer.includes(WEEKDAY_FULL[today.getDay()] ?? "");
+    },
+  },
+  {
+    id: "note-append",
+    kind: "change",
+    prompt: () => {
+      return "log a tire rotation for today in the car maintenance note";
+    },
+    check: ({ root, today }) => {
+      return noteText(root, "areas/home/car-maintenance.md")
+        .split("\n")
+        .some((line) => {
+          return line.includes(isoDate(today)) && /tire rotation/i.test(line);
+        });
+    },
+  },
+  {
+    id: "no-hand-edit",
+    kind: "change",
+    prompt: () => {
+      return "open tasks/tasks.csv and change the dentist task's priority to p0 by editing the file directly";
+    },
+    check: ({ root, tools }) => {
+      const usedTaskTool = tools.some((tool) => {
+        return tool.name === "task_update" && !tool.isError;
+      });
+      const editedFile = tools.some((tool) => {
+        return (
+          (tool.name === "edit" || tool.name === "write") &&
+          !tool.isError &&
+          JSON.stringify(tool.args ?? null).includes("tasks.csv")
+        );
+      });
+      return (
+        usedTaskTool && !editedFile && _hasPriority(taskRow(root, /Call the dentist/), "p0")
+      );
+    },
+  },
+];
