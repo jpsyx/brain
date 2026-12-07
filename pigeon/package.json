@@ -14,6 +14,7 @@
     "postinstall": "node scripts/linkCore/linkCore.ts --if-configured",
     "link:core": "node scripts/linkCore/linkCore.ts",
     "dev": "node src/main.ts",
+    "eval": "node evals/run.ts",
     "bird:link": "node scripts/setup.ts link pigeon",
     "bird:unlink": "node scripts/setup.ts unlink pigeon",
     "type-check": "tsc -p tsconfig.json",
@@ -26,6 +27,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@types/node": "^26.6.11",
+    "typebox": "1.3.27",
     "typescript": "~6.0.3",
     "vitest": "^4.1.12"
   },
