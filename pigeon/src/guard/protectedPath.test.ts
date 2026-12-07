@@ -60,6 +60,38 @@ describe("findProtection", () => {
     expect(at("..tasks/tasks.csv")).toBeUndefined();
   });
 
+  it("protects every brain-managed file under tasks/ except markdown notes", () => {
+    for (const name of ["SCHEMA.json", ".tasks_next_id", ".habits_next_id", ".monthly_triage.json", ".streaks/run.json", "sub/data.csv"]) {
+      expect(at(`tasks/${name}`)).toContain("tasks_add");
+    }
+    expect(at("tasks/notes.md")).toBeUndefined();
+    expect(at("tasks/sub/idea.md")).toBeUndefined();
+  });
+
+  it("protects the opencode plugin, CLAUDE.md, and config json", () => {
+    expect(at(".opencode/plugins/brain.js")).toContain("brain skills sync");
+    expect(at(".opencode/skills/x/SKILL.md")).toContain("brain skills sync");
+    expect(at("CLAUDE.md")).toContain("brain skills sync");
+    expect(at(".config/config.json")).toContain("brain config set");
+    expect(at(".config/personalization.json")).toContain("brain config set");
+    expect(at(".config/extensions/workspace.md")).toBeUndefined();
+    expect(at(".opencode/other.js")).toBeUndefined();
+    expect(at("areas/CLAUDE.md")).toBeUndefined();
+  });
+
+  it("matches case-insensitively on darwin and win32 only", () => {
+    const on = (platform: NodeJS.Platform, path: string): string | undefined => {
+      return findProtection({ root: ROOT, path, platform });
+    };
+    expect(on("darwin", "Tasks/Tasks.CSV")).toContain("tasks_add");
+    expect(on("win32", "agents.MD")).toContain("brain skills sync");
+    expect(on("linux", "agents.md")).toBeUndefined();
+    expect(on("win32", "agents.md")).toContain("brain skills sync");
+    expect(on("darwin", ".Agents/x")).toContain("brain skills sync");
+    expect(on("linux", "Tasks/Tasks.CSV")).toBeUndefined();
+    expect(on("linux", ".Agents/x")).toBeUndefined();
+  });
+
   it("tolerates a root with a trailing slash", () => {
     expect(findProtection({ root: "/workspace/", path: "tasks/tasks.csv" })).toContain("tasks_add");
   });

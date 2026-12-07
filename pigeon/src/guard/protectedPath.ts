@@ -8,6 +8,7 @@ const GENERATED_DIRS = [
   ".claude/skills",
   ".codex/skills",
   ".opencode/skills",
+  ".opencode/plugins/brain.js",
 ] as const;
 
 /**
@@ -19,22 +20,37 @@ const GENERATED_DIRS = [
  * @param options The workspace root and the path a tool wants to write.
  * @returns The reason to refuse, or undefined.
  */
-export function findProtection(options: { root: string; path: string }): string | undefined {
+export function findProtection(options: {
+  root: string;
+  path: string;
+  platform?: NodeJS.Platform;
+}): string | undefined {
   const absolute = resolve(options.root, options.path.replace(/^@/, ""));
-  const inside = relative(options.root, absolute).split(sep).join("/");
+  const platform = options.platform ?? process.platform;
+  const fold = (text: string): string => {
+    return platform === "darwin" || platform === "win32" ? text.toLowerCase() : text;
+  };
+  const inside = fold(relative(options.root, absolute).split(sep).join("/"));
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) {
     return undefined;
   }
-  if (/^tasks\/[^/]+\.csv$/.test(inside)) {
+  if (/^tasks\//.test(inside) && !inside.endsWith(".md")) {
     return `Task files are never edited by hand. Use ${TOOL_NAMES.tasksAdd}, ${TOOL_NAMES.taskUpdate}, ${TOOL_NAMES.taskComplete}, or ${TOOL_NAMES.taskDefer}.`;
   }
   if (/-lookup\.csv$/.test(inside)) {
     return "Lookup files are derived. Edit the note or record they are built from, then run `brain reindex`.";
   }
-  if (inside === "AGENTS.md") {
+  if (/^\.config\/[^/]+\.json$/.test(inside)) {
+    return "Workspace config is managed by brain. Change it with `brain config set <name>=<value>`.";
+  }
+  if (inside === fold("CLAUDE.md")) {
+    return "CLAUDE.md is generated. Put shared context in .config/extensions/workspace.md, then run `brain skills sync`.";
+  }
+  if (inside === fold("AGENTS.md")) {
     return "AGENTS.md is generated. Put shared context in .config/extensions/workspace.md, then run `brain skills sync`.";
   }
-  const isGenerated = GENERATED_DIRS.some((dir) => {
+  const isGenerated = GENERATED_DIRS.some((entry) => {
+    const dir = fold(entry);
     return inside === dir || inside.startsWith(`${dir}/`);
   });
   return isGenerated
