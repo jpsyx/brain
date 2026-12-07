@@ -1,5 +1,6 @@
-import { appendFile, readFile, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import { describeFailure } from "../brain/runBrain.ts";
@@ -83,10 +84,41 @@ export function resolveNote(options: { root: string; path: string }): {
   return { absolute, relative: relative(options.root, absolute).split(sep).join("/") };
 }
 
+const NOTE_EXTENSIONS = [".md", ".txt"];
+const TAIL_BYTES = 4096;
+
+/** Whether a root-relative path stays inside the root, judged on whole segments. */
+function isInside(relativePath: string): boolean {
+  const normal = relativePath.split(sep).join("/");
+  return normal !== "" && normal !== ".." && !normal.startsWith("../") && !isAbsolute(normal);
+}
+
+function describeOpenFailure(error: unknown, relativePath: string): Error {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  switch (code) {
+    case "ELOOP":
+      return new Error(`${relativePath} is a symbolic link. ${TOOL_NAMES.noteAppend} only writes to real notes.`);
+    case "EACCES":
+    case "EPERM":
+    case "EROFS":
+      return new Error(`${relativePath} cannot be written: no permission to append to it.`);
+    case "EISDIR":
+    case "ENOENT":
+    case "ENOTDIR":
+      return new Error(
+        `No note at ${relativePath}. Find it with ${TOOL_NAMES.notesSearch}, or create a new note with the write tool.`,
+      );
+    default:
+      return new Error(`Could not append to ${relativePath}${code === undefined ? "" : ` (${code})`}. Try again.`);
+  }
+}
+
 /**
- * Appends text to the end of an existing note inside the workspace. It never
- * creates a note: choosing where a new note belongs is judgement, not a
- * mechanical step.
+ * Appends text to the end of an existing .md or .txt note inside the
+ * workspace. It never creates a note: choosing where a new note belongs is
+ * judgement, not a mechanical step. Symbolic links are resolved before the
+ * workspace and protection checks, and the write goes through one handle
+ * opened without following links.
  *
  * @param options The workspace root, the note, and the text.
  * @returns What was appended.
@@ -97,28 +129,81 @@ export async function appendNote(options: {
   text: string;
 }): Promise<string> {
   const note = resolveNote(options);
-  if (note.relative === "" || note.relative.startsWith("..") || isAbsolute(note.relative)) {
-    throw new Error(`${TOOL_NAMES.noteAppend} only writes inside the workspace.`);
+  const outside = new Error(`${TOOL_NAMES.noteAppend} only writes inside the workspace.`);
+  if (!isInside(note.relative)) {
+    throw outside;
   }
   const protection = findProtection({ root: options.root, path: note.absolute });
   if (protection !== undefined) {
     throw new Error(protection);
   }
-  const addition = options.text.replace(/\s+$/, "");
+  const segments = note.relative.split("/");
+  if (segments.some((segment) => {
+    return segment.startsWith(".") && segment !== "." && !segment.startsWith("..");
+  })) {
+    throw new Error(
+      `${note.relative} is inside a hidden folder or is a hidden file. ${TOOL_NAMES.noteAppend} only edits ordinary notes.`,
+    );
+  }
+  if (!NOTE_EXTENSIONS.includes(extname(note.relative).toLowerCase())) {
+    throw new Error(`Only .md and .txt notes can be appended to, not ${note.relative}.`);
+  }
+  const addition = options.text.replace(/[\r\n]+$/, "");
   if (addition.trim() === "") {
     throw new Error("Give the text to append.");
   }
-  const info = await stat(note.absolute).catch(() => {
+  const missing = describeOpenFailure({ code: "ENOENT" }, note.relative);
+  const [realRoot, realTarget] = await Promise.all([
+    realpath(options.root),
+    realpath(note.absolute).catch(() => {
+      return undefined;
+    }),
+  ]);
+  if (realTarget === undefined) {
+    throw missing;
+  }
+  const realRelative = relative(realRoot, realTarget);
+  if (!isInside(realRelative)) {
+    throw outside;
+  }
+  const realProtection = findProtection({ root: realRoot, path: realTarget });
+  if (realProtection !== undefined) {
+    throw new Error(realProtection);
+  }
+  const link = await lstat(note.absolute).catch(() => {
     return undefined;
   });
-  if (info === undefined || !info.isFile()) {
-    throw new Error(
-      `No note at ${note.relative}. Find it with ${TOOL_NAMES.notesSearch}, or create a new note with the write tool.`,
-    );
+  if (link?.isSymbolicLink() === true) {
+    throw describeOpenFailure({ code: "ELOOP" }, note.relative);
   }
-  const existing = await readFile(note.absolute, "utf8");
-  const separator = existing === "" || existing.endsWith("\n") ? "" : "\n";
-  await appendFile(note.absolute, `${separator}${addition}\n`);
-  const count = addition.split("\n").length;
-  return `Appended ${count} ${count === 1 ? "line" : "lines"} to ${note.relative}`;
+  let handle;
+  try {
+    handle = await open(realTarget, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+  } catch (error) {
+    throw describeOpenFailure(error, note.relative);
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw missing;
+    }
+    let tail = "";
+    if (info.size > 0) {
+      const length = Math.min(info.size, TAIL_BYTES);
+      const buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, info.size - length);
+      tail = buffer.toString("latin1");
+    }
+    const lastBreak = tail.lastIndexOf("\n");
+    const eol = lastBreak > 0 && tail[lastBreak - 1] === "\r" ? "\r\n" : "\n";
+    const separator = tail === "" || tail.endsWith("\n") ? "" : eol;
+    const lines = addition.split(/\r?\n/);
+    await handle.write(`${separator}${lines.join(eol)}${eol}`);
+    const count = lines.length;
+    return `Appended ${count} ${count === 1 ? "line" : "lines"} to ${note.relative}`;
+  } catch (error) {
+    throw error === missing ? error : describeOpenFailure(error, note.relative);
+  } finally {
+    await handle.close();
+  }
 }

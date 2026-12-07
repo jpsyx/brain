@@ -3,12 +3,15 @@ import type { Static } from "typebox";
 import { describeFailure } from "../brain/runBrain.ts";
 import type { BrainRunner } from "../brain/runBrain.ts";
 import { parseProjectList } from "../brain/shapes.ts";
+import { stringEnum } from "./stringEnum.ts";
+
+/** Mirrors STATUSES in src/project/model.rs. */
+const PROJECT_STATUSES = ["not-started", "in-progress", "blocked", "extracting-ips", "done"] as const;
 
 export const listProjectsSchema = Type.Object({
   status: Type.Optional(
-    Type.String({
-      description:
-        "Only projects with this status: not-started, in-progress, blocked, extracting-ips, or done.",
+    stringEnum(PROJECT_STATUSES, {
+      description: "Only projects with this status.",
     }),
   ),
 });
