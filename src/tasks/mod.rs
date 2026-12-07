@@ -15,6 +15,7 @@ pub(crate) mod chunk_family;
 pub mod cli;
 pub mod complete;
 pub mod doctor;
+pub mod due_phrase;
 pub(crate) mod habits;
 pub mod identity;
 pub(crate) mod mutate;
