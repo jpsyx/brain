@@ -113,7 +113,10 @@ is the repository's "a flag for every action" rule.
 
 ## 5. Milestones
 
-Each milestone gets its own spec, plan, and review cycle.
+Each milestone gets its own spec, plan, and review cycle. The sub-milestones
+of every milestone, their dependencies, and their gates are in
+[`docs/superpowers/plans/2026-12-06-pigeon-roadmap.md`](../plans/2026-12-06-pigeon-roadmap.md),
+which is the list to keep current.
 
 | Milestone | Delivers |
 | --- | --- |
