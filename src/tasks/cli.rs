@@ -371,8 +371,9 @@ pub struct DeferArgs {
     /// Task ID: t123, T123, 123, or a unique name fragment.
     pub id: String,
 
-    /// `+Nd` to push N days past its current due date, or an absolute
-    /// `YYYY-MM-DD`.
+    /// `+Nd` to push N days past its current due date, or a due-date phrase:
+    /// YYYY-MM-DD, today, tomorrow, a weekday, next <weekday>, in N days, or
+    /// in N weeks.
     pub when: String,
 
     /// Defer without the penalty, for a push that genuinely is not the user's
