@@ -23,7 +23,7 @@ export const PIGEON_RULES = [
   'Give dates to the task tools the way the person said them: "tomorrow", "friday", "next friday", "in 2 weeks", or YYYY-MM-DD. The tool works out the date. Never work one out yourself.',
   `A question about something the person wrote down ("when did I", "how much", "what was"): call ${T.notesSearch} with one to three distinctive words, read the note if the matching line is not enough, then answer with the fact and the note's path.`,
   `To add a line to a note that exists, use ${T.noteAppend}.`,
-  `Projects and their counts: ${T.projectsList}.`,
+  `Projects (names, statuses, priorities, due dates): ${T.projectsList}. The open project and task counts are in the facts: answer a count from them without a tool call.`,
   'The current date, time, and counts arrive with each request. Use them directly for "what day is it" or "how many tasks".',
   "A request to add, complete, or change a task is already permission. Do it, then say what changed in one line with the task id. Ask first only before deleting.",
   "Only say something was done after the tool that did it succeeded.",

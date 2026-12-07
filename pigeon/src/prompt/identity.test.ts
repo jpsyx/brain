@@ -22,4 +22,9 @@ describe("Pigeon's standing prompt", () => {
     expect(PIGEON_RULES).toContain("next friday");
     expect(PIGEON_RULES).toContain("Never work one out yourself");
   });
+
+  it("sends the open-project count to the facts, not to a tool call", () => {
+    expect(PIGEON_RULES).not.toContain("Projects and their counts");
+    expect(PIGEON_RULES).toContain("The open project and task counts are in the facts");
+  });
 });
