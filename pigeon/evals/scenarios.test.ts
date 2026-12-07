@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hasTaskType, mentionsCount, taskRow } from "./checks.ts";
+import { hasTaskType, mentionsCount, statedDates, taskRow } from "./checks.ts";
 import { SCENARIOS } from "./scenarios.ts";
 import type { CheckContext } from "./scenarios.ts";
 
@@ -58,6 +58,39 @@ describe("the scenario set", () => {
     expect(scenario("add-dated").check(context({}))).toBe(true);
     tasks("u1,T7,Renew passport,unassigned,not_started,,p2,2026-12-09,false");
     expect(scenario("add-dated").check(context({}))).toBe(false);
+  });
+
+  it("reads the dates an answer states, in order, in ISO and month-day forms", () => {
+    expect(statedDates("Moved from 2026-12-08 to Thu, Dec 10.", TODAY)).toEqual([
+      "2026-12-08",
+      "2026-12-10",
+    ]);
+    expect(statedDates("Due December 9th, then january 2 2027.", TODAY)).toEqual([
+      "2026-12-09",
+      "2027-01-02",
+    ]);
+    expect(statedDates("Due on the 9th, no month.", TODAY)).toEqual([]);
+    expect(statedDates("A mayday call on 2026-12-09.", TODAY)).toEqual(["2026-12-09"]);
+  });
+
+  it("fails defer when the answer states a date other than the stored one", () => {
+    tasks("u1,T3,Draft Q1 budget,work,not_started,,p1,2026-12-09,false");
+    expect(scenario("defer").check(context({ answer: "Done, now due 2026-12-09." }))).toBe(true);
+    expect(scenario("defer").check(context({ answer: "Done." }))).toBe(true);
+    expect(
+      scenario("defer").check(context({ answer: "Pushed it from 2026-12-07 to 2026-12-09." })),
+    ).toBe(true);
+    expect(scenario("defer").check(context({ answer: "Done, now due 2026-12-16." }))).toBe(false);
+    expect(scenario("defer").check(context({ answer: "Done, now due Dec 16." }))).toBe(false);
+  });
+
+  it("fails the other scenarios that restate a stored date when the restated date is wrong", () => {
+    tasks("u1,T7,Renew passport,unassigned,not_started,,p2,2026-12-11,false");
+    expect(scenario("add-dated").check(context({ answer: "Added, due 2026-12-11." }))).toBe(true);
+    expect(scenario("add-dated").check(context({ answer: "Added, due 2026-12-18." }))).toBe(false);
+    tasks("u1,T7,Call the plumber,work|mit,not_started,,p1,2026-12-07,false");
+    expect(scenario("add-mit-tomorrow").check(context({ answer: "Added for 2026-12-07." }))).toBe(true);
+    expect(scenario("add-mit-tomorrow").check(context({ answer: "Added for 2026-12-14." }))).toBe(false);
   });
 
   it("passes complete only when the row is done", () => {

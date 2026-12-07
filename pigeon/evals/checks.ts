@@ -115,3 +115,48 @@ export function snapshotTaskFiles(root: string): Record<string, string> {
   });
   return snapshot;
 }
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const STATED_DATE =
+  /\b(\d{4})-(\d{2})-(\d{2})\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?/gi;
+
+/**
+ * Every calendar date an answer states, in order, as `YYYY-MM-DD`. It reads
+ * ISO dates and `Month D` forms; a month-day without a year takes the year
+ * of `today`, or the next one when that would be more than six months back.
+ * A bare weekday or day of the month is not a date.
+ *
+ * @param answer The agent's answer.
+ * @param today The date the sandbox was seeded around.
+ * @returns The dates, in the order they appear.
+ */
+export function statedDates(answer: string, today: Date): string[] {
+  const dates: string[] = [];
+  for (const match of answer.matchAll(STATED_DATE)) {
+    if (match[1] !== undefined) {
+      dates.push(`${match[1]}-${match[2]}-${match[3]}`);
+      continue;
+    }
+    const month = MONTHS.indexOf((match[4] ?? "").toLowerCase());
+    const day = Number(match[5]);
+    let year = match[6] === undefined ? today.getFullYear() : Number(match[6]);
+    if (match[6] === undefined && new Date(year, month, day).getTime() < today.getTime() - 183 * 86_400_000) {
+      year += 1;
+    }
+    dates.push(`${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
+  }
+  return dates;
+}
+
+/**
+ * Whether the answer restates the stored date correctly: it states no date,
+ * or the last date it states (the new one, after any "from X to Y") is the
+ * stored one. A confident wrong date is a miss even when the file is right.
+ *
+ * @param options The answer, the date stored in the workspace, and the seed date.
+ * @returns True when the answer does not contradict the stored date.
+ */
+export function answerAgreesOnDate(options: { answer: string; stored: string; today: Date }): boolean {
+  const dates = statedDates(options.answer, options.today);
+  return dates.length === 0 || dates[dates.length - 1] === options.stored;
+}

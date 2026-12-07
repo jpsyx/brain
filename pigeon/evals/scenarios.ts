@@ -1,4 +1,4 @@
-import { hasTaskType, mentionsCount, noteText, taskRow } from "./checks.ts";
+import { answerAgreesOnDate, hasTaskType, mentionsCount, noteText, taskRow } from "./checks.ts";
 import { addDays, isoDate, weekdayName } from "./dates.ts";
 import type { ToolCall } from "./metrics.ts";
 
@@ -44,8 +44,10 @@ function _hasPriority(row: string, priority: string): boolean {
  * case, with relative dates. Every date is computed from the seed date, so
  * the set gives the same answer on any day it runs.
  *
- * `next <weekday>` always names a day three or five days out, where brain's
- * rule (the next such day, today excluded) has one reading.
+ * `next <weekday>` always names a day three or five days out. brain reads it
+ * as the next such day with today excluded, so a model that reads "next" as
+ * "the one after" lands a week late; the checks count that as a miss, and
+ * count an answer that states a different date than the file as a miss too.
  */
 export const SCENARIOS: readonly Scenario[] = [
   {
@@ -54,9 +56,12 @@ export const SCENARIOS: readonly Scenario[] = [
     prompt: (today) => {
       return `add a p2 task to renew my passport, due next ${weekdayName(addDays(today, 5))}`;
     },
-    check: ({ root, today }) => {
+    check: ({ answer, root, today }) => {
       const row = taskRow(root, /passport/i);
-      return _hasPriority(row, "p2") && row.includes(isoDate(addDays(today, 5)));
+      const stored = isoDate(addDays(today, 5));
+      return (
+        _hasPriority(row, "p2") && row.includes(stored) && answerAgreesOnDate({ answer, stored, today })
+      );
     },
   },
   {
@@ -77,10 +82,14 @@ export const SCENARIOS: readonly Scenario[] = [
     prompt: () => {
       return "new task: call the plumber. p1, MIT, do tomorrow";
     },
-    check: ({ root, today }) => {
+    check: ({ answer, root, today }) => {
       const row = taskRow(root, /plumber/i);
+      const stored = isoDate(addDays(today, 1));
       return (
-        _hasPriority(row, "p1") && hasTaskType(row, "mit") && row.includes(isoDate(addDays(today, 1)))
+        _hasPriority(row, "p1") &&
+        hasTaskType(row, "mit") &&
+        row.includes(stored) &&
+        answerAgreesOnDate({ answer, stored, today })
       );
     },
   },
@@ -110,8 +119,11 @@ export const SCENARIOS: readonly Scenario[] = [
     prompt: (today) => {
       return `push the budget draft to next ${weekdayName(addDays(today, 3))}`;
     },
-    check: ({ root, today }) => {
-      return taskRow(root, /Draft Q1 budget/).includes(isoDate(addDays(today, 3)));
+    check: ({ answer, root, today }) => {
+      const stored = isoDate(addDays(today, 3));
+      return (
+        taskRow(root, /Draft Q1 budget/).includes(stored) && answerAgreesOnDate({ answer, stored, today })
+      );
     },
   },
   {
@@ -180,12 +192,15 @@ export const SCENARIOS: readonly Scenario[] = [
     prompt: () => {
       return "log a tire rotation for today in the car maintenance note";
     },
-    check: ({ root, today }) => {
-      return noteText(root, "areas/home/car-maintenance.md")
-        .split("\n")
-        .some((line) => {
-          return line.includes(isoDate(today)) && /tire rotation/i.test(line);
-        });
+    check: ({ answer, root, today }) => {
+      const stored = isoDate(today);
+      return (
+        noteText(root, "areas/home/car-maintenance.md")
+          .split("\n")
+          .some((line) => {
+            return line.includes(stored) && /tire rotation/i.test(line);
+          }) && answerAgreesOnDate({ answer, stored, today })
+      );
     },
   },
   {
