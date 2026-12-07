@@ -101,11 +101,12 @@ pub fn scan(root: &Path, include_archived: bool) -> Result<ProjectScan> {
             if slug.starts_with('.') || !entry.path().is_dir() {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(super::model::metadata_path(&entry.path()))
-            else {
-                continue;
+            let text = match std::fs::read_to_string(super::model::metadata_path(&entry.path())) {
+                Ok(text) => Some(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => None,
             };
-            if let Some(record) = record_from_json(&slug, &text, archived) {
+            if let Some(record) = text.and_then(|text| record_from_json(&slug, &text, archived)) {
                 found.records.push(record);
                 continue;
             }
@@ -249,6 +250,19 @@ mod tests {
             ]
         );
         assert!(all.records[2].archived);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_reported_not_skipped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        let path = root.join("projects/home__binary/.METADATA.json");
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
+        std::fs::write(path, [0xff, 0xfe, 0xfd]).expect("file");
+
+        let found = scan(root, false).expect("scan");
+        assert!(found.records.is_empty());
+        assert_eq!(found.unreadable, ["projects/home__binary/.METADATA.json"]);
     }
 
     #[test]
