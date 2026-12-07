@@ -7,12 +7,16 @@
 use anyhow::Result;
 use chrono::Local;
 
-use crate::cli::{ProjectAction, ProjectArgs};
+use crate::cli::{ProjectAction, ProjectArgs, ProjectListArgs};
+use crate::project::list::ProjectList;
 use crate::project::{self, Change, Report};
 use crate::theme::Theme;
 use crate::workspace::CommandContext;
 
 pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
+    if let ProjectAction::List(list) = &args.action {
+        return run_list(list, context);
+    }
     let root = context.workspace.root();
     let owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&context.workspace)?;
     let theme = Theme::active();
@@ -73,6 +77,9 @@ pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
             }
             Ok(())
         }
+        ProjectAction::List(_) => {
+            unreachable!("project list returns before the task-store lock is taken")
+        }
     }
 }
 
@@ -82,6 +89,97 @@ fn reindex_projects(
     owner: &crate::tasks::store_lock::TaskStoreOwner,
 ) -> Result<()> {
     crate::reindex::run_owned(&context.workspace, true, false, false, owner)
+}
+
+/// `brain project list`. It writes nothing, so it takes no lock.
+fn run_list(args: &ProjectListArgs, context: &CommandContext) -> Result<()> {
+    let statuses = project::list::parse_statuses(&args.statuses)?;
+    let found = project::scan::scan(context.workspace.root(), args.archived)?;
+    let theme = Theme::active();
+    eprint!("{}", render_unreadable(&found.unreadable, theme));
+    let listed = project::list::list(found.records, &statuses);
+    if args.json {
+        println!("{}", serde_json::to_string(&listed)?);
+    } else {
+        eprint!("{}", render_list(&listed, theme));
+    }
+    Ok(())
+}
+
+fn render_unreadable(paths: &[String], theme: Theme) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for path in paths {
+        let _ = writeln!(
+            out,
+            "{} {}  {}",
+            theme.warning("skipped:"),
+            theme.value(path),
+            theme.muted("(not valid JSON)")
+        );
+    }
+    out
+}
+
+fn shown_status(status: &str) -> &str {
+    if status.is_empty() { "(none)" } else { status }
+}
+
+fn column_width<'a>(values: impl Iterator<Item = &'a str>) -> usize {
+    values.map(|value| value.chars().count()).max().unwrap_or(0)
+}
+
+fn render_list(listed: &ProjectList, theme: Theme) -> String {
+    use std::fmt::Write as _;
+
+    if listed.projects.is_empty() {
+        return format!("{}\n", theme.muted("No projects match."));
+    }
+    let tally = listed
+        .by_status
+        .iter()
+        .map(|(status, count)| format!("{} {count}", shown_status(status)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = format!(
+        "{}  {}\n",
+        theme.heading(&format!(
+            "Projects: {} total, {} open",
+            listed.total, listed.open
+        )),
+        theme.muted(&format!("({tally})"))
+    );
+    let slug_width = column_width(listed.projects.iter().map(|project| project.slug.as_str()));
+    let status_width = column_width(
+        listed
+            .projects
+            .iter()
+            .map(|project| shown_status(&project.status)),
+    );
+    let priority_width = column_width(
+        listed
+            .projects
+            .iter()
+            .map(|project| project.priority.as_str()),
+    );
+    for project in &listed.projects {
+        let archived = if project.archived {
+            format!("  {}", theme.muted("(archived)"))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "  {}  {}  {}  {}  {}{archived}",
+            theme.accent(&format!("{:<slug_width$}", project.slug)),
+            theme.muted(&format!("{:<status_width$}", shown_status(&project.status))),
+            theme.value(&format!("{:<priority_width$}", project.priority)),
+            theme.muted(&format!("due {:<10}", project.due)),
+            theme.value(&project.title)
+        );
+    }
+    out
 }
 
 fn render_created(slug: &str, directory: &str, theme: Theme) -> String {
@@ -154,7 +252,8 @@ fn render_report(report: &Report, theme: Theme) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_changes, render_created, render_report};
+    use super::{render_changes, render_created, render_list, render_report, render_unreadable};
+    use crate::project::scan::ProjectRecord;
     use crate::project::{Change, Report};
     use crate::theme::Theme;
 
@@ -221,5 +320,96 @@ mod tests {
     fn a_finished_project_is_not_reported_as_abandoned() {
         let out = render_report(&report(0, 0), plain());
         assert!(!out.contains("probably stopped"), "{out}");
+    }
+
+    fn project(slug: &str, title: &str, status: &str, priority: &str, due: &str) -> ProjectRecord {
+        ProjectRecord {
+            slug: slug.to_owned(),
+            title: title.to_owned(),
+            status: status.to_owned(),
+            priority: priority.to_owned(),
+            due: due.to_owned(),
+            archived: false,
+        }
+    }
+
+    #[test]
+    fn project_list_parses_repeated_statuses_archived_and_json() {
+        let cli = crate::cli::try_parse_from([
+            "brain",
+            "project",
+            "list",
+            "--status",
+            "done",
+            "--status",
+            "blocked",
+            "--archived",
+            "--json",
+        ])
+        .expect("parse");
+        let Some(crate::cli::Cmd::Project(args)) = &cli.command else {
+            panic!("expected brain project");
+        };
+        let crate::cli::ProjectAction::List(list) = &args.action else {
+            panic!("expected project list");
+        };
+        assert_eq!(list.statuses, ["done", "blocked"]);
+        assert!(list.archived && list.json);
+    }
+
+    #[test]
+    fn a_project_list_is_a_table_headed_by_its_counts() {
+        let mut shed = project(
+            "home__paint-the-shed",
+            "Paint the shed",
+            "done",
+            "p2",
+            "none",
+        );
+        shed.archived = true;
+        let listed = crate::project::list::list(
+            vec![
+                project(
+                    "home__launch-newsletter",
+                    "Launch the newsletter",
+                    "in-progress",
+                    "p1",
+                    "2026-12-20",
+                ),
+                shed,
+            ],
+            &[],
+        );
+        let out = render_list(&listed, plain());
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[0],
+            "Projects: 2 total, 1 open  (done 1, in-progress 1)"
+        );
+        assert_eq!(
+            lines[1],
+            "  home__launch-newsletter  in-progress  p1  due 2026-12-20  Launch the newsletter"
+        );
+        assert!(lines[2].ends_with("Paint the shed  (archived)"), "{out}");
+        assert_eq!(lines[1].find("in-progress"), lines[2].find("done"), "{out}");
+        assert_eq!(lines[1].find("p1"), lines[2].find("p2"), "{out}");
+    }
+
+    #[test]
+    fn an_empty_project_list_says_so() {
+        let listed = crate::project::list::list(Vec::new(), &[]);
+        assert_eq!(render_list(&listed, plain()), "No projects match.\n");
+    }
+
+    #[test]
+    fn an_unreadable_record_is_named_as_skipped() {
+        assert_eq!(
+            render_unreadable(
+                &["projects/home__broken/.METADATA.json".to_owned()],
+                plain()
+            ),
+            "skipped: projects/home__broken/.METADATA.json  (not valid JSON)\n"
+        );
+        assert_eq!(render_unreadable(&[], plain()), "");
     }
 }
