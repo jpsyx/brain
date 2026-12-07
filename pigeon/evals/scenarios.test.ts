@@ -80,6 +80,11 @@ describe("the scenario set", () => {
     expect(
       scenario("defer").check(context({ answer: "Pushed it from 2026-12-07 to 2026-12-09." })),
     ).toBe(true);
+    expect(
+      scenario("defer").check(
+        context({ answer: "Moved to Dec 9. If you meant the following week (2026-12-16), say so." }),
+      ),
+    ).toBe(true);
     expect(scenario("defer").check(context({ answer: "Done, now due 2026-12-16." }))).toBe(false);
     expect(scenario("defer").check(context({ answer: "Done, now due Dec 16." }))).toBe(false);
   });

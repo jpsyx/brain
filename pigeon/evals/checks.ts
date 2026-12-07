@@ -150,13 +150,15 @@ export function statedDates(answer: string, today: Date): string[] {
 
 /**
  * Whether the answer restates the stored date correctly: it states no date,
- * or the last date it states (the new one, after any "from X to Y") is the
- * stored one. A confident wrong date is a miss even when the file is right.
+ * or the stored date is one of the dates it states (the old date in "from X
+ * to Y", or an offered alternative, may appear beside it). An answer that
+ * states only other dates is a confident wrong date and a miss, even when
+ * the file is right.
  *
  * @param options The answer, the date stored in the workspace, and the seed date.
  * @returns True when the answer does not contradict the stored date.
  */
 export function answerAgreesOnDate(options: { answer: string; stored: string; today: Date }): boolean {
   const dates = statedDates(options.answer, options.today);
-  return dates.length === 0 || dates[dates.length - 1] === options.stored;
+  return dates.length === 0 || dates.includes(options.stored);
 }
