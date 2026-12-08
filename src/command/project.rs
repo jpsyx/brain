@@ -36,7 +36,6 @@ pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
                     theme
                 )
             );
-            Ok(())
         }
         ProjectAction::Set(set) => {
             let (located, changes) = project::set(
@@ -51,7 +50,6 @@ pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
                 reindex_projects(context, &owner)?;
             }
             eprint!("{}", render_changes(&located.slug, &changes, theme));
-            Ok(())
         }
         ProjectAction::Archive(slug) => {
             let located = project::archive(root, &slug.slug)?;
@@ -62,7 +60,6 @@ pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
                 theme.accent(&located.slug),
                 theme.muted(&located.relative)
             );
-            Ok(())
         }
         ProjectAction::Show(show) => {
             let report = project::show(root, &show.slug, Local::now().date_naive())?;
@@ -71,9 +68,9 @@ pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
             } else {
                 eprint!("{}", render_report(&report, theme));
             }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 /// Rebuild `projects-lookup.csv` so it mirrors what just changed on disk.

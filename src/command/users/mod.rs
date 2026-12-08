@@ -60,7 +60,6 @@ fn run_with_io(
     match &args.action {
         UserAction::List => {
             print_users(&UsersStore::load(&workspace)?, theme);
-            Ok(())
         }
         UserAction::Add {
             id,
@@ -90,7 +89,6 @@ fn run_with_io(
             apply_mutation(&mut users, UserMutation::Add(user))?;
             UsersStore::save(&workspace, &users)?;
             println!("{}", theme.success("Portable user added"));
-            Ok(())
         }
         UserAction::Update {
             id,
@@ -132,7 +130,6 @@ fn run_with_io(
                 .validate_email_configuration()?;
             UsersStore::save(&workspace, &users)?;
             println!("{}", theme.success("Portable user updated"));
-            Ok(())
         }
         UserAction::Reassign { from, to } => {
             let users = UsersStore::load(&workspace)?;
@@ -153,7 +150,6 @@ fn run_with_io(
             } else {
                 println!("{}", theme.success(&summary));
             }
-            Ok(())
         }
         UserAction::Remove { id, reassign_to } => {
             let id = user_id(id.as_deref(), reader, writer, theme)?;
@@ -164,7 +160,6 @@ fn run_with_io(
                 .map_err(anyhow::Error::from)?;
             remove_user(&workspace, &id, replacement.as_ref())?;
             println!("{}", theme.success("Portable user removed"));
-            Ok(())
         }
         UserAction::Local { id } => {
             let id = user_id(id.as_deref(), reader, writer, theme)?;
@@ -177,9 +172,9 @@ fn run_with_io(
             }
             set_local_user(store, &workspace, &id)?;
             println!("{}", theme.success("Local user selected"));
-            Ok(())
         }
     }
+    Ok(())
 }
 
 fn selected_workspace(selector: Option<&str>, store: &RegistryStore) -> Result<WorkspaceContext> {
