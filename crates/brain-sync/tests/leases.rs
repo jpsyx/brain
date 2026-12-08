@@ -299,7 +299,7 @@ fn owners_round_trip_through_their_stored_text() {
             started: "a:b:c".to_owned(),
         },
     ] {
-        assert_eq!(LeaseOwner::parse(&owner.to_text()), Some(owner.clone()));
+        assert_eq!(LeaseOwner::parse(&owner.to_text()), Some(owner));
     }
     assert_eq!(LeaseOwner::Manual.to_text(), "manual");
     assert_eq!(editor().to_text(), format!("pid:{EDITOR}:{STARTED}"));

@@ -59,7 +59,7 @@ fn fresh_app_preserves_expired_launched_and_observed_runs_without_replay() {
                         &owner,
                         &ReceiverObservation {
                             token,
-                            instance: instance.clone(),
+                            instance,
                             session_id: session.as_str().to_owned(),
                             phase: ReceiverNonterminalObservationPhase::Progressing,
                             revision: 2,
