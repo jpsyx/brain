@@ -168,17 +168,36 @@ pub fn friendly_from_marker(marker_path: &Path, host: &str, date: &str) -> Optio
 
 /// Rename every `<path>.<MARKER><N>` file under `root` to its friendly conflict
 /// name. Returns the count renamed. Best-effort: a failed rename is skipped.
+#[must_use]
 pub fn rename_markers(root: &Path, host: &str, date: &str) -> usize {
     let mut n = 0;
-    let walker = walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_map(Result::ok);
-    for entry in walker {
+    for entry in walkdir::WalkDir::new(root) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync conflicts: skipping an unreadable entry while renaming markers: {error}"
+                ));
+                continue;
+            }
+        };
         let p = entry.path();
         if is_marker(p) {
             if let Some(dest) = friendly_from_marker(p, host, date) {
-                if fs::rename(p, &dest).is_ok() {
-                    n += 1;
+                match fs::rename(p, &dest) {
+                    Ok(()) => {
+                        crate::logging::log(format!(
+                            "sync conflicts: renamed {} to {}",
+                            p.display(),
+                            dest.display()
+                        ));
+                        n += 1;
+                    }
+                    Err(error) => crate::logging::log(format!(
+                        "sync conflicts: renaming {} to {} failed: {error}",
+                        p.display(),
+                        dest.display()
+                    )),
                 }
             }
         }
@@ -191,7 +210,15 @@ pub fn rename_markers(root: &Path, host: &str, date: &str) -> usize {
 pub fn leftover_markers(root: &Path) -> usize {
     walkdir::WalkDir::new(root)
         .into_iter()
-        .filter_map(Result::ok)
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync conflicts: skipping an unreadable entry while counting markers: {error}"
+                ));
+                None
+            }
+        })
         .filter(|e| is_marker(e.path()))
         .count()
 }
@@ -208,7 +235,15 @@ pub struct ConflictFile {
 pub fn list_conflicts(root: &Path) -> Vec<ConflictFile> {
     walkdir::WalkDir::new(root)
         .into_iter()
-        .filter_map(Result::ok)
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync conflicts: skipping an unreadable entry while listing conflicts: {error}"
+                ));
+                None
+            }
+        })
         .filter(|e| {
             let n = e.file_name().to_string_lossy();
             n.contains("(conflict ") && n.contains(')')
@@ -253,6 +288,10 @@ pub fn group_conflicts(files: &[ConflictFile]) -> Vec<ConflictGroup> {
     let mut groups: Vec<ConflictGroup> = Vec::new();
     for file in files {
         let Some(parsed) = parse_conflict_name(&file.path) else {
+            crate::logging::log(format!(
+                "sync conflicts: {} does not parse as a friendly conflict copy; leaving it out of the groups",
+                file.path.display()
+            ));
             continue;
         };
         let copy = ParsedCopy {

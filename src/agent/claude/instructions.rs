@@ -14,6 +14,27 @@ pub(super) fn prepare(
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<(String, String), AgentError> {
+    let started = std::time::Instant::now();
+    let result = prepare_inner(command, root, environment, payload);
+    match &result {
+        Ok(_) => crate::logging::log(format!(
+            "claude instructions prepared elapsed_ms={}",
+            started.elapsed().as_millis()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "claude instructions failed elapsed_ms={} error={error}",
+            started.elapsed().as_millis()
+        )),
+    }
+    result
+}
+
+fn prepare_inner(
+    command: &str,
+    root: &Path,
+    environment: &[(String, String)],
+    payload: &str,
+) -> Result<(String, String), AgentError> {
     if !crate::agent::direct_command::accepts_appended_options(command) {
         return Err(error());
     }

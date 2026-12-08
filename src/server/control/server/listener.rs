@@ -88,9 +88,15 @@ fn handle_stream(
         .context("server control timeout exceeds the monotonic clock range")?;
     let response = match crate::server::control::codec::read_until(stream, deadline) {
         Ok(request) => ControlServer::apply_shared_until(server, request, Instant::now(), deadline),
-        Err(error) => ControlResponse::Rejected {
-            message: error.to_string(),
-        },
+        Err(error) => {
+            crate::logging::log(format!(
+                "shared-server control codec failed detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            ControlResponse::Rejected {
+                message: error.to_string(),
+            }
+        }
     };
     let decision = match response {
         ControlResponse::Accepted { shutdown: true, .. } => ServerDecision::ShutdownNow,

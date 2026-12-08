@@ -27,8 +27,10 @@ impl App {
             }
             DurableReceiverRun::RecoveryPreSpawnCleanup(mut cleanup) => {
                 self.services.shutdown_receiver_attachments();
-                if !cleanup.shutdown_complete {
-                    let _ = cleanup.controller.shutdown();
+                if !cleanup.shutdown_complete
+                    && let Err(error) = cleanup.controller.shutdown()
+                {
+                    super::diag::failed("shutdown-controller", &error);
                 }
                 if cleanup.shutdown_complete
                     && matches!(
@@ -37,7 +39,9 @@ impl App {
                     )
                     && let Some(attribution) = cleanup.attribution.as_ref()
                 {
-                    let _ = self.services.release_receiver_session(attribution);
+                    if let Err(error) = self.services.release_receiver_session(attribution) {
+                        super::diag::failed("shutdown-release", error.as_ref());
+                    }
                 }
                 crate::logging::log(
                     "receiver shutdown preserved pre-spawn recovery cleanup authority",
@@ -103,14 +107,16 @@ impl App {
             ReceiverCleanupAuthority::Unresolved
         ) {
             let now = self.receiver_now_unix_ms();
-            let _ = self.services.establish_receiver_spawned_recovery_cleanup(
+            if let Err(error) = self.services.establish_receiver_spawned_recovery_cleanup(
                 spawned.claimed.claim.job().id(),
                 spawned.claimed.claim.job().token(),
                 spawned.claimed.claim.claim().owner(),
                 &spawned.attribution,
                 spawned.pid,
                 now,
-            );
+            ) {
+                super::diag::failed("shutdown-establish-cleanup", error.as_ref());
+            }
         }
         crate::logging::log("receiver shutdown preserved spawned recovery durable evidence");
     }
@@ -185,7 +191,10 @@ impl App {
                 controller_pid,
                 self.receiver_now_unix_ms(),
             )
-            .unwrap_or(false);
+            .unwrap_or_else(|error| {
+                super::diag::failed("shutdown-ack", error.as_ref());
+                false
+            });
         if !acknowledged {
             crate::logging::log(
                 "receiver shutdown preserved confirmed answer cleanup controller handoff",

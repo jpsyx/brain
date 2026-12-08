@@ -51,6 +51,31 @@ pub fn twilio_signature(
     STANDARD.encode(mac.finalize().into_bytes())
 }
 
+/// Why a provider signature check failed. Carries no secret or header value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureVerifyFailure {
+    MissingHeader,
+    InvalidTimestamp,
+    ClockSkew,
+    InvalidBase64Secret,
+    InvalidSignatureFormat,
+    SignatureMismatch,
+}
+
+impl SignatureVerifyFailure {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingHeader => "missing-header",
+            Self::InvalidTimestamp => "invalid-timestamp",
+            Self::ClockSkew => "clock-skew",
+            Self::InvalidBase64Secret => "invalid-base64-secret",
+            Self::InvalidSignatureFormat => "invalid-signature-format",
+            Self::SignatureMismatch => "signature-mismatch",
+        }
+    }
+}
+
 /// Check a Twilio signature without exposing the secret to logs.
 #[must_use]
 pub fn verify_twilio(
@@ -59,9 +84,27 @@ pub fn verify_twilio(
     fields: &BTreeMap<String, String>,
     provided: &str,
 ) -> bool {
-    let Ok(provided) = STANDARD.decode(provided.trim()) else {
-        return false;
-    };
+    verify_twilio_detailed(auth_token, public_url, fields, provided).is_ok()
+}
+
+/// Check a Twilio signature and name the exact failure reason.
+///
+/// # Errors
+///
+/// Returns the content-free reason the signature was rejected.
+pub fn verify_twilio_detailed(
+    auth_token: &str,
+    public_url: &str,
+    fields: &BTreeMap<String, String>,
+    provided: &str,
+) -> Result<(), SignatureVerifyFailure> {
+    let provided = provided.trim();
+    if provided.is_empty() {
+        return Err(SignatureVerifyFailure::MissingHeader);
+    }
+    let provided = STANDARD
+        .decode(provided)
+        .map_err(|_| SignatureVerifyFailure::InvalidSignatureFormat)?;
     let mut message = public_url.to_owned();
     for (key, value) in fields {
         message.push_str(key);
@@ -70,7 +113,8 @@ pub fn verify_twilio(
     let mut mac = TwilioMac::new_from_slice(auth_token.as_bytes())
         .unwrap_or_else(|_| unreachable!("HMAC accepts keys of every length"));
     mac.update(message.as_bytes());
-    mac.verify_slice(&provided).is_ok()
+    mac.verify_slice(&provided)
+        .map_err(|_| SignatureVerifyFailure::SignatureMismatch)
 }
 
 /// Check a Resend/Svix signature. The signing secret is the base64 payload
@@ -83,36 +127,65 @@ pub fn verify_resend(
     raw_body: &[u8],
     provided: &str,
 ) -> bool {
+    verify_resend_detailed(signing_secret, webhook_id, timestamp, raw_body, provided).is_ok()
+}
+
+/// Check a Resend/Svix signature and name the exact failure reason.
+///
+/// # Errors
+///
+/// Returns the content-free reason the signature was rejected.
+pub fn verify_resend_detailed(
+    signing_secret: &str,
+    webhook_id: &str,
+    timestamp: &str,
+    raw_body: &[u8],
+    provided: &str,
+) -> Result<(), SignatureVerifyFailure> {
     const TIMESTAMP_TOLERANCE_SECS: u64 = 5 * 60;
 
-    let Ok(timestamp_secs) = timestamp.parse::<u64>() else {
-        return false;
-    };
-    let Ok(now_secs) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return false;
-    };
+    if provided.trim().is_empty() {
+        return Err(SignatureVerifyFailure::MissingHeader);
+    }
+    let timestamp_secs = timestamp
+        .parse::<u64>()
+        .map_err(|_| SignatureVerifyFailure::InvalidTimestamp)?;
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| SignatureVerifyFailure::ClockSkew)?;
     if now_secs.as_secs().abs_diff(timestamp_secs) > TIMESTAMP_TOLERANCE_SECS {
-        return false;
+        return Err(SignatureVerifyFailure::ClockSkew);
     }
     let secret = signing_secret
         .strip_prefix("whsec_")
         .unwrap_or(signing_secret);
-    let Ok(key) = STANDARD.decode(secret) else {
-        return false;
-    };
-    let Ok(mut mac) = SvixMac::new_from_slice(&key) else {
-        return false;
-    };
+    let key = STANDARD
+        .decode(secret)
+        .map_err(|_| SignatureVerifyFailure::InvalidBase64Secret)?;
+    let mut mac =
+        SvixMac::new_from_slice(&key).map_err(|_| SignatureVerifyFailure::InvalidBase64Secret)?;
     mac.update(webhook_id.as_bytes());
     mac.update(b".");
     mac.update(timestamp.as_bytes());
     mac.update(b".");
     mac.update(raw_body);
-    provided.split_whitespace().any(|value| {
-        let candidate = value.strip_prefix("v1,");
-        candidate
-            .and_then(|candidate| STANDARD.decode(candidate).ok())
-            .is_some_and(|candidate| mac.clone().verify_slice(&candidate).is_ok())
+    let mut saw_candidate = false;
+    for value in provided.split_whitespace() {
+        let Some(candidate) = value.strip_prefix("v1,") else {
+            continue;
+        };
+        let Ok(decoded) = STANDARD.decode(candidate) else {
+            continue;
+        };
+        saw_candidate = true;
+        if mac.clone().verify_slice(&decoded).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(if saw_candidate {
+        SignatureVerifyFailure::SignatureMismatch
+    } else {
+        SignatureVerifyFailure::InvalidSignatureFormat
     })
 }
 

@@ -191,6 +191,7 @@ enum PreparedControl {
 }
 
 fn deadline_rejection() -> ControlResponse {
+    crate::logging::log("shared-server control rejected reason=deadline");
     ControlResponse::Rejected {
         message: "shared-server control request deadline elapsed".to_owned(),
     }

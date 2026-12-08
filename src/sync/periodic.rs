@@ -13,8 +13,10 @@ pub struct PeriodicPullHandle {
 impl Drop for PeriodicPullHandle {
     fn drop(&mut self) {
         let _ = self.stop.send(());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            crate::logging::log("sync periodic: the pull thread panicked while stopping");
         }
     }
 }
@@ -41,10 +43,19 @@ pub fn spawn_periodic_puller(
     workspace: std::sync::Arc<crate::workspace::WorkspaceContext>,
 ) -> PeriodicPullHandle {
     spawn_periodic_puller_with(PULL_INTERVAL, move || {
-        let _ = crate::sync::trigger::spawn_detached_sync(
+        match crate::sync::trigger::spawn_detached_sync(
             &workspace,
             crate::sync::args::Direction::Pull,
-        );
+        ) {
+            Some(pid) => crate::logging::log(format!(
+                "sync periodic: spawned a detached pull pid={pid} for {}",
+                workspace.name().as_str()
+            )),
+            None => crate::logging::log(format!(
+                "sync periodic: no detached pull could be spawned for {}",
+                workspace.name().as_str()
+            )),
+        }
     })
 }
 

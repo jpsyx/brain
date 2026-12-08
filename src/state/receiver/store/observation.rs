@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 
-use super::{to_i64, validated_owner};
+use super::{diag, to_i64, validated_owner};
 use crate::state::{
     Db, ReceiverJobId, ReceiverLaunchObservation, ReceiverLifecycleDeadlines,
     ReceiverNonterminalObservationPhase, ReceiverObservation, ReceiverObservationSet,
@@ -92,6 +92,8 @@ impl Db {
                     crate::logging::ReceiverLifecycleRecovery::from_summary(summary),
                 )
             });
+        } else {
+            diag::log_rejected("commit-launch", "cas-miss");
         }
         Ok(changed)
     }
@@ -259,6 +261,20 @@ impl Db {
             accepted_boundary_is_new,
         )) = stored_deadlines
         else {
+            let probe = transaction
+                .query_row(
+                    "SELECT state, observation_revision FROM receiver_jobs WHERE workspace_id = ?1 AND job_id = ?2",
+                    rusqlite::params![self.workspace_id, job_id.to_string()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?;
+            let reason = match probe {
+                None => "missing-job",
+                Some((_, stored_revision)) if stored_revision >= revision => "revision-not-newer",
+                Some((ref state, _)) if !states.contains(&format!("'{state}'")) => "state-mismatch",
+                Some(_) => "scope-mismatch",
+            };
+            diag::log_rejected("apply-observation", reason);
             return Ok(false);
         };
         let base_deadlines = if let Some(absolute) = stored_absolute_work_expires {
@@ -349,6 +365,8 @@ impl Db {
                     ),
                 );
             }
+        } else {
+            diag::log_rejected("apply-observation-commit", "cas-miss");
         }
         Ok(changed == 1)
     }

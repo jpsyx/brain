@@ -88,7 +88,13 @@ impl App {
                 Ok(ReceiverRecoveryCleanupOutcome::Exact(effect)) => {
                     run.cleanup_authority = ReceiverCleanupAuthority::Exact(effect);
                 }
-                Ok(ReceiverRecoveryCleanupOutcome::Changed) | Err(_) => {
+                Ok(ReceiverRecoveryCleanupOutcome::Changed) => {
+                    super::super::super::diag::note("spawned-cleanup", "establish-changed");
+                    self.defer_spawned_recovery(run);
+                    return;
+                }
+                Err(error) => {
+                    super::super::super::diag::failed("spawned-cleanup-establish", error.as_ref());
                     self.defer_spawned_recovery(run);
                     return;
                 }
@@ -116,6 +122,11 @@ impl App {
     }
 
     fn defer_spawned_recovery(&mut self, mut run: SpawnedRecoveryRun) {
+        super::super::super::diag::note_edge(
+            &run.claimed.claim.job().id().to_string(),
+            "spawned-cleanup",
+            "deferred",
+        );
         run.defer_once = true;
         self.receiver
             .store_durable_run(DurableReceiverRun::RecoverySpawned(run));

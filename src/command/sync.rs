@@ -20,11 +20,23 @@ pub fn run_with_workspace_lock<T>(
 ) -> WorkspaceLockOutcome<T> {
     let Some(_guard) = crate::sync::lock::try_acquire(&paths.sync_lock()) else {
         if if_idle {
+            crate::logging::log(format!(
+                "sync command: the lock {} is held; coalescing with the running sync",
+                paths.sync_lock().display()
+            ));
             return WorkspaceLockOutcome::Coalesced;
         }
+        crate::logging::log(format!(
+            "sync command: the lock {} is held; following the running sync",
+            paths.sync_lock().display()
+        ));
         follow();
         return WorkspaceLockOutcome::Followed;
     };
+    crate::logging::log(format!(
+        "sync command: acquired the lock {}",
+        paths.sync_lock().display()
+    ));
     WorkspaceLockOutcome::Ran(run())
 }
 
@@ -35,9 +47,17 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
     // initialization. `sync setup` cannot run at all without the task schema
     // document, so seed it here too rather than leaving every sync subcommand
     // dependent on some other command having run first.
-    crate::tasks::schema::ensure_schema_document(root)?;
+    crate::tasks::schema::ensure_schema_document(root).inspect_err(|error| {
+        crate::logging::log(format!(
+            "sync command: seeding the task schema document failed: {error:#}"
+        ));
+    })?;
     let cfg = crate::sync::config::SyncConfig::load(command);
     if crate::sync::v2::Protocol::of(&cfg) == crate::sync::v2::Protocol::V2 {
+        crate::logging::log(format!(
+            "sync command: {} routes to the v2 engine",
+            command.workspace.name().as_str()
+        ));
         return crate::sync::v2::command::run(args, command, &cfg);
     }
     match &args.action {
@@ -92,6 +112,10 @@ pub fn run(args: &crate::cli::SyncArgs, command: &crate::workspace::CommandConte
             crate::sync::command::resolve(root, &cfg, originals)
         }
         Some(SyncAction::Protect { .. } | SyncAction::Unprotect { .. }) => {
+            crate::logging::log(format!(
+                "sync command: {} refused file protection on the legacy engine",
+                command.workspace.name().as_str()
+            ));
             anyhow::bail!(
                 "{} syncs with the legacy engine, which has no file protection; protecting a file from sync replacement needs the new sync engine (protocol 2).",
                 command.workspace.name().as_str()

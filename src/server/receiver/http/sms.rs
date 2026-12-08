@@ -36,12 +36,16 @@ pub(super) fn authenticate(
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     let signature = request.header("x-twilio-signature").unwrap_or_default();
-    if !crate::server::security::verify_twilio(
+    if let Err(failure) = crate::server::security::verify_twilio_detailed(
         &config.twilio_auth_token,
         &super::receiver_webhook_url(&config.public_base_url, Channel::Sms),
         &sorted,
         signature,
     ) {
+        crate::logging::log(format!(
+            "receiver signature rejected channel=sms reason={}",
+            failure.as_str()
+        ));
         return Err(ProviderError::InvalidSignature("invalid Twilio signature"));
     }
     let prompt = fields.get("Body").cloned().unwrap_or_default();

@@ -108,6 +108,12 @@ pub fn requirements(command: &CommandContext) -> Result<Vec<Requirement>> {
         ),
     ];
     rows.extend(super::features::requirements(command, name));
+    let summary = rows
+        .iter()
+        .map(|row| format!("{:?}={:?}", row.scope(), row.status()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::logging::log(format!("workspace: readiness of {name}: {summary}"));
     Ok(rows)
 }
 

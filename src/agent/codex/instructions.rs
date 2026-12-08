@@ -17,6 +17,27 @@ pub(super) fn compose(
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<String, AgentError> {
+    let started = std::time::Instant::now();
+    let result = compose_inner(command, cwd, environment, payload);
+    match &result {
+        Ok(_) => crate::logging::log(format!(
+            "codex instructions composed elapsed_ms={}",
+            started.elapsed().as_millis()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "codex instructions failed elapsed_ms={} error={error}",
+            started.elapsed().as_millis()
+        )),
+    }
+    result
+}
+
+fn compose_inner(
+    command: &str,
+    cwd: &Path,
+    environment: &[(String, String)],
+    payload: &str,
+) -> Result<String, AgentError> {
     if !crate::agent::direct_command::accepts_appended_options(command) {
         return Err(error());
     }

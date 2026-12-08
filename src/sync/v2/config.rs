@@ -52,6 +52,7 @@ pub fn engine_config(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<
         large_threshold: LARGE_THRESHOLD,
         legacy_reuse: false,
         join_base: None,
+        log: super::log_sink(),
         root,
         state_dir,
     })
@@ -163,13 +164,30 @@ pub fn machine_identity(fallback: &Path) -> Result<String> {
     // Only a platform without its own source reads the cache, and only when
     // that source gave no identity.
     let cached = match (PLATFORM, &reading) {
-        (Platform::Other, Err(_)) => read_identity(fallback)?,
+        (Platform::Other, Err(reason)) => {
+            crate::logging::log(format!(
+                "sync v2 config: the platform machine identity is unavailable ({reason}); using the cached identity at {}",
+                fallback.display()
+            ));
+            read_identity(fallback)?
+        }
         _ => None,
     };
     match choose_identity(PLATFORM, reading, cached) {
         Ok(Choice::Use(identity)) => Ok(identity),
-        Ok(Choice::Create) => created_identity(fallback),
-        Err(message) => Err(anyhow::anyhow!(message)),
+        Ok(Choice::Create) => {
+            crate::logging::log(format!(
+                "sync v2 config: creating a machine identity at {}",
+                fallback.display()
+            ));
+            created_identity(fallback)
+        }
+        Err(message) => {
+            crate::logging::log(format!(
+                "sync v2 config: no machine identity: {message}"
+            ));
+            Err(anyhow::anyhow!(message))
+        }
     }
 }
 

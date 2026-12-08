@@ -34,11 +34,36 @@ pub(super) struct ReceiverCompletion {
     pub(super) message: String,
 }
 
+const fn artifact_error_label(error: CompletionArtifactError) -> &'static str {
+    match error {
+        CompletionArtifactError::WrongPath => "wrong-path",
+        CompletionArtifactError::InvalidFileType => "invalid-file-type",
+        CompletionArtifactError::InvalidPermissions => "invalid-permissions",
+        CompletionArtifactError::TooLarge => "too-large",
+        CompletionArtifactError::Truncated => "truncated",
+        CompletionArtifactError::Malformed => "malformed",
+        CompletionArtifactError::IdentityMismatch => "identity-mismatch",
+        CompletionArtifactError::BlankAnswer => "blank-answer",
+        CompletionArtifactError::AnswerTooLarge => "answer-too-large",
+    }
+}
+
 pub(super) fn read_exact_completion(
     path: &std::path::Path,
     expected: &CompletionExpectation<'_>,
 ) -> Option<ReceiverCompletion> {
-    read_exact_completion_result(path, expected).ok().flatten()
+    match read_exact_completion_result(path, expected) {
+        Ok(completion) => completion,
+        Err(error) => {
+            let label = artifact_error_label(error);
+            if super::diag::edge(expected.response_id, label) {
+                crate::logging::log(format!(
+                    "receiver completion artifact rejected category={label}"
+                ));
+            }
+            None
+        }
+    }
 }
 
 fn read_exact_completion_result(

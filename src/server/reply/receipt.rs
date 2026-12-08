@@ -37,16 +37,27 @@ fn receipt_mentions_sync(command: &crate::workspace::CommandContext, job_id: uui
     let running = configured && crate::sync::current::is_running(paths);
     let waiting_for_agent = configured
         && !running
-        && crate::state::Db::receiver_waiting_for_agent_read_only(
+        && match crate::state::Db::receiver_waiting_for_agent_read_only(
             &paths.state_db(),
             command.workspace.id(),
             job_id,
-        )
-        .unwrap_or(true);
+        ) {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "receiver receipt agent-wait check failed detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                true
+            }
+        };
     let last_pull = if configured && !running && !waiting_for_agent {
         crate::sync::journal::Journal::downstream_completion_read_only(&paths.sync_journal())
-            .unwrap_or_else(|_| {
-                crate::logging::log("receiver receipt freshness unavailable");
+            .unwrap_or_else(|error| {
+                crate::logging::log(format!(
+                    "receiver receipt freshness unavailable detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 None
             })
     } else {

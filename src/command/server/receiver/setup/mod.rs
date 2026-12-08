@@ -16,6 +16,7 @@ struct SetupPlan {
 }
 
 pub(super) fn run(args: &ReceiverSetupArgs, context: &CommandContext) -> Result<()> {
+    crate::logging::log("receiver setup started");
     let mut plan = if let Some(channels) = args.channels.filter(|_| args.user_id.is_some()) {
         SetupPlan {
             channels,

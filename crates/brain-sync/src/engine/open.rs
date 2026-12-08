@@ -90,12 +90,29 @@ impl Engine {
             recovered: Vec::new(),
             repair: None,
             hooks: Hooks::default(),
-            transfers: Transfers::new(config.large_threshold),
+            transfers: Transfers::new_with_log(
+                config.large_threshold,
+                std::sync::Arc::clone(&config.log),
+            ),
             leases: Leases::default(),
             genesis,
             join,
+            log: config.log,
         };
-        engine.recover()?;
+        engine
+            .leases
+            .set_log(std::sync::Arc::clone(&engine.log));
+        engine.log_line(&format!(
+            "brain-sync engine: opened workspace={} root={}",
+            engine.workspace,
+            engine.paths.root.display()
+        ));
+        if let Err(error) = engine.recover() {
+            engine.log_line(&format!(
+                "brain-sync engine: open-time recovery failed: {error:#}"
+            ));
+            return Err(error);
+        }
         Ok(engine)
     }
 }

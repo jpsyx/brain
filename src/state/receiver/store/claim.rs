@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 
-use super::{to_i64, validated_owner};
+use super::{diag, to_i64, validated_owner};
 use crate::state::{
     Db, MAX_RECEIVER_LAUNCH_ATTEMPTS, ReceiverJobId, ReceiverJobState, ReceiverLaunchFailure,
     ReceiverLaunchRetryOutcome,
@@ -52,7 +52,7 @@ impl Db {
     ) -> Result<bool> {
         let owner = validated_owner(owner)?;
         let observed = to_i64(observed_at_unix_ms, "receiver launch preparation time")?;
-        Ok(self.conn.execute(
+        let prepared = self.conn.execute(
             "UPDATE receiver_jobs
              SET state = 'launching', retry_at_unix_ms = NULL,
                  retry_from_state = NULL, updated_at_unix_ms = ?4
@@ -76,7 +76,11 @@ impl Db {
                     crate::state::ReceiverAttemptKind::Recovery => "recovery",
                 },
             ],
-        )? == 1)
+        )? == 1;
+        if !prepared {
+            diag::log_rejected("prepare-launch", "cas-miss");
+        }
+        Ok(prepared)
     }
 
     /// Record one bounded pre-acceptance launch retry for the exact live owner.
@@ -125,6 +129,7 @@ impl Db {
             )
             .optional()?;
         let Some(retry_count) = retry_count else {
+            diag::log_rejected("launch-retry", "cas-miss");
             return Ok(None);
         };
         let next_count = retry_count
@@ -169,9 +174,14 @@ impl Db {
             ],
         )?;
         if changed != 1 {
+            diag::log_rejected("launch-retry-commit", "cas-miss");
             return Ok(None);
         }
         transaction.commit()?;
+        crate::logging::log(format!(
+            "receiver launch retry count={next_count} exhausted={exhausted} retry_at={}",
+            retry_at.map_or_else(|| "none".to_owned(), |value| value.to_string())
+        ));
         Ok(Some(if exhausted {
             ReceiverLaunchRetryOutcome::Exhausted
         } else {
@@ -192,7 +202,7 @@ impl Db {
             expires_at_unix_ms > now_unix_ms,
             "receiver claim expiry must follow renewal time"
         );
-        Ok(self.conn.execute(
+        let renewed = self.conn.execute(
             "UPDATE receiver_jobs
              SET claim_expires_at_unix_ms = ?5, updated_at_unix_ms = ?4
              WHERE workspace_id = ?1 AND job_id = ?2 AND claim_owner = ?3
@@ -205,7 +215,11 @@ impl Db {
                 to_i64(now_unix_ms, "receiver claim renewal time")?,
                 to_i64(expires_at_unix_ms, "receiver claim renewal expiry")?,
             ],
-        )? == 1)
+        )? == 1;
+        if !renewed {
+            diag::log_rejected("renew-claim", "cas-miss");
+        }
+        Ok(renewed)
     }
 
     /// Advance one job only when the expected state and live claim owner match.

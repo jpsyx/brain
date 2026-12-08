@@ -71,8 +71,13 @@ impl SessionTabs {
         let reservation = match self.reserve_receiver_run() {
             Ok(reservation) => reservation,
             Err(error) => {
+                crate::logging::log("receiver tab reservation failed");
                 let mut controller = controller;
-                let _ = controller.shutdown();
+                if let Err(shutdown_error) = controller.shutdown() {
+                    crate::logging::log(format!(
+                        "receiver tab controller shutdown failed detail={shutdown_error}"
+                    ));
+                }
                 return Err(error);
             }
         };
@@ -132,7 +137,11 @@ impl SessionTabs {
             .iter()
             .position(|tab| tab.id == id && matches!(&tab.metadata, SessionTabKind::Receiver(_)))?;
         let mut tab = self.tabs.remove(index);
-        let _ = tab.controller.shutdown();
+        if let Err(error) = tab.controller.shutdown() {
+            crate::logging::log(format!(
+                "receiver tab controller shutdown failed detail={error}"
+            ));
+        }
         let SessionTabKind::Receiver(receiver) = tab.metadata else {
             unreachable!("the located tab was a receiver run")
         };

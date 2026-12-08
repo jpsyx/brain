@@ -73,14 +73,20 @@ fn fetch_resend_json_cancellable(
         .option("header", &format!("Authorization: Bearer {key}"))
         .option("url", url)
         .output_limited_cancellable(limit, cancellation)
-        .map_err(|_| ProviderError::Upstream("fetching Resend receiving API failed"))?;
+        .map_err(|error| {
+            crate::logging::log(format!(
+                "receiver email fetch io failed kind={:?}",
+                error.kind()
+            ));
+            ProviderError::Upstream("fetching Resend receiving API failed")
+        })?;
     if !output.status.success() {
         // The provider is told only that an upstream call failed. The owner
         // needs the status: 401/403 is a key that cannot read inbound mail,
         // 404 is a key that belongs to a different account than the address,
         // and a missing status is a network fault rather than a refusal.
         crate::logging::log(format!(
-            "receiver email fetch rejected {} url={url}",
+            "receiver email fetch rejected {}",
             upstream_status(key, url, cancellation).map_or_else(
                 || "with no HTTP status (could not reach Resend)".to_owned(),
                 |status| format!("with HTTP {status}{}", resend_status_hint(status)),
@@ -97,9 +103,9 @@ fn fetch_resend_json_cancellable(
 pub(super) fn resend_status_hint(status: u16) -> &'static str {
     match status {
         401 | 403 => {
-            " — resend_sending_api_key cannot read inbound mail; the key needs full access, not sending-only"
+            " — resend_full_access_api_key cannot read inbound mail; the key needs full access, not sending-only"
         }
-        404 => " — this email id is not in the account resend_sending_api_key belongs to",
+        404 => " — this email id is not in the account resend_full_access_api_key belongs to",
         429 => " — rate limited by Resend",
         _ => "",
     }

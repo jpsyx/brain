@@ -116,6 +116,7 @@ fn open(args: &Args) -> anyhow::Result<Engine> {
         fs: remote_fs(&args.remote_dir)?,
         legacy_fs: None,
         state_dir: args.state_dir.clone(),
+        log: brain_sync::log::noop_sink(),
     })?;
     let config = EngineConfig {
         workspace: WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)),
@@ -131,6 +132,7 @@ fn open(args: &Args) -> anyhow::Result<Engine> {
         large_threshold: DEFAULT_LARGE_THRESHOLD,
         legacy_reuse: false,
         join_base: None,
+        log: brain_sync::log::noop_sink(),
     };
     Engine::open(config, Box::new(daemon), Vec::new(), Box::new(SystemClock))
 }

@@ -21,6 +21,10 @@ impl Watchdog {
         Self::new(started_at, Duration::from_secs(365 * 24 * 60 * 60 * 100))
     }
 
+    pub(super) fn initial_deadline_passed(&self, now: Instant) -> bool {
+        now >= self.initial_registration_deadline
+    }
+
     /// Expire leases or stop an elected process whose caller never registers.
     pub(super) fn tick(
         &self,

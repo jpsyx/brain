@@ -42,9 +42,25 @@ impl Guard {
                     .ok()
                     .and_then(|raw| raw.trim().parse().ok());
                 if lock_is_reclaimable(pid, pid.is_some_and(crate::state::system_pid_alive)) {
-                    let _ = std::fs::remove_file(&path);
+                    crate::logging::log(format!(
+                        "tui singleton reclaiming stale lock pid={}",
+                        pid.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
+                    ));
+                    if let Err(remove_error) = std::fs::remove_file(&path)
+                        && remove_error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        crate::logging::log(format!(
+                            "tui singleton stale lock removal failed error={remove_error}"
+                        ));
+                        return Err(remove_error)
+                            .with_context(|| format!("removing stale lock {}", path.display()));
+                    }
                     return Self::acquire_path(&path);
                 }
+                crate::logging::log(format!(
+                    "tui singleton blocked by live shell pid={}",
+                    pid.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
+                ));
                 bail!("brain is already running (lock: {})", path.display());
             }
             Err(error) => Err(error).with_context(|| format!("creating {}", path.display())),
@@ -54,8 +70,14 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.file.flush();
-        let _ = std::fs::remove_file(&self.path);
+        if let Err(error) = self.file.flush() {
+            crate::logging::log(format!("tui singleton lock flush failed error={error}"));
+        }
+        if let Err(error) = std::fs::remove_file(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::log(format!("tui singleton lock removal failed error={error}"));
+        }
     }
 }
 

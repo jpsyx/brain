@@ -256,9 +256,24 @@ impl ServerClient {
         deadline: Instant,
     ) -> Result<ControlResponse> {
         let mut stream = self.connect_until(deadline)?;
-        codec::write_until(&mut stream, request, deadline)?;
+        if let Err(error) = codec::write_until(&mut stream, request, deadline) {
+            crate::logging::log(format!(
+                "shared-server control client write failed detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            return Err(error);
+        }
         stream.shutdown(Shutdown::Write).ok();
-        codec::read_until(&mut stream, deadline).context("reading shared-server response")
+        match codec::read_until(&mut stream, deadline).context("reading shared-server response") {
+            Ok(response) => Ok(response),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "shared-server control client read failed detail={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
+                Err(error)
+            }
+        }
     }
 
     fn connect_until(&self, deadline: Instant) -> Result<UnixStream> {
@@ -346,9 +361,13 @@ fn response_decision(response: ControlResponse) -> Result<ServerDecision> {
             ServerDecision::KeepRunning
         }),
         ControlResponse::StaleGeneration => {
+            crate::logging::log("shared-server control client stale generation");
             anyhow::bail!("shared brain server generation is stale")
         }
         ControlResponse::Rejected { message } => {
+            crate::logging::log(format!(
+                "shared-server control client rejected detail={message}"
+            ));
             anyhow::bail!("shared brain server rejected request: {message}")
         }
         ControlResponse::Snapshot(_) => anyhow::bail!("unexpected shared-server snapshot response"),

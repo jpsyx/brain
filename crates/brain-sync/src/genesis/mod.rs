@@ -128,7 +128,12 @@ impl Genesis {
                 });
             match started {
                 Ok(job) => self.listing = job,
-                Err(_) => transfers.failed([LISTING], now_ms),
+                Err(error) => {
+                    transfers.log(&format!(
+                        "brain-sync genesis: starting the legacy listing failed: {error:#}; retrying later"
+                    ));
+                    transfers.failed([LISTING], now_ms);
+                }
             }
         }
     }
@@ -154,7 +159,10 @@ impl Genesis {
         match transfers.poll(remote, job) {
             Poll::Running => {}
             Poll::Lost => self.listing = None,
-            Poll::Failed(_) => {
+            Poll::Failed(error) => {
+                transfers.log(&format!(
+                    "brain-sync genesis: the legacy listing failed: {error:#}; retrying later"
+                ));
                 self.listing = None;
                 if wanted {
                     transfers.failed([LISTING], now_ms);
@@ -167,11 +175,20 @@ impl Genesis {
                 }
                 match remote.legacy_listing(job) {
                     Ok(entries) => {
+                        transfers.log(&format!(
+                            "brain-sync genesis: the legacy listing holds {} entries",
+                            entries.len()
+                        ));
                         ledger.store_legacy_listing(&entries)?;
                         self.listed = true;
                         transfers.succeeded([LISTING]);
                     }
-                    Err(_) => transfers.failed([LISTING], now_ms),
+                    Err(error) => {
+                        transfers.log(&format!(
+                            "brain-sync genesis: reading the legacy listing failed: {error}; retrying later"
+                        ));
+                        transfers.failed([LISTING], now_ms);
+                    }
                 }
             }
         }

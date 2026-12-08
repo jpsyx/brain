@@ -3,12 +3,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use super::*;
+use super::{execute, prepare_migration};
+use crate::migration::{JournalRequest, MigrationJournal, Step};
 use crate::tasks::store_lock::TaskStoreOwner;
 use crate::tasks::store_transaction::{
     FileChange, TargetPolicy, TransactionStep, replace_group_with_hook,
 };
-use crate::workspace::{RegistryStore, WorkspaceContext, WorkspaceId, WorkspaceName};
+use crate::workspace::{
+    CommandContext, RegistryStore, WorkspaceContext, WorkspaceId, WorkspaceName,
+};
 
 fn fixture(assignment: &str) -> (tempfile::TempDir, CommandContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -94,7 +97,7 @@ fn offline_coordinator_preparation_waits_then_validates_restored_assignments() {
     let migration_context = context.clone();
     let migration = std::thread::spawn(move || {
         started_tx.send(()).unwrap();
-        let result = super::prepare_migration(&migration_context, None);
+        let result = prepare_migration(&migration_context, None);
         done_tx.send(()).unwrap();
         result.map(drop).map_err(|error| error.to_string())
     });
@@ -121,7 +124,7 @@ fn offline_coordinator_preparation_waits_then_validates_restored_assignments() {
 #[test]
 fn offline_coordinator_keeps_prepared_assignment_generation_owned_through_execution() {
     let (_temp, context) = fixture("member");
-    let prepared = super::prepare_migration(&context, None).unwrap();
+    let prepared = prepare_migration(&context, None).unwrap();
     let (started_tx, started_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let workspace = context.workspace.clone();
@@ -144,7 +147,7 @@ fn offline_coordinator_keeps_prepared_assignment_generation_owned_through_execut
         plan: &[Step::MigrateTaskColumnsAndUuids, Step::MarkComplete],
     })
     .unwrap();
-    super::execute(
+    execute(
         &context,
         &crate::sync::config::SyncConfig::default(),
         None,

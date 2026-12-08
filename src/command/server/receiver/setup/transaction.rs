@@ -41,7 +41,7 @@ fn persist_plan_with_hook(
 ) -> Result<()> {
     let _transaction = SetupTransactionLock::acquire(context.workspace.root())?;
     let mut snapshot = SetupSnapshot::capture(context, home)?;
-    let result = (|| {
+    let result: Result<()> = (|| {
         crate::env::set_many(context, &plan.providers)?;
         snapshot.record_providers(&plan.providers);
         after_write(CommitStep::Providers)?;
@@ -66,13 +66,25 @@ fn persist_plan_with_hook(
         Ok(())
     })();
     if let Err(error) = result {
+        crate::logging::log(format!(
+            "receiver setup transaction failed; rolling back detail={}",
+            crate::logging::format_error_chain(error.as_ref())
+        ));
         return match snapshot.restore(context) {
-            Ok(()) => Err(error),
+            Ok(()) => {
+                crate::logging::log("receiver setup rollback succeeded");
+                Err(error)
+            }
             Err(rollback) => {
+                crate::logging::log(format!(
+                    "receiver setup rollback failed detail={}",
+                    crate::logging::format_error_chain(rollback.as_ref())
+                ));
                 Err(error.context(format!("receiver setup rollback also failed: {rollback:#}")))
             }
         };
     }
+    crate::logging::log("receiver setup transaction committed");
     Ok(())
 }
 

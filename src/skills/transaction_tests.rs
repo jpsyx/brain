@@ -139,3 +139,43 @@ fn unmarked_tree_and_foreign_frontend_collisions_are_protected() {
         assert_eq!(fs::read(path).unwrap(), b"mine");
     }
 }
+
+#[test]
+fn install_commit_and_rollback_are_recorded_in_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let identity = InstallIdentity::sandbox_with_cache(root.path(), cache.path()).unwrap();
+    let mut locked = LockedInstall::acquire(&identity).unwrap();
+    let committed = crate::logging::capture_logs(|| {
+        locked
+            .install(rendered("new"), &InstallVersion::current(), &mut NoStamp)
+            .unwrap();
+    });
+    assert!(
+        committed
+            .iter()
+            .any(|line| line.contains("skills install: committed transaction")),
+        "{committed:?}"
+    );
+    let rolled_back = crate::logging::capture_logs(|| {
+        let result = locked.install_with(
+            rendered("newer"),
+            &InstallVersion::current(),
+            &mut NoStamp,
+            &mut |point| {
+                anyhow::ensure!(
+                    point != Checkpoint::Staged,
+                    "interrupted at the staged checkpoint"
+                );
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+    });
+    assert!(
+        rolled_back
+            .iter()
+            .any(|line| line.contains("skills install:") && line.contains("aborted")),
+        "{rolled_back:?}"
+    );
+}

@@ -30,16 +30,27 @@ pub fn publish_task_schema_transition_with_transport(
 
     for (relative, bytes) in [(TASKS, tasks.as_slice()), (HABITS, habits.as_slice())] {
         if !publish(relative, bytes) {
+            crate::logging::log(format!(
+                "workspace migration: task schema transition could not publish {relative}"
+            ));
             bail!("task schema transition could not publish {relative}");
         }
+        crate::logging::log(format!(
+            "workspace migration: task schema transition published {relative} ({} bytes)",
+            bytes.len()
+        ));
     }
 
     write_baseline(&paths.sync_csv_baselines().join("tasks.csv"), &tasks)?;
     write_baseline(&paths.sync_csv_baselines().join("habits.csv"), &habits)?;
 
     if !publish(SCHEMA, &schema) {
+        crate::logging::log(format!(
+            "workspace migration: task schema transition could not publish {SCHEMA}"
+        ));
         bail!("task schema transition could not publish {SCHEMA}");
     }
+    crate::logging::log("workspace migration: task schema transition published (schema last)");
     Ok(())
 }
 
@@ -85,9 +96,17 @@ fn publish_remote(
         "schema-transition-{}-{tag}",
         crate::workspace::WorkspaceId::new()
     ));
-    let written = fs::write(&temporary, bytes).is_ok();
-    let published = written
-        && crate::sync::run::run_rclone_capture(
+    let written = match fs::write(&temporary, bytes) {
+        Ok(()) => true,
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace migration: staging {relative} for the schema transition failed: {error}"
+            ));
+            false
+        }
+    };
+    let (published, output) = if written {
+        crate::sync::run::run_rclone_capture(
             &remote.env,
             &[
                 "copyto".to_owned(),
@@ -95,8 +114,23 @@ fn publish_remote(
                 crate::sync::csv_sync::remote_csv_arg(&remote.arg, relative),
             ],
         )
-        .0;
-    let _ = fs::remove_file(temporary);
+    } else {
+        (false, String::new())
+    };
+    if written && !published {
+        crate::logging::log(format!(
+            "workspace migration: uploading {relative} for the schema transition failed; rclone tail: {}",
+            output.lines().next_back().unwrap_or_default()
+        ));
+    }
+    if let Err(error) = fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "workspace migration: removing the schema-transition staging file {} failed: {error}",
+            temporary.display()
+        ));
+    }
     published
 }
 
@@ -153,8 +187,14 @@ fn write_baseline(path: &Path, bytes: &[u8]) -> Result<()> {
             .and_then(|directory| directory.sync_durably())
             .with_context(|| format!("syncing task CSV baseline directory {}", parent.display()))
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+    if result.is_err()
+        && let Err(error) = fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "workspace migration: removing the task CSV baseline temporary {} failed: {error}",
+            temporary.display()
+        ));
     }
     result
 }

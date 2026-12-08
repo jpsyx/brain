@@ -43,14 +43,36 @@ fn display_floor(table: &Table, prefix: char) -> u32 {
         .unwrap_or(0)
 }
 
+/// Read `path` as a merge generation; a missing file is empty, and any
+/// other read failure is logged before it degrades to empty, so an
+/// unreadable baseline or local CSV never merges as silence.
+fn read_generation(path: &Path, what: &str) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            crate::logging::log(format!(
+                "csv sync: reading the {what} {} failed: {error}; treating it as empty",
+                path.display()
+            ));
+            String::new()
+        }
+    }
+}
+
 fn write_checked(path: &Path, text: &str) -> Result<(), CsvSyncError> {
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory).map_err(|error| {
             CsvSyncError::LocalWrite(format!("creating {}: {error}", directory.display()))
         })?;
     }
-    std::fs::write(path, text)
-        .map_err(|error| CsvSyncError::LocalWrite(format!("writing {}: {error}", path.display())))
+    std::fs::write(path, text).map_err(|error| {
+        crate::logging::log(format!(
+            "csv sync: writing {} failed: {error}",
+            path.display()
+        ));
+        CsvSyncError::LocalWrite(format!("writing {}: {error}", path.display()))
+    })
 }
 
 /// Reconcile a schema-status mismatch by publishing the document, or refuse.
@@ -73,6 +95,9 @@ fn heal_or_refuse(
     push: &mut impl FnMut(&str, &str) -> bool,
 ) -> Result<(), CsvSyncError> {
     let refuse = |detail: &str| {
+        crate::logging::log(format!(
+            "csv sync: refusing the merge: remote task schema is {remote:?}, local is {local:?}; {detail}"
+        ));
         CsvSyncError::Preflight(format!(
             "remote task schema is {remote:?}, but local task schema is {local:?}; {detail}"
         ))
@@ -97,10 +122,16 @@ fn heal_or_refuse(
         )));
     }
     if !push(crate::sync::csv_sync::TASK_SCHEMA, document) {
+        crate::logging::log(
+            "csv sync: publishing the task schema document the remote is missing failed",
+        );
         return Err(CsvSyncError::Preflight(
             "could not publish the task schema document the remote is missing".to_owned(),
         ));
     }
+    crate::logging::log(
+        "csv sync: healed the schema mismatch by publishing the task schema document the remote was missing",
+    );
     Ok(())
 }
 
@@ -127,7 +158,18 @@ pub(crate) fn sync_csvs_with_transport_owned(
         .map_err(|error| CsvSyncError::Preflight(format!("task-store recovery: {error:#}")))?;
     let paths = workspace.paths();
     let root = workspace.root();
-    let manifest = std::fs::read_to_string(root.join("tasks/SCHEMA.json")).ok();
+    let manifest_path = root.join("tasks/SCHEMA.json");
+    let manifest = match std::fs::read_to_string(&manifest_path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            crate::logging::log(format!(
+                "csv sync: reading the task schema {} failed: {error}; treating it as absent",
+                manifest_path.display()
+            ));
+            None
+        }
+    };
     let local_schema_status = schema_status(manifest.as_deref())
         .map_err(|error| CsvSyncError::Preflight(format!("{error:#}")))?;
     let remote_manifest = fetch(crate::sync::csv_sync::TASK_SCHEMA);
@@ -154,11 +196,14 @@ pub(crate) fn sync_csvs_with_transport_owned(
             .and_then(|name| name.to_str())
             .unwrap_or(relative);
         let baseline = baseline_path(paths, name);
-        let baseline_text = std::fs::read_to_string(&baseline).unwrap_or_default();
-        let local_text = std::fs::read_to_string(&local).unwrap_or_default();
+        let baseline_text = read_generation(&baseline, "baseline");
+        let local_text = read_generation(&local, "local CSV");
         let remote_text = remote_texts[index].clone().unwrap_or_default();
         let parse_generation = |generation: &str, text: &str| {
             parse(text, local_schema_status).map_err(|error| {
+                crate::logging::log(format!(
+                    "csv sync: parsing the {generation} {relative} failed: {error}"
+                ));
                 CsvSyncError::Preflight(format!("{generation} {relative}: {error}"))
             })
         };
@@ -196,6 +241,14 @@ pub(crate) fn sync_csvs_with_transport_owned(
             &generation.remote_table,
         );
         let text = serialize(&merged);
+        crate::logging::log(format!(
+            "csv sync: merged {} added={} deleted={} merged_rows={} soft_conflicts={}",
+            generation.relative,
+            report.added,
+            report.deleted,
+            report.merged,
+            report.soft_conflicts.len()
+        ));
         let name = Path::new(generation.relative)
             .file_name()
             .and_then(|name| name.to_str())

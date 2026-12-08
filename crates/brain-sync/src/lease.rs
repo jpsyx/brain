@@ -124,6 +124,8 @@ pub(crate) fn parse_rows(rows: Vec<(String, String)>) -> Vec<(RelPath, LeaseOwne
 pub(crate) struct Leases {
     probe: Box<dyn ProcessProbe>,
     alive: BTreeMap<(u32, String), i64>,
+    /// Where diagnostic lines go.
+    log: crate::log::LogSink,
 }
 
 impl Default for Leases {
@@ -131,6 +133,7 @@ impl Default for Leases {
         Self {
             probe: Box::new(SystemProbe),
             alive: BTreeMap::new(),
+            log: crate::log::noop_sink(),
         }
     }
 }
@@ -139,6 +142,14 @@ impl Leases {
     pub fn set_probe(&mut self, probe: Box<dyn ProcessProbe>) {
         self.probe = probe;
         self.alive.clear();
+    }
+
+    pub fn set_log(&mut self, log: crate::log::LogSink) {
+        self.log = log;
+    }
+
+    fn log(&self, line: &str) {
+        crate::log::log_line(&self.log, line);
     }
 
     /// True when a live lease protects `path`. A process lease whose
@@ -159,6 +170,11 @@ impl Leases {
                         self.alive.insert(key, now);
                         live = true;
                     } else {
+                        self.log(&format!(
+                            "brain-sync lease: process pid={} no longer holds {}; ending its lease (a failed ps probe also reads as gone)",
+                            key.0,
+                            path.as_str()
+                        ));
                         self.alive.remove(&key);
                         ledger.remove_lease(path.as_str(), &text)?;
                     }
@@ -185,6 +201,9 @@ impl Leases {
                     if self.probe.started(pid).as_deref() == Some(started.as_str()) {
                         held.insert(path);
                     } else {
+                        self.log(&format!(
+                            "brain-sync lease: process pid={pid} no longer holds {path}; ending its lease (a failed ps probe also reads as gone)"
+                        ));
                         ledger.remove_lease(&path, &text)?;
                         ended.insert(path);
                     }

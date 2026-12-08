@@ -34,6 +34,7 @@ fn open(dir: &Path, remote: &MemoryRemote, legacy_reuse: bool) -> Engine {
         large_threshold: brain_sync::config::DEFAULT_LARGE_THRESHOLD,
         legacy_reuse,
         join_base: None,
+        log: brain_sync::log::noop_sink(),
     };
     Engine::open(
         config,

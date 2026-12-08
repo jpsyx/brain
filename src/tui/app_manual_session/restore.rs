@@ -6,15 +6,27 @@ use super::ManualLaunchTarget;
 impl App {
     pub(crate) fn restore_manual_sessions(&mut self) {
         let Some(mut records) = self.brain.take_manual_sessions_to_restore() else {
+            crate::logging::log("manual session restore skipped: nothing to restore");
             return;
         };
+        crate::logging::log(format!(
+            "manual session restore start records={}",
+            records.len()
+        ));
+        let mut restored = 0_usize;
+        let mut failed = 0_usize;
         if !self
             .brain
             .main_controller()
             .is_some_and(|controller| controller.is_alive().unwrap_or(false))
-            && let Err(error) = self.launch_manual_session(ManualLaunchTarget::Main, None)
         {
-            self.report_manual_launch_error(&error);
+            match self.launch_manual_session(ManualLaunchTarget::Main, None) {
+                Ok(_) => restored += 1,
+                Err(error) => {
+                    failed += 1;
+                    self.report_manual_launch_error(&error);
+                }
+            }
         }
         records.sort_by_key(|record| record.position);
         for record in records {
@@ -27,16 +39,23 @@ impl App {
             {
                 continue;
             }
-            if let Err(error) = self.launch_manual_session(
+            match self.launch_manual_session(
                 ManualLaunchTarget::Additional {
                     record,
                     tab_id: None,
                 },
                 None,
             ) {
-                self.report_manual_launch_error(&error);
+                Ok(_) => restored += 1,
+                Err(error) => {
+                    failed += 1;
+                    self.report_manual_launch_error(&error);
+                }
             }
         }
+        crate::logging::log(format!(
+            "manual session restore complete restored={restored} failed={failed}"
+        ));
     }
 
     pub(crate) fn release_manual_session_locks(&self) -> anyhow::Result<()> {
@@ -45,6 +64,9 @@ impl App {
         let mut errors = Vec::new();
         for record in records {
             if let Err(error) = self.services.release_manual_session(&record.id, &scope) {
+                crate::logging::log(format!(
+                    "manual session lock release failed error={error:#}"
+                ));
                 errors.push(error.to_string());
             }
         }

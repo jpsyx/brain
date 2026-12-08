@@ -183,7 +183,13 @@ pub fn run(
     credentials: &crate::cli::SetupCredentials,
 ) -> Result<()> {
     let theme = Theme::active();
+    crate::logging::log(format!(
+        "sync setup: starting for {} adopt={}",
+        command.workspace.name().as_str(),
+        adopt_workspace_id.is_some()
+    ));
     if !crate::sync::run::rclone_present() {
+        crate::logging::log("sync setup: rclone is not installed; showing install guidance");
         eprintln!(
             "{}",
             crate::sync::run::missing_rclone_guidance(theme, "brain sync setup")
@@ -198,11 +204,19 @@ pub fn run(
     let existing = SyncConfig::load(command);
     let previous = crate::env::get_raw(command, "sync");
     let values = if interactive {
-        values::on_terminal(credentials, &existing, theme)?
+        values::on_terminal(credentials, &existing, theme)
     } else {
-        values::without_terminal(credentials, &existing, name.as_str())?
-    };
-    validate(&values.bucket, &values.key_id, &values.app_key)?;
+        values::without_terminal(credentials, &existing, name.as_str())
+    }
+    .inspect_err(|error| {
+        crate::logging::log(format!(
+            "sync setup: collecting the setup values failed: {error:#}"
+        ));
+    })?;
+    // The values themselves (bucket, key ID, application key) are never logged.
+    validate(&values.bucket, &values.key_id, &values.app_key).inspect_err(|error| {
+        crate::logging::log(format!("sync setup: validation failed: {error:#}"));
+    })?;
 
     let mut block = sync_block(&values.bucket, &values.key_id, &values.app_key, &previous);
     bind_v2(&mut block);
@@ -245,11 +259,21 @@ pub fn run(
             .map(|()| crate::sync::verify::Outcome::Clean)
     };
     let paths = command.workspace.paths();
-    if crate::sync::v2::quiet::needs_quiet_for(&existing) {
-        run_setup_stages(paths, identity, || Ok(()), baseline)?;
+    let staged = if crate::sync::v2::quiet::needs_quiet_for(&existing) {
+        crate::logging::log("sync setup: running the stages under the sync lock");
+        run_setup_stages(paths, identity, || Ok(()), baseline)
     } else {
-        run_unlocked_setup_stages(paths, identity, || Ok(()), baseline)?;
+        crate::logging::log("sync setup: running the stages without the sync lock");
+        run_unlocked_setup_stages(paths, identity, || Ok(()), baseline)
+    };
+    if let Err(error) = staged {
+        crate::logging::log(format!("sync setup: a setup stage failed: {error:#}"));
+        return Err(error);
     }
+    crate::logging::log(format!(
+        "sync setup: configured {}",
+        command.workspace.name().as_str()
+    ));
     println!("{}", theme.success("✓ sync configured."));
     Ok(())
 }

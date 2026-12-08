@@ -51,8 +51,28 @@ pub fn running(state: Option<&CurrentState>, owner_alive: bool) -> bool {
 /// Read + parse the state record at `path` (`None` if absent or unparseable).
 #[must_use]
 pub fn read_state_at(path: &Path) -> Option<CurrentState> {
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!(
+                    "sync current: reading {} failed: {error}",
+                    path.display()
+                ));
+            }
+            return None;
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(state) => Some(state),
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync current: parsing {} failed: {error}; treating it as no running sync",
+                path.display()
+            ));
+            None
+        }
+    }
 }
 
 /// Read the default state record.
@@ -100,22 +120,46 @@ impl Reporter {
 
     #[must_use]
     pub fn begin_in(base: &Path, direction: &str, started_at: &str, pid: u32) -> Self {
-        let _ = fs::create_dir_all(base);
+        if let Err(error) = fs::create_dir_all(base) {
+            crate::logging::log(format!(
+                "sync current: creating {} failed: {error}; progress goes to stderr only",
+                base.display()
+            ));
+        }
         let state_path = base.join("current.json");
         let state = CurrentState {
             pid,
             direction: direction.to_owned(),
             started_at: started_at.to_owned(),
         };
-        if let Ok(json) = serde_json::to_string(&state) {
-            let _ = fs::write(&state_path, json);
+        match serde_json::to_string(&state) {
+            Ok(json) => {
+                if let Err(error) = fs::write(&state_path, json) {
+                    crate::logging::log(format!(
+                        "sync current: writing {} failed: {error}; followers cannot see this run",
+                        state_path.display()
+                    ));
+                }
+            }
+            Err(error) => crate::logging::log(format!(
+                "sync current: serializing the run state failed: {error}"
+            )),
         }
-        let log = OpenOptions::new()
+        let log = match OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(base.join("current.log"))
-            .ok();
+        {
+            Ok(file) => Some(file),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync current: opening {} failed: {error}; progress goes to stderr only",
+                    base.join("current.log").display()
+                ));
+                None
+            }
+        };
         Self {
             state_path,
             log: Mutex::new(log),
@@ -124,10 +168,20 @@ impl Reporter {
 
     /// Emit one progress line: append it to the log and echo to stderr.
     pub fn line(&self, s: &str) {
-        if let Ok(mut guard) = self.log.lock() {
-            if let Some(file) = guard.as_mut() {
-                let _ = writeln!(file, "{s}");
-                let _ = file.flush();
+        match self.log.lock() {
+            Ok(mut guard) => {
+                if let Some(file) = guard.as_mut()
+                    && let Err(error) = writeln!(file, "{s}").and_then(|()| file.flush())
+                {
+                    crate::logging::log(format!(
+                        "sync current: appending a progress line failed: {error}"
+                    ));
+                }
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync current: the progress log lock is poisoned: {error}"
+                ));
             }
         }
         eprintln!("{s}");
@@ -136,7 +190,14 @@ impl Reporter {
 
 impl Drop for Reporter {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.state_path);
+        if let Err(error) = fs::remove_file(&self.state_path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::log(format!(
+                "sync current: removing {} on exit failed: {error}",
+                self.state_path.display()
+            ));
+        }
     }
 }
 
@@ -148,7 +209,18 @@ impl Drop for Reporter {
 #[must_use]
 pub fn live_log(paths: &crate::workspace::WorkspacePaths) -> Option<String> {
     let state = read_state(paths).filter(|state| crate::server::lifecycle::pid_alive(state.pid))?;
-    let body = std::fs::read_to_string(paths.sync_current_log()).unwrap_or_default();
+    let body = match std::fs::read_to_string(paths.sync_current_log()) {
+        Ok(body) => body,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!(
+                    "sync current: reading the live log {} failed: {error}",
+                    paths.sync_current_log().display()
+                ));
+            }
+            String::new()
+        }
+    };
     Some(format!("syncing now ({})\n\n{body}", state.direction))
 }
 

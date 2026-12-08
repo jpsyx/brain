@@ -100,6 +100,11 @@ pub fn resolve_remote_with(
     let dir = remote_dir_of(original);
     let (listed, out) = run(&list_args(remote_arg, &dir));
     if !listed {
+        crate::logging::log(format!(
+            "sync resolve: listing the remote directory for {} failed; rclone tail: {}",
+            original.display(),
+            out.lines().next_back().unwrap_or_default()
+        ));
         return RemoteResolution::default();
     }
     let present = parse_listing(&dir, &out);
@@ -110,10 +115,19 @@ pub fn resolve_remote_with(
         ..RemoteResolution::default()
     };
     for loser in losers {
-        let (ok, _) = run(&delete_args(remote_arg, &loser));
+        let (ok, output) = run(&delete_args(remote_arg, &loser));
         if ok {
+            crate::logging::log(format!(
+                "sync resolve: deleted the remote loser {}",
+                loser.display()
+            ));
             resolution.deleted.push(loser);
         } else {
+            crate::logging::log(format!(
+                "sync resolve: deleting the remote loser {} failed; rclone tail: {}",
+                loser.display(),
+                output.lines().next_back().unwrap_or_default()
+            ));
             resolution.failed.push(loser);
         }
     }

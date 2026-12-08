@@ -84,6 +84,7 @@ pub fn preflight(scratch: &Path, rclone: &Path) {
         fs: to.display().to_string(),
         legacy_fs: None,
         state_dir: base.join("state"),
+        log: brain_sync::log::noop_sink(),
     })
     .expect("an rclone daemon");
 

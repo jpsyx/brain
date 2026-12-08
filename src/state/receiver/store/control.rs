@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 
-use super::{to_i64, validated_owner};
+use super::{diag, to_i64, validated_owner};
 use crate::server::receiver::{ControlCommand, InboundJob, RestartPlan, parse_control_command};
 use crate::state::{
     Db, ReceiverConversationId, ReceiverJobId, ReceiverJobToken, ReceiverResponseKind,
@@ -69,10 +69,12 @@ impl Db {
             key,
         )) = control
         else {
+            diag::log_rejected("control", "guard");
             return Ok(false);
         };
         let inbound = super::decode_inbound(&inbound_json, response_sender)?;
         if parse_control_command(&inbound.prompt) != Some(ControlCommand::NewSession) {
+            diag::log_rejected("control", "guard");
             return Ok(false);
         }
         let control = ControlRow {
@@ -85,6 +87,7 @@ impl Db {
         if roll_conversation(&transaction, &self.workspace_id, &control, job_id, observed)?
             .is_none()
         {
+            diag::log_rejected("control", "guard");
             return Ok(false);
         }
         release_conversation_registrations(
@@ -125,6 +128,7 @@ impl Db {
             ],
         )?;
         if completed != 1 {
+            diag::log_rejected("control", "guard");
             return Ok(false);
         }
         transaction.commit()?;
@@ -208,6 +212,7 @@ impl Db {
             },
         );
         let Some((restart_job_id, restart_token, control, command)) = restart else {
+            diag::log_rejected("control", "guard");
             return Ok(None);
         };
         let restart_job_id = ReceiverJobId::parse(&restart_job_id)?;
@@ -289,6 +294,7 @@ impl Db {
         )?
         .is_none()
         {
+            diag::log_rejected("control", "guard");
             return Ok(None);
         }
         release_conversation_registrations(
@@ -310,6 +316,7 @@ impl Db {
             ],
         )?;
         if completed != 1 {
+            diag::log_rejected("control", "guard");
             return Ok(None);
         }
         transaction.commit()?;
@@ -404,6 +411,7 @@ fn roll_conversation(
         ],
     )?;
     if retired != 1 {
+        diag::log_rejected("control", "guard");
         return Ok(None);
     }
     transaction.execute(

@@ -30,6 +30,7 @@ pub fn options() -> RunOptions {
         reconcile_every: Duration::from_secs(3_600),
         retry: Duration::from_millis(10),
         stop: Arc::new(AtomicBool::new(false)),
+        log: brain_sync::log::noop_sink(),
     }
 }
 

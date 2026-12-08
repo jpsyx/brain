@@ -40,6 +40,10 @@ pub fn bundled_skills() -> Vec<Skill> {
                 .filter_map(|f| {
                     let rel = f.path().strip_prefix(dir.path()).ok()?.to_path_buf();
                     if is_build_artifact(&rel) {
+                        crate::logging::log(format!(
+                            "skills: skipping the embedded build artifact {}",
+                            rel.display()
+                        ));
                         return None;
                     }
                     Some(SkillFile {

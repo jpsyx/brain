@@ -188,14 +188,38 @@ pub(super) fn install(root: &Path) -> Result<()> {
     let home = std::path::PathBuf::from(
         std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
     );
-    install_for_home(root, &home)
+    match install_for_home(root, &home) {
+        Ok(()) => {
+            crate::logging::log("receiver hooks installed mode=reconcile");
+            Ok(())
+        }
+        Err(error) => {
+            crate::logging::log(format!(
+                "receiver hooks install failed mode=reconcile detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn install_missing(root: &Path) -> Result<()> {
     let home = std::path::PathBuf::from(
         std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
     );
-    install_missing_for_home(root, &home)
+    match install_missing_for_home(root, &home) {
+        Ok(()) => {
+            crate::logging::log("receiver hooks installed mode=missing-only");
+            Ok(())
+        }
+        Err(error) => {
+            crate::logging::log(format!(
+                "receiver hooks install failed mode=missing-only detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            Err(error)
+        }
+    }
 }
 
 fn install_for_home(root: &Path, home: &Path) -> Result<()> {

@@ -112,8 +112,14 @@ pub(super) fn session_file_matches(file_name: &str, session_id: &str) -> bool {
 /// Whether pi still holds a session file for `session_id` in `directory`.
 #[must_use]
 pub(super) fn session_exists(directory: &Path, session_id: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return false;
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!("pi session search failed error={error}"));
+            }
+            return false;
+        }
     };
     entries.flatten().any(|entry| {
         entry

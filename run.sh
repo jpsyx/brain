@@ -4,9 +4,8 @@
 #
 # `brain` is a Rust binary that lives in this repo. On first run (or after the
 # sources change) we build it with `cargo build --release`, then exec it,
-# forwarding every argument. The binary prints a small `key=value` plan to
-# stdout (`cd=…`, `claude=…`, `open=…`, `edit=…`); applying those parent-shell
-# effects is the caller's job. Run directly, `./run.sh cd` just prints the plan.
+# forwarding every argument. There are no shell-mutating one-shot commands, so
+# the binary needs no wrapper protocol: this script only builds and execs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,9 +22,16 @@ elif [[ -n "$(find "$SRC_DIR" "$CRATES_DIR" \( -name '*.rs' -o -name 'Cargo.toml
 fi
 
 if (( needs_build )); then
-  # Diagnostics go to stderr so stdout stays the plan and nothing else.
+  # Diagnostics go to stderr so stdout stays the command's own output.
   echo "Building brain CLI…" >&2
-  ( cd "$SCRIPT_DIR" && cargo build --release ) >&2
+  if ( cd "$SCRIPT_DIR" && cargo build --release ) >&2; then
+    echo "brain: rebuild complete" >&2
+  else
+    build_status=$?
+    echo "brain: rebuild failed (cargo build --release exit status $build_status)" >&2
+    echo "  Fix the build errors above, then run brain again." >&2
+    exit "$build_status"
+  fi
   # Cargo leaves the binary untouched when a change does not affect it (a
   # workspace crate brain does not depend on yet), so refresh the stamp or
   # every launch would rebuild.

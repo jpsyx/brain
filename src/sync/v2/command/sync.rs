@@ -114,9 +114,33 @@ pub fn finish(
         }
     })?;
     let error = match outcome {
-        RequestOutcome::Done => return Ok(()),
-        RequestOutcome::Failed(error) => error,
-        RequestOutcome::TimedOut => "it is still running".to_owned(),
+        RequestOutcome::Done => {
+            crate::logging::log(format!(
+                "sync v2 {} request {} done for {}",
+                kind.as_str(),
+                id.0,
+                workspace.name().as_str()
+            ));
+            return Ok(());
+        }
+        RequestOutcome::Failed(error) => {
+            crate::logging::log(format!(
+                "sync v2 {} request {} failed for {}: {error}",
+                kind.as_str(),
+                id.0,
+                workspace.name().as_str()
+            ));
+            error
+        }
+        RequestOutcome::TimedOut => {
+            crate::logging::log(format!(
+                "sync v2 {} request {} still running for {} at the follow limit",
+                kind.as_str(),
+                id.0,
+                workspace.name().as_str()
+            ));
+            "it is still running".to_owned()
+        }
     };
     let noun = noun(kind);
     let mut chars = noun.chars();

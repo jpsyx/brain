@@ -22,6 +22,7 @@ impl App {
                 self.finish_receiver_attachment_stage(claimed, attachments);
             }
             ReceiverAttachmentEffect::Failed => {
+                super::diag::note("attachment-dispatch", "staging-failed");
                 self.finish_receiver_attachment_failure(claimed);
             }
         }
@@ -46,7 +47,7 @@ impl App {
                 self.receiver
                     .store_durable_run(DurableReceiverRun::Claimed(claimed));
             }
-            Ok(false) => {}
+            Ok(false) => super::diag::note("attachment-dispatch", "claim-lost-after-stage"),
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver staged attachment claim validation failed: {error:#}"
@@ -72,7 +73,10 @@ impl App {
                 now.saturating_add(RETRY_DELAY_MS),
                 ReceiverLaunchFailure::Planning,
             ) {
-                Ok(Some(_) | None) => {}
+                Ok(outcome) => crate::logging::log(format!(
+                    "receiver attachment retry recorded scheduled={}",
+                    outcome.is_some()
+                )),
                 Err(error) => {
                     crate::logging::log(format!(
                         "receiver attachment retry recording failed: {error:#}"
@@ -81,7 +85,7 @@ impl App {
                         .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 }
             },
-            Ok(false) => {}
+            Ok(false) => super::diag::note("attachment-dispatch", "claim-lost-after-failure"),
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver attachment claim validation failed: {error:#}"

@@ -42,12 +42,21 @@ pub fn establish(
     previous: Option<&Value>,
     block: Value,
 ) -> Result<()> {
-    stop()?;
+    crate::logging::log("sync setup: stopping the live runner before writing the new block");
+    stop().inspect_err(|error| {
+        crate::logging::log(format!("sync setup: stopping the runner failed: {error:#}"));
+    })?;
     let rollback = rollback_block(previous, &block);
-    write_block(Some(block))?;
+    write_block(Some(block)).inspect_err(|error| {
+        crate::logging::log(format!("sync setup: writing the sync block failed: {error:#}"));
+    })?;
     let Err(error) = sync() else {
+        crate::logging::log("sync setup: the first sync under the new block completed");
         return Ok(());
     };
+    crate::logging::log(format!(
+        "sync setup: the first sync under the new block failed: {error:#}; restoring the previous block"
+    ));
     if let Err(undo) = write_block(rollback) {
         crate::logging::log(format!(
             "sync setup: restoring the sync block failed: {undo:#}"
@@ -159,11 +168,19 @@ pub fn sync_and_wait(workspace: &WorkspaceContext) -> Result<()> {
         }
     })?;
     match outcome {
-        RequestOutcome::Done => {}
+        RequestOutcome::Done => {
+            crate::logging::log(format!("sync setup: the establishing sync of {name} is done"));
+        }
         RequestOutcome::Failed(error) => {
+            crate::logging::log(format!(
+                "sync setup: the establishing sync of {name} failed: {error}"
+            ));
             return Err(anyhow!("the sync of {name} did not complete: {error}"));
         }
         RequestOutcome::TimedOut => {
+            crate::logging::log(format!(
+                "sync setup: the establishing sync of {name} is still running at the follow limit"
+            ));
             return Err(anyhow!("the sync of {name} is still running"));
         }
     }

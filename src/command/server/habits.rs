@@ -6,6 +6,7 @@ pub fn run_habits(
     args: &crate::cli::HabitsArgs,
     context: &crate::workspace::CommandContext,
 ) -> Result<()> {
+    crate::logging::log("habits command");
     let result = match &args.action {
         None => return open_habits(context),
         Some(crate::cli::HabitsAction::Kill) => return kill_habits(context),

@@ -51,11 +51,31 @@ pub fn submit_with(
 ) -> Result<RequestId> {
     let state = state_dir(workspace);
     let id = client::enqueue(&state, kind, args)
+        .inspect_err(|error| {
+            crate::logging::log(format!(
+                "sync v2 client: enqueue {} for {} failed: {error:#}",
+                kind.as_str(),
+                workspace.name().as_str()
+            ));
+        })
         .with_context(|| format!("recording a {} request", kind.as_str()))?;
+    crate::logging::log(format!(
+        "sync v2 client: enqueue {} request {} for {} paths={}",
+        kind.as_str(),
+        id.0,
+        workspace.name().as_str(),
+        args.paths.len()
+    ));
     let served = owner(&state)?.is_some() && !client::runner_exiting(&state)?;
     if spawn_due(served, started_ago(&state)) {
         let pid = spawner
             .spawn(runner_request(workspace))
+            .inspect_err(|error| {
+                crate::logging::log(format!(
+                    "sync v2 client: starting a runner for {} failed: {error}",
+                    workspace.name().as_str()
+                ));
+            })
             .context("starting the sync runner")?;
         record_start(&state, pid);
         crate::logging::log(format!(
@@ -168,7 +188,22 @@ pub fn served_counts(
 ///
 /// When the runner did not stop.
 pub fn stop(workspace: &WorkspaceContext, timeout: Duration) -> Result<()> {
-    client::stop_runner(&state_dir(workspace), timeout)
+    crate::logging::log(format!(
+        "sync v2 client: stop the runner of {} (timeout {timeout:?})",
+        workspace.name().as_str()
+    ));
+    let result = client::stop_runner(&state_dir(workspace), timeout);
+    match &result {
+        Ok(()) => crate::logging::log(format!(
+            "sync v2 client: stop completed for {}",
+            workspace.name().as_str()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "sync v2 client: stop for {} failed: {error:#}",
+            workspace.name().as_str()
+        )),
+    }
+    result
 }
 
 /// Asks `workspace`'s runner to stop and returns at once. Returns whether a
@@ -184,14 +219,36 @@ pub fn stop(workspace: &WorkspaceContext, timeout: Duration) -> Result<()> {
 /// When the lock cannot be probed or the request cannot be recorded.
 pub fn ask_stop(workspace: &WorkspaceContext) -> Result<bool> {
     let state = state_dir(workspace);
-    let Some(runner) = owner(&state)? else {
+    let Some(runner) = owner(&state).inspect_err(|error| {
+        crate::logging::log(format!(
+            "sync v2 client: ask_stop probing the runner of {} failed: {error:#}",
+            workspace.name().as_str()
+        ));
+    })?
+    else {
+        crate::logging::log(format!(
+            "sync v2 client: ask_stop for {} found no runner",
+            workspace.name().as_str()
+        ));
         return Ok(false);
     };
     let args = RequestArgs {
         runner: Some(runner.started_ms),
         ..RequestArgs::default()
     };
-    client::enqueue(&state, RequestKind::Stop, &args).context("recording a stop request")?;
+    let id = client::enqueue(&state, RequestKind::Stop, &args)
+        .inspect_err(|error| {
+            crate::logging::log(format!(
+                "sync v2 client: ask_stop recording the stop request failed: {error:#}"
+            ));
+        })
+        .context("recording a stop request")?;
+    crate::logging::log(format!(
+        "sync v2 client: ask_stop recorded stop request {} for runner pid={} of {}",
+        id.0,
+        runner.pid,
+        workspace.name().as_str()
+    ));
     Ok(true)
 }
 

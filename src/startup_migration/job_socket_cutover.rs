@@ -105,12 +105,20 @@ fn legacy_tui_status(parent: &crate::workspace::VerifiedDirectory) -> LegacyTuiS
     let contents = match singleton {
         Ok(Some(contents)) => contents,
         Ok(None) => return LegacyTuiStatus::Inactive,
-        Err(_) => return LegacyTuiStatus::Untrusted,
+        Err(error) => {
+            crate::logging::log(format!(
+                "startup migration: reading the legacy TUI singleton failed: {error:#}; treating the endpoint as untrusted"
+            ));
+            return LegacyTuiStatus::Untrusted;
+        }
     };
     let Some(pid) = std::str::from_utf8(&contents)
         .ok()
         .and_then(|contents| contents.trim().parse::<u32>().ok())
     else {
+        crate::logging::log(
+            "startup migration: the legacy TUI singleton does not hold a pid; treating the endpoint as untrusted",
+        );
         return LegacyTuiStatus::Untrusted;
     };
     if pid > 0 && crate::server::lifecycle::pid_alive(pid) {

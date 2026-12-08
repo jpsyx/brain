@@ -51,7 +51,16 @@ pub(super) fn base(ctx: &Ctx<'_>, sight: &Sight<'_>) -> Option<Cells> {
     }
     let dir = ctx.paths.join_base.as_deref()?;
     let adapter = adapter_for(ctx.adapters, sight.doc)?;
-    adapter.read(dir, sight.doc).ok().flatten()
+    match adapter.read(dir, sight.doc) {
+        Ok(cells) => cells,
+        Err(error) => {
+            ctx.log(&format!(
+                "brain-sync capture: reading the join base of {} failed: {error:#}; treating it as no base",
+                sight.doc.as_str()
+            ));
+            None
+        }
+    }
 }
 
 /// Notes what a join found in a table seen for the first time with no

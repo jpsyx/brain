@@ -91,16 +91,27 @@ pub fn detached_sync_request(
 fn spawn_reaped_command(mut command: Command) -> std::io::Result<u32> {
     let mut child = command.spawn()?;
     let pid = child.id();
-    std::thread::spawn(move || {
-        if let Err(error) = child.wait() {
+    std::thread::spawn(move || match child.wait() {
+        Ok(status) => {
+            crate::logging::log(format!(
+                "background sync child exited pid={pid} status={status} code={:?} signal={:?}",
+                status.code(),
+                status_signal(status)
+            ));
+        }
+        Err(error) => {
             crate::logging::log(format!(
                 "background sync child wait failed pid={pid}: {error}"
             ));
-        } else {
-            crate::logging::log(format!("background sync child reaped pid={pid}"));
         }
     });
     Ok(pid)
+}
+
+/// The signal that ended a child, on unix.
+fn status_signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt as _;
+    status.signal()
 }
 
 /// Spawn a detached, silent `brain sync` for `dir` and return immediately.

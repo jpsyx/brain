@@ -108,7 +108,18 @@ fn verbose_non_tui_commands_mirror_logs_and_print_the_log_path() {
     assert!(stdout.contains("dispatch config"), "{stdout}");
 
     let log_path = log_path(&stdout);
-    assert!(log_path.starts_with("/tmp/"), "{log_path}");
+    let logs_dir = home.join(".cache/brain/logs");
+    assert!(
+        std::path::Path::new(log_path).starts_with(&logs_dir),
+        "{log_path} should live under {}",
+        logs_dir.display()
+    );
+    assert!(
+        std::path::Path::new(log_path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains("__cli__")),
+        "{log_path}"
+    );
     assert!(
         std::path::Path::new(log_path)
             .extension()

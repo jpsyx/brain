@@ -1,6 +1,139 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use crate::server::control::{HeartbeatEvent, HeartbeatWorker};
 use crate::tui::App;
 use crate::tui::modal_state::FlashKind;
+
+/// Companion pointer reads are cheap but still throttled well below the
+/// event-loop tick rate; retention spawns are throttled in memory to the
+/// 6-hour cleanup cadence (the stamp file gates the real sweep).
+const COMPANION_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Clone, PartialEq, Eq)]
+struct KnownCompanion {
+    pid: u32,
+    generation: Option<String>,
+    current_path: PathBuf,
+}
+
+struct CompanionState {
+    last_check: Option<Instant>,
+    last_cleanup_attempt: Option<Instant>,
+    server: Option<KnownCompanion>,
+    runner: Option<KnownCompanion>,
+}
+
+fn companion_state() -> &'static Mutex<CompanionState> {
+    static STATE: OnceLock<Mutex<CompanionState>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(CompanionState {
+            last_check: None,
+            last_cleanup_attempt: None,
+            server: None,
+            runner: None,
+        })
+    })
+}
+
+fn refresh_companion(
+    label: &str,
+    pointer_path: &std::path::Path,
+    known: &mut Option<KnownCompanion>,
+) {
+    let live = crate::logging::index::read_live_active_pointer(pointer_path);
+    match live {
+        Some(pointer) => {
+            let next = KnownCompanion {
+                pid: pointer.pid,
+                generation: pointer.generation.clone(),
+                current_path: pointer.current_path.clone(),
+            };
+            if known.as_ref() == Some(&next) {
+                return;
+            }
+            if let Some(previous) = known.take() {
+                let ended_at = chrono::Local::now();
+                crate::logging::mark_related_file_ended(&previous.current_path, ended_at);
+                crate::logging::log(format!(
+                    "tui logs companion rotated kind={label} previous_pid={} pid={}",
+                    previous.pid, next.pid
+                ));
+            } else {
+                crate::logging::log(format!(
+                    "tui logs companion adopted kind={label} pid={}",
+                    next.pid
+                ));
+            }
+            for file in pointer.files {
+                crate::logging::register_related_file(file);
+            }
+            *known = Some(next);
+        }
+        None => {
+            if let Some(previous) = known.take() {
+                crate::logging::mark_related_file_ended(
+                    &previous.current_path,
+                    chrono::Local::now(),
+                );
+                crate::logging::log(format!(
+                    "tui logs companion ended kind={label} pid={}",
+                    previous.pid
+                ));
+            }
+        }
+    }
+}
+
+/// Adopt/rotate shared-server and runner companion logs and re-arm the
+/// 6-hour retention sweep. Runs off in-memory throttles only (no `App`
+/// fields), so the 50ms tick stays cheap and silent.
+fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) {
+    let now = Instant::now();
+    let mut state = companion_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state
+        .last_check
+        .is_some_and(|last| now.duration_since(last) < COMPANION_CHECK_INTERVAL)
+    {
+        return;
+    }
+    state.last_check = Some(now);
+    let server_paths = crate::server::lifecycle::ServerPaths::default();
+    refresh_companion(
+        "server",
+        &crate::logging::index::server_active_log_path(&server_paths),
+        &mut state.server,
+    );
+    refresh_companion(
+        "runner",
+        &crate::logging::index::runner_active_log_path(workspace_paths),
+        &mut state.runner,
+    );
+    let cleanup_interval = Duration::from_secs(crate::logging::retention::CLEANUP_INTERVAL_SECS);
+    if state
+        .last_cleanup_attempt
+        .is_none_or(|last| now.duration_since(last) >= cleanup_interval)
+    {
+        state.last_cleanup_attempt = Some(now);
+        drop(state);
+        let protected: HashSet<PathBuf> = crate::logging::session_files()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        let logs_dir = crate::logging::path()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(crate::logging::default_logs_dir);
+        crate::logging::retention::spawn_background_cleanup_if_due(
+            logs_dir,
+            Some(server_paths.log()),
+            protected,
+        );
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecurringStage {
@@ -24,6 +157,7 @@ pub(super) const fn recurring_stages() -> [RecurringStage; 6] {
 }
 
 pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
+    tick_log_companions(app.context.workspace().paths());
     app.tick_share();
     app.tick_removal();
     for stage in recurring_stages() {
@@ -88,12 +222,21 @@ pub(in crate::tui) fn refresh(app: &mut App) {
                 }
             }
             RefreshStage::ReportRefresh => {
+                if rolled {
+                    crate::logging::log("tui refresh logical day rolled over");
+                }
                 let flash = match reload
                     .take()
                     .expect("the refresh coordinator reloads tasks before reporting")
                 {
                     Ok(()) => FlashKind::Info("✓ refreshed".to_owned()),
-                    Err(error) => FlashKind::Error(format!("⚠ reload failed: {error}")),
+                    Err(error) => {
+                        crate::logging::log(format!(
+                            "tui refresh reload failed error={}",
+                            crate::logging::format_error_chain(error.as_ref())
+                        ));
+                        FlashKind::Error(format!("⚠ reload failed: {error}"))
+                    }
                 };
                 app.status.set_flash(flash);
             }

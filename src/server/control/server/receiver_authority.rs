@@ -192,21 +192,30 @@ impl ControlServer {
         deadline: Instant,
         clock: &impl Fn() -> Instant,
     ) -> Result<ServerDecision, LeaseError> {
-        let (decision, revocations) = {
+        let (decision, revocations, expired_count) = {
             let mut server = shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let expired = server.leases.expired_lease_ids(now);
+            let expired_count = expired.len();
             let decision = server.leases.apply(LeaseAction::Expire { now })?;
             let mut revocations = Vec::new();
             for lease_id in expired {
                 revocations.extend(server.admissions_for_lease(lease_id));
             }
             drop(server);
-            (decision, revocations)
+            (decision, revocations, expired_count)
         };
+        if expired_count > 0 {
+            crate::logging::log(format!(
+                "shared-server leases expired count={expired_count} revocations={}",
+                revocations.len()
+            ));
+        }
         for admission in revocations {
-            admission.revoke_or_wait_until(deadline, clock);
+            if !admission.revoke_or_wait_until(deadline, clock) {
+                crate::logging::log("shared-server lease revocation timed out reason=deadline");
+            }
         }
         Ok(decision)
     }

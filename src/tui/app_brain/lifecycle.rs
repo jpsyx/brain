@@ -51,6 +51,14 @@ impl App {
         if !self.stop_main_controller() {
             return true;
         }
+        crate::logging::log(format!(
+            "main brain panel exited outcome={}",
+            match &outcome {
+                ExitedPanel::Close => "close",
+                ExitedPanel::StartupFailed => "startup_failed",
+                ExitedPanel::RetryFresh { .. } => "retry_fresh",
+            }
+        ));
         if outcome == ExitedPanel::StartupFailed {
             self.status.set_alert(Some(format!(
                 "{} unavailable: exited during startup",
@@ -86,9 +94,13 @@ impl App {
     /// the flash line so a transient load failure doesn't block the
     /// focus switch the user actually asked for.
     pub(crate) fn reload_after_brain(&mut self) {
-        if let Err(e) = self.reload_tasks() {
+        if let Err(error) = self.reload_tasks() {
+            crate::logging::log(format!(
+                "reload after brain failed error={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
             self.status
-                .set_flash(FlashKind::Error(format!("⚠ reload failed: {e}")));
+                .set_flash(FlashKind::Error(format!("⚠ reload failed: {error}")));
         }
     }
 

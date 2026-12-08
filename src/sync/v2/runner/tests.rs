@@ -19,6 +19,7 @@ fn rules(root: &Path) -> SkipRules {
         large_threshold: DEFAULT_LARGE_THRESHOLD,
         legacy_reuse: false,
         join_base: None,
+        log: brain_sync::log::noop_sink(),
     })
 }
 
@@ -108,9 +109,13 @@ fn a_switched_off_protocol_2_block_takes_no_runner_lock() {
 #[test]
 fn a_second_runner_finds_the_lock_held() {
     let dir = tempfile::tempdir().expect("a state directory");
-    let _held = try_lock(dir.path(), "test")
+    let _held = brain_sync::runner::try_lock(dir.path(), "test")
         .expect("the lock")
         .expect("free");
 
-    assert!(acquire(dir.path()).expect("a look").is_none());
+    assert!(
+        acquire(dir.path(), &brain_sync::log::noop_sink())
+            .expect("a look")
+            .is_none()
+    );
 }

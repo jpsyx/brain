@@ -92,8 +92,23 @@ pub(super) fn verify_executable(path: &Path, version: &str) -> Result<()> {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::logging::log(format!(
+                "startup migration: the version probe of {} timed out after 2 s; killing it",
+                path.display()
+            ));
+            if let Err(error) = child.kill() {
+                crate::logging::log(format!(
+                    "startup migration: killing the timed-out version probe failed: {error}"
+                ));
+            }
+            match child.wait() {
+                Ok(status) => crate::logging::log(format!(
+                    "startup migration: the killed version probe exited status={status}"
+                )),
+                Err(error) => crate::logging::log(format!(
+                    "startup migration: waiting for the killed version probe failed: {error}"
+                )),
+            }
             anyhow::bail!("Brain executable version probe timed out");
         }
         std::thread::sleep(Duration::from_millis(5));

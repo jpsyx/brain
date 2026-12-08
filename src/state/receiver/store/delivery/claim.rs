@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::OptionalExtension as _;
 
-use super::super::{to_i64, validated_owner};
+use super::super::{diag, to_i64, validated_owner};
 use super::decode::decode_due_delivery;
 use super::reconciliation::terminalize_expired_due_retry;
 use crate::state::{Db, ReceiverDeliveryAttemptId, ReceiverDeliveryClaim};
@@ -97,9 +97,15 @@ impl Db {
             ],
         )?;
         if delivery_changed != 1 || job_changed != 1 {
+            diag::log_rejected("delivery-claim", "cas-miss");
             return Ok(None);
         }
         transaction.commit()?;
+        crate::logging::log(format!(
+            "receiver delivery claimed job={} attempt={}",
+            due.job_id,
+            due.attempt_count.saturating_add(1)
+        ));
         for event in lifecycle {
             event.log(self);
         }
@@ -133,6 +139,7 @@ impl Db {
             claim,
             observed_at_unix_ms,
         )? {
+            diag::log_rejected("delivery-io-started", "claim-expired");
             transaction.commit()?;
             lifecycle.log(self);
             return Ok(false);
@@ -162,6 +169,9 @@ impl Db {
             ],
         )? == 1;
         transaction.commit()?;
+        if !changed {
+            diag::log_rejected("delivery-io-started", "cas-miss");
+        }
         Ok(changed)
     }
 

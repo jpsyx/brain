@@ -249,12 +249,18 @@ fn sync_one_with_mode(
         .parent()
         .map(|directory| directory.join("SCHEMA.json"))
         .and_then(|path| std::fs::read_to_string(path).ok());
-    let Ok(schema_status) = schema_status(manifest.as_deref()) else {
-        return CsvMergeOutcome {
-            name,
-            soft_conflicts: 1,
-            ..CsvMergeOutcome::default()
-        };
+    let schema_status = match schema_status(manifest.as_deref()) {
+        Ok(status) => status,
+        Err(error) => {
+            crate::logging::log(format!(
+                "csv merge refused for {name}: the task schema does not parse: {error:#}"
+            ));
+            return CsvMergeOutcome {
+                name,
+                soft_conflicts: 1,
+                ..CsvMergeOutcome::default()
+            };
+        }
     };
     let parsed = [
         ("baseline", parse(&baseline_text, schema_status)),
@@ -291,8 +297,10 @@ fn sync_one_with_mode(
     if update_local_and_baseline && local_text != text {
         write_all(local, &text);
     }
-    if remote_text != text {
-        push(&text);
+    if remote_text != text && !push(&text) {
+        crate::logging::log(format!(
+            "csv sync: publishing the merged {name} to the remote failed"
+        ));
     }
     if update_local_and_baseline && baseline_text != text {
         write_all(&baseline, &text);
@@ -308,10 +316,18 @@ fn sync_one_with_mode(
 }
 
 fn write_all(path: &Path, text: &str) {
-    if let Some(directory) = path.parent() {
-        let _ = std::fs::create_dir_all(directory);
+    let written = path.parent().map_or_else(
+        || std::fs::write(path, text),
+        |directory| {
+            std::fs::create_dir_all(directory).and_then(|()| std::fs::write(path, text))
+        },
+    );
+    if let Err(error) = written {
+        crate::logging::log(format!(
+            "csv sync: writing {} failed: {error}",
+            path.display()
+        ));
     }
-    let _ = std::fs::write(path, text);
 }
 
 mod transport;

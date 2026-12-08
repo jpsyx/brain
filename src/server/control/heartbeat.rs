@@ -93,6 +93,7 @@ impl HeartbeatWorker {
         let (stop, stop_rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
         let join = thread::spawn(move || {
+            let mut in_failure = false;
             while clock.wait_for_tick(&stop_rx) {
                 let current = *worker_generation
                     .lock()
@@ -102,17 +103,39 @@ impl HeartbeatWorker {
                     lease_id: worker_registration.lease_id,
                 });
                 if heartbeat_disposition(response.as_ref().ok()) == HeartbeatDisposition::Current {
+                    if in_failure {
+                        in_failure = false;
+                        crate::logging::log("shared-server heartbeat recovered");
+                    }
                     continue;
+                }
+                if !in_failure {
+                    in_failure = true;
+                    let detail = match &response {
+                        Ok(_) => "stale-or-shutdown".to_owned(),
+                        Err(error) => crate::logging::format_error_chain(error.as_ref()),
+                    };
+                    crate::logging::log(format!("shared-server heartbeat failed detail={detail}"));
                 }
                 clock.recovery_boundary();
                 match recover(&worker_client, &mut worker_registration) {
                     Ok(recovered) => {
+                        in_failure = false;
+                        crate::logging::log("shared-server heartbeat recovery succeeded");
+                        #[cfg(not(test))]
+                        crate::server::lifecycle::append_event_log(
+                            "brain-server heartbeat recovery succeeded",
+                        );
                         *worker_generation
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = recovered;
                         let _ = event_tx.send(HeartbeatEvent::Recovered(recovered));
                     }
                     Err(error) => {
+                        crate::logging::log(format!(
+                            "shared-server heartbeat recovery failed detail={}",
+                            crate::logging::format_error_chain(error.as_ref())
+                        ));
                         let _ = event_tx.send(HeartbeatEvent::RecoveryFailed(error.to_string()));
                     }
                 }

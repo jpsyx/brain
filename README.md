@@ -117,7 +117,9 @@ Finder-reveal, and agent-launch actions by spawning processes. The intentional
 stdout families are `config/env/version`,
 `workspace list`, explicit plain-task output, and help. `--verbose` mirrors logs
 to stdout for non-TUI commands. Clap errors and diagnostics go to stderr. The
-TUI renders to `/dev/tty`. Details: [docs/architecture.md](docs/architecture.md)
+TUI renders to `/dev/tty`. `brain logs path`, `brain logs list`, and
+`brain logs search` also print intentional stdout output (clean paths, tables, or
+JSON only, with progress on stderr). Details: [docs/architecture.md](docs/architecture.md)
 and [docs/integrations.md](docs/integrations.md).
 
 ---
@@ -221,10 +223,15 @@ workspace UUID rather than a name or default.
 | Workspace runtime/cache | `~/.cache/brain/workspaces/<workspace-uuid>/` | `state.db`, `tui.lock`, `inbox/`, `responses/`, and `sync/` locks, journal, current state, workdir, and CSV baselines | No |
 | Shared infrastructure | Machine server PID/control files and the current shared triage signal | Narrow process coordination only; habits payloads are selected by request UUID | No |
 
-Active run logs remain under `/tmp` through `logging.rs`. The literal read-only
+Active run logs live under `~/.cache/brain/logs/` through `src/logging/`
+(directory mode `0700`, files mode `0600`, named
+`<YYYY-MM-DD>T<HH-MM-SS>__<role>__<workspace>__p<pid>[__r<part>].log` with
+10 MiB rotation and 10-day plus 500 MiB automatic non-blocking cleanup).
+The literal read-only
 `brain server status` and `brain receiver status -w <workspace>` probes are the
 exception: they create no run log, skill render, render stamp, config repair,
-or server state. Receiver status obtains process and exact-workspace lease facts
+or server state. Read-only `brain logs path`, `list`, `search`, and `open`
+forms also create no run log. Receiver status obtains process and exact-workspace lease facts
 from one generation-bound control response. Both status requests use immutable
 lease projections and never prune or advance lifecycle state. Registration,
 heartbeat, enablement, unregister, ingress lookup, and routing availability

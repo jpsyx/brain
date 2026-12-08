@@ -22,8 +22,9 @@ use crate::tui::draw::tasks_panel::{TasksPanelContext, draw_tasks};
 use crate::tui::draw_assignee::draw_assignee_filter;
 use crate::tui::draw_help::draw_help;
 use crate::tui::draw_modals::{
-    draw_brain_input, draw_capture_note, draw_confirm, draw_link_picker,
-    draw_manual_session_rename, draw_session_close_picker, draw_session_rename_picker,
+    draw_brain_input, draw_capture_note, draw_confirm, draw_link_picker, draw_log_path,
+    draw_log_search, draw_manual_session_rename, draw_session_close_picker,
+    draw_session_rename_picker,
 };
 use crate::tui::draw_palette::{draw_entry_target_picker, draw_palette, draw_task_target_picker};
 use crate::tui::draw_sync_log::{draw_sync_log, sync_log_body};
@@ -152,6 +153,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         Some(Overlay::SyncLog(state)) => {
             draw_sync_log(f, state, sync_log.unwrap_or_default(), area);
         }
+        Some(Overlay::LogPath(state)) => draw_log_path(f, state, area),
+        Some(Overlay::LogSearch(state)) => draw_log_search(f, state, area),
         Some(Overlay::SyncConflicts(review)) => crate::tui::sync_conflicts::draw(f, review, area),
         None => {}
     }

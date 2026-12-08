@@ -43,15 +43,29 @@ fn sync_task_state(
 /// This machine's short hostname for conflict-copy names. Falls back to "host".
 #[must_use]
 pub fn hostname() -> String {
-    std::env::var("HOSTNAME")
+    let from_env = std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-        })
+        .filter(|s| !s.trim().is_empty());
+    let found = from_env.or_else(|| {
+        match std::process::Command::new("hostname").output() {
+            Ok(output) => match String::from_utf8(output.stdout) {
+                Ok(text) => Some(text),
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "sync: the hostname command's output is not UTF-8: {error}; using \"host\""
+                    ));
+                    None
+                }
+            },
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync: running hostname failed: {error}; using \"host\" for conflict copies"
+                ));
+                None
+            }
+        }
+    });
+    found
         .map(|s| s.trim().split('.').next().unwrap_or("host").to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "host".to_owned())
@@ -123,6 +137,7 @@ fn sync_once_with_task_state(
     reporter.line(&format_sync_plan(cfg, root, dir, theme));
 
     if !crate::sync::run::rclone_present() {
+        crate::logging::log("sync: rclone is not installed; aborting with install guidance");
         return Ok(Outcome::Aborted(crate::sync::run::missing_rclone_guidance(
             theme,
             "brain sync",
@@ -146,7 +161,12 @@ fn sync_once_with_task_state(
     // metadata, so ownership spans both lanes and their final publication.
     let task_owner = crate::tasks::store_lock::TaskStoreOwner::acquire(workspace)?;
     let workdir = crate::sync::run::bisync_workdir(paths);
-    let _ = std::fs::create_dir_all(&workdir);
+    if let Err(error) = std::fs::create_dir_all(&workdir) {
+        crate::logging::log(format!(
+            "sync: creating the bisync work directory {} failed: {error}",
+            workdir.display()
+        ));
+    }
     if !matches!(dir, Direction::Push | Direction::Resync) {
         reporter.line(&theme.info("Checking cached sync listings for generated skills…"));
         crate::sync::skill_outputs::reconcile_baselines(&workdir)?;
@@ -278,6 +298,11 @@ fn sync_once_with_task_state(
     } else {
         Ok(())
     };
+    if let Err(error) = &package {
+        crate::logging::log(format!(
+            "sync: reconciling the received workspace package failed: {error:#}"
+        ));
+    }
     let outcome = if package.is_err() {
         Outcome::NeedsAttention("received workspace package requires reconciliation".into())
     } else {

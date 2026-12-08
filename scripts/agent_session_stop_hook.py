@@ -11,6 +11,36 @@ import sys
 import tempfile
 
 
+
+def _hook_log(event: str, reason: str) -> None:
+    """Best-effort content-free daily hook log. Never raises, never prints."""
+    try:
+        import datetime
+        import fcntl
+
+        logs_dir = os.path.join(os.path.expanduser("~"), ".cache", "brain", "logs")
+        os.makedirs(logs_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(logs_dir, 0o700)
+        except OSError:
+            pass
+        raw = (os.environ.get("BRAIN_WORKSPACE") or "global").lower()
+        slug = "".join(c if c.isascii() and (c.islower() or c.isdigit()) else "-" for c in raw)
+        slug = "-".join(part for part in slug.split("-") if part)[:48].rstrip("-") or "global"
+        date = datetime.date.today().isoformat()
+        log_path = os.path.join(logs_dir, f"{date}T00-00-00__hook__{slug}__daily.log")
+        descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+            kind = os.environ.get("BRAIN_AGENT_KIND") or "unknown"
+            line = f"{stamp} hook event={event} reason={reason} frontend={kind}\n"
+            os.write(descriptor, line.encode())
+        finally:
+            os.close(descriptor)
+    except Exception:
+        pass
+
 def assistant_text(content: object) -> str:
     """Join the text blocks of one assistant message's content."""
     if isinstance(content, str):
@@ -156,6 +186,7 @@ def publish_completed_observation(session_id: str, turn_id: object) -> bool:
     if not token and not observation_path:
         return True
     if not token or not observation_path:
+        _hook_log("stop-bridge", "partial-env")
         return False
     payload = {
         "hook_event_name": "Stop",
@@ -172,12 +203,17 @@ def publish_completed_observation(session_id: str, turn_id: object) -> bool:
             input=json.dumps(payload),
             text=True,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             check=False,
             timeout=5,
         )
+        _hook_log("stop-bridge", f"exit-{result.returncode}")
         return result.returncode == 0
-    except Exception:
+    except subprocess.TimeoutExpired:
+        _hook_log("stop-bridge", "timeout")
+        return False
+    except Exception as error:
+        _hook_log("stop-bridge", f"error-{type(error).__name__}")
         return False
 
 
@@ -193,6 +229,7 @@ def main() -> None:
     )
     launch = {name: os.environ.get(name) for name in required}
     if not all(launch.values()):
+        _hook_log("session-stop", "missing-env")
         return
     conn = None
     temporary = None
@@ -204,6 +241,7 @@ def main() -> None:
     try:
         payload = json.load(sys.stdin)
         if payload.get("parent_session_id") or payload.get("parentID") or payload.get("parent_id"):
+            _hook_log("session-stop", "parent-ignored")
             return
         session_id = payload.get("session_id")
         if not session_id and launch["BRAIN_AGENT_KIND"] == "codex":
@@ -211,6 +249,7 @@ def main() -> None:
         response_id = os.environ.get("BRAIN_RESPONSE_ID") or session_id
         message = resolve_final_message(payload, launch["BRAIN_AGENT_KIND"])
         if not session_id or not response_id or not message:
+            _hook_log("session-stop", "incomplete-payload")
             return
         target_dir = pathlib.Path(launch["BRAIN_RESPONSE_DIR"])
         target = target_dir / f"{response_id}.json"
@@ -255,6 +294,7 @@ def main() -> None:
             scope,
         ).fetchone()
         if not registered:
+            _hook_log("session-stop", "not-registered")
             conn.rollback()
             return
         if not publish_completed_observation(session_id, payload.get("turn_id")):
@@ -278,7 +318,9 @@ def main() -> None:
         sync_directory(target.parent)
         conn.commit()
         committed = True
-    except Exception:
+        _hook_log("session-stop", "published")
+    except Exception as error:
+        _hook_log("session-stop", f"error-{type(error).__name__}")
         if published and not committed and target is not None and published_identity is not None:
             rollback_publication(target, published_identity, backup)
         if conn is not None:

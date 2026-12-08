@@ -46,9 +46,19 @@ impl App {
         }
         let active_tab = self.effective_brain_tab();
         self.focus_brain();
-        let started = self
-            .active_brain_controller_mut()
-            .is_some_and(|controller| controller.start_new_session().is_ok());
+        let started = self.active_brain_controller_mut().map_or_else(
+            || {
+                crate::logging::log("start_new_conversation skipped: no active controller");
+                false
+            },
+            |controller| match controller.start_new_session() {
+                Ok(()) => true,
+                Err(error) => {
+                    crate::logging::log(format!("start_new_conversation failed error={error}"));
+                    false
+                }
+            },
+        );
         if started && active_tab == BrainTab::Main {
             self.mark_brain_turn_started();
         }
@@ -80,10 +90,13 @@ impl App {
             Panel::Brain => {
                 if let Some(controller) = self.active_brain_controller_mut() {
                     let step = half_page_step(controller.terminal_rows().unwrap_or_default());
-                    if up {
-                        let _ = controller.scroll_up(step);
+                    let result = if up {
+                        controller.scroll_up(step)
                     } else {
-                        let _ = controller.scroll_down(step);
+                        controller.scroll_down(step)
+                    };
+                    if let Err(error) = result {
+                        crate::logging::log(format!("brain panel scroll failed error={error}"));
                     }
                 }
             }
@@ -118,7 +131,13 @@ impl App {
                 .paths()
                 .responses_dir()
                 .join(format!("{session_id}.json"));
-            let _ = std::fs::remove_file(path);
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::log(format!(
+                    "clearing stale completion record failed error={error}"
+                ));
+            }
         }
         if !self.brain.turn_active() {
             crate::logging::log("brain turn started");

@@ -47,6 +47,36 @@ class TransitionOutcome(enum.Enum):
     REJECTED = "rejected"
 
 
+
+def _hook_log(event: str, reason: str) -> None:
+    """Best-effort content-free daily hook log. Never raises, never prints."""
+    try:
+        import datetime
+        import fcntl
+
+        logs_dir = os.path.join(os.path.expanduser("~"), ".cache", "brain", "logs")
+        os.makedirs(logs_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(logs_dir, 0o700)
+        except OSError:
+            pass
+        raw = (os.environ.get("BRAIN_WORKSPACE") or "global").lower()
+        slug = "".join(c if c.isascii() and (c.islower() or c.isdigit()) else "-" for c in raw)
+        slug = "-".join(part for part in slug.split("-") if part)[:48].rstrip("-") or "global"
+        date = datetime.date.today().isoformat()
+        log_path = os.path.join(logs_dir, f"{date}T00-00-00__hook__{slug}__daily.log")
+        descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+            kind = os.environ.get("BRAIN_AGENT_KIND") or "unknown"
+            line = f"{stamp} hook event={event} reason={reason} frontend={kind}\n"
+            os.write(descriptor, line.encode())
+        finally:
+            os.close(descriptor)
+    except Exception:
+        pass
+
 def canonical_token(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -592,12 +622,15 @@ def main() -> bool:
         or not instance_id
         or agent_kind not in ("claude", "codex", "opencode", "pi")
     ):
+        _hook_log("observation", "missing-env")
         return False
     try:
         payload = json.load(sys.stdin)
-    except Exception:
+    except Exception as error:
+        _hook_log("observation", f"bad-stdin-{type(error).__name__}")
         return False
     if not isinstance(payload, dict):
+        _hook_log("observation", "bad-payload")
         return False
     if (
         payload.get("agent_id")
@@ -605,11 +638,13 @@ def main() -> bool:
         or payload.get("parentID")
         or payload.get("parent_id")
     ):
+        _hook_log("observation", "parent-ignored")
         return False
     session_id = payload.get("session_id")
     if not session_id and os.environ.get("BRAIN_AGENT_KIND") == "codex":
         session_id = payload.get("thread_id")
     if not valid_identifier(session_id):
+        _hook_log("observation", "bad-session")
         return False
     event = payload.get("hook_event_name")
     if event == "UserPromptSubmit":
@@ -617,21 +652,25 @@ def main() -> bool:
         phase = "accepted" if marker_matches else "revoked"
         turn_id = accepted_turn_id(payload, agent_kind)
         if marker_matches and not valid_identifier(turn_id):
+            _hook_log("observation", "bad-turn")
             return False
     elif event == "PostToolUse":
         phase = "progressing"
         turn_id = accepted_turn_id(payload, agent_kind)
         if not valid_identifier(turn_id) or not valid_identifier(payload.get("tool_use_id")):
+            _hook_log("observation", "bad-tool")
             return False
     elif event == "Stop":
         phase = "completed"
         turn_id = payload.get("turn_id")
     else:
+        _hook_log("observation", "bad-event")
         return False
 
     target = pathlib.Path(observation_path)
     directory = open_confined_parent(target)
     if directory is None:
+        _hook_log("observation", "no-parent-dir")
         return False
     descriptor = owner_only_lock(
         directory,
@@ -639,12 +678,14 @@ def main() -> bool:
         create=phase != "revoked",
     )
     if descriptor is None:
+        _hook_log("observation", "no-lock")
         os.close(directory)
         return False
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         authorization_is_trusted, authorization = read_authorization(descriptor)
         if not authorization_is_trusted:
+            _hook_log("observation", "untrusted-auth")
             return False
         if phase == "revoked":
             if authorization is not None and same_authorization_scope(
@@ -654,6 +695,7 @@ def main() -> bool:
                 session_id,
             ):
                 write_authorization(descriptor, None)
+            _hook_log("observation", "revoked")
             return False
         if phase == "progressing" and (
             authorization is None
@@ -665,10 +707,12 @@ def main() -> bool:
             )
             or authorization.get("accepted_turn_id") != turn_id
         ):
+            _hook_log("observation", "progress-unauthorized")
             return False
         now = time.time_ns() // 1_000_000
         prior_is_trusted, current = read_snapshot(directory, target.name)
         if not prior_is_trusted:
+            _hook_log("observation", "untrusted-snapshot")
             return False
         outcome, updated = next_snapshot(
             current,
@@ -681,9 +725,12 @@ def main() -> bool:
         )
         if outcome is TransitionOutcome.WRITE:
             if updated is None or not valid_snapshot(updated):
+                _hook_log("observation", "invalid-update")
                 return False
             if not write_snapshot(directory, target.name, updated):
+                _hook_log("observation", "write-failed")
                 return False
+            _hook_log("observation", phase)
             if phase == "accepted":
                 return write_authorization(
                     descriptor,
@@ -696,7 +743,9 @@ def main() -> bool:
                 )
             return True
         if outcome is TransitionOutcome.EXACT_TERMINAL_NO_MUTATION:
+            _hook_log("observation", "exact-terminal")
             return True
+        _hook_log("observation", "rejected-transition")
         return False
     finally:
         os.close(descriptor)
@@ -707,7 +756,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         succeeded = main()
-    except Exception:
+    except Exception as bridge_error:
+        _hook_log("observation", f"error-{type(bridge_error).__name__}")
         succeeded = False
     if "--require-write" in sys.argv[1:] and not succeeded:
         raise SystemExit(1)

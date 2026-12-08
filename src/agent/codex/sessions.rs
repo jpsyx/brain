@@ -56,7 +56,16 @@ pub(super) fn find_rollout(sessions_root: &Path, session_id: &str) -> Option<Pat
 /// tree cannot turn a resume check into a full-disk scan.
 fn find_in_directory(directory: &Path, session_id: &str, depth: u8) -> Option<PathBuf> {
     let mut directories = Vec::new();
-    let mut entries: Vec<_> = std::fs::read_dir(directory).ok()?.flatten().collect();
+    let read_dir = match std::fs::read_dir(directory) {
+        Ok(read_dir) => read_dir,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::log(format!("codex rollout search failed error={error}"));
+            }
+            return None;
+        }
+    };
+    let mut entries: Vec<_> = read_dir.flatten().collect();
     // Reverse lexical order is reverse chronological for zero-padded date parts.
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries.into_iter().rev() {

@@ -490,6 +490,7 @@ state; watchdog expiry remains a separate mutation.
 ├── inbox/
 ├── responses/
 ├── logs/                  (reserved, currently unused)
+├── active-logs.json      (live TUI session pointer, mode 0600, removed on clean shutdown)
 ├── capabilities/
 ├── migrations/
 │   └── multi-workspace-v1.json
@@ -501,7 +502,7 @@ state; watchdog expiry remains a separate mutation.
 │   ├── current.log
 │   ├── bisync/
 │   └── baselines/
-└── sync-v2/              protocol 2: ledger.db, runner.lock, staging/, rcd.log
+└── sync-v2/              protocol 2: ledger.db, runner.lock, staging/, rcd.log, active-log.json (live runner pointer)
 ```
 
 Its state database, transaction/TUI locks, inbox, responses,
@@ -510,11 +511,34 @@ working data are all children of that base. `cache_dir()` borrows the stored
 base; each child accessor derives an owned path. Distinct IDs therefore cannot
 share runtime paths. `WorkspacePaths` remains the sole UUID-derived authority;
 sync's focused workdir and CSV-baseline helpers only append below its `sync/`
-children. Active run logs remain under `/tmp` through `logging.rs`,
-are created exclusively with mode `0600`, and receive only centrally redacted
-argv values.
+children. Active run logs live under `~/.cache/brain/logs/` through
+`src/logging/`, are created exclusively with mode `0600` inside a mode
+`0700` directory, and receive only centrally redacted argv values.
 `WorkspacePaths::logs_dir` is reserved and unused; it does not describe the
 current diagnostic-log destination.
+
+Run-log filenames use one grammar:
+`<YYYY-MM-DD>T<HH-MM-SS>__<role>__<workspace>__p<pid>[__r<part>].log`, where
+role is one of `tui`, `server`, `runner`, `cli`, `migration`, `hook`,
+`install`, or `unknown` (unparseable fallback), workspace is the sanitized
+slug (lowercase ASCII `[a-z0-9-]`, at most 48 chars, `global` when no
+workspace applies), and `__r<part>` (`r002` and up) marks 10 MiB rotation
+segments of the same run (`__r001` and up also disambiguate open collisions).
+The daily hook log is `<YYYY-MM-DD>T00-00-00__hook__<workspace>__daily.log`.
+A pure parser (`parse_log_filename`) recovers date, start time, role,
+workspace, and PID for listing and filtering; unparseable names fall back to
+role `unknown`, workspace `global`, and file mtime.
+
+Three PID-verified sidecars point at live files without guessing from
+mtimes. Each holds `{ pid, generation?, started_at, current_path, files }`
+(mode `0600`, atomically replaced, trusted only while `pid` is live):
+`~/.cache/brain/workspaces/<workspace-uuid>/active-logs.json` for the TUI
+session (its own segments plus registered related server, runner, and hook
+files), `~/.cache/brain/server/active-log.json` for the shared HTTP server,
+and `~/.cache/brain/workspaces/<workspace-uuid>/sync-v2/active-log.json` for
+the sync v2 runner. `brain logs path` resolves these pointers first and
+falls back to the newest matching finished file. Retention in the logs
+directory keeps 10 days up to 500 MiB total (see [architecture.md](architecture.md)).
 
 The former legacy receiver socket is not part of `WorkspacePaths` or live lease
 state. The automatic 0.86.2 cutover may remove only its exact stale,
@@ -3065,7 +3089,9 @@ metadata, counters, or remotes and without reporting a false clean state.
 The intentional stdout families are `config/env/version`, `workspace list`,
 explicit plain-task output, and help. `--verbose` mirrors logs to stdout for
 non-TUI commands. Clap errors and diagnostics go to stderr. The TUI renders to
-`/dev/tty`. There is no plan protocol; the TUI performs its
+`/dev/tty`. `brain logs path`, `brain logs list`, and `brain logs search`
+also print intentional stdout output (clean paths, tables, or JSON only).
+There is no plan protocol; the TUI performs its
 file-open, Finder, PDF, trash, and `claude`-launch effects by spawning
 processes itself. See [integrations.md](integrations.md).
 

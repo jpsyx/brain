@@ -48,6 +48,10 @@ pub(super) fn bootstrap(
         InteractionMode::NonInteractive,
     )?;
     if !matches!(readiness, ReadinessAction::Ready(_)) {
+        crate::logging::log(format!(
+            "workspace: read-only probe of {} refused: readiness is {readiness:?}",
+            selected.canonical_name()
+        ));
         anyhow::bail!(
             "workspace {} needs readiness repair before status can be read",
             selected.canonical_name()
@@ -70,16 +74,48 @@ pub(crate) fn peer_context(
     name: &super::WorkspaceName,
     record: &super::WorkspaceRecord,
 ) -> Option<CommandContext> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
-    let current_dir = std::env::current_dir().ok()?;
-    let workspace = WorkspaceContext::new(
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        crate::logging::log(format!(
+            "workspace: peer {} is unreadable: HOME is not set",
+            name.as_str()
+        ));
+        return None;
+    };
+    let current_dir = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: peer {} is unreadable: reading the current directory failed: {error}",
+                name.as_str()
+            ));
+            return None;
+        }
+    };
+    let workspace = match WorkspaceContext::new(
         &home,
         record.workspace_id,
         name.clone(),
         &record.root,
         record.local_user_id.clone(),
         &current_dir,
-    )
-    .ok()?;
-    CommandContext::new_read_only(Arc::new(workspace), RegistryStore::real()).ok()
+    ) {
+        Ok(workspace) => workspace,
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: peer {} is unreadable: {error:#}",
+                name.as_str()
+            ));
+            return None;
+        }
+    };
+    match CommandContext::new_read_only(Arc::new(workspace), RegistryStore::real()) {
+        Ok(context) => Some(context),
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: peer {} has no read-only actor: {error:#}",
+                name.as_str()
+            ));
+            None
+        }
+    }
 }

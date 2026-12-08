@@ -8,6 +8,25 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const hookLog = (event, reason) => {
+  try {
+    const logsDir = path.join(os.homedir(), ".cache", "brain", "logs");
+    fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(logsDir, 0o700); } catch {}
+    const raw = (process.env.BRAIN_WORKSPACE || "global").toLowerCase();
+    const slug = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "") || "global";
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const file = path.join(logsDir, `${date}T00-00-00__hook__${slug}__daily.log`);
+    const kind = process.env.BRAIN_AGENT_KIND || "unknown";
+    fs.appendFileSync(file, `${now.toISOString()} hook event=${event} reason=${reason} frontend=${kind}\n`, { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch {}
+  } catch {}
+};
 
 const RUNTIME_ENVIRONMENT = [
   "PATH",
@@ -74,18 +93,28 @@ const runHook = (hook, payload) =>
   });
 
 const invokeHook = async (ctx, operation, hook, payload) => {
-  if (!hook) return false;
-  try {
-    return await runHook(hook, payload);
-  } catch {
-    // A lifecycle failure must never surface as a crash inside the session.
-    try {
-      ctx?.ui?.notify?.(`Brain lifecycle integration failed: ${operation}`, "error");
-    } catch {
-      // Notification failures cannot safely be recovered inside an event hook.
-    }
+  if (!hook) {
+    hookLog("pi", "missing-hook-path");
     return false;
   }
+  let ok = false;
+  try {
+    ok = await runHook(hook, payload);
+  } catch (error) {
+    hookLog("pi", `${operation}-${error?.constructor?.name ?? "Error"}`);
+  }
+  if (ok) {
+    hookLog("pi", `${operation}-ok`);
+    return true;
+  }
+  hookLog("pi", `${operation}-failed`);
+  // A lifecycle failure must never surface as a crash inside the session.
+  try {
+    ctx?.ui?.notify?.(`Brain lifecycle integration failed: ${operation}`, "error");
+  } catch {
+    // Notification failures cannot safely be recovered inside an event hook.
+  }
+  return false;
 };
 
 // The receiver marks an authenticated prompt with a terminal comment carrying
@@ -127,7 +156,7 @@ export default function (pi) {
 
   pi.on("session_start", async (event, ctx) => {
     const sessionId = sessionIdOf(ctx);
-    if (!sessionId) return;
+    if (!sessionId) { hookLog("pi", "session-start-no-session"); return; }
     pendingAnswer = undefined;
     acceptedTurnId = undefined;
     await invokeHook(ctx, "session_start_bridge", hookPath("agent_session_start_hook.py"), {
@@ -182,7 +211,7 @@ export default function (pi) {
   pi.on("agent_settled", async (_event, ctx) => {
     const sessionId = sessionIdOf(ctx);
     const answer = pendingAnswer;
-    if (!sessionId || !answer) return;
+    if (!sessionId || !answer) { hookLog("pi", "settled-incomplete"); return; }
     pendingAnswer = undefined;
     await invokeHook(ctx, "session_stop_bridge", hookPath("agent_session_stop_hook.py"), {
       session_id: sessionId,

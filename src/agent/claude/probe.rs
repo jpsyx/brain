@@ -5,7 +5,7 @@ use std::{
 
 use crate::agent::{
     AgentError,
-    command_probe::{ProbeRunner, ShellProbeRunner},
+    command_probe::{ProbeRunner, ShellProbeRunner, probe_run_error_label},
 };
 
 const MINIMUM_VERSION: (u64, u64, u64) = (2, 1, 196);
@@ -49,19 +49,44 @@ fn inspect_cached_with(
 }
 
 fn inspect_with(command: &str, runner: &dyn ProbeRunner) -> Result<String, AgentError> {
+    // The configured command string never reaches the log.
+    let started = std::time::Instant::now();
     let output = runner
         .run_isolated(command, &["--version"])
-        .map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
+        .map_err(|error| {
+            crate::logging::log(format!(
+                "claude probe failed elapsed_ms={} error={}",
+                started.elapsed().as_millis(),
+                probe_run_error_label(error)
+            ));
+            AgentError::Frontend(UNAVAILABLE.to_owned())
+        })?;
     if !output.success {
+        crate::logging::log(format!(
+            "claude probe failed elapsed_ms={} error=non_zero_exit",
+            started.elapsed().as_millis()
+        ));
         return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
     }
-    let (label, version) = parse_version(&output.combined_output())
-        .ok_or_else(|| AgentError::Frontend(MALFORMED.to_owned()))?;
+    let Some((label, version)) = parse_version(&output.combined_output()) else {
+        crate::logging::log(format!(
+            "claude probe failed elapsed_ms={} error=unrecognized_version",
+            started.elapsed().as_millis()
+        ));
+        return Err(AgentError::Frontend(MALFORMED.to_owned()));
+    };
     if version < MINIMUM_VERSION {
+        crate::logging::log(format!(
+            "claude probe incompatible version={label} minimum={MINIMUM_VERSION_LABEL}"
+        ));
         return Err(AgentError::Frontend(format!(
             "Claude is incompatible: version {label} does not provide the required `prompt_id` hook field. Update Claude Code to {MINIMUM_VERSION_LABEL} or later, or set `brain env set claude_cmd <command>` to a compatible command."
         )));
     }
+    crate::logging::log(format!(
+        "claude probe ok version={label} elapsed_ms={}",
+        started.elapsed().as_millis()
+    ));
     Ok(label)
 }
 

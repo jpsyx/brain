@@ -36,6 +36,7 @@ pub(super) fn decide<'services>(
         .filter(|binding| binding.frontend() == controller.kind())
         .and_then(|binding| AgentSession::new(binding.native_session_id()).ok())
     else {
+        super::diag::note("resume", "fresh-no-binding");
         return ReceiverResumeDecision::Fresh;
     };
 
@@ -46,7 +47,10 @@ pub(super) fn decide<'services>(
     }
     match validation {
         Ok(true) => {}
-        Ok(false) => return ReceiverResumeDecision::Fresh,
+        Ok(false) => {
+            super::diag::note("resume", "fresh-candidate-missing");
+            return ReceiverResumeDecision::Fresh;
+        }
         Err(error) => {
             crate::logging::log(format!(
                 "receiver native resume validation failed; using portable recovery: {error}"
@@ -65,8 +69,10 @@ pub(super) fn decide<'services>(
     );
     observe_boundary(ReceiverResumeBoundary::Registration);
     if let Err(block) = authorize_after_boundary(services, claimed, "post-resume-registration") {
-        if let Ok(Some(registration)) = registration {
-            let _ = registration.cleanup();
+        if let Ok(Some(registration)) = registration
+            && let Err(error) = registration.cleanup()
+        {
+            super::diag::failed("resume-cleanup", error.as_ref());
         }
         return blocked(block);
     }
@@ -76,7 +82,10 @@ pub(super) fn decide<'services>(
             session,
             registration,
         },
-        Ok(None) => ReceiverResumeDecision::Fresh,
+        Ok(None) => {
+            super::diag::note("resume", "fresh-registration-miss");
+            ReceiverResumeDecision::Fresh
+        }
         Err(error) => {
             crate::logging::log(format!("receiver resume registration failed: {error:#}"));
             ReceiverResumeDecision::RegistrationFailed

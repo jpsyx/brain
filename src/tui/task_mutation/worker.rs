@@ -83,8 +83,9 @@ impl WorkerLane {
     }
     fn poll(&mut self) -> Option<(u64, Response)> {
         for index in (0..self.handles.len()).rev() {
-            if self.handles[index].is_finished() {
-                let _ = self.handles.swap_remove(index).join();
+            if self.handles[index].is_finished() && self.handles.swap_remove(index).join().is_err()
+            {
+                crate::logging::log("task mutation worker thread panicked");
             }
         }
         for index in 0..self.pending.len() {
@@ -94,8 +95,16 @@ impl WorkerLane {
                 Err(mpsc::TryRecvError::Disconnected) => Response::Disconnected,
             };
             let (generation, _) = self.pending.remove(index);
+            if matches!(response, Response::Disconnected) {
+                crate::logging::log(format!(
+                    "task mutation worker disconnected generation={generation}"
+                ));
+            }
             if let Some((context, request, false)) = self.active.take() {
                 if matches!(response, Response::Disconnected) {
+                    crate::logging::log(
+                        "task mutation worker relaunching for reconciliation after disconnect",
+                    );
                     self.launch(context, generation, request, true);
                     return None;
                 }
@@ -120,14 +129,27 @@ impl WorkerLane {
         let (sender, receiver) = mpsc::sync_channel(1);
         self.active = Some((context.clone(), request.clone(), reconcile));
         self.pending.push((generation, receiver));
-        self.handles.push(std::thread::spawn(move || {
-            let response = if reconcile {
-                super::native::reconcile(&context, &request)
-            } else {
-                super::native::execute(&context, request)
-            };
-            let _ = sender.send(response);
-        }));
+        let failure_sender = sender.clone();
+        match std::thread::Builder::new()
+            .name("brain-task-mutation".to_owned())
+            .spawn(move || {
+                let response = if reconcile {
+                    super::native::reconcile(&context, &request)
+                } else {
+                    super::native::execute(&context, request)
+                };
+                if sender.send(response).is_err() {
+                    crate::logging::log("task mutation worker result had no receiver");
+                }
+            }) {
+            Ok(handle) => self.handles.push(handle),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "task mutation worker spawn failed generation={generation} error={error}"
+                ));
+                let _ = failure_sender.send(Response::Disconnected);
+            }
+        }
     }
 }
 

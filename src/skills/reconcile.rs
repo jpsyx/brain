@@ -76,15 +76,23 @@ pub(crate) fn all_with_legacy(
     mode: RefreshMode,
     legacy_roots: &LegacyRoots,
 ) -> RefreshReport {
+    crate::logging::log(format!("skills reconcile: checking every workspace (mode={mode:?})"));
     match enumerate(home, store, mode, legacy_roots) {
         Ok(workspaces) => RefreshReport {
             workspaces,
             refresh_error: None,
         },
-        Err(error) => RefreshReport {
-            workspaces: Vec::new(),
-            refresh_error: Some(Diagnostic::from_error(&error, "read_registry", None).to_string()),
-        },
+        Err(error) => {
+            crate::logging::log(format!(
+                "skills reconcile: reading the registry failed: {error:#}"
+            ));
+            RefreshReport {
+                workspaces: Vec::new(),
+                refresh_error: Some(
+                    Diagnostic::from_error(&error, "read_registry", None).to_string(),
+                ),
+            }
+        }
     }
 }
 fn enumerate(
@@ -103,9 +111,13 @@ fn enumerate(
     Ok(registry
         .workspaces
         .iter()
-        .map(|(name, record)| NamedRefresh {
-            name: name.to_string(),
-            outcome: refresh_record(home, record, mode, legacy_roots.contains(record)),
+        .map(|(name, record)| {
+            let outcome = refresh_record(home, record, mode, legacy_roots.contains(record));
+            crate::logging::log(format!("skills reconcile: {name} -> {outcome:?}"));
+            NamedRefresh {
+                name: name.to_string(),
+                outcome,
+            }
         })
         .collect())
 }
@@ -265,15 +277,38 @@ pub(crate) fn synchronize_locked(
 /// already owns the UUID sync boundary, and the v2 applied-paths hook's
 /// (`sync::v2::hooks`), which needs none. Takes the skills install lock only.
 pub(crate) fn after_receive(workspace: &crate::workspace::WorkspaceContext) -> Result<()> {
-    let identity = InstallIdentity::workspace(workspace)?;
-    let mut locked = lock::acquire(&identity)?;
-    synchronize_locked(
+    crate::logging::log(format!(
+        "skills reconcile: after-receive refresh for {}",
+        workspace.name().as_str()
+    ));
+    let identity = InstallIdentity::workspace(workspace).inspect_err(|error| {
+        crate::logging::log(format!(
+            "skills reconcile: building the install identity failed: {error:#}"
+        ));
+    })?;
+    let mut locked = lock::acquire(&identity).inspect_err(|error| {
+        crate::logging::log(format!(
+            "skills reconcile: taking the install lock failed: {error:#}"
+        ));
+    })?;
+    let (changed, report) = synchronize_locked(
         &mut locked,
         &sources(workspace.root()),
         &mut WorkspaceStamp::selected(workspace),
         RefreshMode::Explicit,
         false,
-    )?;
+    )
+    .inspect_err(|error| {
+        crate::logging::log(format!(
+            "skills reconcile: after-receive refresh failed: {error:#}"
+        ));
+    })?;
+    crate::logging::log(format!(
+        "skills reconcile: after-receive refresh for {} changed={changed} installed={} pruned={}",
+        workspace.name().as_str(),
+        report.installed.len(),
+        report.pruned.len()
+    ));
     Ok(())
 }
 

@@ -1,5 +1,7 @@
 //! Ordered startup acquisition and application assembly for [`TuiRuntime`].
 
+use std::time::Instant;
+
 use anyhow::{Context, Result};
 
 use crate::config::Config;
@@ -12,9 +14,33 @@ use crate::tui::singleton::Guard;
 use crate::tui::{App, TuiLaunch};
 
 use super::TuiRuntime;
+use super::active_logs::publish_active_logs_sidecar;
 use super::legacy::LegacyServices;
 use super::shutdown::{AcquisitionStage, RuntimeLifecycle, StartupResources};
 use super::terminal::TerminalSession;
+
+/// Run one startup stage, logging its duration and, on failure, its full
+/// error chain before the error propagates.
+fn timed_stage<T>(stage: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
+    match run() {
+        Ok(value) => {
+            crate::logging::log(format!(
+                "tui startup stage={stage} elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(value)
+        }
+        Err(error) => {
+            crate::logging::log(format!(
+                "tui startup stage={stage} failed elapsed_ms={} error={}",
+                started.elapsed().as_millis(),
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+            Err(error)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) struct StartupSyncPlan {
@@ -94,13 +120,17 @@ impl RuntimeBuilder {
     }
 
     pub(super) fn start(mut self) -> Result<TuiRuntime> {
-        let singleton = self.acquire_workspace_boundary()?;
-        let server_lease = self.start_server_lease()?;
+        let startup_started = Instant::now();
+        crate::logging::log("tui startup begin");
+        let singleton = timed_stage("acquire_workspace_boundary", || {
+            self.acquire_workspace_boundary()
+        })?;
+        let server_lease = timed_stage("start_server_lease", || self.start_server_lease())?;
         let startup_resources = StartupResources::new(server_lease);
         let prepared =
             startup_resources.prepare(|server_lease| self.prepare_runtime(server_lease))?;
         let lifecycle = self.lifecycle;
-        Ok(prepared.finish(|prepared, server_lease| {
+        let runtime = prepared.finish(|prepared, server_lease| {
             let PreparedRuntime {
                 terminal,
                 app,
@@ -114,15 +144,28 @@ impl RuntimeBuilder {
                 lifecycle,
                 singleton,
             }
-        }))
+        });
+        publish_active_logs_sidecar(runtime.app.context.workspace().paths());
+        crate::logging::log(format!(
+            "tui startup complete elapsed_ms={}",
+            startup_started.elapsed().as_millis()
+        ));
+        Ok(runtime)
     }
 
     fn prepare_runtime(&mut self, server_lease: &HeartbeatWorker) -> Result<PreparedRuntime> {
-        let assignment = self.prepare_assignment()?;
-        let terminal = self.acquire_terminal()?;
-        let (mut app, startup_destination) = self.build_application(server_lease, assignment)?;
+        let assignment = timed_stage("prepare_assignment", || self.prepare_assignment())?;
+        let terminal = timed_stage("acquire_terminal", || self.acquire_terminal())?;
+        let (mut app, startup_destination) = timed_stage("build_application", || {
+            self.build_application(server_lease, assignment)
+        })?;
+        let restore_started = Instant::now();
         Self::launch_initial_agent_sessions(&mut app, startup_destination);
-        let legacy = self.start_sync_services(&mut app)?;
+        crate::logging::log(format!(
+            "tui startup stage=restore_manual_sessions elapsed_ms={}",
+            restore_started.elapsed().as_millis()
+        ));
+        let legacy = timed_stage("start_sync_services", || self.start_sync_services(&mut app))?;
         anyhow::ensure!(
             self.lifecycle.is_running(),
             "TUI runtime startup is incomplete"
@@ -216,7 +259,13 @@ impl RuntimeBuilder {
             crate::main_view::startup_destination(configured.as_deref(), !all_tasks.is_empty());
         let db = Db::open(&command_context.workspace)?;
         let config = load_startup_config(&command_context.workspace)?;
-        let _ = crate::agent::SessionStore::reap_dead_locks(&db);
+        match crate::agent::SessionStore::reap_dead_locks(&db) {
+            Ok(()) => crate::logging::log("session dead locks reaped"),
+            Err(error) => crate::logging::log(format!(
+                "session dead lock reap failed error={}",
+                crate::logging::format_error_chain(error.as_ref())
+            )),
+        }
         let scope = crate::agent::SessionScope::new(
             agent_kind,
             command_context.workspace.id(),

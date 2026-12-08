@@ -76,6 +76,8 @@ pub struct Tui {
     screen: Arc<Mutex<vt100::Parser>>,
     /// When the process started, to tell its own log from older ones.
     opened: std::time::SystemTime,
+    /// The `~/.cache/brain/logs` directory of this TUI's home.
+    logs_dir: PathBuf,
 }
 
 impl Tui {
@@ -133,6 +135,7 @@ impl Tui {
             writer,
             screen,
             opened,
+            logs_dir: mac.home.join(".cache/brain/logs"),
         }
     }
 
@@ -148,18 +151,19 @@ impl Tui {
         self.screen.lock().expect("the screen").screen().contents()
     }
 
-    /// The TUI process's own log, `/tmp/<timestamp>-<pid>.log` written since
-    /// it opened (`crate::logging`); empty until it exists.
+    /// The TUI process's own log, the `*__p<pid>*.log` file in its home
+    /// logs directory written since it opened (`crate::logging`); empty
+    /// until it exists.
     pub fn log(&self) -> String {
         let Some(pid) = self.child.process_id() else {
             return String::new();
         };
-        let suffix = format!("-{pid}.log");
-        std::fs::read_dir("/tmp")
+        let marker = format!("__p{pid}");
+        std::fs::read_dir(&self.logs_dir)
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
+            .filter(|entry| entry.file_name().to_string_lossy().contains(&marker))
             .filter(|entry| {
                 entry
                     .metadata()

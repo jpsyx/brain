@@ -23,6 +23,7 @@ struct ProcessInfo {
 
 /// Stop every currently discoverable Brain server and TUI process.
 pub fn killall() -> Result<()> {
+    crate::logging::log("killall command");
     let theme = Theme::active();
     let processes = list_processes()?;
     let lock_paths = tui_lock_paths()?;

@@ -26,7 +26,13 @@ pub(in crate::server) fn respond(
                 200,
                 routes::habits::page(workspace.context(), ingress, capability),
             ),
-            Err(error) => http::Response::text(error.status(), error.to_string()),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "shared-server local route failed class=habits-page status={}",
+                    error.status()
+                ));
+                http::Response::text(error.status(), error.to_string())
+            }
         },
         Route::HabitsDone {
             ingress,
@@ -61,7 +67,14 @@ pub(in crate::server) fn respond(
         },
         Route::Sms => receiver_response(control, now, request, receiver::Channel::Sms),
         Route::Email => receiver_response(control, now, request, receiver::Channel::Email),
-        Route::NotFound => http::Response::empty(404),
+        Route::NotFound => {
+            crate::logging::log(format!(
+                "shared-server route not found method={} class={}",
+                request.method(),
+                router::route_class(request.method(), request.url())
+            ));
+            http::Response::empty(404)
+        }
     }
 }
 
@@ -123,6 +136,9 @@ fn receiver_response(
     let route = match resolve_receiver_route(control, workspace_id, now) {
         Ok(route) => route,
         Err(error) if error.status() == 404 => {
+            crate::logging::log(format!(
+                "receiver route miss channel={channel:?} status=404 reason=no-live-receiver"
+            ));
             return if channel == receiver::Channel::Email {
                 email_response::rejected("unknown_recipient", "no receiver accepts this recipient")
             } else {
@@ -260,19 +276,36 @@ fn unavailable_email_response(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .unavailable_receiver_target(workspace_id);
     let Some(store) = target else {
+        crate::logging::log(
+            "receiver unavailable channel=email status=503 reason=no-unavailable-target",
+        );
         return http::Response::empty(503);
     };
     let config = match receiver::http::ProviderConfig::load_for_workspace(&store, workspace_id) {
         Ok(config) => config,
-        Err(error) => return http::Response::text(503, error.to_string()),
+        Err(error) => {
+            crate::logging::log(
+                "receiver unavailable channel=email status=503 reason=config-unavailable",
+            );
+            return http::Response::text(503, error.to_string());
+        }
     };
     match receiver::http::verify_unavailable_email(request, body, &config) {
         Ok(provider_id) => {
             let acknowledge =
                 receiver::dispatch::remember_verified_unavailable_email(workspace_id, provider_id);
+            crate::logging::log(format!(
+                "receiver unavailable channel=email status=503 reason=verified-unavailable acknowledge={acknowledge}"
+            ));
             verified_unavailable_email_response(acknowledge)
         }
-        Err(error) => email_response::failure(error.status(), false),
+        Err(error) => {
+            crate::logging::log(format!(
+                "receiver unavailable channel=email reason=verify-failed status={}",
+                error.status()
+            ));
+            email_response::failure(error.status(), false)
+        }
     }
 }
 
@@ -395,6 +428,10 @@ fn read_local_action_body(request: &mut http::Request) -> Result<String, LocalAc
 }
 
 fn workspace_route_error_response(error: &workspace_route::WorkspaceRouteError) -> http::Response {
+    crate::logging::log(format!(
+        "shared-server local route failed status={}",
+        error.status()
+    ));
     http::Response::text(error.status(), error.to_string())
 }
 

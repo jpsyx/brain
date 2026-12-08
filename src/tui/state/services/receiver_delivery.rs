@@ -71,8 +71,9 @@ impl AppServices {
             Ok(counts) => {
                 crate::logging::log(receiver_delivery_state_diagnostic(stage, changed, counts));
             }
-            Err(_) => crate::logging::log(format!(
-                "receiver delivery stage={stage} boundary=status-counts category=unavailable"
+            Err(error) => crate::logging::log(format!(
+                "receiver delivery stage={stage} boundary=status-counts category=unavailable detail={}",
+                crate::logging::format_error_chain(error.as_ref())
             )),
         }
     }
@@ -115,6 +116,7 @@ impl AppServices {
         {
             Ok(start) => start,
             Err(claim) => {
+                crate::logging::log("receiver delivery reserve failed");
                 if let Err(error) = self
                     .db
                     .release_receiver_delivery_before_io(&claim, now_unix_ms)
@@ -133,7 +135,10 @@ impl AppServices {
                 .mark_receiver_delivery_io_started(&claim, now_unix_ms)
             {
                 Ok(true) => {}
-                Ok(false) => return,
+                Ok(false) => {
+                    crate::logging::log("receiver delivery io-start miss reason=cas-miss");
+                    return;
+                }
                 Err(error) => {
                     crate::logging::log(format!(
                         "receiver delivery IO-start commit failed: {error:#}"
@@ -179,6 +184,7 @@ impl AppServices {
                     .as_ref()
                     .is_some_and(|claim| claim.expires_at_unix_ms() <= now_unix_ms)
                 {
+                    crate::logging::log("receiver delivery active claim expired");
                     self.receiver_delivery_active = None;
                 }
             }
@@ -201,6 +207,7 @@ impl AppServices {
                 attempt_kind,
             } => (*claim, result, attempt_kind),
             ReceiverDeliveryExecutionPoll::Disconnected => {
+                crate::logging::log("receiver delivery worker disconnected");
                 let Some(claim) = self.receiver_delivery_active.take() else {
                     return;
                 };
@@ -226,7 +233,9 @@ impl AppServices {
             Ok(ReceiverDeliveryApplyOutcome::Applied) => {
                 self.log_receiver_delivery_state("result", 1);
             }
-            Ok(ReceiverDeliveryApplyOutcome::Stale) => {}
+            Ok(ReceiverDeliveryApplyOutcome::Stale) => {
+                crate::logging::log("receiver delivery result stale");
+            }
             Err(error) => {
                 crate::logging::log(format!("receiver delivery result commit failed: {error:#}"));
             }

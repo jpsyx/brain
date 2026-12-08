@@ -41,7 +41,22 @@ pub fn backup_directory(base: &Path, timestamp: &str) -> Result<PathBuf> {
 
 /// Copy the exact portable migration inventory without reading other files.
 pub fn backup_portable_data(root: &Path, backup_base: &Path, backup_dir: &Path) -> Result<()> {
-    backup_portable_data_with_hook(root, backup_base, backup_dir, |_, _| Ok(()))
+    crate::logging::log(format!(
+        "workspace migration: backing up portable data from {} to {}",
+        root.display(),
+        backup_dir.display()
+    ));
+    let result = backup_portable_data_with_hook(root, backup_base, backup_dir, |_, _| Ok(()));
+    match &result {
+        Ok(()) => crate::logging::log(format!(
+            "workspace migration: portable-data backup complete at {}",
+            backup_dir.display()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "workspace migration: portable-data backup failed: {error:#}"
+        )),
+    }
+    result
 }
 
 fn backup_portable_data_with_hook(
@@ -338,8 +353,14 @@ fn write_verified_with_hook(
                 .with_context(|| format!("syncing migration backup parent {}", parent.display()))
         }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+    if result.is_err()
+        && let Err(error) = fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "workspace migration: removing the temporary backup file {} failed: {error}",
+            temporary.display()
+        ));
     }
     result
 }

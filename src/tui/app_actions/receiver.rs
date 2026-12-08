@@ -44,6 +44,10 @@ impl App {
                 ));
             }
             Err(error) => {
+                crate::logging::log(format!(
+                    "receiver toggle failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 self.status.set_flash(FlashKind::Error(format!(
                     "receiver enablement failed: {error:#}"
                 )));
@@ -66,6 +70,10 @@ impl App {
                 ));
             }
             Err(error) => {
+                crate::logging::log(format!(
+                    "receiver status read failed error={}",
+                    crate::logging::format_error_chain(error.as_ref())
+                ));
                 self.status.set_flash(FlashKind::Error(format!(
                     "receiver status failed: {error:#}"
                 )));

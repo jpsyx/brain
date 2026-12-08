@@ -119,10 +119,36 @@ fn sync_one_counter_with_mode(
     download_remote: bool,
     floor: u32,
 ) -> Option<u32> {
-    let ours = std::fs::read_to_string(local)
-        .ok()
-        .and_then(|t| parse_counter(&t));
-    let theirs = fetch().and_then(|t| parse_counter(&t));
+    let ours = match std::fs::read_to_string(local) {
+        Ok(text) => {
+            let value = parse_counter(&text);
+            if value.is_none() && !text.trim().is_empty() {
+                crate::logging::log(format!(
+                    "sync counters: {} does not hold a counter value; treating it as absent",
+                    local.display()
+                ));
+            }
+            value
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync counters: reading {} failed: {error}; treating it as absent",
+                local.display()
+            ));
+            None
+        }
+    };
+    let theirs = fetch().and_then(|t| {
+        let value = parse_counter(&t);
+        if value.is_none() && !t.trim().is_empty() {
+            crate::logging::log(format!(
+                "sync counters: the remote {} does not hold a counter value; treating it as absent",
+                local.display()
+            ));
+        }
+        value
+    });
     let merged = reconcile_counter_value(ours, theirs, floor);
     let local_value = if download_remote {
         merged
@@ -134,16 +160,25 @@ fn sync_one_counter_with_mode(
         // holds, so an unchanged counter doesn't churn the file or the remote.
         let text = format!("{value}\n");
         if ours != Some(value) {
-            if let Some(dir) = local.parent() {
-                let _ = std::fs::create_dir_all(dir);
+            let written = local.parent().map_or_else(
+                || std::fs::write(local, &text),
+                |dir| std::fs::create_dir_all(dir).and_then(|()| std::fs::write(local, &text)),
+            );
+            if let Err(error) = written {
+                crate::logging::log(format!(
+                    "sync counters: writing the reconciled counter {} failed: {error}",
+                    local.display()
+                ));
             }
-            let _ = std::fs::write(local, &text);
         }
     }
     if let Some(value) = merged {
         let text = format!("{value}\n");
-        if theirs != Some(value) {
-            let _ = push(&text);
+        if theirs != Some(value) && !push(&text) {
+            crate::logging::log(format!(
+                "sync counters: publishing the reconciled counter {} failed",
+                local.display()
+            ));
         }
     }
     merged
@@ -197,8 +232,25 @@ pub(crate) fn sync_counters(
             crate::sync::csv_sync::remote_csv_arg(&remote.arg, relative),
             tmp.to_string_lossy().into_owned(),
         ];
-        let (ok, _) = run_rclone_capture(&remote.env, &args);
-        let text = ok.then(|| std::fs::read_to_string(&tmp).ok()).flatten();
+        let (ok, output) = run_rclone_capture(&remote.env, &args);
+        let text = if ok {
+            match std::fs::read_to_string(&tmp) {
+                Ok(text) => Some(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "sync counters: reading the fetched {relative} failed: {error}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            crate::logging::log(format!(
+                "sync counters: fetching the remote {relative} failed; rclone tail: {}",
+                output.lines().next_back().unwrap_or_default()
+            ));
+            None
+        };
         let _ = std::fs::remove_file(&tmp);
         text
     };
@@ -206,7 +258,10 @@ pub(crate) fn sync_counters(
         let tag = relative.replace('/', "_");
         let tmp =
             std::env::temp_dir().join(format!("brain-counter-push-{}-{tag}", std::process::id()));
-        if std::fs::write(&tmp, text).is_err() {
+        if let Err(error) = std::fs::write(&tmp, text) {
+            crate::logging::log(format!(
+                "sync counters: staging {relative} for upload failed: {error}"
+            ));
             return false;
         }
         let args = [
@@ -214,7 +269,13 @@ pub(crate) fn sync_counters(
             tmp.to_string_lossy().into_owned(),
             crate::sync::csv_sync::remote_csv_arg(&remote.arg, relative),
         ];
-        let (ok, _) = run_rclone_capture(&remote.env, &args);
+        let (ok, output) = run_rclone_capture(&remote.env, &args);
+        if !ok {
+            crate::logging::log(format!(
+                "sync counters: uploading {relative} failed; rclone tail: {}",
+                output.lines().next_back().unwrap_or_default()
+            ));
+        }
         let _ = std::fs::remove_file(&tmp);
         ok
     };

@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use brain_sync::client::{self, RequestArgs, RequestKind};
 use brain_sync::remote::daemon::{RcloneDaemon, find_rclone};
-use brain_sync::runner::{self as engine_runner, RunOptions, RunnerLock, owner, try_lock};
+use brain_sync::runner::{
+    self as engine_runner, RunOptions, RunnerLock, owner, try_lock_with_log,
+};
 use brain_sync::{Engine, EngineConfig, RelPath, SkipRules, SystemClock};
 
 use super::migrate::{self, report::Reporter};
@@ -59,7 +61,13 @@ pub fn run(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<()> {
         return Ok(());
     }
     let state_dir = super::client::state_dir(workspace);
-    let Some(lock) = acquire(&state_dir)? else {
+    let sink = super::log_sink();
+    let Some(lock) = acquire(&state_dir, &sink).inspect_err(|error| {
+        log(format!(
+            "sync runner: taking the election lock for {name} failed: {error:#}"
+        ));
+    })?
+    else {
         log(format!("sync runner: another runner serves {name}"));
         return Ok(());
     };
@@ -76,6 +84,8 @@ pub fn run(workspace: &WorkspaceContext, sync: &SyncConfig) -> Result<()> {
 }
 
 fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> Result<()> {
+    let _active_log = ActiveLog::publish(workspace);
+    spawn_retention_loop();
     let config = config::engine_config(workspace, sync)?;
     let rules = SkipRules::new(&config);
     // Owned by the engine once installed, so it stops when the runner loop
@@ -102,7 +112,8 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
         signal_hook::flag::register(signal, Arc::clone(&stop))
             .context("installing the runner's signal handlers")?;
     }
-    let options = RunOptions::new(sync.debounce(), stop);
+    let mut options = RunOptions::new(sync.debounce(), stop);
+    options.log = super::log_sink();
     let reason = engine_runner::run(engine, lock, hints, &options)?;
     log(format!(
         "sync runner: {} exited ({reason:?})",
@@ -114,13 +125,27 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
 /// Takes the election lock. When a runner holds it and has marked itself
 /// exiting, waits up to 5 s for it to leave; when a live runner holds it,
 /// returns `None`.
-fn acquire(state_dir: &Path) -> Result<Option<RunnerLock>> {
+fn acquire(
+    state_dir: &Path,
+    sink: &brain_sync::log::LogSink,
+) -> Result<Option<RunnerLock>> {
     let deadline = Instant::now() + EXIT_WAIT;
     loop {
-        if let Some(lock) = try_lock(state_dir, env!("CARGO_PKG_VERSION"))? {
+        if let Some(lock) = try_lock_with_log(state_dir, env!("CARGO_PKG_VERSION"), sink)? {
             return Ok(Some(lock));
         }
-        let leaving = owner(state_dir)?.is_none() || client::runner_exiting(state_dir)?;
+        let leaving = owner(state_dir)
+            .inspect_err(|error| {
+                log(format!(
+                    "sync runner: reading the election lock owner failed: {error:#}"
+                ));
+            })?
+            .is_none()
+            || client::runner_exiting(state_dir).inspect_err(|error| {
+                log(format!(
+                    "sync runner: checking whether the runner is exiting failed: {error:#}"
+                ));
+            })?;
         if !leaving || Instant::now() >= deadline {
             return Ok(None);
         }
@@ -215,6 +240,89 @@ fn request_reconcile(state_dir: &Path) {
     {
         log(format!(
             "sync runner: the reconcile request failed: {error:#}"
+        ));
+    }
+}
+
+/// This runner's `sync-v2/active-log.json`, published while it serves so
+/// `brain logs path` can name the runner's log file. Republishes when the
+/// session's file list changes (a rotation), and removes the pointer when
+/// the runner exits. Publication failures are logged, never fatal: the
+/// runner's job is syncing, not bookkeeping.
+struct ActiveLog {
+    path: std::path::PathBuf,
+}
+
+impl ActiveLog {
+    fn publish(workspace: &WorkspaceContext) -> Self {
+        let path = crate::logging::index::runner_active_log_path(workspace.paths());
+        let started_at = chrono::Local::now();
+        let pointer_path = path.clone();
+        write_pointer(&pointer_path, started_at, &crate::logging::session_files());
+        crate::logging::set_on_session_change(Some(Arc::new(move |files| {
+            write_pointer(&pointer_path, started_at, files);
+        })));
+        Self { path }
+    }
+}
+
+impl Drop for ActiveLog {
+    fn drop(&mut self) {
+        crate::logging::set_on_session_change(None);
+        crate::logging::index::remove_active_pointer(&self.path);
+        log(format!(
+            "sync runner: removed {}",
+            self.path.display()
+        ));
+    }
+}
+
+fn write_pointer(
+    path: &Path,
+    started_at: chrono::DateTime<chrono::Local>,
+    files: &[crate::logging::SessionLogFile],
+) {
+    let Some(current_path) = crate::logging::path() else {
+        return;
+    };
+    let pointer = crate::logging::index::ActiveSessionPointer {
+        pid: std::process::id(),
+        generation: None,
+        started_at,
+        current_path,
+        files: files.to_vec(),
+    };
+    if let Err(error) = crate::logging::index::write_active_pointer(path, &pointer) {
+        log(format!(
+            "sync runner: publishing {} failed: {error}",
+            path.display()
+        ));
+    }
+}
+
+/// The long-lived runner's share of log retention: a detached thread that
+/// asks for a sweep on start and then every cleanup interval. The sweep
+/// itself is throttled and never blocks the runner loop.
+fn spawn_retention_loop() {
+    let spawned = thread::Builder::new()
+        .name("brain-sync-log-retention".to_owned())
+        .spawn(|| loop {
+            let protected = crate::logging::session_files()
+                .into_iter()
+                .map(|file| file.path)
+                .collect();
+            crate::logging::retention::spawn_background_cleanup_if_due(
+                crate::logging::default_logs_dir(),
+                None,
+                protected,
+            );
+            thread::sleep(Duration::from_secs(
+                crate::logging::retention::CLEANUP_INTERVAL_SECS,
+            ));
+        });
+    if let Err(error) = spawned {
+        log(format!(
+            "sync runner: starting the log retention loop failed: {error}"
         ));
     }
 }

@@ -8,7 +8,7 @@ use crate::state::{
     ReceiverRecoveryCleanupOutcome, ReceiverSessionAttribution,
 };
 
-use super::super::{load::load_receiver_job, to_i64, validated_owner};
+use super::super::{diag, load::load_receiver_job, to_i64, validated_owner};
 
 impl Db {
     /// Establish exact terminal cleanup after one spawned recovery has shut down.
@@ -41,9 +41,11 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         };
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         };
         if job.token() != token
@@ -52,6 +54,7 @@ impl Db {
             || registration.instance() != original_owner
             || registration.scope().actor() != &job.inbound().actor
         {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         }
         let Some(exact) = exact_recovery_registration(
@@ -61,12 +64,14 @@ impl Db {
             registration.instance(),
         )?
         else {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         };
         if exact.agent_kind != registration.scope().agent_kind().as_str()
             || exact.session_id != registration.registered_session().as_str()
             || exact.locked_pid != locked_pid
         {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         }
         if matches!(
@@ -80,6 +85,7 @@ impl Db {
                 .last_error()
                 .and_then(ReceiverReconciliationReason::parse)
             else {
+                diag::log_rejected("spawned-cleanup", "changed");
                 return Ok(ReceiverRecoveryCleanupOutcome::Changed);
             };
             return Ok(ReceiverRecoveryCleanupOutcome::Exact(cleanup_effect(
@@ -97,6 +103,7 @@ impl Db {
                 | ReceiverJobState::Processing
         ) || candidate.owner.as_deref() != Some(original_owner)
         {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         }
         if !super::terminal::insert_unavailable_notice(
@@ -105,6 +112,7 @@ impl Db {
             crate::state::ReceiverDeliveryState::CleanupGated,
             now,
         )? {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         }
         let sql = format!(
@@ -137,6 +145,7 @@ impl Db {
             ],
         )? != 1
         {
+            diag::log_rejected("spawned-cleanup", "changed");
             return Ok(ReceiverRecoveryCleanupOutcome::Changed);
         }
         transaction.commit()?;

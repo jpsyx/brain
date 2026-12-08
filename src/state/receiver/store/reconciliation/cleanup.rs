@@ -7,7 +7,7 @@ use crate::state::{
     ReceiverReconciliationAction, ReceiverReconciliationEffect, ReceiverReconciliationReason,
 };
 
-use super::super::{load::load_receiver_job, to_i64};
+use super::super::{diag, load::load_receiver_job, to_i64};
 
 mod fresh_conflict;
 
@@ -27,9 +27,11 @@ impl Db {
         let (Some(instance), Some(session_id)) =
             (effect.cleanup_instance(), effect.cleanup_session_id())
         else {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         };
         if instance.trim().is_empty() || session_id.trim().is_empty() {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         }
         let bound_locked_pid = self
@@ -100,6 +102,7 @@ impl Db {
             .map(|registration| registration.locked_pid)
         };
         let Some(pid) = locked_pid.and_then(|pid| i32::try_from(pid).ok()) else {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         };
         Ok(pid > 0 && !(self.pid_alive)(pid))
@@ -133,9 +136,11 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         };
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         };
         if job.token() != token
@@ -149,6 +154,7 @@ impl Db {
             || job.recovery_cleanup_instance() != Some(instance)
             || job.recovery_cleanup_session_id() != Some(session_id)
         {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         }
         if !release_exact_cleanup_registration(
@@ -159,6 +165,7 @@ impl Db {
             session_id,
             now,
         )? {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         }
         let sql = format!(
@@ -188,6 +195,7 @@ impl Db {
             ],
         )? != 1
         {
+            diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         }
         let mut cleanup_promoted = false;
@@ -254,6 +262,7 @@ pub(super) fn pending_cleanup_effect(
         )
         .optional()?;
     let Some(job_id) = job_id else {
+        diag::log_rejected("recovery-cleanup", "guard");
         return Ok(None);
     };
     let job_id = ReceiverJobId::parse(&job_id)?;

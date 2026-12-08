@@ -21,11 +21,13 @@ fn main() -> Result<()> {
     }
 
     if let Some(brain::cli::Cmd::InternalMigration(args)) = &cli.command {
+        let _log_guard = migration_log_guard(&cli);
         brain::startup_migration::run_installer(args)?;
         return Ok(());
     }
 
     if let Some(brain::cli::Cmd::RefreshWorkspaceSkills(args)) = &cli.command {
+        let _log_guard = migration_log_guard(&cli);
         brain::startup_migration::refresh_workspace_skills(args)?;
         return Ok(());
     }
@@ -58,33 +60,55 @@ fn main() -> Result<()> {
 
     let removal_json = brain::command::tasks::removal_mode(&cli).unwrap_or(false);
 
+    // Logging starts before recovery and startup migration so neither runs
+    // blind. Read-only probes and `brain logs` itself never create a run
+    // log file; `--verbose` on `brain logs` still mirrors diagnostics to
+    // stdout so export failures stay visible.
+    let role = process_role(&cli);
+    let read_only_status = brain::workspace::is_read_only_status(&cli);
+    let is_logs_command = matches!(&cli.command, Some(brain::cli::Cmd::Logs(_)));
+    if let Some(brain::cli::Cmd::Logs(args)) = &cli.command
+        && cli.verbose
+        && !args.is_data_stdout_action()
+    {
+        brain::logging::set_stdout_enabled(true);
+    }
+    let create_run_log = !read_only_status && !is_logs_command;
+    let log_guard = match create_run_log
+        .then(|| {
+            brain::logging::init_with(brain::logging::LogInitConfig {
+                role,
+                workspace: cli.workspace_selector.clone(),
+                verbose: cli.verbose,
+                stdout: !removal_json,
+                logs_dir: None,
+                max_file_bytes: None,
+            })
+        })
+        .transpose()
+    {
+        Ok(guard) => guard,
+        Err(error) => exit_with_error(&error.into(), None, removal_json),
+    };
+    if create_run_log {
+        let argv = std::env::args().collect::<Vec<String>>();
+        brain::logging::log(format!("argv {:?}", brain::logging::redact_argv(&argv)));
+    }
+
     match brain::startup_migration::recover_interrupted_pull(&mut cli) {
         Ok(true) => return Ok(()),
         Ok(false) => {}
-        Err(error) => exit_with_error(&error, None, removal_json),
+        Err(error) => exit_with_error(&error, log_guard, removal_json),
     }
 
     if let Err(error) = brain::startup_migration::run_current() {
-        exit_with_error(&error, None, removal_json);
+        exit_with_error(&error, log_guard, removal_json);
     }
 
     // An explicitly selected frontend is validated before any workspace, TUI,
     // hook, server, or PTY setup. A frontend that comes from workspace env can
     // only be known after bootstrap, so it is validated inside dispatch.
     validate_selected_agent(selected_agent);
-
-    let read_only_status = brain::workspace::is_read_only_status(&cli);
-    let log_guard = match (!read_only_status)
-        .then(|| brain::logging::init(cli.verbose, !removal_json))
-        .transpose()
-    {
-        Ok(guard) => guard,
-        Err(error) => exit_with_error(&error.into(), None, removal_json),
-    };
-    if !read_only_status {
-        let argv = std::env::args().collect::<Vec<String>>();
-        brain::logging::log(format!("argv {:?}", brain::logging::redact_argv(&argv)));
-    }
 
     let bootstrap = match brain::workspace::bootstrap(&mut cli) {
         Ok(context) => context,
@@ -94,12 +118,92 @@ fn main() -> Result<()> {
             removal_json,
         ),
     };
+    if let brain::workspace::BootstrapContext::Ready(context) = &bootstrap {
+        brain::logging::bind_workspace(
+            context.workspace.name().as_str(),
+            Some(&context.workspace.id().to_string()),
+        );
+    }
 
     let agent_kind = brain::agent::resolved_frontend(selected_agent, &bootstrap);
     if let Err(error) = brain::command::dispatch::run(cli, agent_kind, &bootstrap) {
         exit_with_error(&error, log_guard, removal_json);
     }
+    if role == brain::logging::ProcessRole::Cli && log_guard.is_some() {
+        let protected: std::collections::HashSet<std::path::PathBuf> =
+            brain::logging::session_files()
+                .into_iter()
+                .map(|file| file.path)
+                .collect();
+        let _ = brain::logging::retention::run_cleanup_if_due(
+            &brain::logging::default_logs_dir(),
+            brain::logging::retention::CLI_CLEANUP_INTERVAL_SECS,
+            Some(50),
+            &protected,
+        );
+    }
     Ok(())
+}
+
+/// Best-effort migration logging: an unwritable log directory must never
+/// fail the migration itself.
+fn migration_log_guard(cli: &brain::cli::Cli) -> Option<brain::logging::Guard> {
+    brain::logging::init_with(brain::logging::LogInitConfig {
+        role: brain::logging::ProcessRole::Migration,
+        workspace: cli.workspace_selector.clone(),
+        verbose: cli.verbose,
+        stdout: false,
+        logs_dir: None,
+        max_file_bytes: None,
+    })
+    .ok()
+}
+
+fn process_role(cli: &brain::cli::Cli) -> brain::logging::ProcessRole {
+    use brain::cli::Cmd;
+    use brain::logging::ProcessRole;
+
+    match &cli.command {
+        None => ProcessRole::Tui,
+        Some(Cmd::Tasks(args)) => tasks_process_role(&args.rest),
+        Some(Cmd::Server(args)) => {
+            if matches!(args.action, brain::cli::ServerAction::Run { .. }) {
+                ProcessRole::Server
+            } else {
+                ProcessRole::Cli
+            }
+        }
+        Some(Cmd::Sync(args)) => {
+            if matches!(args.action, Some(brain::cli::SyncAction::Runner)) {
+                ProcessRole::Runner
+            } else {
+                ProcessRole::Cli
+            }
+        }
+        Some(Cmd::InternalMigration(_) | Cmd::RefreshWorkspaceSkills(_)) => ProcessRole::Migration,
+        Some(_) => ProcessRole::Cli,
+    }
+}
+
+fn tasks_process_role(rest: &[String]) -> brain::logging::ProcessRole {
+    use brain::logging::ProcessRole;
+    use clap::Parser as _;
+
+    let parsed = brain::tasks::cli::Cli::try_parse_from(
+        std::iter::once("tasks").chain(rest.iter().map(String::as_str)),
+    );
+    match parsed {
+        Ok(tasks)
+            if !tasks.display.no_tui
+                && matches!(
+                    tasks.command,
+                    None | Some(brain::tasks::cli::Command::Search(_))
+                ) =>
+        {
+            ProcessRole::Tui
+        }
+        _ => ProcessRole::Cli,
+    }
 }
 
 fn validate_selected_agent(selected_agent: Option<brain::agent::AgentKind>) {
@@ -119,6 +223,7 @@ fn exit_with_error(
     log_guard: Option<brain::logging::Guard>,
     removal_json: bool,
 ) -> ! {
+    brain::logging::log_error("fatal exit", error);
     let code = error.downcast_ref::<brain::command::tasks::RenderedExit>().map_or_else(|| {
         if removal_json {
             println!("{}", serde_json::json!({

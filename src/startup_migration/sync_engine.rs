@@ -40,18 +40,27 @@ pub(super) fn up(home: &Path) -> Result<()> {
     // Read without the lock first: every invocation runs this, and a bound
     // machine has nothing to write.
     let Some(mut preview) = registry(&store) else {
+        crate::logging::log("startup migration: sync engine binding skipped; no readable registry");
         return Ok(());
     };
     if !bind_all(home, &mut preview) {
         return Ok(());
     }
+    crate::logging::log("startup migration: binding workspaces to the new sync engine");
     store
         .transaction(|transaction| -> Result<()> {
-            let Ok(mut latest) = transaction.load() else {
-                return Ok(());
+            let mut latest = match transaction.load() {
+                Ok(latest) => latest,
+                Err(error) => {
+                    crate::logging::log(format!(
+                        "startup migration: reloading the registry to bind failed: {error}; binding on a later invocation"
+                    ));
+                    return Ok(());
+                }
             };
             if bind_all(home, &mut latest) {
                 transaction.save(&latest)?;
+                crate::logging::log("startup migration: bound the workspaces to the new sync engine");
             }
             Ok(())
         })
@@ -77,13 +86,21 @@ pub(super) fn down(home: &Path) -> Result<()> {
         let name = workspace.name.as_str();
         match return_one(&store, theme, workspace) {
             Ok(()) => {
+                crate::logging::log(format!(
+                    "startup migration: {name} returned to the legacy sync engine"
+                ));
                 eprintln!(
                     "{}",
                     theme.success(&format!("✓ {name} is back on the legacy sync engine."))
                 );
                 returned.push(name);
             }
-            Err(error) => failed.push(format!("{error:#}\n{name} stays on the new sync engine.")),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "startup migration: returning {name} to the legacy sync engine failed: {error:#}"
+                ));
+                failed.push(format!("{error:#}\n{name} stays on the new sync engine."));
+            }
         }
     }
     if failed.is_empty() {
@@ -197,7 +214,18 @@ fn stop_runner(theme: Theme, name: &WorkspaceName, state: &Path) -> Result<()> {
         "{}",
         theme.info(&format!("Stopping the sync runner of {}…", name.as_str()))
     );
-    client::stop_all_at(state, STOP_LIMIT)
+    let stopped = client::stop_all_at(state, STOP_LIMIT);
+    match &stopped {
+        Ok(()) => crate::logging::log(format!(
+            "startup migration: stopped the sync runner of {}",
+            name.as_str()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "startup migration: stopping the sync runner of {} failed: {error:#}",
+            name.as_str()
+        )),
+    }
+    stopped
 }
 
 /// The machine registry, or `None` when it is absent or unreadable. Startup
@@ -265,7 +293,15 @@ fn bound_workspaces(home: &Path, registry: &MachineRegistry) -> Vec<Bound> {
 /// whether sync is enabled or not: a workspace switched off after genesis
 /// still has a raised manifest to put back.
 fn reachable(block: &Value) -> Option<SyncConfig> {
-    let sync = serde_json::from_value::<SyncConfig>(block.clone()).ok()?;
+    let sync = match serde_json::from_value::<SyncConfig>(block.clone()) {
+        Ok(sync) => sync,
+        Err(error) => {
+            crate::logging::log(format!(
+                "startup migration: a bound workspace's sync block does not parse: {error}; treating it as unreachable"
+            ));
+            return None;
+        }
+    };
     [&sync.b2_bucket, &sync.b2_key_id, &sync.b2_app_key]
         .iter()
         .all(|value| !value.trim().is_empty())

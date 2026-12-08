@@ -16,6 +16,10 @@ use crate::config::Config;
 use crate::tasks::schema::{LegacySemanticSync, TaskSchemaMigration, migrate_inactive_owned};
 use crate::workspace::CommandContext;
 
+mod phases;
+
+use phases::execute;
+
 pub(crate) fn run(
     context: &CommandContext,
     explicit_workspace: bool,
@@ -35,6 +39,10 @@ fn run_locked(
     explicit_workspace: bool,
     acknowledged_all_machines_updated: bool,
 ) -> Result<()> {
+    crate::logging::log(format!(
+        "workspace migration: starting for {} explicit={explicit_workspace} acknowledged={acknowledged_all_machines_updated}",
+        context.workspace.name().as_str()
+    ));
     let interactive = std::io::stdin().is_terminal();
     let sync_config = crate::sync::config::SyncConfig::load(context);
     let sync_configured = sync_config.is_configured();
@@ -43,7 +51,12 @@ fn run_locked(
         let _owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&context.workspace)?;
         discover_state(context.workspace.root())?
     };
+    crate::logging::log(format!(
+        "workspace migration: discovered state {state:?} sync_configured={sync_configured} journal_exists={}",
+        journal_path.exists()
+    ));
     if matches!(state, MigrationState::Current) && !journal_path.exists() {
+        crate::logging::log("workspace migration: already complete; nothing to do");
         eprintln!(
             "{}",
             crate::theme::Theme::active().success("Workspace migration is already complete.")
@@ -64,7 +77,14 @@ fn run_locked(
     let plan = migration_plan(PlanInput {
         state: plan_state,
         sync_configured,
+    })
+    .inspect_err(|error| {
+        crate::logging::log(format!("workspace migration: planning failed: {error:#}"));
     })?;
+    crate::logging::log(format!(
+        "workspace migration: plan has {} step(s): {plan:?}",
+        plan.len()
+    ));
 
     let mut terminal = interactive.then(Terminal::open).transpose()?;
     match migration_gate(MigrationGateInput {
@@ -103,6 +123,16 @@ fn run_locked(
     let started_at = now.to_rfc3339();
     let backup_base = context.workspace.paths().migration_backups();
     let backup = backup_directory(&backup_base, &timestamp)?;
+    crate::logging::log(format!(
+        "workspace migration: {} the journal at {} with backup {}",
+        if journal_path.exists() {
+            "resuming"
+        } else {
+            "creating"
+        },
+        journal_path.display(),
+        backup.display()
+    ));
     let mut journal = if journal_path.exists() {
         MigrationJournal::resume(
             &journal_path,
@@ -129,6 +159,7 @@ fn run_locked(
         &backup_base,
         &mut journal,
     ) {
+        crate::logging::log(format!("workspace migration: execution failed: {error:#}"));
         let backup_complete = journal.completed(Step::BackupPortableData);
         let remote_transition_complete = journal.completed(Step::PublishTaskSchemaTransition);
         return Err(with_recovery(
@@ -140,6 +171,11 @@ fn run_locked(
             remote_transition_complete,
         ));
     }
+    crate::logging::log(format!(
+        "workspace migration: complete for {}; backup retained at {}",
+        context.workspace.name().as_str(),
+        retained_backup.display()
+    ));
     eprintln!(
         "{}",
         crate::theme::Theme::active().success(&format!(
@@ -168,145 +204,6 @@ fn prepare_migration(
         config,
         users,
     })
-}
-
-fn execute(
-    context: &CommandContext,
-    sync_config: &crate::sync::config::SyncConfig,
-    terminal: Option<&mut Terminal>,
-    prepared: Option<PreparedMigration>,
-    backup_base: &Path,
-    journal: &mut MigrationJournal,
-) -> Result<()> {
-    if journal.remaining_steps().first() == Some(&Step::LegacySemanticSync) {
-        let theme = crate::theme::Theme::active();
-        match super::final_sync(sync_config) {
-            super::FinalSync::Legacy => {
-                eprintln!("{}", theme.info(step_message(Step::LegacySemanticSync)));
-                crate::sync::command::run_legacy_migration_sync(context, sync_config)?;
-            }
-            super::FinalSync::Engine => {
-                eprintln!(
-                    "{}",
-                    theme.info("Syncing the workspace through its sync runner first...")
-                );
-                crate::sync::v2::command::setup::sync_and_wait(&context.workspace)?;
-            }
-        }
-        journal.record_completed(Step::LegacySemanticSync)?;
-    }
-
-    let PreparedMigration {
-        owner,
-        config,
-        users: prepared_users,
-    } = if let Some(prepared) = prepared {
-        prepared
-    } else {
-        prepare_migration(context, terminal)?
-    };
-    let steps = journal.remaining_steps().to_vec();
-    for step in steps {
-        let theme = crate::theme::Theme::active();
-        eprintln!("{}", theme.info(step_message(step)));
-        match step {
-            Step::LegacySemanticSync => unreachable!("legacy sync is handled before preflight"),
-            Step::BackupPortableData => {
-                backup_portable_data(context.workspace.root(), backup_base, journal.backup_dir())?;
-                journal.record_completed(step)?;
-            }
-            Step::EnsureWorkspaceManifest => {
-                verify::manifest(context)?;
-                journal.record_completed(step)?;
-            }
-            Step::EnsureUsersRegistry => {
-                prepared_users.persist(context)?;
-                journal.record_completed(step)?;
-            }
-            Step::MigrateTaskColumnsAndUuids => {
-                migrate_inactive_owned(
-                    &context.workspace,
-                    &owner,
-                    TaskSchemaMigration {
-                        workspace_id: context.workspace.id(),
-                        workspace_root: context.workspace.root(),
-                        task_store_lock: &context.workspace.paths().task_store_lock(),
-                        preexisting_backup_base: backup_base,
-                        backup_dir: journal.backup_dir(),
-                        legacy_semantic_sync: if sync_config.is_configured() {
-                            LegacySemanticSync::Complete
-                        } else {
-                            LegacySemanticSync::NotConfigured
-                        },
-                        assignment_rewrites: prepared_users.assignment_rewrites(),
-                    },
-                )?;
-                journal.record_completed(step)?;
-            }
-            Step::PublishTaskSchemaTransition => {
-                super::schema_transition::publish_task_schema_transition_owned(
-                    context,
-                    sync_config,
-                    &owner,
-                )?;
-                journal.record_completed(step)?;
-            }
-            Step::ReconcileManagedTriage => {
-                crate::tasks::triage_habits::apply_triage_habits_config_owned(
-                    &context.workspace,
-                    config.enable_triage_habits,
-                    &owner,
-                )?;
-                journal.record_completed(step)?;
-            }
-            Step::RebuildDerivedData => {
-                crate::reindex::run_owned(&context.workspace, true, true, true, &owner)?;
-                journal.record_completed(step)?;
-            }
-            Step::Verify => {
-                let repaired = crate::tasks::schema::repair_current_duplicate_uuids(
-                    context.workspace.root(),
-                    context.workspace.id(),
-                )?;
-                if repaired {
-                    eprintln!(
-                        "{}",
-                        crate::theme::Theme::active()
-                            .info("Repairing duplicate task UUIDs from an earlier writer...")
-                    );
-                    crate::reindex::run_owned(&context.workspace, true, true, true, &owner)?;
-                }
-                if sync_config.is_configured() {
-                    super::schema_transition::publish_task_schema_transition_owned(
-                        context,
-                        sync_config,
-                        &owner,
-                    )?;
-                }
-                verify::completed(context, sync_config)?;
-                journal.record_completed(step)?;
-            }
-            Step::MarkComplete => journal.mark_complete()?,
-        }
-    }
-    Ok(())
-}
-
-fn step_message(step: Step) -> &'static str {
-    match step {
-        Step::LegacySemanticSync => "Running the final legacy semantic sync...",
-        Step::BackupPortableData => "Creating the durable portable-data backup...",
-        Step::EnsureWorkspaceManifest => "Verifying the portable workspace identity...",
-        Step::EnsureUsersRegistry => "Writing the portable user registry...",
-        Step::MigrateTaskColumnsAndUuids => "Migrating task columns and UUID identity...",
-        Step::PublishTaskSchemaTransition => {
-            "Publishing task CSVs, baselines, and schema metadata..."
-        }
-        Step::ReconcileManagedTriage => "Reconciling managed triage habits...",
-        Step::RebuildDerivedData => "Rebuilding derived indexes...",
-        Step::Verify => "Verifying the completed workspace migration...",
-        Step::MarkComplete => "Removing the completed migration journal...",
-    }
 }
 
 fn with_recovery(
@@ -396,5 +293,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "coordinator_preparation_tests.rs"]
 mod preparation_tests;

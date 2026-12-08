@@ -42,8 +42,9 @@ impl App {
 
     pub(crate) fn show_logs_view(&mut self, kind: LogKind) {
         crate::logging::log(format!("open logs view kind={kind:?}"));
-        self.shell
-            .show_logs(LogsView::load(kind, self.context.log_path()));
+        let active_path = crate::logging::path();
+        let path = active_path.as_deref().or_else(|| self.context.log_path());
+        self.shell.show_logs(LogsView::load(kind, path));
     }
 
     /// Ctrl+A entry point. Calls the injected `agenda_runner`; on a
@@ -58,7 +59,8 @@ impl App {
                 self.status
                     .set_flash(FlashKind::Info("✓ opened agenda".to_owned()));
             }
-            Err(_) => {
+            Err(error) => {
+                crate::logging::log_error("open agenda failed", &error);
                 // Don't surface the raw error — the only meaningful
                 // failure mode here is "no markdown in /tmp/", which the
                 // modal addresses directly.
@@ -79,7 +81,10 @@ impl App {
                 let url = self.context.habits_url(record.port);
                 self.open_url(&url)
             }
-            Err(e) => FlashKind::Error(format!("⚠ habits failed: {e}")),
+            Err(error) => {
+                crate::logging::log_error("open habits failed", &error);
+                FlashKind::Error(format!("⚠ habits failed: {error}"))
+            }
         };
         self.status.set_flash(flash);
     }
@@ -135,7 +140,10 @@ impl App {
     pub(super) fn open_url(&self, url: &str) -> FlashKind {
         match self.services.open_url(url) {
             Ok(()) => FlashKind::Info(format!("✓ opened {url}")),
-            Err(error) => FlashKind::Error(format!("⚠ open failed: {error}")),
+            Err(error) => {
+                crate::logging::log_error("open url failed", &error);
+                FlashKind::Error(format!("⚠ open failed: {error}"))
+            }
         }
     }
 }

@@ -2,11 +2,30 @@
 //! per-refresh check for an uncompleted triage habit, and the pure logical-day
 //! and rollover helpers (with their unit tests).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::tasks::task::Task;
 use crate::tui::App;
 use crate::tui::modal_state::{ConfirmKind, ConfirmState, FlashKind};
 use crate::tui::overlay::{Overlay, close_overlay, open_overlay};
 use crate::tui::state::TriageGateBasis;
+
+/// Edge triggers for polled triage-gate reads: a failing journal/status read
+/// logs on entry into the failing state, not on every 500ms poll.
+static JOURNAL_READ_FAILING: AtomicBool = AtomicBool::new(false);
+static ENGINE_STATUS_FAILING: AtomicBool = AtomicBool::new(false);
+
+fn log_poll_failure_once(flag: &AtomicBool, message: String) {
+    if !flag.swap(true, Ordering::Relaxed) {
+        crate::logging::log(message);
+    }
+}
+
+fn clear_poll_failure(flag: &AtomicBool, recovered_message: &str) {
+    if flag.swap(false, Ordering::Relaxed) {
+        crate::logging::log(recovered_message);
+    }
+}
 
 struct StartupTriageRefresh {
     config: crate::config::Config,
@@ -222,12 +241,39 @@ impl App {
                 if now < gate.next_poll {
                     return;
                 }
-                let latest = crate::sync::journal::Journal::open(
+                let latest = match crate::sync::journal::Journal::open(
                     &self.context.workspace().paths().sync_journal(),
-                )
-                .ok()
-                .and_then(|j| j.latest_successful_downstream_id().ok())
-                .flatten();
+                ) {
+                    Ok(journal) => match journal.latest_successful_downstream_id() {
+                        Ok(latest) => {
+                            clear_poll_failure(
+                                &JOURNAL_READ_FAILING,
+                                "triage gate journal read recovered",
+                            );
+                            latest
+                        }
+                        Err(error) => {
+                            log_poll_failure_once(
+                                &JOURNAL_READ_FAILING,
+                                format!(
+                                    "triage gate journal read failed error={}",
+                                    crate::logging::format_error_chain(error.as_ref())
+                                ),
+                            );
+                            None
+                        }
+                    },
+                    Err(error) => {
+                        log_poll_failure_once(
+                            &JOURNAL_READ_FAILING,
+                            format!(
+                                "triage gate journal open failed error={}",
+                                crate::logging::format_error_chain(error.as_ref())
+                            ),
+                        );
+                        None
+                    }
+                };
                 (now, triage_gate_resolved(seen_journal_id, latest))
             }
             TriageGateBasis::Engine { armed_ms, armed_at } => {
@@ -235,10 +281,25 @@ impl App {
                 if now < gate.next_poll {
                     return;
                 }
-                let status = self
-                    .services
-                    .sync_engine_status(self.context.workspace())
-                    .ok();
+                let status = match self.services.sync_engine_status(self.context.workspace()) {
+                    Ok(status) => {
+                        clear_poll_failure(
+                            &ENGINE_STATUS_FAILING,
+                            "triage gate sync status read recovered",
+                        );
+                        Some(status)
+                    }
+                    Err(error) => {
+                        log_poll_failure_once(
+                            &ENGINE_STATUS_FAILING,
+                            format!(
+                                "triage gate sync status read failed error={}",
+                                crate::logging::format_error_chain(error.as_ref())
+                            ),
+                        );
+                        None
+                    }
+                };
                 let open = crate::tui::sync_engine::view::triage_gate_open(
                     now.saturating_duration_since(armed_at),
                     armed_ms,

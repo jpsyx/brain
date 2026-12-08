@@ -1,8 +1,10 @@
 //! Provider delivery decisions and narrow recipient authorization.
 
+mod curl_class;
 mod executor;
 mod provider_attempt;
 
+pub use curl_class::{CurlFailureClass, classify_curl_failure, classify_curl_stderr};
 #[cfg(not(test))]
 use executor::DeliveryExecutorPermit;
 pub(crate) use executor::{BoundedDeliveryExecutor, DeliveryExecutorPoll};

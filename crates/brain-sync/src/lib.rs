@@ -14,6 +14,7 @@ pub mod join;
 pub mod layout;
 pub mod lease;
 pub mod ledger;
+pub mod log;
 mod materialize;
 pub mod model;
 pub mod preview;

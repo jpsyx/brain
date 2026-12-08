@@ -121,7 +121,15 @@ fn copies(root: &Path) -> Vec<(PathBuf, PathBuf)> {
         .follow_links(false)
         .sort_by_file_name()
         .into_iter()
-        .filter_map(Result::ok)
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                log(format!(
+                    "sync runner: skipping an unreadable entry while tidying legacy conflict copies: {error}"
+                ));
+                None
+            }
+        })
         .filter(|entry| entry.file_type().is_file())
         .filter_map(|entry| {
             let copy = entry.path().strip_prefix(root).ok()?.to_path_buf();
@@ -139,14 +147,28 @@ fn original_of(copy: &Path) -> Option<PathBuf> {
 /// Removes `copy` when it equals `original`; otherwise says why it stays.
 fn settle(root: &Path, copy: &Path, original: &Path) -> Option<Kept> {
     let (copy_path, original_path) = (root.join(copy), root.join(original));
-    let Ok(copy_meta) = fs::symlink_metadata(&copy_path) else {
-        return Some(Kept::Unreadable);
+    let copy_meta = match fs::symlink_metadata(&copy_path) {
+        Ok(meta) => meta,
+        Err(error) => {
+            log(format!(
+                "sync runner: keeping {}: its metadata could not be read: {error}",
+                copy.display()
+            ));
+            return Some(Kept::Unreadable);
+        }
     };
     let original_meta = match fs::symlink_metadata(&original_path) {
         Ok(meta) if meta.is_file() => meta,
         Ok(_) => return Some(Kept::NoOriginal),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Kept::NoOriginal),
-        Err(_) => return Some(Kept::Unreadable),
+        Err(error) => {
+            log(format!(
+                "sync runner: keeping {}: the metadata of {} could not be read: {error}",
+                copy.display(),
+                original.display()
+            ));
+            return Some(Kept::Unreadable);
+        }
     };
     match same_files((&copy_path, &copy_meta), (&original_path, &original_meta)) {
         Ok(true) => match fs::remove_file(&copy_path) {

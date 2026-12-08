@@ -47,12 +47,18 @@ fn parse(output: &str, workspace_root: &Path) -> Result<SessionSnapshot, AgentEr
     if output.trim().is_empty() {
         return Ok(SessionSnapshot::default());
     }
-    let sessions: Vec<ListedSession> = serde_json::from_str(output).map_err(|_| {
+    // Discovery output (session ids, directories) never reaches the log.
+    let sessions: Vec<ListedSession> = serde_json::from_str(output).map_err(|error| {
+        crate::logging::log(format!(
+            "opencode session discovery malformed JSON bytes={} error={error}",
+            output.len()
+        ));
         AgentError::Frontend(
             "OpenCode session discovery returned malformed JSON; run `opencode session list --format json` in the selected workspace".to_owned(),
         )
     })?;
     if sessions.iter().any(|session| session.id.trim().is_empty()) {
+        crate::logging::log("opencode session discovery rejected reason=blank_session_id");
         return Err(AgentError::Frontend(
             "OpenCode session discovery returned a blank session ID".to_owned(),
         ));

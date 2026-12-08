@@ -36,6 +36,26 @@ pub(super) fn resolve(
     cwd: &Path,
     environment: &[(String, String)],
 ) -> Result<Option<String>, AgentError> {
+    let started = std::time::Instant::now();
+    let result = resolve_inner(command, cwd, environment);
+    match &result {
+        Ok(_) => crate::logging::log(format!(
+            "opencode instructions resolved elapsed_ms={}",
+            started.elapsed().as_millis()
+        )),
+        Err(error) => crate::logging::log(format!(
+            "opencode instructions failed elapsed_ms={} error={error}",
+            started.elapsed().as_millis()
+        )),
+    }
+    result
+}
+
+fn resolve_inner(
+    command: &str,
+    cwd: &Path,
+    environment: &[(String, String)],
+) -> Result<Option<String>, AgentError> {
     validate_prefix(command)?;
     let arguments = ["debug", "config", "--pure"];
     let bytes = arguments.iter().fold(command.len(), |total, argument| {

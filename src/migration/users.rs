@@ -46,7 +46,12 @@ impl PreparedUsers {
             }
             bail!("portable users changed after migration preflight; rerun migration");
         }
-        UsersStore::save(&context.workspace, &self.users)?;
+        UsersStore::save(&context.workspace, &self.users).inspect_err(|error| {
+            crate::logging::log(format!(
+                "workspace migration: saving the portable users failed: {error:#}"
+            ));
+        })?;
+        crate::logging::log("workspace migration: saved the portable user registry");
         Ok(())
     }
 }

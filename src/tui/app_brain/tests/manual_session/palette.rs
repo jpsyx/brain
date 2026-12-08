@@ -210,3 +210,71 @@ fn log_exports_are_available_from_every_main_view_without_a_target() {
         }
     }
 }
+
+#[test]
+fn log_path_and_log_search_rows_are_available_from_every_main_view() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    for view in [MainView::Tasks, MainView::BrainSearch, MainView::Logs] {
+        open_palette(&mut app, view);
+        let rows = palette_rows(&app);
+        for (label, action) in [
+            ("Copy current log path", GlobalAction::CopyCurrentLogPath),
+            ("Search brain logs", GlobalAction::SearchBrainLogs),
+        ] {
+            assert!(
+                rows.contains(&(label.to_owned(), action, None)),
+                "missing {label} in {view:?}: {rows:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copy_current_log_path_opens_the_log_path_modal_and_esc_closes_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.execute_global_action(GlobalAction::CopyCurrentLogPath);
+    assert!(matches!(app.overlay, Some(Overlay::LogPath(_))));
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn search_brain_logs_letters_edit_the_filter_and_esc_closes_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.execute_global_action(GlobalAction::SearchBrainLogs);
+    assert!(matches!(app.overlay, Some(Overlay::LogSearch(_))));
+    // Plain c/o/v type into the filter instead of copying/opening/viewing.
+    for character in ['c', 'o', 'v'] {
+        key(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
+    }
+    let Some(Overlay::LogSearch(state)) = app.overlay.as_ref() else {
+        panic!("expected the log search modal to stay open");
+    };
+    assert_eq!(state.query(), "cov");
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn cycling_into_the_logs_view_loads_the_current_log() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.shell.show_main_view(MainView::Tasks);
+    app.focus_tasks();
+    assert!(app.shell.logs_view().is_none());
+    key(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
+    assert_eq!(app.shell.main_view(), MainView::BrainSearch);
+    key(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
+    assert_eq!(app.shell.main_view(), MainView::Logs);
+    assert!(
+        app.shell.logs_view().is_some(),
+        "cycling into Logs must load the current log instead of rendering blank"
+    );
+}

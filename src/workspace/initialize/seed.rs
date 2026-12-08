@@ -74,13 +74,28 @@ fn adopted_remote_schema_document(
     config: &crate::sync::config::SyncConfig,
 ) -> Option<String> {
     let remote = crate::sync::remote::build_remote(config);
-    let verified =
-        crate::sync::identity::require_remote_identity(workspace.root(), workspace.id(), &remote)
-            .ok()?;
-    crate::sync::csv_sync::fetch_remote_task_schema(workspace.paths(), verified.remote())
-        .ok()
-        .flatten()
-        .filter(|document| !document.trim().is_empty())
+    let verified = match crate::sync::identity::require_remote_identity(
+        workspace.root(),
+        workspace.id(),
+        &remote,
+    ) {
+        Ok(verified) => verified,
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: adopting the remote task schema skipped: {error:#}"
+            ));
+            return None;
+        }
+    };
+    match crate::sync::csv_sync::fetch_remote_task_schema(workspace.paths(), verified.remote()) {
+        Ok(document) => document.filter(|document| !document.trim().is_empty()),
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: fetching the remote task schema failed: {error}; using the canonical document"
+            ));
+            None
+        }
+    }
 }
 
 pub(super) fn seed_empty_workspace(workspace: &WorkspaceContext) -> Result<()> {

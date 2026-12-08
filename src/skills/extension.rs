@@ -146,7 +146,17 @@ pub fn apply(skill_md: &str, ext: &Extension) -> String {
 #[must_use]
 pub fn load(skill_name: &str, dir: &Path) -> Option<Extension> {
     let path = dir.join(format!("{skill_name}.md"));
-    std::fs::read_to_string(path).ok().map(|t| parse(&t))
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Some(parse(&text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            crate::logging::log(format!(
+                "skills: reading the extension {} failed: {error}; rendering without it",
+                path.display()
+            ));
+            None
+        }
+    }
 }
 
 #[cfg(test)]

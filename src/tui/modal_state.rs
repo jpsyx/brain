@@ -7,8 +7,12 @@
 //! per-modal key handlers, constructors, and draw code — all under `tui` —
 //! can reach them, without widening the surface to the whole crate.
 
+use std::path::Path;
+
 use ratatui::style::Color;
 
+use crate::logging::SessionLogFile;
+use crate::logging::index::LogFileEntry;
 use crate::tasks::task::AssignmentUser;
 use crate::tui::links::Link;
 
@@ -167,4 +171,217 @@ pub(crate) struct LinkPickerState {
 pub(crate) struct AssigneeFilterState {
     pub(super) users: Vec<AssignmentUser>,
     pub(super) selected: usize,
+}
+
+/// Honest outcome of copying one log path to the clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LogCopyStatus {
+    Copied { detail: String },
+    Failed { reason: String },
+}
+
+impl LogCopyStatus {
+    /// Copy `path` with the smart clipboard and keep the honest outcome.
+    pub(crate) fn for_path(path: &Path) -> Self {
+        match crate::clipboard::copy_path(path) {
+            Ok(report) => Self::Copied {
+                detail: report.detail,
+            },
+            Err(error) => Self::Failed {
+                reason: format!("{error:#}"),
+            },
+        }
+    }
+
+    /// The one-line status the modal shows for this outcome.
+    pub(crate) fn line(&self) -> String {
+        match self {
+            Self::Copied { detail } => format!("Copied via {detail}"),
+            Self::Failed { reason } => format!("Could not copy: {reason}"),
+        }
+    }
+}
+
+/// State for the Copy-current-log-path modal: every file this session owns,
+/// with the file still being written selected by default.
+pub(crate) struct LogPathModalState {
+    pub(crate) files: Vec<SessionLogFile>,
+    pub(crate) selected: usize,
+    pub(crate) copy_status: LogCopyStatus,
+    pub(crate) feedback: Option<String>,
+}
+
+impl LogPathModalState {
+    pub(crate) fn new(mut files: Vec<SessionLogFile>, copy_status: LogCopyStatus) -> Self {
+        files.sort_by(|left, right| {
+            right
+                .is_current
+                .cmp(&left.is_current)
+                .then_with(|| right.started_at.cmp(&left.started_at))
+        });
+        let selected = files.iter().position(|file| file.is_current).unwrap_or(0);
+        Self {
+            files,
+            selected,
+            copy_status,
+            feedback: None,
+        }
+    }
+
+    pub(crate) fn files(&self) -> &[SessionLogFile] {
+        &self.files
+    }
+
+    pub(crate) const fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub(crate) const fn copy_status(&self) -> &LogCopyStatus {
+        &self.copy_status
+    }
+
+    pub(crate) fn feedback(&self) -> Option<&str> {
+        self.feedback.as_deref()
+    }
+
+    pub(crate) fn selected_file(&self) -> Option<&SessionLogFile> {
+        self.files.get(self.selected)
+    }
+
+    pub(crate) fn selected_path(&self) -> Option<&Path> {
+        self.selected_file().map(|file| file.path.as_path())
+    }
+
+    pub(crate) const fn move_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    pub(crate) fn move_down(&mut self) {
+        self.selected = (self.selected + 1).min(self.files.len().saturating_sub(1));
+    }
+
+    pub(crate) const fn jump_first(&mut self) {
+        self.selected = 0;
+    }
+
+    pub(crate) fn jump_last(&mut self) {
+        self.selected = self.files.len().saturating_sub(1);
+    }
+
+    /// Jump straight to the 1-based row `row_number`, when it exists.
+    pub(crate) fn select_number(&mut self, row_number: usize) -> bool {
+        if row_number >= 1 && row_number <= self.files.len() {
+            self.selected = row_number - 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// State for the Search-brain-logs modal: every discovered log file behind a
+/// live multi-word filter.
+pub(crate) struct LogSearchState {
+    pub(crate) query: String,
+    pub(crate) entries: Vec<LogFileEntry>,
+    pub(crate) selected: usize,
+    pub(crate) feedback: Option<String>,
+}
+
+impl LogSearchState {
+    pub(crate) fn new(entries: Vec<LogFileEntry>) -> Self {
+        Self {
+            query: String::new(),
+            entries,
+            selected: 0,
+            feedback: None,
+        }
+    }
+
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub(crate) fn entries(&self) -> &[LogFileEntry] {
+        &self.entries
+    }
+
+    /// The entries the current query keeps, in discovery order.
+    pub(crate) fn filtered_entries(&self) -> Vec<&LogFileEntry> {
+        let words: Vec<String> = self.query.split_whitespace().map(str::to_owned).collect();
+        let today = chrono::Local::now().date_naive();
+        self.entries
+            .iter()
+            .filter(|entry| crate::logging::index::matches_query(entry, &words, today))
+            .collect()
+    }
+
+    pub(crate) const fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub(crate) fn selected_entry(&self) -> Option<&LogFileEntry> {
+        self.filtered_entries().into_iter().nth(self.selected)
+    }
+
+    pub(crate) fn selected_path(&self) -> Option<&Path> {
+        self.selected_entry().map(|entry| entry.path.as_path())
+    }
+
+    pub(crate) fn feedback(&self) -> Option<&str> {
+        self.feedback.as_deref()
+    }
+
+    pub(crate) fn push_char(&mut self, character: char) {
+        self.query.push(character);
+        self.selected = 0;
+        self.feedback = None;
+    }
+
+    pub(crate) fn pop_char(&mut self) {
+        self.query.pop();
+        self.selected = 0;
+        self.feedback = None;
+    }
+
+    pub(crate) fn clear_query(&mut self) {
+        self.query.clear();
+        self.selected = 0;
+        self.feedback = None;
+    }
+
+    /// Delete the last word, like readline's `Ctrl+W`.
+    pub(crate) fn delete_word(&mut self) {
+        while self.query.chars().last().is_some_and(char::is_whitespace) {
+            self.query.pop();
+        }
+        while self
+            .query
+            .chars()
+            .last()
+            .is_some_and(|character| !character.is_whitespace())
+        {
+            self.query.pop();
+        }
+        self.selected = 0;
+        self.feedback = None;
+    }
+
+    pub(crate) const fn move_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    pub(crate) fn move_down(&mut self) {
+        let last = self.filtered_entries().len().saturating_sub(1);
+        self.selected = (self.selected + 1).min(last);
+    }
+
+    pub(crate) const fn page_up(&mut self) {
+        self.selected = self.selected.saturating_sub(10);
+    }
+
+    pub(crate) fn page_down(&mut self) {
+        let last = self.filtered_entries().len().saturating_sub(1);
+        self.selected = (self.selected + 10).min(last);
+    }
 }

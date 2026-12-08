@@ -15,6 +15,9 @@ pub(super) struct CurlRequest {
 pub(super) struct LimitedOutput {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
+    /// Bounded stderr for failure classification only. Never logged raw.
+    #[cfg_attr(test, allow(dead_code))]
+    pub stderr: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -205,9 +208,7 @@ impl CurlRequest {
         limit: usize,
         cancellation: &CurlCancellation,
     ) -> std::io::Result<LimitedOutput> {
-        let mut command = Self::command();
-        command.stderr(Stdio::null());
-        let mut child = cancellation.spawn_with_hook(command, |_| {})?;
+        let mut child = cancellation.spawn_with_hook(Self::command(), |_| {})?;
         let pid = child.id();
         let write_result = child
             .stdin
@@ -219,6 +220,16 @@ impl CurlRequest {
             cancellation.finish(pid);
             return Err(error);
         }
+        // Drain stderr on its own thread so a chatty failure cannot block the
+        // child on a full pipe while stdout is being read.
+        let stderr_thread = child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut captured = Vec::with_capacity(2048);
+                let _ = pipe.by_ref().take(2048).read_to_end(&mut captured);
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                captured
+            })
+        });
         let read_result = child
             .stdout
             .take()
@@ -234,7 +245,19 @@ impl CurlRequest {
         };
         let status = child.wait()?;
         cancellation.finish(pid);
-        Ok(LimitedOutput { status, stdout })
+        let stderr = stderr_thread
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_default();
+        Ok(LimitedOutput {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_flag_for_test(&self, name: &str) -> bool {
+        self.config.lines().any(|line| line == name)
     }
 
     #[cfg(test)]

@@ -27,6 +27,11 @@ impl App {
             let seen_check_ms = self
                 .services
                 .sync_engine_status(&workspace)
+                .inspect_err(|error| {
+                    crate::logging::log(format!(
+                        "receiver freshness job={job}: reading the sync status failed: {error:#}; treating the last check as unknown"
+                    ));
+                })
                 .ok()
                 .and_then(|status| status.last_check_ms);
             if let Err(error) = self.services.submit_sync(
@@ -47,7 +52,19 @@ impl App {
                 });
             return ReceiverEffectOutcome::FreshnessPending;
         };
-        let status = self.services.sync_engine_status(&workspace).ok();
+        let status = match self.services.sync_engine_status(&workspace) {
+            Ok(status) => {
+                super::note_polled_ok("receiver freshness status");
+                Some(status)
+            }
+            Err(error) => {
+                super::log_polled_error(
+                    "receiver freshness status",
+                    &format!("reading the sync status failed: {error:#}"),
+                );
+                None
+            }
+        };
         let waited = now.duration_since(request.requested_at).as_millis();
         let line = match engine_freshness(
             request.requested_at,

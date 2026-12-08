@@ -6,6 +6,7 @@ mod artifact;
 mod attachment_dispatch;
 mod cleanup;
 mod control;
+mod diag;
 pub(in crate::tui::app_brain) mod diagnostic;
 mod dispatch;
 mod launch;

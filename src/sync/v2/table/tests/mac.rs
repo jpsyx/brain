@@ -49,6 +49,7 @@ impl Mac {
             large_threshold: DEFAULT_LARGE_THRESHOLD,
             legacy_reuse: false,
             join_base: None,
+            log: brain_sync::log::noop_sink(),
         };
         let clock = ManualClock::new(NOW_MS);
         let engine = Engine::open(

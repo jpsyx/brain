@@ -1,21 +1,25 @@
 //! Thin process, control-socket, and client shells around lifecycle decisions.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::fs;
+use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{
-    ElectionGuard, ProcessRecord, ServerClient, ServerDecision, ServerGeneration, ServerPaths,
-    StartDecision, decide_start, pid_alive, watchdog::Watchdog,
+    ElectionGuard, ProcessRecord, ServerClient, ServerGeneration, ServerPaths, StartDecision,
+    decide_start, pid_alive,
 };
-use crate::server::control::{ControlListener, ControlServer};
 use crate::theme::Theme;
 use anyhow::{Context, Result};
+
+mod active_log;
+mod run_loop;
+
+#[cfg(not(test))]
+pub(crate) use active_log::append_event_log;
+#[cfg(test)]
+use active_log::append_log;
+pub use run_loop::run_process;
 
 const PREFERRED_PORT: u16 = 8787;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -109,6 +113,8 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
     background: bool,
 ) -> Result<ProcessRecord> {
     let mut legacy_protocol_observed = false;
+    let mut protocol_mismatch_logged = false;
+    let mut wait_logged = false;
     loop {
         let record = super::state::read_record(client.paths());
         let process_live = record.as_ref().is_some_and(|state| pid_alive(state.pid));
@@ -124,9 +130,14 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
                     }
                 });
         if process_live && socket_live {
+            crate::logging::log("shared-server election decision=reuse");
             return Ok(record.expect("live probes require a process record"));
         }
         if process_live && legacy_protocol_observed {
+            if !protocol_mismatch_logged {
+                protocol_mismatch_logged = true;
+                crate::logging::log("shared-server election protocol mismatch with live process");
+            }
             if Instant::now() >= deadline {
                 return Err(anyhow::Error::new(crate::server::control::ProtocolMismatch));
             }
@@ -142,17 +153,29 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
             socket_live,
             election.is_some(),
         ) {
-            StartDecision::Reuse(record) => return Ok(record),
+            StartDecision::Reuse(record) => {
+                crate::logging::log("shared-server election decision=reuse");
+                return Ok(record);
+            }
             StartDecision::Start { remove_stale_state } => {
                 let guard = election.expect("start decision requires election ownership");
                 if remove_stale_state {
+                    crate::logging::log("shared-server election decision=start stale_cleanup=true");
                     if let Some(stale) = record {
                         super::state::remove_generation(client.paths(), stale.generation)?;
                     }
                 } else {
+                    crate::logging::log(
+                        "shared-server election decision=start stale_cleanup=false",
+                    );
                     remove_stale_socket(client.paths())?;
                 }
                 let port = choose_port(preferred_is_free(PREFERRED_PORT), PREFERRED_PORT);
+                if port == 0 {
+                    crate::logging::log(
+                        "shared-server election preferred port busy; using ephemeral port",
+                    );
+                }
                 let mut starter = client.spawn(guard.generation(), port, background)?;
                 let handoff = guard.handoff();
                 let connection = wait_for_started_connection(client, deadline, &mut starter);
@@ -163,7 +186,12 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
                         handoff.cleanup()?;
                         return Ok(found);
                     }
-                    Ok(None) => handoff.cleanup()?,
+                    Ok(None) => {
+                        crate::logging::log(
+                            "shared-server election starter exited before publishing",
+                        );
+                        handoff.cleanup()?;
+                    }
                     Err(error) => {
                         handoff.cleanup()?;
                         return Err(error);
@@ -171,6 +199,10 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
                 }
             }
             StartDecision::WaitForWinner => {
+                if !wait_logged {
+                    wait_logged = true;
+                    crate::logging::log("shared-server election decision=wait-for-winner");
+                }
                 if let Some(found) = wait_for_winner(client, deadline)? {
                     return Ok(found);
                 }
@@ -262,155 +294,6 @@ fn remove_stale_socket(paths: &ServerPaths) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).context("removing stale server control socket"),
     }
-}
-
-/// Run the token-guarded shared server process until final lease shutdown.
-///
-/// # Errors
-///
-/// Returns an error when election validation, binding, state publication, or
-/// the process loop fails.
-pub fn run_process(
-    paths: &ServerPaths,
-    generation: ServerGeneration,
-    port: u16,
-    background: bool,
-) -> Result<()> {
-    let election = ElectionGuard::adopt(paths, generation)?;
-    let _owner = ProcessOwner {
-        paths: paths.clone(),
-        generation,
-        _election: election,
-    };
-    let terminate = termination_flag()?;
-    let control = ControlListener::bind(paths)?;
-    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .with_context(|| format!("binding 127.0.0.1:{port}"))?;
-    let actual_port = server
-        .local_addr()
-        .context("resolving the bound server address")?
-        .port();
-    let record = ProcessRecord {
-        pid: std::process::id(),
-        port: actual_port,
-        generation,
-        started_at: chrono::Utc::now().to_rfc3339(),
-    };
-    super::state::write_record(paths, &record)?;
-    wait_at_test_startup_gate()?;
-    append_log(
-        paths,
-        &format!("server generation {generation} started on port {actual_port}"),
-    );
-    let runtime_home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
-    let control_server = Arc::new(Mutex::new(ControlServer::new(
-        generation,
-        crate::workspace::RegistryStore::real(),
-        runtime_home,
-    )));
-    let http_workers = crate::server::http_workers::HttpWorkers::start(server, &control_server)?;
-    let watchdog = if background {
-        Watchdog::background(Instant::now())
-    } else {
-        Watchdog::new(Instant::now(), INITIAL_REGISTRATION_TIMEOUT)
-    };
-
-    while !terminate.load(Ordering::Relaxed) {
-        let decision = {
-            let control_decision = control.drain(&control_server)?;
-            if control_decision == ServerDecision::ShutdownNow {
-                control_decision
-            } else {
-                let now = Instant::now();
-                let deadline = now + Duration::from_secs(2);
-                let expiry_decision = ControlServer::expire_shared_until(
-                    &control_server,
-                    now,
-                    deadline,
-                    &Instant::now,
-                )?;
-                if expiry_decision == ServerDecision::ShutdownNow {
-                    expiry_decision
-                } else {
-                    let mut control_server = control_server
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    watchdog.tick(control_server.leases_mut(), now)?
-                }
-            }
-        };
-        if decision == ServerDecision::ShutdownNow {
-            break;
-        }
-        std::thread::park_timeout(POLL_INTERVAL);
-    }
-    http_workers.finish_process_exit();
-    append_log(paths, &format!("server generation {generation} stopped"));
-    Ok(())
-}
-
-fn wait_at_test_startup_gate() -> Result<()> {
-    let Some(path) = std::env::var_os("BRAIN_TEST_SERVER_STARTUP_GATE") else {
-        return Ok(());
-    };
-    let mut gate =
-        UnixStream::connect(PathBuf::from(path)).context("connecting startup test gate")?;
-    gate.write_all(b"ready")
-        .context("signaling startup test gate")?;
-    let mut release = [0];
-    gate.read_exact(&mut release)
-        .context("waiting for startup test gate")
-}
-
-struct ProcessOwner {
-    paths: ServerPaths,
-    generation: ServerGeneration,
-    _election: ElectionGuard,
-}
-
-impl Drop for ProcessOwner {
-    fn drop(&mut self) {
-        if matches!(
-            super::state::remove_generation(&self.paths, self.generation),
-            Ok(false)
-        ) && super::validate_election_token(&self.paths, self.generation).is_ok()
-        {
-            let _ = super::state::remove_unpublished(&self.paths);
-        }
-    }
-}
-
-fn termination_flag() -> Result<Arc<AtomicBool>> {
-    use signal_hook::consts::signal::{SIGINT, SIGTERM};
-
-    let flag = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(SIGINT, Arc::clone(&flag))?;
-    signal_hook::flag::register(SIGTERM, Arc::clone(&flag))?;
-    Ok(flag)
-}
-
-fn append_log(paths: &ServerPaths, message: &str) {
-    let line = format!("{} {message}\n", chrono::Utc::now().to_rfc3339());
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths.log())
-        && fs2::FileExt::lock_exclusive(&file).is_ok()
-    {
-        let _ = file.write_all(line.as_bytes());
-        let _ = fs2::FileExt::unlock(&file);
-    }
-}
-
-/// Append one already-redacted event to the stream viewed by `brain server logs`.
-#[cfg(not(test))]
-pub(crate) fn append_event_log(message: &str) {
-    append_event_log_to(&ServerPaths::default(), message);
-}
-
-#[cfg(not(test))]
-fn append_event_log_to(paths: &ServerPaths, message: &str) {
-    append_log(paths, message);
 }
 
 #[cfg(test)]

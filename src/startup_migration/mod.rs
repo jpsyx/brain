@@ -18,6 +18,7 @@ mod receiver_recovery;
 mod receiver_recovery_cleanup;
 mod receiver_session_registration;
 mod receiver_unavailable_notice;
+mod runner;
 mod setup;
 mod skill_refresh;
 mod sync_engine;
@@ -26,12 +27,16 @@ mod version;
 pub(crate) use lifecycle::install_missing_workspace_hooks;
 pub use skill_refresh::refresh_workspace_skills;
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use runner::home_dir;
+pub use runner::{recover_interrupted_pull, run_current, run_explicit, run_installer};
+pub(crate) use runner::{run_current_with_refresh, run_current_with_setup};
+#[cfg(test)]
+use runner::{runs_on_downgrade, runs_on_upgrade};
 
-use anyhow::{Context, Result};
+use std::path::Path;
 
-use brain_sync::durable::SyncDurably as _;
+use anyhow::Result;
+
 use version::Version;
 
 const LIFECYCLE_VERSION: Version = Version::new(0, 71, 0);
@@ -155,233 +160,6 @@ const MIGRATIONS: [Migration; 18] = [
         down: sync_engine::down,
     },
 ];
-
-/// Reconcile every migration owned by this binary before ordinary dispatch.
-pub fn run_current() -> Result<()> {
-    run_current_with_refresh(&mut crate::skills::repair::RefreshAttempt::new(
-        crate::skills::reconcile::RefreshMode::Compatibility,
-    ))
-}
-
-/// Consume an explicit interrupted receive continuation after startup prerequisites.
-pub fn recover_interrupted_pull(cli: &mut crate::cli::Cli) -> Result<bool> {
-    receive::recover_pull(cli)
-}
-
-pub(crate) fn run_current_with_refresh(
-    attempt: &mut crate::skills::repair::RefreshAttempt,
-) -> Result<()> {
-    run_current_prepared(attempt, None)
-}
-
-pub(crate) fn run_current_with_setup(prepare: impl FnOnce() -> Result<()>) -> Result<()> {
-    let mut attempt = crate::skills::repair::RefreshAttempt::new(
-        crate::skills::reconcile::RefreshMode::Compatibility,
-    );
-    run_current_prepared(&mut attempt, Some(setup::Preparation::new(prepare)))
-}
-
-fn run_current_prepared(
-    attempt: &mut crate::skills::repair::RefreshAttempt,
-    mut preparation: Option<setup::Preparation<'_>>,
-) -> Result<()> {
-    let home = home_dir()?;
-    let state_path = state_path();
-    let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    let recorded = read_state(&state_path)?;
-    let from = recorded.unwrap_or(PRE_MIGRATION_VERSION);
-    if recorded.is_some_and(|version| version < BRAIN_SKILLS_VERSION) {
-        attempt.capture_legacy_roots(&home, &crate::workspace::RegistryStore::real())?;
-    }
-    run_with_refresh(
-        &home,
-        from,
-        current,
-        true,
-        Some(&mut *attempt),
-        preparation.as_mut(),
-    )?;
-    if let Some(preparation) = preparation.as_mut()
-        && preparation.pending()
-    {
-        preparation.run()?;
-    }
-    // A patch upgrade can omit the already-crossed managed migration entry.
-    // Reuse this invocation's retained attempt before stamping or dispatch,
-    // whether traversal reached that entry or setup required a preparation.
-    task_deletion_skills::up_with_attempt(&home, Some(attempt))?;
-    if recorded != Some(current) {
-        // Reconciliation is idempotent, so an unwritable stamp only means the
-        // next ordinary command will repeat it. Do not mask that command's own
-        // diagnostics when its config path is intentionally read-only.
-        let _ = write_state(&state_path, current);
-    }
-    Ok(())
-}
-
-/// Validate the modern installer's downgrade handoff before any migration IO.
-pub fn run_installer(args: &crate::cli::InternalMigrationArgs) -> Result<()> {
-    let from = Version::parse(&args.from_version)?;
-    let to = Version::parse(&args.to_version)?;
-    anyhow::ensure!(
-        args.installer_refresh_protocol
-            .is_none_or(|protocol| protocol == 1),
-        "unsupported installer refresh protocol"
-    );
-    anyhow::ensure!(
-        !(from >= TASK_DELETION_SKILLS_VERSION && to < TASK_DELETION_SKILLS_VERSION)
-            || args.installer_refresh_protocol == Some(1),
-        "this historical installer cannot complete the required skill refresh; use /path/to/current/install.sh --target-source /path/to/target-source"
-    );
-    sync_engine::stop_runners(&home_dir()?)?;
-    let _installation = invocation::Guard::exclusive()?;
-    run_explicit(&args.from_version, &args.to_version)
-}
-
-/// Run an installer-requested upgrade or downgrade without ordinary dispatch.
-pub fn run_explicit(from: &str, to: &str) -> Result<()> {
-    let home = home_dir()?;
-    let from = Version::parse(from).context("parse installed Brain version")?;
-    let to = Version::parse(to).context("parse target Brain version")?;
-    let binary = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    anyhow::ensure!(
-        from == binary || to == binary,
-        "migration must start or end at this binary's version {binary}"
-    );
-    run(&home, from, to, from == to)?;
-    write_state(&state_path(), to)
-}
-
-fn run(home: &Path, from: Version, to: Version, reconcile: bool) -> Result<()> {
-    let mut attempt = crate::skills::repair::RefreshAttempt::new(
-        crate::skills::reconcile::RefreshMode::Compatibility,
-    );
-    if from < BRAIN_SKILLS_VERSION {
-        attempt.capture_legacy_roots(home, &crate::workspace::RegistryStore::real())?;
-    }
-    run_with_refresh(home, from, to, reconcile, Some(&mut attempt), None)?;
-    if from <= to {
-        task_deletion_skills::up_with_attempt(home, Some(&mut attempt))?;
-    }
-    Ok(())
-}
-fn run_with_refresh(
-    home: &Path,
-    from: Version,
-    to: Version,
-    reconcile: bool,
-    mut attempt: Option<&mut crate::skills::repair::RefreshAttempt>,
-    mut preparation: Option<&mut setup::Preparation<'_>>,
-) -> Result<()> {
-    if from < to {
-        for migration in MIGRATIONS
-            .iter()
-            .filter(|migration| runs_on_upgrade(migration.introduced, from, to))
-        {
-            if matches!(
-                migration.introduced,
-                TASK_DELETION_SKILLS_VERSION | BRAIN_SKILLS_VERSION
-            ) {
-                if let Some(preparation) = preparation.as_deref_mut() {
-                    preparation.run()?;
-                }
-                task_deletion_skills::up_with_attempt(home, attempt.as_deref_mut())?;
-            } else {
-                (migration.up)(home)?;
-            }
-        }
-    } else if from > to {
-        for migration in MIGRATIONS
-            .iter()
-            .rev()
-            .filter(|migration| runs_on_downgrade(migration.introduced, from, to))
-        {
-            (migration.down)(home)?;
-        }
-    } else if reconcile {
-        for migration in MIGRATIONS
-            .iter()
-            .filter(|migration| migration.introduced <= to)
-        {
-            if matches!(
-                migration.introduced,
-                TASK_DELETION_SKILLS_VERSION | BRAIN_SKILLS_VERSION
-            ) {
-                if let Some(preparation) = preparation.as_deref_mut() {
-                    preparation.run()?;
-                }
-                task_deletion_skills::up_with_attempt(home, attempt.as_deref_mut())?;
-            } else {
-                (migration.up)(home)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn runs_on_upgrade(introduced: Version, from: Version, to: Version) -> bool {
-    introduced > from && introduced <= to
-}
-
-fn runs_on_downgrade(introduced: Version, from: Version, to: Version) -> bool {
-    introduced <= from && introduced > to
-}
-
-fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
-}
-
-fn state_path() -> PathBuf {
-    crate::paths::machine_config_dir().join("migrations/version")
-}
-
-fn read_state(path: &Path) -> Result<Option<Version>> {
-    match std::fs::read_to_string(path) {
-        Ok(value) => Version::parse(value.trim()).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => {
-            Err(error).with_context(|| format!("read migration state {}", path.display()))
-        }
-    }
-}
-
-fn write_state(path: &Path, version: Version) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create migration state directory {}", parent.display()))?;
-    let temporary = parent.join(format!(".version.tmp-{}", uuid::Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temporary)
-        .with_context(|| format!("create migration state {}", temporary.display()))?;
-    let result = (|| {
-        writeln!(file, "{version}")
-            .with_context(|| format!("write migration state {}", temporary.display()))?;
-        file.sync_durably()
-            .with_context(|| format!("sync migration state {}", temporary.display()))?;
-        drop(file);
-        std::fs::rename(&temporary, path).with_context(|| {
-            format!(
-                "replace migration state {} from {}",
-                path.display(),
-                temporary.display()
-            )
-        })?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
 
 #[cfg(test)]
 mod tests {

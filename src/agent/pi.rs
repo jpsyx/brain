@@ -177,8 +177,15 @@ impl PiFrontend {
     }
 
     fn session_recorded(&self, session: &AgentSession) -> bool {
-        self.session_directory()
-            .is_some_and(|directory| sessions::session_exists(&directory, session.as_str()))
+        let Some(directory) = self.session_directory() else {
+            crate::logging::log("pi resume candidate rejected reason=no_session_dir");
+            return false;
+        };
+        let found = sessions::session_exists(&directory, session.as_str());
+        if !found {
+            crate::logging::log("pi resume candidate rejected reason=missing_session_file");
+        }
+        found
     }
 
     fn workspace_skills_dir(&self) -> Option<PathBuf> {

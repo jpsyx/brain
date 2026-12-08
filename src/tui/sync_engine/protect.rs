@@ -16,7 +16,15 @@ impl App {
         if !self.services.sync_engine_bound() {
             return None;
         }
-        let brain = std::env::current_exe().ok()?;
+        let brain = match std::env::current_exe() {
+            Ok(brain) => brain,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "sync v2 protect: this process does not know its own binary ({error}); the editor tab gets no protection"
+                ));
+                return None;
+            }
+        };
         Some(EditProtection {
             brain,
             workspace: self.context.workspace().name().as_str().to_owned(),
@@ -38,6 +46,10 @@ impl App {
             match crate::sync::v2::lease::relative(workspace.root(), &path.display().to_string()) {
                 Ok(relative) => relative,
                 Err(error) => {
+                    crate::logging::log(format!(
+                        "sync v2 protect={protect}: {} is not protectable: {error:#}",
+                        path.display()
+                    ));
                     self.status
                         .set_flash(FlashKind::Error(format!("⚠ {error:#}")));
                     return;
@@ -46,11 +58,17 @@ impl App {
         let flash = if protect {
             self.services
                 .protect_from_sync(workspace, &relative)
-                .map(|()| FlashKind::Info(format!("✓ protected {relative} from sync")))
+                .map(|()| {
+                    crate::logging::log(format!("sync v2 protect: protected {relative}"));
+                    FlashKind::Info(format!("✓ protected {relative} from sync"))
+                })
         } else {
             self.services
                 .unprotect_from_sync(workspace, &relative)
                 .map(|removed| {
+                    crate::logging::log(format!(
+                        "sync v2 protect: unprotect {relative} removed {removed} lease(s)"
+                    ));
                     FlashKind::Info(if removed > 0 {
                         format!("✓ stopped protecting {relative}")
                     } else {

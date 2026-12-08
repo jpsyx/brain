@@ -68,17 +68,52 @@ fn follow_with<F: Fn() -> bool>(
         std::thread::sleep(poll);
     }
     let _ = offset;
-    if let Ok(journal) = Journal::open(journal_path) {
-        if let Ok(recent) = journal.recent(1) {
-            let _ = writeln!(err, "{}", command::format_last_run(recent.first(), theme));
-        }
+    match Journal::open(journal_path) {
+        Ok(journal) => match journal.recent(1) {
+            Ok(recent) => {
+                let _ = writeln!(err, "{}", command::format_last_run(recent.first(), theme));
+            }
+            Err(error) => crate::logging::log(format!(
+                "sync follow: reading the journal's last run failed: {error:#}"
+            )),
+        },
+        Err(error) => crate::logging::log(format!(
+            "sync follow: opening the journal {} failed: {error:#}",
+            journal_path.display()
+        )),
     }
+}
+
+thread_local! {
+    /// The last mirror read error logged on this thread, so a log that
+    /// stays unreadable logs once, not once per 300 ms poll.
+    static LAST_MIRROR_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Read the log, emit whatever is new since `offset`, and return the new offset.
 fn mirror<W: std::io::Write>(log: &Path, out: &mut W, offset: usize) -> usize {
-    let Ok(content) = std::fs::read_to_string(log) else {
-        return offset;
+    let content = match std::fs::read_to_string(log) {
+        Ok(content) => {
+            LAST_MIRROR_ERROR.with(|last| *last.borrow_mut() = None);
+            content
+        }
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                let message = error.to_string();
+                LAST_MIRROR_ERROR.with(|last| {
+                    let mut last = last.borrow_mut();
+                    if last.as_deref() != Some(message.as_str()) {
+                        crate::logging::log(format!(
+                            "sync follow: reading {} failed: {error}",
+                            log.display()
+                        ));
+                        *last = Some(message);
+                    }
+                });
+            }
+            return offset;
+        }
     };
     let (new, next) = appended(&content, offset);
     if !new.is_empty() {

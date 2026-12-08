@@ -370,6 +370,24 @@ pub(super) fn validate_controller_request(
     validate_session_ownership(workspace, actor, kind, request)
 }
 
+fn sqlite_error_class(error: &rusqlite::Error) -> &'static str {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _) => match failure.code {
+            rusqlite::ffi::ErrorCode::CannotOpen => "cannot_open",
+            rusqlite::ffi::ErrorCode::DatabaseBusy | rusqlite::ffi::ErrorCode::DatabaseLocked => {
+                "database_locked"
+            }
+            rusqlite::ffi::ErrorCode::ReadOnly => "read_only",
+            rusqlite::ffi::ErrorCode::NotADatabase => "not_a_database",
+            _ => "sqlite_failure",
+        },
+        rusqlite::Error::QueryReturnedNoRows => "no_rows",
+        rusqlite::Error::InvalidColumnType(_, _, _) => "invalid_column_type",
+        rusqlite::Error::InvalidPath(_) => "invalid_path",
+        _ => "other",
+    }
+}
+
 pub(super) fn validate_session_ownership(
     workspace: &crate::workspace::WorkspaceContext,
     actor: &crate::actor::ActorContext,
@@ -380,7 +398,13 @@ pub(super) fn validate_session_ownership(
         workspace.paths().state_db(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|_| AgentObservationError::OwnershipUnavailable)?;
+    .map_err(|error| {
+        crate::logging::log(format!(
+            "agent observation ownership unavailable stage=open error={}",
+            sqlite_error_class(&error)
+        ));
+        AgentObservationError::OwnershipUnavailable
+    })?;
     let owned = connection
         .query_row(
             "SELECT EXISTS(
@@ -399,7 +423,13 @@ pub(super) fn validate_session_ownership(
             ],
             |row| row.get::<_, bool>(0),
         )
-        .map_err(|_| AgentObservationError::OwnershipUnavailable)?;
+        .map_err(|error| {
+            crate::logging::log(format!(
+                "agent observation ownership unavailable stage=query error={}",
+                sqlite_error_class(&error)
+            ));
+            AgentObservationError::OwnershipUnavailable
+        })?;
     if !owned {
         return Err(AgentObservationError::SessionOwnership);
     }

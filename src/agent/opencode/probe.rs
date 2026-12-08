@@ -25,8 +25,8 @@ mod runner;
 
 pub(super) use runner::read_only_output;
 #[cfg(test)]
-use runner::{ProbeOutput, ProbeRunError, terminate_process_group};
-use runner::{ProbeRunner, ShellProbeRunner};
+use runner::terminate_process_group;
+use runner::{ProbeOutput, ProbeRunError, ProbeRunner, ShellProbeRunner};
 
 #[derive(Default)]
 struct ProbeCache {
@@ -77,27 +77,43 @@ fn inspect_with(
     command: &str,
     runner: &dyn ProbeRunner,
 ) -> Result<CompatibilityReport, AgentError> {
-    let version = runner
-        .run_isolated(command, &["--version"])
-        .map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
-    if !version.success {
-        return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
-    }
-    let help = runner
-        .run_isolated(command, &["--help"])
-        .map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
-    if !help.success {
-        return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
-    }
-    let session_help = runner
-        .run_isolated(command, &["session", "list", "--help"])
-        .map_err(|_| AgentError::Frontend(UNAVAILABLE.to_owned()))?;
-    if !session_help.success {
-        return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
-    }
+    // The configured command string never reaches the log; only the stage,
+    // its timing, and its failure class do.
+    let started = std::time::Instant::now();
+    let run_stage = |stage: &str,
+                     result: Result<ProbeOutput, ProbeRunError>|
+     -> Result<ProbeOutput, AgentError> {
+        match result {
+            Ok(output) if output.success => Ok(output),
+            Ok(_) => {
+                crate::logging::log(format!(
+                    "opencode probe failed stage={stage} elapsed_ms={} error=non_zero_exit",
+                    started.elapsed().as_millis()
+                ));
+                Err(AgentError::Frontend(UNAVAILABLE.to_owned()))
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "opencode probe failed stage={stage} elapsed_ms={} error={}",
+                    started.elapsed().as_millis(),
+                    crate::agent::command_probe::probe_run_error_label(error)
+                ));
+                Err(AgentError::Frontend(UNAVAILABLE.to_owned()))
+            }
+        }
+    };
+    let version = run_stage("version", runner.run_isolated(command, &["--version"]))?;
+    let help = run_stage("help", runner.run_isolated(command, &["--help"]))?;
+    let session_help = run_stage(
+        "session_help",
+        runner.run_isolated(command, &["session", "list", "--help"]),
+    )?;
     let help_output = help.combined_output();
     for option in ["--agent", "--prompt", "--session"] {
         if !has_option(&help_output, option) {
+            crate::logging::log(format!(
+                "opencode probe incompatible surface=TUI missing={option}"
+            ));
             return Err(incompatible("TUI", option));
         }
     }
@@ -109,33 +125,56 @@ fn inspect_with(
                 .eq_ignore_ascii_case("json")
         })
     {
+        crate::logging::log(
+            "opencode probe incompatible surface=session-list missing=--format json",
+        );
         return Err(incompatible("session-list", "--format json"));
     }
     let config_help = runner
         .run_isolated(command, &["debug", "config", "--help"])
-        .map_err(|_| incompatible("config", "debug config --pure"))?;
+        .map_err(|error| {
+            crate::logging::log(format!(
+                "opencode probe failed stage=config_help error={}",
+                crate::agent::command_probe::probe_run_error_label(error)
+            ));
+            incompatible("config", "debug config --pure")
+        })?;
     if !config_help.success || !has_option(&config_help.combined_output(), "--pure") {
+        crate::logging::log("opencode probe incompatible surface=config missing=--pure");
         return Err(incompatible("config", "debug config --pure"));
     }
     for (load_plugin, capability) in [
         (false, "generated capability schema"),
         (true, "Brain lifecycle plugin"),
     ] {
-        let resolved = runner
-            .run_config(command, load_plugin)
-            .map_err(|_| incompatible("config", capability))?;
+        let resolved = runner.run_config(command, load_plugin).map_err(|error| {
+            crate::logging::log(format!(
+                "opencode probe failed stage=config load_plugin={load_plugin} error={}",
+                crate::agent::command_probe::probe_run_error_label(error)
+            ));
+            incompatible("config", capability)
+        })?;
         if !resolved.success
             || serde_json::from_str::<serde_json::Value>(&resolved.stdout)
                 .ok()
                 .and_then(|value| value.as_object().cloned())
                 .is_none()
         {
+            crate::logging::log(format!(
+                "opencode probe incompatible surface=config capability={capability}"
+            ));
             return Err(incompatible("config", capability));
         }
     }
-    Ok(CompatibilityReport {
+    let report = CompatibilityReport {
         version: parse_version(&version.combined_output()),
-    })
+    };
+    crate::logging::log(format!(
+        "opencode probe ok version={} elapsed_ms={}",
+        report.version().unwrap_or("unknown"),
+        started.elapsed().as_millis()
+    ));
+    Ok(report)
 }
 
 fn has_option(output: &str, option: &str) -> bool {

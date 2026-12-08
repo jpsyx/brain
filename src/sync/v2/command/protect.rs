@@ -24,6 +24,7 @@ pub fn protect(
 ) -> Result<()> {
     let theme = Theme::active();
     let Some(arg) = path_or_ask(workspace, path, "protect", theme)? else {
+        crate::logging::log("sync v2 protect: cancelled before a path was named");
         return Ok(());
     };
     let path = relative(workspace.root(), &arg)?;
@@ -54,6 +55,7 @@ pub fn protect(
 pub fn unprotect(workspace: &WorkspaceContext, path: Option<&str>) -> Result<()> {
     let theme = Theme::active();
     let Some(arg) = path_or_ask(workspace, path, "unprotect", theme)? else {
+        crate::logging::log("sync v2 unprotect: cancelled before a path was named");
         return Ok(());
     };
     let path = relative(workspace.root(), &arg)?;

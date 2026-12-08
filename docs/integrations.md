@@ -21,16 +21,33 @@ handles its own effects.
 The intentional stdout families are `config/env/version`, `workspace list`,
 explicit plain-task output, and help. `--verbose` mirrors logs to stdout for
 non-TUI commands. Clap errors and diagnostics go to stderr. The TUI renders to
-`/dev/tty`, so nothing an interactive session paints reaches stdout. Default
+`/dev/tty`, so nothing an interactive session paints reaches stdout.
+`brain logs path`, `brain logs list`, and `brain logs search` also print
+intentional stdout output (clean paths, tables, or JSON only, with progress
+and errors on stderr). Default
 progress narration also goes to stderr. Long-running one-shot commands print
 concise phase plans before they probe the filesystem, start daemons, spawn
-external tools, touch the network, or write install trees. Every TUI run writes
-a timestamped `/tmp` log file;
+external tools, touch the network, or write install trees. Every run writes
+a timestamped log file under `~/.cache/brain/logs/` (Active run logs live
+under `~/.cache/brain/logs/`; `WorkspacePaths::logs_dir` is reserved and
+unused);
 the command palette's receiver and brain log rows switch the main panel to a
 scrollable view of the relevant log, initially positioned at its latest page.
-The separate **Open brain logs as text file** action uses `open -t` on the
-actual run file; **Copy recent brain logs to clipboard** writes its bounded
-recent excerpt to `pbcopy` over stdin and checks the child exit status.
+The palette also carries **Copy current log path** (copies this session's
+exact log path) and **Search brain logs** (finds any retained log by date,
+time, role, or workspace). The separate **Open brain logs as text file**
+action uses `open -t` on the
+actual run file; **Copy recent brain logs to clipboard** copies its bounded
+recent excerpt through the environment-aware clipboard (`pbcopy` locally on
+macOS, `wl-copy` / `xclip` / `xsel` on local Linux, and OSC 52 over SSH or
+inside tmux; see the clipboard handoff below) and checks the outcome
+honestly. `install.sh` writes an owner-only installer log
+(`<ts>__install__global__p<pid>.log`, directory mode `0700`, file mode
+`0600`) in the same logs directory for real installs only; `--help` and
+invalid invocations create nothing. The shared server's infrastructure log
+(`~/.cache/brain/server/server.log`) rotates into the logs directory when it
+exceeds 10 MiB, and lifecycle hooks append content-free records to one daily
+file (`<YYYY-MM-DD>T00-00-00__hook__<workspace>__daily.log`) there as well.
 Verbose logs are intentionally more detailed than the default progress trace: they include the selected command
 action, non-secret argv/path details, task CSV load/write paths, rclone raw
 stderr, CSV merge notes, server state decisions, doctor probe results, and skill
@@ -2103,9 +2120,80 @@ the editor exits; the engine never replaces a leased file (see
 editor opens anyway. A legacy workspace gets the unchanged line above, and
 the system opener (blobs, non-iTerm2 terminals) gets no lease.
 
-Verbose TUI log viewing reuses the same system handoff: the brain log action calls
-`open <parent-dir>` so Finder shows the log directory, then calls `open <log>`
-for the timestamped file itself.
+TUI log viewing does not open Finder. **Show brain logs** renders the run
+log in the scrollable Logs view inside the TUI. **Open brain logs as text
+file** (and the `o` / `Ctrl-O` keys in the log modals) calls
+`open_target::open_text_file` (`open -t <log>`) on the timestamped file
+itself, so the system text editor opens the log directly. Finder reveal
+(`Ctrl-Enter` on a brain-directory entry) is a separate path and is never
+used for log viewing.
+
+## Handoff: the environment-aware clipboard (`src/clipboard.rs`)
+
+Every copy Brain performs (a file or directory path, the recent-logs
+excerpt, `brain logs path --copy`, and the `Copy current log path` and
+`Search brain logs` modals) goes through `src/clipboard.rs`;
+`open_target::copy_to_clipboard` and `copy_text_to_clipboard` are compatible
+wrappers that delegate to it without shell interpolation. The backend is
+chosen by a pure classifier over the ambient environment:
+
+| Environment | Backend |
+| --- | --- |
+| Local macOS (no `SSH_CONNECTION` or `SSH_TTY`, no `TMUX`) | `pbcopy` over stdin, exit status checked |
+| Local Linux with `WAYLAND_DISPLAY` | `wl-copy` (with `xclip` / `xsel` fallbacks where configured) |
+| Local Linux with `DISPLAY` | `xclip` (with `xsel` fallback) |
+| SSH session (`SSH_CONNECTION` or `SSH_TTY` set), no tmux | OSC 52 direct (`ESC ] 52 ; c ; <base64> BEL`) written to `/dev/tty` |
+| Inside tmux (`TMUX` set) with `allow-passthrough` `on` or `all` | OSC 52 wrapped in a tmux DCS passthrough sequence written to `/dev/tty` |
+| Inside tmux with `set-clipboard` `on` or `external` | OSC 52 direct through the tmux clipboard, written to `/dev/tty` |
+| Inside tmux with both options explicitly `off`, or `TERM=dumb` over SSH or tmux, or no `/dev/tty` | No copy: the caller reports the reason honestly (including which tmux option to enable) instead of claiming success |
+| Inside tmux when options cannot be probed | Attempts DCS passthrough and reports that tmux options could not be verified |
+
+The tmux probe reads `allow-passthrough` and `set-clipboard` with a bounded
+`tmux show-options` call before choosing. OSC 52 payloads are limited to
+74,000 raw bytes (about 98.7 KiB base64). Log paths always fit; a 256 KiB
+recent-logs excerpt over SSH or tmux that exceeds the limit fails with a
+message pointing at **Copy current log path** or **Open brain logs as text
+file** instead of truncating silently. Results carry the backend label
+(`pbcopy`, `OSC 52`, `OSC 52 (tmux passthrough)`, `OSC 52 (tmux clipboard)`)
+so the TUI, the modals, and `brain logs path --copy` can state exactly what
+happened.
+
+## Run logs, hook logs, and installer logs (`~/.cache/brain/logs/`)
+
+Active run logs live under `~/.cache/brain/logs/` (directory mode `0700`,
+files mode `0600`), named
+`<YYYY-MM-DD>T<HH-MM-SS>__<role>__<workspace>__p<pid>[__r<part>].log` with
+roles `tui`, `server`, `runner`, `cli`, `migration`, `hook`, and `install`.
+Logging initializes before startup migrations run and renames atomically
+onto the canonical workspace slug after bootstrap, rotates at 10 MiB, and
+is retained for 10 days under a 500 MiB total cap by a non-blocking sweep
+(see [architecture.md](architecture.md)). `WorkspacePaths::logs_dir` is
+reserved and unused.
+
+All five lifecycle hook scripts append content-free diagnostic records to
+one daily file in the same directory
+(`<YYYY-MM-DD>T00-00-00__hook__<workspace>__daily.log`, directory mode
+`0700`, file mode `0600`, append with `flock`, best-effort so a log failure
+never fails the hook): `scripts/agent_session_start_hook.py`,
+`scripts/agent_session_stop_hook.py`, `scripts/receiver_observation_bridge.py`,
+`scripts/opencode_brain_plugin.js`, and `scripts/pi_brain_extension.ts`.
+Records carry only finite event and reason codes, the frontend name, exit
+codes, and exception class names: never message content, prompts,
+transcripts, paths, credentials, or receiver job tokens, and never anything
+on stdout or stderr. The stop hook records the observation bridge exit code
+and reason instead of discarding them.
+
+`install.sh` writes an owner-only installer log in the same directory
+(`<YYYY-MM-DD>T<HH-MM-SS>__install__global__p<pid>.log`, created under
+`umask 077`) recording version detection, the upgrade or downgrade branch,
+build status, migration and refresh exit codes, and the final outcome. The
+log is opened only after arguments are known valid and non-help, so
+`--help` and invalid invocations create nothing, and every write is
+best-effort so logging never fails the install. The shared server keeps its
+infrastructure log at `~/.cache/brain/server/server.log` and rotates it
+into `~/.cache/brain/logs/` under lock when it exceeds 10 MiB, leaving a
+fresh `server.log` behind; the archive then ages out under the same
+10-day and 500 MiB retention rule.
 
 ## Handoff: `markdown-to-pdf` (the "Create PDF" command)
 

@@ -16,36 +16,71 @@ pub(crate) fn sync_csvs(
     verified: crate::sync::identity::VerifiedRemote<'_>,
     direction: Direction,
 ) -> Result<CsvSyncResult, CsvSyncError> {
-    owner
-        .recover(workspace)
-        .map_err(|error| CsvSyncError::Preflight(format!("task-store recovery: {error:#}")))?;
+    owner.recover(workspace).map_err(|error| {
+        crate::logging::log(format!("csv sync: task-store recovery failed: {error:#}"));
+        CsvSyncError::Preflight(format!("task-store recovery: {error:#}"))
+    })?;
     let paths = workspace.paths();
     let remote = verified.remote();
     let temporary_dir = paths.sync_dir().join("tmp");
-    let _ = std::fs::create_dir_all(&temporary_dir);
+    if let Err(error) = std::fs::create_dir_all(&temporary_dir) {
+        crate::logging::log(format!(
+            "csv sync: creating {} failed: {error}",
+            temporary_dir.display()
+        ));
+    }
     let remote_schema = fetch_remote_task_schema(paths, remote)?;
     // One staging directory, one download, one upload. Each rclone invocation
     // re-authenticates with the provider (~0.6s against B2), so a `copyto` per
     // file made the merge phase cost more in process startup than in transfer.
     let staging = temporary_dir.join(format!("csv-stage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    let _ = std::fs::create_dir_all(&staging);
+    if let Err(error) = std::fs::create_dir_all(&staging) {
+        crate::logging::log(format!(
+            "csv sync: creating the staging directory {} failed: {error}",
+            staging.display()
+        ));
+    }
     let downloaded = batch_download(remote, &staging, &CSVS.map(basename_of));
+    if !downloaded {
+        crate::logging::log(
+            "csv sync: download of the remote task CSVs failed; the merge proceeds with no remote copy, so remote edits are not in this merge",
+        );
+    }
     let mut pending: Vec<String> = Vec::new();
     let fetch = |relative: &str| {
         if relative == TASK_SCHEMA {
             return remote_schema.clone();
         }
-        downloaded
-            .then(|| std::fs::read_to_string(staging.join(basename_of(relative))).ok())
-            .flatten()
+        if !downloaded {
+            return None;
+        }
+        match std::fs::read_to_string(staging.join(basename_of(relative))) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "csv sync: reading the downloaded {relative} failed: {error}"
+                ));
+                None
+            }
+        }
     };
     let push = |relative: &str, text: &str| {
         let destination = staging.join(relative);
         let Some(parent) = destination.parent() else {
+            crate::logging::log(format!(
+                "csv sync: upload staging for {relative} has no parent directory"
+            ));
             return false;
         };
-        if std::fs::create_dir_all(parent).is_err() || std::fs::write(destination, text).is_err() {
+        if let Err(error) = std::fs::create_dir_all(parent)
+            .and_then(|()| std::fs::write(&destination, text))
+        {
+            crate::logging::log(format!(
+                "csv sync: upload staging {} failed: {error}",
+                destination.display()
+            ));
             return false;
         }
         pending.push(relative.to_owned());
@@ -55,9 +90,23 @@ pub(crate) fn sync_csvs(
     // The merge's writes only reach the remote here, so a merge that aborted
     // publishes nothing — the same all-or-nothing boundary the per-file
     // transport had, now for one upload instead of several.
+    if let Err(error) = &result {
+        crate::logging::log(format!("csv sync: the merge failed: {error}"));
+    }
     if result.is_ok() && !pending.is_empty() && !batch_upload(remote, &staging, &pending) {
+        crate::logging::log(format!(
+            "csv sync: upload of {} staged file(s) failed: {}",
+            pending.len(),
+            pending.join(", ")
+        ));
         let _ = std::fs::remove_dir_all(&staging);
         return Err(CsvSyncError::RemotePublish(pending.join(", ")));
+    }
+    if result.is_ok() {
+        crate::logging::log(format!(
+            "csv sync: merge completed direction={direction:?} published={}",
+            pending.len()
+        ));
     }
     let _ = std::fs::remove_dir_all(&staging);
     result
@@ -90,9 +139,34 @@ pub(super) fn batch_download(
         "--files-from".to_owned(),
         list.to_string_lossy().into_owned(),
     ];
-    let (ok, _) = run_rclone_capture(&remote.env, &args);
+    let (ok, output) = run_rclone_capture(&remote.env, &args);
+    if ok {
+        crate::logging::log(format!(
+            "csv sync: download of {} remote file(s) completed",
+            names.len()
+        ));
+    } else {
+        crate::logging::log(format!(
+            "csv sync: download of {} remote file(s) failed; rclone tail: {}",
+            names.len(),
+            output_tail(&output)
+        ));
+    }
     let _ = std::fs::remove_file(&list);
     ok
+}
+
+/// The last lines of an rclone run, for a failure log line.
+fn output_tail(output: &str) -> String {
+    let tail: Vec<&str> = output
+        .lines()
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    tail.join(" | ")
 }
 
 /// Publish staged workspace-relative paths without flattening project metadata.
@@ -108,7 +182,19 @@ fn batch_upload(remote: &crate::sync::remote::Remote, staging: &Path, names: &[S
         "--files-from".to_owned(),
         list.to_string_lossy().into_owned(),
     ];
-    let (ok, _) = run_rclone_capture(&remote.env, &args);
+    let (ok, output) = run_rclone_capture(&remote.env, &args);
+    if ok {
+        crate::logging::log(format!(
+            "csv sync: upload of {} staged file(s) completed",
+            names.len()
+        ));
+    } else {
+        crate::logging::log(format!(
+            "csv sync: upload of {} staged file(s) failed; rclone tail: {}",
+            names.len(),
+            output_tail(&output)
+        ));
+    }
     let _ = std::fs::remove_file(&list);
     ok
 }
@@ -116,9 +202,16 @@ fn batch_upload(remote: &crate::sync::remote::Remote, staging: &Path, names: &[S
 /// Write an rclone `--files-from` list beside the staging directory.
 fn write_files_from(staging: &Path, names: &[&str]) -> Option<PathBuf> {
     let list = staging.with_extension("files-from");
-    std::fs::write(&list, format!("{}\n", names.join("\n")))
-        .ok()
-        .map(|()| list)
+    match std::fs::write(&list, format!("{}\n", names.join("\n"))) {
+        Ok(()) => Some(list),
+        Err(error) => {
+            crate::logging::log(format!(
+                "csv sync: writing the file list {} failed: {error}",
+                list.display()
+            ));
+            None
+        }
+    }
 }
 
 #[cfg(test)]

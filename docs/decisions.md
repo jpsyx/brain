@@ -2202,13 +2202,17 @@ is ready for `1.0.0`.
 
 `brain` keeps default runs quiet because most command output is meant for a
 human or an agent to read directly. `--verbose` creates a timestamped log file
-under `/tmp/` and mirrors those log lines to stdout for short-lived, non-TUI
-commands so a caller can capture one stream. The persistent shell is different:
+under `~/.cache/brain/logs/` and mirrors those log lines to stdout for
+short-lived, non-TUI commands so a caller can capture one stream. The
+persistent shell is different:
 stdout is reserved away from full-screen terminal drawing, so verbose TUI runs
 write only to the log file. The tasks command palette carries the discoverable
-escape hatch: the command palette's log actions switch the main panel to a
-scrollable diagnostic view
-directory and the log file with the system `open`.
+escape hatch: **Show brain logs** switches the main panel to a scrollable
+diagnostic view of the run log, **Copy current log path** hands over this
+session's exact log path, **Search brain logs** finds any retained log, and
+**Open brain logs as text file** opens the log file itself in the system text
+editor. See the run-log location, retention, clipboard, and `brain-sync`
+logging decisions below.
 
 ## Why sync setup/repair are explicit separate states
 
@@ -2560,7 +2564,7 @@ The shared lifecycle acceptance gate treats status as observation, not as an
 opportunity to make the selected workspace ready. Ordinary ready-workspace
 bootstrap may migrate the registry, initialize access config, recover portable
 user transactions, refresh installed skills after a version change, and write
-the render stamp. The ordinary run logger also creates a private `/tmp` file.
+the render stamp. The ordinary run logger also creates a private file under `~/.cache/brain/logs/`.
 Those are correct for commands that will work with the workspace, but they
 make a status probe mutate the thing it is measuring.
 
@@ -7419,3 +7423,75 @@ keeps changing while it is copied (typed as contention, so automatic refresh
 defers); and a skills parent directory another writer created between the
 check and the create (accepted when it is a real directory).
 
+## Active run logs live in a machine-wide cache directory
+
+Active run logs live under `~/.cache/brain/logs/` (directory mode `0700`,
+files mode `0600`), named
+`<YYYY-MM-DD>T<HH-MM-SS>__<role>__<workspace>__p<pid>[__r<part>].log`.
+They used to live as anonymous timestamped files under `/tmp`, which
+disappeared on reboot, mixed unrelated runs together, and carried neither
+process role nor workspace in the name. A machine-wide cache directory
+survives reboot and captures the runs that have no workspace UUID yet
+(pre-bootstrap startup, the shared server, installer migrations, and the
+installer script itself), which a per-workspace
+`~/.cache/brain/workspaces/<uuid>/logs/` directory cannot. One directory
+also makes cross-workspace search (`Search brain logs`,
+`brain logs list` and `brain logs search`) and one retention sweep trivial,
+with role and workspace visible from the filename alone. Early init opens
+the file as `global` before bootstrap and `bind_workspace` renames it
+atomically onto the canonical slug, keeping one inode per run.
+`WorkspacePaths::logs_dir` is reserved and unused: pointing run logs at the
+UUID-scoped path would strand exactly the pre-bootstrap and shared-process
+logs that matter most when bootstrap itself is broken, so the accessor stays
+reserved rather than becoming a second, misleading destination.
+
+## Run logs keep 10 days under a 500 MiB cap, rotating at 10 MiB
+
+Finished run logs are deleted after 10 days, total size is capped at
+500 MiB with the oldest finished files deleted first, each file rotates at
+10 MiB into its next `__r<part>` segment, and cleanup runs on a 6-hour
+non-blocking cadence (a detached thread in long-lived processes, a capped
+daily check in short-lived CLI commands) so it never blocks the TUI,
+server, or CLI. Ten days covers a full calendar week plus a 3-day weekend
+or holiday buffer, so an intermittent receiver or sync issue noticed days
+later is still diagnosable, while 30 days of clutter would slow search and
+hoard disk for cases nobody revisits. The 500 MiB cap and per-file rotation
+bound runaway logging inside the window: a tight-loop bug fills at most the
+cap instead of the disk, and no single file grows past a size tools can
+tail comfortably. The sweep touches only regular `.log` files directly in
+the logs directory without following symlinks, never deletes an active file
+or one touched in the last five minutes, and rotates an oversized
+`server.log` into the same directory so it ages out under the same rule.
+
+## Clipboard copies are environment-aware and report honestly
+
+Copies use `pbcopy` locally on macOS and `wl-copy` / `xclip` / `xsel`
+locally on Linux, and OSC 52 over `/dev/tty` in SSH sessions
+(`SSH_CONNECTION` or `SSH_TTY`) and inside tmux (`TMUX`). Inside tmux the
+choice probes `allow-passthrough` and `set-clipboard`: passthrough `on` or
+`all` uses the tmux DCS passthrough sequence, `set-clipboard` `on` or
+`external` uses the tmux clipboard, both explicitly `off` (or `TERM=dumb`,
+or no `/dev/tty`) copies nothing and says why, and an unprobeable tmux
+attempts passthrough while saying options could not be verified. Always
+using `pbcopy` silently did the wrong thing over SSH and in tmux, where the
+user most needs to hand a log path to another machine or an agent, and
+always using OSC 52 would have broken the existing local contract. OSC 52
+payloads stop at 74,000 raw bytes, so an oversized recent-logs excerpt over
+SSH or tmux fails with a pointer to **Copy current log path** or
+**Open brain logs as text file** instead of truncating or pretending to
+succeed. Honest failure is the point: a user debugging remotely must know
+whether the path actually reached their clipboard.
+
+## `crates/brain-sync` logs through a zero-dependency callback
+
+`crates/brain-sync` takes a `LogSink` (`Arc<dyn Fn(&str) + Send + Sync>`,
+default no-op) instead of depending on a logging crate such as `log` or
+`tracing`. The repo keeps its dependency set small on purpose, and the
+engine is deliberately decoupled from Brain internals: it knows files,
+tables, and a remote object store, and nothing about Brain's logger,
+workspaces, or log directory. A callback preserves that boundary, lets
+existing engine constructors and tests compile unchanged with the no-op
+default, and lets Brain wire `logging::log` in `src/sync/v2/` so runner
+lifecycle, election, pass, transfer, daemon, and lease diagnostics land in
+the same run log as everything else. The daemon spawn path also rotates
+`rcd.log` past 10 MiB, which needs no logging framework either.

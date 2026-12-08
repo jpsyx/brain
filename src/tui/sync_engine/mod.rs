@@ -19,12 +19,42 @@ pub(crate) use source::{RegistrySyncModeSource, SyncModeSource};
 
 use anyhow::Result;
 use brain_sync::RelPath;
-use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
+use brain_sync::client::{
+    ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status,
+};
 
 use crate::workspace::WorkspaceContext;
 
 /// How often the footer reads a v2 status.
 pub(crate) const STATUS_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The last error each polled reader logged, so a status read that keeps
+/// failing at the 500 ms poll logs once per distinct error, not per tick.
+static POLLED_ERRORS: std::sync::Mutex<std::collections::BTreeMap<&'static str, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Log `error` for the polled reader `scope`, unless that exact error was
+/// the last one it logged.
+pub(crate) fn log_polled_error(scope: &'static str, error: &str) {
+    let mut errors = POLLED_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if errors.get(scope).map(String::as_str) != Some(error) {
+        crate::logging::log(format!("sync v2 {scope}: {error}"));
+        errors.insert(scope, error.to_owned());
+    }
+}
+
+/// Note that the polled reader `scope` read cleanly again, logging the
+/// recovery when it had been failing.
+pub(crate) fn note_polled_ok(scope: &'static str) {
+    let mut errors = POLLED_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if errors.remove(scope).is_some() {
+        crate::logging::log(format!("sync v2 {scope}: reading again after the error"));
+    }
+}
 
 /// A held frontend lease; dropping it ends the hold.
 pub(crate) trait SyncHold: Send {}
@@ -44,8 +74,11 @@ pub(crate) trait SyncEngine: Send {
         args: &RequestArgs,
     ) -> Result<RequestId>;
     /// How request `id` ended, or `None` while it waits. Never waits.
-    fn outcome(&self, workspace: &WorkspaceContext, id: RequestId)
-    -> Result<Option<RequestOutcome>>;
+    fn outcome(
+        &self,
+        workspace: &WorkspaceContext,
+        id: RequestId,
+    ) -> Result<Option<RequestOutcome>>;
     /// The read-only status.
     fn status(&self, workspace: &WorkspaceContext) -> Result<Status>;
     /// Asks the runner to stop and returns at once; whether one was asked.
@@ -101,5 +134,28 @@ impl SyncEngine for SystemSyncEngine {
 
     fn unprotect(&self, workspace: &WorkspaceContext, path: &RelPath) -> Result<usize> {
         crate::sync::v2::lease::unprotect(workspace, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{log_polled_error, note_polled_ok};
+
+    #[test]
+    fn polled_errors_log_once_per_distinct_error_and_once_on_recovery() {
+        let logs = crate::logging::capture_logs(|| {
+            log_polled_error("behavioral-poll-scope", "registry unreadable");
+            log_polled_error("behavioral-poll-scope", "registry unreadable");
+            log_polled_error("behavioral-poll-scope", "registry unreadable");
+            log_polled_error("behavioral-poll-scope", "status file torn");
+            note_polled_ok("behavioral-poll-scope");
+            note_polled_ok("behavioral-poll-scope");
+            log_polled_error("behavioral-poll-scope", "registry unreadable");
+        });
+        assert_eq!(logs.len(), 4, "{logs:?}");
+        assert!(logs[0].contains("registry unreadable"), "{logs:?}");
+        assert!(logs[1].contains("status file torn"), "{logs:?}");
+        assert!(logs[2].contains("reading again"), "{logs:?}");
+        assert!(logs[3].contains("registry unreadable"), "{logs:?}");
     }
 }

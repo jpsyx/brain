@@ -51,8 +51,21 @@ pub(crate) fn run_receiver_with_refresher(
 ) -> Result<()> {
     use crate::cli::ReceiverServerAction;
     let Some(action) = &args.action else {
+        crate::logging::log("receiver command action=details");
         return details::run(context, explicit_workspace);
     };
+    let label = match action {
+        ReceiverServerAction::Setup(_) => "setup",
+        ReceiverServerAction::Set { .. } => "set",
+        ReceiverServerAction::Start => "start",
+        ReceiverServerAction::Stop => "stop",
+        ReceiverServerAction::Status => "status",
+        ReceiverServerAction::Url(_) => "url",
+        ReceiverServerAction::Email => "email",
+        ReceiverServerAction::Phone => "phone",
+        ReceiverServerAction::Logs => "logs",
+    };
+    crate::logging::log(format!("receiver command action={label}"));
     match action {
         ReceiverServerAction::Setup(args) => {
             run_configuration_command(context.workspace.id(), refresher, || {
@@ -99,8 +112,19 @@ fn run_configuration_command(
     refresher: &dyn ReceiverIntentRefresher,
     operation: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    operation()?;
+    if let Err(error) = operation() {
+        crate::logging::log(format!(
+            "receiver configuration failed detail={}",
+            crate::logging::format_error_chain(error.as_ref())
+        ));
+        return Err(error);
+    }
+    crate::logging::log("receiver configuration saved");
     if let Err(error) = refresher.refresh_enabled(workspace_id) {
+        crate::logging::log(format!(
+            "receiver configuration reload failed detail={}",
+            crate::logging::format_error_chain(error.as_ref())
+        ));
         eprintln!(
             "{}",
             crate::theme::Theme::active().warning(&format!(

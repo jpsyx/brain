@@ -125,8 +125,10 @@ pub struct WatcherHandle {
 impl Drop for WatcherHandle {
     fn drop(&mut self) {
         let _ = self.stop.send(WatchInput::Stop);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            crate::logging::log("sync watch: the watcher thread panicked while stopping");
         }
     }
 }
@@ -186,14 +188,19 @@ where
     let event_root = root.clone();
     let (tx, rx) = mpsc::channel::<WatchInput>();
     let event_tx = tx.clone();
-    let handler = move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
+    let handler = move |res: notify::Result<notify::Event>| match res {
+        Ok(event) => {
             let paths = event
                 .paths
                 .iter()
                 .filter_map(|path| path.strip_prefix(&event_root).ok().map(Path::to_path_buf))
                 .collect();
             let _ = event_tx.send(WatchInput::Paths(paths));
+        }
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync watch: the watcher reported an error: {error}"
+            ));
         }
     };
     // FSEvents can silently omit changes in otherwise valid user-owned trees
@@ -225,10 +232,19 @@ pub fn spawn_watcher(
 ) -> anyhow::Result<WatcherHandle> {
     let root = workspace.root().to_path_buf();
     spawn_watcher_with(&root, cfg.debounce(), move || {
-        let _ = crate::sync::trigger::spawn_detached_sync(
+        match crate::sync::trigger::spawn_detached_sync(
             &workspace,
             crate::sync::args::Direction::Push,
-        );
+        ) {
+            Some(pid) => crate::logging::log(format!(
+                "sync watch: changes settled; spawned a detached push pid={pid} for {}",
+                workspace.name().as_str()
+            )),
+            None => crate::logging::log(format!(
+                "sync watch: changes settled but no detached push could be spawned for {}",
+                workspace.name().as_str()
+            )),
+        }
     })
 }
 

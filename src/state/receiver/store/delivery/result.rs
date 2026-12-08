@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use rusqlite::OptionalExtension as _;
 
-use super::super::to_i64;
+use super::super::{diag, to_i64};
 use super::decode::{provider_for, sql_decode_error};
 use crate::state::{
     Db, ReceiverDeliveryApplyOutcome, ReceiverDeliveryAttemptId, ReceiverDeliveryClaim,
@@ -29,6 +29,7 @@ impl Db {
         )?;
         let durable = exact_live_attempt(&transaction, &self.workspace_id, claim, observed)?;
         let Some((attempt_count, first_attempt_at_unix_ms, envelope)) = durable else {
+            diag::log_rejected("delivery-result", "stale-attempt");
             return Ok(ReceiverDeliveryApplyOutcome::Stale);
         };
         let decision = decide_receiver_delivery(ReceiverDeliveryPolicySnapshot {
@@ -75,6 +76,7 @@ impl Db {
         let durable =
             exact_live_attempt_before_io(&transaction, &self.workspace_id, claim, observed)?;
         let Some((attempt_count, first_attempt_at_unix_ms, envelope)) = durable else {
+            diag::log_rejected("delivery-result-before-io", "stale-attempt");
             return Ok(ReceiverDeliveryApplyOutcome::Stale);
         };
         let attempt_count = attempt_count.saturating_add(1);
@@ -103,6 +105,7 @@ impl Db {
             ],
         )?;
         if changed != 1 {
+            diag::log_rejected("delivery-result-before-io", "cas-miss");
             return Ok(ReceiverDeliveryApplyOutcome::Stale);
         }
         let decision = decide_receiver_delivery(ReceiverDeliveryPolicySnapshot {

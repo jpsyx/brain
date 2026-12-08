@@ -239,7 +239,10 @@ fn ready_workspace_roots_from(
         }) => {
             return Vec::new();
         }
-        Err(_) => {
+        Err(error) => {
+            crate::logging::log(format!(
+                "startup migration: reading the registry for lifecycle hooks failed: {error}; falling back to the legacy root"
+            ));
             let legacy_root = crate::paths::brain_root_path();
             return legacy_root
                 .is_dir()

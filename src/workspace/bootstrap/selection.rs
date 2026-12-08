@@ -24,10 +24,22 @@ pub(super) fn resolve_workspace_selector(
     if let Some(selector) =
         selector::effective_selector(cli.workspace_selector.as_deref(), inherited.as_deref())
     {
+        crate::logging::log(format!(
+            "workspace: selector resolved to {selector:?} from the command line or the launching workspace"
+        ));
         cli.workspace_selector = Some(selector);
         return;
     }
     cli.workspace_selector = discover_workspace_from(store, current_dir);
+    match &cli.workspace_selector {
+        Some(discovered) => crate::logging::log(format!(
+            "workspace: selector discovered {discovered:?} from the current directory {}",
+            current_dir.display()
+        )),
+        None => crate::logging::log(
+            "workspace: no selector named or discovered; the machine default applies",
+        ),
+    }
 }
 
 /// The registered workspace containing `current_dir`, if any.
@@ -37,7 +49,16 @@ pub(super) fn resolve_workspace_selector(
 /// lexical comparison would miss it. An unreadable registry simply discovers
 /// nothing, leaving the machine default.
 pub(super) fn discover_workspace_from(store: &RegistryStore, current_dir: &Path) -> Option<String> {
-    let registry = RegistryStore::load_readable(store.path()).ok()?;
+    let registry = match RegistryStore::load_readable(store.path()) {
+        Ok(registry) => registry,
+        Err(error) => {
+            crate::logging::log(format!(
+                "workspace: discovering a workspace from {} failed: {error}; the machine default applies",
+                store.path().display()
+            ));
+            return None;
+        }
+    };
     let roots = registry
         .workspaces
         .iter()

@@ -8,6 +8,7 @@
 mod http;
 mod jobs;
 mod legacy;
+mod lifecycle;
 mod names;
 mod rc;
 mod socket;
@@ -16,21 +17,25 @@ mod status;
 mod verify;
 
 use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::layout;
 use crate::remote::{JobId, JobState, PutMode, Remote, RemoteCounts, RemoteEntry, RemoteError};
-use socket::{prepare_socket_dir, quit_late_daemon, socket_path};
-use spawn::{NotReady, command};
+pub use lifecycle::find_rclone;
+#[cfg(test)]
+use socket::socket_path;
+#[cfg(test)]
+use spawn::command;
+#[cfg(test)]
+use std::thread;
+#[cfg(test)]
+use std::time::Instant;
 
 /// How long a daemon may take to exit after `core/quit` (rclone waits
 /// 1.5 s): `drop` then kills its child, `start` stops waiting for a stale one.
@@ -42,7 +47,7 @@ const READY: Duration = Duration::from_secs(10);
 const START_ATTEMPTS: u32 = 3;
 
 /// What the daemon needs to start.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DaemonSpec {
     /// The `rclone` executable.
     pub rclone: PathBuf,
@@ -54,10 +59,26 @@ pub struct DaemonSpec {
     /// The legacy root, for M6.
     pub legacy_fs: Option<String>,
     pub state_dir: PathBuf,
+    /// Where diagnostic lines go ([`crate::log::noop_sink`] to drop them).
+    pub log: crate::log::LogSink,
+}
+
+impl std::fmt::Debug for DaemonSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `env` carries credentials: name its size, never its contents.
+        formatter
+            .debug_struct("DaemonSpec")
+            .field("rclone", &self.rclone)
+            .field("env", &format_args!("<{} variables>", self.env.len()))
+            .field("fs", &self.fs)
+            .field("legacy_fs", &self.legacy_fs)
+            .field("state_dir", &self.state_dir)
+            .field("log", &"<sink>")
+            .finish()
+    }
 }
 
 /// A running `rclone rcd`. Dropping it stops the child.
-#[derive(Debug)]
 pub struct RcloneDaemon {
     child: Child,
     socket: PathBuf,
@@ -75,72 +96,21 @@ pub struct RcloneDaemon {
     verifier: verify::Verifier,
     /// Listing jobs not read yet (M7.5).
     listings: names::Listings,
+    /// Where diagnostic lines go.
+    log: crate::log::LogSink,
 }
 
-/// The first `rclone` on `PATH`.
-#[must_use]
-pub fn find_rclone() -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join("rclone"))
-        .find(|path| path.is_file())
+impl std::fmt::Debug for RcloneDaemon {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RcloneDaemon")
+            .field("socket", &self.socket)
+            .field("state_dir", &self.state_dir)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RcloneDaemon {
-    /// Spawns the daemon and waits until it answers.
-    pub fn start(spec: DaemonSpec) -> Result<Self, RemoteError> {
-        let io_error =
-            |what: &str, error: io::Error| RemoteError::Other(format!("{what}: {error}"));
-        fs::create_dir_all(&spec.state_dir)
-            .map_err(|e| io_error("create the state directory", e))?;
-        let state_dir = std::path::absolute(&spec.state_dir)
-            .map_err(|e| io_error("resolve the state directory", e))?;
-        let owner = fs::metadata(&state_dir)
-            .map_err(|e| io_error("read the state directory", e))?
-            .uid();
-        let socket = socket_path(&std::env::temp_dir(), &state_dir);
-        let mut attempt = 1;
-        loop {
-            prepare_socket_dir(&socket, owner)?;
-            let mut daemon = Self::spawn(&spec, socket.clone(), state_dir.clone())?;
-            match daemon.wait_ready() {
-                Ok(()) => {
-                    daemon.fs = spec.fs;
-                    daemon.legacy_fs = spec.legacy_fs;
-                    return Ok(daemon);
-                }
-                // A crashed owner's daemon that was still starting can bind
-                // the socket after `prepare_socket_dir` looked, so ours cannot.
-                // Quit that one before ours is dropped and unlinks its socket.
-                Err(NotReady::Displaced(_)) if attempt < START_ATTEMPTS => {
-                    quit_late_daemon(&socket);
-                    attempt += 1;
-                }
-                Err(not_ready) => return Err(not_ready.into_error()),
-            }
-        }
-    }
-
-    fn spawn(spec: &DaemonSpec, socket: PathBuf, state_dir: PathBuf) -> Result<Self, RemoteError> {
-        let child = command(spec, &socket, &state_dir)
-            .spawn()
-            .map_err(|error| {
-                RemoteError::Unavailable(format!("start {}: {error}", spec.rclone.display()))
-            })?;
-        Ok(Self {
-            child,
-            socket,
-            fs: String::new(),
-            legacy_fs: None,
-            state_dir,
-            lists: AtomicU64::new(0),
-            remote_calls: AtomicU64::new(0),
-            remote_downloads: AtomicU64::new(0),
-            hashless: OnceLock::new(),
-            verifier: verify::Verifier::default(),
-            listings: names::Listings::default(),
-        })
-    }
-
     /// One rc call with a JSON body, for tests and diagnostics.
     pub fn rc_raw(&self, command: &str, body: &Value) -> Result<Value, RemoteError> {
         self.call(command, body).map_err(rc::classify)
@@ -413,24 +383,6 @@ impl Remote for RcloneDaemon {
 
     fn start_put_legacy(&self, src: &Path, legacy_key: &str) -> Result<JobId, RemoteError> {
         self.legacy_put(src, legacy_key)
-    }
-}
-
-impl Drop for RcloneDaemon {
-    fn drop(&mut self) {
-        if self.call("core/quit", &json!({})).is_ok() {
-            let deadline = Instant::now() + QUIT;
-            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
-                thread::sleep(POLL);
-            }
-        }
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-        if let Some(dir) = self.socket.parent() {
-            let _ = fs::remove_dir_all(dir);
-        }
     }
 }
 

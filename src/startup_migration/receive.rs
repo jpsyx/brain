@@ -27,6 +27,10 @@ pub(super) fn recover_pull(cli: &mut Cli) -> Result<bool> {
     if !interrupted(&record, &paths)? {
         return Ok(false);
     }
+    crate::logging::log(format!(
+        "startup migration: recovering an interrupted receive for workspace {}",
+        record.workspace_id
+    ));
     super::run_current_with_setup(|| {
         let BootstrapContext::Ready(command) = crate::workspace::bootstrap(cli)? else {
             anyhow::bail!("interrupted receive recovery requires a ready registered workspace");
@@ -105,12 +109,20 @@ pub(super) fn transfer(
     };
     match outcome {
         Outcome::Clean => {
+            crate::logging::log(format!(
+                "startup migration: the interrupted receive of {} completed cleanly",
+                workspace.name().as_str()
+            ));
             if direction == Direction::Resync {
                 crate::command::sync::reconcile_after_successful_repair(workspace, true)?;
             }
             Ok(())
         }
         Outcome::NeedsAttention(message) | Outcome::Aborted(message) => {
+            crate::logging::log(format!(
+                "startup migration: receive recovery for {} did not complete cleanly: {message}",
+                workspace.name().as_str()
+            ));
             anyhow::bail!("receive recovery did not complete cleanly: {message}")
         }
     }

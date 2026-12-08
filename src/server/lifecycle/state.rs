@@ -102,8 +102,27 @@ pub struct ProcessRecord {
 /// Read and validate the current process record.
 #[must_use]
 pub fn read_record(paths: &ServerPaths) -> Option<ProcessRecord> {
-    let text = fs::read_to_string(paths.process_record()).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = match fs::read_to_string(paths.process_record()) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            crate::logging::log(format!(
+                "shared-server process record unreadable kind={:?}",
+                error.kind()
+            ));
+            return None;
+        }
+    };
+    serde_json::from_str(&text).map_or_else(
+        |_| {
+            crate::logging::log(format!(
+                "shared-server process record corrupt bytes={}",
+                text.len()
+            ));
+            None
+        },
+        Some,
+    )
 }
 
 /// Atomically publish one process record inside the shared-server directory.

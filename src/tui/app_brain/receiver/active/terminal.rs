@@ -13,15 +13,25 @@ impl App {
         path: &std::path::Path,
     ) -> Option<ReceiverCompletion> {
         let attribution = &active.attribution;
-        let actual_session = self
+        let key = active.claim.job().id().to_string();
+        let Some(locked) = self
             .services
-            .locked_session_for_instance(attribution.instance(), attribution.scope())?;
-        let actual_session = AgentSession::new(actual_session).ok()?;
+            .locked_session_for_instance(attribution.instance(), attribution.scope())
+        else {
+            super::super::diag::note_edge(&key, "terminal", "no-locked-session");
+            return None;
+        };
+        let Ok(actual_session) = AgentSession::new(locked) else {
+            super::super::diag::note_edge(&key, "terminal", "invalid-session");
+            return None;
+        };
         if SessionStore::completion_status(&self.services, &actual_session, attribution.scope())
             != Some(CompletionStatus::Completed)
         {
+            super::super::diag::note_edge(&key, "terminal", "not-completed");
             return None;
         }
+        super::super::diag::clear(&key);
         let workspace_id = attribution.scope().workspace_id().to_string();
         let job_token = active.claim.job().token().to_string();
         read_exact_completion(
@@ -131,6 +141,7 @@ impl App {
             active.attribution.instance(),
         ) != Ok(true)
         {
+            super::super::diag::note("terminal", "shutdown-tab-miss");
             self.receiver
                 .store_durable_run(crate::tui::receiver::DurableReceiverRun::Active(active));
             return;
@@ -153,6 +164,7 @@ impl App {
             ),
             Ok(false)
         ) {
+            super::super::diag::note("terminal", "cleanup-authority-gone");
             let _ = self.brain.remove_shutdown_receiver_run(
                 active.tab_id,
                 active.claim.job().id(),
@@ -204,7 +216,14 @@ impl App {
                         defer_once: false,
                     });
                 }
-                Ok(crate::state::ReceiverRecoveryCleanupOutcome::Changed) | Err(_) => {
+                Ok(crate::state::ReceiverRecoveryCleanupOutcome::Changed) => {
+                    super::super::diag::note("terminal", "spawned-cleanup-changed");
+                    self.receiver.store_durable_run(
+                        crate::tui::receiver::DurableReceiverRun::Active(active),
+                    );
+                }
+                Err(error) => {
+                    super::super::diag::failed("terminal-spawned-cleanup", error.as_ref());
                     self.receiver.store_durable_run(
                         crate::tui::receiver::DurableReceiverRun::Active(active),
                     );

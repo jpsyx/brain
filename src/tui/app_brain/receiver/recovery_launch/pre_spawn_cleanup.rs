@@ -46,7 +46,13 @@ pub(in crate::tui::app_brain::receiver) fn continue_recovery_pre_spawn_cleanup(
             receiver.store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup));
             return;
         }
-        if cleanup.controller.shutdown().is_err() {
+        if let Err(error) = cleanup.controller.shutdown() {
+            super::super::diag::note_edge(
+                &cleanup.claimed.claim.job().id().to_string(),
+                "pre-spawn-cleanup",
+                "shutdown-failed",
+            );
+            let _ = error;
             cleanup.defer_once = true;
             receiver.store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup));
             return;
@@ -68,6 +74,11 @@ pub(in crate::tui::app_brain::receiver) fn continue_recovery_pre_spawn_cleanup(
                 services.acknowledge_receiver_recovery_cleanup(effect, now),
                 Ok(true)
             ) {
+                super::super::diag::note_edge(
+                    &cleanup.claimed.claim.job().id().to_string(),
+                    "pre-spawn-cleanup",
+                    "ack-deferred",
+                );
                 cleanup.defer_once = true;
                 receiver.store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup));
             }
@@ -77,6 +88,11 @@ pub(in crate::tui::app_brain::receiver) fn continue_recovery_pre_spawn_cleanup(
             if let Some(attribution) = cleanup.attribution.as_ref()
                 && services.release_receiver_session(attribution).is_err()
             {
+                super::super::diag::note_edge(
+                    &cleanup.claimed.claim.job().id().to_string(),
+                    "pre-spawn-cleanup",
+                    "release-deferred",
+                );
                 cleanup.defer_once = true;
                 receiver.store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup));
                 return;
