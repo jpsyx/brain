@@ -56,7 +56,10 @@ pub(crate) enum Routing {
     /// `outgoing` was switched away from and its services stopped; `then`
     /// starts on the first poll that shows it no longer syncs the tree, so
     /// two engines never sync it at once.
-    Draining { outgoing: Outgoing, then: SyncMode },
+    Draining {
+        outgoing: Outgoing,
+        then: SyncMode,
+    },
 }
 
 /// One step of a change of routing, in the order `plan` gives.
@@ -111,11 +114,17 @@ pub(crate) fn plan(
             (Routing::Steady(to), start(to, startup))
         }
         Routing::Steady(SyncMode::Legacy) => (
-            Routing::Draining { outgoing: Outgoing::Legacy, then: to },
+            Routing::Draining {
+                outgoing: Outgoing::Legacy,
+                then: to,
+            },
             vec![Change::StopLegacy, Change::ReleaseReceiverWait],
         ),
         Routing::Steady(SyncMode::Engine) => (
-            Routing::Draining { outgoing: Outgoing::Engine, then: to },
+            Routing::Draining {
+                outgoing: Outgoing::Engine,
+                then: to,
+            },
             vec![Change::StopEngine, Change::AskRunnerToStop],
         ),
     }
@@ -144,15 +153,28 @@ mod tests {
 
     #[test]
     fn the_mode_comes_from_the_sync_block() {
-        assert_eq!(SyncMode::of(&block(true, Some(2), "fixture")), SyncMode::Engine);
-        assert_eq!(SyncMode::of(&block(true, Some(1), "fixture")), SyncMode::Legacy);
-        assert_eq!(SyncMode::of(&block(true, None, "fixture")), SyncMode::Legacy);
+        assert_eq!(
+            SyncMode::of(&block(true, Some(2), "fixture")),
+            SyncMode::Engine
+        );
+        assert_eq!(
+            SyncMode::of(&block(true, Some(1), "fixture")),
+            SyncMode::Legacy
+        );
+        assert_eq!(
+            SyncMode::of(&block(true, None, "fixture")),
+            SyncMode::Legacy
+        );
         assert_eq!(
             SyncMode::of(&block(false, Some(2), "fixture")),
             SyncMode::Off,
             "a switched-off protocol 2 block binds nothing"
         );
-        assert_eq!(SyncMode::of(&block(true, Some(2), " ")), SyncMode::Off, "no bucket");
+        assert_eq!(
+            SyncMode::of(&block(true, Some(2), " ")),
+            SyncMode::Off,
+            "no bucket"
+        );
         assert_eq!(SyncMode::of(&SyncConfig::default()), SyncMode::Off);
     }
 
@@ -160,12 +182,28 @@ mod tests {
     fn plan_off_starts_the_mode_it_is_given() {
         for startup in [true, false] {
             assert_eq!(
-                plan(Routing::Steady(SyncMode::Off), SyncMode::Engine, false, startup),
-                (Routing::Steady(SyncMode::Engine), vec![Change::StartEngine { startup }])
+                plan(
+                    Routing::Steady(SyncMode::Off),
+                    SyncMode::Engine,
+                    false,
+                    startup
+                ),
+                (
+                    Routing::Steady(SyncMode::Engine),
+                    vec![Change::StartEngine { startup }]
+                )
             );
             assert_eq!(
-                plan(Routing::Steady(SyncMode::Off), SyncMode::Legacy, false, startup),
-                (Routing::Steady(SyncMode::Legacy), vec![Change::StartLegacy { startup }])
+                plan(
+                    Routing::Steady(SyncMode::Off),
+                    SyncMode::Legacy,
+                    false,
+                    startup
+                ),
+                (
+                    Routing::Steady(SyncMode::Legacy),
+                    vec![Change::StartLegacy { startup }]
+                )
             );
         }
     }
@@ -186,7 +224,10 @@ mod tests {
             assert_eq!(
                 plan(Routing::Steady(SyncMode::Legacy), to, false, false),
                 (
-                    Routing::Draining { outgoing: Outgoing::Legacy, then: to },
+                    Routing::Draining {
+                        outgoing: Outgoing::Legacy,
+                        then: to
+                    },
                     vec![Change::StopLegacy, Change::ReleaseReceiverWait]
                 ),
                 "{to:?}"
@@ -201,7 +242,10 @@ mod tests {
                 assert_eq!(
                     plan(Routing::Steady(SyncMode::Engine), to, alive, false),
                     (
-                        Routing::Draining { outgoing: Outgoing::Engine, then: to },
+                        Routing::Draining {
+                            outgoing: Outgoing::Engine,
+                            then: to
+                        },
                         vec![Change::StopEngine, Change::AskRunnerToStop]
                     ),
                     "{to:?}"
@@ -214,7 +258,10 @@ mod tests {
     fn plan_a_drain_waits_while_the_outgoing_engine_lives_and_takes_the_latest_target() {
         for outgoing in [Outgoing::Engine, Outgoing::Legacy] {
             for to in [SyncMode::Off, SyncMode::Legacy, SyncMode::Engine] {
-                let draining = Routing::Draining { outgoing, then: SyncMode::Off };
+                let draining = Routing::Draining {
+                    outgoing,
+                    then: SyncMode::Off,
+                };
                 assert_eq!(
                     plan(draining, to, true, false),
                     (Routing::Draining { outgoing, then: to }, Vec::new()),
@@ -227,7 +274,10 @@ mod tests {
     #[test]
     fn plan_a_drain_starts_its_target_once_the_outgoing_engine_is_gone() {
         for outgoing in [Outgoing::Engine, Outgoing::Legacy] {
-            let draining = Routing::Draining { outgoing, then: SyncMode::Off };
+            let draining = Routing::Draining {
+                outgoing,
+                then: SyncMode::Off,
+            };
             assert_eq!(
                 plan(draining, SyncMode::Off, false, false),
                 (Routing::Steady(SyncMode::Off), Vec::new())
@@ -252,7 +302,13 @@ mod tests {
 
     #[test]
     fn each_drain_says_what_it_waits_for() {
-        assert_eq!(Outgoing::Engine.notice(), "waiting for the new engine's runner to stop");
-        assert_eq!(Outgoing::Legacy.notice(), "waiting for the legacy sync to finish");
+        assert_eq!(
+            Outgoing::Engine.notice(),
+            "waiting for the new engine's runner to stop"
+        );
+        assert_eq!(
+            Outgoing::Legacy.notice(),
+            "waiting for the legacy sync to finish"
+        );
     }
 }

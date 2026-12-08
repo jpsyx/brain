@@ -142,7 +142,8 @@ fn no_saved_copy(name: &str, state: &Path) -> String {
 /// the one the Mac that built the store keeps.
 fn unreadable_minimum(facts: &Facts<'_>) -> String {
     let name = facts.name;
-    let lead = format!("{name}: the remote workspace manifest has no readable minimum Brain version");
+    let lead =
+        format!("{name}: the remote workspace manifest has no readable minimum Brain version");
     let copy = match (facts.saved, facts.saved_kept) {
         (None, _) => {
             return format!(

@@ -21,9 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use brain_sync::client::{self, RequestArgs, RequestKind};
 use brain_sync::remote::daemon::{RcloneDaemon, find_rclone};
-use brain_sync::runner::{
-    self as engine_runner, RunOptions, RunnerLock, owner, try_lock_with_log,
-};
+use brain_sync::runner::{self as engine_runner, RunOptions, RunnerLock, owner, try_lock_with_log};
 use brain_sync::{Engine, EngineConfig, RelPath, SkipRules, SystemClock};
 
 use super::migrate::{self, report::Reporter};
@@ -125,10 +123,7 @@ fn serve(workspace: &WorkspaceContext, sync: &SyncConfig, lock: RunnerLock) -> R
 /// Takes the election lock. When a runner holds it and has marked itself
 /// exiting, waits up to 5 s for it to leave; when a live runner holds it,
 /// returns `None`.
-fn acquire(
-    state_dir: &Path,
-    sink: &brain_sync::log::LogSink,
-) -> Result<Option<RunnerLock>> {
+fn acquire(state_dir: &Path, sink: &brain_sync::log::LogSink) -> Result<Option<RunnerLock>> {
     let deadline = Instant::now() + EXIT_WAIT;
     loop {
         if let Some(lock) = try_lock_with_log(state_dir, env!("CARGO_PKG_VERSION"), sink)? {
@@ -270,10 +265,7 @@ impl Drop for ActiveLog {
     fn drop(&mut self) {
         crate::logging::set_on_session_change(None);
         crate::logging::index::remove_active_pointer(&self.path);
-        log(format!(
-            "sync runner: removed {}",
-            self.path.display()
-        ));
+        log(format!("sync runner: removed {}", self.path.display()));
     }
 }
 
@@ -306,19 +298,21 @@ fn write_pointer(
 fn spawn_retention_loop() {
     let spawned = thread::Builder::new()
         .name("brain-sync-log-retention".to_owned())
-        .spawn(|| loop {
-            let protected = crate::logging::session_files()
-                .into_iter()
-                .map(|file| file.path)
-                .collect();
-            crate::logging::retention::spawn_background_cleanup_if_due(
-                crate::logging::default_logs_dir(),
-                None,
-                protected,
-            );
-            thread::sleep(Duration::from_secs(
-                crate::logging::retention::CLEANUP_INTERVAL_SECS,
-            ));
+        .spawn(|| {
+            loop {
+                let protected = crate::logging::session_files()
+                    .into_iter()
+                    .map(|file| file.path)
+                    .collect();
+                crate::logging::retention::spawn_background_cleanup_if_due(
+                    crate::logging::default_logs_dir(),
+                    None,
+                    protected,
+                );
+                thread::sleep(Duration::from_secs(
+                    crate::logging::retention::CLEANUP_INTERVAL_SECS,
+                ));
+            }
         });
     if let Err(error) = spawned {
         log(format!(

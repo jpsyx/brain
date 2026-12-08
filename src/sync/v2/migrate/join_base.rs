@@ -86,7 +86,10 @@ mod tests {
             .expect("staged")
             .expect("a base");
 
-        assert_eq!(fs::read(dir.join("tasks/tasks.csv")).expect("tasks"), b"base\n");
+        assert_eq!(
+            fs::read(dir.join("tasks/tasks.csv")).expect("tasks"),
+            b"base\n"
+        );
         assert_eq!(fs::read(dir.join(TASK_SCHEMA)).expect("the schema"), b"{}");
         assert!(!dir.join("tasks/habits.csv").exists(), "no habits baseline");
         assert_eq!(staged(state.path()), Some(dir));

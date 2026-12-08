@@ -51,7 +51,12 @@ fn joiner(remote: &MemoryRemote, base: Option<&Path>) -> Replica {
 fn texts(pairs: &[(&str, &str, &str)]) -> BTreeMap<(String, String), String> {
     pairs
         .iter()
-        .map(|(row, field, value)| (((*row).to_owned(), (*field).to_owned()), (*value).to_owned()))
+        .map(|(row, field, value)| {
+            (
+                ((*row).to_owned(), (*field).to_owned()),
+                (*value).to_owned(),
+            )
+        })
         .collect()
 }
 

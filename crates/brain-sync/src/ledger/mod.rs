@@ -168,14 +168,11 @@ impl Ledger {
     ) -> anyhow::Result<T> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         self.conn.pragma_update(None, "fullfsync", true)?;
-        let result = self
-            .write()
-            .map_err(anyhow::Error::from)
-            .and_then(|tx| {
-                let value = work(&tx)?;
-                tx.commit()?;
-                Ok(value)
-            });
+        let result = self.write().map_err(anyhow::Error::from).and_then(|tx| {
+            let value = work(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        });
         let restored = self
             .conn
             .pragma_update(None, "fullfsync", false)

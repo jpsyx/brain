@@ -141,12 +141,19 @@ pub(super) fn merge(
         }
         let mut seen: Vec<&Candidate> = held.iter().filter(|held| held.value == *was).collect();
         if value == Value::Deleted && matches!(target, Target::Row { .. }) {
-            for (field, was) in base.iter().filter(|(field, _)| table::in_row(field, &target)) {
+            for (field, was) in base
+                .iter()
+                .filter(|(field, _)| table::in_row(field, &target))
+            {
                 seen.extend(sight.held(field).iter().filter(|held| held.value == *was));
             }
         }
         out.push(Mutation {
-            at: clamp_at(sight.edit_ms, seen.iter().map(|seen| seen.at).max(), sight.now),
+            at: clamp_at(
+                sight.edit_ms,
+                seen.iter().map(|seen| seen.at).max(),
+                sight.now,
+            ),
             observed: seen.iter().map(|seen| seen.rev).collect(),
             target,
             value,
@@ -154,7 +161,8 @@ pub(super) fn merge(
             ext: BTreeMap::new(),
         });
     }
-    ctx.join.note(ctx.ledger, sight.doc, differing(&sides), &rows)?;
+    ctx.join
+        .note(ctx.ledger, sight.doc, differing(&sides), &rows)?;
     for (target, value) in adopt {
         ctx.ledger.adopt(&target, &value)?;
     }

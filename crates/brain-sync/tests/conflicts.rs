@@ -379,7 +379,10 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
         .engine
         .dismiss_seen(&current.target, &winner_only(&current))
         .expect_err("a closed conflict is refused");
-    assert!(format!("{gone:#}").contains("no longer in conflict"), "{gone:#}");
+    assert!(
+        format!("{gone:#}").contains("no longer in conflict"),
+        "{gone:#}"
+    );
 }
 
 /// What a reviewer who looked only at the winner saw.

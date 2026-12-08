@@ -45,12 +45,10 @@ pub fn run_1g_concurrent_and_memory(
 }
 
 fn upload_in_flight(mac: &Mac, min_bytes: u64) -> bool {
-    status(mac).transfers.iter().any(|transfer| {
-        transfer.upload
-            && transfer
-                .total
-                .is_some_and(|total| total >= min_bytes)
-    })
+    status(mac)
+        .transfers
+        .iter()
+        .any(|transfer| transfer.upload && transfer.total.is_some_and(|total| total >= min_bytes))
 }
 
 fn upload_has_headroom(mac: &Mac, min_bytes: u64) -> bool {
@@ -90,7 +88,8 @@ fn measure_never_blocks_during_200m(world: &World, mac: &Mac, mode: &str) -> (bo
     let ensure_200m = |seq: &mut u64| {
         if !upload_has_headroom(mac, UPLOAD_200M) {
             if upload_in_flight(mac, UPLOAD_200M) {
-                stop_runner(&mac.state, LIVENESS).expect("restart runner for fresh 200 MB headroom");
+                stop_runner(&mac.state, LIVENESS)
+                    .expect("restart runner for fresh 200 MB headroom");
             }
             *seq += 1;
             let rel = format!("large/200m-{mode}-{}.bin", *seq);
@@ -116,8 +115,8 @@ fn measure_never_blocks_during_200m(world: &World, mac: &Mac, mode: &str) -> (bo
         || stub.started_with(TRIAGE_PROMPT) > 0,
         || tui.screen(),
     );
-    let triage_ok = upload_in_flight(mac, UPLOAD_200M)
-        && !tui.screen().contains("waiting for workspace sync");
+    let triage_ok =
+        upload_in_flight(mac, UPLOAD_200M) && !tui.screen().contains("waiting for workspace sync");
     wait_until_or(
         "first TUI elects shared server before quit",
         || receiver::server_port(mac).is_some(),
@@ -168,7 +167,13 @@ fn measure_never_blocks_during_200m(world: &World, mac: &Mac, mode: &str) -> (bo
         wait_until_or(
             "receiver agent starts during 200 MB upload",
             || stub.started_with(&prompt) > 0,
-            || format!("response={response:?}\n{}\n{}", tui.screen(), tail_brain_log(mac)),
+            || {
+                format!(
+                    "response={response:?}\n{}\n{}",
+                    tui.screen(),
+                    tail_brain_log(mac)
+                )
+            },
         );
         let elapsed = t0.elapsed();
         assert!(

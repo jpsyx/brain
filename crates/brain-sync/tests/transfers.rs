@@ -248,11 +248,15 @@ fn a_rename_during_a_held_large_upload_does_not_hold_back_a_small_edit() {
     });
     let first = published(&remote, s);
     assert!(
-        first.iter().all(|(_, names)| !names.contains(&"big.bin".to_owned())),
+        first
+            .iter()
+            .all(|(_, names)| !names.contains(&"big.bin".to_owned())),
         "{first:?}"
     );
     assert!(
-        first.iter().any(|(_, names)| names == &paths(&["small.md"])),
+        first
+            .iter()
+            .any(|(_, names)| names == &paths(&["small.md"])),
         "{first:?}"
     );
     assert!(

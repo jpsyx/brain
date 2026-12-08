@@ -70,10 +70,7 @@ fn the_conflict_overlay_lists_and_resolves() {
     // Esc goes back to the list; d keeps the current version.
     assert_eq!(review.key(KeyCode::Esc), ReviewKey::Stay);
     let dismiss = review.key(KeyCode::Char('d'));
-    assert_eq!(
-        dismiss,
-        ReviewKey::Choose(Choice::dismiss(&note))
-    );
+    assert_eq!(dismiss, ReviewKey::Choose(Choice::dismiss(&note)));
     let (kind, args) = request(&dismiss);
     assert_eq!(kind, RequestKind::Dismiss);
     assert_eq!(args.target.as_ref(), Some(&note.target));
@@ -114,12 +111,21 @@ fn a_choice_waits_for_the_runner_and_a_refusal_keeps_the_conflict() {
         "{:?}",
         review.lines(&chrono::Utc)
     );
-    assert_eq!(review.key(KeyCode::Char('d')), ReviewKey::Stay, "one at a time");
-    let left = review.settle(Err("the current version of notes/a.md changed since it was reviewed".to_owned()));
+    assert_eq!(
+        review.key(KeyCode::Char('d')),
+        ReviewKey::Stay,
+        "one at a time"
+    );
+    let left = review.settle(Err(
+        "the current version of notes/a.md changed since it was reviewed".to_owned(),
+    ));
     assert_eq!(left, 2, "a refused choice keeps its conflict");
     assert_eq!(review.pending_request(), None);
     let notice = &review.lines(&chrono::Utc)[0].text;
-    assert!(notice.starts_with("✗ notes/a.md was not restored"), "{notice}");
+    assert!(
+        notice.starts_with("✗ notes/a.md was not restored"),
+        "{notice}"
+    );
     assert!(notice.contains("changed since it was reviewed"), "{notice}");
 
     // The fresh list keeps the selection on the same conflict.
@@ -133,7 +139,11 @@ fn a_choice_waits_for_the_runner_and_a_refusal_keeps_the_conflict() {
     };
     assert_eq!(choice.target(), &task.target);
     review.requested(RequestId(8), choice);
-    assert_eq!(review.settle(Ok(())), 1, "a served choice drops its conflict");
+    assert_eq!(
+        review.settle(Ok(())),
+        1,
+        "a served choice drops its conflict"
+    );
     assert!(
         review.lines(&chrono::Utc)[0]
             .text

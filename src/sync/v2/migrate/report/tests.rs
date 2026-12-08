@@ -204,7 +204,10 @@ fn a_join_report_is_made_from_the_engine_view() {
     assert_eq!(report.mode, "join");
     assert_eq!(report.finished_ms, Some(NOW));
     let joined = report.join.expect("a join");
-    assert_eq!((joined.adopted, joined.installed, joined.published), (3, 1, 2));
+    assert_eq!(
+        (joined.adopted, joined.installed, joined.published),
+        (3, 1, 2)
+    );
     assert_eq!(joined.differing["x.md"], "remote");
     assert_eq!(joined.local_rows, 4);
     let running = Report::of_join(&JoinProgress {

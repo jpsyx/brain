@@ -131,8 +131,13 @@ mod tests {
         let mut listings = Listings::default();
         let rel = |path: &str| RelPath::new(path).unwrap();
         let found = listings.alias(dir.path(), &rel("Projects/a.md")).unwrap();
-        assert_eq!((found.ours.as_str(), found.theirs.as_str()), ("Projects", "projects"));
-        let deeper = listings.alias(dir.path(), &rel("projects/Sub/a.md")).unwrap();
+        assert_eq!(
+            (found.ours.as_str(), found.theirs.as_str()),
+            ("Projects", "projects")
+        );
+        let deeper = listings
+            .alias(dir.path(), &rel("projects/Sub/a.md"))
+            .unwrap();
         assert_eq!(deeper.theirs, "projects/sub");
         assert_eq!(listings.alias(dir.path(), &rel("projects/sub/a.md")), None);
         listings.added(dir.path(), &rel("New/a.md"));

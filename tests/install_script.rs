@@ -265,9 +265,8 @@ fn help_and_invalid_arguments_leave_installation_untouched() {
         assert!(fixture.migration_log().is_empty());
         assert!(
             !fixture.home.join(".cache/brain/logs").exists()
-                || std::fs::read_dir(fixture.home.join(".cache/brain/logs")).is_ok_and(
-                    |mut entries| entries.next().is_none()
-                ),
+                || std::fs::read_dir(fixture.home.join(".cache/brain/logs"))
+                    .is_ok_and(|mut entries| entries.next().is_none()),
             "help and invalid invocations must not create installer logs"
         );
     }

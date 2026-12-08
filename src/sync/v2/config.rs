@@ -182,9 +182,7 @@ pub fn machine_identity(fallback: &Path) -> Result<String> {
             created_identity(fallback)
         }
         Err(message) => {
-            crate::logging::log(format!(
-                "sync v2 config: no machine identity: {message}"
-            ));
+            crate::logging::log(format!("sync v2 config: no machine identity: {message}"));
             Err(anyhow::anyhow!(message))
         }
     }

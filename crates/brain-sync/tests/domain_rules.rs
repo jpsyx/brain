@@ -50,13 +50,19 @@ fn a_domain_rule_edit_does_not_bring_back_a_row_deleted_elsewhere() {
 
     a.clock.set(T0 + 151);
     a.sync();
-    let code = fields(&a).get(&("q".to_owned(), "code".to_owned())).cloned();
+    let code = fields(&a)
+        .get(&("q".to_owned(), "code".to_owned()))
+        .cloned();
     assert_eq!(code.as_deref(), Some("T5"), "the domain rule ran");
     let edit = support::tables::candidates(&a, &field("q", "code"))
         .into_iter()
         .map(|candidate| candidate.at)
         .max();
-    assert_eq!(edit, Some(T0 + 101), "dated after what it observed, not now");
+    assert_eq!(
+        edit,
+        Some(T0 + 101),
+        "dated after what it observed, not now"
+    );
 
     b.clock.set(T0 + 150);
     b.write(TABLE, &without_q(), T0 + 150);

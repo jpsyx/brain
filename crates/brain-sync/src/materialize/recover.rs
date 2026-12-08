@@ -83,7 +83,8 @@ fn quarantine(ctx: &Ctx<'_>, file: &Path) -> anyhow::Result<()> {
 /// Finishes or undoes one row; true when it finished the install.
 fn recover_one(ctx: &mut Ctx<'_>, apply: &Apply) -> anyhow::Result<bool> {
     let staging = apply.install.parent();
-    if staging != Some(ctx.paths.install.as_path()) && staging != Some(ctx.paths.displaced.as_path())
+    if staging != Some(ctx.paths.install.as_path())
+        && staging != Some(ctx.paths.displaced.as_path())
     {
         bail!(
             "the journal names {}, outside the staging directory",
@@ -114,9 +115,18 @@ fn installed(ctx: &Ctx<'_>, apply: &Apply) -> anyhow::Result<(Value, Option<Entr
     let (value, mtime_ms) = ctx
         .ledger
         .mutation_file(&apply.path, apply.rev)?
-        .with_context(|| format!("the ledger has no revision {} for {}", apply.rev, apply.path))?;
+        .with_context(|| {
+            format!(
+                "the ledger has no revision {} for {}",
+                apply.rev, apply.path
+            )
+        })?;
     let Value::Blob { sha256, len } = value else {
-        bail!("revision {} does not write a file at {}", apply.rev, apply.path);
+        bail!(
+            "revision {} does not write a file at {}",
+            apply.rev,
+            apply.path
+        );
     };
     let entry = Entry {
         size: len,

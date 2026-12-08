@@ -80,11 +80,7 @@ pub(super) fn check(
         }
     };
     if let Some(alias) = names.alias(root, path) {
-        return problem(
-            path.as_str(),
-            PendingKind::Unsupported,
-            alias.detail(),
-        );
+        return problem(path.as_str(), PendingKind::Unsupported, alias.detail());
     }
     let entry = ctx.ledger.entry(path)?;
     Ok(match (present, entry) {

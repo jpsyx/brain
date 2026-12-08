@@ -134,7 +134,11 @@ pub fn last_attempt_id(state_dir: &Path) -> i64 {
 
 /// New completed attempts after `after_id` matching `phase`.
 #[must_use]
-pub fn done_attempts_after(state_dir: &Path, after_id: i64, phase: &str) -> Vec<(AttemptRow, AttemptDetail)> {
+pub fn done_attempts_after(
+    state_dir: &Path,
+    after_id: i64,
+    phase: &str,
+) -> Vec<(AttemptRow, AttemptDetail)> {
     client::attempts(state_dir)
         .expect("read attempts")
         .into_iter()
@@ -297,10 +301,7 @@ pub fn rcd_retry_summary(state_dir: &Path) -> (usize, usize) {
         .lines()
         .filter(|line| line.contains("503") || line.contains("service_unavailable"))
         .count();
-    let errors = text
-        .lines()
-        .filter(|line| line.contains("ERROR :"))
-        .count();
+    let errors = text.lines().filter(|line| line.contains("ERROR :")).count();
     (b2_503, errors)
 }
 
@@ -315,9 +316,7 @@ pub fn print_table(plain: &ModeReport, crypt: &ModeReport, rclone: &str) {
         "Batch download (`start_get_objects`): plain {} files, crypt {} files",
         plain.batch_download_files, crypt.batch_download_files
     );
-    eprintln!(
-        "\n| Operation | Budget | Plain B2 | Crypt B2 | Legacy |"
-    );
+    eprintln!("\n| Operation | Budget | Plain B2 | Crypt B2 | Legacy |");
     eprintln!("| --- | --- | ---: | ---: | --- |");
     eprintln!(
         "| No-change `brain sync`, runner warm | Under 1 s | {} ms | {} ms | 7.2 s |",
@@ -405,10 +404,16 @@ pub fn assert_budgets(plain: &ModeReport, crypt: &ModeReport) {
     for report in [plain, crypt] {
         let m = report.mode;
         if report.warm_sync >= Duration::from_secs(1) {
-            misses.push(format!("{m}: warm sync {} ms >= 1000 ms", ms(report.warm_sync)));
+            misses.push(format!(
+                "{m}: warm sync {} ms >= 1000 ms",
+                ms(report.warm_sync)
+            ));
         }
         if report.cold_sync >= Duration::from_millis(2_500) {
-            misses.push(format!("{m}: cold sync {} ms >= 2500 ms", ms(report.cold_sync)));
+            misses.push(format!(
+                "{m}: cold sync {} ms >= 2500 ms",
+                ms(report.cold_sync)
+            ));
         }
         // Owner-accepted exception (2026-12-01): three sequential B2 puts cost
         // up to about 1 s each on slow storage pods, so the 1.5 s design budget
@@ -441,7 +446,9 @@ pub fn assert_budgets(plain: &ModeReport, crypt: &ModeReport) {
             misses.push(format!("{m}: task command spawned an rclone process"));
         }
         if !report.agent_and_triage_during_200m {
-            misses.push(format!("{m}: agent/triage did not complete during 200 MB upload"));
+            misses.push(format!(
+                "{m}: agent/triage did not complete during 200 MB upload"
+            ));
         }
         if report.receiver_during_200m >= Duration::from_secs(3) {
             misses.push(format!(

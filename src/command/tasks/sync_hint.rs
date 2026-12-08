@@ -116,14 +116,11 @@ mod tests {
     fn a_failed_command_still_hints() {
         let hinted = RefCell::new(0);
 
-        let result: Result<()> = after_command_with(
-            &v2(),
-            Err(anyhow::anyhow!("partly removed")),
-            |_, _| {
+        let result: Result<()> =
+            after_command_with(&v2(), Err(anyhow::anyhow!("partly removed")), |_, _| {
                 *hinted.borrow_mut() += 1;
                 Ok(RequestId(1))
-            },
-        );
+            });
 
         assert!(result.is_err());
         assert_eq!(hinted.into_inner(), 1, "a failing command may have written");

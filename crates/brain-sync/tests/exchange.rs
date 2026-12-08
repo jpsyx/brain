@@ -249,7 +249,8 @@ fn a_deletion_moves_the_file_aside_and_removes_it_after_commit() {
 fn a_crash_before_the_swap_leaves_the_target_untouched() {
     let remote = MemoryRemote::new();
     let (_a, mut b) = incoming_edit(&remote);
-    b.engine.set_test_hooks(crash_at(CrashPoint::AfterApplyJournal));
+    b.engine
+        .set_test_hooks(crash_at(CrashPoint::AfterApplyJournal));
     assert_crashed(b.try_sync(), CrashPoint::AfterApplyJournal);
     assert_eq!(b.read("a.md").as_deref(), Some("old\n"));
     assert_eq!(journal(&b), 1);
@@ -274,7 +275,11 @@ fn a_crash_after_the_swap_finishes_on_reopen() {
     b.reopen(Box::new(remote));
     assert_eq!(journal(&b), 0);
     assert!(staged(&b, "install").is_empty());
-    assert_eq!(b.sync().captured, 0, "the installed file is not a local edit");
+    assert_eq!(
+        b.sync().captured,
+        0,
+        "the installed file is not a local edit"
+    );
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
     assert_eq!(candidates(&b, "a.md"), 1);
     assert!(rows(&b).is_empty(), "{:?}", rows(&b));
@@ -285,7 +290,8 @@ fn a_crash_after_the_swap_finishes_on_reopen() {
 fn a_crash_after_commit_removes_the_displaced_file() {
     let remote = MemoryRemote::new();
     let (_a, mut b) = incoming_edit(&remote);
-    b.engine.set_test_hooks(crash_at(CrashPoint::AfterApplyCommit));
+    b.engine
+        .set_test_hooks(crash_at(CrashPoint::AfterApplyCommit));
     assert_crashed(b.try_sync(), CrashPoint::AfterApplyCommit);
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
     assert_eq!(journal(&b), 0);

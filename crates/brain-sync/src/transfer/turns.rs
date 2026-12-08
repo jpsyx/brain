@@ -99,9 +99,13 @@ mod tests {
         transfers.leave(Slot::Listing, "genesis");
         assert!(transfers.turn(Slot::Listing, "catch-up", 1_000));
         let job = transfers
-            .start(&remote, Slot::Listing, "catch-up".to_owned(), None, |remote| {
-                remote.start_list_names("logs/s")
-            })
+            .start(
+                &remote,
+                Slot::Listing,
+                "catch-up".to_owned(),
+                None,
+                |remote| remote.start_list_names("logs/s"),
+            )
             .expect("start")
             .expect("a free slot");
         assert!(
@@ -141,9 +145,13 @@ mod tests {
         let mut transfers = Transfers::new(1024);
         transfers.set_unpaced(true);
         let job = transfers
-            .start(&remote, Slot::Listing, "catch-up".to_owned(), None, |remote| {
-                remote.start_list_names("logs/s")
-            })
+            .start(
+                &remote,
+                Slot::Listing,
+                "catch-up".to_owned(),
+                None,
+                |remote| remote.start_list_names("logs/s"),
+            )
             .expect("start")
             .expect("a free slot");
         remote.fail_polls("list:", 1, RemoteError::Other("garbled".to_owned()));

@@ -41,7 +41,6 @@ impl ClipboardBackend {
             Self::Osc52TmuxClipboard => "OSC 52 (tmux clipboard)",
         }
     }
-
 }
 
 /// What a successful copy used.
@@ -106,16 +105,14 @@ pub fn select_clipboard_backend(
     env: &ClipboardEnv,
     caps: Option<&TmuxClipboardCaps>,
 ) -> Result<ClipboardBackend, String> {
-    let is_ssh =
-        non_empty(env.ssh_connection.as_ref()) || non_empty(env.ssh_tty.as_ref());
+    let is_ssh = non_empty(env.ssh_connection.as_ref()) || non_empty(env.ssh_tty.as_ref());
     let in_tmux = non_empty(env.tmux.as_ref());
     if is_ssh || in_tmux {
         if env.term.as_deref() == Some("dumb") {
             return Err("TERM=dumb does not support OSC 52 clipboard".to_owned());
         }
         if in_tmux {
-            let allow =
-                caps.and_then(|caps| normalized(caps.allow_passthrough.as_ref()));
+            let allow = caps.and_then(|caps| normalized(caps.allow_passthrough.as_ref()));
             let set = caps.and_then(|caps| normalized(caps.set_clipboard.as_ref()));
             if matches!(allow.as_deref(), Some("on" | "all")) {
                 return Ok(ClipboardBackend::Osc52TmuxPassthrough);
@@ -240,15 +237,15 @@ fn check_osc52_size(bytes: &[u8]) -> Result<()> {
 fn write_osc52(backend: ClipboardBackend, bytes: &[u8]) -> Result<()> {
     let sequence = match backend {
         ClipboardBackend::Osc52TmuxPassthrough
-        | ClipboardBackend::Osc52TmuxPassthroughUnverified => {
-            encode_osc52_tmux_passthrough(bytes)
-        }
+        | ClipboardBackend::Osc52TmuxPassthroughUnverified => encode_osc52_tmux_passthrough(bytes),
         _ => encode_osc52_direct(bytes),
     };
     let mut tty = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/tty")
-        .map_err(|_| anyhow!("No controlling terminal (/dev/tty) available for OSC 52 clipboard"))?;
+        .map_err(|_| {
+            anyhow!("No controlling terminal (/dev/tty) available for OSC 52 clipboard")
+        })?;
     tty.write_all(&sequence)?;
     tty.flush()?;
     Ok(())

@@ -21,16 +21,13 @@ impl Lease {
     ///
     /// When the ledger cannot be opened or the heartbeat cannot start.
     pub fn hold(workspace: &WorkspaceContext) -> Result<Self> {
-        let lease = hold_open_with_log(
-            &super::client::state_dir(workspace),
-            &super::log_sink(),
-        )
-        .inspect_err(|error| {
-            crate::logging::log(format!(
-                "sync v2 frontend: holding the runner of {} open failed: {error:#}",
-                workspace.name().as_str()
-            ));
-        })?;
+        let lease = hold_open_with_log(&super::client::state_dir(workspace), &super::log_sink())
+            .inspect_err(|error| {
+                crate::logging::log(format!(
+                    "sync v2 frontend: holding the runner of {} open failed: {error:#}",
+                    workspace.name().as_str()
+                ));
+            })?;
         crate::logging::log(format!(
             "sync v2 frontend: holding the runner of {} open",
             workspace.name().as_str()

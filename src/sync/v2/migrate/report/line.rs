@@ -73,7 +73,11 @@ fn join_line(report: &Report, joined: &Joined, now_ms: i64, theme: Theme) -> Str
         );
     }
     if joined.local_rows > 0 {
-        let _ = write!(found, ", {} only here", count(joined.local_rows, "task row"));
+        let _ = write!(
+            found,
+            ", {} only here",
+            count(joined.local_rows, "task row")
+        );
     }
     let text = report.finished_ms.map_or_else(
         || {

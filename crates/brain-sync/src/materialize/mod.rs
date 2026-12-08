@@ -188,7 +188,8 @@ impl Materializer {
         self.install(ctx, &mut pass)?;
         self.docs.pump(ctx, &mut pass.done)?;
         self.fetch.start(ctx)?;
-        self.queue.harvested(&[], |digest| self.fetch.carries(digest));
+        self.queue
+            .harvested(&[], |digest| self.fetch.carries(digest));
         Ok(pass.done)
     }
 

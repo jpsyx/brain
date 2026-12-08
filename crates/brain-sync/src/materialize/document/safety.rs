@@ -74,13 +74,9 @@ pub(super) fn observed(ctx: &Ctx<'_>, doc: &RelPath) -> Option<Unsafe> {
             return problem(doc.to_string(), PendingKind::Unreadable, detail);
         }
     }
-    Listings::default().alias(root, doc).and_then(|alias| {
-        problem(
-            doc.to_string(),
-            PendingKind::Unsupported,
-            alias.detail(),
-        )
-    })
+    Listings::default()
+        .alias(root, doc)
+        .and_then(|alias| problem(doc.to_string(), PendingKind::Unsupported, alias.detail()))
 }
 
 /// `a/b/c` gives `a/b`, then `a`.

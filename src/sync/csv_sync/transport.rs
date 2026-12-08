@@ -74,8 +74,8 @@ pub(crate) fn sync_csvs(
             ));
             return false;
         };
-        if let Err(error) = std::fs::create_dir_all(parent)
-            .and_then(|()| std::fs::write(&destination, text))
+        if let Err(error) =
+            std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&destination, text))
         {
             crate::logging::log(format!(
                 "csv sync: upload staging {} failed: {error}",

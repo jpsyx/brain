@@ -273,7 +273,10 @@ impl Transfers {
                 Poll::Done
             }
             Ok(JobState::Failed(text)) => {
-                crate::log::log_line(&sink, &format!("brain-sync transfer: {label} failed: {text}"));
+                crate::log::log_line(
+                    &sink,
+                    &format!("brain-sync transfer: {label} failed: {text}"),
+                );
                 self.running.remove(&slot);
                 Poll::Failed(anyhow::anyhow!("the transfer of {label} failed: {text}"))
             }

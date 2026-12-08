@@ -1,4 +1,3 @@
-
 //! Unit tests for the logging facade: lifecycle records, hook files,
 //! argv redaction, and the file-backed writer.
 

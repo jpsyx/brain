@@ -318,9 +318,7 @@ fn sync_one_with_mode(
 fn write_all(path: &Path, text: &str) {
     let written = path.parent().map_or_else(
         || std::fs::write(path, text),
-        |directory| {
-            std::fs::create_dir_all(directory).and_then(|()| std::fs::write(path, text))
-        },
+        |directory| std::fs::create_dir_all(directory).and_then(|()| std::fs::write(path, text)),
     );
     if let Err(error) = written {
         crate::logging::log(format!(

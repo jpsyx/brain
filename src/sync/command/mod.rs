@@ -46,23 +46,21 @@ pub fn hostname() -> String {
     let from_env = std::env::var("HOSTNAME")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let found = from_env.or_else(|| {
-        match std::process::Command::new("hostname").output() {
-            Ok(output) => match String::from_utf8(output.stdout) {
-                Ok(text) => Some(text),
-                Err(error) => {
-                    crate::logging::log(format!(
-                        "sync: the hostname command's output is not UTF-8: {error}; using \"host\""
-                    ));
-                    None
-                }
-            },
+    let found = from_env.or_else(|| match std::process::Command::new("hostname").output() {
+        Ok(output) => match String::from_utf8(output.stdout) {
+            Ok(text) => Some(text),
             Err(error) => {
                 crate::logging::log(format!(
-                    "sync: running hostname failed: {error}; using \"host\" for conflict copies"
+                    "sync: the hostname command's output is not UTF-8: {error}; using \"host\""
                 ));
                 None
             }
+        },
+        Err(error) => {
+            crate::logging::log(format!(
+                "sync: running hostname failed: {error}; using \"host\" for conflict copies"
+            ));
+            None
         }
     });
     found

@@ -233,17 +233,36 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
     let (a, b) = (&macs[0], &macs[1]);
     assert_success(&sync(&world, a, &[]), "a takes b's edit");
     let seen = conflicts(&world, a)[0].clone();
-    let winner = seen["winner"]["revision"].as_str().expect("a winner").to_owned();
-    let loser = seen["losers"][0]["revision"].as_str().expect("a loser").to_owned();
-    let reviewed = brain_sync::client::conflicts(&a.state).expect("the conflicts").conflicts[0].clone();
+    let winner = seen["winner"]["revision"]
+        .as_str()
+        .expect("a winner")
+        .to_owned();
+    let loser = seen["losers"][0]["revision"]
+        .as_str()
+        .expect("a loser")
+        .to_owned();
+    let reviewed = brain_sync::client::conflicts(&a.state)
+        .expect("the conflicts")
+        .conflicts[0]
+        .clone();
 
     write(b, NOTE, b"from b again\n");
     assert_success(&sync(&world, b, &[]), "b edits again");
     assert_success(&sync(&world, a, &[]), "a takes the new edit");
-    assert_ne!(conflicts(&world, a)[0]["winner"]["revision"], winner.as_str());
+    assert_ne!(
+        conflicts(&world, a)[0]["winner"]["revision"],
+        winner.as_str()
+    );
 
     for args in [
-        vec!["restore", NOTE, "--revision", &loser, "--winner", &winner[..12]],
+        vec![
+            "restore",
+            NOTE,
+            "--revision",
+            &loser,
+            "--winner",
+            &winner[..12],
+        ],
         vec!["conflicts", "--dismiss", NOTE, "--winner", &winner],
     ] {
         let output = sync(&world, a, &args);

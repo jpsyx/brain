@@ -116,9 +116,7 @@ fn term_dumb_over_ssh_or_tmux_fails() {
     let mut tmux_env = local("linux");
     tmux_env.tmux = Some("/tmp/tmux,1,0".to_owned());
     tmux_env.term = Some("dumb".to_owned());
-    assert!(
-        select_clipboard_backend(&tmux_env, Some(&caps(Some("on"), None))).is_err()
-    );
+    assert!(select_clipboard_backend(&tmux_env, Some(&caps(Some("on"), None))).is_err());
 }
 
 #[test]

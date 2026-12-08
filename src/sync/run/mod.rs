@@ -237,9 +237,7 @@ pub fn run_rclone(
             let line = match line {
                 Ok(line) => line,
                 Err(error) => {
-                    crate::logging::log(format!(
-                        "sync run: reading rclone stderr failed: {error}"
-                    ));
+                    crate::logging::log(format!("sync run: reading rclone stderr failed: {error}"));
                     break;
                 }
             };
@@ -279,10 +277,7 @@ pub fn run_rclone(
                     .into_iter()
                     .rev()
                     .collect();
-                crate::logging::log(format!(
-                    "rclone failure stderr tail: {}",
-                    tail.join(" | ")
-                ));
+                crate::logging::log(format!("rclone failure stderr tail: {}", tail.join(" | ")));
             }
             status.success()
         }

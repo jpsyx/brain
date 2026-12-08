@@ -107,9 +107,15 @@ fn config_has_access_mode(root: &Path) -> bool {
 fn portable_files_wait_for_first_contact_and_a_join_takes_the_remotes() {
     let Some(world) = World::new() else { return };
     let a = world.mac("a");
-    assert_success(&world.brain(&a, &["-w", WORKSPACE, "sync"]), "a's first sync");
+    assert_success(
+        &world.brain(&a, &["-w", WORKSPACE, "sync"]),
+        "a's first sync",
+    );
     assert_success(&world.brain(&a, &["-w", WORKSPACE, "sync"]), "a publishes");
-    assert!(config_has_access_mode(&a.root), "a fresh Mac gets its access mode");
+    assert!(
+        config_has_access_mode(&a.root),
+        "a fresh Mac gets its access mode"
+    );
     assert!(a.root.join("AGENTS.md").is_file(), "and its instructions");
     let mut config: serde_json::Value = serde_json::from_slice(
         &std::fs::read(a.root.join(".config/config.json")).expect("a's config"),
@@ -121,7 +127,10 @@ fn portable_files_wait_for_first_contact_and_a_join_takes_the_remotes() {
         ".config/config.json",
         &serde_json::to_vec_pretty(&config).expect("JSON"),
     );
-    assert_success(&world.brain(&a, &["-w", WORKSPACE, "sync"]), "a publishes its config");
+    assert_success(
+        &world.brain(&a, &["-w", WORKSPACE, "sync"]),
+        "a publishes its config",
+    );
 
     let b = world.mac("b");
     std::fs::remove_dir_all(b.root.join("tasks")).expect("an empty root on b");
@@ -136,8 +145,14 @@ fn portable_files_wait_for_first_contact_and_a_join_takes_the_remotes() {
 
     assert_success(&output, "the first command on b");
     assert_eq!(status(&b).last_check_ms, None, "b reached the remote early");
-    assert!(!config_has_access_mode(&b.root), "b wrote its access mode before contact");
-    assert!(!b.root.join("AGENTS.md").exists(), "b wrote AGENTS.md before contact");
+    assert!(
+        !config_has_access_mode(&b.root),
+        "b wrote its access mode before contact"
+    );
+    assert!(
+        !b.root.join("AGENTS.md").exists(),
+        "b wrote AGENTS.md before contact"
+    );
 
     world.wait_until("b's join is done", || {
         super::legacy::join_done(&b) && status(&b).phase == Phase::Idle
@@ -158,7 +173,10 @@ fn portable_files_wait_for_first_contact_and_a_join_takes_the_remotes() {
         );
     }
     let config = std::fs::read_to_string(b.root.join(".config/config.json")).expect("b's config");
-    assert!(config.contains("\"agenda_dir\": \"agenda\""), "a's setting is kept: {config}");
+    assert!(
+        config.contains("\"agenda_dir\": \"agenda\""),
+        "a's setting is kept: {config}"
+    );
     let joined = super::legacy::migration(&b)
         .and_then(|report| report.join)
         .expect("a join report");
