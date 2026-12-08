@@ -148,7 +148,7 @@ fn active_sync_refuses_before_remote_work() {
         )
         .is_err()
     );
-    assert!(backend.events.is_empty());
+    assert_eq!(backend.events.len(), 0);
 }
 
 /// Plan unit M5.6: a share of a workspace on protocol 2 takes no sync lock,

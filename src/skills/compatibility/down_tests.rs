@@ -22,7 +22,7 @@ fn legacy_only_down_keeps_sources_unchanged_for_both_supported_targets() {
         ProjectionDirection::Legacy101,
     ] {
         let projected = project_extensions(&input, target).unwrap();
-        assert!(projected.legacy_source_patches.is_empty());
+        assert_eq!(projected.legacy_source_patches.len(), 0);
         assert_eq!(projected.by_skill["todo"].hooks["todo:anchors"], "ANCHOR");
         assert_eq!(
             projected.by_skill["second-brain"].hooks["second-brain:company-context"],
@@ -227,11 +227,12 @@ fn reupgrade_deduplicates_exact_projections_and_preserves_later_edits_as_conflic
     );
     let up = project_extensions(&input, ProjectionDirection::Current).unwrap();
     assert_eq!(up.by_skill["agenda"].hooks.len(), 1);
-    assert!(
+    assert_eq!(
         project_extensions(&input, ProjectionDirection::Legacy105)
             .unwrap()
             .legacy_source_patches
-            .is_empty()
+            .len(),
+        0
     );
     input.insert(
         "todo.md".to_owned(),

@@ -103,11 +103,12 @@ fn setup_serializes_identical_after_images_across_rollback_ownership() {
         crate::env::get(&fixture.context, "resend_sending_api_key").as_deref(),
         Some("re_secret")
     );
-    assert!(
+    assert_eq!(
         UsersStore::load(&fixture.context.workspace)
             .expect("users after serialized setup")
             .users
-            .is_empty()
+            .len(),
+        0
     );
 }
 

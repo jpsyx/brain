@@ -122,5 +122,5 @@ fn invalid_control_destination_rolls_back_conversation_and_reply_intent() {
     let following_job = db.receiver_job(following.job_id()).unwrap().unwrap();
     assert_eq!(command_job.state(), ReceiverJobState::Claimed);
     assert_eq!(following_job.conversation_id(), command_job.conversation_id());
-    assert!(response_kinds(&db).is_empty());
+    assert_eq!(response_kinds(&db).len(), 0);
 }

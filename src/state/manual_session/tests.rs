@@ -365,7 +365,7 @@ fn attaching_requires_the_exact_native_row_to_be_claimed_by_the_manual_identity(
     db.register_scoped_fresh("atlas-native", "other-id", 42, &scope)
         .unwrap();
     assert!(db.attach_manual_session(&atlas, &scope).is_err());
-    assert!(db.manual_sessions(&scope).unwrap().is_empty());
+    assert_eq!(db.manual_sessions(&scope).unwrap().len(), 0);
 
     db.release("other-id").unwrap();
     assert!(db.claim("atlas-native", "atlas-id", 84, &scope).unwrap());

@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(spawned.get("task_name").unwrap(), "Workout");
         assert_eq!(spawned.get("status").unwrap(), "not_started");
         assert_eq!(spawned.get("due_date").unwrap(), &expected_next);
-        assert!(spawned.get("completed_date").unwrap().is_empty());
+        assert_eq!(spawned.get("completed_date").unwrap().len(), 0);
         assert_ne!(spawned.get("task_id").unwrap(), "H7");
         assert_ne!(
             spawned.get("task_uuid").unwrap(),

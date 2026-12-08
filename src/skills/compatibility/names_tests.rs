@@ -36,7 +36,7 @@ fn logical_access_appends_only_the_selected_legacy_successors() {
             "brain-sync"
         ]
     );
-    assert!(super::expand_legacy_names(&[]).is_empty());
+    assert_eq!(super::expand_legacy_names(&[]).len(), 0);
 }
 
 #[test]

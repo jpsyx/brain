@@ -403,8 +403,8 @@ mod tests {
 
     #[test]
     fn a_body_that_names_no_destination_yields_no_candidate() {
-        assert!(destinations(Channel::Sms, b"Body=hi").is_empty());
-        assert!(destinations(Channel::Email, b"not json").is_empty());
+        assert_eq!(destinations(Channel::Sms, b"Body=hi").len(), 0);
+        assert_eq!(destinations(Channel::Email, b"not json").len(), 0);
         assert_eq!(
             destinations(
                 Channel::Email,

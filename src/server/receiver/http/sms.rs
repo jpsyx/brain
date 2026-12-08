@@ -173,8 +173,11 @@ mod tests {
 
     #[test]
     fn a_form_without_a_destination_routes_nowhere() {
-        assert!(super::destinations(b"Body=hello&From=%2B12125550100").is_empty());
-        assert!(super::destinations(b"not a form").is_empty());
+        assert_eq!(
+            super::destinations(b"Body=hello&From=%2B12125550100").len(),
+            0
+        );
+        assert_eq!(super::destinations(b"not a form").len(), 0);
     }
 
     #[test]

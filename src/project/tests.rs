@@ -48,7 +48,7 @@ fn a_new_project_gets_the_full_metadata_record() {
     assert_eq!(metadata.priority, "p1");
     assert_eq!(metadata.due, "2026-09-15");
     assert_eq!(metadata.directory, "projects/work__apply-to-conference");
-    assert!(metadata.tasks.is_empty());
+    assert_eq!(metadata.tasks.len(), 0);
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn a_project_with_no_open_tasks_has_not_died_quietly() {
     let report = show(dir.path(), "work__apply-to-conference", today()).expect("show");
 
     // Finished is not abandoned.
-    assert!(report.open_tasks.is_empty());
+    assert_eq!(report.open_tasks.len(), 0);
     assert!(!report.died_quietly);
 }
 
@@ -329,5 +329,5 @@ fn another_projects_tasks_are_not_counted() {
 
     let report = show(dir.path(), "work__apply-to-conference", today()).expect("show");
 
-    assert!(report.open_tasks.is_empty());
+    assert_eq!(report.open_tasks.len(), 0);
 }

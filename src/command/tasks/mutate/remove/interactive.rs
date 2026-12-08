@@ -157,7 +157,7 @@ mod tests {
         let mut reader = Cursor::new("2\n");
         let mut output = Vec::new();
         assert!(!choose_from(&plan, &args, &mut options, &mut reader, &mut output).unwrap());
-        assert!(output.is_empty());
+        assert_eq!(output.len(), 0);
         assert_eq!(reader.position(), 0);
         let parsed = crate::tasks::cli::Cli::try_parse_from(["tasks", "remove", "T1"]).unwrap();
         let Some(crate::tasks::cli::Command::Remove(args)) = parsed.command else {

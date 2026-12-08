@@ -320,7 +320,7 @@ mod tests {
         // The no-op default: a run that declared no required outputs parses to
         // an empty list, so the tab closes as soon as the signal lands.
         let sig = parse_signal(r#"{"token":"t"}"#).unwrap();
-        assert!(sig.require.is_empty());
+        assert_eq!(sig.require.len(), 0);
     }
 
     #[test]
