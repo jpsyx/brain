@@ -96,7 +96,7 @@ fn ordinary_patch_upgrade_failure_blocks_dispatch_and_preserves_old_stamp() {
         let before = snapshot(&f, "alpha", &alpha);
         let output = f.run(&["config", "set", "enable_triage_habits=false", "-w", "alpha"]);
         assert!(!output.status.success(), "{fault}: dispatch must not run");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout.len(), 0);
         assert!(String::from_utf8_lossy(&output.stderr).contains("compatibility refresh failed"));
         assert_eq!(fs::read_to_string(stamp(&f)).unwrap(), PREVIOUS);
         assert_eq!(fs::read_to_string(path).unwrap(), "foreign content");
@@ -120,7 +120,7 @@ fn ordinary_earlier_traversal_failure_skips_refresh_and_stamp() {
     fs::write(stamp(&f), "0.70.0").unwrap();
     let output = f.run(&["workspace", "list"]);
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
     assert!(!todo(&root).exists());
     assert_eq!(fs::read_to_string(stamp(&f)).unwrap(), "0.70.0");
 }

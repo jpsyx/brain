@@ -41,7 +41,7 @@ fn legacy_response_email_without_an_allowlist_match_stays_unresolved() {
     .unwrap();
 
     assert!(proposal.user.response_email.is_none());
-    assert!(proposal.user.emails.is_empty());
+    assert_eq!(proposal.user.emails.len(), 0);
     assert_eq!(
         proposal.unresolved_emails,
         ["relative@example.com", "response@example.com"]

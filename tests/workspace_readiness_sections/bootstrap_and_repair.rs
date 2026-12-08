@@ -129,13 +129,14 @@ fn first_create_is_registry_only_and_the_next_headless_command_names_the_exact_r
 
     let registry_path = config_home.path().join("brain/env.json");
     let registry = RegistryStore::load_from(&registry_path).unwrap();
-    assert!(
+    assert_eq!(
         registry
             .select(None)
             .unwrap()
             .record()
             .local_user_id
-            .is_empty()
+            .len(),
+        0
     );
     assert!(WorkspaceManifest::path(&root).is_file());
 

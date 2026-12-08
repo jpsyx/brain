@@ -130,7 +130,7 @@ fn setup_earlier_migration_failure_does_not_execute_preparation_or_stamp() {
     let before = fs::read(f.registry_path()).unwrap();
     let output = repair(&f);
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
     assert!(!root.join(".config/workspace.json").exists());
     assert_eq!(fs::read(f.registry_path()).unwrap(), before);
     assert_eq!(recorded(&f), "0.70.0");
@@ -151,7 +151,7 @@ fn setup_committed_then_foreign_refresh_failure_is_partial_and_never_stamped() {
         stamp(&f, version);
         let output = repair(&f);
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout.len(), 0);
         assert!(String::from_utf8_lossy(&output.stderr).contains("setup committed"));
         assert!(root.join(".config/workspace.json").is_file());
         assert_eq!(

@@ -157,8 +157,8 @@ fn failed_rotation_rolls_back_and_can_be_retried() {
         read_manual_native_id(&db, "claude", "inst-1"),
         Some("source".to_owned())
     );
-    assert!(failed.stdout.is_empty());
-    assert!(failed.stderr.is_empty());
+    assert_eq!(failed.stdout.len(), 0);
+    assert_eq!(failed.stderr.len(), 0);
 
     connection
         .execute("DROP TRIGGER abort_source_release", [])

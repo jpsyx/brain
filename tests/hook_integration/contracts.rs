@@ -61,8 +61,8 @@ fn a_fork_cannot_displace_a_manual_mapping_for_any_frontend() {
         let output = run_scoped_hook(&db, agent_kind, "pablo", "instance", &fork_input("forked"));
 
         assert!(output.status.success());
-        assert!(output.stdout.is_empty());
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout.len(), 0);
+        assert_eq!(output.stderr.len(), 0);
         assert!(read_session(&db, "forked").is_none());
         assert_eq!(read_session(&db, "pending").unwrap().1, Some(4242));
         assert_eq!(

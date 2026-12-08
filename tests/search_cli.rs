@@ -88,7 +88,7 @@ fn no_terms_off_a_terminal_is_the_usage_error() {
     let output = fixture.run(&["search", "-w", "scratch"]);
 
     assert_failure_contains(&output, &["brain search <terms...>"]);
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
 }
 
 #[test]

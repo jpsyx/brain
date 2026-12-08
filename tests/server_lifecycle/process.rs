@@ -129,7 +129,7 @@ fn connect_or_elect_continues_after_an_older_server_generation_exits() {
         stream
             .read_to_end(&mut request)
             .expect("legacy control request bytes");
-        assert!(!request.is_empty());
+        assert_ne!(request.len(), 0);
         writeln!(
             stream,
             "{{\"result\":\"snapshot\",\"generation\":\"{legacy_generation}\",\"live_leases\":1}}"

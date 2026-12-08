@@ -51,7 +51,7 @@ fn cli_opens_the_actual_file_as_text_and_copies_diagnostic_content() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
     assert_eq!(
         std::fs::read_to_string(home.join("opened")).unwrap(),
         format!("-t\n{}\n", log.display())
@@ -67,7 +67,7 @@ fn cli_opens_the_actual_file_as_text_and_copies_diagnostic_content() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
     let copied = std::fs::read_to_string(home.join("clipboard")).unwrap();
     assert!(copied.contains("context before failure\nreceive_pending [receive]: full error"));
     assert!(copied.contains(&log.display().to_string()));
@@ -79,7 +79,7 @@ fn cli_opens_the_actual_file_as_text_and_copies_diagnostic_content() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("Could not export"), "{error}");
     assert!(!error.contains("✓"));

@@ -372,7 +372,7 @@ fn registry_only_bootstrap_never_requires_registry_selection_or_readiness() {
     )
     .unwrap();
     assert!(matches!(context, BootstrapContext::RegistryOnly(_)));
-    assert!(output.is_empty());
+    assert_eq!(output.len(), 0);
     assert!(!f.registry_path().exists());
 }
 

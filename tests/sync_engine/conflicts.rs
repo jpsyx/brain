@@ -126,8 +126,8 @@ fn restore_makes_the_loser_current_on_both_macs() {
     assert_eq!(read(b, NOTE), "from a\n");
     assert_success(&sync(&world, a, &[]), "a syncs");
     assert_eq!(read(a, NOTE), "from a\n");
-    assert!(conflicts(&world, a).is_empty());
-    assert!(conflicts(&world, b).is_empty());
+    assert_eq!(conflicts(&world, a).len(), 0);
+    assert_eq!(conflicts(&world, b).len(), 0);
 }
 
 #[test]
@@ -139,11 +139,11 @@ fn dismiss_clears_the_conflict_on_both_macs() {
     let output = sync(&world, b, &["conflicts", "--dismiss", NOTE]);
 
     assert_success(&output, "brain sync conflicts --dismiss");
-    assert!(conflicts(&world, b).is_empty());
+    assert_eq!(conflicts(&world, b).len(), 0);
     assert_eq!(read(b, NOTE), "from b\n");
     assert_success(&sync(&world, a, &[]), "a syncs");
     assert_eq!(read(a, NOTE), "from b\n");
-    assert!(conflicts(&world, a).is_empty());
+    assert_eq!(conflicts(&world, a).len(), 0);
 }
 
 #[test]

@@ -209,7 +209,7 @@ fn no_input_string_reaches_the_output() {
         Some(format!("{MARK}b\n").as_bytes()),
     );
     let lines = tally.lines("differing");
-    assert!(!lines.is_empty());
+    assert_ne!(lines.len(), 0);
     for line in &lines {
         assert!(!line.contains(MARK), "{line}");
     }

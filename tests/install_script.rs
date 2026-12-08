@@ -262,7 +262,7 @@ fn help_and_invalid_arguments_leave_installation_untouched() {
         };
         assert!(String::from_utf8_lossy(usage).contains("Usage:"));
         assert_eq!(std::fs::read_dir(&fixture.bin).unwrap().count(), 0);
-        assert!(fixture.migration_log().is_empty());
+        assert_eq!(fixture.migration_log().len(), 0);
         assert!(
             !fixture.home.join(".cache/brain/logs").exists()
                 || std::fs::read_dir(fixture.home.join(".cache/brain/logs"))
@@ -299,5 +299,5 @@ fn stage_permission_failure_cleans_private_stage_before_exit() {
     assert_eq!(output.status.code(), Some(73));
     assert_eq!(std::fs::read_dir(&fixture.bin).unwrap().count(), 1);
     assert_eq!(std::fs::read(fixture.bin.join("brain")).unwrap(), before);
-    assert!(fixture.migration_log().is_empty());
+    assert_eq!(fixture.migration_log().len(), 0);
 }

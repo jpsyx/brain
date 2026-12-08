@@ -87,7 +87,7 @@ fn dependency_guard_ignores_explicit_and_test_only_imports() {
             use super::*;
         }
     "#;
-    assert!(dependency_violations(ordinary, allowed).is_empty());
+    assert_eq!(dependency_violations(ordinary, allowed).len(), 0);
 }
 
 fn assert_fixture_violations(path: &Path, fixtures: &[&str], expected: DependencyViolation) {

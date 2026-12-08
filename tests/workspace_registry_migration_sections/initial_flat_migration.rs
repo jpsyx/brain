@@ -64,7 +64,7 @@ fn flat_bytes_are_backed_up_exactly_and_machine_keys_are_siloed_losslessly() {
     assert_eq!(manifest.workspace_id(), selected.record().workspace_id);
     assert_eq!(outcome.registry.workspaces.len(), 1);
     assert!(selected.record().aliases.is_empty());
-    assert!(selected.record().local_user_id.is_empty());
+    assert_eq!(selected.record().local_user_id.len(), 0);
     assert!(selected.record().receiver_enabled);
     assert_eq!(selected.record().env["claude_cmd"], "claude --legacy");
     assert_eq!(selected.record().env["codex_cmd"], "codex --legacy");
@@ -137,6 +137,6 @@ fn no_prior_files_creates_the_default_brain_registry_without_a_backup() {
     assert!(outcome.created_registry);
     assert!(outcome.portable_setup_required);
     assert_eq!(outcome.backup_path, None);
-    assert!(backup_files(&config_dir).is_empty());
+    assert_eq!(backup_files(&config_dir).len(), 0);
     assert!(!config_dir.parent().unwrap().join("brain-root").exists());
 }

@@ -18,7 +18,7 @@ fn logs_ls_alias_and_open_subcommand_match_the_legacy_forms() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
     assert_eq!(
         std::fs::read_to_string(rig.home.join("opened")).unwrap(),
         format!("-t\n{}\n", file.display())

@@ -186,8 +186,9 @@ fn ordinary_startup_removes_global_hooks_and_installs_every_workspace_frontend()
         configured_commands(&fixture.home.join(".claude/settings.json"), "Stop"),
         vec!["python3 /opt/user/claude_stop_hook.py"]
     );
-    assert!(
-        configured_commands(&fixture.home.join(".codex/hooks.json"), "SessionStart").is_empty()
+    assert_eq!(
+        configured_commands(&fixture.home.join(".codex/hooks.json"), "SessionStart").len(),
+        0
     );
     assert_eq!(
         configured_commands(&fixture.home.join(".codex/hooks.json"), "Stop"),

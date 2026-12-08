@@ -250,7 +250,7 @@ fn machine_skill_symlink_paths_and_entries_are_unavailable_without_traversal() {
     )
     .expect("linked root machine environment");
     let root_plan = capability_plan(&root_config, &root_machine).expect("linked root plan");
-    assert!(root_plan.skills.available_names().is_empty());
+    assert_eq!(root_plan.skills.available_names().len(), 0);
     assert!(
         root_plan
             .skills
@@ -274,7 +274,7 @@ fn machine_skill_symlink_paths_and_entries_are_unavailable_without_traversal() {
     .expect("cyclic machine environment");
     let cycle_plan = capability_plan(&cycle_config, &cycle_machine).expect("cyclic plan");
 
-    assert!(cycle_plan.skills.available_names().is_empty());
+    assert_eq!(cycle_plan.skills.available_names().len(), 0);
     assert!(
         cycle_plan
             .skills
@@ -315,7 +315,7 @@ fn machine_skill_parent_symlink_cannot_be_retargeted_into_an_available_source() 
 
     let plan = capability_plan(&config, &machine).expect("capability plan");
 
-    assert!(plan.skills.available_names().is_empty());
+    assert_eq!(plan.skills.available_names().len(), 0);
     assert!(
         plan.skills
             .unavailable_reason("machine-only")

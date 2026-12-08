@@ -39,7 +39,7 @@ fn valid_schema_v2_registry_is_a_byte_for_byte_no_op() {
     assert_eq!(fs::read(&env_path).expect("unchanged bytes"), original);
     assert!(!outcome.created_registry);
     assert_eq!(outcome.backup_path, None);
-    assert!(backup_files(&config_dir).is_empty());
+    assert_eq!(backup_files(&config_dir).len(), 0);
 }
 
 #[test]

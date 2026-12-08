@@ -140,8 +140,8 @@ fn r1_a_later_note_edit_survives_its_own_earlier_upload() {
     sync(&world, &a, &[]);
     sync(&world, &b, &[]);
     assert_eq!(read(&b, NOTE), "second\n");
-    assert!(conflicts(&world, &a).is_empty());
-    assert!(conflicts(&world, &b).is_empty());
+    assert_eq!(conflicts(&world, &a).len(), 0);
+    assert_eq!(conflicts(&world, &b).len(), 0);
     assert_converged(&world, &a, &b);
 }
 
@@ -161,7 +161,7 @@ fn r2_a_repeated_same_day_task_edit_survives() {
     sync(&world, &a, &[]);
     sync(&world, &b, &[]);
     assert_eq!(task_field(&b, "T1", "priority"), "p3");
-    assert!(conflicts(&world, &b).is_empty());
+    assert_eq!(conflicts(&world, &b).len(), 0);
     assert_converged(&world, &a, &b);
 }
 
@@ -190,7 +190,7 @@ fn r3_two_macs_editing_different_task_fields_keep_both() {
     for mac in [&a, &b] {
         assert_eq!(task_field(mac, "T1", "priority"), "p1");
         assert_eq!(task_field(mac, "T1", "notes"), "Use rain water");
-        assert!(conflicts(&world, mac).is_empty());
+        assert_eq!(conflicts(&world, mac).len(), 0);
     }
     assert_converged(&world, &a, &b);
 }
@@ -267,7 +267,7 @@ fn control_sequential_macs_merge_different_fields() {
     for mac in [&a, &b] {
         assert_eq!(task_field(mac, "T1", "priority"), "p1");
         assert_eq!(task_field(mac, "T1", "notes"), "Use rain water");
-        assert!(conflicts(&world, mac).is_empty());
+        assert_eq!(conflicts(&world, mac).len(), 0);
     }
     assert_converged(&world, &a, &b);
 }
@@ -286,7 +286,7 @@ fn control_same_day_edits_with_full_syncs_between_survive() {
 
     for mac in [&a, &b] {
         assert_eq!(task_field(mac, "T1", "priority"), "p3");
-        assert!(conflicts(&world, mac).is_empty());
+        assert_eq!(conflicts(&world, mac).len(), 0);
     }
     assert_converged(&world, &a, &b);
 }

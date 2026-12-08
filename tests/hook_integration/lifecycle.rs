@@ -40,8 +40,8 @@ fn native_rotation_remains_compatible_without_the_manual_sessions_table() {
         );
 
         assert!(output.status.success());
-        assert!(output.stdout.is_empty());
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout.len(), 0);
+        assert_eq!(output.stderr.len(), 0);
         assert_eq!(read_session(&db, "pending").unwrap().1, None);
         assert_eq!(read_session(&db, "rotated").unwrap().1, Some(4242));
     }
@@ -76,8 +76,8 @@ fn manual_rotation_preserves_peer_sessions_and_metadata_for_every_frontend() {
                 &start_input("rotated"),
             );
             assert!(output.status.success());
-            assert!(output.stdout.is_empty());
-            assert!(output.stderr.is_empty());
+            assert_eq!(output.stdout.len(), 0);
+            assert_eq!(output.stderr.len(), 0);
         }
 
         assert_eq!(read_session(&db, "pending").unwrap().1, None);

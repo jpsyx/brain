@@ -174,7 +174,7 @@ fn split_coordinator_without_protected_finalization_refuses_before_live_changes(
         "unprotected modern downgrade was accepted"
     );
     assert_eq!(fs::read(f.bin.join("brain-custom")).unwrap(), before);
-    assert!(f.entries().is_empty());
+    assert_eq!(f.entries().len(), 0);
     assert!(String::from_utf8_lossy(&output.stderr).contains("current installer"));
 }
 #[test]
