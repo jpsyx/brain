@@ -48,7 +48,7 @@ fn attachment_staging_starts_and_the_tick_returns_without_launch_or_focus_mutati
     app.tick_receiver();
 
     assert_eq!(worker.starts(), 1);
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert!(
         db.receiver_job(accepted.job_id())
             .expect("load receiver job")
@@ -157,7 +157,7 @@ fn completed_staging_uses_fresh_time_and_discards_an_expired_claim() {
 
     app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert!(
         !local_path.exists(),
         "discarded staged files must be cleaned"
@@ -255,7 +255,7 @@ fn disabling_pending_staging_cancels_and_app_shutdown_stops_the_worker() {
     app.tick_receiver();
 
     assert_eq!(worker.cancellations(), 1);
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert!(
         db.receiver_job(accepted.job_id())
             .expect("load receiver job")
@@ -312,7 +312,7 @@ fn a_later_fifo_job_cannot_overtake_pending_attachment_staging() {
     app.tick_receiver();
 
     assert_eq!(worker.starts(), 1);
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(
         db.receiver_job(accepted_first.job_id())
             .expect("load first job")
@@ -392,7 +392,7 @@ fn a_late_prior_generation_result_cannot_attach_to_the_restarted_stage() {
 
     app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert!(!stale_path.exists());
     assert!(current_path.exists());
 

@@ -41,7 +41,7 @@ fn disabled_pending_new_finishes_its_boundary_without_claiming_following_work() 
     assert_ne!(following_job.conversation_id(), command.conversation_id());
     assert_eq!(following_job.state(), ReceiverJobState::Queued);
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
 
     app.tick_receiver();
     assert_eq!(

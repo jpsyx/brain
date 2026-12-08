@@ -137,7 +137,7 @@ fn selecting_closeable_rows_closes_manual_and_skill_sessions() {
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     assert!(app.overlay.is_none());
-    assert!(app.brain.manual_session_rows().is_empty());
+    assert_eq!(app.brain.manual_session_rows().len(), 0);
     assert_eq!(manual.shutdowns(), 1);
     assert_eq!(app.brain.user_session_rows().len(), 1);
 
@@ -145,6 +145,6 @@ fn selecting_closeable_rows_closes_manual_and_skill_sessions() {
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     assert!(app.overlay.is_none());
-    assert!(app.brain.user_session_rows().is_empty());
+    assert_eq!(app.brain.user_session_rows().len(), 0);
     assert_eq!(skill.events(), vec![ControllerEvent::Shutdown]);
 }

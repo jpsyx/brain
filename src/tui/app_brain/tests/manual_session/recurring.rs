@@ -58,11 +58,12 @@ fn a_normally_exited_additional_session_removes_only_its_durable_mapping() {
         assert_eq!(atlas.shutdowns(), 1);
         assert_eq!(app.effective_brain_tab(), BrainTab::Main);
         assert!(app.brain.any_panel_visible());
-        assert!(
+        assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
 }
@@ -176,7 +177,7 @@ fn main_async_startup_failure_stays_visible_without_recurring_respawns() {
         app.tick_manual_sessions();
         app.tick_manual_sessions();
 
-        assert!(unwanted.launch_specs().is_empty());
+        assert_eq!(unwanted.launch_specs().len(), 0);
         assert_eq!(failed.shutdowns(), 1);
         assert!(app.brain.main_controller().is_none());
         assert!(app.brain.any_panel_visible());
@@ -231,7 +232,7 @@ fn a_failed_resume_replacement_keeps_its_mapping_without_retrying_every_tick() {
 
     app.tick_manual_sessions();
 
-    assert!(unwanted_retry.launch_specs().is_empty());
+    assert_eq!(unwanted_retry.launch_specs().len(), 0);
     assert_eq!(
         app.services
             .manual_sessions(&interactive_scope(&app))
@@ -275,7 +276,7 @@ fn entering_input_on_an_additional_manual_marks_only_that_session_active() {
             Some(crate::agent::CompletionStatus::Active)
         );
         assert!(!app.brain.turn_active());
-        assert!(main.inputs().is_empty());
-        assert!(!atlas.inputs().is_empty());
+        assert_eq!(main.inputs().len(), 0);
+        assert_ne!(atlas.inputs().len(), 0);
     }
 }

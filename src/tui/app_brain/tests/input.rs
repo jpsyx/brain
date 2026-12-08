@@ -55,7 +55,7 @@ fn ctrl_n_targets_the_active_main_or_skill_session_controller_including_session_
         main_recording.events(),
         vec![ControllerEvent::StartNewSession]
     );
-    assert!(triage_recording.events().is_empty());
+    assert_eq!(triage_recording.events().len(), 0);
 
     app.select_brain_tab(BrainTab::Session(session_tab));
     app.start_new_conversation();

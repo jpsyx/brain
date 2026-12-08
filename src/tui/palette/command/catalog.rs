@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn the_task_actions_modal_lists_only_task_commands() {
         let rows = task_action_rows(&shared());
-        assert!(!rows.is_empty());
+        assert_ne!(rows.len(), 0);
         assert!(rows.iter().all(|row| matches!(row.action, Task(_))));
     }
 

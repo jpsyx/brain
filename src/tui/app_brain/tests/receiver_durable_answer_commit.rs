@@ -29,12 +29,13 @@ fn crash_before_answer_commit_retains_agent_work_and_blocks_the_next_job() {
         delivery_count(&app, first.job_id()) == 0,
         "pre-commit crash created a delivery"
     );
-    assert!(
+    assert_eq!(
         db.receiver_conversation(first.conversation_id())
             .expect("load pre-commit conversation")
             .expect("durable conversation")
             .transcript_markdown()
-            .is_empty()
+            .len(),
+        0
     );
     assert!(artifact.exists());
     assert!(

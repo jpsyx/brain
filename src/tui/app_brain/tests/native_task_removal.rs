@@ -102,8 +102,8 @@ fn native_task_removal_invokes_native_service_without_a_brain_prompt() {
                 Request::Apply { .. }
             ]
         ));
-        assert!(recording.launch_specs().is_empty());
-        assert!(recording.inputs().is_empty());
+        assert_eq!(recording.launch_specs().len(), 0);
+        assert_eq!(recording.inputs().len(), 0);
         assert_eq!((app.shell.main_view(), app.shell.focus()), before);
     }
 }

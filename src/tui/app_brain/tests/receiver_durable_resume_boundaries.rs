@@ -168,7 +168,7 @@ fn unavailable_frontend_retries_before_resume_validation() {
 
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(*validations.lock().expect("validation count"), 0);
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(job.state(), ReceiverJobState::Retrying);
     assert_eq!(job.retry_count(), 1);
     assert_eq!(job.last_error(), Some("launch-planning"));
@@ -202,7 +202,7 @@ fn resume_validation_error_cannot_fall_back_fresh_after_claim_expiry() {
         job.retry_count(),
         job.last_error()
     );
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_claim_retained_without_retry(&db, &accepted);
 }
 
@@ -274,7 +274,7 @@ fn rejected_resume_claim_cannot_fall_back_fresh_after_claim_expiry() {
             .expect("fresh registration count"),
         0
     );
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_claim_retained_without_retry(&db, &accepted);
 }
 

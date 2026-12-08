@@ -40,7 +40,7 @@ fn choose_close_session(app: &mut App) {
 fn start_session(app: &mut App) {
     choose_search_command(app, "Start new brain session");
     assert!(app.overlay.is_none());
-    assert!(app.brain.user_session_rows().is_empty());
+    assert_eq!(app.brain.user_session_rows().len(), 0);
 }
 
 fn rendered(app: &mut App) -> String {
@@ -107,7 +107,7 @@ fn search_persistence_failure_survives_input_before_the_first_render() {
     press(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
 
     assert_search_failure(&mut app, "could not start", "Show brain logs");
-    assert!(recording.launch_specs().is_empty());
+    assert_eq!(recording.launch_specs().len(), 0);
     let rows: u32 = connection
         .query_row("SELECT count(*) FROM brain_sessions", [], |row| row.get(0))
         .unwrap();

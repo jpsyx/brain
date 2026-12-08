@@ -191,7 +191,7 @@ fn stable_palette_show_actions_survive_a_neighbor_closing() {
     assert_eq!(recording.events(), [ControllerEvent::Shutdown]);
     assert_eq!(app.effective_brain_tab(), BrainTab::Main);
     app.close_user_session(atlas);
-    assert!(app.brain.user_session_rows().is_empty());
+    assert_eq!(app.brain.user_session_rows().len(), 0);
 }
 
 #[test]

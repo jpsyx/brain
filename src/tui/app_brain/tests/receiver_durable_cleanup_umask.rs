@@ -130,7 +130,7 @@ fn restrictive_umask_normal_cleanup_remains_portable() {
         !response.exists(),
         "restrictive umask retained the response"
     );
-    assert!(quarantines_under(&parents).is_empty());
+    assert_eq!(quarantines_under(&parents).len(), 0);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn restrictive_umask_interrupted_creation_recovers_portably() {
         !response.exists(),
         "recovery retained the response artifact"
     );
-    assert!(quarantines_under(&parents).is_empty());
+    assert_eq!(quarantines_under(&parents).len(), 0);
 }
 
 #[test]
@@ -242,5 +242,5 @@ fn ordinary_umask_interrupted_creation_recovers_portably() {
         !response.exists(),
         "ordinary umask recovery retained the response artifact"
     );
-    assert!(quarantines_under(&parents).is_empty());
+    assert_eq!(quarantines_under(&parents).len(), 0);
 }

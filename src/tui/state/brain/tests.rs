@@ -263,7 +263,7 @@ fn skill_tab_id_exhaustion_is_fallible_and_does_not_mutate_state() {
         .expect_err("an exhausted identity space must reject the tab");
 
     assert_eq!(error.to_string(), "skill-session tab identity exhausted");
-    assert!(brain.skill_session_tab_ids().is_empty());
+    assert_eq!(brain.skill_session_tab_ids().len(), 0);
     assert_eq!(brain.next_session_tab_id(), u32::MAX);
     assert!(
         shutdown.load(Ordering::SeqCst),

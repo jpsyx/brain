@@ -206,7 +206,7 @@ mod tests {
                 ShutdownStage::RestoreTerminal,
             ]
         );
-        assert!(lifecycle.begin_shutdown().is_empty());
+        assert_eq!(lifecycle.begin_shutdown().len(), 0);
     }
 
     #[test]

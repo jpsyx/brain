@@ -24,7 +24,7 @@ fn a_legacy_startup_asks_the_runtime_for_the_legacy_services() {
         app.status.triage_gate_is_armed(),
         "the nudge waits for the startup pull"
     );
-    assert!(engine.kinds().is_empty());
+    assert_eq!(engine.kinds().len(), 0);
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn an_unconfigured_startup_starts_nothing() {
 
     assert!(!app.services.sync_engine_bound());
     assert_eq!(app.take_legacy_request(), None);
-    assert!(engine.kinds().is_empty());
+    assert_eq!(engine.kinds().len(), 0);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn off_to_legacy_mid_session_asks_for_the_legacy_services() {
 
     assert_eq!(app.take_legacy_request(), Some(LegacyRequest::Start));
     assert!(!app.services.sync_engine_bound());
-    assert!(engine.kinds().is_empty());
+    assert_eq!(engine.kinds().len(), 0);
 }
 
 #[test]

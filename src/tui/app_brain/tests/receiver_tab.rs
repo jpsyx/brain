@@ -178,7 +178,7 @@ fn receiver_controller_closes_independently_and_shell_shutdown_stops_the_rest() 
         )
         .expect("live receiver tab");
 
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
 
     assert!(main_recording.events().contains(&ControllerEvent::Shutdown));
     assert!(
@@ -305,7 +305,7 @@ fn receiver_input_does_not_mark_a_manual_session_active() {
             Some(crate::agent::CompletionStatus::Completed)
         );
         assert!(!app.brain.turn_active());
-        assert!(main.inputs().is_empty());
-        assert!(!recording.inputs().is_empty());
+        assert_eq!(main.inputs().len(), 0);
+        assert_ne!(recording.inputs().len(), 0);
     }
 }

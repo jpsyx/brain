@@ -163,7 +163,7 @@ fn legacy_to_engine_waits_for_the_legacy_sync() {
     poll(&mut app, &clock);
 
     assert_eq!(engine.holds(), 0, "no runner beside the legacy sync");
-    assert!(engine.kinds().is_empty());
+    assert_eq!(engine.kinds().len(), 0);
     assert_eq!(
         app.status.sync_status(),
         Some(format!("↻ {LEGACY_NOTICE}")).as_deref()

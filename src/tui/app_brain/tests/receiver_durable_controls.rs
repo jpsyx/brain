@@ -116,7 +116,7 @@ fn durable_new_rolls_only_its_conversation_then_launches_following_content_fresh
         .receiver_conversation(following_job.conversation_id())
         .unwrap()
         .expect("fresh conversation");
-    assert!(fresh.transcript_markdown().is_empty());
+    assert_eq!(fresh.transcript_markdown().len(), 0);
     assert!(fresh.binding().is_none());
     assert!(
         app.services

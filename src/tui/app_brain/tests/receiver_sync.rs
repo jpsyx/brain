@@ -181,7 +181,7 @@ fn durable_receiver_claim_stays_owned_while_workspace_freshness_is_pending() {
         "freshness must run before launch preparation"
     );
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert!(receiver_recording.launch_specs().is_empty());
+    assert_eq!(receiver_recording.launch_specs().len(), 0);
     assert_eq!(
         runtime.state.lock().unwrap().launches,
         [(
@@ -259,7 +259,7 @@ fn pending_freshness_claim_remains_managed_after_receiver_intent_is_disabled() {
         db.receiver_job(accepted.job_id()).unwrap().unwrap().state(),
         ReceiverJobState::Claimed
     );
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
 
     app.receiver.record_intent(true);
     app.tick_receiver();

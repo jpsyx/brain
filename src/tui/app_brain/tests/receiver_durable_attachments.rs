@@ -87,7 +87,7 @@ fn attachment_refresh_failure_retries_without_launch_or_private_error_persistenc
     app.tick_receiver();
     app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     let job = db
         .receiver_job(accepted.job_id())
         .expect("load receiver job")
@@ -146,7 +146,7 @@ fn durable_dispatch_retries_when_stager_returns_a_path_outside_the_receiver_inbo
     app.tick_receiver();
     app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     let job = db
         .receiver_job(accepted.job_id())
         .expect("load receiver job")
@@ -196,7 +196,7 @@ fn durable_dispatch_retries_when_a_download_exceeds_the_attachment_size_limit() 
     app.tick_receiver();
     app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     let job = db
         .receiver_job(accepted.job_id())
         .expect("load receiver job")
@@ -285,8 +285,8 @@ fn durable_dispatch_retries_without_staging_an_unbounded_attachment_batch() {
     app.tick_receiver();
     app.tick_receiver();
 
-    assert!(attachments.messages().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(attachments.messages().len(), 0);
+    assert_eq!(transport.launch_specs().len(), 0);
     let job = db
         .receiver_job(accepted.job_id())
         .expect("load receiver job")
@@ -430,8 +430,8 @@ fn receiver_freshness_finishes_before_attachment_refresh_and_background_launch()
 
     app.tick_receiver();
 
-    assert!(attachments.messages().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(attachments.messages().len(), 0);
+    assert_eq!(transport.launch_specs().len(), 0);
     assert!(
         db.receiver_job(accepted.job_id())
             .expect("load receiver job")
@@ -457,7 +457,7 @@ fn receiver_freshness_finishes_before_attachment_refresh_and_background_launch()
         messages.len() == 1 && inbound_job_proof(&messages[0]) == inbound_job_proof(&inbound),
         "attachment runtime did not retain the exact authenticated message"
     );
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
 
     app.tick_receiver();
 

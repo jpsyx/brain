@@ -85,7 +85,7 @@ fn empty_results_have_no_selection_and_enter_does_not_confirm() {
         palette.handle_key(key(KeyCode::Char(c)));
     }
 
-    assert!(palette.visible().is_empty());
+    assert_eq!(palette.visible().len(), 0);
     assert_eq!(palette.selected_action(), None);
     assert_eq!(
         palette.handle_key(key(KeyCode::Enter)),

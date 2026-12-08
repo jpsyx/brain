@@ -54,7 +54,7 @@ fn the_command_raises_an_input_modal_whose_hint_names_the_default_timestamp() {
             state.timestamp()
         )
     );
-    assert!(state.buffer().is_empty());
+    assert_eq!(state.buffer().len(), 0);
 }
 
 #[test]
