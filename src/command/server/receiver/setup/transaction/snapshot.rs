@@ -6,8 +6,8 @@ use std::{
 
 use anyhow::{Context as _, Result};
 
-use brain_sync::durable::SyncDurably as _;
 use crate::{command::server::receiver::hooks, workspace::CommandContext};
+use brain_sync::durable::SyncDurably as _;
 
 pub(super) struct SetupSnapshot {
     providers: serde_json::Map<String, serde_json::Value>,

@@ -5,8 +5,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result, ensure};
+use brain_sync::durable::SyncDurably as _;
 use regex::Regex;
 
 pub(crate) const DIRECTORIES: [&str; 4] = [

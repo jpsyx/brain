@@ -12,8 +12,8 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::identity::CsvKind;
-use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
+use brain_sync::durable::SyncDurably as _;
 
 mod columns;
 mod path;

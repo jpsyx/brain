@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use brain_sync::durable::SyncDurably as _;
 use crate::sync::counters::{COUNTERS, parse_counter, reconcile_counter_value};
 use crate::sync::csv_merge::{
     SchemaStatus, Table, merge, parse, remote_schema_status, schema_status, serialize,
     validate_for_merge,
 };
+use brain_sync::durable::SyncDurably as _;
 
 const CSVS: [(&str, &str); 2] = [
     ("tasks/tasks.csv", "tasks.csv"),

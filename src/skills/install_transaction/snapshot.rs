@@ -1,6 +1,6 @@
 //! Complete, non-following fingerprints and copies of transaction artifacts.
-use brain_sync::durable::SyncDurably as _;
 use anyhow::{Result, bail, ensure};
+use brain_sync::durable::SyncDurably as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{

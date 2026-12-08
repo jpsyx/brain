@@ -11,8 +11,8 @@ use super::{
     MachineRegistry, REGISTRY_SCHEMA_VERSION, RegistryError, RegistryOperation, RegistryStore,
     WorkspaceRecord,
 };
-use brain_sync::durable::SyncDurably as _;
 use crate::workspace::{WorkspaceId, WorkspaceName, context::normalize_root};
+use brain_sync::durable::SyncDurably as _;
 
 /// The result of checking or creating the machine workspace registry.
 #[derive(Debug, Clone, PartialEq, Eq)]

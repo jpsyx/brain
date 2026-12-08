@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
+use brain_sync::durable::SyncDurably as _;
 
 const INVENTORY: [(&str, bool); 9] = [
     (".config/config.json", false),
