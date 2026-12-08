@@ -3,6 +3,8 @@ struct AcknowledgedFallbackFixture {
     job_id: ReceiverJobId,
 }
 
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::manual_assert_eq)]
 fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
     let fixture = super::binding::completion_fixture_in(db, ReceiverJobState::Processing);
     fixture
@@ -75,7 +77,7 @@ fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
     );
     let reference = ReceiverProviderReference::parse("fallback-provider-reference")
         .expect("provider reference");
-    assert_eq!(
+    assert!(
         fixture
             .db
             .apply_receiver_delivery_result(
@@ -83,10 +85,10 @@ fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
                 2_500,
                 ReceiverProviderResultClass::Acknowledged(reference.clone()),
             )
-            .expect("acknowledge fallback notice"),
-        ReceiverDeliveryApplyOutcome::Applied
+            .expect("acknowledge fallback notice")
+            == ReceiverDeliveryApplyOutcome::Applied
     );
-    assert_eq!(
+    assert!(
         fixture
             .db
             .apply_receiver_delivery_result(
@@ -94,8 +96,8 @@ fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
                 2_501,
                 ReceiverProviderResultClass::Acknowledged(reference),
             )
-            .expect("ignore duplicate fallback acknowledgement"),
-        ReceiverDeliveryApplyOutcome::Stale
+            .expect("ignore duplicate fallback acknowledgement")
+            == ReceiverDeliveryApplyOutcome::Stale
     );
     AcknowledgedFallbackFixture {
         db: fixture.db,

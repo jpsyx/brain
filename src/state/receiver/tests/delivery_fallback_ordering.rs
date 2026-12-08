@@ -134,6 +134,8 @@ fn seed_unavailable_notice_source(db: Db) -> (Db, ReceiverJobId) {
     (db, accepted.job_id())
 }
 
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::manual_assert_eq)]
 fn acknowledge_planned_fallback(db: &Db, job_id: ReceiverJobId) {
     db.conn
         .execute(
@@ -180,14 +182,14 @@ fn acknowledge_planned_fallback(db: &Db, job_id: ReceiverJobId) {
     );
     let reference = ReceiverProviderReference::parse("fallback-provider-reference")
         .expect("provider reference");
-    assert_eq!(
+    assert!(
         db.apply_receiver_delivery_result(
             &fallback_claim,
             2_500,
             ReceiverProviderResultClass::Acknowledged(reference),
         )
-        .expect("acknowledge fallback notice"),
-        ReceiverDeliveryApplyOutcome::Applied
+        .expect("acknowledge fallback notice")
+            == ReceiverDeliveryApplyOutcome::Applied
     );
 }
 

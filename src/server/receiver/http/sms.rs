@@ -181,6 +181,8 @@ mod tests {
     }
 
     #[test]
+    // Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+    #[allow(clippy::manual_assert_eq)]
     fn formatted_authenticated_receiver_completes_with_the_canonical_frozen_sender() {
         let config = super::super::ProviderConfig {
             workspace_id: crate::workspace::WorkspaceId::new(),
@@ -228,7 +230,7 @@ mod tests {
         assert!(proof.envelope_sender_is_canonical);
         assert!(proof.transcript_advanced);
         assert!(proof.outbox_is_ready);
-        assert_eq!(proof.cleanup_count, 1);
+        assert!(proof.cleanup_count == 1);
         assert!(proof.job_is_answer_ready);
     }
 

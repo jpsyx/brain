@@ -6,6 +6,8 @@ use super::receiver_durable_support::publish_valid_completion;
 use crate::state::ReceiverJobState;
 
 #[test]
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::assert_is_empty)]
 fn crash_before_answer_commit_retains_agent_work_and_blocks_the_next_job() {
     let (_temporary, mut app, db, first, second, transport) = answer_fixture();
     let artifact = publish_valid_completion(&app, "answer before commit crash");
@@ -29,13 +31,12 @@ fn crash_before_answer_commit_retains_agent_work_and_blocks_the_next_job() {
         delivery_count(&app, first.job_id()) == 0,
         "pre-commit crash created a delivery"
     );
-    assert_eq!(
+    assert!(
         db.receiver_conversation(first.conversation_id())
             .expect("load pre-commit conversation")
             .expect("durable conversation")
             .transcript_markdown()
-            .len(),
-        0
+            .is_empty()
     );
     assert!(artifact.exists());
     assert!(

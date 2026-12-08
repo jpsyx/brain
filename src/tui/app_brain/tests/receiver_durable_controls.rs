@@ -32,6 +32,8 @@ fn accept_thread_job(
 }
 
 #[test]
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::assert_is_empty)]
 fn durable_new_rolls_only_its_conversation_then_launches_following_content_fresh() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
@@ -116,7 +118,7 @@ fn durable_new_rolls_only_its_conversation_then_launches_following_content_fresh
         .receiver_conversation(following_job.conversation_id())
         .unwrap()
         .expect("fresh conversation");
-    assert_eq!(fresh.transcript_markdown().len(), 0);
+    assert!(fresh.transcript_markdown().is_empty());
     assert!(fresh.binding().is_none());
     assert!(
         app.services
