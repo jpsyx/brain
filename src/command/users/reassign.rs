@@ -20,9 +20,7 @@ pub(super) fn unmapped_assignments(values: &[String], users: &Users) -> Vec<Stri
         if value.is_empty() || unmapped.iter().any(|seen| seen == value) {
             continue;
         }
-        let mapped = UserId::parse(value)
-            .ok()
-            .is_some_and(|id| users.user(&id).is_some());
+        let mapped = UserId::parse(value).is_ok_and(|id| users.user(&id).is_some());
         if !mapped {
             unmapped.push(value.to_owned());
         }

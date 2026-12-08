@@ -316,10 +316,8 @@ fn selected_registry_record_is_the_only_machine_capability_source() {
 }
 
 fn workspace_config_contains_secret(root: &std::path::Path) -> bool {
-    std::fs::read(root.join(".config/config.json"))
-        .ok()
-        .is_some_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
-            text.contains("family-secret") || text.contains("personal-secret")
-        })
+    std::fs::read(root.join(".config/config.json")).is_ok_and(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        text.contains("family-secret") || text.contains("personal-secret")
+    })
 }

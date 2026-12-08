@@ -49,11 +49,9 @@ impl ReceiverFallbackDestination {
         match provider {
             ReceiverProviderCapability::Twilio => {
                 let valid_sender = crate::users::normalize_phone(&sender)
-                    .ok()
-                    .is_some_and(|normalized| normalized == sender);
+                    .is_ok_and(|normalized| normalized == sender);
                 let valid_recipient = crate::users::normalize_phone(&recipient)
-                    .ok()
-                    .is_some_and(|normalized| normalized == recipient);
+                    .is_ok_and(|normalized| normalized == recipient);
                 if !valid_sender {
                     return Err(ReceiverDeliveryRenderError::InvalidOutboundSender);
                 }
