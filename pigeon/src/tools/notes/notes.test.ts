@@ -2,10 +2,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { BrainRunner } from "../brain/runBrain.ts";
-import { appendNote, resolveNote, searchNotes } from "./notes.ts";
+import type { BrainRunner } from "../../brain/runBrain/runBrain.ts";
+import { appendNote, getNotePathsFromPath, searchNotes } from "./notes.ts";
 
-function runnerReturning(stdout: string, code = 0) {
+function _runnerReturning(stdout: string, code = 0) {
   const calls: string[][] = [];
   const run: BrainRunner = async (args) => {
     calls.push([...args]);
@@ -16,7 +16,7 @@ function runnerReturning(stdout: string, code = 0) {
 
 describe("searchNotes", () => {
   it("searches with each word as a term and prints path, line, and text", async () => {
-    const { run, calls } = runnerReturning(
+    const { run, calls } = _runnerReturning(
       JSON.stringify({
         query: "oil change",
         total: 2,
@@ -27,7 +27,7 @@ describe("searchNotes", () => {
         ],
       }),
     );
-    const text = await searchNotes(run, { query: "  oil   change " });
+    const text = await searchNotes({ run, params: { query: "  oil   change " } });
     expect(calls).toEqual([["search", "--json", "--limit=20", "--", "oil", "change"]]);
     expect(text).toBe(
       "areas/home/car-maintenance.md:7: | 2026-09-14 | Oil change |\n" +
@@ -36,7 +36,7 @@ describe("searchNotes", () => {
   });
 
   it("says how to continue when there are more hits than shown", async () => {
-    const { run } = runnerReturning(
+    const { run } = _runnerReturning(
       JSON.stringify({
         query: "a",
         total: 40,
@@ -44,27 +44,27 @@ describe("searchNotes", () => {
         hits: [{ path: "areas/a.md", line: 1, text: "a", bucket: "areas" }],
       }),
     );
-    expect(await searchNotes(run, { query: "a", limit: 1 })).toBe(
+    expect(await searchNotes({ run, params: { query: "a", limit: 1 } })).toBe(
       "areas/a.md:1: a\n(Showing 1 of 40. Add a word to narrow it.)",
     );
   });
 
   it("suggests a different query when nothing matches", async () => {
-    const { run } = runnerReturning('{"query":"zzz","total":0,"truncated":false,"hits":[]}');
-    expect(await searchNotes(run, { query: "zzz" })).toBe(
+    const { run } = _runnerReturning('{"query":"zzz","total":0,"truncated":false,"hits":[]}');
+    expect(await searchNotes({ run, params: { query: "zzz" } })).toBe(
       'No note mentions "zzz". Try fewer or different words.',
     );
   });
 
   it("refuses an empty query before running brain", async () => {
-    const { run, calls } = runnerReturning("");
-    await expect(searchNotes(run, { query: "   " })).rejects.toThrow("one to three words");
+    const { run, calls } = _runnerReturning("");
+    await expect(searchNotes({ run, params: { query: "   " } })).rejects.toThrow("one to three words");
     expect(calls).toEqual([]);
   });
 
   it("throws brain's message when search fails", async () => {
-    const { run } = runnerReturning("unrecognized subcommand 'search'", 2);
-    await expect(searchNotes(run, { query: "x" })).rejects.toThrow("unrecognized subcommand");
+    const { run } = _runnerReturning("unrecognized subcommand 'search'", 2);
+    await expect(searchNotes({ run, params: { query: "x" } })).rejects.toThrow("unrecognized subcommand");
   });
 });
 
@@ -72,24 +72,24 @@ describe("searchNotes hardening", () => {
   const empty = '{"query":"a","total":0,"truncated":false,"hits":[]}';
 
   it("keeps flag-like words after the separator", async () => {
-    const { run, calls } = runnerReturning(empty);
-    await searchNotes(run, { query: "--json -x" });
+    const { run, calls } = _runnerReturning(empty);
+    await searchNotes({ run, params: { query: "--json -x" } });
     expect(calls).toEqual([["search", "--json", "--limit=20", "--", "--json", "-x"]]);
   });
 
   it("clamps the limit to a whole number between 1 and 50", async () => {
     const seen: string[] = [];
-    const { run, calls } = runnerReturning(empty);
+    const { run, calls } = _runnerReturning(empty);
     for (const limit of [2.9, 0, -3, 500, Number.NaN, Number.POSITIVE_INFINITY]) {
-      await searchNotes(run, { query: "a", limit });
+      await searchNotes({ run, params: { query: "a", limit } });
       seen.push(calls[calls.length - 1]![2]!);
     }
     expect(seen).toEqual(["--limit=2", "--limit=1", "--limit=1", "--limit=50", "--limit=20", "--limit=50"]);
   });
 
   it("names an unreadable reply instead of printing an empty message", async () => {
-    const { run } = runnerReturning("not json");
-    await expect(searchNotes(run, { query: "a" })).rejects.toThrow("could not be read");
+    const { run } = _runnerReturning("not json");
+    await expect(searchNotes({ run, params: { query: "a" } })).rejects.toThrow("could not be read");
   });
 });
 
@@ -275,16 +275,18 @@ describe("appendNote safety", () => {
     const path = join(root, "areas/ro.md");
     writeFileSync(path, "x\n");
     chmodSync(path, 0o444);
-    if (process.getuid?.() === 0) return;
+    if (process.getuid?.() === 0) {
+      return;
+    }
     await expect(appendNote({ root, path: "areas/ro.md", text: "y" })).rejects.toThrow(
       "no permission",
     );
   });
 });
 
-describe("resolveNote", () => {
+describe("getNotePathsFromPath", () => {
   it("returns the absolute and workspace-relative paths", () => {
-    expect(resolveNote({ root: "/w", path: "areas/a.md" })).toEqual({
+    expect(getNotePathsFromPath({ root: "/w", path: "areas/a.md" })).toEqual({
       absolute: "/w/areas/a.md",
       relative: "areas/a.md",
     });

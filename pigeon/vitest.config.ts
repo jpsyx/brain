@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
-/** Pigeon's tests live beside its source, extensions, scripts, and evals. */
+/** Pigeon's unit tests live beside their module; cross-tree tests live in
+ * `__tests__/`. */
 export default defineConfig({
   test: {
     environment: "node",
@@ -9,6 +10,7 @@ export default defineConfig({
       "scripts/**/*.test.ts",
       "extensions/**/*.test.ts",
       "evals/**/*.test.ts",
+      "__tests__/**/*.test.ts",
     ],
   },
 });

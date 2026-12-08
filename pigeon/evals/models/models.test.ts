@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildModelsFile, buildSettingsFile, parseModelRef } from "./models.ts";
+import { makeModelsFileFromEvalModel, makeSettingsFileFromEvalModel, parseModelRef } from "./models.ts";
 
 describe("parseModelRef", () => {
   it("splits provider and model, keeping colons in the model id", () => {
@@ -11,14 +11,18 @@ describe("parseModelRef", () => {
     expect(parseModelRef("openai/gpt")).toEqual({
       error: 'unknown provider "openai": use ollama/<model> or ollama-cloud/<model>',
     });
-    expect(parseModelRef("ollama/")).toHaveProperty("error");
-    expect(parseModelRef("inkling-2-mini")).toHaveProperty("error");
+    expect(parseModelRef("ollama/")).toEqual({
+      error: expect.stringContaining("ollama/<model>"),
+    });
+    expect(parseModelRef("inkling-2-mini")).toEqual({
+      error: expect.stringContaining("ollama/<model>"),
+    });
   });
 });
 
-describe("buildModelsFile", () => {
+describe("makeModelsFileFromEvalModel", () => {
   it("points a local model at the local Ollama endpoint with a placeholder key", () => {
-    expect(buildModelsFile({ provider: "ollama", id: "inkling-2-mini" })).toEqual({
+    expect(makeModelsFileFromEvalModel({ provider: "ollama", id: "inkling-2-mini" })).toEqual({
       providers: {
         ollama: {
           baseUrl: "http://localhost:11434/v1",
@@ -31,22 +35,20 @@ describe("buildModelsFile", () => {
   });
 
   it("names the key variable for the cloud and never the key itself", () => {
-    const file = buildModelsFile({ provider: "ollama-cloud", id: "inkling-2-small" });
+    const file = makeModelsFileFromEvalModel({ provider: "ollama-cloud", id: "inkling-2-small" });
     expect(JSON.stringify(file)).toContain('"apiKey":"$OLLAMA_API_KEY"');
     expect(JSON.stringify(file)).toContain("https://ollama.com/v1");
   });
 
   it("gives an unknown model conservative limits", () => {
-    const file = buildModelsFile({ provider: "ollama", id: "some-new-model" }) as {
-      providers: { ollama: { models: { contextWindow: number; reasoning: boolean }[] } };
-    };
-    expect(file.providers.ollama.models[0]).toMatchObject({ contextWindow: 32768, reasoning: false });
+    const file = makeModelsFileFromEvalModel({ provider: "ollama", id: "some-new-model" });
+    expect(file.providers["ollama"]?.models[0]).toMatchObject({ contextWindow: 32768, reasoning: false });
   });
 });
 
-describe("buildSettingsFile", () => {
+describe("makeSettingsFileFromEvalModel", () => {
   it("selects the model and keeps thinking low", () => {
-    expect(buildSettingsFile({ provider: "ollama", id: "inkling-2-mini" })).toEqual({
+    expect(makeSettingsFileFromEvalModel({ provider: "ollama", id: "inkling-2-mini" })).toEqual({
       defaultProvider: "ollama",
       defaultModel: "inkling-2-mini",
       defaultThinkingLevel: "low",

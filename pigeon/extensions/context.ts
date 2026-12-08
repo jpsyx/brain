@@ -1,9 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { defaultRootResolver, rootedRunnerFactory } from "../src/brain/root.ts";
-import { createBrainRunner } from "../src/brain/runBrain.ts";
-import type { BrainRunner } from "../src/brain/runBrain.ts";
-import { loadStats } from "../src/brain/stats.ts";
-import { buildFactsMessage, buildWorkspaceSection } from "../src/prompt/facts.ts";
+import { defaultRunnerFactory } from "../src/brain/root/root.ts";
+import type { BrainRunner } from "../src/brain/runBrain/runBrain.ts";
+import { loadStats } from "../src/brain/loadStats/loadStats.ts";
+import { makeFactsMessageFromStats, makeWorkspaceSectionFromStats } from "../src/prompt/facts/facts.ts";
 
 /** What the context extension needs from the outside world. */
 export type ContextDeps = {
@@ -26,14 +25,14 @@ export function createContextExtension(deps: ContextDeps) {
   return (pi: ExtensionAPI): void => {
     pi.on("before_agent_start", async (event, ctx) => {
       const stats = await loadStats(deps.createRunner(ctx.cwd));
-      event.systemPromptOptions.sections["workspace"] = buildWorkspaceSection({ stats });
+      event.systemPromptOptions.sections["workspace"] = makeWorkspaceSectionFromStats(stats);
       if (event.messageType !== "user") {
         return undefined;
       }
       return {
         message: {
           customType: "pigeon-facts",
-          content: buildFactsMessage({ now: deps.now(), stats }),
+          content: makeFactsMessageFromStats({ now: deps.now(), stats }),
           display: false,
         },
       };
@@ -41,13 +40,9 @@ export function createContextExtension(deps: ContextDeps) {
   };
 }
 
+/** The context extension wired to the real brain binary and workspace root. */
 export default createContextExtension({
-  createRunner: rootedRunnerFactory({
-    resolveRoot: defaultRootResolver,
-    create: (root) => {
-      return createBrainRunner({ cwd: root });
-    },
-  }),
+  createRunner: defaultRunnerFactory,
   now: () => {
     return new Date();
   },

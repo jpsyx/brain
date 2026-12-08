@@ -2,29 +2,29 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createRootResolver } from "../src/brain/root.ts";
-import { createFakePi } from "../src/testing/fakePi.ts";
+import { createRootResolver } from "../src/brain/root/root.ts";
+import { createFakePi } from "../src/testing/createFakePi.ts";
 import { createGuardExtension } from "./guard.ts";
 
-function setup() {
+function _setup() {
   const pi = createFakePi();
   createGuardExtension({
-    resolveRoot: () => {
+    getRootFromCwd: () => {
       return "/workspace";
     },
   })(pi.api);
   return pi;
 }
 
-const call = (toolName: string, input: unknown) => {
+function _call(toolName: string, input: unknown) {
   return { type: "tool_call", toolCallId: "c1", toolName, input };
-};
+}
 
 describe("the guard extension", () => {
   it("blocks a hand edit of the task file and says what to use", async () => {
-    const [result] = await setup().emit(
+    const [result] = await _setup().emit(
       "tool_call",
-      call("edit", { path: "tasks/tasks.csv", edits: [] }),
+      _call("edit", { path: "tasks/tasks.csv", edits: [] }),
       { cwd: "/workspace" },
     );
     expect(result).toEqual({
@@ -34,44 +34,44 @@ describe("the guard extension", () => {
   });
 
   it("blocks a write to generated skills", async () => {
-    const [result] = await setup().emit(
+    const [result] = await _setup().emit(
       "tool_call",
-      call("write", { path: ".agents/skills/todo/SKILL.md", content: "x" }),
+      _call("write", { path: ".agents/skills/todo/SKILL.md", content: "x" }),
       { cwd: "/workspace" },
     );
     expect(result).toMatchObject({ block: true });
   });
 
   it("lets ordinary notes, other tools, and paths outside the workspace through", async () => {
-    const pi = setup();
+    const pi = _setup();
     expect(
-      await pi.emit("tool_call", call("edit", { path: "areas/home/car.md", edits: [] }), { cwd: "/workspace" }),
+      await pi.emit("tool_call", _call("edit", { path: "areas/home/car.md", edits: [] }), { cwd: "/workspace" }),
     ).toEqual([undefined]);
     expect(
-      await pi.emit("tool_call", call("bash", { command: "ls tasks" }), { cwd: "/workspace" }),
+      await pi.emit("tool_call", _call("bash", { command: "ls tasks" }), { cwd: "/workspace" }),
     ).toEqual([undefined]);
     expect(
-      await pi.emit("tool_call", call("write", { path: "/elsewhere/out.md", content: "x" }), { cwd: "/workspace" }),
+      await pi.emit("tool_call", _call("write", { path: "/elsewhere/out.md", content: "x" }), { cwd: "/workspace" }),
     ).toEqual([undefined]);
   });
 
   it("judges a relative path from the session directory, not the workspace root", async () => {
-    const pi = setup();
+    const pi = _setup();
     const cwd = "/workspace/tasks";
     for (const path of ["tasks.csv", "../tasks/tasks.csv", "./habits.csv"]) {
       for (const tool of ["edit", "write"]) {
-        const [result] = await pi.emit("tool_call", call(tool, { path, content: "x", edits: [] }), { cwd });
+        const [result] = await pi.emit("tool_call", _call(tool, { path, content: "x", edits: [] }), { cwd });
         expect(result, `${tool} ${path}`).toMatchObject({ block: true });
       }
     }
-    const [other] = await pi.emit("tool_call", call("write", { path: "notes.md", content: "x" }), { cwd });
+    const [other] = await pi.emit("tool_call", _call("write", { path: "notes.md", content: "x" }), { cwd });
     expect(other).toBeUndefined();
   });
 
   it("only guards the tools that write", async () => {
-    const pi = setup();
+    const pi = _setup();
     for (const tool of ["read", "grep", "find", "ls", "bash"]) {
-      const [result] = await pi.emit("tool_call", call(tool, { path: "tasks/tasks.csv" }), { cwd: "/workspace" });
+      const [result] = await pi.emit("tool_call", _call(tool, { path: "tasks/tasks.csv" }), { cwd: "/workspace" });
       expect(result, tool).toBeUndefined();
     }
   });
@@ -94,9 +94,9 @@ describe("the guard extension", () => {
       symlinkSync(join(dir, "tasks/tasks.csv"), join(dir, "areas/alias.md"));
       symlinkSync(join(dir, "tasks"), join(dir, "areas/dir"));
       const pi = createFakePi();
-      createGuardExtension({ resolveRoot: () => dir })(pi.api);
+      createGuardExtension({ getRootFromCwd: () => dir })(pi.api);
       for (const path of ["areas/alias.md", "areas/dir/tasks.csv", "areas/dir/new.csv"]) {
-        const [result] = await pi.emit("tool_call", call("write", { path, content: "x" }), { cwd: dir });
+        const [result] = await pi.emit("tool_call", _call("write", { path, content: "x" }), { cwd: dir });
         expect(result, path).toMatchObject({ block: true });
       }
     });
@@ -105,7 +105,7 @@ describe("the guard extension", () => {
   it("expands a tilde and a file URL the way pi does before judging", async () => {
     const pi = createFakePi();
     createGuardExtension({
-      resolveRoot: () => "/home/tester/ws",
+      getRootFromCwd: () => "/home/tester/ws",
       homeDir: () => "/home/tester",
     })(pi.api);
     const paths = [
@@ -115,17 +115,17 @@ describe("the guard extension", () => {
       "file:///home/tester/ws/tasks/%74asks.csv",
     ];
     for (const path of paths) {
-      const [result] = await pi.emit("tool_call", call("write", { path, content: "x" }), { cwd: "/elsewhere" });
+      const [result] = await pi.emit("tool_call", _call("write", { path, content: "x" }), { cwd: "/elsewhere" });
       expect(result, path).toMatchObject({ block: true });
     }
-    const [home] = await pi.emit("tool_call", call("write", { path: "~", content: "x" }), { cwd: "/elsewhere" });
+    const [home] = await pi.emit("tool_call", _call("write", { path: "~", content: "x" }), { cwd: "/elsewhere" });
     expect(home).toBeUndefined();
   });
 
   it("is not fooled by letter case on a case-insensitive platform", async () => {
     const pi = createFakePi();
-    createGuardExtension({ resolveRoot: () => "/workspace", platform: "darwin" })(pi.api);
-    const [result] = await pi.emit("tool_call", call("write", { path: "/WORKSPACE/Tasks/tasks.csv", content: "x" }), {
+    createGuardExtension({ getRootFromCwd: () => "/workspace", platform: "darwin" })(pi.api);
+    const [result] = await pi.emit("tool_call", _call("write", { path: "/WORKSPACE/Tasks/tasks.csv", content: "x" }), {
       cwd: "/workspace",
     });
     expect(result).toMatchObject({ block: true });
@@ -134,18 +134,18 @@ describe("the guard extension", () => {
 
 describe("the guard extension started inside a workspace subfolder", () => {
   const pi = createFakePi();
-  const resolveRoot = createRootResolver({
+  const getRootFromCwd = createRootResolver({
     env: {},
-    askBrain: (cwd) => {
+    askBrain: ({ cwd }) => {
       return cwd.startsWith("/workspace") ? "/workspace" : undefined;
     },
   });
-  createGuardExtension({ resolveRoot })(pi.api);
+  createGuardExtension({ getRootFromCwd })(pi.api);
 
   it("blocks a path that climbs back to the task file", async () => {
     const [result] = await pi.emit(
       "tool_call",
-      call("edit", { path: "../tasks/tasks.csv", edits: [] }),
+      _call("edit", { path: "../tasks/tasks.csv", edits: [] }),
       { cwd: "/workspace/areas" },
     );
     expect(result).toMatchObject({ block: true });
@@ -153,7 +153,7 @@ describe("the guard extension started inside a workspace subfolder", () => {
 
   it("still lets an ordinary note in the subfolder through", async () => {
     expect(
-      await pi.emit("tool_call", call("edit", { path: "home/car.md", edits: [] }), {
+      await pi.emit("tool_call", _call("edit", { path: "home/car.md", edits: [] }), {
         cwd: "/workspace/areas",
       }),
     ).toEqual([undefined]);

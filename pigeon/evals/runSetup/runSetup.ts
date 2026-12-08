@@ -1,15 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Summary } from "./report.ts";
+import type { Summary } from "../report/report.ts";
 
 /**
- * Resolves `--only` against the known scenario ids.
+ * Matches `--only` against the known scenario ids.
  *
- * @param only The raw flag value, if given.
- * @param known Every scenario id.
+ * @param options The raw flag value, if given, and every scenario id.
  * @returns The ids to run, or an error naming the unknown ones.
  */
-export function parseOnly(only: string | undefined, known: readonly string[]): { ids: string[] } | { error: string } {
+export function parseOnly(options: {
+  only: string | undefined;
+  known: readonly string[];
+}): { ids: string[] } | { error: string } {
+  const { only, known } = options;
   if (only === undefined) {
     return { ids: [...known] };
   }
@@ -36,11 +39,11 @@ export function parseOnly(only: string | undefined, known: readonly string[]): {
 /**
  * Where a model's summary is saved.
  *
- * @param dir The results directory.
- * @param model The model ref.
+ * @param options The results directory and the model ref.
  * @returns The file path.
  */
-export function savePathFor(dir: string, model: string): string {
+export function savePathFor(options: { dir: string; model: string }): string {
+  const { dir, model } = options;
   return join(dir, `${model.replace(/[^a-z0-9.-]+/gi, "__")}.json`);
 }
 
@@ -48,11 +51,15 @@ export function savePathFor(dir: string, model: string): string {
  * Loads the last saved summary. A missing, unreadable, or corrupt file is
  * treated as absent, so a bad file can never lose a finished run.
  *
- * @param path The saved file.
- * @param warn Called once with a message when the file exists but is unusable.
+ * @param options The saved file, and `warn`, called once with a message when
+ *   the file exists but is unusable.
  * @returns The summary, or undefined.
  */
-export function loadPrevious(path: string, warn: (message: string) => void): Summary | undefined {
+export function loadPrevious(options: {
+  path: string;
+  warn: (message: string) => void;
+}): Summary | undefined {
+  const { path, warn } = options;
   if (!existsSync(path)) {
     return undefined;
   }

@@ -1,19 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { createBrainRunner, describeFailure, reportText } from "./runBrain.ts";
 
-/** Node stands in for brain: these tests are about capturing a child process. */
-const node = (): ReturnType<typeof createBrainRunner> => {
+/**
+ * Node stands in for brain: these tests are about capturing a child process.
+ */
+function _node(): ReturnType<typeof createBrainRunner> {
   return createBrainRunner({ cwd: process.cwd(), command: process.execPath });
-};
+}
 
 describe("createBrainRunner", () => {
   it("captures trimmed output and a zero exit code", async () => {
-    const result = await node()(["-e", "process.stdout.write(' hello \\n')"]);
+    const result = await _node()(["-e", "process.stdout.write(' hello \\n')"]);
     expect(result).toEqual({ stdout: "hello", stderr: "", code: 0 });
   });
 
   it("resolves with the exit code and stderr when the command fails", async () => {
-    const result = await node()([
+    const result = await _node()([
       "-e",
       "process.stderr.write('bad flag'); process.exit(3)",
     ]);
@@ -42,7 +44,7 @@ describe("createBrainRunner", () => {
   });
 
   it("gives the child a closed stdin so it cannot wait for input", async () => {
-    const result = await node()([
+    const result = await _node()([
       "-e",
       "process.stdin.on('end', () => process.stdout.write('eof')); process.stdin.resume()",
     ]);
@@ -61,13 +63,13 @@ describe("createBrainRunner", () => {
   });
 
   it("names the signal when the child is killed by one", async () => {
-    const result = await node()(["-e", "process.kill(process.pid, 'SIGTERM')"]);
+    const result = await _node()(["-e", "process.kill(process.pid, 'SIGTERM')"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toBe("brain was killed by SIGTERM");
   });
 
   it("reports a bare exit code instead of the failed argv", async () => {
-    const result = await node()(["-e", "process.exit(4)"]);
+    const result = await _node()(["-e", "process.exit(4)"]);
     expect(result).toEqual({ stdout: "", stderr: "brain exited with code 4", code: 4 });
   });
 });

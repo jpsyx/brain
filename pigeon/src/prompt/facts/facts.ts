@@ -1,4 +1,4 @@
-import type { StatsReport } from "../brain/shapes.ts";
+import type { StatsReport } from "../../brain/shapes/shapes.ts";
 
 const WEEKDAYS = [
   "Sunday",
@@ -30,13 +30,10 @@ export function formatClock(now: Date): string {
  * rarely change, because a change here makes the model re-read everything
  * after it. Counts and the clock go in the facts message instead.
  *
- * @param options The stats, or undefined when brain could not report them.
+ * @param stats The stats, or undefined when brain could not report them.
  * @returns The section text.
  */
-export function buildWorkspaceSection(options: {
-  stats: StatsReport | undefined;
-}): string {
-  const { stats } = options;
+export function makeWorkspaceSectionFromStats(stats: StatsReport | undefined): string {
   if (stats === undefined) {
     return "Workspace facts are unavailable right now. The tools still work.";
   }
@@ -56,7 +53,7 @@ export function buildWorkspaceSection(options: {
  * @param options The clock, and the stats when brain reported them.
  * @returns The message text.
  */
-export function buildFactsMessage(options: {
+export function makeFactsMessageFromStats(options: {
   now: Date;
   stats: StatsReport | undefined;
 }): string {

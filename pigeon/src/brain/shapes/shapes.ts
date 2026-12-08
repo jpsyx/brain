@@ -1,22 +1,27 @@
+/** The task counts and categories inside `brain stats --json`. */
+export type TaskStats = {
+  open: number;
+  due_today: number;
+  overdue: number;
+  mit: number;
+  waiting: number;
+  backlog: number;
+  types: string[];
+};
+
 /** `brain stats --json`. */
 export type StatsReport = {
   workspace: string;
   date: string;
-  tasks: {
-    open: number;
-    due_today: number;
-    overdue: number;
-    mit: number;
-    waiting: number;
-    backlog: number;
-    types: string[];
-  };
+  tasks: TaskStats;
   habits: { due_today: number; done_today: number };
   projects: { open: number; by_status: Record<string, number> };
   inbox: { capture_items: number; scratch_lines: number };
 };
 
-/** One hit of `brain search --json`. A null line is a match on the path only. */
+/**
+ * One hit of `brain search --json`. A null line is a match on the path only.
+ */
 export type SearchHit = {
   path: string;
   line: number | null;
@@ -50,9 +55,12 @@ export type ProjectListReport = {
   projects: ProjectRow[];
 };
 
+/** One task created by `brain tasks add --json`. */
+export type CreatedTask = { id: string; name: string; kind: string; due: string | null };
+
 /** `brain tasks add --json`. */
 export type AddReport = {
-  created: { id: string; name: string; kind: string; due: string | null }[];
+  created: CreatedTask[];
 };
 
 /** `brain tasks set --json`. */
@@ -88,11 +96,11 @@ function _string(value: unknown): string {
 }
 
 function _counts(value: unknown): Record<string, number> {
-  const counts: Record<string, number> = {};
-  Object.entries(_object(value) ?? {}).forEach(([key, count]) => {
-    counts[key] = _number(count);
-  });
-  return counts;
+  return Object.fromEntries(
+    Object.entries(_object(value) ?? {}).map(([key, count]) => {
+      return [key, _number(count)];
+    }),
+  );
 }
 
 /**
@@ -103,8 +111,9 @@ function _counts(value: unknown): Record<string, number> {
  * @returns The report, or undefined.
  */
 export function parseStats(text: string): StatsReport | undefined {
-  // tasks.types is the sentinel: only a real stats report carries it. StatsReport
-  // omits `notes` and SetReport omits `kind` on purpose (no tool needs them yet).
+  // tasks.types is the sentinel: only a real stats report carries it.
+  // StatsReport omits `notes` and SetReport omits `kind` on purpose (no tool
+  // needs them yet).
   const root = _parse(text);
   const tasks = _object(root?.["tasks"]);
   if (root === undefined || tasks === undefined || !Array.isArray(tasks["types"])) {
@@ -143,7 +152,8 @@ export function parseStats(text: string): StatsReport | undefined {
 }
 
 /**
- * Reads a search report.
+ * Reads a search report for `searchNotes`, which turns its hits into lines
+ * for the model.
  *
  * @param text brain's stdout.
  * @returns The report, or undefined.
@@ -176,7 +186,8 @@ export function parseSearchReport(text: string): SearchReport | undefined {
 }
 
 /**
- * Reads a project list.
+ * Reads a project list for `listProjects`, which prints the counts and one
+ * line per project.
  *
  * @param text brain's stdout.
  * @returns The report, or undefined.
@@ -211,7 +222,8 @@ export function parseProjectList(text: string): ProjectListReport | undefined {
 }
 
 /**
- * Reads the reply of `tasks add --json`.
+ * Reads the reply of `tasks add --json` for `addTasks`, which tells the model
+ * each new task's id.
  *
  * @param text brain's stdout.
  * @returns The report, or undefined.
@@ -240,7 +252,8 @@ export function parseAddReport(text: string): AddReport | undefined {
 }
 
 /**
- * Reads the reply of `tasks set --json`.
+ * Reads the reply of `tasks set --json` for `updateTask`, which tells the
+ * model which fields moved.
  *
  * @param text brain's stdout.
  * @returns The report, or undefined.

@@ -1,6 +1,6 @@
-import type { BrainRunner } from "./runBrain.ts";
-import { parseStats } from "./shapes.ts";
-import type { StatsReport } from "./shapes.ts";
+import type { BrainRunner } from "../runBrain/runBrain.ts";
+import { parseStats } from "../shapes/shapes.ts";
+import type { StatsReport } from "../shapes/shapes.ts";
 
 /**
  * Asks brain for the workspace snapshot. Undefined means brain could not

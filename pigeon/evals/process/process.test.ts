@@ -5,7 +5,9 @@ const node = process.execPath;
 
 describe("runProcess", () => {
   it("captures output and the exit status", async () => {
-    const result = await runProcess(node, ["-e", "console.log('hi');console.error('oops');process.exit(4)"], {
+    const result = await runProcess({
+      command: node,
+      args: ["-e", "console.log('hi');console.error('oops');process.exit(4)"],
       cwd: process.cwd(),
       env: process.env,
       timeoutMs: 10_000,
@@ -18,14 +20,14 @@ describe("runProcess", () => {
       "const {spawn}=require('node:child_process');" +
       "const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});" +
       "console.log(c.pid);setInterval(()=>{},1000)";
-    const result = await runProcess(node, ["-e", script], { cwd: process.cwd(), env: process.env, timeoutMs: 1500 });
+    const result = await runProcess({ command: node, args: ["-e", script], cwd: process.cwd(), env: process.env, timeoutMs: 1500 });
     expect(result.error).toContain("timed out");
     const grandchild = Number(result.stdout.trim());
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(() => process.kill(grandchild, 0)).toThrow();
   });
   it("reports a spawn failure instead of throwing", async () => {
-    const result = await runProcess("/nonexistent/bin", [], { cwd: process.cwd(), env: process.env, timeoutMs: 1000 });
+    const result = await runProcess({ command: "/nonexistent/bin", args: [], cwd: process.cwd(), env: process.env, timeoutMs: 1000 });
     expect(result.error).toBeDefined();
   });
 });

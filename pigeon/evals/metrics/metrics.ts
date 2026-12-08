@@ -6,9 +6,14 @@ export type RunMetrics = {
   /** Trips around the agent loop. */
   llmCalls: number;
   toolCalls: ToolCall[];
-  /** Fresh, cache-read, and cache-write input tokens across every model call. */
+  /**
+   * Fresh, cache-read, and cache-write input tokens across every model call.
+   */
   inputTokens: number;
-  /** Input tokens of the first model call: the prompt, the tools, and the request. */
+  /**
+   * Input tokens of the first model call: the prompt, the tools, and the
+   * request.
+   */
   firstCallTokens: number;
   outputTokens: number;
   /** Tool calls that touched a skill file. */
@@ -17,7 +22,10 @@ export type RunMetrics = {
   answer: string;
   /** The last assistant message's stop reason, or `none`. */
   stopReason: string;
-  /** What the provider said when the last model call ended in an error, else empty. */
+  /**
+   * What the provider said when the last model call ended in an error, else
+   * empty.
+   */
   errorMessage: string;
 };
 
@@ -33,10 +41,8 @@ function _number(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-const _PATH_TOOLS = new Set(["read", "grep", "find", "ls"]);
-
 function _touchesSkill(toolName: unknown, args: unknown): boolean {
-  if (typeof toolName !== "string" || !_PATH_TOOLS.has(toolName)) {
+  if (typeof toolName !== "string" || !["read", "grep", "find", "ls"].includes(toolName)) {
     return false;
   }
   const path = _object(args)?.["path"];
@@ -67,8 +73,58 @@ export function parseEvents(stdout: string): Json[] {
   });
 }
 
+function _recordToolStart(
+  metrics: RunMetrics,
+  argsById: Map<string, unknown>,
+  event: Json,
+): void {
+  argsById.set(String(event["toolCallId"]), event["args"]);
+  if (_touchesSkill(event["toolName"], event["args"])) {
+    metrics.skillReads += 1;
+  }
+}
+
+function _recordToolEnd(
+  metrics: RunMetrics,
+  argsById: ReadonlyMap<string, unknown>,
+  event: Json,
+): void {
+  metrics.toolCalls.push({
+    name: String(event["toolName"]),
+    isError: event["isError"] === true,
+    args: argsById.get(String(event["toolCallId"])),
+  });
+}
+
+function _recordAssistantMessage(metrics: RunMetrics, message: Json): void {
+  const usage = _object(message["usage"]) ?? {};
+  const input = _number(usage["input"]) + _number(usage["cacheRead"]) + _number(usage["cacheWrite"]);
+  if (metrics.llmCalls === 0) {
+    metrics.firstCallTokens = input;
+  }
+  metrics.llmCalls += 1;
+  metrics.inputTokens += input;
+  metrics.outputTokens += _number(usage["output"]);
+  metrics.stopReason = typeof message["stopReason"] === "string" ? message["stopReason"] : "none";
+  metrics.errorMessage =
+    metrics.stopReason === "error" && typeof message["errorMessage"] === "string"
+      ? message["errorMessage"]
+      : "";
+  const content = Array.isArray(message["content"]) ? message["content"] : [];
+  metrics.answer = content
+    .flatMap((part) => {
+      const block = _object(part);
+      return block?.["type"] === "text" && typeof block["text"] === "string"
+        ? [block["text"]]
+        : [];
+    })
+    .join(" ")
+    .trim();
+}
+
 /**
- * Turns a run's events into numbers.
+ * Turns a run's events into numbers. The runner records them with
+ * `makeScenarioResultFromRun`, and the report's cost columns come from them.
  *
  * @param events The events from `parseEvents`.
  * @returns The run's metrics.
@@ -92,47 +148,17 @@ export function summarizeRun(events: readonly unknown[]): RunMetrics {
       return;
     }
     if (event["type"] === "tool_execution_start") {
-      argsById.set(String(event["toolCallId"]), event["args"]);
-      if (_touchesSkill(event["toolName"], event["args"])) {
-        metrics.skillReads += 1;
-      }
+      _recordToolStart(metrics, argsById, event);
       return;
     }
     if (event["type"] === "tool_execution_end") {
-      metrics.toolCalls.push({
-        name: String(event["toolName"]),
-        isError: event["isError"] === true,
-        args: argsById.get(String(event["toolCallId"])),
-      });
+      _recordToolEnd(metrics, argsById, event);
       return;
     }
     const message = _object(event["message"]);
-    if (event["type"] !== "message_end" || message?.["role"] !== "assistant") {
-      return;
+    if (event["type"] === "message_end" && message?.["role"] === "assistant") {
+      _recordAssistantMessage(metrics, message);
     }
-    const usage = _object(message["usage"]) ?? {};
-    const input = _number(usage["input"]) + _number(usage["cacheRead"]) + _number(usage["cacheWrite"]);
-    if (metrics.llmCalls === 0) {
-      metrics.firstCallTokens = input;
-    }
-    metrics.llmCalls += 1;
-    metrics.inputTokens += input;
-    metrics.outputTokens += _number(usage["output"]);
-    metrics.stopReason = typeof message["stopReason"] === "string" ? message["stopReason"] : "none";
-    metrics.errorMessage =
-      metrics.stopReason === "error" && typeof message["errorMessage"] === "string"
-        ? message["errorMessage"]
-        : "";
-    const content = Array.isArray(message["content"]) ? message["content"] : [];
-    metrics.answer = content
-      .flatMap((part) => {
-        const block = _object(part);
-        return block?.["type"] === "text" && typeof block["text"] === "string"
-          ? [block["text"]]
-          : [];
-      })
-      .join(" ")
-      .trim();
   });
   return metrics;
 }

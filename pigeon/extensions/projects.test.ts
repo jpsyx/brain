@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { BrainRunner } from "../src/brain/runBrain.ts";
-import { createFakePi } from "../src/testing/fakePi.ts";
+import type { BrainRunner } from "../src/brain/runBrain/runBrain.ts";
+import { createFakePi } from "../src/testing/createFakePi.ts";
 import { createProjectsExtension } from "./projects.ts";
 
 describe("the projects extension", () => {

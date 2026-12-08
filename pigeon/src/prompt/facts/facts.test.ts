@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { StatsReport } from "../brain/shapes.ts";
-import { buildFactsMessage, buildWorkspaceSection, formatClock } from "./facts.ts";
+import type { StatsReport } from "../../brain/shapes/shapes.ts";
+import { formatClock, makeFactsMessageFromStats, makeWorkspaceSectionFromStats } from "./facts.ts";
 
 const STATS: StatsReport = {
   workspace: "scratch",
@@ -24,9 +24,9 @@ describe("formatClock", () => {
   });
 });
 
-describe("buildWorkspaceSection", () => {
+describe("makeWorkspaceSectionFromStats", () => {
   it("holds only facts that rarely change", () => {
-    const section = buildWorkspaceSection({ stats: STATS });
+    const section = makeWorkspaceSectionFromStats(STATS);
     expect(section).toContain("Workspace: scratch");
     expect(section).toContain("finance, work");
     expect(section).not.toMatch(/\d{4}-\d{2}-\d{2}/);
@@ -34,22 +34,23 @@ describe("buildWorkspaceSection", () => {
   });
 
   it("says so when no category is in use yet", () => {
-    const section = buildWorkspaceSection({
-      stats: { ...STATS, tasks: { ...STATS.tasks, types: [] } },
+    const section = makeWorkspaceSectionFromStats({
+      ...STATS,
+      tasks: { ...STATS.tasks, types: [] },
     });
     expect(section).toContain("none yet");
   });
 
   it("degrades to one line when stats are unavailable", () => {
-    expect(buildWorkspaceSection({ stats: undefined })).toBe(
+    expect(makeWorkspaceSectionFromStats(undefined)).toBe(
       "Workspace facts are unavailable right now. The tools still work.",
     );
   });
 });
 
-describe("buildFactsMessage", () => {
+describe("makeFactsMessageFromStats", () => {
   it("carries the clock and the counts", () => {
-    const message = buildFactsMessage({ now: SUNDAY_AFTERNOON, stats: STATS });
+    const message = makeFactsMessageFromStats({ now: SUNDAY_AFTERNOON, stats: STATS });
     expect(message).toContain("Now: Sunday 2026-12-06, 16:58 local time.");
     expect(message).toContain("Tasks: 6 open, 1 due today, 1 overdue, 1 MIT, 0 waiting, 2 in backlog.");
     expect(message).toContain("Habits: 1 due today, 0 done.");
@@ -58,7 +59,7 @@ describe("buildFactsMessage", () => {
   });
 
   it("carries only the clock when stats are unavailable", () => {
-    expect(buildFactsMessage({ now: SUNDAY_AFTERNOON, stats: undefined })).toBe(
+    expect(makeFactsMessageFromStats({ now: SUNDAY_AFTERNOON, stats: undefined })).toBe(
       "Now: Sunday 2026-12-06, 16:58 local time.",
     );
   });

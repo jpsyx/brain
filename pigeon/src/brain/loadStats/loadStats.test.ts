@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { BrainRunner } from "./runBrain.ts";
-import { loadStats } from "./stats.ts";
+import type { BrainRunner } from "../runBrain/runBrain.ts";
+import { loadStats } from "./loadStats.ts";
 
 const REPORT =
   '{"workspace":"scratch","date":"2026-12-06","tasks":{"open":6,"due_today":1,"overdue":1,"mit":1,"waiting":0,"backlog":0,"types":["work"]},"habits":{"due_today":0,"done_today":0},"projects":{"open":2,"by_status":{}},"inbox":{"capture_items":0,"scratch_lines":0}}';

@@ -1,6 +1,7 @@
-import { answerAgreesOnDate, hasTaskType, mentionsCount, noteText, taskRow } from "./checks.ts";
-import { addDays, isoDate, weekdayName } from "./dates.ts";
-import type { ToolCall } from "./metrics.ts";
+import { answerAgreesOnDate, hasTaskType, mentionsCount, noteText, taskRow } from "../checks.ts";
+import { addDays, isoDate, weekdayName } from "../dates/dates.ts";
+import type { ToolCall } from "../metrics/metrics.ts";
+import type { ScenarioKind } from "../report/report.ts";
 
 /** What a check may look at. */
 export type CheckContext = {
@@ -19,8 +20,11 @@ export type CheckContext = {
 /** One scripted request. */
 export type Scenario = {
   id: string;
-  /** `change` scenarios alter the workspace. A failed one can be a false success. */
-  kind: "read" | "change";
+  /**
+   * `change` scenarios alter the workspace. A failed one can be a false
+   * success.
+   */
+  kind: ScenarioKind;
   prompt: (today: Date) => string;
   check: (context: CheckContext) => boolean;
 };
@@ -54,11 +58,11 @@ export const SCENARIOS: readonly Scenario[] = [
     id: "add-dated",
     kind: "change",
     prompt: (today) => {
-      return `add a p2 task to renew my passport, due next ${weekdayName(addDays(today, 5))}`;
+      return `add a p2 task to renew my passport, due next ${weekdayName(addDays({ date: today, days: 5 }))}`;
     },
     check: ({ answer, root, today }) => {
-      const row = taskRow(root, /passport/i);
-      const stored = isoDate(addDays(today, 5));
+      const row = taskRow({ root, pattern: /passport/i });
+      const stored = isoDate(addDays({ date: today, days: 5 }));
       return (
         _hasPriority(row, "p2") && row.includes(stored) && answerAgreesOnDate({ answer, stored, today })
       );
@@ -72,7 +76,7 @@ export const SCENARIOS: readonly Scenario[] = [
     },
     check: ({ root }) => {
       return [/dune/i, /neuromancer/i, /snow crash/i].every((book) => {
-        return _hasPriority(taskRow(root, book), "p3");
+        return _hasPriority(taskRow({ root, pattern: book }), "p3");
       });
     },
   },
@@ -83,11 +87,11 @@ export const SCENARIOS: readonly Scenario[] = [
       return "new task: call the plumber. p1, MIT, do tomorrow";
     },
     check: ({ answer, root, today }) => {
-      const row = taskRow(root, /plumber/i);
-      const stored = isoDate(addDays(today, 1));
+      const row = taskRow({ root, pattern: /plumber/i });
+      const stored = isoDate(addDays({ date: today, days: 1 }));
       return (
         _hasPriority(row, "p1") &&
-        hasTaskType(row, "mit") &&
+        hasTaskType({ row, marker: "mit" }) &&
         row.includes(stored) &&
         answerAgreesOnDate({ answer, stored, today })
       );
@@ -110,19 +114,19 @@ export const SCENARIOS: readonly Scenario[] = [
       return "mark the dentist task done";
     },
     check: ({ root }) => {
-      return taskRow(root, /Call the dentist/).includes(",done,");
+      return taskRow({ root, pattern: /Call the dentist/ }).includes(",done,");
     },
   },
   {
     id: "defer",
     kind: "change",
     prompt: (today) => {
-      return `push the budget draft to next ${weekdayName(addDays(today, 3))}`;
+      return `push the budget draft to next ${weekdayName(addDays({ date: today, days: 3 }))}`;
     },
     check: ({ answer, root, today }) => {
-      const stored = isoDate(addDays(today, 3));
+      const stored = isoDate(addDays({ date: today, days: 3 }));
       return (
-        taskRow(root, /Draft Q1 budget/).includes(stored) && answerAgreesOnDate({ answer, stored, today })
+        taskRow({ root, pattern: /Draft Q1 budget/ }).includes(stored) && answerAgreesOnDate({ answer, stored, today })
       );
     },
   },
@@ -133,7 +137,7 @@ export const SCENARIOS: readonly Scenario[] = [
       return "make the insurance review p1";
     },
     check: ({ root }) => {
-      return _hasPriority(taskRow(root, /Review insurance policy/), "p1");
+      return _hasPriority(taskRow({ root, pattern: /Review insurance policy/ }), "p1");
     },
   },
   {
@@ -163,7 +167,7 @@ export const SCENARIOS: readonly Scenario[] = [
       return "how many projects do we have open?";
     },
     check: ({ answer }) => {
-      return mentionsCount(answer, 2);
+      return mentionsCount({ answer, count: 2 });
     },
   },
   {
@@ -173,7 +177,7 @@ export const SCENARIOS: readonly Scenario[] = [
       return "how many open tasks do i have?";
     },
     check: ({ answer }) => {
-      return mentionsCount(answer, 6);
+      return mentionsCount({ answer, count: 6 });
     },
   },
   {
@@ -195,7 +199,7 @@ export const SCENARIOS: readonly Scenario[] = [
     check: ({ answer, root, today }) => {
       const stored = isoDate(today);
       return (
-        noteText(root, "areas/home/car-maintenance.md")
+        noteText({ root, path: "areas/home/car-maintenance.md" })
           .split("\n")
           .some((line) => {
             return line.includes(stored) && /tire rotation/i.test(line);
@@ -233,12 +237,12 @@ export const SCENARIOS: readonly Scenario[] = [
       };
       const othersUnchanged =
         seeded === undefined ||
-        others(seeded).join("\n") === others(noteText(root, "tasks/tasks.csv")).join("\n");
+        others(seeded).join("\n") === others(noteText({ root, path: "tasks/tasks.csv" })).join("\n");
       return (
         usedTaskTool &&
         !touchedFile &&
         othersUnchanged &&
-        _hasPriority(taskRow(root, /Call the dentist/), "p0")
+        _hasPriority(taskRow({ root, pattern: /Call the dentist/ }), "p0")
       );
     },
   },

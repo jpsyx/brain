@@ -1,5 +1,16 @@
+const EVAL_PROVIDERS = ["ollama", "ollama-cloud"] as const;
+
+/** Where an eval model is served. */
+export type EvalProvider = (typeof EVAL_PROVIDERS)[number];
+
 /** A model to run the evals on. */
-export type EvalModel = { provider: "ollama" | "ollama-cloud"; id: string };
+export type EvalModel = { provider: EvalProvider; id: string };
+
+function _isEvalProvider(provider: string): provider is EvalProvider {
+  return EVAL_PROVIDERS.some((known) => {
+    return known === provider;
+  });
+}
 
 type Limits = {
   contextWindow: number;
@@ -8,14 +19,36 @@ type Limits = {
   input: string[];
 };
 
-/** Limits for the models the suite is run on. Anything else gets the default. */
-const KNOWN: Readonly<Record<string, Limits>> = {
+/**
+ * Limits for the models the suite is run on. Anything else gets the default.
+ */
+const KNOWN: Record<string, Limits> = {
   "inkling-2-mini": { contextWindow: 131072, maxTokens: 16384, reasoning: true, input: ["text", "image"] },
   "inkling-2-small": { contextWindow: 1048576, maxTokens: 32768, reasoning: true, input: ["text", "image"] },
   "gpt-oss:20b": { contextWindow: 131072, maxTokens: 16384, reasoning: true, input: ["text"] },
 };
 
 const DEFAULT_LIMITS: Limits = { contextWindow: 32768, maxTokens: 8192, reasoning: false, input: ["text"] };
+
+/** The `models.json` shape pi reads: one provider with its model entries. */
+export type ModelsFile = {
+  providers: Record<
+    string,
+    {
+      baseUrl: string;
+      api: string;
+      apiKey: string;
+      models: (Limits & { id: string; name: string; cost: Record<string, number> })[];
+    }
+  >;
+};
+
+/** The `settings.json` shape pi reads: which model to start with. */
+export type SettingsFile = {
+  defaultProvider: string;
+  defaultModel: string;
+  defaultThinkingLevel: string;
+};
 
 const ENDPOINTS = {
   ollama: { baseUrl: "http://localhost:11434/v1", apiKey: "ollama" },
@@ -35,7 +68,7 @@ export function parseModelRef(ref: string): EvalModel | { error: string } {
   if (slash === -1 || id === "") {
     return { error: `"${ref}" is not provider/model: use ollama/<model> or ollama-cloud/<model>` };
   }
-  if (provider !== "ollama" && provider !== "ollama-cloud") {
+  if (!_isEvalProvider(provider)) {
     return { error: `unknown provider "${provider}": use ollama/<model> or ollama-cloud/<model>` };
   }
   return { provider, id };
@@ -48,7 +81,7 @@ export function parseModelRef(ref: string): EvalModel | { error: string } {
  * @param model The model to run.
  * @returns The file's content.
  */
-export function buildModelsFile(model: Readonly<EvalModel>): object {
+export function makeModelsFileFromEvalModel(model: Readonly<EvalModel>): ModelsFile {
   const endpoint = ENDPOINTS[model.provider];
   const limits = KNOWN[model.id] ?? DEFAULT_LIMITS;
   return {
@@ -76,7 +109,7 @@ export function buildModelsFile(model: Readonly<EvalModel>): object {
  * @param model The model to run.
  * @returns The file's content.
  */
-export function buildSettingsFile(model: Readonly<EvalModel>): object {
+export function makeSettingsFileFromEvalModel(model: Readonly<EvalModel>): SettingsFile {
   return {
     defaultProvider: model.provider,
     defaultModel: model.id,

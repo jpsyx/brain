@@ -24,9 +24,9 @@ built when, read the
 | --- | --- |
 | The `pigeon` command | `pigeon/src/main.ts` (calls `runBird` from `@avandar/aiviary-core`) |
 | Look: picture, block-letter name, palette, working message | `pigeon/src/brand.ts` (the picture is a rock pigeon in quadrant block characters, two-toned with an `artHighlight` mask: the accent for the iridescent head, neck, wingtips, and tail band, the theme's text color for the pale gray body) |
-| Identity and rules, replacing pi's own preamble | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` |
+| Identity and rules, replacing pi's own preamble | `pigeon/src/prompt/identity/identity.ts`, installed by `pigeon/extensions/prompt.ts` |
 | Facts given before each request | `pigeon/extensions/context.ts`: the workspace name and task categories in the system prompt, the clock and counts in a hidden message |
-| Tools | `pigeon/extensions/tasks.ts`, `notes.ts`, `projects.ts`: `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task`, `search_notes`, `append_note`, `list_projects`. Each wraps one `brain` command; the logic is in `pigeon/src/tools/` |
+| Tools | `pigeon/extensions/tasks.ts`, `notes.ts`, `projects.ts`: `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task`, `search_notes`, `append_note`, `list_projects`. Each wraps one `brain` command; the logic is in `pigeon/src/tools/`, one folder per module with a test (`tasks/`, `notes/`, `listProjects/`, ...), named after its main export; shared helpers (`names.ts`, `textResult.ts`, `toolInput.ts`) stay flat |
 | Guard | `pigeon/extensions/guard.ts`: refuses hand edits to the task files, lookup files, the generated `AGENTS.md`, and generated skills |
 | Evals | `pigeon/evals/`: `pnpm eval` runs scripted everyday requests against a seeded sandbox workspace and judges them against targets |
 | Home: settings, sessions, logins, theme | `~/.pigeon/agent` (override with `PIGEON_HOME`) |
@@ -47,7 +47,7 @@ or `pigeon/prompts/` is enough for the launcher to load them.
 
 Pigeon knows nothing about any workspace's own extensions or plugin skills.
 It loads whatever the workspace renders and treats bundled and personal
-skills alike. `pigeon/src/genericContent.test.ts` fails if workspace-specific
+skills alike. `pigeon/__tests__/genericContent.integration.test.ts` fails if workspace-specific
 terms appear in its code.
 
 Hardening beyond the first design, all covered by tests:

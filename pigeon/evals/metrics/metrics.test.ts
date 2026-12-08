@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseEvents, summarizeRun } from "./metrics.ts";
 
-const assistant = (options: {
+function _assistant(options: {
   text?: string;
   input: number;
   output: number;
   cacheRead?: number;
   stopReason: string;
-}) => {
+}) {
   return {
     type: "message_end",
     message: {
@@ -17,17 +17,17 @@ const assistant = (options: {
       stopReason: options.stopReason,
     },
   };
-};
+}
 
 const EVENTS = [
   { type: "session", id: "s1" },
   { type: "message_end", message: { role: "user", content: [{ type: "text", text: "hi" }] } },
-  assistant({ input: 7000, output: 100, stopReason: "toolUse" }),
+  _assistant({ input: 7000, output: 100, stopReason: "toolUse" }),
   { type: "tool_execution_start", toolCallId: "a", toolName: "read", args: { path: "/w/.agents/skills/todo/SKILL.md" } },
   { type: "tool_execution_end", toolCallId: "a", toolName: "read", isError: false },
   { type: "tool_execution_start", toolCallId: "b", toolName: "add_tasks", args: { tasks: [] } },
   { type: "tool_execution_end", toolCallId: "b", toolName: "add_tasks", isError: true },
-  assistant({ text: " Added T7. ", input: 200, output: 30, cacheRead: 7000, stopReason: "stop" }),
+  _assistant({ text: " Added T7. ", input: 200, output: 30, cacheRead: 7000, stopReason: "stop" }),
 ];
 
 describe("parseEvents", () => {

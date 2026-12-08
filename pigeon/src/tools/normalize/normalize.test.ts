@@ -26,11 +26,14 @@ describe("normalizeStatus", () => {
 describe("normalizeFields", () => {
   it("applies each normalizer to its field and keeps the rest", () => {
     expect(
-      normalizeFields({ priority: "P1", name: "Call" }, { priority: normalizePriority }),
+      normalizeFields({
+        value: { priority: "P1", name: "Call" },
+        normalizers: { priority: normalizePriority },
+      }),
     ).toEqual({ priority: "p1", name: "Call" });
   });
 
   it("passes non-objects through for the schema to reject", () => {
-    expect(normalizeFields("nope", { priority: normalizePriority })).toBe("nope");
+    expect(normalizeFields({ value: "nope", normalizers: { priority: normalizePriority } })).toBe("nope");
   });
 });

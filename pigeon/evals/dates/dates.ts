@@ -25,11 +25,12 @@ export function isoDate(date: Date): string {
  * The date a number of days away, at local noon so a clock change never
  * moves it to a neighbouring day.
  *
- * @param date The starting date.
- * @param days How many days to add. Negative goes back.
+ * @param options The starting date and how many days to add. Negative goes
+ *   back.
  * @returns The new date.
  */
-export function addDays(date: Date, days: number): Date {
+export function addDays(options: { date: Date; days: number }): Date {
+  const { date, days } = options;
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12);
 }
 

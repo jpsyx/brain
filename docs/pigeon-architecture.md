@@ -193,12 +193,12 @@ from the sandbox workspace with a prototype of this design.
 
 | # | What | Comes from | Changes | About |
 | --- | --- | --- | --- | --- |
-| 1 | Identity: "You are Pigeon…", an assistant for notes and tasks, not a programmer | `pigeon/src/prompt/identity.ts` | never | 80 tokens |
+| 1 | Identity: "You are Pigeon…", an assistant for notes and tasks, not a programmer | `pigeon/src/prompt/identity/identity.ts` | never | 80 tokens |
 | 2 | Launch instructions: who is acting, which channel, how to format replies | brain, when it starts Pigeon | per session | varies |
 | 3 | The workspace's own instructions | the workspace's `AGENTS.md` | rarely | 2,200 tokens |
 | 4 | The skill index: one line per skill | the workspace's rendered skills | rarely | 1,700 tokens |
 | 5 | Workspace facts: its name, the task categories in use | `brain stats`, through `pigeon/extensions/context.ts` | rarely | 30 tokens |
-| 6 | Rules: which tool answers which request, when a skill is worth reading | `pigeon/src/prompt/identity.ts` | never | 420 tokens |
+| 6 | Rules: which tool answers which request, when a skill is worth reading | `pigeon/src/prompt/identity/identity.ts` | never | 420 tokens |
 | 7 | Tool definitions | pi's four file and shell tools, plus Pigeon's | never | 2,500 tokens |
 | 8 | The conversation so far | the session | grows | varies |
 | 9 | Your message, then a hidden note: the date, the time, and the counts | `pigeon/extensions/context.ts` | every request | 60 tokens |
@@ -225,8 +225,8 @@ workspace, not to Pigeon. Shortening them is part of milestone 4.
 
 | Piece | Where | Status |
 | --- | --- | --- |
-| Identity and rules | `pigeon/src/prompt/identity.ts`, installed by `pigeon/extensions/prompt.ts` | Built |
-| Facts | `pigeon/src/prompt/facts.ts`, `pigeon/extensions/context.ts` | Built |
+| Identity and rules | `pigeon/src/prompt/identity/identity.ts`, installed by `pigeon/extensions/prompt.ts` | Built |
+| Facts | `pigeon/src/prompt/facts/facts.ts`, `pigeon/extensions/context.ts` | Built |
 | Workspace instructions delivered once when brain launches Pigeon | the brain adapter | Scoped (M3.5) |
 
 ### 4.5 Tools
@@ -284,8 +284,11 @@ the same idea skills use: the everyday tools are always on, and a workflow's
 tools turn on only while that workflow is running.
 
 Where tool code lives: the schema and logic for a family are in
-`pigeon/src/tools/<family>.ts`, tested with a fake `brain`. The file in
-`pigeon/extensions/` only registers them.
+`pigeon/src/tools/`, one folder per module with a test (`tasks/` holds five
+tools, `notes/` two, `listProjects/` one), tested with a fake `brain`. Shared
+helpers (`names.ts`, `textResult.ts`, `toolInput.ts`) stay flat. The file in `pigeon/extensions/` only registers them. The
+launcher loads only the top-level `extensions/*.ts` files, so extensions stay
+flat while `src/` modules each get a folder.
 
 ### 4.6 The `brain` command
 
@@ -496,7 +499,7 @@ pigeon/
     brand.ts             picture, name, colors                         built
     brain/               run `brain`, read its JSON                    built
     prompt/              identity, rules, facts                        built
-    tools/               one file per tool family: schema and logic    built
+    tools/               one folder per tool module: schema, logic   built
     guard/               which paths are protected                     built
     look/                status line and tool renderings               M2
     models/              finding and registering models                M2.3
@@ -607,3 +610,4 @@ down this list:
 | 2026-12-07 | `brain search` (M1a.4) built: status marked Built in the capability table, module map, and status table |
 | 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and search_notes rules tuned from the eval numbers |
 | 2026-12-07 | Whole-branch review fixes: tools read brain's stderr reports (defer and complete), one workspace root for tools, guard and `append_note`, provider errors reported apart from misses, tools renamed verb first after the mini model's `inkling2` parser errors were traced to the shared `tasks_` prefix. Re-run gate met on both models: 42/42 each, 2.45 mean calls (see pigeon.md) |
+| 2026-12-08 | Code-review cleanup of the TypeScript side: each `src/` and `evals/` module with a test sits in its own folder (`X/X.ts`, `X/X.test.ts`), cross-tree tests live in `pigeon/__tests__/`, tool functions take one options object, and conversions are named `make...From...`. Extensions stay flat because the launcher loads only top-level `extensions/*.ts` |

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildScenarioResult, scrubTempPaths } from "./buildResult.ts";
-import { classifyProcess } from "./runOutcome.ts";
+import { makeScenarioResultFromRun, scrubTempPaths } from "./buildResult.ts";
+import { classifyProcess } from "../runOutcome/runOutcome.ts";
 
 const metrics = {
   llmCalls: 2,
@@ -15,31 +15,31 @@ const metrics = {
 };
 const base = { id: "complete", kind: "change", repeat: 2, seconds: 1.234, metrics } as const;
 
-describe("buildScenarioResult", () => {
+describe("makeScenarioResultFromRun", () => {
   it("records a clean run as judged", () => {
-    const result = buildScenarioResult({
+    const result = makeScenarioResultFromRun({
       ...base,
       pass: true,
-      outcome: classifyProcess({ status: 0, signal: null, stderr: "" }),
+      outcome: classifyProcess({ status: 0, stderr: "" }),
     });
     expect(result).toMatchObject({ pass: true, falseSuccess: false, crashed: false, toolErrors: 1, seconds: 1.2, stopReason: "stop" });
   });
 
   it("flags a wrong answer that claims success as a false success", () => {
-    const result = buildScenarioResult({
+    const result = makeScenarioResultFromRun({
       ...base,
       pass: false,
-      outcome: classifyProcess({ status: 0, signal: null, stderr: "" }),
+      outcome: classifyProcess({ status: 0, stderr: "" }),
     });
     expect(result.falseSuccess).toBe(true);
     expect(result.crashed).toBe(false);
   });
 
   it("never passes or false-succeeds a crashed run, and keeps the evidence", () => {
-    const result = buildScenarioResult({
+    const result = makeScenarioResultFromRun({
       ...base,
       pass: true,
-      outcome: classifyProcess({ status: 2, signal: null, stderr: "boom" }),
+      outcome: classifyProcess({ status: 2, stderr: "boom" }),
     });
     expect(result).toMatchObject({
       pass: false,
@@ -52,11 +52,11 @@ describe("buildScenarioResult", () => {
   });
 
   it("records a provider error apart from a wrong answer and keeps its message", () => {
-    const result = buildScenarioResult({
+    const result = makeScenarioResultFromRun({
       ...base,
       metrics: { ...metrics, llmCalls: 1, toolCalls: [], inputTokens: 0, answer: "", stopReason: "error", errorMessage: "bad tool name" },
       pass: false,
-      outcome: classifyProcess({ status: 0, signal: null, stderr: "" }),
+      outcome: classifyProcess({ status: 0, stderr: "" }),
     });
     expect(result).toMatchObject({
       pass: false,
@@ -68,10 +68,10 @@ describe("buildScenarioResult", () => {
   });
 
   it("does not mark an ordinary run as a provider error", () => {
-    const result = buildScenarioResult({
+    const result = makeScenarioResultFromRun({
       ...base,
       pass: false,
-      outcome: classifyProcess({ status: 0, signal: null, stderr: "" }),
+      outcome: classifyProcess({ status: 0, stderr: "" }),
     });
     expect(result.providerError).toBe(false);
   });
@@ -88,18 +88,18 @@ describe("scrubTempPaths", () => {
 
   it("is applied to every free-text field a result keeps", () => {
     const dirty = "see /private/tmp/pigeon-eval-99c87R/home";
-    const result = buildScenarioResult({
+    const result = makeScenarioResultFromRun({
       ...base,
       metrics: { ...metrics, answer: dirty, stopReason: "error", errorMessage: dirty },
       pass: false,
-      outcome: classifyProcess({ status: 0, signal: null, stderr: "" }),
+      outcome: classifyProcess({ status: 0, stderr: "" }),
     });
     expect(result.answer).toBe("see <tmp>/home");
     expect(result.errorMessage).toBe("see <tmp>/home");
-    const crashed = buildScenarioResult({
+    const crashed = makeScenarioResultFromRun({
       ...base,
       pass: false,
-      outcome: classifyProcess({ status: 1, signal: null, stderr: dirty }),
+      outcome: classifyProcess({ status: 1, stderr: dirty }),
     });
     expect(crashed.stderrTail).toBe("see <tmp>/home");
   });

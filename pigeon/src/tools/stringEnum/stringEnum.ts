@@ -11,11 +11,15 @@ import type { TUnsafe } from "typebox";
  *
  * @param values The allowed strings.
  * @param options An optional description for the model.
- * @returns The schema, typed as the union of the values.
+ * @returns The schema, typed as the union of the values and carrying the
+ *   `enum` it emits.
  */
 export function stringEnum<const Values extends readonly string[]>(
   values: Values,
   options: { description?: string } = {},
-): TUnsafe<Values[number]> {
-  return Type.Unsafe<Values[number]>({ type: "string", enum: [...values], ...options });
+): TUnsafe<Values[number]> & { enum: Values[number][] } {
+  const allowed = [...values];
+  return Object.assign(Type.Unsafe<Values[number]>({ type: "string", enum: allowed, ...options }), {
+    enum: allowed,
+  });
 }

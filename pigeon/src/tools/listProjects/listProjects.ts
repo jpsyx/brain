@@ -1,13 +1,15 @@
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { describeFailure } from "../brain/runBrain.ts";
-import type { BrainRunner } from "../brain/runBrain.ts";
-import { parseProjectList } from "../brain/shapes.ts";
-import { stringEnum } from "./stringEnum.ts";
+import { describeFailure } from "../../brain/runBrain/runBrain.ts";
+import { parseProjectList } from "../../brain/shapes/shapes.ts";
+import { stringEnum } from "../stringEnum/stringEnum.ts";
+import { isDefined } from "../../utils/isDefined.ts";
+import type { ToolInput } from "../toolInput.ts";
 
 /** Mirrors STATUSES in src/project/model.rs. */
 const PROJECT_STATUSES = ["not-started", "in-progress", "blocked", "extracting-ips", "done"] as const;
 
+/** The parameters of the `list_projects` tool: an optional status filter. */
 export const listProjectsSchema = Type.Object({
   status: Type.Optional(
     stringEnum(PROJECT_STATUSES, {
@@ -15,24 +17,25 @@ export const listProjectsSchema = Type.Object({
     }),
   ),
 });
+/** The validated arguments of `list_projects`. */
 export type ListProjectsParams = Static<typeof listProjectsSchema>;
 
 /**
  * Lists projects with the counts first, since a count is the usual question.
  *
- * @param run The runner bound to the workspace.
- * @param params An optional status filter.
+ * @param options The runner bound to the workspace, and an optional status
+ *   filter.
  * @returns The counts line, then one line per project.
  */
-export async function listProjects(
-  run: BrainRunner,
-  params: ListProjectsParams,
-): Promise<string> {
-  const args = ["project", "list", "--json"];
+export async function listProjects(options: ToolInput<ListProjectsParams>): Promise<string> {
+  const { run, params } = options;
   const status = params.status?.trim().toLowerCase() ?? "";
-  if (status !== "") {
-    args.push(`--status=${status}`);
-  }
+  const args = [
+    "project",
+    "list",
+    "--json",
+    status !== "" ? `--status=${status}` : undefined,
+  ].filter(isDefined);
   const result = await run(args);
   if (result.code !== 0) {
     throw new Error(describeFailure(result));

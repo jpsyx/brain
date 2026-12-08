@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { BrainRunner } from "../brain/runBrain.ts";
-import { listProjects, listProjectsSchema } from "./projects.ts";
+import type { BrainRunner } from "../../brain/runBrain/runBrain.ts";
+import { listProjects, listProjectsSchema } from "./listProjects.ts";
 
 const REPORT = JSON.stringify({
   total: 3,
@@ -13,7 +13,7 @@ const REPORT = JSON.stringify({
   ],
 });
 
-function recorder() {
+function _recorder() {
   const calls: string[][] = [];
   const run: BrainRunner = async (args) => {
     calls.push([...args]);
@@ -24,8 +24,8 @@ function recorder() {
 
 describe("listProjects", () => {
   it("leads with the counts, then one line per project", async () => {
-    const { run, calls } = recorder();
-    const text = await listProjects(run, {});
+    const { run, calls } = _recorder();
+    const text = await listProjects({ run, params: {} });
     expect(calls).toEqual([["project", "list", "--json"]]);
     expect(text).toBe(
       "3 projects, 2 open (1 done, 1 in-progress, 1 not-started).\n" +
@@ -35,9 +35,9 @@ describe("listProjects", () => {
     );
   });
 
-  it("filters by status", async () => {
-    const { run, calls } = recorder();
-    await listProjects(run, { status: "in-progress" });
+  it("passes the status to brain as --status", async () => {
+    const { run, calls } = _recorder();
+    await listProjects({ run, params: { status: "in-progress" } });
     expect(calls).toEqual([["project", "list", "--json", "--status=in-progress"]]);
   });
 
@@ -45,26 +45,25 @@ describe("listProjects", () => {
     const run: BrainRunner = async () => {
       return { stdout: "", stderr: "unrecognized subcommand 'list'", code: 2 };
     };
-    await expect(listProjects(run, {})).rejects.toThrow("unrecognized subcommand");
+    await expect(listProjects({ run, params: {} })).rejects.toThrow("unrecognized subcommand");
   });
 
   it("names an unreadable reply instead of printing an empty message", async () => {
     const run: BrainRunner = async () => {
       return { stdout: "not json", stderr: "", code: 0 };
     };
-    await expect(listProjects(run, {})).rejects.toThrow("could not be read");
+    await expect(listProjects({ run, params: {} })).rejects.toThrow("could not be read");
   });
 
   it("passes a status in the value form", async () => {
-    const { run, calls } = recorder();
-    await listProjects(run, { status: "blocked" });
+    const { run, calls } = _recorder();
+    await listProjects({ run, params: { status: "blocked" } });
     expect(calls).toEqual([["project", "list", "--json", "--status=blocked"]]);
   });
 });
 
 describe("listProjectsSchema", () => {
   it("offers the real project statuses as an enum", () => {
-    const status = (listProjectsSchema.properties.status as unknown as { enum: string[] });
-    expect(status.enum).toEqual(["not-started", "in-progress", "blocked", "extracting-ips", "done"]);
+    expect(listProjectsSchema.properties.status.enum).toEqual(["not-started", "in-progress", "blocked", "extracting-ips", "done"]);
   });
 });

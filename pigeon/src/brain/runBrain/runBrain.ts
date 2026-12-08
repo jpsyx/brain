@@ -6,26 +6,41 @@ export type BrainResult = { stdout: string; stderr: string; code: number };
 /** Runs `brain` with the given arguments. Resolves even when brain fails. */
 export type BrainRunner = (args: readonly string[]) => Promise<BrainResult>;
 
-/** More output than this means the arguments were wrong, not that there is data. */
+/**
+ * More output than this means the arguments were wrong, not that there is data.
+ */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-/** A brain command that has not finished by now is waiting on something it will never get. */
+/**
+ * brain's reminder that the local user has no persona; it prints one before
+ * every command.
+ */
+const PERSONA_REMINDER = /\bhas no persona yet\b/;
+
+/**
+ * A brain command that has not finished by now is waiting on something it will
+ * never get.
+ */
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** Where and how `createBrainRunner` runs brain. */
+export type BrainRunnerOptions = {
+  cwd: string;
+  command?: string;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+};
 
 /**
  * Builds a runner bound to one directory, normally the workspace root, so
  * brain selects that workspace. Each run gets a closed stdin and is killed
  * after `timeoutMs`, so a command that prompts or opens a TUI cannot hang it.
  *
- * @param options The directory to run in, the command when it is not `brain` on the PATH, and the limits.
+ * @param options The directory to run in, the command when it is not `brain` on
+ *   the PATH, and the limits.
  * @returns The runner.
  */
-export function createBrainRunner(options: {
-  cwd: string;
-  command?: string;
-  timeoutMs?: number;
-  maxOutputBytes?: number;
-}): BrainRunner {
+export function createBrainRunner(options: BrainRunnerOptions): BrainRunner {
   const {
     cwd,
     command = "brain",
@@ -53,7 +68,7 @@ export function createBrainRunner(options: {
           const code = typeof error.code === "number" ? error.code : 1;
           resolve({
             stdout: stdout.trim(),
-            stderr: errorText === "" ? explain(error, timeoutMs, maxOutputBytes) : errorText,
+            stderr: errorText === "" ? _explain(error, timeoutMs, maxOutputBytes) : errorText,
             code,
           });
         },
@@ -64,7 +79,7 @@ export function createBrainRunner(options: {
 }
 
 /** Says why a run failed when brain itself said nothing. */
-function explain(
+function _explain(
   error: Readonly<ExecFileException>,
   timeoutMs: number,
   maxOutputBytes: number,
@@ -83,9 +98,6 @@ function explain(
   }
   return error.message;
 }
-
-/** brain's reminder that the local user has no persona; it prints one before every command. */
-const PERSONA_REMINDER = /\bhas no persona yet\b/;
 
 function _cleanLines(text: string): string {
   return text
@@ -107,20 +119,21 @@ function _cleanLines(text: string): string {
  * @returns The report, or an empty string when brain printed nothing.
  */
 export function reportText(result: Readonly<BrainResult>): string {
-  const out = result.stdout.trim();
-  return out !== "" ? out : _cleanLines(result.stderr);
+  const stdoutText = result.stdout.trim();
+  return stdoutText !== "" ? stdoutText : _cleanLines(result.stderr);
 }
 
 /**
- * The text to hand the model when brain failed: what brain said, or its exit code.
+ * The text to hand the model when brain failed: what brain said, or its exit
+ * code.
  *
  * @param result A failed result.
  * @returns One message.
  */
 export function describeFailure(result: Readonly<BrainResult>): string {
-  const err = _cleanLines(result.stderr);
-  if (err !== "") {
-    return err;
+  const stderrText = _cleanLines(result.stderr);
+  if (stderrText !== "") {
+    return stderrText;
   }
   return result.stdout !== "" ? result.stdout : `brain exited with code ${result.code}`;
 }

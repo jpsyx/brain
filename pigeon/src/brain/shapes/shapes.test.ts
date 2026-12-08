@@ -26,7 +26,7 @@ const STATS = JSON.stringify({
 });
 
 describe("parseStats", () => {
-  it("reads a stats report", () => {
+  it("parses workspace, task types, and open project count from stats JSON", () => {
     const stats = parseStats(STATS);
     expect(stats?.workspace).toBe("scratch");
     expect(stats?.tasks.types).toEqual(["finance", "personal", "work"]);
@@ -63,7 +63,7 @@ describe("parseSearchReport", () => {
 });
 
 describe("parseProjectList", () => {
-  it("reads projects and counts", () => {
+  it("parses project slugs and the open count", () => {
     const report = parseProjectList(
       JSON.stringify({
         total: 1,

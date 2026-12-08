@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { stringEnum } from "./stringEnum.ts";
 
 describe("stringEnum", () => {
@@ -14,8 +14,6 @@ describe("stringEnum", () => {
 
   it("types an optional field as the union of its values", () => {
     const schema = Type.Object({ view: Type.Optional(stringEnum(["today", "all"])) });
-    const empty: Static<typeof schema> = {};
-    const today: Static<typeof schema> = { view: "today" };
-    expect([empty, today]).toEqual([{}, { view: "today" }]);
+    expectTypeOf<Static<typeof schema>>().toEqualTypeOf<{ view?: "today" | "all" }>();
   });
 });

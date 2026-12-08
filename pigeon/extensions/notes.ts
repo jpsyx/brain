@@ -1,22 +1,21 @@
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { defaultRootResolver, rootedRunnerFactory } from "../src/brain/root.ts";
-import { createBrainRunner } from "../src/brain/runBrain.ts";
-import type { BrainRunner } from "../src/brain/runBrain.ts";
+import { defaultRunnerFactory, defaultRootResolver } from "../src/brain/root/root.ts";
+import type { BrainRunner } from "../src/brain/runBrain/runBrain.ts";
 import { TOOL_NAMES } from "../src/tools/names.ts";
 import {
   appendNote,
   appendNoteSchema,
-  resolveNote,
+  getNotePathsFromPath,
   searchNotes,
   searchNotesSchema,
-} from "../src/tools/notes.ts";
-import { textResult } from "../src/tools/result.ts";
+} from "../src/tools/notes/notes.ts";
+import { textResult } from "../src/tools/textResult.ts";
 
 /** What the notes extension needs from the outside world. */
 export type NotesDeps = {
   createRunner: (cwd: string) => BrainRunner;
-  resolveRoot: (cwd: string) => string;
+  getRootFromCwd: (cwd: string) => string;
 };
 
 /**
@@ -33,8 +32,8 @@ export function createNotesExtension(deps: NotesDeps) {
       description:
         "Search every note in the brain by content and file name. Returns matching lines with their path and line number. Try a second, broader query when the first finds nothing.",
       parameters: searchNotesSchema,
-      async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-        return textResult(await searchNotes(deps.createRunner(ctx.cwd), params));
+      execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+        return textResult(await searchNotes({ run: deps.createRunner(ctx.cwd), params }));
       },
     });
 
@@ -44,9 +43,9 @@ export function createNotesExtension(deps: NotesDeps) {
       description:
         "Add a line or lines to the end of a note that already exists, for example a new row in a log. For any other change to a note, use the edit tool.",
       parameters: appendNoteSchema,
-      async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-        const root = deps.resolveRoot(ctx.cwd);
-        const { absolute } = resolveNote({ root, path: params.path });
+      execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+        const root = deps.getRootFromCwd(ctx.cwd);
+        const { absolute } = getNotePathsFromPath({ root, path: params.path });
         return textResult(
           await withFileMutationQueue(absolute, () => {
             return appendNote({ root, path: params.path, text: params.text });
@@ -57,12 +56,8 @@ export function createNotesExtension(deps: NotesDeps) {
   };
 }
 
+/** The notes extension wired to the real brain binary and workspace root. */
 export default createNotesExtension({
-  createRunner: rootedRunnerFactory({
-    resolveRoot: defaultRootResolver,
-    create: (root) => {
-      return createBrainRunner({ cwd: root });
-    },
-  }),
-  resolveRoot: defaultRootResolver,
+  createRunner: defaultRunnerFactory,
+  getRootFromCwd: defaultRootResolver,
 });

@@ -4,12 +4,12 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { defaultRootResolver } from "../src/brain/root.ts";
-import { findProtection } from "../src/guard/protectedPath.ts";
+import { defaultRootResolver } from "../src/brain/root/root.ts";
+import { findProtection } from "../src/guard/findProtection/findProtection.ts";
 
 /** What the guard needs from the outside world. */
 export type GuardDeps = {
-  resolveRoot: (cwd: string) => string;
+  getRootFromCwd: (cwd: string) => string;
   /** The home directory a leading `~` means. Defaults to the real one. */
   homeDir?: () => string;
   /** The platform whose case rules apply. Defaults to the real one. */
@@ -24,17 +24,16 @@ const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
  * the session directory.
  */
 function _toolPath(input: string, cwd: string, home: string): string {
-  let path = input.replace(UNICODE_SPACES, " ");
-  if (path.startsWith("@")) {
-    path = path.slice(1);
-  }
-  if (path === "~") {
-    path = home;
-  } else if (path.startsWith("~/")) {
-    path = join(home, path.slice(2));
-  } else if (/^file:\/\//.test(path)) {
-    path = fileURLToPath(path);
-  }
+  const spaced = input.replace(UNICODE_SPACES, " ");
+  const unprefixed = spaced.startsWith("@") ? spaced.slice(1) : spaced;
+  const path =
+    unprefixed === "~"
+      ? home
+      : unprefixed.startsWith("~/")
+        ? join(home, unprefixed.slice(2))
+        : /^file:\/\//.test(unprefixed)
+          ? fileURLToPath(unprefixed)
+          : unprefixed;
   return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
 }
 
@@ -85,7 +84,7 @@ export function createGuardExtension(deps: GuardDeps) {
       if (path === undefined) {
         return undefined;
       }
-      const root = deps.resolveRoot(ctx.cwd);
+      const root = deps.getRootFromCwd(ctx.cwd);
       let absolute: string;
       try {
         absolute = _toolPath(path, ctx.cwd, (deps.homeDir ?? homedir)());
@@ -101,6 +100,7 @@ export function createGuardExtension(deps: GuardDeps) {
   };
 }
 
+/** The guard extension wired to the real workspace root. */
 export default createGuardExtension({
-  resolveRoot: defaultRootResolver,
+  getRootFromCwd: defaultRootResolver,
 });

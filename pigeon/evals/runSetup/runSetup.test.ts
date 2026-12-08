@@ -7,22 +7,22 @@ import { loadPrevious, parseOnly, savePathFor } from "./runSetup.ts";
 describe("parseOnly", () => {
   const known = ["a", "b", "c"];
   it("returns every id when no filter is given", () => {
-    expect(parseOnly(undefined, known)).toEqual({ ids: known });
+    expect(parseOnly({ only: undefined, known })).toEqual({ ids: known });
   });
   it("keeps the requested ids", () => {
-    expect(parseOnly("b,a", known)).toEqual({ ids: ["b", "a"] });
+    expect(parseOnly({ only: "b,a", known })).toEqual({ ids: ["b", "a"] });
   });
   it("names every unknown id", () => {
-    expect(parseOnly("a,typo,nope", known)).toEqual({ error: expect.stringContaining("typo, nope") });
+    expect(parseOnly({ only: "a,typo,nope", known })).toEqual({ error: expect.stringContaining("typo, nope") });
   });
   it("rejects an empty filter", () => {
-    expect(parseOnly("", known)).toHaveProperty("error");
+    expect(parseOnly({ only: "", known })).toHaveProperty("error");
   });
 });
 
 describe("savePathFor", () => {
   it("flattens the model ref into one file name", () => {
-    expect(savePathFor("/x/results", "ollama-cloud/inkling-2-small")).toBe(
+    expect(savePathFor({ dir: "/x/results", model: "ollama-cloud/inkling-2-small" })).toBe(
       "/x/results/ollama-cloud__inkling-2-small.json",
     );
   });
@@ -43,24 +43,24 @@ describe("loadPrevious", () => {
   };
   it("is absent without a file, silently", () => {
     withFile(undefined, (path, warnings) => {
-      expect(loadPrevious(path, (m) => warnings.push(m))).toBeUndefined();
+      expect(loadPrevious({ path, warn: (m) => warnings.push(m) })).toBeUndefined();
       expect(warnings).toEqual([]);
     });
   });
   it("reads a valid file", () => {
     withFile('{"model":"m","passRate":1}', (path, warnings) => {
-      expect(loadPrevious(path, (m) => warnings.push(m))).toMatchObject({ model: "m" });
+      expect(loadPrevious({ path, warn: (m) => warnings.push(m) })).toMatchObject({ model: "m" });
     });
   });
   it("treats a corrupt file as absent and warns", () => {
     withFile("{not json", (path, warnings) => {
-      expect(loadPrevious(path, (m) => warnings.push(m))).toBeUndefined();
+      expect(loadPrevious({ path, warn: (m) => warnings.push(m) })).toBeUndefined();
       expect(warnings).toHaveLength(1);
     });
   });
   it("treats a non-object as absent and warns", () => {
     withFile("[1]", (path, warnings) => {
-      expect(loadPrevious(path, (m) => warnings.push(m))).toBeUndefined();
+      expect(loadPrevious({ path, warn: (m) => warnings.push(m) })).toBeUndefined();
       expect(warnings).toHaveLength(1);
     });
   });

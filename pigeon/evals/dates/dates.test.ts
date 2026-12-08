@@ -10,13 +10,13 @@ describe("eval date helpers", () => {
   });
 
   it("adds days across a month and a year", () => {
-    expect(isoDate(addDays(SUNDAY, 5))).toBe("2026-12-11");
-    expect(isoDate(addDays(SUNDAY, 26))).toBe("2027-01-01");
-    expect(isoDate(addDays(SUNDAY, -5))).toBe("2026-12-01");
+    expect(isoDate(addDays({ date: SUNDAY, days: 5 }))).toBe("2026-12-11");
+    expect(isoDate(addDays({ date: SUNDAY, days: 26 }))).toBe("2027-01-01");
+    expect(isoDate(addDays({ date: SUNDAY, days: -5 }))).toBe("2026-12-01");
   });
 
   it("names the weekday in lower case", () => {
     expect(weekdayName(SUNDAY)).toBe("sunday");
-    expect(weekdayName(addDays(SUNDAY, 5))).toBe("friday");
+    expect(weekdayName(addDays({ date: SUNDAY, days: 5 }))).toBe("friday");
   });
 });

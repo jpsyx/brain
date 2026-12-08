@@ -1,11 +1,12 @@
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { describeFailure, reportText } from "../brain/runBrain.ts";
-import type { BrainRunner } from "../brain/runBrain.ts";
-import { parseAddReport, parseSetReport } from "../brain/shapes.ts";
-import { capLines, compactListing, formatDue } from "./format.ts";
-import { normalizeFields, normalizePriority, normalizeStatus } from "./normalize.ts";
-import { stringEnum } from "./stringEnum.ts";
+import { describeFailure, reportText } from "../../brain/runBrain/runBrain.ts";
+import { parseAddReport, parseSetReport } from "../../brain/shapes/shapes.ts";
+import { capLines, compactListing, formatDue } from "../format/format.ts";
+import { normalizeFields, normalizePriority, normalizeStatus } from "../normalize/normalize.ts";
+import { stringEnum } from "../stringEnum/stringEnum.ts";
+import { isDefined } from "../../utils/isDefined.ts";
+import type { ToolInput } from "../toolInput.ts";
 
 const PRIORITIES = ["p0", "p1", "p2", "p3", "p4"] as const;
 const VIEWS = ["today", "past_due", "week", "mit", "all", "backlog", "habits"] as const;
@@ -17,6 +18,7 @@ const MAX_LIST_LINES = 60;
 const DATE_HELP =
   'The date as the person said it: "tomorrow", "friday", "next friday", "in 2 weeks", or YYYY-MM-DD.';
 
+/** The parameters of the `list_tasks` tool: which view, and what to search. */
 export const listTasksSchema = Type.Object({
   view: Type.Optional(
     stringEnum(VIEWS, {
@@ -28,6 +30,7 @@ export const listTasksSchema = Type.Object({
     Type.String({ description: "Words to match in task names and notes." }),
   ),
 });
+/** The validated arguments of `list_tasks`. */
 export type ListTasksParams = Static<typeof listTasksSchema>;
 
 const newTaskSchema = Type.Object({
@@ -48,13 +51,17 @@ const newTaskSchema = Type.Object({
   notes: Type.Optional(Type.String()),
   project: Type.Optional(Type.String({ description: "A project slug." })),
 });
+/** One task the model asks `add_tasks` to create. */
 export type NewTask = Static<typeof newTaskSchema>;
 
+/** The parameters of the `add_tasks` tool: the tasks to create. */
 export const addTasksSchema = Type.Object({
   tasks: Type.Array(newTaskSchema, { minItems: 1 }),
 });
+/** The validated arguments of `add_tasks`. */
 export type AddTasksParams = Static<typeof addTasksSchema>;
 
+/** The parameters of the `update_task` tool: a task and its new values. */
 export const updateTaskSchema = Type.Object({
   id: Type.String({ description: "A task id such as T12, or a unique part of its name." }),
   name: Type.Optional(Type.String()),
@@ -65,34 +72,43 @@ export const updateTaskSchema = Type.Object({
   project: Type.Optional(Type.String({ description: "A project slug. Empty unlinks." })),
   duration_minutes: Type.Optional(Type.Integer({ minimum: 1 })),
 });
+/** The validated arguments of `update_task`. */
 export type UpdateTaskParams = Static<typeof updateTaskSchema>;
 
+/** The parameters of the `complete_task` tool: the ids to mark done. */
 export const completeTasksSchema = Type.Object({
   ids: Type.Array(Type.String(), { minItems: 1, description: "Task ids such as T12. Habits use H ids." }),
 });
+/** The validated arguments of `complete_task`. */
 export type CompleteTasksParams = Static<typeof completeTasksSchema>;
 
+/** The parameters of the `defer_task` tool: a task and its new due date. */
 export const deferTaskSchema = Type.Object({
   id: Type.String({ description: "A task id such as T12, or a unique part of its name." }),
   to: Type.String({
     description: `${DATE_HELP} Or +Nd for N days after its current due date.`,
   }),
 });
+/** The validated arguments of `defer_task`. */
 export type DeferTaskParams = Static<typeof deferTaskSchema>;
 
 /**
- * Lists tasks as brain prints them, compacted.
+ * Lists tasks as brain prints them, compacted. Backs the `list_tasks` tool
+ * that `createTasksExtension` registers; the model receives the listing.
  *
- * @param run The runner bound to the workspace.
- * @param params The view and search words.
+ * @param options The runner bound to the workspace, and the view and search
+ *   words.
  * @returns The listing for the model.
  */
-export async function listTasks(run: BrainRunner, params: ListTasksParams): Promise<string> {
-  const args = ["tasks", params.view ?? "all", "--no-tui"];
+export async function listTasks(options: ToolInput<ListTasksParams>): Promise<string> {
+  const { run, params } = options;
   const search = params.search?.trim() ?? "";
-  if (search !== "") {
-    args.push(`--search=${search}`);
-  }
+  const args = [
+    "tasks",
+    params.view ?? "all",
+    "--no-tui",
+    search !== "" ? `--search=${search}` : undefined,
+  ].filter(isDefined);
   const result = await run(args);
   if (result.code !== 0) {
     throw new Error(describeFailure(result));
@@ -122,50 +138,41 @@ function _typeOf(task: Readonly<NewTask>): string {
 function _addArgs(task: Readonly<NewTask>): string[] {
   const type = _typeOf(task);
   const types = [type === "" ? "unassigned" : type, ...(task.mit === true ? ["mit"] : [])];
-  const args = [
+  const due = task.due?.trim() ?? "";
+  return [
     "tasks",
     "add",
     `--name=${task.name}`,
     `--priority=${task.priority}`,
     `--type=${types.join("|")}`,
     "--json",
-  ];
-  const due = task.due?.trim() ?? "";
-  if (due !== "") {
-    args.push(`--due=${due}`);
-  }
-  if (task.hard_deadline === true) {
-    args.push("--hard-deadline");
-  }
-  if (task.duration_minutes !== undefined) {
-    args.push(`--duration=${task.duration_minutes}`);
-  }
-  if (task.notes !== undefined && task.notes !== "") {
-    args.push(`--notes=${task.notes}`);
-  }
-  if (task.project !== undefined && task.project !== "") {
-    args.push(`--project=${task.project}`);
-  }
-  return args;
+    due !== "" ? `--due=${due}` : undefined,
+    task.hard_deadline === true ? "--hard-deadline" : undefined,
+    task.duration_minutes !== undefined ? `--duration=${task.duration_minutes}` : undefined,
+    task.notes !== undefined && task.notes !== "" ? `--notes=${task.notes}` : undefined,
+    task.project !== undefined && task.project !== "" ? `--project=${task.project}` : undefined,
+  ].filter(isDefined);
 }
 
 /**
  * Adds tasks one at a time. When one fails, the error names the tasks already
- * added, so the model does not add them again on its retry.
+ * added, so the model does not add them again on its retry. Backs the
+ * `add_tasks` tool that `createTasksExtension` registers.
  *
- * @param run The runner bound to the workspace.
- * @param params The tasks to add.
+ * @param options The runner bound to the workspace, and the tasks to add.
  * @returns One line per task added.
  */
-export async function addTasks(run: BrainRunner, params: AddTasksParams): Promise<string> {
-  const argvs = params.tasks.map(_addArgs);
+export async function addTasks(options: ToolInput<AddTasksParams>): Promise<string> {
+  const { run, params } = options;
+  const addArgLists = params.tasks.map(_addArgs);
   const lines: string[] = [];
   const added: string[] = [];
   for (const [index, task] of params.tasks.entries()) {
-    const result = await run(argvs[index] ?? []);
+    const result = await run(addArgLists[index] ?? []);
     const report = result.code === 0 ? parseAddReport(result.stdout) : undefined;
     if (report === undefined && result.code === 0) {
-      // brain created the task; an error here would make the model retry and duplicate it.
+      // brain created the task; an error here would make the model retry and
+      // duplicate it.
       added.push(task.name);
       lines.push(
         `brain added "${task.name}" but its reply was unreadable. Check with list_tasks before retrying.`,
@@ -188,39 +195,27 @@ export async function addTasks(run: BrainRunner, params: AddTasksParams): Promis
 }
 
 function _setArgs(params: Readonly<UpdateTaskParams>): string[] {
-  const args: string[] = [];
-  if (params.name !== undefined) {
-    args.push(`--name=${params.name}`);
-  }
-  if (params.due !== undefined) {
-    args.push(`--due=${params.due.trim()}`);
-  }
-  if (params.priority !== undefined) {
-    args.push(`--priority=${params.priority}`);
-  }
-  if (params.status !== undefined) {
-    args.push(`--status=${params.status}`);
-  }
-  if (params.notes !== undefined) {
-    args.push(`--notes=${params.notes}`);
-  }
-  if (params.project !== undefined) {
-    args.push(`--project=${params.project}`);
-  }
-  if (params.duration_minutes !== undefined) {
-    args.push(`--duration=${params.duration_minutes}`);
-  }
-  return args;
+  return [
+    params.name !== undefined ? `--name=${params.name}` : undefined,
+    params.due !== undefined ? `--due=${params.due.trim()}` : undefined,
+    params.priority !== undefined ? `--priority=${params.priority}` : undefined,
+    params.status !== undefined ? `--status=${params.status}` : undefined,
+    params.notes !== undefined ? `--notes=${params.notes}` : undefined,
+    params.project !== undefined ? `--project=${params.project}` : undefined,
+    params.duration_minutes !== undefined ? `--duration=${params.duration_minutes}` : undefined,
+  ].filter(isDefined);
 }
 
 /**
- * Changes fields of one task and reports each field that moved.
+ * Changes fields of one task and reports each field that moved. Backs the
+ * `update_task` tool that `createTasksExtension` registers.
  *
- * @param run The runner bound to the workspace.
- * @param params The task and the new values.
+ * @param options The runner bound to the workspace, and the task and the new
+ *   values.
  * @returns What changed.
  */
-export async function updateTask(run: BrainRunner, params: UpdateTaskParams): Promise<string> {
+export async function updateTask(options: ToolInput<UpdateTaskParams>): Promise<string> {
+  const { run, params } = options;
   const fields = _setArgs(params);
   if (fields.length === 0) {
     throw new Error(
@@ -248,20 +243,18 @@ export async function updateTask(run: BrainRunner, params: UpdateTaskParams): Pr
 }
 
 /**
- * Marks tasks or habits done, one at a time.
+ * Marks tasks or habits done, one at a time. Backs the `complete_task` tool
+ * that `createTasksExtension` registers.
  *
- * @param run The runner bound to the workspace.
- * @param params The ids.
+ * @param options The runner bound to the workspace, and the ids.
  * @returns One confirmation line per id.
  */
-export async function completeTasks(
-  run: BrainRunner,
-  params: CompleteTasksParams,
-): Promise<string> {
+export async function completeTasks(options: ToolInput<CompleteTasksParams>): Promise<string> {
+  const { run, params } = options;
   const lines: string[] = [];
   const done: string[] = [];
-  for (const raw of params.ids) {
-    const id = raw.trim();
+  for (const rawId of params.ids) {
+    const id = rawId.trim();
     const result = await run(["tasks", "complete", "--", id]);
     if (result.code !== 0) {
       const already = done.length === 0 ? "" : ` Already completed: ${done.join(", ")}.`;
@@ -276,13 +269,15 @@ export async function completeTasks(
 
 /**
  * Pushes a task's due date later. brain resolves the target and applies its
- * own defer rules.
+ * own defer rules. Backs the `defer_task` tool that `createTasksExtension`
+ * registers.
  *
- * @param run The runner bound to the workspace.
- * @param params The task and where to move it.
+ * @param options The runner bound to the workspace, and the task and where to
+ *   move it.
  * @returns brain's report.
  */
-export async function deferTask(run: BrainRunner, params: DeferTaskParams): Promise<string> {
+export async function deferTask(options: ToolInput<DeferTaskParams>): Promise<string> {
+  const { run, params } = options;
   const id = params.id.trim();
   const to = params.to.trim();
   const result = await run(["tasks", "defer", "--", id, to]);
@@ -319,7 +314,7 @@ export function prepareAddArguments(args: unknown): unknown {
   }
   return {
     tasks: tasks.map((task) => {
-      return normalizeFields(task, { priority: normalizePriority });
+      return normalizeFields({ value: task, normalizers: { priority: normalizePriority } });
     }),
   };
 }
@@ -331,5 +326,8 @@ export function prepareAddArguments(args: unknown): unknown {
  * @returns Arguments for the schema to validate.
  */
 export function prepareUpdateArguments(args: unknown): unknown {
-  return normalizeFields(args, { priority: normalizePriority, status: normalizeStatus });
+  return normalizeFields({
+    value: args,
+    normalizers: { priority: normalizePriority, status: normalizeStatus },
+  });
 }

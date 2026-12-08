@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { TOOL_NAMES } from "../tools/names.ts";
+import { TOOL_NAMES } from "../../tools/names.ts";
 
 /** Directories brain generates and owns inside a workspace. */
 const GENERATED_DIRS = [
@@ -50,8 +50,8 @@ export function findProtection(options: {
     return "AGENTS.md is generated. Put shared context in .config/extensions/workspace.md, then run `brain skills sync`.";
   }
   const isGenerated = GENERATED_DIRS.some((entry) => {
-    const dir = fold(entry);
-    return inside === dir || inside.startsWith(`${dir}/`);
+    const generatedDir = fold(entry);
+    return inside === generatedDir || inside.startsWith(`${generatedDir}/`);
   });
   return isGenerated
     ? "This directory is generated. Change the skill's source or the workspace's extensions, then run `brain skills sync`."

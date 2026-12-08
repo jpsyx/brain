@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createRootResolver } from "../src/brain/root.ts";
-import type { BrainRunner } from "../src/brain/runBrain.ts";
-import { createFakePi } from "../src/testing/fakePi.ts";
+import { createRootResolver } from "../src/brain/root/root.ts";
+import type { BrainRunner } from "../src/brain/runBrain/runBrain.ts";
+import { createFakePi } from "../src/testing/createFakePi.ts";
 import { createNotesExtension } from "./notes.ts";
 
 describe("the notes extension", () => {
@@ -20,7 +20,7 @@ describe("the notes extension", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function setup() {
+  const setup = () => {
     const pi = createFakePi();
     const calls: string[][] = [];
     const run: BrainRunner = async (args) => {
@@ -31,12 +31,12 @@ describe("the notes extension", () => {
       createRunner: () => {
         return run;
       },
-      resolveRoot: () => {
+      getRootFromCwd: () => {
         return root;
       },
     })(pi.api);
     return { pi, calls };
-  }
+  };
 
   it("registers search_notes and append_note", () => {
     expect(
@@ -46,7 +46,7 @@ describe("the notes extension", () => {
     ).toEqual(["search_notes", "append_note"]);
   });
 
-  it("searches through brain", async () => {
+  it("search_notes runs brain search --json with the query after -- and reports no match", async () => {
     const { pi, calls } = setup();
     const result = await pi.tools[0]?.execute("c1", { query: "x" }, undefined, undefined, { cwd: root });
     expect(calls).toEqual([["search", "--json", "--limit=20", "--", "x"]]);
@@ -68,9 +68,9 @@ describe("the notes extension", () => {
 
   it("resolves a workspace-relative path against the root brain reports when started in a subfolder", async () => {
     const pi = createFakePi();
-    const resolveRoot = createRootResolver({
+    const getRootFromCwd = createRootResolver({
       env: {},
-      askBrain: (cwd) => {
+      askBrain: ({ cwd }) => {
         return cwd.startsWith(root) ? root : undefined;
       },
     });
@@ -80,7 +80,7 @@ describe("the notes extension", () => {
           return { stdout: "", stderr: "", code: 0 };
         };
       },
-      resolveRoot,
+      getRootFromCwd,
     })(pi.api);
     const result = await pi.tools[1]?.execute(
       "c3",

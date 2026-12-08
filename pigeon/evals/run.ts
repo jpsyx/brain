@@ -3,27 +3,32 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, styleText } from "node:util";
-import { buildScenarioResult } from "./buildResult.ts";
+import { makeScenarioResultFromRun } from "./buildResult/buildResult.ts";
 import { snapshotTaskFiles } from "./checks.ts";
-import { isoDate } from "./dates.ts";
-import { parseEvents, summarizeRun } from "./metrics.ts";
-import { killLiveProcesses, runProcess } from "./process.ts";
-import { parseModelRef } from "./models.ts";
-import { findMisses, formatReport, summarize } from "./report.ts";
-import type { ScenarioResult, Targets } from "./report.ts";
-import { classifyProcess } from "./runOutcome.ts";
-import { loadPrevious, parseOnly, savePathFor } from "./runSetup.ts";
-import { createSandbox } from "./sandbox.ts";
-import type { Sandbox } from "./sandbox.ts";
-import { SCENARIOS } from "./scenarios.ts";
+import { isoDate } from "./dates/dates.ts";
+import { parseEvents, summarizeRun } from "./metrics/metrics.ts";
+import { killLiveProcesses, runProcess } from "./process/process.ts";
+import { parseModelRef } from "./models/models.ts";
+import type { EvalModel } from "./models/models.ts";
+import { findMisses, formatReport, summarize } from "./report/report.ts";
+import type { ScenarioResult, Targets } from "./report/report.ts";
+import { classifyProcess } from "./runOutcome/runOutcome.ts";
+import type { ProcessOutcome } from "./runOutcome/runOutcome.ts";
+import { loadPrevious, parseOnly, savePathFor } from "./runSetup/runSetup.ts";
+import { createSandbox } from "./sandbox/sandbox.ts";
+import type { Sandbox } from "./sandbox/sandbox.ts";
+import { SCENARIOS } from "./scenarios/scenarios.ts";
 
 const PIGEON_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_MODEL = "ollama/inkling-2-mini";
 const DEFAULT_BRAIN = resolve(PIGEON_DIR, "../target/release/brain");
 const RUN_TIMEOUT_MS = 600_000;
 
-/** The spec's acceptance targets. The hosted reference must get everything right. */
-const TARGETS: Readonly<Record<string, Targets>> = {
+/**
+ * The spec's acceptance targets. The hosted reference must get everything
+ * right.
+ */
+const TARGETS: Record<string, Targets> = {
   "ollama-cloud/inkling-2-small": { minPassRate: 1, maxMeanLlmCalls: 2.5, maxFirstCallTokens: 8000 },
 };
 const SMALL_MODEL_TARGETS: Targets = { minPassRate: 0.9, maxMeanLlmCalls: 2.5, maxFirstCallTokens: 8000 };
@@ -85,66 +90,136 @@ function _describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function _runScenarios(options: {
+type Scenario = (typeof SCENARIOS)[number];
+
+type RunScenariosOptions = {
   sandbox: Sandbox;
-  scenarios: readonly (typeof SCENARIOS)[number][];
+  scenarios: readonly Scenario[];
   repeats: number;
   today: Date;
-}): Promise<ScenarioResult[]> {
+};
+
+type ReportOptions = {
+  model: string;
+  today: Date;
+  results: ScenarioResult[];
+  save: boolean;
+};
+
+type StatusKind = "crashed" | "providerError" | "falseSuccess" | "pass" | "miss";
+
+const STATUS_STYLE: Record<
+  StatusKind,
+  { label: string; color: "greenBright" | "yellowBright" | "redBright" }
+> = {
+  crashed: { label: "CRASHED", color: "redBright" },
+  providerError: { label: "PROVIDER ERROR", color: "redBright" },
+  falseSuccess: { label: "FALSE SUCCESS", color: "redBright" },
+  pass: { label: "pass", color: "greenBright" },
+  miss: { label: "miss", color: "yellowBright" },
+};
+
+function _statusOf(result: ScenarioResult): StatusKind {
+  if (result.crashed) {
+    return "crashed";
+  }
+  if (result.providerError) {
+    return "providerError";
+  }
+  if (result.pass) {
+    return "pass";
+  }
+  return result.falseSuccess ? "falseSuccess" : "miss";
+}
+
+function _whyNote(options: { status: StatusKind; result: ScenarioResult; outcome: ProcessOutcome }): string {
+  const { status, result, outcome } = options;
+  if (status === "crashed") {
+    const lastLine = outcome.stderrTail === "" ? "" : `: ${outcome.stderrTail.split("\n").pop() ?? ""}`;
+    return `  (${outcome.description}${lastLine})`;
+  }
+  return status === "providerError" ? `  (${result.errorMessage})` : "";
+}
+
+function _statusLine(options: {
+  result: ScenarioResult;
+  outcome: ProcessOutcome;
+  repeat: number;
+}): { color: "greenBright" | "yellowBright" | "redBright"; line: string } {
+  const { result, outcome, repeat } = options;
+  const status = _statusOf(result);
+  const { label, color } = STATUS_STYLE[status];
+  return {
+    color,
+    line: `${label}  ${result.id} #${repeat}  ${result.llmCalls} calls, ${result.inputTokens} tokens, ${result.seconds}s${_whyNote({ status, result, outcome })}`,
+  };
+}
+
+type RunOnceOptions = Omit<RunScenariosOptions, "scenarios" | "repeats"> & {
+  scenario: Scenario;
+  repeat: number;
+};
+
+async function _runOnce(options: RunOnceOptions): Promise<ScenarioResult> {
+  const { sandbox, scenario, repeat, today } = options;
+  sandbox.restore();
+  const before = snapshotTaskFiles(sandbox.root);
+  const started = Date.now();
+  // pi's print mode waits on an open stdin, so runProcess closes it.
+  const run = await runProcess({
+    command: process.execPath,
+    args: [
+      join(PIGEON_DIR, "src/main.ts"),
+      "-p",
+      "--mode",
+      "json",
+      "--no-session",
+      "--no-approve",
+      "--skill",
+      join(sandbox.root, ".agents/skills"),
+      scenario.prompt(today),
+    ],
+    cwd: sandbox.root,
+    env: sandbox.env,
+    timeoutMs: RUN_TIMEOUT_MS,
+  });
+  const seconds = (Date.now() - started) / 1000;
+  const metrics = summarizeRun(parseEvents(run.stdout));
+  const outcome = classifyProcess(run);
+  const pass = (() => {
+    try {
+      return scenario.check({ answer: metrics.answer, root: sandbox.root, today, tools: metrics.toolCalls, before });
+    } catch {
+      return false;
+    }
+  })();
+  const result = makeScenarioResultFromRun({ id: scenario.id, kind: scenario.kind, repeat, pass, seconds, metrics, outcome });
+  const status = _statusLine({ result, outcome, repeat });
+  _say(status.color, status.line);
+  return result;
+}
+
+async function _runScenarios(options: RunScenariosOptions): Promise<ScenarioResult[]> {
   const { sandbox, scenarios, repeats, today } = options;
   const results: ScenarioResult[] = [];
   for (const scenario of scenarios) {
     for (let repeat = 1; repeat <= repeats; repeat += 1) {
-      sandbox.restore();
-      const before = snapshotTaskFiles(sandbox.root);
-      const started = Date.now();
-      // pi's print mode waits on an open stdin, so runProcess closes it.
-      const run = await runProcess(
-        process.execPath,
-        [
-          join(PIGEON_DIR, "src/main.ts"),
-          "-p",
-          "--mode",
-          "json",
-          "--no-session",
-          "--no-approve",
-          "--skill",
-          join(sandbox.root, ".agents/skills"),
-          scenario.prompt(today),
-        ],
-        { cwd: sandbox.root, env: sandbox.env, timeoutMs: RUN_TIMEOUT_MS },
-      );
-      const seconds = (Date.now() - started) / 1000;
-      const metrics = summarizeRun(parseEvents(run.stdout));
-      const outcome = classifyProcess({ status: run.status, signal: run.signal, stderr: run.stderr, error: run.error });
-      let pass = false;
-      try {
-        pass = scenario.check({ answer: metrics.answer, root: sandbox.root, today, tools: metrics.toolCalls, before });
-      } catch {
-        pass = false;
-      }
-      const result = buildScenarioResult({ id: scenario.id, kind: scenario.kind, repeat, pass, seconds, metrics, outcome });
-      results.push(result);
-      const label = result.crashed ? "CRASHED" : result.providerError ? "PROVIDER ERROR" : result.pass ? "pass" : result.falseSuccess ? "FALSE SUCCESS" : "miss";
-      const color = result.crashed || result.providerError || result.falseSuccess ? "redBright" : result.pass ? "greenBright" : "yellowBright";
-      const why = result.crashed
-        ? `  (${outcome.description}${outcome.stderrTail === "" ? "" : `: ${outcome.stderrTail.split("\n").pop() ?? ""}`})`
-        : result.providerError
-          ? `  (${result.errorMessage})`
-          : "";
-      _say(color, `${label}  ${scenario.id} #${repeat}  ${result.llmCalls} calls, ${result.inputTokens} tokens, ${result.seconds}s${why}`);
+      results.push(await _runOnce({ sandbox, scenario, repeat, today }));
     }
   }
   return results;
 }
 
-function _report(options: { model: string; today: Date; results: ScenarioResult[]; save: boolean }): number {
+function _report(options: ReportOptions): number {
   const summary = summarize({ model: options.model, date: isoDate(options.today), results: options.results });
-  const savePath = savePathFor(join(PIGEON_DIR, "evals/results"), options.model);
-  const previous = loadPrevious(savePath, (message) => {
-    _say("yellowBright", `pnpm eval: ${message}`);
+  const savePath = savePathFor({ dir: join(PIGEON_DIR, "evals/results"), model: options.model });
+  const previous = loadPrevious({
+    path: savePath,
+    warn: (message) => {
+      _say("yellowBright", `pnpm eval: ${message}`);
+    },
   });
-  process.stdout.write(`${formatReport(summary, previous)}\n`);
+  process.stdout.write(`${formatReport({ summary, previous })}\n`);
   if (options.save) {
     try {
       mkdirSync(dirname(savePath), { recursive: true });
@@ -154,7 +229,7 @@ function _report(options: { model: string; today: Date; results: ScenarioResult[
       _say("yellowBright", `pnpm eval: could not save ${savePath}: ${_describe(error)}`);
     }
   }
-  const misses = findMisses(summary, TARGETS[options.model] ?? SMALL_MODEL_TARGETS);
+  const misses = findMisses({ summary, targets: TARGETS[options.model] ?? SMALL_MODEL_TARGETS });
   if (misses.length === 0) {
     _say("greenBright", "Targets met.");
     return 0;
@@ -165,16 +240,25 @@ function _report(options: { model: string; today: Date; results: ScenarioResult[
   return 1;
 }
 
-async function _main(): Promise<number> {
-  const parsed = _parse();
-  if (typeof parsed === "string") {
-    return _fail(parsed, "Run pnpm eval --help for the options.");
-  }
-  const { values } = parsed;
-  if (values.help) {
-    process.stdout.write(HELP);
-    return 0;
-  }
+type SetupFlags = {
+  model: string;
+  repeat: string;
+  only?: string | undefined;
+  "brain-bin": string;
+  "no-save": boolean;
+};
+
+type _Setup = {
+  model: EvalModel;
+  modelRef: string;
+  repeats: number;
+  brainBin: string;
+  scenarios: readonly Scenario[];
+  save: boolean;
+};
+
+/** Reads and checks the flags. A number is the exit code for a bad setup. */
+function _readSetup(values: SetupFlags): _Setup | number {
   const model = parseModelRef(values.model);
   if ("error" in model) {
     return _fail(model.error, "Run pnpm eval --help for the options.");
@@ -190,19 +274,42 @@ async function _main(): Promise<number> {
   if (model.provider === "ollama-cloud" && (process.env["OLLAMA_API_KEY"] ?? "") === "") {
     return _fail("OLLAMA_API_KEY is not set", "Export it, or use a local model: --model ollama/<model>.");
   }
-  const only = parseOnly(
-    values.only,
-    SCENARIOS.map((scenario) => {
+  const only = parseOnly({
+    only: values.only,
+    known: SCENARIOS.map((scenario) => {
       return scenario.id;
     }),
-  );
+  });
   if ("error" in only) {
     return _fail(only.error, "Run pnpm eval --help for the options.");
   }
-  const scenarios = SCENARIOS.filter((scenario) => {
-    return only.ids.includes(scenario.id);
-  });
+  return {
+    model,
+    modelRef: values.model,
+    repeats,
+    brainBin,
+    scenarios: SCENARIOS.filter((scenario) => {
+      return only.ids.includes(scenario.id);
+    }),
+    save: !values["no-save"] && values.only === undefined,
+  };
+}
 
+async function _main(): Promise<number> {
+  const parsed = _parse();
+  if (typeof parsed === "string") {
+    return _fail(parsed, "Run pnpm eval --help for the options.");
+  }
+  const { values } = parsed;
+  if (values.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  const setup = _readSetup(values);
+  if (typeof setup === "number") {
+    return setup;
+  }
+  const { model, repeats, brainBin, scenarios } = setup;
   const today = new Date();
   _say("gray", `Building a sandbox workspace with ${brainBin}`);
   let sandbox: Sandbox;
@@ -228,7 +335,7 @@ async function _main(): Promise<number> {
   } finally {
     sandbox.dispose();
   }
-  return _report({ model: values.model, today, results, save: !values["no-save"] && values.only === undefined });
+  return _report({ model: setup.modelRef, today, results, save: setup.save });
 }
 
 process.exitCode = await _main();

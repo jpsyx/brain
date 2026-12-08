@@ -1,7 +1,7 @@
-import type { RunMetrics } from "./metrics.ts";
-import { isFalseSuccess } from "./report.ts";
-import type { ScenarioResult } from "./report.ts";
-import type { ProcessOutcome } from "./runOutcome.ts";
+import type { RunMetrics } from "../metrics/metrics.ts";
+import { isFalseSuccess } from "../report/report.ts";
+import type { ScenarioKind, ScenarioResult } from "../report/report.ts";
+import type { ProcessOutcome } from "../runOutcome/runOutcome.ts";
 
 /**
  * Replaces the sandbox's temporary directory with `<tmp>`, so a saved result
@@ -14,25 +14,29 @@ export function scrubTempPaths(text: string): string {
   return text.replace(/[^\s"'`(]*pigeon-eval-[A-Za-z0-9]+/g, "<tmp>");
 }
 
-/**
- * Builds the saved record for one run. A run whose process crashed or timed
- * out is recorded as such: never a pass, never a false success, with its exit
- * status, signal, and stderr tail kept so the report can say why. A run whose
- * last model call ended in a provider error is marked too, so it is not
- * mistaken for a model that answered wrongly.
- *
- * @param options The scenario, its judged result, the parsed metrics, and how the process ended.
- * @returns The result.
- */
-export function buildScenarioResult(options: {
+/** What `makeScenarioResultFromRun` needs to record one run. */
+export type ScenarioRunRecord = {
   id: string;
-  kind: "read" | "change";
+  kind: ScenarioKind;
   repeat: number;
   pass: boolean;
   seconds: number;
   metrics: RunMetrics;
   outcome: ProcessOutcome;
-}): ScenarioResult {
+};
+
+/**
+ * Makes the saved record for one run. A run whose process crashed or timed
+ * out is recorded as such: never a pass, never a false success, with its exit
+ * status, signal, and stderr tail kept so the report can say why. A run whose
+ * last model call ended in a provider error is marked too, so it is not
+ * mistaken for a model that answered wrongly.
+ *
+ * @param options The scenario, its judged result, the parsed metrics, and
+ *   how the process ended.
+ * @returns The result.
+ */
+export function makeScenarioResultFromRun(options: ScenarioRunRecord): ScenarioResult {
   const { metrics, outcome } = options;
   const providerError = !outcome.crashed && metrics.stopReason === "error";
   const pass = options.pass && !outcome.crashed && !providerError;

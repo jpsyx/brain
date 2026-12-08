@@ -1,4 +1,4 @@
-import { TOOL_NAMES } from "../tools/names.ts";
+import { TOOL_NAMES } from "../../tools/names.ts";
 
 /**
  * Who Pigeon is. Replaces pi's "coding assistant" preamble, which also drops

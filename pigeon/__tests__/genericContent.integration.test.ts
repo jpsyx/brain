@@ -11,7 +11,7 @@ const THIS_FILE = fileURLToPath(import.meta.url);
  * one machine leaked into Pigeon. Pigeon knows nothing about any workspace's
  * own extensions or skills.
  */
-const FORBIDDEN = ["alice", "~/brain/", "/users/", "ava-", "zotero", "notion", "downloads"];
+const FORBIDDEN = ["alice", "~/brain/", "/users/", "ava-", "zotero", "notion", "downloads"] as const;
 
 function _files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

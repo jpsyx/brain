@@ -3,7 +3,8 @@
  * rejected argument costs a whole extra model call.
  *
  * @param value The raw argument.
- * @returns The normalized priority, or the value untouched when it is not a string.
+ * @returns The normalized priority, or the value untouched when it is not a
+ *   string.
  */
 export function normalizePriority(value: unknown): unknown {
   if (typeof value !== "string") {
@@ -17,7 +18,8 @@ export function normalizePriority(value: unknown): unknown {
  * Accepts `In Progress` and `not-started` as `in_progress` and `not_started`.
  *
  * @param value The raw argument.
- * @returns The normalized status, or the value untouched when it is not a string.
+ * @returns The normalized status, or the value untouched when it is not a
+ *   string.
  */
 export function normalizeStatus(value: unknown): unknown {
   if (typeof value !== "string") {
@@ -29,18 +31,19 @@ export function normalizeStatus(value: unknown): unknown {
 /**
  * Applies a normalizer to each named field of an arguments object.
  *
- * @param args The raw tool arguments.
- * @param normalizers A normalizer per field name.
+ * @param options The raw tool arguments (`value`) and a normalizer per field
+ *   name.
  * @returns A new object, or the input untouched when it is not an object.
  */
-export function normalizeFields(
-  args: unknown,
-  normalizers: Readonly<Record<string, (value: unknown) => unknown>>,
-): unknown {
+export function normalizeFields(options: {
+  value: unknown;
+  normalizers: Readonly<Record<string, (value: unknown) => unknown>>;
+}): unknown {
+  const { value: args, normalizers } = options;
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     return args;
   }
-  const normalized: Record<string, unknown> = { ...(args as Record<string, unknown>) };
+  const normalized: Record<string, unknown> = { ...args };
   Object.entries(normalizers).forEach(([field, normalize]) => {
     if (field in normalized) {
       normalized[field] = normalize(normalized[field]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TOOL_NAMES } from "../tools/names.ts";
+import { TOOL_NAMES } from "../../tools/names.ts";
 import { PIGEON_PREAMBLE, PIGEON_RULES } from "./identity.ts";
 
 describe("Pigeon's standing prompt", () => {

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hasTaskType, mentionsCount, statedDates, taskRow } from "./checks.ts";
+import { hasTaskType, mentionsCount, statedDates, taskRow } from "../checks.ts";
 import { SCENARIOS } from "./scenarios.ts";
 import type { CheckContext } from "./scenarios.ts";
 
@@ -61,16 +61,16 @@ describe("the scenario set", () => {
   });
 
   it("reads the dates an answer states, in order, in ISO and month-day forms", () => {
-    expect(statedDates("Moved from 2026-12-08 to Thu, Dec 10.", TODAY)).toEqual([
+    expect(statedDates({ answer: "Moved from 2026-12-08 to Thu, Dec 10.", today: TODAY })).toEqual([
       "2026-12-08",
       "2026-12-10",
     ]);
-    expect(statedDates("Due December 9th, then january 2 2027.", TODAY)).toEqual([
+    expect(statedDates({ answer: "Due December 9th, then january 2 2027.", today: TODAY })).toEqual([
       "2026-12-09",
       "2027-01-02",
     ]);
-    expect(statedDates("Due on the 9th, no month.", TODAY)).toEqual([]);
-    expect(statedDates("A mayday call on 2026-12-09.", TODAY)).toEqual(["2026-12-09"]);
+    expect(statedDates({ answer: "Due on the 9th, no month.", today: TODAY })).toEqual([]);
+    expect(statedDates({ answer: "A mayday call on 2026-12-09.", today: TODAY })).toEqual(["2026-12-09"]);
   });
 
   it("fails defer when the answer states a date other than the stored one", () => {
@@ -120,13 +120,13 @@ describe("the scenario set", () => {
   });
 
   it("counts only the exact number, not digits inside other numbers", () => {
-    expect(mentionsCount("You have 6 open tasks.", 6)).toBe(true);
-    expect(mentionsCount("Six open tasks.", 6)).toBe(true);
-    expect(mentionsCount("You have 12 open tasks.", 6)).toBe(false);
-    expect(mentionsCount("As of 2026-12-06 you have 7.", 6)).toBe(false);
-    expect(mentionsCount("That is 26 tasks", 6)).toBe(false);
-    expect(mentionsCount("You have 6.5 tasks", 6)).toBe(false);
-    expect(mentionsCount("You have 6. ", 6)).toBe(true);
+    expect(mentionsCount({ answer: "You have 6 open tasks.", count: 6 })).toBe(true);
+    expect(mentionsCount({ answer: "Six open tasks.", count: 6 })).toBe(true);
+    expect(mentionsCount({ answer: "You have 12 open tasks.", count: 6 })).toBe(false);
+    expect(mentionsCount({ answer: "As of 2026-12-06 you have 7.", count: 6 })).toBe(false);
+    expect(mentionsCount({ answer: "That is 26 tasks", count: 6 })).toBe(false);
+    expect(mentionsCount({ answer: "You have 6.5 tasks", count: 6 })).toBe(false);
+    expect(mentionsCount({ answer: "You have 6. ", count: 6 })).toBe(true);
   });
 
   it("fails the count scenarios on a wrong count", () => {
@@ -137,9 +137,9 @@ describe("the scenario set", () => {
   });
 
   it("reads the MIT marker from the task type column, not the whole row", () => {
-    expect(hasTaskType("u,T1,Call the plumber,work|mit,not_started,,p1,2026-12-07,false", "mit")).toBe(true);
-    expect(hasTaskType("u,T1,Submit the form,work,not_started,,p1,2026-12-07,false", "mit")).toBe(false);
-    expect(hasTaskType('u,T1,"Pay, then submit",work|mit,not_started,,p1,x,false', "mit")).toBe(true);
+    expect(hasTaskType({ row: "u,T1,Call the plumber,work|mit,not_started,,p1,2026-12-07,false", marker: "mit" })).toBe(true);
+    expect(hasTaskType({ row: "u,T1,Submit the form,work,not_started,,p1,2026-12-07,false", marker: "mit" })).toBe(false);
+    expect(hasTaskType({ row: 'u,T1,"Pay, then submit",work|mit,not_started,,p1,x,false', marker: "mit" })).toBe(true);
   });
 
   it("does not credit add-mit-tomorrow for a name that merely contains mit", () => {
@@ -183,7 +183,7 @@ describe("the scenario set", () => {
 
   it("finds a task row by pattern", () => {
     tasks("u1,T1,Call the dentist,personal,done,,p1,2026-12-06,false");
-    expect(taskRow(root, /dentist/i)).toContain(",done,");
-    expect(taskRow(root, /nothing/)).toBe("");
+    expect(taskRow({ root, pattern: /dentist/i })).toContain(",done,");
+    expect(taskRow({ root, pattern: /nothing/ })).toBe("");
   });
 });

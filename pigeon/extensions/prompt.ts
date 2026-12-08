@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { PIGEON_PREAMBLE, PIGEON_RULES } from "../src/prompt/identity.ts";
+import { PIGEON_PREAMBLE, PIGEON_RULES } from "../src/prompt/identity/identity.ts";
 
 /**
  * Makes pi speak as Pigeon. Setting a custom preamble drops pi's "coding

@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildSandboxEnv, createSandbox } from "./sandbox.ts";
+import { makeSandboxEnvFromBaseEnv, createSandbox } from "./sandbox.ts";
 
-describe("buildSandboxEnv", () => {
+describe("makeSandboxEnvFromBaseEnv", () => {
   const base = {
     PATH: "/usr/bin",
     HOME: "/real/home",
@@ -25,7 +25,7 @@ describe("buildSandboxEnv", () => {
     PI_CODING_AGENT_DIR: "/real/pi",
   };
   const build = (provider: "ollama" | "ollama-cloud") => {
-    return buildSandboxEnv({
+    return makeSandboxEnvFromBaseEnv({
       base,
       home: "/tmp/sbx/home",
       pigeonHome: "/tmp/sbx/pigeon-home",
