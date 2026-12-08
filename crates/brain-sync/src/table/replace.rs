@@ -19,6 +19,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
 use super::TableError;
+use crate::durable::SyncDurably as _;
 
 /// The temporary sibling's name: `.brain-sync-<uuid>.tmp`.
 const PREFIX: &str = ".brain-sync-";
@@ -72,7 +73,7 @@ fn replace(
         if let Some(modified) = modified {
             file.set_modified(modified)?;
         }
-        file.sync_all()?;
+        file.sync_durably()?;
         file.metadata()
     });
     let result = match staged {
@@ -178,7 +179,7 @@ fn swap_in(temp: &Path, path: &Path, read: &[u8], ours: u64) -> Result<(), Table
 /// made survives a power cut (final review I3). The file's own bytes were
 /// synced before the rename.
 fn flush_folder(folder: &Path) -> Result<(), TableError> {
-    File::open(folder)?.sync_all()?;
+    File::open(folder)?.sync_durably()?;
     #[cfg(test)]
     FLUSHED.with(|flushed| flushed.borrow_mut().push(folder.to_path_buf()));
     Ok(())

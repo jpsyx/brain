@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -25,6 +25,7 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
         command
+            .stdin(Stdio::null())
             .env("HOME", self.home.path())
             .env("XDG_CONFIG_HOME", self.config_home.path())
             .env("NO_COLOR", "1")
@@ -40,6 +41,7 @@ impl Fixture {
     fn barrier_command(&self, release: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("sh");
         command
+            .stdin(Stdio::null())
             .arg("-c")
             .arg("while [ ! -e \"$1\" ]; do :; done; shift; exec \"$@\"")
             .arg("brain-workspace-test")
@@ -144,4 +146,37 @@ impl Drop for ReadOnlyDir {
         )
         .expect("restore registry directory permissions");
     }
+}
+
+/// A ready workspace named `scratch` whose task commands can run: a stand-in
+/// renderer satisfies the `markdown-to-pdf` gate the task routes cross.
+#[cfg(unix)]
+#[allow(dead_code)]
+fn task_ready_workspace(fixture: &Fixture) -> PathBuf {
+    let root = fixture.home.path().join("scratch");
+    assert_success(&fixture.run(&[
+        "workspace",
+        "create",
+        "--name",
+        "scratch",
+        "--root",
+        path_arg(&root),
+    ]));
+    fixture.make_ready("scratch");
+    let renderer = fixture.current_dir.path().join("markdown-to-pdf");
+    fake_markdown_to_pdf(&renderer);
+    let mut registry = fixture.registry();
+    registry
+        .workspaces
+        .get_mut(&name("scratch"))
+        .expect("the scratch record")
+        .env
+        .insert(
+            "markdown_to_pdf_path".to_owned(),
+            serde_json::json!(renderer),
+        );
+    RegistryStore::from_path(fixture.registry_path())
+        .replace(&registry)
+        .expect("save the renderer path");
+    root
 }

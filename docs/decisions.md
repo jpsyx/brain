@@ -7304,6 +7304,125 @@ pinned workspace kept the new engine's runner alive beside legacy syncs.
 | Every move away from an engine drains, both ways, which departs from spec 3.2's table: Legacy to Engine waits for no live legacy sync before `StartEngine`; Legacy to Off and Engine to Off drain too; a drain moving back to its outgoing engine waits like any other target. `RouteReceiverToEngine` is gone: leaving Legacy releases the receiver wait, and every `StartEngine` drops a legacy gate (M7.6 review I2, M1, M2, M3) | `StopLegacy` only drops the watcher and puller; a detached legacy pull or push they started keeps running, and the runner does not take the legacy sync lock, so starting it at once would sync the tree beside that bisync. Draining to `Off` keeps a quick second change (Off, then the other engine) from starting beside the one still stopping. A move back to the engine during its drain cannot cancel the `Stop` already enqueued: taking the lease at once would leave it with no runner once the old one exits, so the lease and the `Discover` wait for that runner to go, and the `Discover` then starts a fresh one. The legacy check reads `current.json` with a live owner, read-only; a legacy sync spawned less than one poll before the change that has not yet recorded itself is the one residual window, and the change itself lands at least one poll after the services stop. |
 | The legacy watcher is built on a helper thread and installed by a later tick | On macOS the watcher is a `PollWatcher`, whose first `watch` stats every file under the root. Built in the tick, a mid-session legacy start would freeze the shell for that scan (M7.6 review I1). The channel that hands it back also stops it: a stop before it is ready drops the receiver, so the late watcher is dropped. |
 
+## One due-date grammar, and `+Nd` stays defer's own
+
+`tasks add --due` stored whatever it was given, `tasks set --due` took four
+spellings, `tasks defer` took two, and the view selector took weekday names. A
+small model writing `--due tomorrow` put the word `tomorrow` in `due_date`,
+which every view reads as no date.
+
+| Choice | Why |
+| --- | --- |
+| One pure `resolve_due_phrase` owns every spelling, and `add` refuses what it cannot read | Code decides dates, never the model and never a guess. A refusal that lists the accepted forms turns a bad call into one corrected retry instead of a row no view shows. |
+| The forms are ISO dates, `today`, `tomorrow`, weekday names, `next <weekday>`, and `in N days` or `in N weeks` | They cover the phrases recorded requests use, and each has exactly one reading. Phrases such as "next week" or "end of month" have more than one, so they are refused rather than guessed. |
+| A bare weekday includes today; `next <weekday>` excludes it | It is the selector's existing rule, and keeping it means `brain tasks friday` and `--due friday` agree. |
+| `+Nd` is not part of the shared grammar | In `defer` it counts from the task's current due date. Shared, it would count from today somewhere else, and one spelling would mean two days. |
+| The JSON of `add` and `set` echoes the resolved `due` | A caller can show the weekday a phrase landed on, so a wrong date is visible in the answer rather than discovered later. |
+
+## `brain project list` reads records the way the lookup does
+
+| Choice | Why |
+| --- | --- |
+| Records are read with the lookup rebuild's tolerant parser, not the strict `project::model::load` that `show` and `set` use | A hand-written `.METADATA.json` missing `due` or `status` is still a project, and `projects-lookup.csv` already lists it. A listing that dropped it would disagree with the lookup. Only a file that cannot be read as JSON is skipped, and it is named on stderr. |
+| With `--status`, the counts describe the listed projects | `total` always equals the number of rows, so a caller never reconciles two different sets. |
+| It takes no lock | It writes nothing. `show` holding the task-store lock comes from sharing a dispatcher with the mutations, not from a need. |
+
+## `brain stats` counts what the views show
+
+| Choice | Why |
+| --- | --- |
+| Each task and habit count runs the views' own selector, filter, and default visibility | A count that disagreed with the list a person or agent opens next would be a false fact in every request's context. |
+| `tasks.types` lists every category on any row, without `mit` | It is how a caller offers valid categories without hardcoding any; `mit` is a flag, not a category. |
+| Note counts are bounded walks | The snapshot runs before every agent turn, so its cost must not grow without limit with the workspace. A count past the limit is a floor, which is enough for context. |
+| No lock, no remote | It writes nothing, and waiting on a sync or a mutation would make a cheap read slow at exactly the wrong moment. |
+
+## `brain search` matches words on one line, with no index
+
+| Choice | Why |
+| --- | --- |
+| Every word on one line, or all of them in the path | Deterministic and easy to predict, which a small model needs more than ranking. A fact split across lines is missed; if recall needs it, the fix is a whole-file fallback here, not logic in a caller. |
+| A path-only hit only when no line of the file matches | A file named for the topic is still found, and a file with matching lines is not reported twice. |
+| A plain walk with a size cap, no index | Workspaces are small enough for a walk to be fast, and an index would be one more thing that goes stale or has to sync. |
+| Active buckets before `archive/` | Retired material stays findable but never crowds current notes out of a `--limit`. |
+| It shares nothing with the picker | The picker ranks names fuzzily for a person; this matches contents exactly for a script. |
+
+## Pigeon: typed tools over brain commands, skills only for workflows
+
+**Date:** 2026-12-06
+
+**Decision.** Pigeon answers everyday requests (task changes, recall from
+notes, counts) through typed tools that each wrap one `brain` command. It
+loads a skill only for multi-step work. Any logic a tool needs lives in the
+`brain` CLI as a non-interactive command, never in Pigeon.
+
+**Why.** Measured on recorded use and in a sandbox, most of what an agent
+read while doing brain work was instructions and command syntax, not
+workspace data, and a small model following long skills with general tools
+failed most requests, sometimes claiming success. Narrow tools with checked
+arguments, facts injected up front, and deterministic work done in code cut
+model calls to about a third and made the same requests succeed on a small
+model. Keeping the logic in `brain` gives every other agent frontend and
+every person at a terminal the same capability, and keeps one source of
+truth for brain's own files.
+
+**Consequences.** New agent-facing capability starts as a `brain` command
+with `--json`. Pigeon's prompt, tool descriptions, and eval data name nothing
+that belongs to one workspace's extensions. Changes to Pigeon's prompt or
+tools are accepted on the eval suite's numbers (`pnpm eval` in `pigeon/`),
+not on a single good run.
+
+**Facts that change often go last.** The clock and the counts are sent as a
+hidden message at the end of each request, not in the system prompt. A change
+at the top of the context forces the model, and a local model's cache in
+particular, to re-read everything after it.
+
+**Measured outcome (2026-12-07, after the whole-branch review).** The small
+model scored 42/42 with a mean of 2.45 calls and the mini model 42/42 with a
+mean of 2.45 calls, with no provider errors (before the review fixes: 42/42 at
+2.50 and 39/42, 93%, with provider errors). One tuning round
+came from reading failing traces: counts are answered from the facts, and
+`search_notes` is given one distinctive word. A rule telling the model to pass
+a task name straight to `update_task` and `defer_task` was tried and reverted
+because brain's fuzzy name match missed a reordered name.
+
+**Tool names do not share a prefix.** Local `inkling-2-mini` often wrote a
+tool call's name as `tasks` while the header said `tasks_add`, and Ollama's
+`inkling2` parser rejected it: replaying one captured request, 6 of 10 failed
+with `tasks_list` and `tasks_add` both registered, 7 of 10 with camel-case
+names, 0 of 30 with verb-first names (`add_tasks`, `list_tasks`, ...) and 0 of
+10 with no separator. The underscore is not the cause; the shared leading word
+is. The tools are named verb first so no two share a prefix. This is inferred
+from the replay, not from Ollama's source, so a new tool name is checked with
+the replay before it ships.
+
+**brain's mutation reports are read from stderr.** `brain tasks defer` and
+`complete` print their report to stderr, as the other human-facing
+mutations do. Rather than change brain, the tools take stdout when it has
+text and stderr otherwise, drop the persona reminder brain prints first, and
+`defer_task` appends the resolved date with its weekday so the model never
+states a date it worked out itself.
+
+## A plain fsync for tests, full flushes for people
+
+On macOS `sync_all` is `F_FULLFSYNC`: the drive empties its whole write cache
+before brain continues. That is what makes a save survive a power cut, so
+`brain` keeps it everywhere. It is also slow, and a fresh workspace's skill
+install issues dozens of them; parallel tests queued behind each other's
+flushes until single commands took tens of seconds. Tests now get a plain
+`fsync` through `BRAIN_TEST_PLAIN_FSYNC=1`, set only in `.cargo/config.toml`
+and read by the one `brain_sync::durable` module that brain and brain-sync share.
+Batching the installer's flushes into one barrier per commit would keep the
+same guarantee and speed up real use too; it was deferred until a first run or
+skill refresh is slow enough for people to notice.
+
+Faster tests exposed three races the slow flushes had hidden, each fixed in
+the product: a new `state.db` migrated by several processes at once (its first
+steps now run under one write lock that re-reads the version, and switching to
+WAL retries a busy answer within the lock-wait budget); a skills receipt that
+keeps changing while it is copied (typed as contention, so automatic refresh
+defers); and a skills parent directory another writer created between the
+check and the create (accepted when it is a real directory).
+
 ## Active run logs live in a machine-wide cache directory
 
 Active run logs live under `~/.cache/brain/logs/` (directory mode `0700`,

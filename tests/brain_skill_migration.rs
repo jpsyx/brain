@@ -67,6 +67,9 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
+#[path = "support/brain_command.rs"]
+mod brain_command;
+
 #[path = "brain_skill_migration/capabilities.rs"]
 mod capabilities;
 #[path = "brain_skill_migration/downgrade.rs"]

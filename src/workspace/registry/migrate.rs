@@ -11,6 +11,7 @@ use super::{
     MachineRegistry, REGISTRY_SCHEMA_VERSION, RegistryError, RegistryOperation, RegistryStore,
     WorkspaceRecord,
 };
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::{WorkspaceId, WorkspaceName, context::normalize_root};
 
 /// The result of checking or creating the machine workspace registry.
@@ -260,7 +261,7 @@ fn backup_legacy(env_path: &Path, body: &[u8]) -> Result<PathBuf, RegistryError>
                 &error,
             ));
         }
-        if let Err(error) = backup.sync_all() {
+        if let Err(error) = backup.sync_durably() {
             let _ = fs::remove_file(&backup_path);
             return Err(migration_io_error(
                 RegistryOperation::SyncLegacyBackup,

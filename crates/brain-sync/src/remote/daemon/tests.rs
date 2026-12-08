@@ -169,6 +169,62 @@ fn starting_over_a_live_socket_quits_the_old_daemon() {
     );
 }
 
+/// An `rclone` wrapper whose first run plays a killed owner's daemon that was
+/// still starting: it starts a real daemon on the socket and exits 1, the way
+/// a new daemon does when that late daemon binds first. Later runs are the
+/// real `rclone`.
+fn late_squatter_rclone(dir: &Path, real: &Path) -> PathBuf {
+    let script = dir.join("rclone");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             here=$(dirname \"$0\")\n\
+             if [ -e \"$here/squatted\" ]; then exec '{real}' \"$@\"; fi\n\
+             touch \"$here/squatted\"\n\
+             socket=${{3#unix://}}\n\
+             '{real}' \"$@\" &\n\
+             echo $! > \"$here/squatter.pid\"\n\
+             for _ in $(seq 100); do [ -S \"$socket\" ] && exit 1; sleep 0.05; done\n\
+             exit 1\n",
+            real = real.display()
+        ),
+    )
+    .expect("write the wrapper");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    script
+}
+
+#[test]
+fn a_daemon_that_binds_the_socket_during_start_is_quit_and_start_retries() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let Some(mut spec) = spec(dir.path(), Vec::new()) else {
+        return;
+    };
+    spec.rclone = late_squatter_rclone(dir.path(), &spec.rclone);
+
+    let started = RcloneDaemon::start(spec);
+    let squatter: u32 = fs::read_to_string(dir.path().join("squatter.pid"))
+        .expect("the wrapper started a squatter")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running(squatter) && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
+    let orphaned = running(squatter);
+    if orphaned {
+        let _ = Command::new("kill").arg(squatter.to_string()).status();
+    }
+    let daemon = started.expect("start retries past the late daemon");
+    assert!(!orphaned, "the late daemon was left running");
+    assert_eq!(
+        daemon.rc_raw("rc/noop", &serde_json::json!({})),
+        Ok(serde_json::json!({}))
+    );
+}
+
 #[test]
 fn remote_counts_tracks_remote_calls_and_downloads_not_local_queries() {
     let dir = tempfile::tempdir().expect("scratch");

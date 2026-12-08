@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
 use super::AccessMode;
+use brain_sync::durable::SyncDurably as _;
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -140,7 +141,7 @@ fn write_and_replace(
         .with_context(|| format!("create temporary config {}", temporary.display()))?;
     file.write_all(format!("{body}\n").as_bytes())
         .with_context(|| format!("write temporary config {}", temporary.display()))?;
-    file.sync_all()
+    file.sync_durably()
         .with_context(|| format!("sync temporary config {}", temporary.display()))?;
     drop(file);
     before_replace().with_context(|| format!("prepare to replace {}", path.display()))?;
@@ -148,7 +149,7 @@ fn write_and_replace(
     let directory = fs::File::open(path.parent().unwrap_or_else(|| Path::new(".")))
         .with_context(|| format!("open config directory for {}", path.display()))?;
     directory
-        .sync_all()
+        .sync_durably()
         .with_context(|| format!("sync config directory for {}", path.display()))?;
     Ok(())
 }

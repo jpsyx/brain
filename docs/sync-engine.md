@@ -271,7 +271,8 @@ rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-duration 10m \
 
 with the remote's `RCLONE_CONFIG_*` variables added to its environment and
 nowhere else: never in arguments, never in files. Its stdout and stderr go to
-null. `start` waits up to 10 s for a successful `rc/noop`. Dropping the daemon
+null. `start` waits up to 10 s until `core/pid` answers with its own child's
+pid. Dropping the daemon
 sends `core/quit`, waits up to 3 s, then kills and reaps the child and removes
 the socket directory.
 
@@ -282,7 +283,11 @@ with mode 0700. An existing one with another owner or mode is refused. A
 leftover socket in it is first sent `core/quit` (best effort), so a daemon
 whose owner crashed is not orphaned; once that daemon has removed its socket,
 or after 3 s, the socket is removed. rclone exits 1.5 s after `core/quit`, so
-a start that replaces a stale daemon takes that much longer. Code:
+a start that replaces a stale daemon takes that much longer. A crashed
+owner's daemon can also still be starting during that check and bind the
+socket after it, so the new daemon cannot bind and exits, or another pid
+answers. `start` then waits for that daemon to answer `core/quit`, lets it
+remove its socket, and spawns again, at most three daemons in all. Code:
 `crates/brain-sync/src/remote/daemon/socket.rs`.
 
 The client speaks HTTP/1.0 over `std::os::unix::net::UnixStream`: one

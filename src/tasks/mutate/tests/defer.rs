@@ -211,12 +211,44 @@ fn a_deferred_task_with_a_tracker_link_reports_it() {
 
 #[test]
 fn a_relative_push_is_parsed_from_the_cli_spelling() {
-    assert_eq!(When::parse("+7d").expect("parse"), When::Days(7));
+    assert_eq!(When::parse("+7d", today()).expect("parse"), When::Days(7));
     assert_eq!(
-        When::parse("2026-09-15").expect("parse"),
+        When::parse("2026-09-15", today()).expect("parse"),
         When::On(NaiveDate::from_ymd_opt(2026, 9, 15).expect("date"))
     );
-    assert!(When::parse("next tuesday").is_err());
+}
+
+#[test]
+fn every_other_target_is_a_due_date_phrase_from_today() {
+    // today() is Monday 2026-08-24.
+    let on = |y, m, d| When::On(NaiveDate::from_ymd_opt(y, m, d).expect("date"));
+    assert_eq!(
+        When::parse("tomorrow", today()).expect("parse"),
+        on(2026, 8, 25)
+    );
+    assert_eq!(
+        When::parse("friday", today()).expect("parse"),
+        on(2026, 8, 28)
+    );
+    assert_eq!(
+        When::parse("next monday", today()).expect("parse"),
+        on(2026, 8, 31)
+    );
+    assert_eq!(
+        When::parse("in 2 weeks", today()).expect("parse"),
+        on(2026, 9, 7)
+    );
+}
+
+#[test]
+fn an_unknown_target_names_both_spellings() {
+    for raw in ["someday", "+xd", ""] {
+        let error = When::parse(raw, today()).expect_err(raw).to_string();
+        assert!(
+            error.contains("+Nd") && error.contains("next <weekday>"),
+            "{error}"
+        );
+    }
 }
 
 use chrono::NaiveDate;

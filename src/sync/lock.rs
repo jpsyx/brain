@@ -5,6 +5,7 @@
 //! UUID-scoped lockfile holds the owning PID; a crash
 //! leaves a stale file the next acquire reaps via PID-liveness.
 
+use brain_sync::durable::SyncDurably as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -240,7 +241,7 @@ fn publish_new_with_writer(
         }
     };
     let prepared = writer(&mut file, &owner)
-        .and_then(|()| file.sync_data())
+        .and_then(|()| file.sync_durably())
         .and_then(|()| fs2::FileExt::try_lock_exclusive(&file));
     if let Err(error) = prepared {
         crate::logging::log(format!(

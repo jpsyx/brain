@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use serde_json::json;
 
-use super::socket::{prepare_socket_dir, socket_path};
-use super::spawn::command;
-use super::{DaemonSpec, POLL, QUIT, RcloneDaemon, names, verify};
+use super::socket::{prepare_socket_dir, quit_late_daemon, socket_path};
+use super::spawn::{NotReady, command};
+use super::{DaemonSpec, POLL, QUIT, RcloneDaemon, START_ATTEMPTS, names, verify};
 use crate::remote::RemoteError;
 
 /// The first `rclone` on `PATH`.
@@ -37,7 +37,6 @@ impl RcloneDaemon {
             .map_err(|e| io_error("read the state directory", e))?
             .uid();
         let socket = socket_path(&std::env::temp_dir(), &state_dir);
-        prepare_socket_dir(&socket, owner)?;
         // The daemon appends to `rcd.log` forever; move an oversized one
         // aside before spawning. A failed rotation never blocks the start.
         let rcd_log = state_dir.join("rcd.log");
@@ -59,6 +58,44 @@ impl RcloneDaemon {
                 ),
             ),
         }
+        let mut attempt = 1;
+        loop {
+            prepare_socket_dir(&socket, owner)?;
+            let mut daemon = Self::spawn(&spec, socket.clone(), state_dir.clone())?;
+            match daemon.wait_ready() {
+                Ok(()) => {
+                    crate::log::log_line(
+                        &daemon.log,
+                        &format!("brain-sync daemon: ready pid={}", daemon.child.id()),
+                    );
+                    daemon.fs = spec.fs;
+                    daemon.legacy_fs = spec.legacy_fs;
+                    return Ok(daemon);
+                }
+                // A crashed owner's daemon that was still starting can bind
+                // the socket after `prepare_socket_dir` looked, so ours cannot.
+                // Quit that one before ours is dropped and unlinks its socket.
+                Err(NotReady::Displaced(error)) if attempt < START_ATTEMPTS => {
+                    crate::log::log_line(
+                        &daemon.log,
+                        &format!("brain-sync daemon: displaced on attempt {attempt}: {error}"),
+                    );
+                    quit_late_daemon(&socket);
+                    attempt += 1;
+                }
+                Err(not_ready) => {
+                    let error = not_ready.into_error();
+                    crate::log::log_line(
+                        &daemon.log,
+                        &format!("brain-sync daemon: not ready: {error}"),
+                    );
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    fn spawn(spec: &DaemonSpec, socket: PathBuf, state_dir: PathBuf) -> Result<Self, RemoteError> {
         crate::log::log_line(
             &spec.log,
             &format!(
@@ -67,7 +104,7 @@ impl RcloneDaemon {
                 spec.env.len()
             ),
         );
-        let child = command(&spec, &socket, &state_dir)
+        let child = command(spec, &socket, &state_dir)
             .spawn()
             .map_err(|error| {
                 crate::log::log_line(
@@ -79,11 +116,11 @@ impl RcloneDaemon {
                 );
                 RemoteError::Unavailable(format!("start {}: {error}", spec.rclone.display()))
             })?;
-        let mut daemon = Self {
+        Ok(Self {
             child,
             socket,
-            fs: spec.fs,
-            legacy_fs: spec.legacy_fs,
+            fs: String::new(),
+            legacy_fs: None,
             state_dir,
             lists: AtomicU64::new(0),
             remote_calls: AtomicU64::new(0),
@@ -91,20 +128,8 @@ impl RcloneDaemon {
             hashless: OnceLock::new(),
             verifier: verify::Verifier::default(),
             listings: names::Listings::default(),
-            log: spec.log,
-        };
-        if let Err(error) = daemon.wait_ready() {
-            crate::log::log_line(
-                &daemon.log,
-                &format!("brain-sync daemon: not ready: {error}"),
-            );
-            return Err(error);
-        }
-        crate::log::log_line(
-            &daemon.log,
-            &format!("brain-sync daemon: ready pid={}", daemon.child.id()),
-        );
-        Ok(daemon)
+            log: spec.log.clone(),
+        })
     }
 }
 

@@ -460,11 +460,11 @@ management and reporting commands stay outside the persistent shell.
 | `brain tasks --no-tui …` | Print the resolved task list as plain text (no TUI). |
 | `brain tasks complete <id>` | Mark a task or habit complete natively, no TUI. Also re-syncs the day's agenda markdown the completion just invalidated (see [Keeping the day's agenda in sync](#keeping-the-days-agenda-in-sync)). |
 | `brain tasks sync-agenda [<id>] [--action done\|defer\|touch] [--date YYYY-MM-DD]` | Re-sync the day's agenda after any task/habit mutation, without mutating anything itself. This is the one implementation of that sync; native completion runs the same code in-process and the bundled `/todo` mutator scripts shell out to it. Omitting the id refreshes only the CSV-derived snapshot sections; `--action` defaults to `touch`, which never edits the plan. |
-| `brain tasks add --name <name> --type <type> --priority <p0..p4> [OPTIONS]` | Create a task or habit through native Brain logic, preserving assignment, project/Linear metadata, chunking, validation, and CSV behavior. `--habit` (with `--interval`/`--unit`) creates a recurring habit and accepts `--ideal-time "6:45 AM"` to place it in the habits views' Morning/Afternoon/Evening grouping; `--ideal-time` is rejected for a plain task. Use `--json` for automation; plain output prints each created ID. |
-| `brain tasks set <id> [--name\|--due\|--priority\|--status\|--notes\|--project\|--linear-issue\|--duration\|--ideal-time]` | Edit fields on one existing task or habit by absolute value (aliases: `edit`, `update`). Accepts `t123`/`H43`/a unique fuzzy name; `--due` takes `YYYY-MM-DD`, `today`, `tomorrow`, or empty to clear. Deliberately never touches `defer_count` — this is the surface an external tracker mirrors onto, and someone else's reschedule is not the user's slip. A habit row requires `--habit`. Reports each `before → after`; `--json` for automation, and a no-op edit writes nothing. Omitting every field drops a human into an interactive field picker. |
+| `brain tasks add --name <name> --type <type> --priority <p0..p4> [OPTIONS]` | Create a task or habit through native Brain logic, preserving assignment, project/Linear metadata, chunking, validation, and CSV behavior. `--habit` (with `--interval`/`--unit`) creates a recurring habit and accepts `--ideal-time "6:45 AM"` to place it in the habits views' Morning/Afternoon/Evening grouping; `--ideal-time` is rejected for a plain task. `--due` takes any [due-date phrase](#due-date-phrases) and stores the resolved `YYYY-MM-DD`; a phrase Brain cannot read is refused before anything is written. Use `--json` for automation (each created row carries its resolved `due`, or `null`); plain output prints each created ID. |
+| `brain tasks set <id> [--name\|--due\|--priority\|--status\|--notes\|--project\|--linear-issue\|--duration\|--ideal-time]` | Edit fields on one existing task or habit by absolute value (aliases: `edit`, `update`). Accepts `t123`/`H43`/a unique fuzzy name; `--due` takes any [due-date phrase](#due-date-phrases), or empty to clear. Deliberately never touches `defer_count`: this is the surface an external tracker mirrors onto, and someone else's reschedule is not the user's slip. A habit row requires `--habit`. Reports each `before → after`; `--json` for automation (it adds a top-level `due`, the row's date after the edit or `null`), and a no-op edit writes nothing. Omitting every field drops a human into an interactive field picker. |
 | `brain tasks all --no-tui --linear-issue <ID>` | Find the local task mirroring an issue-tracker identifier (case-insensitive exact match on `linear_issue`). `--linear-issue` is a global filter, so it composes with any view and with `--include-done` / `--include-deferred` to reach closed or parked mirrors. |
 | `brain tasks remove <target>... [--habit] [--dependents reject\|unlink\|rewire] [--linked-issue configured\|keep\|cancel] [--dry-run] [--yes] [--expect-plan HASH] [--json]` | Preview or remove an explicit batch (aliases: `rm`, `drop`). Defaults reject surviving dependents and use configured linked-issue policy. Habits require `--habit`; managed triage remains protected. |
-| `brain tasks defer <id> <+Nd\|YYYY-MM-DD> [--no-count]` | Push a task out, with the defer penalty: `defer_count` climbs, the `mit` tag is shed, and a `p0` drops to `p1`. A task that is `waiting` or `blocked_by` another defers for free, as does `--no-count`. Later chunks of a chunked task cascade forward only when they would otherwise land before it, and never inherit the penalty. |
+| `brain tasks defer <id> <+Nd\|phrase> [--no-count]` | Push a task out, with the defer penalty: `defer_count` climbs, the `mit` tag is shed, and a `p0` drops to `p1`. A task that is `waiting` or `blocked_by` another defers for free, as does `--no-count`. `+Nd` counts from the task's current due date (or today when it has none); any other target is a [due-date phrase](#due-date-phrases). Later chunks of a chunked task cascade forward only when they would otherwise land before it, and never inherit the penalty. |
 | `brain tasks touch <id>` | Bump `last_touched` to today and change nothing else — the chronic-ignore "yes, I still care" acknowledgement. |
 | `brain tasks assign <id> <user>` | Hand a task or habit to another portable workspace member. The user ID must name a real member. |
 | `brain tasks lint [--fix]` | Check the task automation rules over both CSVs and the task ↔ project links; `--fix` applies what can be applied mechanically. What the check reports is exactly what the fix would do. Exits non-zero when a check finds issues. |
@@ -486,9 +486,12 @@ management and reporting commands stay outside the persistent shell.
 | `brain project set <slug> [--title\|--status\|--priority\|--due]` | Change a project's state. Only the fields you pass move, each is validated, unknown fields in the file are carried through untouched, and the lookup is rebuilt — so there is no way to leave it stale. Reports only what actually changed. |
 | `brain project archive <slug>` | Move a project to `archive/projects/<slug>`, keeping its folder name, repointing `.METADATA.json:directory`, and rebuilding the lookup. |
 | `brain project show <slug> [--json]` | Describe a project, plus how many of its tasks are open and how many the chronic-ignore sweep flags. When *every* open task has been ignored it says so outright (`died_quietly`): a project whose tasks all went quiet stopped rather than finished, and archiving it should be a decision rather than a way of papering over rot. |
+| `brain project list [--status <status>]... [--archived] [--json]` | List every project under `projects/` (and `archive/projects/` with `--archived`) with its status, priority, and due date, headed by a count by status. "Open" is any status other than `done`; `--status` narrows the list and the counts describe exactly what is listed. Read-only: it takes no lock. See [`brain project list`](#brain-project-list). |
 | `brain clean [--dry-run]` | Remove tool byproducts (Finder metadata, Python caches, editor scratch) from the workspace root. Idempotent; the pattern list is conservative and closed. |
+| `brain stats [--json]` | One cheap, read-only snapshot of the selected workspace: task, habit, project, note, and in-basket counts, plus the task categories in use. Every task count equals what the matching view lists, and file counts are bounded. It takes no lock and contacts no remote. See [`brain stats`](#brain-stats). |
 | `brain tasks doctor` | Run the state/hook health check, no TUI. |
 | `brain tasks search <q>` | Open the shell with an initial search over all tasks. |
+| `brain search <terms...> [--json] [--limit <n>] [--in <bucket>]...` | Find notes by content and by path without the TUI: every word on one line of a note, or all of them in its path, over the buckets and the root `scratch.md`, with `archive/` last. With no terms a person at a terminal is asked. See [`brain search`](#brain-search). |
 | `brain config [list\|get\|set]` | Read or change persistent, portable config (see below). |
 | `brain env [list\|get\|set]` | Read or change your machine-local brain env. Bare `brain env` (and `env list`) breaks the whole machine down: machine-global values plus one block per registered workspace. `get`/`set` act on the selected workspace only; use `brain env set name=value` for direct or dotted updates, or omit the assignment to choose a variable interactively. |
 | *(any ordinary command)* | Before running, Brain makes the selected workspace usable: it **creates the root directory** when this machine has never had it (`env.json` rides between machines, so registering a workspace on one registers it on all), writes the portable manifest from the UUID the registry already holds, pulls from the configured sync, and seeds PARA + the task/habit CSVs + ID counters when there is nothing to pull. See [Workspace setup on first use](#workspace-setup-on-first-use). |
@@ -575,6 +578,124 @@ over its logs.
 The log includes command dispatch, normalized
 arguments, task CSV paths and mutation results, sync/rclone phases, server
 lifecycle decisions, doctor probes, and skill install counts.
+
+### Due-date phrases
+
+`brain tasks add --due`, `brain tasks set --due`, and `brain tasks defer` read
+one grammar, resolved against today's local date:
+
+| Phrase | Means |
+| --- | --- |
+| `YYYY-MM-DD` | That date |
+| `today`, `tomorrow` | Today, and today plus one day |
+| a weekday (`friday`, `fri`) | The next such day, today included |
+| `next <weekday>` | The next such day, today excluded |
+| `in N days`, `in N weeks` | Today plus N days or weeks (`in 1 day` and `in 1 week` work too) |
+| empty | No due date on `add`; clears the date on `set` |
+
+Case and surrounding spaces do not matter. Anything else is refused with the
+list above, so a word such as `someday` never lands in `due_date`; the CSV
+always stores the resolved `YYYY-MM-DD`. `defer` also takes `+Nd`, which counts
+N days from the task's current due date (or today when it has none). `+Nd` is
+not part of the shared grammar, so it never means two things. The tasks view
+selector (`brain tasks friday`) reads weekday names with the same rule.
+
+### `brain project list`
+
+Lists the selected workspace's projects straight from their records:
+
+- **Where:** every `projects/<slug>/.METADATA.json`, plus
+  `archive/projects/<slug>/.METADATA.json` with `--archived`. Active projects
+  come first, each group ordered by slug.
+- **Reading:** a record is read the way the lookup rebuild reads it, so a
+  hand-written record missing a field still lists (a missing `due` reads
+  `none`). A file that cannot be read as JSON is named on stderr as `skipped:`
+  and left out.
+- **Counting:** "open" is any status other than `done`. `--status`
+  (repeatable) keeps only those statuses, and every count describes exactly the
+  projects listed.
+- **Output:** a themed table on stderr headed by the counts, or with `--json`
+  one object on stdout (one entry of `projects` shown):
+
+```json
+{"total": 3, "open": 2, "by_status": {"done": 1, "in-progress": 1, "not-started": 1},
+ "projects": [{"slug": "home__fix-the-gate", "title": "Fix the garden gate",
+               "status": "not-started", "priority": "p3", "due": "none", "archived": false}]}
+```
+
+### `brain stats`
+
+One read-only snapshot of the selected workspace, cheap enough to run before
+every agent turn and small enough for a status line. It takes no lock (neither
+the sync lock nor the task-store lock), contacts no remote, and changes no workspace data or config. Like every
+command it still writes its usual log file under `/tmp`.
+
+| Field | Meaning |
+| --- | --- |
+| `tasks.open` | What the `all` view lists, minus the backlog: not done, not parked, and not deferred to a later start date |
+| `tasks.due_today` | What the `today` view lists that is due today (the rest of that view is past due) |
+| `tasks.overdue` | What the `past_due` view lists |
+| `tasks.mit` | What the `mit` view lists |
+| `tasks.waiting` | Open tasks whose status is `waiting` |
+| `tasks.backlog` | What the `backlog` view lists |
+| `tasks.types` | Every category on any row of `tasks.csv`, sorted, without `mit`. A caller offers these instead of hardcoding any |
+| `habits.due_today`, `habits.done_today` | What the `habits` view lists, and the habits completed today. A fresh workspace seeds two managed triage habits, so `habits.due_today` counts them |
+| `projects.open`, `projects.by_status` | Active projects (not archived); open is any status other than `done`. A project record that cannot be read is skipped from every count |
+| `notes.<bucket>` | Markdown and text files under `projects/`, `areas/`, `resources/`, `archive/`, and `capture/`, skipping dotted names. Each walk stops after 50,000 entries, so a count past that is a floor. The JSON has no truncation flag, by design of its contract |
+| `inbox.capture_items`, `inbox.scratch_lines` | Entries directly in `capture/`, and non-blank lines in the root `scratch.md` |
+
+The themed summary goes to stderr; `--json` prints one object on stdout:
+
+```json
+{"workspace": "scratch", "date": "2026-12-06",
+ "tasks": {"open": 6, "due_today": 1, "overdue": 1, "mit": 1, "waiting": 0, "backlog": 0,
+           "types": ["finance", "personal", "work"]},
+ "habits": {"due_today": 3, "done_today": 0},
+ "projects": {"open": 2, "by_status": {"done": 1, "in-progress": 1, "not-started": 1}},
+ "notes": {"projects": 3, "areas": 2, "resources": 2, "archive": 0, "capture": 0},
+ "inbox": {"capture_items": 0, "scratch_lines": 2}}
+```
+
+### `brain search`
+
+```
+brain search <terms...> [--json] [--limit <n>] [--in <bucket>]...
+```
+
+Finds notes by content and by path without the TUI. It walks `projects/`,
+`areas/`, `resources/`, `capture/`, `archive/`, and the root `scratch.md`,
+skipping dotted names and any file that is not `.md`, `.txt`, or `.csv` (in any
+case) or is larger than 1 MiB. A file that cannot be read or is not UTF-8 is
+skipped. Like the other read commands it contacts no remote.
+
+- **Matching:** the terms are split into words, and every word must appear,
+  ignoring case, on one line, or all of them in the file's workspace-relative
+  path (which includes the bucket name, such as `areas/`). A path-only hit is
+  reported only when no line of that file matches; it has `line` and `text` set
+  to `null`.
+- **Order:** by bucket (`projects`, `areas`, `resources`, `capture`,
+  `scratch`, then `archive`), then path, then line. `--limit` (default 50, at
+  least 1; `--limit 0` is refused) caps the hits printed; `total` still counts
+  them all and `truncated` says whether any were left out. `--in` (repeatable)
+  searches only the named buckets.
+- **Output:** a themed narration line on stderr says what is being searched,
+  then a heading (`1 hit for "<query>"` or `N hits for "<query>"`) and
+  `path:line  text` rows grouped by bucket, also on stderr; with no match the
+  line is `No notes match "<query>".`. With `--json` the narration line still
+  goes to stderr and only the human rows are replaced by one stdout object:
+
+```json
+{"query": "oil change", "total": 2, "truncated": false, "hits": [
+  {"path": "areas/home/car-maintenance.md", "line": 7, "text": "| 2026-09-14 | Oil change | ...", "bucket": "areas"},
+  {"path": "resources/cars/oil-change-intervals/notes.md", "line": null, "text": null, "bucket": "resources"}
+]}
+```
+
+A line is trimmed and, past 200 characters, cut and ended with `...`. The human
+rows drop control characters from a note line so a note cannot inject terminal
+escapes. With no terms, a person at a terminal is asked for them; anywhere else
+the command exits with its usage line. It is not the brain search view: that
+view fuzzy-matches names inside the TUI, while this command reads contents.
 
 ### `brain config`
 

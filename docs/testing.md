@@ -1643,6 +1643,10 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/agent_and_tui_logging.rs` | `AgentController`, command-probe, `PtyPane`, skill-signal, and TUI sidecar diagnostics: launch/shutdown/rollback causes, probe timing and exit codes without configured command strings, PTY spawn/exit facts without env values, malformed skill signals, and `active-logs.json` publish/update/remove with non-blocking retention scheduling. |
 | `tests/sync_and_migration_logging.rs` | Sync and migration diagnostics: `brain-sync` sink wiring, runner `sync-v2/active-log.json` publish/remove, legacy v1 child exit and CSV sync failure logging, startup-migration version/step logging into the run log, and `install.sh` owner-only installer logs with side-effect-free `--help` and invalid arguments. |
 | `crates/brain-sync/tests/log_sink.rs` | Engine `LogSink` unit coverage: runner lifecycle and pass lines reach an installed sink, the no-op sink stays silent, election retries log, and an oversized `rcd.log` rotates before spawning. |
+| `tests/search_cli.rs` + `search::` and `command::search` tests | Word-on-one-line and whole-path matching, path-only hits only when no line matches, excerpt cutting, the walk's dotted-name, text-type, and size skips, bucket-then-path-then-line order with `archive/` last, limit truncation that keeps the total, the exact JSON contract, the no-terms prompt decision, the narration line, the themed rows with control characters stripped, and through the compiled binary the JSON, narrowed, limited, refused, and human forms. |
+| `tests/stats_cli.rs` + `stats::` and `command::stats` tests | Each task and habit count against the views' own selector, filter, and default visibility; bounded note and in-basket walks that skip dotted names and stop at their limit; the exact JSON contract; a load that writes nothing; the themed summary; and through the compiled binary a workspace built with `brain` commands plus invented notes. |
+| `tests/project_list_cli.rs` + `project::{scan,list}` and `command::project` tests | The tolerant record read (a missing `due` reads `none`, an unreadable file is reported, dotted names and folders without a record are skipped), active-before-archived order, `--status` validation and narrowing with counts that describe the listed rows, the exact JSON contract, the aligned table, and through the compiled binary the active, archived, filtered, refused, and human forms. |
+| `tests/due_phrase_cli.rs` + `tasks::due_phrase`, `tasks::add`, `tasks::set`, and `tasks::mutate::tests::defer` tests | One due-date grammar: every accepted form against a fixed Friday, refusal that lists the accepted forms, the selector's weekday rule shared rather than copied, `add` storing the resolved date (the `--due tomorrow` regression) and refusing an unreadable phrase before any write, `set` and `defer` resolving phrases while `+Nd` keeps counting from the row's due date, and the `due` fields of `add --json` and `set --json`. Through the compiled binary, `add`, `set`, and `defer` store the day a phrase names. |
 
 ### Phase 2 migration and convergence matrix
 
@@ -1855,6 +1859,33 @@ git diff --check
 # verbose
 cargo test --release -- --nocapture
 ```
+
+### Plain fsync under cargo
+
+`.cargo/config.toml` sets `BRAIN_TEST_PLAIN_FSYNC=1` for every process cargo
+runs: test binaries and the `brain` processes they spawn. Durable writes in
+`crates/brain-sync/src/durable.rs`, which brain imports as `brain_sync::durable` (and the sync ledger's
+SQLite `fullfsync`) then use a plain `fsync` instead of macOS `F_FULLFSYNC`,
+which waits for the drive to empty its whole write cache. Every fresh test
+workspace installs the bundled skills with dozens of such flushes, and the
+drive serves them one at a time, so parallel tests used to stall each other:
+`workspace_cli` took 60 s instead of 9 s, and a loaded run of
+`receiver_setup_security` took 80 s. Only the exact value `1` switches it on.
+A test binary run directly, without cargo, gets real `F_FULLFSYNC`; export the
+variable to match cargo. `brain` started by `run.sh`, `install.sh` or a shell
+never sees it.
+
+Tests wait on a condition by sleeping a few milliseconds between checks,
+never by spinning on `yield_now`: a spinning waiter competes for the CPU with
+the very process it waits for.
+
+Spawned `brain` processes in tests must never inherit the terminal's stdin: use
+`tests/support/brain_command.rs` or configure `.stdin(Stdio::null())` (or a
+closed pipe) so interactive prompts such as missing-persona onboarding cannot
+hang a terminal test run, and detach the controlling terminal (`setsid`) when a
+test explicitly expects a direct `/dev/tty` prompt to fail.
+`tests/test_stdin_isolation.rs` enforces the stdin rule across `tests/` and
+`crates/brain-sync/tests/`.
 
 ## Adding a test the right way
 

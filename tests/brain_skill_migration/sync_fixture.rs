@@ -85,7 +85,7 @@ impl Transfer {
     }
 
     pub fn command(&self, mode: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+        let mut command = brain_command::command();
         command
             .env_clear()
             .env("HOME", &self.fixture.home)

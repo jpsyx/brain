@@ -18,20 +18,22 @@ use super::chunks::{self, Cascaded};
 use super::locate_target;
 use crate::tasks::agenda::{Action, Outcome, Targets, sync_targets};
 use crate::tasks::complete::{field, touch_row, write_csv};
+use crate::tasks::due_phrase::{DUE_PHRASES, resolve_due_phrase};
 
 /// Where to push the task to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum When {
     /// `+Nd`: N days past the row's own due date (or today, if it has none).
     Days(u32),
-    /// An absolute `YYYY-MM-DD`.
+    /// A date resolved from a due-date phrase.
     On(NaiveDate),
 }
 
 impl When {
-    /// Parse the CLI spelling. Deliberately strict: a defer that guesses at
-    /// "next tuesday" is a defer that lands on the wrong day.
-    pub(crate) fn parse(raw: &str) -> Result<Self> {
+    /// Parse the CLI spelling. `+Nd` is defer's own and counts from the row's
+    /// due date; every other target is a due-date phrase resolved against
+    /// `today` by the shared grammar, which never guesses.
+    pub(crate) fn parse(raw: &str, today: NaiveDate) -> Result<Self> {
         let raw = raw.trim();
         if let Some(days) = raw.strip_prefix('+').and_then(|rest| {
             rest.strip_suffix('d')
@@ -42,9 +44,11 @@ impl When {
                 .map(Self::Days)
                 .map_err(|error| anyhow!("'{raw}' is not a day count: {error}"));
         }
-        NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        resolve_due_phrase(raw, today)
+            .ok()
+            .flatten()
             .map(Self::On)
-            .map_err(|_| anyhow!("unknown date format '{raw}' (expected +Nd or YYYY-MM-DD)"))
+            .ok_or_else(|| anyhow!("unknown defer target '{raw}'; expected +Nd or {DUE_PHRASES}"))
     }
 }
 

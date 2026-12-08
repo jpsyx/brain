@@ -41,6 +41,10 @@ use std::time::Instant;
 /// 1.5 s): `drop` then kills its child, `start` stops waiting for a stale one.
 const QUIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
+/// How long `start` waits for the first successful `rc/noop`.
+const READY: Duration = Duration::from_secs(10);
+/// How many daemons `start` spawns before giving up on one that exits.
+const START_ATTEMPTS: u32 = 3;
 
 /// What the daemon needs to start.
 #[derive(Clone)]

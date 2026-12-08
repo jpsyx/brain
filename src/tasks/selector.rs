@@ -1,7 +1,7 @@
 //! Parsing and evaluation of the positional date selector argument.
 
 use anyhow::{Result, bail};
-use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, NaiveDate};
 
 use crate::tasks::task::Task;
 
@@ -38,21 +38,8 @@ pub fn parse_selector(raw: Option<&str>, today: NaiveDate) -> Result<Selector> {
         _ => {}
     }
 
-    let (next_only, day_str) = lower
-        .strip_prefix("next ")
-        .map_or((false, lower.as_str()), |rest| (true, rest.trim()));
-
-    if let Some(weekday) = parse_weekday(day_str) {
-        let today_idx = i64::from(today.weekday().num_days_from_monday());
-        let target_idx = i64::from(weekday.num_days_from_monday());
-        let mut diff = target_idx - today_idx;
-        if diff < 0 {
-            diff += 7;
-        }
-        if next_only && diff == 0 {
-            diff = 7;
-        }
-        return Ok(Selector::OnDate(today + Duration::days(diff)));
+    if let Some(date) = crate::tasks::due_phrase::resolve_weekday_phrase(&lower, today) {
+        return Ok(Selector::OnDate(date));
     }
 
     if let Ok(date) = NaiveDate::parse_from_str(&lower, "%Y-%m-%d") {
@@ -63,19 +50,6 @@ pub fn parse_selector(raw: Option<&str>, today: NaiveDate) -> Result<Selector> {
         "could not parse '{s}' as a selector. Try 'all', 'today', 'tomorrow', \
          a weekday name, or YYYY-MM-DD."
     )
-}
-
-fn parse_weekday(s: &str) -> Option<Weekday> {
-    match s {
-        "monday" | "mon" => Some(Weekday::Mon),
-        "tuesday" | "tue" | "tues" => Some(Weekday::Tue),
-        "wednesday" | "wed" => Some(Weekday::Wed),
-        "thursday" | "thu" | "thur" | "thurs" => Some(Weekday::Thu),
-        "friday" | "fri" => Some(Weekday::Fri),
-        "saturday" | "sat" => Some(Weekday::Sat),
-        "sunday" | "sun" => Some(Weekday::Sun),
-        _ => None,
-    }
 }
 
 #[must_use]

@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use brain_sync::durable::SyncDurably as _;
 use chrono::{DateTime, Local, NaiveDate, TimeDelta};
 
 use super::naming::{ProcessRole, daily_hook_log_path, parse_log_filename};
@@ -215,7 +216,7 @@ pub fn write_active_pointer(path: &Path, pointer: &ActiveSessionPointer) -> io::
         }
         let mut file = options.open(&temp_path)?;
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        file.sync_durably()?;
     }
     std::fs::rename(&temp_path, path)?;
     #[cfg(unix)]

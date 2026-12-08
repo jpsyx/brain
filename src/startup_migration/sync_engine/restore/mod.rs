@@ -26,6 +26,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
 
+use brain_sync::durable::SyncDurably as _;
 use crate::sync::config::SyncConfig;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST, join, roots, v2_path};
 use crate::workspace::{WorkspaceId, WorkspaceManifest, WorkspaceName};
@@ -184,7 +185,7 @@ pub(super) fn apply(name: &WorkspaceName, write: &Write) -> Result<()> {
             .with_context(|| format!("create {}", file.display()))?;
         handle
             .write_all(&write.bytes)
-            .and_then(|()| handle.sync_all())
+            .and_then(|()| handle.sync_durably())
             .with_context(|| format!("write {}", file.display()))?;
         let source = file.to_string_lossy();
         let copied = rclone(

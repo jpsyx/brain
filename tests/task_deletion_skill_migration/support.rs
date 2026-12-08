@@ -7,6 +7,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "../support/brain_command.rs"]
+mod brain_command;
+
 pub struct Fixture {
     pub temp: TempDir,
     pub registry: Value,
@@ -70,15 +73,13 @@ impl Fixture {
             .to_owned()
     }
     pub fn command(&self) -> Command {
-        fs::create_dir_all(self.temp.path().join("home")).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+        let home = self.temp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let mut command = brain_command::isolated(&home, &self.temp.path().join("config"));
         command
-            .env("HOME", self.temp.path().join("home"))
-            .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
             .env_remove("BRAIN_WORKSPACE_ID")
             .env_remove("BRAIN_WORKSPACE")
             .env_remove("BRAIN_REQUIRE_WORKSPACE")
-            .env("NO_COLOR", "1")
             .current_dir(self.temp.path());
         command
     }

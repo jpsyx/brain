@@ -46,8 +46,8 @@ pub(super) fn run_remove(
 }
 
 pub(super) fn run_defer(context: &CommandContext, args: &DeferArgs) -> Result<()> {
-    let when = defer::When::parse(&args.when)?;
     let session = open(context)?;
+    let when = defer::When::parse(&args.when, session.today)?;
     let (result, _) = defer::defer_in_root(
         context.workspace.root(),
         &session.targets,

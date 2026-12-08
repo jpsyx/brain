@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{Users, UsersError};
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceContext;
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -102,7 +103,7 @@ fn write_and_replace(temporary: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
             &error,
         )
     })?;
-    file.sync_all().map_err(|error| {
+    file.sync_durably().map_err(|error| {
         io_error(
             "sync temporary portable users",
             temporary,
@@ -116,7 +117,7 @@ fn write_and_replace(temporary: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     if let Some(parent) = path.parent()
         && let Ok(directory) = fs::File::open(parent)
     {
-        let _ = directory.sync_all();
+        let _ = directory.sync_durably();
     }
     Ok(())
 }

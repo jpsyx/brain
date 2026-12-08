@@ -26,6 +26,10 @@ pub enum ProjectAction {
     /// Describe a project, including whether every open task under it has been
     /// ignored long enough that it looks abandoned rather than finished.
     Show(ProjectShowArgs),
+
+    /// List every project with its status, priority, and due date, headed by
+    /// a count by status. "Open" is any status other than done. Read-only.
+    List(ProjectListArgs),
 }
 
 #[derive(Args, Debug)]
@@ -78,6 +82,22 @@ pub struct ProjectShowArgs {
     pub slug: String,
 
     /// Emit JSON instead of a themed summary.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ProjectListArgs {
+    /// Only projects with this status; repeat it for several (not-started,
+    /// in-progress, blocked, extracting-ips, done).
+    #[arg(long = "status", value_name = "STATUS")]
+    pub statuses: Vec<String>,
+
+    /// Include projects under archive/projects/.
+    #[arg(long)]
+    pub archived: bool,
+
+    /// Emit one JSON object instead of a themed table.
     #[arg(long)]
     pub json: bool,
 }

@@ -10,8 +10,9 @@ import { PIGEON_BRAND } from "./brand.ts";
  * `docs/pigeon.md`.
  *
  * Everything that makes Pigeon different lives in this directory:
- * `src/brand.ts` (how it looks), `SYSTEM.md` (how it works), and
- * `extensions/`, `skills/`, and `prompts/` when it has any. The launcher in
+ * `src/brand.ts` (how it looks), `extensions/` (its prompt, the facts it is
+ * given, its tools, and its guard), `src/` (the logic those extensions call),
+ * and `skills/` and `prompts/` when it has any. The launcher in
  * `@avandar/aiviary-core` hands them to pi.
  */
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");

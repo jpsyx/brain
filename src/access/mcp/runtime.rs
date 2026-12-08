@@ -5,6 +5,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use crate::access::{CapabilityError, CapabilityPlan};
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::{WorkspaceContext, WorkspaceId};
 
 pub(crate) fn prepare_workspace_capabilities(
@@ -69,10 +70,10 @@ pub(crate) fn write_claude_runtime_config(
             .mode(0o600)
             .open(&temporary)?;
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        file.sync_durably()?;
         fs::rename(&temporary, &path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        fs::File::open(parent)?.sync_all()?;
+        fs::File::open(parent)?.sync_durably()?;
         Ok(())
     })();
     if result.is_err() {
@@ -302,7 +303,7 @@ fn sync_parent(path: &Path) -> Result<(), CapabilityError> {
 
 fn sync_directory(path: &Path) -> Result<(), CapabilityError> {
     fs::File::open(path)
-        .and_then(|directory| directory.sync_all())
+        .and_then(|directory| directory.sync_durably())
         .map_err(|error| CapabilityError::RuntimeArtifact(error.to_string()))
 }
 
@@ -330,7 +331,7 @@ fn write_codex_stdio_wrapper(
         .open(path)
         .map_err(|error| CapabilityError::RuntimeArtifact(error.to_string()))?;
     file.write_all(script.as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| file.sync_durably())
         .map_err(|error| CapabilityError::RuntimeArtifact(error.to_string()))
 }
 

@@ -193,3 +193,76 @@ fn ideal_time_is_rejected_for_a_plain_task() {
 
     assert!(error.contains("--ideal-time"), "{error}");
 }
+
+fn member() -> ActorContext {
+    serde_json::from_str(
+        r#"{"user_id":"test-user","display_name":"Test User","channel":"interactive"}"#,
+    )
+    .unwrap()
+}
+
+/// 2026-08-07 is a Friday.
+fn friday() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 8, 7).unwrap()
+}
+
+fn chore(name: &str, due: Option<&str>) -> CreateRequest {
+    CreateRequest {
+        name: name.to_owned(),
+        task_type: Some("chores".to_owned()),
+        priority: "p2".to_owned(),
+        due: due.map(str::to_owned),
+        ..CreateRequest::default()
+    }
+}
+
+#[test]
+fn a_due_phrase_is_stored_as_the_date_it_names() {
+    // `--due tomorrow` must store the date it names: the bare word reads as no
+    // date in every view.
+    let root = tempdir().unwrap();
+    std::fs::create_dir(root.path().join("tasks")).unwrap();
+    for (phrase, expected) in [
+        ("tomorrow", "2026-08-08"),
+        ("next monday", "2026-08-10"),
+        ("in 2 weeks", "2026-08-21"),
+    ] {
+        let request = chore(&format!("Book the car service ({phrase})"), Some(phrase));
+        let result =
+            create_in_root_for_actor_with_today(root.path(), &member(), &request, friday())
+                .unwrap();
+        assert_eq!(result.created[0].due.as_deref(), Some(expected), "{phrase}");
+        let csv = read_csv(&root.path().join("tasks/tasks.csv")).unwrap();
+        assert_eq!(
+            field(csv.rows.last().unwrap(), "due_date"),
+            expected,
+            "{phrase}"
+        );
+    }
+}
+
+#[test]
+fn a_task_without_a_due_date_reports_none() {
+    let root = tempdir().unwrap();
+    std::fs::create_dir(root.path().join("tasks")).unwrap();
+    let request = chore("Call the plumber", None);
+    let result =
+        create_in_root_for_actor_with_today(root.path(), &member(), &request, friday()).unwrap();
+    assert_eq!(result.created[0].due, None);
+    let csv = read_csv(&root.path().join("tasks/tasks.csv")).unwrap();
+    assert_eq!(field(&csv.rows[0], "due_date"), "");
+}
+
+#[test]
+fn an_unreadable_due_date_is_refused_before_anything_is_written() {
+    let root = tempdir().unwrap();
+    let request = chore("Renew the passport", Some("someday"));
+    let error = create_in_root_for_actor_with_today(root.path(), &member(), &request, friday())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("'someday'") && error.contains("YYYY-MM-DD"),
+        "{error}"
+    );
+    assert!(!root.path().join("tasks").exists());
+}

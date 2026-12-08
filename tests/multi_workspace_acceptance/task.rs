@@ -5,6 +5,9 @@ use brain::tasks::task::load_tasks;
 
 use super::setup::Scenario;
 
+#[path = "../support/brain_command.rs"]
+mod brain_command;
+
 /// A stand-in for the agent that answers an inbound message by creating a task.
 ///
 /// It runs the **real binary** with the workspace's integration environment,
@@ -21,7 +24,7 @@ impl<'a> FakeAgentTaskTransport<'a> {
     }
 
     fn brain(&self, job: &InboundJob) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+        let mut command = brain_command::command();
         command
             .env("HOME", &self.scenario.home)
             .env_remove("XDG_CONFIG_HOME")

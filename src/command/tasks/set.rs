@@ -91,13 +91,16 @@ fn prompt_for_field(edit: &mut crate::tasks::set::Edit, id: &str) -> Result<()> 
     Ok(())
 }
 
-/// JSON shape for `--json`: the row touched plus one entry per changed column.
+/// JSON shape for `--json`: the row touched, one entry per changed column,
+/// and the row's due date after the edit.
 #[derive(serde::Serialize)]
 struct SetReport<'a> {
     task_id: &'a str,
     task_name: &'a str,
     kind: &'static str,
     changed: Vec<SetReportChange<'a>>,
+    /// `YYYY-MM-DD`, or `null` when the row has no due date.
+    due: Option<&'a str>,
 }
 
 #[derive(serde::Serialize)]
@@ -122,6 +125,7 @@ impl<'a> From<&'a crate::tasks::set::SetPlan> for SetReport<'a> {
                     to: &change.after,
                 })
                 .collect(),
+            due: plan.due.as_deref(),
         }
     }
 }
@@ -170,4 +174,36 @@ fn format_set_plan(plan: &crate::tasks::set::SetPlan, theme: crate::theme::Theme
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SetReport;
+    use crate::tasks::set::{FieldChange, SetPlan};
+
+    fn moved_to(due: Option<&str>) -> SetPlan {
+        SetPlan {
+            task_id: "T4".to_owned(),
+            task_name: "Book the car service".to_owned(),
+            is_habit: false,
+            changes: vec![FieldChange {
+                column: "due_date".to_owned(),
+                before: "2026-08-10".to_owned(),
+                after: due.unwrap_or_default().to_owned(),
+            }],
+            due: due.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn json_keeps_its_fields_and_adds_the_resolved_due_last() {
+        assert_eq!(
+            serde_json::to_string(&SetReport::from(&moved_to(Some("2026-08-14")))).unwrap(),
+            r#"{"task_id":"T4","task_name":"Book the car service","kind":"task","changed":[{"field":"due_date","from":"2026-08-10","to":"2026-08-14"}],"due":"2026-08-14"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SetReport::from(&moved_to(None))).unwrap(),
+            r#"{"task_id":"T4","task_name":"Book the car service","kind":"task","changed":[{"field":"due_date","from":"2026-08-10","to":""}],"due":null}"#
+        );
+    }
 }

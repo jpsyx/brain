@@ -1,4 +1,5 @@
 //! Complete, non-following fingerprints and copies of transaction artifacts.
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -112,7 +113,7 @@ pub(super) fn remove(path: &Path, expected: &Snapshot) -> Result<()> {
 }
 
 pub(super) fn sync_dir(path: &Path) -> Result<()> {
-    Ok(fs::File::open(path)?.sync_all()?)
+    Ok(fs::File::open(path)?.sync_durably()?)
 }
 
 pub(super) const STATE_FILE_LIMIT: usize = 16 * 1024 * 1024;
@@ -137,7 +138,7 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .mode(0o600)
         .open(&temporary)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    file.sync_durably()?;
     fs::rename(&temporary, path)?;
     sync_dir(parent)
 }
@@ -167,7 +168,7 @@ pub(super) fn ensure_parent(root: &Path, relative_path: &str) -> Result<()> {
         current.push(component);
         match read_metadata(&current)? {
             None => {
-                fs::create_dir(&current)?;
+                create_dir_if_missing(&current)?;
                 sync_dir(current.parent().expect("validated artifact parent"))?;
             }
             Some(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -175,6 +176,23 @@ pub(super) fn ensure_parent(root: &Path, relative_path: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Creates `path`, or accepts the real directory another writer (the session
+/// shim installer, say) created there since it was found missing.
+fn create_dir_if_missing(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(path)?;
+            ensure!(
+                metadata.is_dir() && !metadata.file_type().is_symlink(),
+                "unsafe skills ancestor: {}",
+                path.display()
+            );
+            Ok(())
+        }
+        result => Ok(result?),
+    }
 }
 
 fn read_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
@@ -261,7 +279,7 @@ fn write_regular(path: &Path, mode: u32, source: &mut dyn Read) -> Result<()> {
         .open(path)?;
     std::io::copy(source, &mut file)?;
     file.set_permissions(fs::Permissions::from_mode(mode))?;
-    file.sync_all()?;
+    file.sync_durably()?;
     Ok(())
 }
 
@@ -343,8 +361,8 @@ pub(super) fn read_optional_file(path: &Path) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        STATE_FILE_LIMIT, atomic_write, create_directory, read_optional_file,
-        validate_directory_creation,
+        STATE_FILE_LIMIT, atomic_write, create_dir_if_missing, create_directory,
+        read_optional_file, validate_directory_creation,
     };
 
     #[test]
@@ -410,5 +428,31 @@ mod tests {
         assert!(atomic_write(&path, &vec![b'y'; STATE_FILE_LIMIT + 1]).is_err());
         assert_eq!(read_optional_file(&path).unwrap().unwrap(), accepted);
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_parent_another_writer_just_created_is_accepted_only_as_a_real_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let created = root.path().join("created");
+        std::fs::create_dir(&created).unwrap();
+        create_dir_if_missing(&created).expect("a real directory is fine");
+
+        let file = root.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(
+            create_dir_if_missing(&file).is_err(),
+            "a file is not a parent"
+        );
+
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&created, &link).unwrap();
+        assert!(
+            create_dir_if_missing(&link).is_err(),
+            "a symlink is not a parent"
+        );
+
+        let missing = root.path().join("missing");
+        create_dir_if_missing(&missing).expect("a missing directory is created");
+        assert!(missing.is_dir());
     }
 }
