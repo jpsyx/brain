@@ -7405,7 +7405,8 @@ before brain continues. That is what makes a save survive a power cut, so
 `brain` keeps it everywhere. It is also slow, and a fresh workspace's skill
 install issues dozens of them; parallel tests queued behind each other's
 flushes until single commands took tens of seconds. Tests now get a plain
-`fsync` through `BRAIN_TEST_PLAIN_FSYNC=1`, set only in `.cargo/config.toml`.
+`fsync` through `BRAIN_TEST_PLAIN_FSYNC=1`, set only in `.cargo/config.toml`
+and read by the one `brain_sync::durable` module that brain and brain-sync share.
 Batching the installer's flushes into one barrier per commit would keep the
 same guarantee and speed up real use too; it was deferred until a first run or
 skill refresh is slow enough for people to notice.

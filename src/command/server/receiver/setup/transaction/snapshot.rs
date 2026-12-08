@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::{command::server::receiver::hooks, workspace::CommandContext};
 
 pub(super) struct SetupSnapshot {

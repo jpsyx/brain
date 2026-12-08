@@ -1854,7 +1854,7 @@ cargo test --release -- --nocapture
 
 `.cargo/config.toml` sets `BRAIN_TEST_PLAIN_FSYNC=1` for every process cargo
 runs: test binaries and the `brain` processes they spawn. Durable writes in
-`src/durable.rs` and `crates/brain-sync/src/durable.rs` (and the sync ledger's
+`crates/brain-sync/src/durable.rs`, which brain imports as `brain_sync::durable` (and the sync ledger's
 SQLite `fullfsync`) then use a plain `fsync` instead of macOS `F_FULLFSYNC`,
 which waits for the drive to empty its whole write cache. Every fresh test
 workspace installs the bundled skills with dozens of such flushes, and the

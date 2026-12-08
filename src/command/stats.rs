@@ -30,6 +30,22 @@ pub fn run(args: &StatsArgs, context: &CommandContext) -> Result<()> {
 fn render(snapshot: &Snapshot, theme: Theme) -> String {
     use std::fmt::Write as _;
 
+    let mut out = format!(
+        "{}\n",
+        theme.heading(&format!("{} on {}", snapshot.workspace, snapshot.date))
+    );
+    for (label, body) in summary_rows(snapshot) {
+        let _ = writeln!(
+            out,
+            "  {}  {}",
+            theme.muted(&format!("{label:<8}")),
+            theme.value(&body)
+        );
+    }
+    out
+}
+
+fn summary_rows(snapshot: &Snapshot) -> [(&'static str, String); 6] {
     let tasks = &snapshot.tasks;
     let notes = &snapshot.notes;
     let types = if tasks.types.is_empty() {
@@ -37,18 +53,7 @@ fn render(snapshot: &Snapshot, theme: Theme) -> String {
     } else {
         tasks.types.join(", ")
     };
-    let tally = snapshot
-        .projects
-        .by_status
-        .iter()
-        .map(|(status, count)| format!("{status} {count}"))
-        .collect::<Vec<_>>();
-    let projects = if tally.is_empty() {
-        format!("{} open", snapshot.projects.open)
-    } else {
-        format!("{} open ({})", snapshot.projects.open, tally.join(", "))
-    };
-    let rows = [
+    [
         (
             "tasks",
             format!(
@@ -64,7 +69,7 @@ fn render(snapshot: &Snapshot, theme: Theme) -> String {
                 snapshot.habits.due_today, snapshot.habits.done_today
             ),
         ),
-        ("projects", projects),
+        ("projects", projects_line(snapshot)),
         (
             "notes",
             format!(
@@ -79,20 +84,21 @@ fn render(snapshot: &Snapshot, theme: Theme) -> String {
                 snapshot.inbox.capture_items, snapshot.inbox.scratch_lines
             ),
         ),
-    ];
-    let mut out = format!(
-        "{}\n",
-        theme.heading(&format!("{} on {}", snapshot.workspace, snapshot.date))
-    );
-    for (label, body) in rows {
-        let _ = writeln!(
-            out,
-            "  {}  {}",
-            theme.muted(&format!("{label:<8}")),
-            theme.value(&body)
-        );
+    ]
+}
+
+fn projects_line(snapshot: &Snapshot) -> String {
+    let tally = snapshot
+        .projects
+        .by_status
+        .iter()
+        .map(|(status, count)| format!("{status} {count}"))
+        .collect::<Vec<_>>();
+    if tally.is_empty() {
+        format!("{} open", snapshot.projects.open)
+    } else {
+        format!("{} open ({})", snapshot.projects.open, tally.join(", "))
     }
-    out
 }
 
 #[cfg(test)]

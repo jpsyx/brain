@@ -218,8 +218,8 @@ fn chore(name: &str, due: Option<&str>) -> CreateRequest {
 
 #[test]
 fn a_due_phrase_is_stored_as_the_date_it_names() {
-    // Regression: `--due tomorrow` used to store the word `tomorrow`, which
-    // every view reads as no date at all.
+    // `--due tomorrow` must store the date it names: the bare word reads as no
+    // date in every view.
     let root = tempdir().unwrap();
     std::fs::create_dir(root.path().join("tasks")).unwrap();
     for (phrase, expected) in [

@@ -2,7 +2,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result};
 
 /// Whether a lifecycle artifact has to be replaced at all. Pure.

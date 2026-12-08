@@ -1,4 +1,4 @@
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result, bail};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};

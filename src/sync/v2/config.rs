@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use brain_sync::EngineConfig;
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::sync::config::SyncConfig;
 use crate::workspace::WorkspaceContext;
 

@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use version::Version;
 
 const LIFECYCLE_VERSION: Version = Version::new(0, 71, 0);

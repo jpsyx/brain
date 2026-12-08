@@ -1,6 +1,6 @@
 # Processes cargo runs (test binaries, and the brain processes they spawn)
 # get a plain fsync instead of macOS F_FULLFSYNC, so parallel tests do not
 # queue behind each other's full drive-cache flushes. `brain` launched by
-# run.sh, install.sh, or a shell never sees this. See src/durable.rs.
+# run.sh, install.sh, or a shell never sees this. See crates/brain-sync/src/durable.rs.
 [env]
 BRAIN_TEST_PLAIN_FSYNC = "1"

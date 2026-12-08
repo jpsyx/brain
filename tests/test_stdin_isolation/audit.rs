@@ -162,96 +162,96 @@ struct LocalCommandUsage {
     has_non_output_use: bool,
 }
 
+struct VarUsageVisitor<'a> {
+    var_name: &'a str,
+    const_aliases: &'a BTreeSet<String>,
+    local_brain_vars: &'a BTreeSet<String>,
+    usage: LocalCommandUsage,
+}
+
+impl VarUsageVisitor<'_> {
+    fn visit_stmt_in_scope(&mut self, stmt: &Stmt, unconditional: bool) -> bool {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    self.visit_expr(&init.expr);
+                    if let Some((_, diverge)) = &init.diverge {
+                        self.visit_expr(diverge);
+                    }
+                }
+                single_pat_ident(&local.pat).as_deref() == Some(self.var_name)
+            }
+            Stmt::Expr(expr, semi) => {
+                let peeled = peel_result_wrappers(expr);
+                if let Some(chain) = extract_var_command_chain(
+                    peeled,
+                    self.var_name,
+                    self.const_aliases,
+                    self.local_brain_vars,
+                ) {
+                    self.usage.targets_brain |= chain.targets_brain;
+                    if unconditional && chain.has_stdin {
+                        self.usage.has_stdin = true;
+                    }
+                    match chain.terminal {
+                        Some(Terminal::Output) => self.usage.has_output_call = true,
+                        Some(Terminal::Spawn | Terminal::Status) => {
+                            self.usage.has_non_output_use = true;
+                        }
+                        None if semi.is_none() => self.usage.has_non_output_use = true,
+                        None => {}
+                    }
+                    return false;
+                }
+                self.visit_expr(expr);
+                false
+            }
+            Stmt::Item(_) | Stmt::Macro(_) => false,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for VarUsageVisitor<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        for stmt in &block.stmts {
+            // Conditional `.stdin(...)` inside a nested block does not cover all paths.
+            if self.visit_stmt_in_scope(stmt, false) {
+                break;
+            }
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let peeled = peel_result_wrappers(expr);
+        if let Some(chain) = extract_var_command_chain(
+            peeled,
+            self.var_name,
+            self.const_aliases,
+            self.local_brain_vars,
+        ) {
+            self.usage.targets_brain |= chain.targets_brain;
+            match chain.terminal {
+                Some(Terminal::Output) => self.usage.has_output_call = true,
+                Some(Terminal::Spawn | Terminal::Status) | None => {
+                    self.usage.has_non_output_use = true;
+                }
+            }
+            return;
+        }
+        if is_var_path(expr, self.var_name) {
+            self.usage.has_non_output_use = true;
+            return;
+        }
+        syn::visit::visit_expr(self, expr);
+    }
+}
+
 fn inspect_local_command(
     var_name: &str,
     stmts: &[Stmt],
     const_aliases: &BTreeSet<String>,
     local_brain_vars: &BTreeSet<String>,
 ) -> LocalCommandUsage {
-    struct VarUsageVisitor<'a> {
-        var_name: &'a str,
-        const_aliases: &'a BTreeSet<String>,
-        local_brain_vars: &'a BTreeSet<String>,
-        usage: LocalCommandUsage,
-    }
-
-    impl VarUsageVisitor<'_> {
-        fn visit_stmt_in_scope(&mut self, stmt: &Stmt, unconditional: bool) -> bool {
-            match stmt {
-                Stmt::Local(local) => {
-                    if let Some(init) = &local.init {
-                        self.visit_expr(&init.expr);
-                        if let Some((_, diverge)) = &init.diverge {
-                            self.visit_expr(diverge);
-                        }
-                    }
-                    single_pat_ident(&local.pat).as_deref() == Some(self.var_name)
-                }
-                Stmt::Expr(expr, semi) => {
-                    let peeled = peel_result_wrappers(expr);
-                    if let Some(chain) = extract_var_command_chain(
-                        peeled,
-                        self.var_name,
-                        self.const_aliases,
-                        self.local_brain_vars,
-                    ) {
-                        self.usage.targets_brain |= chain.targets_brain;
-                        if unconditional && chain.has_stdin {
-                            self.usage.has_stdin = true;
-                        }
-                        match chain.terminal {
-                            Some(Terminal::Output) => self.usage.has_output_call = true,
-                            Some(Terminal::Spawn | Terminal::Status) => {
-                                self.usage.has_non_output_use = true;
-                            }
-                            None if semi.is_none() => self.usage.has_non_output_use = true,
-                            None => {}
-                        }
-                        return false;
-                    }
-                    self.visit_expr(expr);
-                    false
-                }
-                Stmt::Item(_) | Stmt::Macro(_) => false,
-            }
-        }
-    }
-
-    impl<'ast> Visit<'ast> for VarUsageVisitor<'_> {
-        fn visit_block(&mut self, block: &'ast syn::Block) {
-            for stmt in &block.stmts {
-                // Conditional `.stdin(...)` inside a nested block does not cover all paths.
-                if self.visit_stmt_in_scope(stmt, false) {
-                    break;
-                }
-            }
-        }
-
-        fn visit_expr(&mut self, expr: &'ast Expr) {
-            let peeled = peel_result_wrappers(expr);
-            if let Some(chain) = extract_var_command_chain(
-                peeled,
-                self.var_name,
-                self.const_aliases,
-                self.local_brain_vars,
-            ) {
-                self.usage.targets_brain |= chain.targets_brain;
-                match chain.terminal {
-                    Some(Terminal::Output) => self.usage.has_output_call = true,
-                    Some(Terminal::Spawn | Terminal::Status) | None => {
-                        self.usage.has_non_output_use = true;
-                    }
-                }
-                return;
-            }
-            if is_var_path(expr, self.var_name) {
-                self.usage.has_non_output_use = true;
-                return;
-            }
-            syn::visit::visit_expr(self, expr);
-        }
-    }
-
     let mut visitor = VarUsageVisitor {
         var_name,
         const_aliases,

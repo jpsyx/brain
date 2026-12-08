@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::{FileChange, NONCE, Prepared, TargetPolicy, TransactionStep};
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 
 pub(super) fn describe(
     root: &Path,

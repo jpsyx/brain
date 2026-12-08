@@ -12,7 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::identity::CsvKind;
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
 
 mod columns;

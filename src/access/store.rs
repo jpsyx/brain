@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
 use super::AccessMode;
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 

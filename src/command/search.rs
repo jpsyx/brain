@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use crate::cli::NotesSearchArgs;
-use crate::search::{Bucket, Query, Report};
+use crate::search::{Bucket, Hit, Query, Report};
 use crate::theme::Theme;
 use crate::workspace::CommandContext;
 
@@ -72,7 +72,9 @@ fn narration_line(buckets: &[Bucket], root: &Path, theme: Theme) -> String {
 
 /// A note line with control characters (ESC included) dropped.
 fn printable(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
+    text.chars()
+        .filter(|character| !character.is_control())
+        .collect()
 }
 
 fn render(report: &Report, theme: Theme) -> String {
@@ -93,40 +95,42 @@ fn render(report: &Report, theme: Theme) -> String {
             report.query
         ))
     );
-    let mut current = None;
+    let mut current_bucket = None;
     for hit in &report.hits {
-        if current != Some(hit.bucket) {
-            current = Some(hit.bucket);
+        if current_bucket != Some(hit.bucket) {
+            current_bucket = Some(hit.bucket);
             let _ = writeln!(out, "{}", theme.info(hit.bucket.label()));
         }
-        if let (Some(line), Some(text)) = (hit.line, &hit.text) {
-            let _ = writeln!(
-                out,
-                "  {}  {}",
-                theme.accent(&format!("{}:{line}", hit.path)),
-                theme.value(&printable(text))
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "  {}  {}",
-                theme.accent(&hit.path),
-                theme.muted("(path match)")
-            );
-        }
+        let _ = writeln!(out, "{}", hit_line(hit, theme));
     }
     if report.truncated {
-        let _ = writeln!(
-            out,
-            "{}",
-            theme.muted(&format!(
-                "showing {} of {}; add a word, narrow with --in, or raise --limit",
-                report.hits.len(),
-                report.total
-            ))
-        );
+        let _ = writeln!(out, "{}", truncation_footer(report, theme));
     }
     out
+}
+
+fn hit_line(hit: &Hit, theme: Theme) -> String {
+    if let (Some(line), Some(text)) = (hit.line, &hit.text) {
+        format!(
+            "  {}  {}",
+            theme.accent(&format!("{}:{line}", hit.path)),
+            theme.value(&printable(text))
+        )
+    } else {
+        format!(
+            "  {}  {}",
+            theme.accent(&hit.path),
+            theme.muted("(path match)")
+        )
+    }
+}
+
+fn truncation_footer(report: &Report, theme: Theme) -> String {
+    theme.muted(&format!(
+        "showing {} of {}; add a word, narrow with --in, or raise --limit",
+        report.hits.len(),
+        report.total
+    ))
 }
 
 #[cfg(test)]

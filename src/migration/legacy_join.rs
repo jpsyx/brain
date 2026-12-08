@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::sync::counters::{COUNTERS, parse_counter, reconcile_counter_value};
 use crate::sync::csv_merge::{
     SchemaStatus, Table, merge, parse, remote_schema_status, schema_status, serialize,

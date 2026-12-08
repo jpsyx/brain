@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::lock;
 use super::model::RawMachineRegistry;
 use super::{MachineRegistry, ReceiverAction, RegistryError, RegistryOperation, validate_registry};
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::{WorkspaceId, WorkspaceName};
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);

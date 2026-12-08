@@ -219,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn the_json_shape_is_the_contract() {
+    fn stats_json_has_workspace_tasks_habits_projects_notes_and_inbox_keys() {
         let project = |status: &str| ProjectRecord {
             slug: format!("home__{status}"),
             title: "A project".to_owned(),

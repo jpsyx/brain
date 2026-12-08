@@ -179,9 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn note_files_and_blank_lines_are_recognized() {
+    fn md_and_txt_in_any_case_are_note_files_and_other_files_are_not() {
         assert!(is_note_file(Path::new("a.md")) && is_note_file(Path::new("b.TXT")));
         assert!(!is_note_file(Path::new("c.csv")) && !is_note_file(Path::new("README")));
+    }
+
+    #[test]
+    fn scratch_lines_ignores_blank_lines() {
         assert_eq!(scratch_lines("one\n\n  \ntwo"), 2);
     }
 }

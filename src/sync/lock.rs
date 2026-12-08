@@ -5,7 +5,7 @@
 //! UUID-scoped lockfile holds the owning PID; a crash
 //! leaves a stale file the next acquire reaps via PID-liveness.
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};

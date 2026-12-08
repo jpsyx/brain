@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::WorkspaceId;
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 
 /// The only portable manifest schema this release accepts.
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;

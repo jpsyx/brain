@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use brain_sync::remote::{JobId, JobState, PutMode, Remote, RemoteError};
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::startup_migration::SYNC_ENGINE_VERSION;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST};
 use crate::workspace::{WorkspaceId, WorkspaceManifest};

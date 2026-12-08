@@ -60,13 +60,13 @@ impl StatusCounts {
 /// is not JSON.
 #[must_use]
 pub fn record_from_json(slug: &str, json: &str, archived: bool) -> Option<ProjectRecord> {
-    let meta = crate::reindex::projects::parse_project_meta(json)?;
-    let due = meta.due.trim();
+    let metadata = crate::reindex::projects::parse_project_meta(json)?;
+    let due = metadata.due.trim();
     Some(ProjectRecord {
         slug: slug.to_owned(),
-        title: meta.title.trim().to_owned(),
-        status: meta.status.trim().to_owned(),
-        priority: meta.priority.trim().to_owned(),
+        title: metadata.title.trim().to_owned(),
+        status: metadata.status.trim().to_owned(),
+        priority: metadata.priority.trim().to_owned(),
         due: if due.is_empty() {
             super::model::NO_DUE.to_owned()
         } else {
@@ -191,29 +191,29 @@ mod tests {
     fn a_scan_lists_active_projects_by_slug_and_archived_ones_only_when_asked() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
-        let meta = |title: &str, status: &str| {
+        let metadata = |title: &str, status: &str| {
             format!(r#"{{"title":"{title}","status":"{status}","priority":"p2","due":"none"}}"#)
         };
         write(
             root,
             "projects/home__paint-the-shed/.METADATA.json",
-            &meta("Paint the shed", "done"),
+            &metadata("Paint the shed", "done"),
         );
         write(
             root,
             "projects/home__fix-the-gate/.METADATA.json",
-            &meta("Fix the garden gate", "not-started"),
+            &metadata("Fix the garden gate", "not-started"),
         );
         write(
             root,
             "archive/projects/home__old-blog/.METADATA.json",
-            &meta("Retire the old blog", "done"),
+            &metadata("Retire the old blog", "done"),
         );
         write(root, "projects/home__broken/.METADATA.json", "{");
         write(
             root,
             "projects/.drafts/.METADATA.json",
-            &meta("Hidden draft", "done"),
+            &metadata("Hidden draft", "done"),
         );
         write(
             root,

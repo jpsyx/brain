@@ -76,16 +76,16 @@ fn parse_weekday(day: &str) -> Option<Weekday> {
 
 /// The next `weekday` from `today`; today itself counts unless `skip_today`.
 fn next_weekday(today: NaiveDate, weekday: Weekday, skip_today: bool) -> Option<NaiveDate> {
-    let today_idx = i64::from(today.weekday().num_days_from_monday());
-    let target_idx = i64::from(weekday.num_days_from_monday());
-    let mut diff = target_idx - today_idx;
-    if diff < 0 {
-        diff += 7;
+    let today_weekday_number = i64::from(today.weekday().num_days_from_monday());
+    let target_weekday_number = i64::from(weekday.num_days_from_monday());
+    let mut days_ahead = target_weekday_number - today_weekday_number;
+    if days_ahead < 0 {
+        days_ahead += 7;
     }
-    if skip_today && diff == 0 {
-        diff = 7;
+    if skip_today && days_ahead == 0 {
+        days_ahead = 7;
     }
-    today.checked_add_signed(Duration::days(diff))
+    today.checked_add_signed(Duration::days(days_ahead))
 }
 
 /// `friday`, `fri`, or `next friday`, already trimmed and lower-cased. A bare

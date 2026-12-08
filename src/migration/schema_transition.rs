@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result, bail};
 
 const TASKS: &str = "tasks/tasks.csv";

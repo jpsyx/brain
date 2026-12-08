@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{Users, UsersError};
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceContext;
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);

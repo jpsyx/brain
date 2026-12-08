@@ -106,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn the_json_shape_is_the_contract() {
+    fn project_list_json_has_total_open_by_status_then_projects() {
         let listed = list(
             vec![record(
                 "home__fix-the-gate",

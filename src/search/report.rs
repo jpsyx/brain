@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn the_json_shape_is_the_contract() {
+    fn search_report_json_lists_hits_with_path_line_text_and_bucket() {
         let report = build(
             &oil_change(),
             vec![

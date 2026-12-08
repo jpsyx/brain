@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result};
 
 fn hook_lock_path(path: &Path) -> PathBuf {

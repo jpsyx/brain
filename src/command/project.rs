@@ -9,78 +9,91 @@ use chrono::Local;
 
 use crate::cli::{ProjectAction, ProjectArgs, ProjectListArgs};
 use crate::project::list::ProjectList;
+use crate::project::scan::ProjectRecord;
 use crate::project::{self, Change, Report};
 use crate::theme::Theme;
 use crate::workspace::CommandContext;
 
 pub fn run(args: &ProjectArgs, context: &CommandContext) -> Result<()> {
-    if let ProjectAction::List(list) = &args.action {
-        return run_list(list, context);
+    match &args.action {
+        ProjectAction::List(list) => run_list(list, context),
+        ProjectAction::New(new) => run_new(new, context),
+        ProjectAction::Set(set) => run_set(set, context),
+        ProjectAction::Archive(slug) => run_archive(slug, context),
+        ProjectAction::Show(show) => run_show(show, context),
     }
+}
+
+fn run_new(new: &crate::cli::ProjectNewArgs, context: &CommandContext) -> Result<()> {
     let root = context.workspace.root();
     let owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&context.workspace)?;
     let theme = Theme::active();
-    match &args.action {
-        ProjectAction::New(new) => {
-            let created = project::create(
-                root,
-                &new.slug,
-                &new.title,
-                &new.status,
-                &new.priority,
-                &new.due,
-                &new.description,
-            )?;
-            reindex_projects(context, &owner)?;
-            eprint!(
-                "{}",
-                render_created(
-                    &created.slug,
-                    &created.directory.display().to_string(),
-                    theme
-                )
-            );
-            Ok(())
-        }
-        ProjectAction::Set(set) => {
-            let (located, changes) = project::set(
-                root,
-                &set.slug,
-                set.title.as_deref(),
-                set.status.as_deref(),
-                set.priority.as_deref(),
-                set.due.as_deref(),
-            )?;
-            if !changes.is_empty() {
-                reindex_projects(context, &owner)?;
-            }
-            eprint!("{}", render_changes(&located.slug, &changes, theme));
-            Ok(())
-        }
-        ProjectAction::Archive(slug) => {
-            let located = project::archive(root, &slug.slug)?;
-            reindex_projects(context, &owner)?;
-            eprintln!(
-                "{} {}  {}",
-                theme.success("archived:"),
-                theme.accent(&located.slug),
-                theme.muted(&located.relative)
-            );
-            Ok(())
-        }
-        ProjectAction::Show(show) => {
-            let report = project::show(root, &show.slug, Local::now().date_naive())?;
-            if show.json {
-                println!("{}", serde_json::to_string(&report)?);
-            } else {
-                eprint!("{}", render_report(&report, theme));
-            }
-            Ok(())
-        }
-        ProjectAction::List(_) => {
-            unreachable!("project list returns before the task-store lock is taken")
-        }
+    let created = project::create(
+        root,
+        &new.slug,
+        &new.title,
+        &new.status,
+        &new.priority,
+        &new.due,
+        &new.description,
+    )?;
+    reindex_projects(context, &owner)?;
+    eprint!(
+        "{}",
+        render_created(
+            &created.slug,
+            &created.directory.display().to_string(),
+            theme
+        )
+    );
+    Ok(())
+}
+
+fn run_set(set: &crate::cli::ProjectSetArgs, context: &CommandContext) -> Result<()> {
+    let root = context.workspace.root();
+    let owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&context.workspace)?;
+    let theme = Theme::active();
+    let (located, changes) = project::set(
+        root,
+        &set.slug,
+        set.title.as_deref(),
+        set.status.as_deref(),
+        set.priority.as_deref(),
+        set.due.as_deref(),
+    )?;
+    if !changes.is_empty() {
+        reindex_projects(context, &owner)?;
     }
+    eprint!("{}", render_changes(&located.slug, &changes, theme));
+    Ok(())
+}
+
+fn run_archive(slug: &crate::cli::ProjectSlugArgs, context: &CommandContext) -> Result<()> {
+    let root = context.workspace.root();
+    let owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&context.workspace)?;
+    let theme = Theme::active();
+    let located = project::archive(root, &slug.slug)?;
+    reindex_projects(context, &owner)?;
+    eprintln!(
+        "{} {}  {}",
+        theme.success("archived:"),
+        theme.accent(&located.slug),
+        theme.muted(&located.relative)
+    );
+    Ok(())
+}
+
+fn run_show(show: &crate::cli::ProjectShowArgs, context: &CommandContext) -> Result<()> {
+    let root = context.workspace.root();
+    let _owner = crate::tasks::store_lock::TaskStoreOwner::acquire(&context.workspace)?;
+    let theme = Theme::active();
+    let report = project::show(root, &show.slug, Local::now().date_naive())?;
+    if show.json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        eprint!("{}", render_report(&report, theme));
+    }
+    Ok(())
 }
 
 /// Rebuild `projects-lookup.csv` so it mirrors what just changed on disk.
@@ -130,6 +143,22 @@ fn column_width<'a>(values: impl Iterator<Item = &'a str>) -> usize {
     values.map(|value| value.chars().count()).max().unwrap_or(0)
 }
 
+struct ListColumns {
+    slug: usize,
+    status: usize,
+    priority: usize,
+}
+
+impl ListColumns {
+    fn of(projects: &[ProjectRecord]) -> Self {
+        Self {
+            slug: column_width(projects.iter().map(|project| project.slug.as_str())),
+            status: column_width(projects.iter().map(|project| shown_status(&project.status))),
+            priority: column_width(projects.iter().map(|project| project.priority.as_str())),
+        }
+    }
+}
+
 fn render_list(listed: &ProjectList, theme: Theme) -> String {
     use std::fmt::Write as _;
 
@@ -150,36 +179,35 @@ fn render_list(listed: &ProjectList, theme: Theme) -> String {
         )),
         theme.muted(&format!("({tally})"))
     );
-    let slug_width = column_width(listed.projects.iter().map(|project| project.slug.as_str()));
-    let status_width = column_width(
-        listed
-            .projects
-            .iter()
-            .map(|project| shown_status(&project.status)),
-    );
-    let priority_width = column_width(
-        listed
-            .projects
-            .iter()
-            .map(|project| project.priority.as_str()),
-    );
+    let columns = ListColumns::of(&listed.projects);
     for project in &listed.projects {
-        let archived = if project.archived {
-            format!("  {}", theme.muted("(archived)"))
-        } else {
-            String::new()
-        };
-        let _ = writeln!(
-            out,
-            "  {}  {}  {}  {}  {}{archived}",
-            theme.accent(&format!("{:<slug_width$}", project.slug)),
-            theme.muted(&format!("{:<status_width$}", shown_status(&project.status))),
-            theme.value(&format!("{:<priority_width$}", project.priority)),
-            theme.muted(&format!("due {:<10}", project.due)),
-            theme.value(&project.title)
-        );
+        let _ = writeln!(out, "{}", project_row(project, &columns, theme));
     }
     out
+}
+
+fn project_row(project: &ProjectRecord, columns: &ListColumns, theme: Theme) -> String {
+    let archived = if project.archived {
+        format!("  {}", theme.muted("(archived)"))
+    } else {
+        String::new()
+    };
+    format!(
+        "  {}  {}  {}  {}  {}{archived}",
+        theme.accent(&format!("{:<width$}", project.slug, width = columns.slug)),
+        theme.muted(&format!(
+            "{:<width$}",
+            shown_status(&project.status),
+            width = columns.status
+        )),
+        theme.value(&format!(
+            "{:<width$}",
+            project.priority,
+            width = columns.priority
+        )),
+        theme.muted(&format!("due {:<10}", project.due)),
+        theme.value(&project.title)
+    )
 }
 
 fn render_created(slug: &str, directory: &str, theme: Theme) -> String {

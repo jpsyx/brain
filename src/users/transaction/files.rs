@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::users::UsersError;
 
 use super::PreparedChange;
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 
 pub(super) fn cleanup_orphans(root: &Path) -> Result<(), UsersError> {
     for directory in [root.join(".config"), root.join("tasks")] {

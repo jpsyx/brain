@@ -35,9 +35,9 @@ pub fn binary() -> &'static Path {
     BUILT.get_or_init(build)
 }
 
-// Cargo reports where it put the example, because the test binary's own
-// location no longer implies it: newer cargo keeps test binaries under a
-// separate build directory instead of `<target>/<profile>/deps`.
+// Ask cargo where it put the example: do not derive it from the test binary's
+// path, because cargo may keep test binaries in a separate build directory,
+// not `<target>/<profile>/deps`.
 fn build() -> PathBuf {
     let mut command = Command::new(env!("CARGO"));
     command

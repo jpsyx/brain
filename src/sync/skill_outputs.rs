@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 

@@ -1,7 +1,7 @@
 //! Final executable handoff inside the existing refresh coordinator's ownership.
 use super::target::{Target, digest};
 use crate::cli::{RefreshPhase, RefreshWorkspaceSkillsArgs};
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Result, ensure};
 use std::{fs, path::PathBuf};
 

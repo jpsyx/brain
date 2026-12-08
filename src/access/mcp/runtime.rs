@@ -5,7 +5,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use crate::access::{CapabilityError, CapabilityPlan};
-use crate::durable::SyncDurably as _;
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::{WorkspaceContext, WorkspaceId};
 
 pub(crate) fn prepare_workspace_capabilities(
