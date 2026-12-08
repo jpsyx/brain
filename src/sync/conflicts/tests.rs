@@ -175,7 +175,10 @@ fn copies_for_original_returns_only_that_originals_copies() {
         got,
         vec![PathBuf::from("idea (conflict mac 2026-07-25).md")]
     );
-    assert!(copies_for_original(Path::new("missing.md"), &files).is_empty());
+    assert_eq!(
+        copies_for_original(Path::new("missing.md"), &files).len(),
+        0
+    );
 }
 
 #[test]
@@ -289,5 +292,8 @@ fn remote_losers_never_returns_the_canonical_original_itself() {
         PathBuf::from("notes/idea.md"),
         PathBuf::from("notes/other.md"),
     ];
-    assert!(remote_losers_for_original(Path::new("notes/idea.md"), &remote).is_empty());
+    assert_eq!(
+        remote_losers_for_original(Path::new("notes/idea.md"), &remote).len(),
+        0
+    );
 }

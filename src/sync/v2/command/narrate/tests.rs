@@ -63,7 +63,7 @@ fn a_push_and_a_pull_narrate_only_their_own_phases() {
 
     let mut push = Narrator::new(RequestKind::Publish);
     push.start("family");
-    assert!(push.observe(&check, now).is_empty());
+    assert_eq!(push.observe(&check, now).len(), 0);
     assert_eq!(push.observe(&upload, now).len(), 1);
 
     let mut pull = Narrator::new(RequestKind::Discover);
@@ -71,7 +71,7 @@ fn a_push_and_a_pull_narrate_only_their_own_phases() {
         pull.start("family"),
         "Checking the remote for changes to family…"
     );
-    assert!(pull.observe(&upload, now).is_empty());
+    assert_eq!(pull.observe(&upload, now).len(), 0);
     assert!(pull.observe(&check, now).is_empty(), "already announced");
 }
 
@@ -82,19 +82,21 @@ fn a_long_transfer_reports_progress_at_most_every_ten_seconds() {
     let mut narrator = Narrator::new(RequestKind::Publish);
     narrator.start("family");
     assert_eq!(narrator.observe(&upload, start).len(), 1);
-    assert!(
+    assert_eq!(
         narrator
             .observe(&upload, start + Duration::from_secs(9))
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(
         narrator.observe(&upload, start + PROGRESS_EVERY),
         ["  big.bin: 1.0 KB of 4.0 KB"]
     );
-    assert!(
+    assert_eq!(
         narrator
             .observe(&upload, start + Duration::from_secs(15))
-            .is_empty()
+            .len(),
+        0
     );
 }
 

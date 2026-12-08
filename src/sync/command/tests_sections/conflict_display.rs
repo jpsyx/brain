@@ -19,7 +19,7 @@ fn conflict_display_paths_drop_loose_non_parseable_matches() {
 #[test]
 fn hostname_is_nonempty_and_unqualified() {
     let h = hostname();
-    assert!(!h.is_empty());
+    assert_ne!(h.len(), 0);
     assert!(!h.contains('.'));
 }
 

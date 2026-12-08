@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn empty_text_is_empty_table() {
         let table = parse("", SchemaStatus::Legacy).unwrap();
-        assert!(table.header.is_empty());
+        assert_eq!(table.header.len(), 0);
         assert!(table.rows.is_empty());
         assert_eq!(serialize(&table), "");
     }
@@ -192,7 +192,7 @@ mod tests {
         let theirs = tbl(H, &[&["1", "open", "SAME", "", "", "", "t2"]]);
         let (merged, report) = merge(&base, &ours, &theirs);
         assert_eq!(cell(&merged, "1", "notes"), "SAME");
-        assert!(report.soft_conflicts.is_empty());
+        assert_eq!(report.soft_conflicts.len(), 0);
     }
 
     #[test]

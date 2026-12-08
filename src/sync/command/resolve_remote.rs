@@ -224,7 +224,7 @@ mod tests {
             out.deleted,
             vec![PathBuf::from(format!("skills/SKILL.md.{CONFLICT_MARKER}2"))]
         );
-        assert!(out.failed.is_empty());
+        assert_eq!(out.failed.len(), 0);
         let deletes: Vec<&Vec<String>> = calls.iter().filter(|c| c[0] == "deletefile").collect();
         assert_eq!(deletes.len(), 1, "exactly one object deleted");
         assert!(

@@ -173,8 +173,8 @@ mod tests {
     #[test]
     fn exclude_and_max_size_default_empty() {
         let c: SyncConfig = serde_json::from_str("{}").unwrap();
-        assert!(c.exclude.is_empty());
-        assert!(c.max_size.is_empty());
+        assert_eq!(c.exclude.len(), 0);
+        assert_eq!(c.max_size.len(), 0);
     }
 
     #[test]
