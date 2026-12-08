@@ -661,14 +661,19 @@ The version stamp lives at
 `$XDG_CONFIG_HOME/brain/migrations/version` (falling back to
 `~/.config/brain/migrations/version`). Help and version exit before this module.
 
-`install.sh` compares the installed and built versions. An upgrade installs the
-new binary and asks it to migrate forward; a downgrade asks the still-installed
-newer binary to migrate backward before replacement. `--name` selects the exact
-installed filename used by both version detection and migration dispatch;
-the compiled release artifact remains `target/release/brain`. Replacement uses
-a private stage in `BIN_DIR` and an atomic rename of the preflighted candidate.
-The hidden migration and target-refresh routes exist only for that installer
-handoff and exit before ordinary bootstrap. See the installer transition below.
+`install.sh` compares the installed and built versions. Before compiling, it
+checks non-symlink `~/.cache/brain/workspaces/*/tui.lock` and
+`~/.cache/brain/server/process.json` for live PIDs so an active TUI or shared
+server fails fast instead of spending minutes building first; background sync
+runners are still stopped later by the migration coordinator. An upgrade
+installs the new binary and asks it to migrate forward; a downgrade asks the
+still-installed newer binary to migrate backward before replacement. `--name`
+selects the exact installed filename used by both version detection and
+migration dispatch; the compiled release artifact remains `target/release/brain`.
+Replacement uses a private stage in `BIN_DIR` and an atomic rename of the
+preflighted candidate. The hidden migration and target-refresh routes exist only
+for that installer handoff and exit before ordinary bootstrap. See the installer
+transition below.
 
 ### `cli/`
 The clap derive surface, split by command family. `mod.rs` keeps the parser
@@ -3264,12 +3269,13 @@ captures the database and WAL without following symlinks, requires stable repeat
 content fingerprints and file identity/timestamps, and lets SQLite read only
 private copies. Each pass streams through an 8 KiB buffer, bounded by the initial
 file length plus one byte; a file that grows or changes during a pass starts the
-next pass. Database size has no arbitrary ceiling. Capture retries at most three
-times, then fails with the typed `SnapshotChanged`, which skill refresh treats as
-contention with another writer, like a busy lock. The temporary directory is 0700,
-files are 0600, and cleanup follows success or failure. No live source sidecars are
-created and committed WAL evidence is retained. Machine skill ownership preparation
-parses only typed skill declarations; full MCP validation remains in launch planning.
+next pass after a bounded exponential backoff. Database size has no arbitrary
+ceiling. Capture retries up to six times, then fails with the typed
+`SnapshotChanged`, which skill refresh treats as contention with another writer,
+like a busy lock. The temporary directory is 0700, files are 0600, and cleanup
+follows success or failure. No live source sidecars are created and committed
+WAL evidence is retained. Machine skill ownership preparation parses only typed
+skill declarations; full MCP validation remains in launch planning.
 
 Completed-receive diagnostics preserve a sanitized cause from the actual source,
 instruction, publication or receipt stage. Per-file extension capture attaches its

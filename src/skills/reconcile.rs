@@ -404,6 +404,19 @@ mod outcome_tests {
     }
 
     #[test]
+    fn explicit_refresh_reports_snapshot_change_contention_as_sync_busy() {
+        let changing = anyhow::Error::new(crate::sqlite_snapshot::SnapshotChanged)
+            .context("read the skills receipt");
+        let outcome = outcome("ws".into(), RefreshMode::Explicit, Err(changing));
+        let WorkspaceRefresh::Failed { diagnostic, .. } = outcome else {
+            panic!("explicit snapshot contention must report sync_busy: {outcome:?}");
+        };
+        let text = diagnostic.to_string();
+        assert!(text.starts_with("sync_busy"), "{text}");
+        assert!(!text.contains("ownership"), "{text}");
+    }
+
+    #[test]
     fn other_errors_still_fail_automatic_refresh() {
         let outcome = outcome(
             "ws".into(),

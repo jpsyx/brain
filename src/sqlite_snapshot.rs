@@ -7,9 +7,11 @@ use std::{
     io::{Read as _, Write as _},
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-const ATTEMPTS: usize = 3;
+const ATTEMPTS: usize = 6;
+const BASE_BACKOFF_MS: u64 = 15;
 
 #[cfg(test)]
 mod tests;
@@ -25,17 +27,23 @@ pub(crate) fn read<T>(
     path: &Path,
     query: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<Option<T>> {
-    read_with(path, query, || {})
+    read_with(path, query, || {}, std::thread::sleep)
+}
+
+const fn retry_delay(attempt: usize) -> Duration {
+    let shift = if attempt < 4 { attempt } else { 4 };
+    Duration::from_millis(BASE_BACKOFF_MS << shift)
 }
 
 fn read_with<T>(
     path: &Path,
     query: impl FnOnce(&Connection) -> Result<T>,
     mut captured: impl FnMut(),
+    mut sleep: impl FnMut(Duration),
 ) -> Result<Option<T>> {
     check_ancestors(path)?;
     let wal = PathBuf::from(format!("{}-wal", path.display()));
-    for _ in 0..ATTEMPTS {
+    for attempt in 0..ATTEMPTS {
         check_ancestors(path)?;
         let directory =
             std::env::temp_dir().join(format!("brain-state-probe-{}", uuid::Uuid::new_v4()));
@@ -53,8 +61,18 @@ fn read_with<T>(
         })();
         let before = match comparison {
             Ok((before, after)) if before == after => before,
-            Ok(_) => continue,
-            Err(error) if error.downcast_ref::<SnapshotChanged>().is_some() => continue,
+            Ok(_) => {
+                if attempt + 1 < ATTEMPTS {
+                    sleep(retry_delay(attempt));
+                }
+                continue;
+            }
+            Err(error) if error.downcast_ref::<SnapshotChanged>().is_some() => {
+                if attempt + 1 < ATTEMPTS {
+                    sleep(retry_delay(attempt));
+                }
+                continue;
+            }
             Err(error) => return Err(error),
         };
         check_ancestors(path)?;

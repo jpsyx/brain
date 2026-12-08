@@ -58,14 +58,20 @@ fn main() -> Result<()> {
 
     let removal_json = brain::command::tasks::removal_mode(&cli).unwrap_or(false);
 
-    match brain::startup_migration::recover_interrupted_pull(&mut cli) {
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
-        Err(error) => exit_with_error(&error, None, removal_json),
-    }
+    // The hidden `server run` child is spawned only by an already-migrated
+    // Brain process that is waiting on its startup deadline; re-running every
+    // machine migration there adds seconds of SQLite contention under load and
+    // risks exceeding the election startup timeout.
+    if !is_internal_server_run(&cli) {
+        match brain::startup_migration::recover_interrupted_pull(&mut cli) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => exit_with_error(&error, None, removal_json),
+        }
 
-    if let Err(error) = brain::startup_migration::run_current() {
-        exit_with_error(&error, None, removal_json);
+        if let Err(error) = brain::startup_migration::run_current() {
+            exit_with_error(&error, None, removal_json);
+        }
     }
 
     // An explicitly selected frontend is validated before any workspace, TUI,
@@ -100,6 +106,14 @@ fn main() -> Result<()> {
         exit_with_error(&error, log_guard, removal_json);
     }
     Ok(())
+}
+
+const fn is_internal_server_run(cli: &brain::cli::Cli) -> bool {
+    matches!(
+        &cli.command,
+        Some(brain::cli::Cmd::Server(args))
+            if matches!(args.action, brain::cli::ServerAction::Run { .. })
+    )
 }
 
 fn validate_selected_agent(selected_agent: Option<brain::agent::AgentKind>) {

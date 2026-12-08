@@ -199,3 +199,31 @@ fn status_and_logs_are_read_only_without_a_workspace_or_server() {
     }
     assert!(!paths.directory().exists());
 }
+
+#[test]
+fn hidden_server_run_skips_redundant_startup_migrations() {
+    let home = tempfile::tempdir().expect("temporary home");
+    let config_home = home.path().join(".config");
+    let output = Command::new(env!("CARGO_BIN_EXE_brain"))
+        .args([
+            "server",
+            "run",
+            "--generation",
+            "57b162df-983a-45c3-ac7e-bad94eb27a99",
+            "--port",
+            "0",
+        ])
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", &config_home)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run hidden server loop");
+    assert!(
+        !output.status.success(),
+        "tokenless server run must still fail election validation"
+    );
+    assert!(
+        !config_home.join("brain/migrations/version").exists(),
+        "hidden server run must not re-run startup migrations before binding"
+    );
+}

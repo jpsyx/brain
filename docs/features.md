@@ -920,9 +920,12 @@ cached by already-running agent processes forwarding to the new generic hooks;
 current frontend settings never register those legacy paths. The version stamp
 is best-effort during ordinary startup:
 if its directory is read-only, idempotent reconciliation repeats next time and
-the requested command retains its own diagnostics. `install.sh` detects an existing binary and performs the
-same forward transition during upgrade or the registered reverse transition
-before downgrade. The installer accepts `--name <command>` to select the binary
+the requested command retains its own diagnostics. `install.sh` checks for a
+live Brain TUI or shared server before compiling (failing fast while leaving
+background sync runners to be stopped automatically during migration), detects
+an existing binary, and performs the same forward transition during upgrade or
+the registered reverse transition before downgrade. The installer accepts
+`--name <command>` to select the binary
 filename (default `brain`) and `BIN_DIR` to select its directory (default
 `$HOME/.local/bin`). Version detection and migrations use that exact named
 binary; repeating the invocation replaces it in place. Help exits before tool
@@ -2145,7 +2148,10 @@ process, but already committed jobs survive for the later durable consumer.
   The command is read-only and workspace-independent.
 - `brain server run --generation <uuid> --port <p>` is the hidden blocking
   loop used only by an elected starter. A matching token must already own
-`election.lock`; direct or tokenless startup is rejected.
+  `election.lock`; direct or tokenless startup is rejected. Because its parent
+  has already completed startup migrations, `server run` skips redundant machine
+  migrations so it can bind within the ten-second startup window even on loaded
+  machines.
 
 An elected child has a two-second bootstrap window to receive its first live
 TUI registration. If the electing TUI disappears before registering, the child

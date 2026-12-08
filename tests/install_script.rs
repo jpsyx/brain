@@ -17,6 +17,7 @@ struct Fixture {
     bin: PathBuf,
     tools: PathBuf,
     log: PathBuf,
+    home: PathBuf,
 }
 
 impl Fixture {
@@ -26,9 +27,11 @@ impl Fixture {
         let bin = temporary.path().join("bin");
         let tools = temporary.path().join("tools");
         let log = temporary.path().join("migrations.log");
+        let home = temporary.path().join("home");
         std::fs::create_dir_all(root.join("target/release")).expect("release directory");
         std::fs::create_dir_all(&bin).expect("bin directory");
         std::fs::create_dir_all(&tools).expect("tools directory");
+        std::fs::create_dir_all(&home).expect("home directory");
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"),
             root.join("install.sh"),
@@ -56,6 +59,7 @@ impl Fixture {
             bin,
             tools,
             log,
+            home,
         }
     }
 
@@ -74,6 +78,7 @@ impl Fixture {
             .args(args)
             .env("BIN_DIR", &self.bin)
             .env("MIGRATION_LOG", &self.log)
+            .env("HOME", &self.home)
             .env("PATH", path)
             .output()
             .expect("run installer")
@@ -288,4 +293,77 @@ fn stage_permission_failure_cleans_private_stage_before_exit() {
     assert_eq!(std::fs::read_dir(&fixture.bin).unwrap().count(), 1);
     assert_eq!(std::fs::read(fixture.bin.join("brain")).unwrap(), before);
     assert!(fixture.migration_log().is_empty());
+}
+
+#[test]
+fn active_tui_and_server_locks_fail_fast_before_running_cargo_build() {
+    for mode in ["tui", "server"] {
+        let fixture = Fixture::new(Some("0.71.0"), "0.72.0");
+        let cargo_ran = fixture.root.join("cargo-ran");
+        executable(
+            &fixture.tools.join("cargo"),
+            &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", cargo_ran.display()),
+        );
+        let live_pid = std::process::id();
+        if mode == "tui" {
+            let ws_cache = fixture.home.join(".cache/brain/workspaces/ws-live");
+            std::fs::create_dir_all(&ws_cache).unwrap();
+            std::fs::write(ws_cache.join("tui.lock"), format!("{live_pid}\n")).unwrap();
+        } else {
+            let server_dir = fixture.home.join(".cache/brain/server");
+            std::fs::create_dir_all(&server_dir).unwrap();
+            std::fs::write(
+                server_dir.join("process.json"),
+                format!(r#"{{"pid":{live_pid},"port":8787}}"#),
+            )
+            .unwrap();
+        }
+
+        let output = fixture.run();
+
+        assert!(
+            !output.status.success(),
+            "mode={mode} should refuse install while Brain is active"
+        );
+        assert!(
+            !cargo_ran.exists(),
+            "mode={mode} must fail before compiling with cargo"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("close Brain TUIs") && stderr.contains(&live_pid.to_string()),
+            "mode={mode} stderr={stderr}"
+        );
+    }
+}
+
+#[test]
+fn stale_tui_and_server_locks_do_not_block_install() {
+    let fixture = Fixture::new(Some("0.71.0"), "0.72.0");
+    let dead_child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let dead_pid = dead_child.id();
+    let _ = dead_child.wait_with_output().unwrap();
+
+    let ws_cache = fixture.home.join(".cache/brain/workspaces/ws-stale");
+    std::fs::create_dir_all(&ws_cache).unwrap();
+    std::fs::write(ws_cache.join("tui.lock"), format!("{dead_pid}\n")).unwrap();
+    let server_dir = fixture.home.join(".cache/brain/server");
+    std::fs::create_dir_all(&server_dir).unwrap();
+    std::fs::write(
+        server_dir.join("process.json"),
+        format!(r#"{{"pid":{dead_pid},"port":8787}}"#),
+    )
+    .unwrap();
+
+    let output = fixture.run();
+
+    assert!(
+        output.status.success(),
+        "stale locks must not block install: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

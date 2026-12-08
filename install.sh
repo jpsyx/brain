@@ -127,6 +127,62 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+# Fail fast before spending minutes compiling if a Brain TUI or shared server
+# is still alive. Background sync runners are stopped later by the migration
+# coordinator, so only TUI lock files and the shared server record block here.
+preflight_active_brain_processes() {
+  local cache_root="${HOME:-}/.cache/brain"
+  [[ -n "${HOME:-}" && -d "$cache_root" ]] || return 0
+  local active
+  active="$(python3 - "$cache_root" <<'PYTHON'
+import glob, json, os, pathlib, sys
+
+cache = pathlib.Path(sys.argv[1])
+found = []
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+for lock_path in sorted(glob.glob(str(cache / "workspaces" / "*" / "tui.lock"))):
+    path = pathlib.Path(lock_path)
+    if path.is_symlink() or not path.is_file():
+        continue
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        continue
+    if pid_alive(pid):
+        found.append(f"TUI pid {pid}")
+
+server_record = cache / "server" / "process.json"
+if not server_record.is_symlink() and server_record.is_file():
+    try:
+        data = json.loads(server_record.read_text(encoding="utf-8"))
+        pid = int(data.get("pid", 0))
+        if pid_alive(pid):
+            found.append(f"server pid {pid}")
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+if found:
+    print(", ".join(found))
+PYTHON
+  )" || return 0
+  if [[ -n "$active" ]]; then
+    echo "error: Brain is still running ($active); close Brain TUIs and wait for the shared server to stop, then retry installation." >&2
+    exit 1
+  fi
+}
+preflight_active_brain_processes
+
 echo "Building brain (release)…" >&2
 # An explicit destination avoids stale artifacts when CARGO_TARGET_DIR is set.
 BUILD_DIR="$SOURCE_DIR/target"

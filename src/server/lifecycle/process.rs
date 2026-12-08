@@ -18,7 +18,8 @@ use crate::theme::Theme;
 use anyhow::{Context, Result};
 
 const PREFERRED_PORT: u16 = 8787;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const LEGACY_PROTOCOL_FENCE_TIMEOUT: Duration = Duration::from_secs(2);
 const INITIAL_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Report current process reachability without starting or cleaning anything.
@@ -109,6 +110,7 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
     background: bool,
 ) -> Result<ProcessRecord> {
     let mut legacy_protocol_observed = false;
+    let mut legacy_protocol_deadline: Option<Instant> = None;
     loop {
         let record = super::state::read_record(client.paths());
         let process_live = record.as_ref().is_some_and(|state| pid_alive(state.pid));
@@ -127,7 +129,9 @@ fn connect_or_elect_until_with_publication_hook_and_mode(
             return Ok(record.expect("live probes require a process record"));
         }
         if process_live && legacy_protocol_observed {
-            if Instant::now() >= deadline {
+            let fence_deadline = *legacy_protocol_deadline
+                .get_or_insert_with(|| deadline.min(Instant::now() + LEGACY_PROTOCOL_FENCE_TIMEOUT));
+            if Instant::now() >= fence_deadline {
                 return Err(anyhow::Error::new(crate::server::control::ProtocolMismatch));
             }
             std::thread::park_timeout(POLL_INTERVAL);

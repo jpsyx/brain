@@ -2537,7 +2537,10 @@ before acquisition and during exact conditional removal: only `NotFound` means
 no token, while filesystem and JSON errors propagate. The operation borrows
 rather than consumes its handoff value, preserving the capability for a repair
 and retry after failure. The hidden `server run` command requires the elected
-generation token, so it is not a manual availability surface. Public server
+generation token, so it is not a manual availability surface. Because it is only
+spawned by an already-migrated Brain process waiting on its startup deadline
+(ten seconds), `server run` still holds the ordinary invocation guard but skips
+re-running machine startup migrations before binding its socket. Public server
 commands are read-only `status` and `logs`; short-lived habits and triage paths
 attach to an existing process and never elect one.
 
