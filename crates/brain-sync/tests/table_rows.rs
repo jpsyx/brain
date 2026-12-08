@@ -192,7 +192,7 @@ fn a_row_delete_newer_than_every_field_edit_removes_the_row() {
             fields(replica).get(&("r1".to_owned(), "name".to_owned())),
             Some(&"alpha".to_owned())
         );
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
     }
 }
 
@@ -327,7 +327,7 @@ fn a_table_write_never_records_tombstones_the_guard_holds() {
         "A's file waits"
     );
     assert_eq!(rows(&b).len(), 30, "no deletion reached B");
-    assert!(new_revisions(&remote, &before).is_empty());
+    assert_eq!(new_revisions(&remote, &before).len(), 0);
 }
 
 /// A writes `older` and B writes `newer` into `r1.code`, unseen by each
@@ -353,7 +353,7 @@ fn restore_and_dismiss_work_on_cells() {
     sync_both(&mut a, &mut b);
     for replica in [&a, &b] {
         assert_eq!(replica.read(TABLE), Some(with_code("older")));
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
     }
 
     let remote = MemoryRemote::new();
@@ -364,7 +364,7 @@ fn restore_and_dismiss_work_on_cells() {
     sync_both(&mut a, &mut b);
     for replica in [&a, &b] {
         assert_eq!(replica.read(TABLE), Some(with_code("newer")));
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
         assert_eq!(
             candidates(replica, &field("r1", "code"))[0].value,
             text("newer")

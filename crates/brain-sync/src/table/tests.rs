@@ -80,7 +80,7 @@ fn a_gone_row_emits_only_its_tombstone() {
     assert_eq!(diff(&disk, &current), [(row("r1"), Value::Deleted)]);
     // A field left over from a row deleted earlier is not deleted again.
     let earlier = cells(&[(row("r1"), Value::Deleted), (field("r1", "a"), text("1"))]);
-    assert!(diff(&earlier, &Cells::new()).is_empty());
+    assert_eq!(diff(&earlier, &Cells::new()).len(), 0);
 }
 
 #[test]

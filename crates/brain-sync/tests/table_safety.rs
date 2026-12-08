@@ -97,7 +97,7 @@ fn a_write_that_never_happened_is_dropped_from_the_journal() {
     die_before_the_rename(&mut b, &switches);
     assert_eq!(b.engine.ledger().document_writes().unwrap().len(), 1);
     b.reopen(Box::new(remote));
-    assert!(b.engine.ledger().document_writes().unwrap().is_empty());
+    assert_eq!(b.engine.ledger().document_writes().unwrap().len(), 0);
     sync_both(&mut a, &mut b);
     assert_eq!(b.read(TABLE), Some(with_r1("from a", "x")));
 }

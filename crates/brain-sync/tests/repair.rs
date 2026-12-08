@@ -35,7 +35,7 @@ fn a_missing_object_this_mac_holds_is_uploaded_again() {
     let report = repair(&mut engine);
 
     assert_eq!(report.reuploaded, vec!["a.md".to_owned()]);
-    assert!(report.missing.is_empty());
+    assert_eq!(report.missing.len(), 0);
     assert!(report.gaps.is_empty(), "{:?}", report.gaps);
     assert_eq!(report.objects, 1);
     assert_eq!(remote.object(&key).as_deref(), Some(&b"a\n"[..]));
@@ -56,7 +56,7 @@ fn a_missing_object_nobody_here_holds_is_reported() {
     let report = repair(&mut b);
 
     assert_eq!(report.missing, vec!["a.md".to_owned()]);
-    assert!(report.reuploaded.is_empty());
+    assert_eq!(report.reuploaded.len(), 0);
     assert!(!reader.path("a.md").exists());
 }
 

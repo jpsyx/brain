@@ -171,8 +171,8 @@ fn finishing_a_write_sets_disk_shown_entry_and_clears_the_document() {
         std::iter::once(rule.id).collect()
     );
     assert_eq!(ledger.entry(&doc()).unwrap(), Some(entry(7)));
-    assert!(ledger.dirty().unwrap().is_empty());
-    assert!(ledger.document_writes().unwrap().is_empty());
+    assert_eq!(ledger.dirty().unwrap().len(), 0);
+    assert_eq!(ledger.document_writes().unwrap().len(), 0);
     assert_eq!(
         ledger.outbox().unwrap().len(),
         2,
@@ -196,7 +196,7 @@ fn settling_a_document_shows_what_disk_holds_and_clears_it() {
         ledger.shown(&field("r1", "name")).unwrap(),
         [mine.id, same.id].into_iter().collect()
     );
-    assert!(ledger.dirty().unwrap().is_empty());
+    assert_eq!(ledger.dirty().unwrap().len(), 0);
 }
 
 #[test]

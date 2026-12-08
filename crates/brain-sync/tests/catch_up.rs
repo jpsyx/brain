@@ -136,7 +136,7 @@ fn before_first_contact_a_failed_listing_is_reported_and_tried_again() {
         "{:?}",
         errors.step
     );
-    assert!(errors.discover.is_empty());
+    assert_eq!(errors.discover.len(), 0);
     assert!(contacted(&b));
     assert_eq!(b.tree(), a.tree());
     assert_eq!(cursor(&b, stream), 70);

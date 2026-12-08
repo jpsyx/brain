@@ -234,7 +234,7 @@ fn a_lost_blob_another_replica_publishes_stops_deferring() {
 
     let report = a.sync();
     assert_eq!(report.deferred, 0);
-    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+    assert_eq!(a.engine.ledger().outbox().unwrap().len(), 0);
     b.sync();
     assert_eq!(b.read("a.md").as_deref(), Some("two\n"));
 }
@@ -255,7 +255,7 @@ fn the_pass_a_lost_blob_arrives_in_publishes_before_it_settles() {
     let report = a.sync();
     assert_eq!(a.read("b.md").as_deref(), Some("one\n"));
     assert_eq!(report.deferred, 0);
-    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+    assert_eq!(a.engine.ledger().outbox().unwrap().len(), 0);
 }
 
 #[test]

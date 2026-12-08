@@ -61,7 +61,7 @@ fn restart_and_sync(a: &mut Replica, remote: &MemoryRemote) {
 fn assert_published_once(a: &Replica, remote: &MemoryRemote, key: &str) {
     assert_eq!(keys_under(remote, "logs/"), vec![key.to_owned()]);
     assert_eq!(head(remote, &a.engine.ledger().stream())["last_seq"], 1);
-    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+    assert_eq!(a.engine.ledger().outbox().unwrap().len(), 0);
 }
 
 #[test]

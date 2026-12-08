@@ -134,7 +134,7 @@ fn a_join_without_a_base_lets_the_newer_table_win() {
             "x",
             "b's older recode loses"
         );
-        assert!(!replica.engine.conflicts().expect("conflicts").is_empty());
+        assert_ne!(replica.engine.conflicts().expect("conflicts").len(), 0);
     }
 }
 

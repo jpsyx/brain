@@ -229,7 +229,7 @@ fn recording_another_replicas_revision_is_refused() {
     let (_dir, mut ledger) = fresh();
     let foreign = revision(replica(9), 10, vec![edit(file("a.md"), text("a"), &[], 10)]);
     assert!(ledger.record_local(&foreign).is_err());
-    assert!(ledger.outbox().unwrap().is_empty());
+    assert_eq!(ledger.outbox().unwrap().len(), 0);
     assert_eq!(ledger.revision(foreign.id).unwrap(), None);
 }
 

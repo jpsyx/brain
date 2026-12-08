@@ -174,7 +174,7 @@ fn a_process_lease_ends_when_the_process_is_gone() {
     b.sync();
 
     assert_eq!(ended, vec![rel("a.md")]);
-    assert!(lease::leases(&state(&b)).expect("leases").is_empty());
+    assert_eq!(lease::leases(&state(&b)).expect("leases").len(), 0);
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
     assert!(protected(&b).is_empty(), "{:?}", rows(&b));
 }
@@ -192,7 +192,7 @@ fn a_recycled_process_id_does_not_keep_a_lease_alive() {
     b.sync();
 
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
-    assert!(lease::leases(&state(&b)).expect("leases").is_empty());
+    assert_eq!(lease::leases(&state(&b)).expect("leases").len(), 0);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn the_runner_ends_a_lease_whose_process_is_gone() {
     probe.end(EDITOR);
     wait_until(|| std::fs::read_to_string(space.path("a.md")).ok().as_deref() == Some("new\n"));
 
-    assert!(lease::leases(space.state()).expect("leases").is_empty());
+    assert_eq!(lease::leases(space.state()).expect("leases").len(), 0);
     running
         .stop
         .store(true, std::sync::atomic::Ordering::SeqCst);

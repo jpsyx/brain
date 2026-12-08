@@ -178,7 +178,7 @@ fn a_file_that_changes_during_capture_is_retried() {
     let second = a.engine.step(&capture_only(Capture::Hints)).unwrap();
     assert_eq!(second.captured, 1);
     assert!(second.settled);
-    assert!(rows(&a).is_empty());
+    assert_eq!(rows(&a).len(), 0);
 
     a.sync();
     let mut b = replica(&remote, "hw-b");

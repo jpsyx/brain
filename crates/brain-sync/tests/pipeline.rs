@@ -178,7 +178,7 @@ fn publish_resumes_after_a_failure_between_segment_and_head() {
     });
     remote.fail_next(1);
     assert!(a.engine.step(&Work::all()).is_err(), "the head poll fails");
-    assert!(keys_under(&remote, "heads/").is_empty());
+    assert_eq!(keys_under(&remote, "heads/").len(), 0);
 
     a.reopen(Box::new(remote.clone()));
     remote.release("heads/");
@@ -186,7 +186,7 @@ fn publish_resumes_after_a_failure_between_segment_and_head() {
     let stream = a.engine.ledger().stream();
     assert_eq!(keys_under(&remote, "logs/").len(), 1);
     assert_eq!(head(&remote, &stream)["last_seq"], 1);
-    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+    assert_eq!(a.engine.ledger().outbox().unwrap().len(), 0);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_store_for_another_workspace_is_refused() {
     assert!(format!("{error:#}").contains("workspace"), "{error:#}");
     assert_eq!(remote.keys(), keys);
     assert_eq!(other.tree().keys().collect::<Vec<_>>(), vec!["mine.md"]);
-    assert!(other.engine.ledger().outbox().unwrap().is_empty());
+    assert_eq!(other.engine.ledger().outbox().unwrap().len(), 0);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn applied_paths_are_reported_once_per_step() {
     }));
     let report = b.sync();
     let calls = calls.lock().unwrap().clone();
-    assert!(!calls.is_empty());
+    assert_ne!(calls.len(), 0);
     assert!(calls.iter().all(|paths| !paths.is_empty()));
     let flat: Vec<RelPath> = calls.into_iter().flatten().collect();
     assert_eq!(flat, report.applied);

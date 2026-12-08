@@ -115,7 +115,7 @@ fn an_existing_file_is_replaced_and_the_old_bytes_survive_until_commit() {
     assert_eq!(staged(&b, "install"), vec!["old\n".to_owned()]);
 
     b.reopen(Box::new(remote));
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     b.sync();
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
 }
@@ -161,7 +161,7 @@ fn a_file_that_appears_before_the_swap_is_not_replaced() {
     b.sync();
     assert_eq!(b.read("n.md").as_deref(), Some("local\n"));
     assert_eq!(candidates(&b, "n.md"), 2);
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     a.sync();
     assert_eq!(a.read("n.md").as_deref(), Some("local\n"));
     assert_eq!(candidates(&a, "n.md"), 2);
@@ -183,7 +183,7 @@ fn an_edit_between_revalidation_and_swap_is_captured_not_lost() {
         assert_eq!(replica.mtime_ms("a.md"), T0 + 5_000);
         assert_eq!(candidates(replica, "a.md"), 2);
     }
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn a_deletion_moves_the_file_aside_and_removes_it_after_commit() {
     assert_eq!(staged(&b, "displaced"), vec!["bye\n".to_owned()]);
 
     b.reopen(Box::new(remote));
-    assert!(staged(&b, "displaced").is_empty());
+    assert_eq!(staged(&b, "displaced").len(), 0);
     assert_eq!(journal(&b), 0);
     assert_eq!(b.sync().captured, 0, "the deletion is not captured again");
     assert_eq!(b.read("gone.md"), None);
@@ -257,11 +257,11 @@ fn a_crash_before_the_swap_leaves_the_target_untouched() {
 
     b.reopen(Box::new(remote));
     assert_eq!(journal(&b), 0);
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     assert_eq!(b.read("a.md").as_deref(), Some("old\n"));
     b.sync();
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn a_crash_after_the_swap_finishes_on_reopen() {
 
     b.reopen(Box::new(remote));
     assert_eq!(journal(&b), 0);
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     assert_eq!(
         b.sync().captured,
         0,
@@ -298,7 +298,7 @@ fn a_crash_after_commit_removes_the_displaced_file() {
     assert_eq!(staged(&b, "install"), vec!["old\n".to_owned()]);
 
     b.reopen(Box::new(remote));
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     assert_eq!(b.sync().captured, 0);
     assert_eq!(b.read("a.md").as_deref(), Some("new\n"));
 }
@@ -314,7 +314,7 @@ fn a_filesystem_without_exchange_defers_and_never_overwrites() {
     b.sync();
     assert_eq!(b.read("a.md").as_deref(), Some("old\n"));
     assert_eq!(rows(&b), vec![("a.md".to_owned(), PendingKind::NoExchange)]);
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     assert_eq!(journal(&b), 0);
 
     b.engine.set_test_hooks(Hooks::default());
@@ -354,7 +354,7 @@ fn a_failed_install_is_pending_and_earlier_installs_are_reported() {
         rows(&b),
         vec![("locked/a.md".to_owned(), PendingKind::Unreadable)]
     );
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     assert_eq!(journal(&b), 0);
 
     b.sync();
@@ -376,7 +376,7 @@ fn a_directory_that_takes_the_files_place_before_the_swap_is_put_back() {
     });
     b.sync();
     assert_eq!(b.read("a.md/inner.md").as_deref(), Some("inner\n"));
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
     assert_eq!(journal(&b), 0);
 }
 
@@ -445,7 +445,7 @@ fn a_recovery_that_fails_once_judges_the_displaced_file_by_its_journaled_fingerp
         assert_eq!(candidates(replica, "a.md"), 1);
     }
     assert_eq!(journal(&b), 0);
-    assert!(staged(&b, "install").is_empty());
+    assert_eq!(staged(&b, "install").len(), 0);
 }
 
 #[test]
@@ -475,5 +475,5 @@ fn a_save_moved_aside_by_an_interrupted_deletion_wins_after_reopen() {
     for replica in [&a, &b] {
         assert_eq!(replica.read("gone.md").as_deref(), Some("kept\n"));
     }
-    assert!(staged(&b, "displaced").is_empty());
+    assert_eq!(staged(&b, "displaced").len(), 0);
 }

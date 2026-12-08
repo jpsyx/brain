@@ -550,6 +550,6 @@ mod tests {
             matches!(remote.job(job), Ok(JobState::Failed(_))),
             "cancelled"
         );
-        assert!(remote.keys().is_empty());
+        assert_eq!(remote.keys().len(), 0);
     }
 }

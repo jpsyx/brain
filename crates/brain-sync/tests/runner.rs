@@ -547,5 +547,5 @@ fn a_dismiss_request_is_served_between_steps() {
     stop_runner(space.state(), LIVENESS).unwrap();
     assert_eq!(running.join().unwrap(), ExitReason::Stopped);
 
-    assert!(space.engine(&remote).conflicts().unwrap().is_empty());
+    assert_eq!(space.engine(&remote).conflicts().unwrap().len(), 0);
 }
