@@ -101,6 +101,16 @@ is the source-of-truth for *how*. They must agree on *what*.
 
 If a change spans categories, update all the relevant docs. Do not defer.
 
+**Reconcile the architecture docs when a milestone closes, without being
+asked.** `docs/pigeon-architecture.md` (and any other architecture doc a plan
+names) was written from a roadmap before the code existed, so flipping status
+words is not enough. Before a milestone's code review and walkthrough, re-read
+every section the milestone touched against the code as built: the parts and
+their statuses, the module map, diagrams and walk-throughs, the rules, and the
+interfaces between parts. Correct every claim the code contradicts, record
+each correction in the doc's change log, and commit it with the milestone. A
+milestone is not done until this is.
+
 ## Red/Green TDD — the iron law
 
 **No production code lands without a failing test written first.**

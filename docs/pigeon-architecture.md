@@ -4,7 +4,10 @@
 > finished, not as it is today. Every part carries a status, and the table in
 > [section 9](#9-status-by-part) is the quick view. Whoever builds a milestone
 > updates this file in the same change: the status of what was built, and any
-> design that turned out different.
+> design that turned out different. It was first written before any code
+> existed, so closing a milestone means re-reading every section the milestone
+> touched against the code as built, not only flipping status words, and
+> recording each correction in the [change log](#change-log).
 >
 > **Today:** milestone 1 is built: the brain commands, Pigeon's prompt, facts,
 > everyday tools, guard, and eval suite. Milestones 2 to 5 are scoped, and
@@ -69,7 +72,9 @@ Three ideas carry the whole design:
 1. **Pigeon does not contain an agent loop.** It borrows one (pi) and shapes
    what goes into it.
 2. **Pigeon does not contain brain logic.** Every tool hands the real work to
-   the `brain` command.
+   the `brain` command. The one exception today is `append_note`, which
+   appends to a note itself because brain has no command for it yet
+   ([4.6](#46-the-brain-command)).
 3. **What is left is the agent itself:** deciding what the model sees, what it
    may do, and what is refused.
 
@@ -106,9 +111,11 @@ You type: *add a p2 task to renew my passport, due next friday.*
                                     priority: "p2", due: "next friday" }] }
         (5) engine checks the arguments against the tool's schema
             (the tool first forgives harmless slips, such as "P2")
-        (6) guard extension looks at the call; nothing protected, so it passes
-        (7) the tool runs:  brain tasks add --name=… --priority=p2
-                                            --due="next friday" --json
+        (6) guard extension sees the call; it judges only pi's edit and
+            write, so it lets this one through
+        (7) the tool runs, at the workspace root:
+              brain tasks add --name=… --priority=p2 --type=unassigned
+                              --json --due="next friday"
         (8) brain works out the date and writes the task
         (9) the tool returns one line to the model:
               Added T128 Renew passport · p2 · due Fri 2026-12-11
@@ -193,12 +200,12 @@ from the sandbox workspace with a prototype of this design.
 
 | # | What | Comes from | Changes | About |
 | --- | --- | --- | --- | --- |
-| 1 | Identity: "You are Pigeon…", an assistant for notes and tasks, not a programmer | `pigeon/src/prompt/identity/identity.ts` | never | 80 tokens |
+| 1 | Identity: "You are Pigeon…", an assistant for notes and tasks, not a programmer. It replaces pi's own coding-assistant preamble | `pigeon/src/prompt/identity/identity.ts` | never | 80 tokens |
 | 2 | Launch instructions: who is acting, which channel, how to format replies | brain, when it starts Pigeon | per session | varies |
 | 3 | The workspace's own instructions | the workspace's `AGENTS.md` | rarely | 2,200 tokens |
 | 4 | The skill index: one line per skill | the workspace's rendered skills | rarely | 1,700 tokens |
-| 5 | Workspace facts: its name, the task categories in use | `brain stats`, through `pigeon/extensions/context.ts` | rarely | 30 tokens |
-| 6 | Rules: which tool answers which request, when a skill is worth reading | `pigeon/src/prompt/identity/identity.ts` | never | 420 tokens |
+| 5 | Workspace facts: its name, the task categories in use | `brain stats`, set as the prompt's `workspace` section by `pigeon/extensions/context.ts` | rarely | 30 tokens |
+| 6 | Rules: which tool answers which request, when a skill is worth reading | `pigeon/src/prompt/identity/identity.ts`, set as pi's `rules` section | never | 420 tokens |
 | 7 | Tool definitions | pi's four file and shell tools, plus Pigeon's | never | 2,500 tokens |
 | 8 | The conversation so far | the session | grows | varies |
 | 9 | Your message, then a hidden note: the date, the time, and the counts | `pigeon/extensions/context.ts` | every request | 60 tokens |
@@ -222,6 +229,11 @@ system prompt would make a local model re-read everything on every request.
 
 Rows 3 and 4 are about half of the standing cost and belong to the
 workspace, not to Pigeon. Shortening them is part of milestone 4.
+
+Rows 1 and 6 replace pi's defaults through its custom-prompt option rather
+than being appended to them. Appending a `SYSTEM.md`, the first approach,
+left pi's coding-assistant preamble, its coding rules, and its pointer to
+pi's own documentation in front of the model.
 
 | Piece | Where | Status |
 | --- | --- | --- |
@@ -262,6 +274,23 @@ The rules every tool follows, each one traced to a failure seen in testing:
 5. **Small results.** Each line starts with what the next call would need.
 6. **Errors teach.** A failure says what was wrong and what is valid.
 
+Three more came out of building and measuring milestone 1:
+
+7. **Names start with a verb** (`list_tasks`, not `tasks_list`). On the local
+   `inkling-2-mini`, a prefix shared by several tools made Ollama's `inkling2`
+   parser reject the model's calls: 6 of 10 replays failed with `tasks_`
+   names, and none of 30 with verb-first names. Every name is defined once,
+   in `pigeon/src/tools/names.ts`.
+8. **A list is done one item at a time, and a partial failure says what
+   already happened.** `add_tasks` and `complete_task` run `brain` once per
+   item; when one fails, the error names the items already done, so the
+   model's retry does not repeat them. The tools that change tasks also tell
+   pi to run them one at a time, never alongside another tool call.
+9. **Read brain's report wherever brain prints it.** `brain tasks defer` and
+   `complete` print their report on stderr, so a tool reads stderr when
+   stdout is empty. Changing brain instead would break its rule that stdout
+   carries only machine-readable output.
+
 The tools at the end state. Names from milestone 4 on are proposals.
 
 | Family | Tools | Status |
@@ -301,8 +330,23 @@ client gets the same capability.
 brain's files or know one of its rules, the missing piece is a `brain`
 command. Claude, Codex, and a person at a terminal then get it too.
 
+Every tool runs `brain` through one runner (`pigeon/src/brain/runBrain/`).
+It runs at the workspace root, resolved once for each directory Pigeon is
+started in: `BRAIN_ROOT` when brain launched Pigeon, else what
+`brain env get root` prints there, else the directory itself. Each run gets a
+closed stdin and a timeout, so a command that prompts or opens a full-screen
+interface cannot hang a tool.
+
+As built, two tools bend the one-command rule. `add_tasks` and
+`complete_task` run one command per item (rule 8 in 4.5). `append_note` runs
+none: brain has no command that appends to a note, so the tool appends the
+line itself, only to an existing ordinary note inside the workspace, never
+creating one and never following a symbolic link at the note's own name. A
+`brain` command for it would retire the exception.
+
 | Capability | Command | Status |
 | --- | --- | --- |
+| Append a line to an existing note | none yet: `append_note` writes the file itself | Gap, not yet scheduled |
 | Add, change, complete, defer, list tasks | `brain tasks …` | Built |
 | One grammar for due dates ("tomorrow", "next friday", "in 2 weeks") | `brain tasks add / set / defer` | Built |
 | List projects with counts | `brain project list` | Built |
@@ -324,13 +368,14 @@ which is a guarantee. Use the prompt to guide and code to forbid.
 
 | Guard | What it does | Status |
 | --- | --- | --- |
-| Generated files | Refuses hand edits to the task files, lookup files, the generated `AGENTS.md`, and generated skill directories, and names the tool or command to use instead | Built |
+| Generated files | Refuses pi's `edit` and `write` on the task files, lookup files (`*-lookup.csv`), the generated `AGENTS.md` and `CLAUDE.md`, and the directories brain generates (`.agents`, `.brain`, and each agent's skill folder), judged where the write would land after pi's path expansion and symbolic links, and names the tool or command to use instead | Built |
 | Deletion needs consent | Removing tasks is two steps: a preview you approve, then the removal, matched by a fingerprint the model never has to copy | Scoped (M4.3) |
 | Honest completion | A one-shot session reports itself finished through the completion tool, which names the outputs the session promised. brain closes the session only once they exist | Scoped (M3.7) |
 
 The guard is a backstop for the file tools, not a sandbox. A shell command
-can still write anywhere, and writes outside the workspace are left alone on
-purpose, because a workspace's own skills may legitimately make them.
+can still write anywhere, a symbolic link created after the check is not
+seen, and writes outside the workspace are left alone on purpose, because a
+workspace's own skills may legitimately make them.
 
 ### 4.8 Skills
 
@@ -452,6 +497,13 @@ workspace, not the agent's word for it.
 | Model calls per request | Speed and cost |
 | First call size | The standing cost of every request |
 | Skill reads on everyday requests | Should be none |
+| Crashes and provider errors | Counted apart from the model's misses, so a failure of the provider is not read as the model's mistake. The first recorded result hid a provider parser problem inside the pass rate |
+
+The run fails when correct runs fall below the model's target (100% for the
+hosted reference model, 90% for any other), on any false success, crash,
+provider error, or skill read on an everyday request, on more than 2.5 model
+calls per request on average, or on a first model call of 8,000 tokens or
+more (`findMisses` in `pigeon/evals/report/report.ts`).
 
 | Suite | Covers | Status |
 | --- | --- | --- |
@@ -501,6 +553,8 @@ pigeon/
     prompt/              identity, rules, facts                        built
     tools/               one folder per tool module: schema, logic   built
     guard/               which paths are protected                     built
+    testing/             a fake pi for extension tests                 built
+    utils/               small shared helpers                          built
     look/                status line and tool renderings               M2
     models/              finding and registering models                M2.3
   extensions/            thin files that plug src/ into the engine
@@ -509,6 +563,7 @@ pigeon/
     bridge.ts  session.ts                                              M3
     triage.ts  agenda.ts  capture.ts  contacts.ts  sync.ts             M4
   evals/                 sandbox, scenarios, runner, saved results     built
+  __tests__/             tests that span the tree                      built
 
 src/                     brain itself (Rust)
   tasks/due_phrase.rs    the due-date grammar                          built
@@ -611,3 +666,4 @@ down this list:
 | 2026-12-07 | Milestone 1 built and accepted (M1b.6): tools, prompt, facts, guard, and eval suite marked Built; measured first call about 7,200 tokens; the projects and search_notes rules tuned from the eval numbers |
 | 2026-12-07 | Whole-branch review fixes: tools read brain's stderr reports (defer and complete), one workspace root for tools, guard and `append_note`, provider errors reported apart from misses, tools renamed verb first after the mini model's `inkling2` parser errors were traced to the shared `tasks_` prefix. Re-run gate met on both models: 42/42 each, 2.45 mean calls (see pigeon.md) |
 | 2026-12-08 | Code-review cleanup of the TypeScript side: each `src/` and `evals/` module with a test sits in its own folder (`X/X.ts`, `X/X.test.ts`), cross-tree tests live in `pigeon/__tests__/`, tool functions take one options object, and conversions are named `make...From...`. Extensions stay flat because the launcher loads only top-level `extensions/*.ts` |
+| 2026-12-08 | Reconciled against the code as built at milestone 1's close, since the first version predates the code: the preamble replaced rather than appended (4.4); verb-first names, per-item tools with partial-failure reports, and stderr reports (4.5, rules 7 to 9); the runner's workspace root, closed stdin, and timeout, and `append_note` as the one tool that writes a note itself (1, 4.6); the guard's full protected list and its limits (4.7); crashes, provider errors, and the eval run's full targets (4.12); `testing/`, `utils/`, and `__tests__/` (6); the one-request walk-through's guard and command lines (3) |

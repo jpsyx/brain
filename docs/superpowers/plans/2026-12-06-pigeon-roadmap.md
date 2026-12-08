@@ -183,7 +183,10 @@ and reverts cleanly; the full release suite passes.
   code walkthrough, per the repository's finishing steps.
 - **The architecture doc moves with the code.** Each milestone's docs task
   updates `docs/pigeon-architecture.md`: the status of every part it built,
-  any design that turned out different, and a line in its change log.
+  any design that turned out different, and a line in its change log. Before
+  the milestone's review, every section it touched is re-read against the
+  code as built and every contradicted claim corrected (the reconciliation
+  rule in `AGENTS.md`); a status flip alone does not close a milestone.
 
 ## Open questions for later specs
 
