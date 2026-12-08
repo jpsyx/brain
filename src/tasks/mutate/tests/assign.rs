@@ -58,5 +58,5 @@ fn a_malformed_user_id_is_refused_before_any_lookup() {
     )
     .expect_err("invalid id");
 
-    assert!(!error.to_string().is_empty());
+    assert_ne!(error.to_string().len(), 0);
 }

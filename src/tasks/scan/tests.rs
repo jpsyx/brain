@@ -189,7 +189,7 @@ fn stale_waits_sort_longest_first_with_unknowns_last() {
 fn only_waiting_rows_are_scanned() {
     let mut not_waiting = waiting_row("T1", "2026-01-01");
     not_waiting.insert("status".to_owned(), "in_progress".to_owned());
-    assert!(waiting::scan(&[not_waiting], today(), 7).is_empty());
+    assert_eq!(waiting::scan(&[not_waiting], today(), 7).len(), 0);
 }
 
 #[test]

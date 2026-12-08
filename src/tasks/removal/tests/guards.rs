@@ -132,8 +132,8 @@ fn removal_plan_each_guard_preserves_canonical_files_and_withholds_effects() {
         fixture.write("tasks/habits.csv", case.habits.as_bytes());
         let plan = preview(&fixture, case.targets, &case.options);
         assert_eq!(plan.blockers[0].code, case.code);
-        assert!(plan.edits.is_empty());
-        assert!(plan.external.is_empty());
+        assert_eq!(plan.edits.len(), 0);
+        assert_eq!(plan.external.len(), 0);
         assert!(plan.successors.is_empty());
         assert_eq!(
             std::fs::read(fixture.workspace.root().join("tasks/tasks.csv")).unwrap(),

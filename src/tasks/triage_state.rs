@@ -90,7 +90,7 @@ mod tests {
         let state = read(temporary.path(), date(2026, 8, 24));
         assert!(state.is_monthly);
         assert_eq!(state.month, "2026-08");
-        assert!(state.last_recorded.is_empty());
+        assert_eq!(state.last_recorded.len(), 0);
     }
 
     #[test]
@@ -100,7 +100,7 @@ mod tests {
 
         let previous = mark(root, date(2026, 8, 24)).expect("mark");
 
-        assert!(previous.is_empty());
+        assert_eq!(previous.len(), 0);
         assert!(!read(root, date(2026, 8, 31)).is_monthly);
         // …and the next month starts over.
         assert!(read(root, date(2026, 9, 1)).is_monthly);

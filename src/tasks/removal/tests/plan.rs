@@ -79,7 +79,7 @@ fn removal_plan_promotes_eligible_chunk_across_batch_gaps() {
         ..Options::default()
     };
     let plan = preview(&fixture, &["T2", "T1"], &options);
-    assert!(plan.blockers.is_empty());
+    assert_eq!(plan.blockers.len(), 0);
     assert_eq!(plan.successors["T1"], "T3");
     let csv = task_after(&plan);
     assert_eq!(csv.rows[0]["task_type"], "deep|other|mit");
@@ -101,7 +101,7 @@ fn removal_plan_chunk_eligibility_does_not_skip_an_ineligible_next_session() {
         let fixture = WorkspaceFixture::new();
         fixture.write("tasks/tasks.csv", format!("task_id,task_name,task_type,status,blocked_by,start_date,last_touched\nT1,Read spec (1/4),mit,not_started,,,old\nT3,Read spec (3/4),{types},{status},{blocked},{start},old\nT4,Read spec (4/4),,not_started,,,old\nT9,Other,,not_started,,,old\n").as_bytes());
         let plan = preview(&fixture, &["T1"], &Options::default());
-        assert!(plan.blockers.is_empty());
+        assert_eq!(plan.blockers.len(), 0);
         if types == "mit" {
             assert_eq!(plan.successors["T1"], "T3");
         } else {
@@ -118,7 +118,7 @@ fn removal_plan_rejects_original_chunk_ambiguity_even_when_duplicates_are_delete
     fixture.write("tasks/tasks.csv", b"task_id,task_name,task_type,status,last_touched\nT1,Read spec (1/4),mit,not_started,old\nT2,Read spec (1/4),,done,old\nT3,Read spec (3/4),,not_started,old\n");
     let plan = preview(&fixture, &["T1", "T2"], &Options::default());
     assert_eq!(plan.blockers[0].code, "ambiguous_chunk_family");
-    assert!(plan.edits.is_empty());
+    assert_eq!(plan.edits.len(), 0);
 }
 
 #[test]
@@ -130,11 +130,12 @@ fn removal_plan_missing_touch_column_blocks_only_survivor_edits() {
     );
     let plan = preview(&fixture, &["T17"], &Options::default());
     assert_eq!(plan.blockers[0].code, "missing_last_touched_column");
-    assert!(plan.edits.is_empty());
-    assert!(
+    assert_eq!(plan.edits.len(), 0);
+    assert_eq!(
         preview(&fixture, &["T17", "T2"], &Options::default())
             .blockers
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -195,7 +196,7 @@ fn removal_plan_explicit_cancel_needs_an_adapter_for_a_nonempty_link() {
     };
     let plan = preview(&fixture, &["T17"], &options);
     assert_eq!(plan.blockers[0].code, "adapter_unavailable");
-    assert!(plan.edits.is_empty());
+    assert_eq!(plan.edits.len(), 0);
 }
 
 #[test]
@@ -248,7 +249,7 @@ fn removal_plan_keeps_existing_raw_blocker_tokens_while_serializing_changed_fiel
                 ..Options::default()
             },
         );
-        assert!(plan.blockers.is_empty());
+        assert_eq!(plan.blockers.len(), 0);
         assert_eq!(task_after(&plan).rows[3]["blocked_by"], expected);
     }
 }
@@ -262,7 +263,7 @@ fn removal_plan_unfinished_habit_prevents_mit_transfer() {
         b"task_id,task_name,status\nH2,Walk,not_started\n",
     );
     let plan = preview(&fixture, &["T17"], &Options::default());
-    assert!(plan.blockers.is_empty());
+    assert_eq!(plan.blockers.len(), 0);
     assert!(plan.successors.is_empty());
     assert_eq!(task_after(&plan).rows[0]["task_type"], "");
     assert_eq!(task_after(&plan).rows[0]["last_touched"], "old");
@@ -273,7 +274,7 @@ fn removal_plan_future_due_date_and_done_blocker_do_not_prevent_mit_transfer() {
     let fixture = WorkspaceFixture::new();
     fixture.write("tasks/tasks.csv", b"task_id,task_name,task_type,status,blocked_by,start_date,due_date,last_touched\nT17,Read spec (1/4),mit,not_started,,,,old\nT2,Read spec (2/4),,done,,,,old\nT3,Read spec (3/4),,not_started,T9,,2027-01-01,old\nT9,Other,,done,,,,old\n");
     let plan = preview(&fixture, &["T17"], &Options::default());
-    assert!(plan.blockers.is_empty());
+    assert_eq!(plan.blockers.len(), 0);
     assert_eq!(plan.successors["T17"], "T3");
     assert_eq!(task_after(&plan).rows[1]["task_type"], "mit");
 }
@@ -288,7 +289,7 @@ fn removal_plan_agenda_handoffs_include_non_mit_existing_mit_and_multiple_anchor
         let fixture = WorkspaceFixture::new();
         fixture.write("tasks/tasks.csv", format!("task_id,task_name,task_type,status,last_touched\nT1,Read spec (1/4),{anchor_types},not_started,old\nT2,Read spec (2/4),{anchor_types},not_started,old\nT3,Read spec (3/4),{successor_types},not_started,old\n").as_bytes());
         let plan = preview(&fixture, &["T2", "T1"], &Options::default());
-        assert!(plan.blockers.is_empty());
+        assert_eq!(plan.blockers.len(), 0);
         assert_eq!(
             plan.successors,
             std::collections::BTreeMap::from([
@@ -312,7 +313,7 @@ fn removal_plan_visibility_uses_existing_datetime_and_malformed_date_semantics()
         let fixture = WorkspaceFixture::new();
         fixture.write("tasks/tasks.csv", format!("task_id,task_name,task_type,status,start_date,last_touched\nT17,Read spec (1/4),mit,not_started,,old\nT3,Read spec (3/4),,not_started,{start},old\n").as_bytes());
         let plan = preview(&fixture, &["T17"], &Options::default());
-        assert!(plan.blockers.is_empty());
+        assert_eq!(plan.blockers.len(), 0);
         assert_eq!(
             plan.successors.get("T17").map(String::as_str),
             handoff.then_some("T3")
@@ -325,7 +326,7 @@ fn blocked_dependency_plan_names_both_ends_without_executable_edits() {
     let fixture = WorkspaceFixture::new();
     fixture.write("tasks/tasks.csv", b"task_id,task_name,blocked_by,last_touched\nT1,First,,2026-01-01\nT2,Middle,T1,2026-01-01\nT3,Last,T2,2026-01-01\n");
     let plan = preview(&fixture, &["T2"], &Options::default());
-    assert!(plan.edits.is_empty());
+    assert_eq!(plan.edits.len(), 0);
     assert_eq!(plan.blockers[0].details["task_name"], "Last");
     assert_eq!(plan.blockers[0].details["prerequisite_name"], "Middle");
     assert!(plan.blockers[0].message.contains("Last"));

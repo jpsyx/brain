@@ -48,7 +48,7 @@ fn snapshot_csv_shape_preserves_short_legacy_record_defaults_during_planning() {
     assert_eq!(snapshot.tasks.parsed.rows[1]["note"], "");
     let plan =
         crate::tasks::removal::plan::plan(&snapshot, &needles(&["T17"]), &Options::default());
-    assert!(plan.blockers.is_empty());
+    assert_eq!(plan.blockers.len(), 0);
     assert_eq!(plan.edits.len(), 1);
     assert_eq!(plan.edits[0].before.as_deref(), Some(bytes.as_slice()));
     assert_eq!(plan.edits[0].after, b"task_id,task_name,note\nT2,Other,\n");

@@ -95,12 +95,12 @@ fn removal_plan_external_sharing_checks_both_csvs_and_all_unfinished_states() {
             );
             let plan = preview(&fixture, &["T17"], &Options::default());
             if status == "done" {
-                assert!(plan.blockers.is_empty());
+                assert_eq!(plan.blockers.len(), 0);
                 assert_eq!(plan.external.len(), 1);
             } else {
                 assert_eq!(plan.blockers[0].code, "shared_external_link");
-                assert!(plan.edits.is_empty());
-                assert!(plan.external.is_empty());
+                assert_eq!(plan.edits.len(), 0);
+                assert_eq!(plan.external.len(), 0);
             }
             let keep = preview(
                 &fixture,
@@ -110,7 +110,7 @@ fn removal_plan_external_sharing_checks_both_csvs_and_all_unfinished_states() {
                     ..Options::default()
                 },
             );
-            assert!(keep.blockers.is_empty());
+            assert_eq!(keep.blockers.len(), 0);
         }
     }
 }
@@ -123,7 +123,7 @@ fn removal_plan_cancel_is_a_noop_without_links_and_blocks_unavailable_adapter() 
         linked_issue: LinkedIssue::Cancel,
         ..Options::default()
     };
-    assert!(preview(&fixture, &["T17"], &cancel).blockers.is_empty());
+    assert_eq!(preview(&fixture, &["T17"], &cancel).blockers.len(), 0);
     fixture.write(
         "tasks/tasks.csv",
         b"task_id,task_name,linear_issue\nT17,Send proposal,EX-7\n",
@@ -132,6 +132,6 @@ fn removal_plan_cancel_is_a_noop_without_links_and_blocks_unavailable_adapter() 
     fixture.integration.adapter = None;
     let plan = preview(&fixture, &["T17"], &Options::default());
     assert_eq!(plan.blockers[0].code, "adapter_unavailable");
-    assert!(plan.edits.is_empty());
-    assert!(plan.external.is_empty());
+    assert_eq!(plan.edits.len(), 0);
+    assert_eq!(plan.external.len(), 0);
 }

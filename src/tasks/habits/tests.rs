@@ -40,7 +40,7 @@ fn completions_older_than_a_week_are_swept() {
 #[test]
 fn a_recent_completion_stays_for_inspection() {
     let plan = cleanup::plan(&[done_on("H1", "2026-08-20")], today(), true);
-    assert!(plan.dropped.is_empty());
+    assert_eq!(plan.dropped.len(), 0);
     assert_eq!(plan.kept, 1);
 }
 
@@ -53,7 +53,7 @@ fn a_pending_occurrence_is_never_swept() {
         ("completed_date", "2020-01-01"),
     ])];
 
-    assert!(cleanup::plan(&rows, today(), true).dropped.is_empty());
+    assert_eq!(cleanup::plan(&rows, today(), true).dropped.len(), 0);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn a_managed_triage_row_is_never_swept_by_retention() {
     let plan = cleanup::plan(&[managed], today(), true);
 
     // Removing a managed row is a transactional decision, not a retention one.
-    assert!(plan.dropped.is_empty());
+    assert_eq!(plan.dropped.len(), 0);
     assert_eq!(plan.deferred_managed, 0);
 }
 
@@ -76,7 +76,7 @@ fn a_managed_row_left_behind_by_a_disabled_feature_is_counted() {
     let plan = cleanup::plan(&[managed], today(), false);
 
     assert_eq!(plan.deferred_managed, 1);
-    assert!(plan.dropped.is_empty());
+    assert_eq!(plan.dropped.len(), 0);
 }
 
 #[test]
