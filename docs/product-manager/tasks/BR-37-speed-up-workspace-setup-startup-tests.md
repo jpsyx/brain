@@ -32,7 +32,7 @@ updated: 2026-12-08
 ### Pointers (as of 2026-12-08)
 
 High-level guide to where and how to complete this, not a detailed plan.
-The code is on branch `feat/pigeon-agent` until it merges.
+The code merged to `main` in `8f7aaac6` (2026-12-08).
 
 - `tests/workspace_setup_startup.rs`: The tests; one detaches its child from the terminal with `setsid`.
 - `docs/testing.md`: Plain fsync under cargo, and the rule against spin waits.
@@ -40,3 +40,4 @@ The code is on branch `feat/pigeon-agent` until it merges.
 ### Log
 
 - 2026-12-08 created from the Pigeon M1 branch review.
+- 2026-12-08 the Pigeon M1 branch merged to `main` (`8f7aaac6`); pointers now refer to `main`.

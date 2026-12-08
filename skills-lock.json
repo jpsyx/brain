@@ -1,107 +1,124 @@
 {
-  "version": 1,
   "skills": {
     "avandar-code-review": {
-      "source": "AvandarLabs/avandar",
-      "sourceType": "github",
+      "commit": "b27e46b516669ae4b4ddcb6761a3e16c42596dae",
+      "computedHash": "833add98b467e313c51e2d21d7cfbdc5a127564de7f9edd407758503e7096492",
       "skillPath": "agent-skills/public-skills/skills/avandar-code-review/SKILL.md",
-      "computedHash": "3a352e6fecd9e820ad36f9c23b65094f3a3c7b35ac1fcedfcb1f5b9783beae95"
+      "source": "AvandarLabs/avandar",
+      "sourceType": "github"
     },
     "coding-guidelines": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "ba0a5f9bf6b89da76fee85bcc92d6dbd34c5e92098d0d8b6fd732ee198b09068",
       "skillPath": "skills/coding-guidelines/SKILL.md",
-      "computedHash": "0742312a0de5eb6bd84e093c1815b1db98126130b92713ea5fc2cf902338aa3b"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "diff-review": {
-      "source": "AvandarLabs/avandar",
-      "sourceType": "github",
+      "commit": "b27e46b516669ae4b4ddcb6761a3e16c42596dae",
+      "computedHash": "da570f4e3ef68b62c5e869d71924726e302804ba6bc331332a93b978db6de3bd",
       "skillPath": "agent-skills/public-skills/skills/diff-review/SKILL.md",
-      "computedHash": "941dd8398b107e3700f1c25e49efa8c5eddf6163d57d9d732ae01c0f29102f09"
+      "source": "AvandarLabs/avandar",
+      "sourceType": "github"
     },
     "domain-cli": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "4fab5f15aca943d231bc76827e5525edb48bddca3a1583737e22bccbe9ad4613",
       "skillPath": "skills/domain-cli/SKILL.md",
-      "computedHash": "88a6efe282b5105161c8ddb320f09ca0ffed19323fe403dfa7adb4aaa708b8dc"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "repo-product-manager": {
-      "source": "jpsyx/agent-skills",
-      "sourceType": "github",
+      "commit": "eb5533b9b2a73343c669652ba6d2639446c4aac3",
+      "computedHash": "7519adaddbbaac21506a528898d9abc46fedf02b092c5d7700f8c6106d834772",
       "skillPath": "skills/repo-product-manager/SKILL.md",
-      "computedHash": "ebee459141645b213c026bf0faaac7988c097618713b317f1ef6735afcd3fd2c"
+      "source": "jpsyx/agent-skills",
+      "sourceType": "github"
     },
     "rust-call-graph": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "2b03ff07f54181ad56bbfd3539bc31029e22ed5e8bfd93f7804fec4eba119622",
       "skillPath": "skills/rust-call-graph/SKILL.md",
-      "computedHash": "0999fbe783c81b87ba1dc1347758bd87b5880dca0d66c69be53bbac133a4c888"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-code-navigator": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "33542fcf1b663ed01839d8333d0683cbe3518f896ab73203e78383e4f5d4c4e7",
       "skillPath": "skills/rust-code-navigator/SKILL.md",
-      "computedHash": "c5c5b9521be30a3b5a3d6fa122bf9df809af3b28760e06fa317d6afab5bb3939"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-deps-visualizer": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "779778c9133c1ea0d4c2ee582512baf045073ced8a5631b78d4f413e48691e49",
       "skillPath": "skills/rust-deps-visualizer/SKILL.md",
-      "computedHash": "b7cb6cbb693df52c43cae43149469ba44b05ad0747c5826c3d65f5e4b4ad3d74"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-learner": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "ee848925d5faa52857e7e9ca3429d5937cf4814285940b0802cea27758ef1144",
       "skillPath": "skills/rust-learner/SKILL.md",
-      "computedHash": "12e6434334fc6f131f09f35cbb53871d0d4c753fd404c1337e9c48ad5a9a1dbf"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-refactor-helper": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "d8617e08e5be6363b5164d4dc22509372ca0cb0716a164af5b14bf730dba32e8",
       "skillPath": "skills/rust-refactor-helper/SKILL.md",
-      "computedHash": "614d54b2b16a57965412a3fff048c6d36e6f1535fcbb9ac2cf71e7a987e5a119"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-router": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "07a2d91775024525160057f9065a8fc0ec26453f0f3be06f38963cc374c9d8d4",
       "skillPath": "skills/rust-router/SKILL.md",
-      "computedHash": "787e5244b55d9d943abc49a81318bde7d1bbf88dd43bc60dc58ec74023ba3788"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-skills": {
-      "source": "leonardomso/rust-skills",
-      "sourceType": "github",
+      "commit": "0e94a9e517cb2539bfd30694f5d785f610c27374",
+      "computedHash": "eb4cf75480d31d48bd1ff4f4ac7d9eabe19b50e294d3166fc558b9d8adf526c4",
       "skillPath": "SKILL.md",
-      "computedHash": "9719e9ebd94783d3436ed26156bf9bf2e4c7f63b3220d9d17ff90cba55c92bb8"
+      "source": "leonardomso/rust-skills",
+      "sourceType": "github"
     },
     "rust-symbol-analyzer": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "7d14f09bb5a8d0e6465e99472f4e344d1fd0c326b50153a27ec82cacd2c80fd3",
       "skillPath": "skills/rust-symbol-analyzer/SKILL.md",
-      "computedHash": "1e6b2fd668a9a9574b89cf90797bcd825636163d0f3b5fc9e678fd71ce4869b9"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "rust-trait-explorer": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "3a5f06e1aa2bfd9b21469996720fa202ca7ed5e675704be21c7a234630bb143e",
       "skillPath": "skills/rust-trait-explorer/SKILL.md",
-      "computedHash": "2feac2b9bb17689a7227fcae62c8a20351bb5afb271a47d49c27ba87ba9e7e26"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     },
     "systematic-debugging": {
-      "source": "obra/superpowers",
-      "sourceType": "github",
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "computedHash": "79ff0583175346e39431b0dc713b223edd1bd7a7ea2b6c8b78b2fb9a3fed6782",
       "skillPath": "skills/systematic-debugging/SKILL.md",
-      "computedHash": "a2750dfbaed1690da73b120254892c4f926b4576cb82eb16fc877783941fe39b"
+      "source": "obra/superpowers",
+      "sourceType": "github"
     },
     "test-driven-development": {
-      "source": "obra/superpowers",
-      "sourceType": "github",
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "computedHash": "2782702b2cf69ace085ed30d067b6f8bfd2d777ad51770fc5bdae9cb5c1b5c04",
       "skillPath": "skills/test-driven-development/SKILL.md",
-      "computedHash": "a4126a9c5f17be3c228aa9e5755898ade283448b86099f56f40852e8c14532be"
+      "source": "obra/superpowers",
+      "sourceType": "github"
     },
     "unsafe-checker": {
-      "source": "actionbook/rust-skills",
-      "sourceType": "github",
+      "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
+      "computedHash": "7a474d999350c2eb6ff0420502e4b78e0ac26b87b5328b4b1ff0824edd89cfcf",
       "skillPath": "skills/unsafe-checker/SKILL.md",
-      "computedHash": "b76d79853846ea40ad42092c61de26da4561299b176768599751d5bcc13cf5db"
+      "source": "actionbook/rust-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

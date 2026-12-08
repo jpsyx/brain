@@ -1272,6 +1272,26 @@ produce no after-image; unchanged file bytes remain the snapshot's exact
 before-image. No cleanup helper writes files or updates project status.
 Malformed inputs return `invalid_project_metadata` with their path.
 
+## Task due dates (`tasks/due_phrase.rs`)
+
+`due_date` in `tasks.csv` and `habits.csv` holds an ISO `YYYY-MM-DD` date or
+nothing. Every writer resolves what a person typed before it writes:
+`tasks add --due`, `tasks set --due`, and every `tasks defer` target except
+`+Nd` go through `resolve_due_phrase(raw, today) -> Result<Option<NaiveDate>>`,
+which returns the date, `None` for an empty phrase, or an error that lists the
+accepted forms (`DUE_PHRASES`). The readers (`task::load`'s `parse_date_field`,
+`complete::parse_date`) treat any other value as no date at all, which is why a
+stored word such as `tomorrow` used to drop a task out of every dated view.
+
+The weekday arithmetic is one function, `resolve_weekday_phrase`: a bare
+weekday is the next such day with today included, and `next <weekday>`
+excludes today. The view selector reads weekday tokens through it, so
+`brain tasks friday` and `brain tasks add --due friday` name the same day.
+
+`tasks add --json` gives each created row a `due` (`YYYY-MM-DD` or `null`);
+`tasks set --json` adds a top-level `due`, the row's date after the edit or
+`null`.
+
 ## Agenda document (`src/tasks/agenda/doc.rs`, `<agenda_markdown_dir>/<date>.md`)
 
 The day's agenda is markdown, not a record format, so the model is deliberately

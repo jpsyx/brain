@@ -3,13 +3,11 @@ use std::process::Command;
 use serde_json::json;
 use tempfile::TempDir;
 
+#[path = "support/brain_command.rs"]
+mod brain_bin;
+
 fn brain_command(home: &TempDir, config_home: &TempDir) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
-    command
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", config_home.path())
-        .env("NO_COLOR", "1");
-    command
+    brain_bin::isolated(home.path(), config_home.path())
 }
 
 fn write_env(config_home: &TempDir) -> std::path::PathBuf {

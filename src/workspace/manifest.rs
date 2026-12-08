@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::WorkspaceId;
+use brain_sync::durable::SyncDurably as _;
 
 /// The only portable manifest schema this release accepts.
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -98,7 +99,7 @@ impl WorkspaceManifest {
                 }
                 let mut file = options.open(temporary)?;
                 file.write_all(bytes)?;
-                file.sync_all()
+                file.sync_durably()
             },
             |temporary, path| std::fs::hard_link(temporary, path),
         )

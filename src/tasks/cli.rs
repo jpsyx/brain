@@ -153,6 +153,8 @@ pub struct AddArgs {
     pub task_type: Option<String>,
     #[arg(long)]
     pub priority: String,
+    /// Due date: YYYY-MM-DD, today, tomorrow, a weekday (friday), next
+    /// <weekday>, in N days, or in N weeks. Stored as YYYY-MM-DD.
     #[arg(long)]
     pub due: Option<String>,
     #[arg(long)]
@@ -208,7 +210,8 @@ pub struct SetArgs {
     #[arg(long)]
     pub name: Option<String>,
 
-    /// New due date: YYYY-MM-DD, `today`, `tomorrow`, or empty to clear it.
+    /// New due date: YYYY-MM-DD, today, tomorrow, a weekday (friday), next
+    /// <weekday>, in N days, in N weeks, or empty to clear it.
     #[arg(long)]
     pub due: Option<String>,
 
@@ -368,8 +371,9 @@ pub struct DeferArgs {
     /// Task ID: t123, T123, 123, or a unique name fragment.
     pub id: String,
 
-    /// `+Nd` to push N days past its current due date, or an absolute
-    /// `YYYY-MM-DD`.
+    /// `+Nd` to push N days past its current due date, or a due-date phrase:
+    /// YYYY-MM-DD, today, tomorrow, a weekday, next <weekday>, in N days, or
+    /// in N weeks.
     pub when: String,
 
     /// Defer without the penalty, for a push that genuinely is not the user's

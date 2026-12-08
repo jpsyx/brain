@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::{FileChange, NONCE, Prepared, TargetPolicy, TransactionStep};
+use brain_sync::durable::SyncDurably as _;
 
 pub(super) fn describe(
     root: &Path,
@@ -211,7 +212,7 @@ pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    file.sync_durably()?;
     Ok(())
 }
 
@@ -225,7 +226,7 @@ pub(super) fn remove_if_exists(path: &Path) -> Result<()> {
 
 pub(super) fn sync_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::File::open(parent)?.sync_all()?;
+        fs::File::open(parent)?.sync_durably()?;
     }
     Ok(())
 }

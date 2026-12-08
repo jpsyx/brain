@@ -7,6 +7,7 @@ pub mod clock;
 pub mod config;
 pub mod conflicts;
 mod discover;
+pub mod durable;
 pub mod engine;
 pub mod genesis;
 pub mod join;

@@ -247,7 +247,10 @@ fn a_continuously_live_older_server_is_fenced_without_lease_mutation_or_election
     let error = result.expect_err("a live legacy generation must not be replaced");
     assert_eq!(
         error.to_string(),
-        "🔴 Brain server protocol changed. Close every Brain TUI, then restart Brain."
+        brain::theme::Theme::active().error_line(
+            "🔴",
+            "Brain server protocol changed. Close every Brain TUI, then restart Brain.",
+        )
     );
     assert_eq!(
         record_after_fence.expect("unchanged legacy process record"),
@@ -324,7 +327,7 @@ fn elected_starter_exit_retries(remove_token: bool) {
         || paths.election_lock().exists()
     {
         assert!(Instant::now() < deadline, "replacement cleanup timed out");
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

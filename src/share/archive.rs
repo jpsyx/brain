@@ -1,3 +1,4 @@
+use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result, bail};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -130,9 +131,9 @@ pub fn create_archive(directory: &Path) -> Result<PathBuf> {
         }
     }
     let file = zip.finish()?;
-    file.sync_all()?;
+    file.sync_durably()?;
     drop(file);
     fs::rename(&pending.0, &destination).context("Publish completed ZIP")?;
-    File::open(directory)?.sync_all()?;
+    File::open(directory)?.sync_durably()?;
     Ok(destination)
 }

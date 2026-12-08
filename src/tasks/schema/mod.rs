@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::identity::CsvKind;
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
 
 mod columns;
@@ -335,7 +336,7 @@ fn sync_backup_directory_parent(
             parent.display()
         )
     })?;
-    directory.sync_all().with_context(|| {
+    directory.sync_durably().with_context(|| {
         format!(
             "syncing task migration backup directory parent {}",
             parent.display()
@@ -358,7 +359,7 @@ fn sync_backup_parent(
     hook(MigrationStep::BackupParentSync(index))
         .with_context(|| format!("syncing task migration backup parent {}", parent.display()))?;
     directory
-        .sync_all()
+        .sync_durably()
         .with_context(|| format!("syncing task migration backup parent {}", parent.display()))
 }
 
@@ -370,7 +371,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("creating {}", path.display()))?;
     file.write_all(bytes)
         .with_context(|| format!("writing {}", path.display()))?;
-    file.sync_all()
+    file.sync_durably()
         .with_context(|| format!("syncing {}", path.display()))?;
     Ok(())
 }
@@ -382,7 +383,7 @@ fn sync_parent(path: &Path) -> Result<()> {
     let directory = fs::File::open(parent)
         .with_context(|| format!("opening task migration parent {}", parent.display()))?;
     directory
-        .sync_all()
+        .sync_durably()
         .with_context(|| format!("syncing task migration parent {}", parent.display()))
 }
 

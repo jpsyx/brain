@@ -95,10 +95,21 @@ is the source-of-truth for *how*. They must agree on *what*.
 | The skill pipeline (bundling, rendering, install/fan-out, `brain skills sync`, `resync_skills()`, the `skills_auto_sync` gate) | `docs/architecture.md` + `docs/features.md` + `docs/decisions.md` (pipeline in `src/skills/`; bundled skills under `skills/`) |
 | The brain HTTP server (`brain server {status\|logs}`, the elected shared process + `~/.cache/brain/server/` state, `brain habits`, the `/habits` route, or a **new server endpoint / web view**) | `docs/architecture.md` + `docs/features.md` + `docs/integrations.md` (server in `src/server/`: `router` for path dispatch, `lifecycle` for election and process ownership, `routes/<name>/` per-endpoint MVC; add a route module + one `routes/mod.rs` line, never a giant endpoints file; web views under `web/<name>/`, embedded via `include_str!`) |
 | **A new agent frontend** (a fourth/fifth CLI the brain panel can run) | `docs/adding-an-agent-frontend.md` is the contract; it names every other doc and seam the change touches |
+| **Pigeon** (anything under `pigeon/`, or a `brain` command, frontend seam, or skill change made for it): its prompt, injected facts, tools, guard, look, evals, or how it plugs into brain | `docs/pigeon-architecture.md` (the living end-state architecture: update the status of each part you built, any design that changed, and its change log) + `docs/pigeon.md` (what exists today) + the status table in `docs/superpowers/plans/2026-12-06-pigeon-roadmap.md` |
 | Testing strategy, what we test vs. skip | `docs/testing.md` |
 | A non-obvious design choice | `docs/decisions.md` |
 
 If a change spans categories, update all the relevant docs. Do not defer.
+
+**Reconcile the architecture docs when a milestone closes, without being
+asked.** `docs/pigeon-architecture.md` (and any other architecture doc a plan
+names) was written from a roadmap before the code existed, so flipping status
+words is not enough. Before a milestone's code review and walkthrough, re-read
+every section the milestone touched against the code as built: the parts and
+their statuses, the module map, diagrams and walk-throughs, the rules, and the
+interfaces between parts. Correct every claim the code contradicts, record
+each correction in the doc's change log, and commit it with the milestone. A
+milestone is not done until this is.
 
 ## Red/Green TDD — the iron law
 

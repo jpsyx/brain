@@ -1,5 +1,5 @@
 //! Read a stable private SQLite image, including committed WAL frames.
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use rusqlite::Connection;
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -42,14 +42,21 @@ fn read_with<T>(
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
         let private = PrivateImage(directory);
         let target = private.0.join("journal.db");
-        let before = (
-            capture(path, Some(&target))?,
-            capture(&wal, Some(&private.0.join("journal.db-wal")))?,
-        );
-        captured();
-        if before != (capture(path, None)?, capture(&wal, None)?) {
-            continue;
-        }
+        let comparison = (|| {
+            let before = (
+                capture(path, Some(&target))?,
+                capture(&wal, Some(&private.0.join("journal.db-wal")))?,
+            );
+            captured();
+            let after = (capture(path, None)?, capture(&wal, None)?);
+            Ok::<_, anyhow::Error>((before, after))
+        })();
+        let before = match comparison {
+            Ok((before, after)) if before == after => before,
+            Ok(_) => continue,
+            Err(error) if error.downcast_ref::<SnapshotChanged>().is_some() => continue,
+            Err(error) => return Err(error),
+        };
         check_ancestors(path)?;
         let (database, wal) = before;
         if database.is_none() {
@@ -60,8 +67,21 @@ fn read_with<T>(
             Connection::open_with_flags(&target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         return query(&connection).map(Some);
     }
-    bail!("SQLite snapshot changed during bounded snapshot capture")
+    Err(SnapshotChanged.into())
 }
+
+/// Another writer changed the database on every capture attempt: transient
+/// contention, not damage.
+#[derive(Debug)]
+pub(crate) struct SnapshotChanged;
+
+impl std::fmt::Display for SnapshotChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SQLite snapshot changed during bounded snapshot capture")
+    }
+}
+
+impl std::error::Error for SnapshotChanged {}
 
 #[derive(PartialEq, Eq)]
 struct Fingerprint {
@@ -109,10 +129,7 @@ fn capture(path: &Path, target: Option<&Path>) -> Result<Option<Fingerprint>> {
             output.write_all(&buffer[..count])?;
         }
     }
-    ensure!(
-        length == metadata.len(),
-        "SQLite snapshot component changed size during capture"
-    );
+    complete(length, metadata.len())?;
     Ok(Some(Fingerprint {
         identity: [metadata.dev(), metadata.ino(), length],
         times: [
@@ -123,6 +140,16 @@ fn capture(path: &Path, target: Option<&Path>) -> Result<Option<Fingerprint>> {
         ],
         digest: digest.finalize().into(),
     }))
+}
+
+/// A component whose read length differs from its size was written to while
+/// it was copied.
+fn complete(read: u64, size: u64) -> Result<()> {
+    if read == size {
+        Ok(())
+    } else {
+        Err(SnapshotChanged.into())
+    }
 }
 
 fn check_ancestors(path: &Path) -> Result<()> {

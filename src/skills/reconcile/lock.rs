@@ -24,9 +24,13 @@ impl std::fmt::Display for LockTimeout {
 impl std::error::Error for LockTimeout {}
 
 /// Whether `error` only reports that another sync or skill update owns the
-/// workspace: the bounded wait expired, or an immediate attempt found it busy.
+/// workspace: the bounded wait expired, an immediate attempt found it busy, or
+/// its skills receipt kept changing while it was read.
 pub(super) fn is_contention(error: &anyhow::Error) -> bool {
     error.downcast_ref::<LockTimeout>().is_some()
+        || error
+            .downcast_ref::<crate::sqlite_snapshot::SnapshotChanged>()
+            .is_some()
         || error
             .downcast_ref::<super::super::install_transaction::SyncBusy>()
             .is_some()

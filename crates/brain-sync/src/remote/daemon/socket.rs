@@ -12,7 +12,7 @@ use std::time::Instant;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-use super::{POLL, QUIT, http};
+use super::{POLL, QUIT, READY, http};
 use crate::model::Digest;
 use crate::remote::RemoteError;
 
@@ -30,6 +30,23 @@ pub(super) fn socket_path(temp: &Path, state_dir: &Path) -> PathBuf {
         path
     } else {
         Path::new("/tmp").join(tail)
+    }
+}
+
+/// Asks a daemon that bound `socket` while still starting to quit once it
+/// answers, and waits until it has removed the socket. Gives up after
+/// `READY`, as a start would.
+pub(super) fn quit_late_daemon(socket: &Path) {
+    let deadline = Instant::now() + READY;
+    while fs::symlink_metadata(socket).is_ok() && Instant::now() < deadline {
+        if http::post(socket, "core/quit", &json!({})).is_ok() {
+            let quit_by = Instant::now() + QUIT;
+            while fs::symlink_metadata(socket).is_ok() && Instant::now() < quit_by {
+                thread::sleep(POLL);
+            }
+            return;
+        }
+        thread::sleep(POLL);
     }
 }
 

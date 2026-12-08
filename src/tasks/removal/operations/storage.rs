@@ -1,5 +1,6 @@
 //! Atomic, private records with operation-specific ownership.
 use super::{CommitRecord, Operation};
+use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceContext;
 use anyhow::{Result, ensure};
 use std::{
@@ -163,7 +164,7 @@ pub(crate) fn persist_commit(workspace: &WorkspaceContext, record: &CommitRecord
             "immutable receipt conflicts with transaction"
         );
         return fs::File::open(workspace.paths().task_removals_dir())?
-            .sync_all()
+            .sync_durably()
             .map_err(Into::into);
     }
     atomic(
@@ -179,7 +180,7 @@ fn atomic(path: &Path, bytes: &[u8], immutable: bool) -> Result<()> {
     fs::create_dir_all(parent)?;
     // Persist creation of the directory itself before its contents become evidence.
     if let Some(grandparent) = parent.parent() {
-        fs::File::open(grandparent)?.sync_all()?;
+        fs::File::open(grandparent)?.sync_durably()?;
     }
     let temporary = parent.join(format!(".{}.pending", uuid::Uuid::new_v4()));
     let mut staged = fs::OpenOptions::new()
@@ -189,13 +190,13 @@ fn atomic(path: &Path, bytes: &[u8], immutable: bool) -> Result<()> {
         .open(&temporary)?;
     let result = (|| -> Result<()> {
         staged.write_all(bytes)?;
-        staged.sync_all()?;
+        staged.sync_durably()?;
         if immutable {
             fs::hard_link(&temporary, path)?;
         } else {
             fs::rename(&temporary, path)?;
         }
-        fs::File::open(parent)?.sync_all()?;
+        fs::File::open(parent)?.sync_durably()?;
         Ok(())
     })();
     // Only this invocation's randomly named staging file can be removed here.

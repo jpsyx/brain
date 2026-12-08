@@ -178,7 +178,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !marker.exists() {
             assert!(Instant::now() < deadline, "guarded child did not start");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
         drop(process);

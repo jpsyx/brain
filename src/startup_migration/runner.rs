@@ -1,6 +1,7 @@
 //! Step execution for automatic machine migrations: current, installer,
 //! and explicit runs, with the version stamp they maintain.
 
+use brain_sync::durable::SyncDurably as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -298,7 +299,7 @@ pub(super) fn write_state(path: &Path, version: Version) -> Result<()> {
     let result = (|| {
         writeln!(file, "{version}")
             .with_context(|| format!("write migration state {}", temporary.display()))?;
-        file.sync_all()
+        file.sync_durably()
             .with_context(|| format!("sync migration state {}", temporary.display()))?;
         drop(file);
         std::fs::rename(&temporary, path).with_context(|| {

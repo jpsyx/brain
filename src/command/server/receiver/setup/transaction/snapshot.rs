@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 
+use brain_sync::durable::SyncDurably as _;
 use crate::{command::server::receiver::hooks, workspace::CommandContext};
 
 pub(super) struct SetupSnapshot {
@@ -317,7 +318,7 @@ fn replace_file(path: &Path, bytes: &[u8], #[cfg(unix)] mode: u32) -> Result<()>
     let result = (|| {
         file.write_all(bytes)
             .with_context(|| format!("write rollback file {}", temporary.display()))?;
-        file.sync_all()
+        file.sync_durably()
             .with_context(|| format!("sync rollback file {}", temporary.display()))?;
         drop(file);
         std::fs::rename(&temporary, path).with_context(|| {
@@ -328,7 +329,7 @@ fn replace_file(path: &Path, bytes: &[u8], #[cfg(unix)] mode: u32) -> Result<()>
             )
         })?;
         if let Ok(directory) = std::fs::File::open(parent) {
-            let _ = directory.sync_all();
+            let _ = directory.sync_durably();
         }
         Ok(())
     })();

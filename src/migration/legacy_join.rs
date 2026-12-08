@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use brain_sync::durable::SyncDurably as _;
 use crate::sync::counters::{COUNTERS, parse_counter, reconcile_counter_value};
 use crate::sync::csv_merge::{
     SchemaStatus, Table, merge, parse, remote_schema_status, schema_status, serialize,
@@ -227,12 +228,12 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
             .with_context(|| format!("creating legacy join temporary {}", temporary.display()))?;
         file.write_all(bytes)
             .with_context(|| format!("writing legacy join temporary {}", temporary.display()))?;
-        file.sync_all()
+        file.sync_durably()
             .with_context(|| format!("syncing legacy join temporary {}", temporary.display()))?;
         fs::rename(&temporary, path)
             .with_context(|| format!("publishing legacy join output {}", path.display()))?;
         fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+            .and_then(|directory| directory.sync_durably())
             .with_context(|| format!("syncing legacy join directory {}", parent.display()))
     })();
     if result.is_err()

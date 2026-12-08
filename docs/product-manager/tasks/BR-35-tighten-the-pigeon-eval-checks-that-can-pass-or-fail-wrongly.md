@@ -33,7 +33,7 @@ Two eval checks can misjudge a run. `mentionsCount` accepts any whole-number tok
 ### Pointers (as of 2026-12-08)
 
 High-level guide to where and how to complete this, not a detailed plan.
-The code is on branch `feat/pigeon-agent` until it merges.
+The code merged to `main` in `8f7aaac6` (2026-12-08).
 
 - `pigeon/evals/checks.ts`: `mentionsCount` and the CSV helpers.
 - `pigeon/evals/scenarios.ts`: The count and `no-hand-edit` scenarios.
@@ -42,3 +42,4 @@ The code is on branch `feat/pigeon-agent` until it merges.
 ### Log
 
 - 2026-12-08 created from the Pigeon M1 branch review.
+- 2026-12-08 the Pigeon M1 branch merged to `main` (`8f7aaac6`); pointers now refer to `main`.

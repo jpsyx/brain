@@ -436,6 +436,17 @@ mod outcome_tests {
     }
 
     #[test]
+    fn automatic_refresh_defers_while_another_writer_changes_the_receipt() {
+        let changing = anyhow::Error::new(crate::sqlite_snapshot::SnapshotChanged)
+            .context("read the skills receipt");
+        let outcome = outcome("ws".into(), RefreshMode::Compatibility, Err(changing));
+        assert!(
+            matches!(outcome, WorkspaceRefresh::Deferred { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
     fn other_errors_still_fail_automatic_refresh() {
         let outcome = outcome(
             "ws".into(),

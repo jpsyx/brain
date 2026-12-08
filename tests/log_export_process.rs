@@ -2,8 +2,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/brain_command.rs"]
+mod brain_command;
+
 fn command(home: &Path, bin: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+    let mut command = brain_command::command();
     command
         .env_clear()
         .env("HOME", home)

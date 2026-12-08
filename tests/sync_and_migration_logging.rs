@@ -309,6 +309,7 @@ fn run_brain_in(home: &Path, config: &Path, args: &[&str]) -> (u32, Output) {
         .env("XDG_CONFIG_HOME", config)
         .env("NO_COLOR", "1")
         .args(args)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

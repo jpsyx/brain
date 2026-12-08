@@ -105,6 +105,7 @@ impl Rig {
         let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
         command
             .env_clear()
+            .stdin(std::process::Stdio::null())
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("config"))
             .env("XDG_CACHE_HOME", self.home.join("cache"))

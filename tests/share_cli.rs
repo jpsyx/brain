@@ -1,12 +1,12 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/brain_command.rs"]
+mod brain_command;
+
 fn command(home: &Path, root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+    let mut command = brain_command::isolated(home, &home.join("config"));
     command
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("NO_COLOR", "1")
         .env_remove("BRAIN_WORKSPACE_ID")
         .env_remove(brain::workspace::STRICT_ENV)
         .current_dir(root);

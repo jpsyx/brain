@@ -325,16 +325,25 @@ mod tests {
     #[test]
     fn add_output_is_stable_text_or_json() {
         let result = CreateResult {
-            created: vec![CreatedRow {
-                id: "T1".to_owned(),
-                name: "Reply".to_owned(),
-                kind: "task".to_owned(),
-            }],
+            created: vec![
+                CreatedRow {
+                    id: "T1".to_owned(),
+                    name: "Reply".to_owned(),
+                    kind: "task".to_owned(),
+                    due: Some("2026-08-08".to_owned()),
+                },
+                CreatedRow {
+                    id: "H2".to_owned(),
+                    name: "Walk".to_owned(),
+                    kind: "habit".to_owned(),
+                    due: None,
+                },
+            ],
         };
-        assert_eq!(format_add_result(&result, false).unwrap(), "T1");
+        assert_eq!(format_add_result(&result, false).unwrap(), "T1\nH2");
         assert_eq!(
             format_add_result(&result, true).unwrap(),
-            r#"{"created":[{"id":"T1","name":"Reply","kind":"task"}]}"#
+            r#"{"created":[{"id":"T1","name":"Reply","kind":"task","due":"2026-08-08"},{"id":"H2","name":"Walk","kind":"habit","due":null}]}"#
         );
     }
 }

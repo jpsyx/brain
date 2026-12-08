@@ -29,14 +29,16 @@ execution surfaces are a persistent TUI and short-lived command families:
   [glossary.md](glossary.md) for the main-view / sub-view / panel vocabulary.
 - **Short-lived command families** cover non-TUI task utilities, config, env,
   workspace, portable users, sync, personalization, skills, server/receiver,
-  habits, checks, and reindexing. They mutate or report through their focused handlers, then
+  habits, checks, reindexing, note search (`brain search`), and the workspace
+  snapshot (`brain stats`). They mutate or report through their focused handlers, then
   exit without opening the persistent shell. `brain tasks complete`,
   `brain tasks add`, `brain tasks set`, `brain tasks doctor`, and
   `brain tasks --no-tui` are short-lived; `brain tasks search` opens the
   persistent TUI.
 
 There are **no** shell-mutating one-shot commands: no `cd`, `msg`, or
-per-bucket search subcommand, and no freeform note search. Interactive
+per-bucket search subcommand. Freeform note search is `brain search`, a
+short-lived read-only command. Interactive
 file-open, Finder-reveal, PDF, trash, and agent-launch actions happen inside
 the persistent shell by spawning processes. The binary therefore needs no
 parent-shell cooperation, wrapper, or plan protocol.
@@ -1414,6 +1416,20 @@ the same walk without the prune, for the tree's hidden-files toggle; plain
 `collect` (`Hidden::Skip`) is unchanged and is what the search picker always
 uses. Missing roots are silently skipped.
 
+### `search/`
+The pure core behind `brain search`. `bucket` names the places a search covers
+(`Bucket`, whose declaration order is the result order with `archive/` last,
+and `Bucket::selected` for `--in`); `matcher` owns `Query` (whitespace-split
+words matched ignoring case) and the per-file hits (every matching line, else
+one path-only hit); `walk` reads the files (`walkdir` under each bucket with
+the dotted-name rule from `entry::hidden_below`, `.md`, `.txt`, and `.csv`
+only, at most `MAX_FILE_BYTES`, unreadable or non-UTF-8 files skipped); and
+`report` orders, counts, and truncates into the serializable `Report`. `run` in
+`mod.rs` is the glue. The CLI is `cli/search.rs` (`NotesSearchArgs`); the
+shell, the interactive fallback for missing terms, the narration line, and the
+themed rows are `command::search`. It shares nothing with the picker: the
+picker fuzzy-matches names for a person, this reads contents for a script.
+
 ### `picker/`
 The ratatui fuzzy picker. The `App` type lives in `picker/mod.rs` (so every
 submodule reaches its private fields); the impl is split into `haystack`
@@ -1791,10 +1807,29 @@ remains machine-local and retained for forensic or coordinated recovery.
 
 ### `project/`
 The PARA project record: `model` (the `.METADATA.json` schema, its validators,
-and the README template) and the mutations over it (`create`, `set`, `archive`,
-`show`). Keyed on an explicit root; unknown metadata fields round-trip through a
+and the README template), the mutations over it (`create`, `set`, `archive`,
+`show`), and `scan` (every record under `projects/` and, when asked,
+`archive/projects/`, read tolerantly through
+`reindex::projects::parse_project_meta`, with `StatusCounts`, the open and
+by-status tally), and `list` (the pure `--status` validation, filter, and
+counts behind `brain project list`, whose shell is `command::project`; the
+listing returns before the task-store lock the mutations take). Keyed on an explicit root; unknown metadata fields round-trip through a
 serde flatten rather than being dropped. `show` composes the project's task list
 with `tasks::scan::chronic` to answer whether every open task has gone quiet.
+
+### `stats/`
+The read-only workspace snapshot behind `brain stats`. `snapshot` holds the
+pure counts and the assembly: `task_counts` and `habit_counts` count with the
+views' own pieces (`View::selector`, `selector::matches`, `view::view_filter`,
+and the default hide-done, hide-deferred visibility), so a count always equals
+what the matching view lists, and `assemble` turns already-loaded tasks,
+habits, project records, and file counts into the serializable `Snapshot`.
+`files` holds the bounded walks: notes per bucket under `entry::hidden_below`'s
+dotted-name rule, capped at `WALK_LIMIT` entries, and the in-basket counts.
+`collect` in `mod.rs` is the thin loader (`tasks::task::{load_tasks,
+load_habits}`, `project::scan::scan`, and the two walks). It takes no lock and
+contacts no remote. The CLI is `cli/stats.rs`; the shell and the themed summary
+are `command::stats`.
 
 ### `contacts/` and `clean.rs`
 `contacts/` is the workspace's local contacts book: `model` (the CSV and id
@@ -1810,7 +1845,9 @@ legacy identity), `schema` (a coordinator-only, backup-owning task-schema
 migration helper split into canonical columns, path validation, pure transformation, and durable
 transaction/recovery modules), `task` (CSV model, legacy-compatible load, and pure
 assignment defaults/membership/UI visibility), `view` (sub-views +
-`build_view`), `selector` (date parsing), `render` (task-card lines, chrome,
+`build_view`), `selector` (the view selector's date tokens), `due_phrase` (the one due-date
+grammar `tasks add`, `set`, and `defer` share with the selector's weekday
+names), `render` (task-card lines, chrome,
 markdown), `shortcuts` (the help/footer catalogue), `complete` (native
 task/habit completion), `chunk_family` (shared parsed session families, scoped
 ambiguity validation, and gap-aware unfinished-successor selection), `agenda` (the section-preserving agenda-markdown sync
@@ -3329,12 +3366,19 @@ the existing bounded 30-second contention policy; explicit contention stays imme
 Before explicit publication, existing snapshot ancestry and file-shape checks reject
 a redirected sync directory or final lock path before lock acquisition.
 
+`brain_sync::durable` routes every durable `sync_all` through one helper so tests can
+ask for a plain `fsync` (`BRAIN_TEST_PLAIN_FSYNC`, see
+[testing.md](testing.md#plain-fsync-under-cargo)); production always flushes
+with `F_FULLFSYNC` on macOS.
+
 `sqlite_snapshot.rs` supplies internal read-only receive and receipt evidence. It
 captures the database and WAL without following symlinks, requires stable repeated
 content fingerprints and file identity/timestamps, and lets SQLite read only
 private copies. Each pass streams through an 8 KiB buffer, bounded by the initial
-file length plus one byte; a growing file is refused. Database size has no arbitrary
-ceiling. Capture retries at most three times. The temporary directory is 0700,
+file length plus one byte; a file that grows or changes during a pass starts the
+next pass. Database size has no arbitrary ceiling. Capture retries at most three
+times, then fails with the typed `SnapshotChanged`, which skill refresh treats as
+contention with another writer, like a busy lock. The temporary directory is 0700,
 files are 0600, and cleanup follows success or failure. No live source sidecars are
 created and committed WAL evidence is retained. Machine skill ownership preparation
 parses only typed skill declarations; full MCP validation remains in launch planning.

@@ -13,12 +13,18 @@ use crate::workspace::WorkspaceId;
 #[derive(Debug)]
 pub(crate) struct ProtocolMismatch;
 
-impl std::fmt::Display for ProtocolMismatch {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&crate::theme::Theme::active().error_line(
+impl ProtocolMismatch {
+    pub(crate) fn format_with(theme: crate::theme::Theme) -> String {
+        theme.error_line(
             "🔴",
             "Brain server protocol changed. Close every Brain TUI, then restart Brain.",
-        ))
+        )
+    }
+}
+
+impl std::fmt::Display for ProtocolMismatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&Self::format_with(crate::theme::Theme::active()))
     }
 }
 
@@ -219,15 +225,27 @@ impl ServerClient {
 #[cfg(test)]
 mod tests {
     use super::ProtocolMismatch;
+    use crate::theme::Theme;
 
     #[test]
     fn protocol_mismatch_diagnostic_is_themed_actionable_and_content_free() {
+        let plain = ProtocolMismatch::format_with(Theme::dark(false));
+        let colored = ProtocolMismatch::format_with(Theme::dark(true));
         let diagnostic = ProtocolMismatch.to_string();
 
         assert_eq!(
-            diagnostic,
+            plain,
             "🔴 Brain server protocol changed. Close every Brain TUI, then restart Brain."
         );
+        assert_eq!(
+            colored,
+            Theme::dark(true).error_line(
+                "🔴",
+                "Brain server protocol changed. Close every Brain TUI, then restart Brain.",
+            )
+        );
+        assert!(colored.contains("\x1b[91m"), "{colored:?}");
+        assert_eq!(diagnostic, ProtocolMismatch::format_with(Theme::active()));
         for private in ["jobs.sock", "/Users/", ".cache/brain", "receiver prompt"] {
             assert!(
                 !diagnostic.contains(private),
