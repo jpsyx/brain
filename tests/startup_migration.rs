@@ -406,8 +406,8 @@ fn task_two_down_migration_removes_only_receiver_observation_producers() {
             root.join(".claude/settings.json"),
             root.join(".codex/hooks.json"),
         ] {
-            assert!(configured_commands(&settings, "SessionStart").len() == 1);
-            assert!(configured_commands(&settings, "Stop").len() == 1);
+            assert_eq!(configured_commands(&settings, "SessionStart").len(), 1);
+            assert_eq!(configured_commands(&settings, "Stop").len(), 1);
             assert_eq!(
                 configured_commands(&settings, "UserPromptSubmit"),
                 vec!["python3 /opt/user/receiver_observation_bridge.py"]

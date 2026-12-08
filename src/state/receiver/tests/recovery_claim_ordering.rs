@@ -109,9 +109,9 @@ fn active_final_answer_does_not_block_a_later_due_recovery_claim() {
         .expect("discover due recovery behind active delivery")
         .expect("active final answer must not block recovery");
 
-    assert!(recovery.job().id() == target_job_id);
-    assert!(recovery.job().token() == target_token);
-    assert!(recovery.claim().owner() == "recovery-owner");
+    assert_eq!(recovery.job().id(), target_job_id);
+    assert_eq!(recovery.job().token(), target_token);
+    assert_eq!(recovery.claim().owner(), "recovery-owner");
     assert!(
         older
             .db

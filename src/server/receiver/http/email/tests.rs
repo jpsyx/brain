@@ -112,7 +112,7 @@ fn whitespace_authenticated_receiver_completes_with_the_canonical_frozen_sender(
     assert!(proof.envelope_sender_is_canonical);
     assert!(proof.transcript_advanced);
     assert!(proof.outbox_is_ready);
-    assert!(proof.cleanup_count == 1);
+    assert_eq!(proof.cleanup_count, 1);
     assert!(proof.job_is_answer_ready);
 }
 

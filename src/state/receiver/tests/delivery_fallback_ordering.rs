@@ -180,14 +180,14 @@ fn acknowledge_planned_fallback(db: &Db, job_id: ReceiverJobId) {
     );
     let reference = ReceiverProviderReference::parse("fallback-provider-reference")
         .expect("provider reference");
-    assert!(
+    assert_eq!(
         db.apply_receiver_delivery_result(
             &fallback_claim,
             2_500,
             ReceiverProviderResultClass::Acknowledged(reference),
         )
-        .expect("acknowledge fallback notice")
-            == ReceiverDeliveryApplyOutcome::Applied
+        .expect("acknowledge fallback notice"),
+        ReceiverDeliveryApplyOutcome::Applied
     );
 }
 

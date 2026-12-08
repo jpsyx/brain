@@ -203,8 +203,8 @@ fn malformed_delivery_identity_uses_an_alternate_when_the_first_repair_id_is_own
         )
         .expect("load alternate repaired identity");
     assert!(ReceiverDeliveryId::parse(&repaired.0).is_ok());
-    assert!(repaired.0 != first_repair_id);
-    assert!(repaired.1 == "failed");
+    assert_ne!(repaired.0, first_repair_id);
+    assert_eq!(repaired.1, "failed");
     let semantic_count: i64 = fixture
         .db
         .conn

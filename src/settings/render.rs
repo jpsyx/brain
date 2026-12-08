@@ -97,7 +97,7 @@ mod tests {
         let nw = cells[0][0].len();
         let vw = cells[0][1].len();
         assert!(cells.iter().all(|r| r[0].len() == nw && r[1].len() == vw));
-        assert!(cells[1][2] == rows[0].description);
+        assert_eq!(cells[1][2], rows[0].description);
     }
 
     #[test]

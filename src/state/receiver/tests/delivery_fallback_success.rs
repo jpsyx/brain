@@ -75,7 +75,7 @@ fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
     );
     let reference = ReceiverProviderReference::parse("fallback-provider-reference")
         .expect("provider reference");
-    assert!(
+    assert_eq!(
         fixture
             .db
             .apply_receiver_delivery_result(
@@ -83,10 +83,10 @@ fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
                 2_500,
                 ReceiverProviderResultClass::Acknowledged(reference.clone()),
             )
-            .expect("acknowledge fallback notice")
-            == ReceiverDeliveryApplyOutcome::Applied
+            .expect("acknowledge fallback notice"),
+        ReceiverDeliveryApplyOutcome::Applied
     );
-    assert!(
+    assert_eq!(
         fixture
             .db
             .apply_receiver_delivery_result(
@@ -94,8 +94,8 @@ fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
                 2_501,
                 ReceiverProviderResultClass::Acknowledged(reference),
             )
-            .expect("ignore duplicate fallback acknowledgement")
-            == ReceiverDeliveryApplyOutcome::Stale
+            .expect("ignore duplicate fallback acknowledgement"),
+        ReceiverDeliveryApplyOutcome::Stale
     );
     AcknowledgedFallbackFixture {
         db: fixture.db,
