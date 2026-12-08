@@ -9,7 +9,7 @@
 > touched against the code as built, not only flipping status words, and
 > recording each correction in the [change log](#change-log).
 >
-> **Today:** milestone 1 is built: the brain commands, Pigeon's prompt, facts,
+> **Today:** milestone 1 is built and merged (2026-12-08): the brain commands, Pigeon's prompt, facts,
 > everyday tools, guard, and eval suite. Milestones 2 to 5 are scoped, and
 > their details here may change when each gets its own spec.
 

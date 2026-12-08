@@ -15,7 +15,7 @@ whether it is built yet.
 **Design:** [`docs/superpowers/specs/2026-12-06-pigeon-agent-design.md`](../specs/2026-12-06-pigeon-agent-design.md)
 holds the full design of milestone 1 and the measurements behind it.
 
-**How detailed this is.** Milestone 1 is specified and planned task by task.
+**How detailed this is.** Milestone 1 was specified and planned task by task, and is done.
 Milestones 2 to 5 are scoped here at the sub-milestone level only. Each gets
 its own spec and plan before any of it is built, and its sub-milestones may
 change when that spec is written. Keep this file current when a milestone
@@ -26,7 +26,7 @@ lands or its scope moves.
 | ID | Milestone | Status |
 | --- | --- | --- |
 | M0 | Foundations | Done |
-| M1 | Everyday requests | Done (2026-12-07), gate met after the whole-branch review fixes. M1a built. M1b built; final runs: `inkling-2-mini` 42/42 (100%), 2.45 mean calls, 0 provider errors; `inkling-2-small` 42/42 (100%), 2.45 mean calls, 0 false successes. The earlier 93% on the mini model was a provider error caused by Pigeon's tool names (a shared `tasks_` prefix), fixed by renaming the tools verb first (see `docs/pigeon.md`) |
+| M1 | Everyday requests | Done and merged to `main` (2026-12-08). Gate met 2026-12-07 after the whole-branch review fixes; then the avandar code review was applied, the architecture doc reconciled with the code as built, and the walkthrough written ([`docs/code-walkthroughs/2026-12-06_m1-pigeon-everyday-requests.md`](../../code-walkthroughs/2026-12-06_m1-pigeon-everyday-requests.md)). The gate was not re-run after the review's TypeScript reorganization, which left the model-facing text unchanged; follow-ups are BR-32 to BR-38. M1a built. M1b built; final runs: `inkling-2-mini` 42/42 (100%), 2.45 mean calls, 0 provider errors; `inkling-2-small` 42/42 (100%), 2.45 mean calls, 0 false successes. The earlier 93% on the mini model was a provider error caused by Pigeon's tool names (a shared `tasks_` prefix), fixed by renaming the tools verb first (see `docs/pigeon.md`) |
 | M2 | Look and setup | Scoped here only |
 | M3 | Inside brain | Scoped here only |
 | M4 | Workflows | Scoped here only |
@@ -62,7 +62,7 @@ three.
 | M0.3 | Experiment | A sandbox workspace, eight everyday requests, and a throwaway prototype, measured on three models |
 | M0.4 | Target model | `inkling-2-mini` running on a local Ollama |
 
-## M1 Everyday requests (specified and planned)
+## M1 Everyday requests (done, merged 2026-12-08)
 
 Task changes, recall from notes, and counts, in one or two model calls.
 
@@ -70,25 +70,25 @@ Task changes, recall from notes, and counts, in one or two model calls.
 
 Plan: [`2026-12-06-pigeon-m1a-brain-commands.md`](2026-12-06-pigeon-m1a-brain-commands.md)
 
-| ID | Sub-milestone | Delivers |
-| --- | --- | --- |
-| M1a.1 | One due-date grammar | `tasks add`, `set`, and `defer` read "tomorrow", "friday", "next friday", "in 2 weeks". `add` stops storing a phrase as the date. The resolved date appears in `--json` |
-| M1a.2 | `brain project list` | Projects with status, priority, due date, and counts, with `--json` |
-| M1a.3 | `brain stats` | One cheap snapshot: task, habit, project, note, and in-basket counts, and the task categories in use |
-| M1a.4 | `brain search` | Notes found by content and by path without the TUI, with `--json` |
+| ID | Sub-milestone | Delivers | Status |
+| --- | --- | --- | --- |
+| M1a.1 | One due-date grammar | `tasks add`, `set`, and `defer` read "tomorrow", "friday", "next friday", "in 2 weeks". `add` stops storing a phrase as the date. The resolved date appears in `--json` | Done |
+| M1a.2 | `brain project list` | Projects with status, priority, due date, and counts, with `--json` | Done |
+| M1a.3 | `brain stats` | One cheap snapshot: task, habit, project, note, and in-basket counts, and the task categories in use | Done |
+| M1a.4 | `brain search` | Notes found by content and by path without the TUI, with `--json` | Done |
 
 ### M1b Pigeon extensions and evals (TypeScript)
 
 Plan: [`2026-12-06-pigeon-m1b-pigeon-extensions.md`](2026-12-06-pigeon-m1b-pigeon-extensions.md)
 
-| ID | Sub-milestone | Delivers |
-| --- | --- | --- |
-| M1b.1 | Plumbing | Run a `brain` command without ever throwing; read its JSON tolerantly |
-| M1b.2 | Identity and facts | Pigeon's own preamble and rules in place of pi's coding prompt; stable facts in the prompt, the clock and counts in a hidden note per request |
-| M1b.3 | Task tools | `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task` |
-| M1b.4 | Note and project tools, guard | `search_notes`, `append_note`, `list_projects`; hand edits to generated files refused |
-| M1b.5 | Eval suite | A seeded sandbox, fourteen scripted requests, a runner, a report, and targets |
-| M1b.6 | Acceptance | The suite run on the target and reference models, tuning, docs |
+| ID | Sub-milestone | Delivers | Status |
+| --- | --- | --- | --- |
+| M1b.1 | Plumbing | Run a `brain` command without ever throwing; read its JSON tolerantly | Done |
+| M1b.2 | Identity and facts | Pigeon's own preamble and rules in place of pi's coding prompt; stable facts in the prompt, the clock and counts in a hidden note per request | Done |
+| M1b.3 | Task tools | `list_tasks`, `add_tasks`, `update_task`, `complete_task`, `defer_task` | Done |
+| M1b.4 | Note and project tools, guard | `search_notes`, `append_note`, `list_projects`; hand edits to generated files refused | Done |
+| M1b.5 | Eval suite | A seeded sandbox, fourteen scripted requests, a runner, a report, and targets | Done |
+| M1b.6 | Acceptance | The suite run on the target and reference models, tuning, docs | Done |
 
 **Gate:** on `inkling-2-mini`, at least 90% of runs correct, no false
 successes, at most 2.5 model calls per request on average, no skill file read
