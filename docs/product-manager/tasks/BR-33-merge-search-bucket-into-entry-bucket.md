@@ -32,7 +32,7 @@ updated: 2026-12-08
 ### Pointers (as of 2026-12-08)
 
 High-level guide to where and how to complete this, not a detailed plan.
-The code is on branch `feat/pigeon-agent` until it merges.
+The code merged to `main` in `8f7aaac6` (2026-12-08).
 
 - `src/search/bucket.rs`: The new type, its `ALL` order and labels pinned by tests.
 - `src/entry.rs`: The original `Bucket` used by the brain-directory picker.
@@ -41,3 +41,4 @@ The code is on branch `feat/pigeon-agent` until it merges.
 ### Log
 
 - 2026-12-08 created from the Pigeon M1 branch review.
+- 2026-12-08 the Pigeon M1 branch merged to `main` (`8f7aaac6`); pointers now refer to `main`.

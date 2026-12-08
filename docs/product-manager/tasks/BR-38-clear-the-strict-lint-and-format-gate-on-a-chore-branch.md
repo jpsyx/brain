@@ -1,7 +1,7 @@
 ---
 id: BR-38
 title: Clear the strict lint and format gate on a chore branch
-status: backlog
+status: in-progress
 priority: medium
 assignee: jpsyx
 labels: [chore]
@@ -41,3 +41,4 @@ High-level guide to where and how to complete this, not a detailed plan.
 ### Log
 
 - 2026-12-08 created from the Pigeon M1 branch review.
+- 2026-12-08 dispatched to a Claude Haiku 5.5 agent (effort max) in an Orca worktree on branch `chore/lint-cleanup`, based on `main`; it merges to `main` and closes this task when clippy, fmt, and the full release suite are green.
