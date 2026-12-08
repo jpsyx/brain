@@ -252,11 +252,11 @@ mod tests {
         );
 
         for registration in registrations {
-            assert!(!registration.label().is_empty());
-            assert!(!registration.command_key().is_empty());
-            assert!(!registration.default_command().is_empty());
-            assert!(!registration.lifecycle().is_empty());
-            assert!(!registration.health_checks().is_empty());
+            assert_ne!(registration.label().len(), 0);
+            assert_ne!(registration.command_key().len(), 0);
+            assert_ne!(registration.default_command().len(), 0);
+            assert_ne!(registration.lifecycle().len(), 0);
+            assert_ne!(registration.health_checks().len(), 0);
             let _ = registration.capability_evidence()(registration.default_command());
             let _ = registration.frontend_constructor();
         }

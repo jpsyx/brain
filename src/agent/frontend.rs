@@ -482,6 +482,6 @@ mod tests {
                 ("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "true".to_owned()),
             ]
         );
-        assert!(claude.is_empty());
+        assert_eq!(claude.len(), 0);
     }
 }

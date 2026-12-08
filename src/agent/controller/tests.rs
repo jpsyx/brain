@@ -39,7 +39,7 @@ fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
         error.to_string(),
         "frontend error: Claude is incompatible: version 2.1.195 does not provide the required `prompt_id` hook field. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
     );
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn availability_is_checked_through_the_controller_facade() {
 
     controller.ensure_available().expect("frontend available");
 
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn compatibility_failure_precedes_frontend_launch_and_transport_spawn() {
         error,
         AgentError::Frontend("compatibility probe failed".to_owned())
     );
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn workspace_only_launch_rejects_a_missing_capability_plan_before_frontend_or_tr
     let request = trusted_request(workspace, actor, AccessMode::WorkspaceOnly);
 
     assert!(controller.launch(&request).is_err());
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn workspace_only_launch_rejects_a_plan_for_another_access_mode() {
         .with_capability_plan(plan);
 
     assert!(controller.launch(&request).is_err());
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn workspace_only_launch_rejects_a_plan_from_another_workspace_record() {
         trusted_request(workspace, actor, AccessMode::WorkspaceOnly).with_capability_plan(plan);
 
     assert!(controller.launch(&request).is_err());
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn completion_strategy_delegates_to_the_frontend() {
         controller.completion_strategy(),
         Ok(CompletionStrategy::Hook)
     );
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
@@ -468,7 +468,7 @@ fn queueing_rejects_empty_text_before_calling_the_frontend_or_transport() {
         Err(AgentError::EmptyInput)
     );
 
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
 }
 
 #[test]
