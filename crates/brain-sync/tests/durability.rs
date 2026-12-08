@@ -72,12 +72,12 @@ fn a_power_cut_after_a_segment_upload_keeps_its_placement() {
     assert_crashed(a.try_sync(), CrashPoint::AfterPlace);
     // What a power cut can no longer take back: the placement.
     a.stopped(Box::new(remote.clone()), |state| {
-        copy_ledger(state, &snapshot)
+        copy_ledger(state, &snapshot);
     });
     crash_at(&mut a, CrashPoint::AfterSegmentPut);
     assert_crashed(a.try_sync(), CrashPoint::AfterSegmentPut);
     a.stopped(Box::new(remote.clone()), |state| {
-        copy_ledger(&snapshot, state)
+        copy_ledger(&snapshot, state);
     });
 
     a.write("two.md", "two\n", T0 + 1);
