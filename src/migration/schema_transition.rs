@@ -4,8 +4,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
 
-use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result, bail};
+use brain_sync::durable::SyncDurably as _;
 
 const TASKS: &str = "tasks/tasks.csv";
 const HABITS: &str = "tasks/habits.csv";

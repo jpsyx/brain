@@ -41,7 +41,7 @@ fn restart_committed_after_empty_scan_blocks_the_same_tick_ordinary_claim() {
     let restart = provider.join().expect("provider ingress thread");
 
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(
         db.receiver_job(older.job_id()).unwrap().unwrap().state(),
         ReceiverJobState::Queued,
@@ -64,7 +64,7 @@ fn restart_committed_after_empty_scan_blocks_the_same_tick_ordinary_claim() {
         ReceiverJobState::AnswerReady
     );
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
 }
 
 fn accepted_thread_job(

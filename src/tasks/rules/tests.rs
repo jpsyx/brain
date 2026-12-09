@@ -154,10 +154,11 @@ fn the_same_row_in_the_habits_table_is_fine() {
         ]],
     );
 
-    assert!(
+    assert_eq!(
         row::apply(&mut file, "habits.csv", false, today(), true)
             .issues
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -214,7 +215,7 @@ fn a_project_that_does_not_know_its_task_is_repaired() {
 
     // The task's claim is the newer fact, so the metadata catches up.
     assert_eq!(found.repairs["website"], ids(&["T1", "T2"]));
-    assert!(found.issues.is_empty());
+    assert_eq!(found.issues.len(), 0);
 }
 
 #[test]

@@ -100,7 +100,7 @@ fn backlog_removal_cleanup_dedupe_substitution_self_cycle_blocks_entire_batch() 
         .plan
         .unwrap();
     assert_eq!(plan.blockers[0].code, "dependency_cycle");
-    assert!(plan.edits.is_empty());
+    assert_eq!(plan.edits.len(), 0);
 }
 #[test]
 fn backlog_removal_cleanup_ordinary_serialization_keeps_legacy_shape() {

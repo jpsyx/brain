@@ -487,7 +487,10 @@ mod tests {
 
     #[test]
     fn a_target_outside_the_root_addresses_nothing() {
-        assert!(identifier_path(Path::new("/etc/passwd"), Path::new("/brain")).is_empty());
+        assert_eq!(
+            identifier_path(Path::new("/etc/passwd"), Path::new("/brain")).len(),
+            0
+        );
         assert!(opened_for(Path::new("/etc/passwd"), Path::new("/brain")).is_empty());
     }
 

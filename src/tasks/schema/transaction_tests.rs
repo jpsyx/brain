@@ -150,7 +150,7 @@ fn crash_after_each_install_boundary_recovers_then_converges_on_retry() {
         );
         fixture.assert_migrated_and_backed_up();
         assert!(!transaction_journal_path(&fixture.backup).exists());
-        assert!(transaction_artifacts(&fixture.root).is_empty());
+        assert_eq!(transaction_artifacts(&fixture.root).len(), 0);
     }
 }
 
@@ -172,7 +172,7 @@ fn crash_after_committed_journal_preserves_the_new_generation_on_retry() {
     );
     fixture.assert_migrated_and_backed_up();
     assert!(!transaction_journal_path(&fixture.backup).exists());
-    assert!(transaction_artifacts(&fixture.root).is_empty());
+    assert_eq!(transaction_artifacts(&fixture.root).len(), 0);
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn staging_failure_cleans_temporary_files_before_retry() {
 
     assert!(format!("{error:#}").contains("injected staging failure"));
     fixture.assert_live_original();
-    assert!(transaction_artifacts(&fixture.root).is_empty());
+    assert_eq!(transaction_artifacts(&fixture.root).len(), 0);
     assert!(!transaction_journal_path(&fixture.backup).exists());
     assert_eq!(
         migrate_inactive(fixture.request()).unwrap(),
@@ -333,7 +333,7 @@ fn prepared_journal_publish_failure_removes_temporary_file_immediately() {
 
     assert!(format!("{error:#}").contains("injected journal publish failure"));
     fixture.assert_live_original();
-    assert!(transaction_artifacts(&fixture.root).is_empty());
+    assert_eq!(transaction_artifacts(&fixture.root).len(), 0);
     assert!(
         !fixture
             .backup

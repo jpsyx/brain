@@ -99,9 +99,7 @@ impl Engine {
             join,
             log: config.log,
         };
-        engine
-            .leases
-            .set_log(std::sync::Arc::clone(&engine.log));
+        engine.leases.set_log(std::sync::Arc::clone(&engine.log));
         engine.log_line(&format!(
             "brain-sync engine: opened workspace={} root={}",
             engine.workspace,

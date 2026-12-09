@@ -89,7 +89,7 @@ fn a_claimed_path_is_never_captured_as_a_file() {
         .filter(|key| key.starts_with("objects/"))
         .collect();
     assert!(objects.is_empty(), "{objects:?}");
-    assert!(candidates(&a, &Target::File(rel(TABLE))).is_empty());
+    assert_eq!(candidates(&a, &Target::File(rel(TABLE))).len(), 0);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn r3_two_replicas_editing_different_fields_keep_both() {
     sync_both(&mut a, &mut b);
     assert_eq!(a.read(TABLE), Some(with_r1("from a", "from b")));
     assert_eq!(a.tree(), b.tree());
-    assert!(a.engine.conflicts().expect("conflicts").is_empty());
+    assert_eq!(a.engine.conflicts().expect("conflicts").len(), 0);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn an_invalid_table_is_pending_untouched_and_not_overwritten() {
     b.write(TABLE, &base(), T0 + 3_000);
     b.sync();
     assert_eq!(b.read(TABLE), Some(with_r1("from a", "x")));
-    assert!(b.engine.pending().expect("pending").is_empty());
+    assert_eq!(b.engine.pending().expect("pending").len(), 0);
 }
 
 #[test]

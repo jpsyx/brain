@@ -68,11 +68,9 @@ fn accepts_space_and_tab_as_framing_ows() {
         b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: \tchunked\t \r\n\r\n0\r\n\r\n",
     )
     .expect("parse transfer encoding with HTTP OWS");
-    assert!(
-        chunked
-            .read_body(1)
-            .expect("read empty chunked body")
-            .is_empty()
+    assert_eq!(
+        chunked.read_body(1).expect("read empty chunked body").len(),
+        0
     );
 }
 

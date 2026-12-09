@@ -281,7 +281,7 @@ fn restarted_app_releases_only_exact_dead_fresh_conflict_cleanup() {
         restarted.receiver.record_intent(true);
         restarted
             .services
-            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+            .replace_receiver_sync_runtime(Box::new(clock));
         restarted.tick_receiver();
 
         assert_eq!(registration_count(&run), 0);

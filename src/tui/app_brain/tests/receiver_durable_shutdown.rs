@@ -49,9 +49,9 @@ fn orderly_shell_shutdown_cleans_launched_run_without_replay_or_correlation_loss
     );
 
     app.shutdown_receiver_runtime();
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
     app.shutdown_receiver_runtime();
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
 
     assert_eq!(
         db.receiver_job(accepted.job_id()).unwrap().unwrap(),
@@ -107,13 +107,13 @@ fn orderly_shutdown_after_lease_expiry_preserves_launched_job_and_correlation() 
     clock.advance(std::time::Duration::from_secs(31));
 
     app.shutdown_receiver_runtime();
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
     let after_first_shutdown = db
         .receiver_job(accepted.job_id())
         .expect("load first shutdown state")
         .expect("job after first shutdown");
     app.shutdown_receiver_runtime();
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
 
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(job, after_first_shutdown);

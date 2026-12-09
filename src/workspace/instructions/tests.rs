@@ -22,7 +22,7 @@ fn absent_document_keeps_absence_before_image_and_exact_frame() {
     assert_eq!(plan.before, None);
     assert_eq!(plan.after, REGION.as_bytes());
     assert!(plan.changed);
-    assert!(plan.removed_legacy.is_empty());
+    assert_eq!(plan.removed_legacy.len(), 0);
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn edited_extended_and_duplicate_legacy_sections_remain_user_owned() {
     ] {
         let plan = plan_document(Some(custom.as_bytes()), "Core", None).unwrap();
         assert!(plan.after.starts_with(custom.as_bytes()));
-        assert!(plan.removed_legacy.is_empty());
+        assert_eq!(plan.removed_legacy.len(), 0);
     }
 }
 
@@ -188,7 +188,7 @@ fn edited_extended_and_duplicate_legacy_sections_remain_user_owned() {
 fn legacy_examples_inside_fences_are_not_owned_sections() {
     let quoted = format!("## My examples\n\n```markdown\n{TERMINOLOGY}## Another example\n```\n");
     let plan = plan_document(Some(quoted.as_bytes()), "Core", None).unwrap();
-    assert!(plan.removed_legacy.is_empty());
+    assert_eq!(plan.removed_legacy.len(), 0);
     assert!(plan.after.starts_with(quoted.as_bytes()));
 }
 
@@ -318,7 +318,7 @@ fn duplicate_or_fenced_full_legacy_contracts_are_preserved() {
         format!("```markdown\n{LEGACY}```\n"),
     ] {
         let plan = plan_document(Some(text.as_bytes()), "Current core", None).unwrap();
-        assert!(plan.removed_legacy.is_empty());
+        assert_eq!(plan.removed_legacy.len(), 0);
         assert!(plan.after.starts_with(text.as_bytes()));
     }
 }

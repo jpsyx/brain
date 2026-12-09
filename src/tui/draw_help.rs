@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn help_lines_include_a_heading_and_a_binding() {
         let lines = help_lines();
-        assert!(!lines.is_empty());
+        assert_ne!(lines.len(), 0);
         // The rendered text contains at least the Navigation heading and the
         // brain-close key somewhere.
         let flat: String = lines

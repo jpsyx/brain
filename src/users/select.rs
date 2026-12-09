@@ -72,7 +72,7 @@ mod tests {
             numbered_rows(&choices()),
             ["1) pablo (Pablo)", "2) wife (Wife)"]
         );
-        assert!(numbered_rows(&[]).is_empty());
+        assert_eq!(numbered_rows(&[]).len(), 0);
     }
 
     #[test]

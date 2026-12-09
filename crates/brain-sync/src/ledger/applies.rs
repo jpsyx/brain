@@ -79,7 +79,12 @@ impl Ledger {
     ///
     /// When the transaction itself fails; then no row went in.
     pub fn begin_applies(&mut self, applies: &[&Apply]) -> anyhow::Result<Vec<anyhow::Result<()>>> {
-        self.durably(|tx| Ok(applies.iter().map(|apply| insert_apply(tx, apply)).collect()))
+        self.durably(|tx| {
+            Ok(applies
+                .iter()
+                .map(|apply| insert_apply(tx, apply))
+                .collect())
+        })
     }
 
     /// Every journaled replacement, by path.
@@ -117,9 +122,8 @@ impl Ledger {
                 rev,
                 install: PathBuf::from(install),
                 inode,
-                state: ApplyState::parse(&state).with_context(|| {
-                    format!("the apply journal has an unknown state {state:?}")
-                })?,
+                state: ApplyState::parse(&state)
+                    .with_context(|| format!("the apply journal has an unknown state {state:?}"))?,
                 started,
                 prior,
             });
@@ -155,7 +159,13 @@ impl Ledger {
         if super::join::creates_file(&tx, path)? {
             super::join::note_install_in(&tx, path)?;
         }
-        materialize_in(&tx, path, value, entry, displaced.map(|revision| revision.id))?;
+        materialize_in(
+            &tx,
+            path,
+            value,
+            entry,
+            displaced.map(|revision| revision.id),
+        )?;
         tx.execute("DELETE FROM applies WHERE path = ?1", [path.as_str()])?;
         tx.commit()?;
         Ok(())

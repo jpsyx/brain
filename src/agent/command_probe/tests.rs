@@ -16,7 +16,7 @@ fn probe_does_not_inherit_the_parent_standard_input() {
 
     let output = probed.expect("probe reads no input and exits immediately");
     assert!(output.success);
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
 }
 
 #[test]

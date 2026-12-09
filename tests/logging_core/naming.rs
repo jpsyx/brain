@@ -13,7 +13,7 @@ fn role_strings_round_trip() {
         ProcessRole::Unknown,
     ] {
         assert_eq!(ProcessRole::parse(role.as_str()), role);
-        assert!(!role.display_label().is_empty());
+        assert_ne!(role.display_label().len(), 0);
     }
     assert_eq!(ProcessRole::parse("nonsense"), ProcessRole::Unknown);
 }

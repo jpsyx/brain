@@ -138,7 +138,7 @@ fn restoring_a_loser_makes_it_current_everywhere() {
     sync_both(&mut a, &mut b);
     for replica in [&a, &b] {
         assert_eq!(replica.read("a.md").as_deref(), Some("from a\n"));
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
         let current = candidates(replica, "a.md");
         assert_eq!(current.len(), 1);
         assert_eq!(current[0].value, blob("from a\n"));
@@ -177,7 +177,7 @@ fn dismissing_keeps_the_winner_and_closes_the_conflict_everywhere() {
     sync_both(&mut a, &mut b);
     for replica in [&a, &b] {
         assert_eq!(replica.read("a.md").as_deref(), Some("from b\n"));
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
         let current = candidates(replica, "a.md");
         assert_eq!(current.len(), 1);
         assert_eq!(current[0].value, blob("from b\n"));
@@ -256,7 +256,7 @@ fn a_delete_newer_than_an_edit_removes_the_file_and_the_edit_is_restorable() {
     sync_both(&mut a, &mut b);
     for replica in [&a, &b] {
         assert_eq!(replica.read("a.md").as_deref(), Some("from a\n"));
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
     }
 }
 
@@ -282,7 +282,7 @@ fn clock_skew_cannot_make_an_edit_lose_to_what_it_observed() {
         assert_eq!(current[0].value, blob("v2\n"));
         assert_eq!(current[0].at, ahead + 1);
         assert_eq!(replica.read("a.md").as_deref(), Some("v2\n"));
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
     }
 }
 
@@ -298,7 +298,7 @@ fn equal_content_from_two_replicas_is_not_a_conflict() {
     sync_both(&mut a, &mut b);
     for replica in [&a, &b] {
         assert_eq!(candidates(replica, "a.md").len(), 2);
-        assert!(conflicts(replica).is_empty());
+        assert_eq!(conflicts(replica).len(), 0);
     }
 }
 
@@ -313,7 +313,7 @@ fn dismissing_or_restoring_without_a_conflict_records_nothing() {
     a.engine
         .restore(&file("a.md"), &only)
         .expect("restore the only one");
-    assert!(a.engine.ledger().outbox().expect("the outbox").is_empty());
+    assert_eq!(a.engine.ledger().outbox().expect("the outbox").len(), 0);
     assert_eq!(candidates(&a, "a.md")[0].rev, only);
 }
 
@@ -328,7 +328,7 @@ fn a_client_lists_the_conflicts_read_only_without_an_engine() {
     assert_eq!(listed.conflicts, conflicts(&b));
     let empty = tempfile::tempdir().expect("a directory");
     let none = brain_sync::client::conflicts(empty.path()).expect("listed");
-    assert!(none.conflicts.is_empty());
+    assert_eq!(none.conflicts.len(), 0);
     assert_eq!(none.replica, None);
     assert_eq!(
         std::fs::read_dir(empty.path())
@@ -379,7 +379,10 @@ fn a_choice_made_against_a_stale_winner_is_refused() {
         .engine
         .dismiss_seen(&current.target, &winner_only(&current))
         .expect_err("a closed conflict is refused");
-    assert!(format!("{gone:#}").contains("no longer in conflict"), "{gone:#}");
+    assert!(
+        format!("{gone:#}").contains("no longer in conflict"),
+        "{gone:#}"
+    );
 }
 
 /// What a reviewer who looked only at the winner saw.

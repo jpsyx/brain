@@ -72,7 +72,7 @@ fn a_placement_must_continue_from_the_next_sequence_without_a_gap() {
     };
     for seqs in [[2, 3], [1, 3], [1, 1], [2, 1]] {
         assert!(ledger.place(&[placement(seqs)]).is_err(), "{seqs:?}");
-        assert!(ledger.placed_segments().unwrap().is_empty());
+        assert_eq!(ledger.placed_segments().unwrap().len(), 0);
         assert_eq!(ledger.next_seq().unwrap(), 1);
     }
     ledger.place(&[placement([1, 2])]).unwrap();
@@ -96,7 +96,7 @@ fn a_failed_placement_places_nothing() {
         },
     ]);
     assert!(placed.is_err());
-    assert!(ledger.placed_segments().unwrap().is_empty());
+    assert_eq!(ledger.placed_segments().unwrap().len(), 0);
     assert_eq!(ledger.next_seq().unwrap(), 1);
 }
 

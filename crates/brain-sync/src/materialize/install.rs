@@ -84,10 +84,7 @@ pub(super) fn install(
     let rows: Vec<&Apply> = prepared.iter().map(|ready| &ready.apply).collect();
     let results = match ctx.ledger.begin_applies(&rows) {
         Ok(results) => results,
-        Err(error) => prepared
-            .iter()
-            .map(|_| Err(anyhow!("{error:#}")))
-            .collect(),
+        Err(error) => prepared.iter().map(|_| Err(anyhow!("{error:#}"))).collect(),
     };
     for (ready, result) in prepared.into_iter().zip(results) {
         match result {

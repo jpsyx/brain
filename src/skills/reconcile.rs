@@ -76,7 +76,9 @@ pub(crate) fn all_with_legacy(
     mode: RefreshMode,
     legacy_roots: &LegacyRoots,
 ) -> RefreshReport {
-    crate::logging::log(format!("skills reconcile: checking every workspace (mode={mode:?})"));
+    crate::logging::log(format!(
+        "skills reconcile: checking every workspace (mode={mode:?})"
+    ));
     match enumerate(home, store, mode, legacy_roots) {
         Ok(workspaces) => RefreshReport {
             workspaces,
@@ -408,9 +410,15 @@ mod outcome_tests {
     #[test]
     fn automatic_refresh_defers_while_another_sync_owns_the_workspace() {
         let outcome = outcome("ws".into(), RefreshMode::Compatibility, Err(busy()));
-        assert!(matches!(outcome, WorkspaceRefresh::Deferred { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, WorkspaceRefresh::Deferred { .. }),
+            "{outcome:?}"
+        );
         let report = RefreshReport {
-            workspaces: vec![NamedRefresh { name: "brain".into(), outcome }],
+            workspaces: vec![NamedRefresh {
+                name: "brain".into(),
+                outcome,
+            }],
             refresh_error: None,
         };
         assert!(!report.failed(), "contention is not a refresh failure");

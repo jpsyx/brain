@@ -3,6 +3,8 @@ struct AcknowledgedFallbackFixture {
     job_id: ReceiverJobId,
 }
 
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::manual_assert_eq)]
 fn acknowledged_fallback_fixture(db: Db) -> AcknowledgedFallbackFixture {
     let fixture = super::binding::completion_fixture_in(db, ReceiverJobState::Processing);
     fixture

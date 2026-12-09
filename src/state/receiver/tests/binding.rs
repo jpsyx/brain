@@ -21,7 +21,7 @@ fn native_binding_replacement_requires_the_exact_instance_actual_session_and_pre
             1_000,
         )
         .expect("seed transcript");
-        let scope = SessionScope::new(frontend, receiver_workspace_id(), job.actor.clone());
+        let scope = SessionScope::new(frontend, receiver_workspace_id(), job.actor);
         let placeholder = AgentSession::new(format!("pending-{}-launch", frontend.as_str()))
             .expect("placeholder");
         let registration = db
@@ -56,8 +56,8 @@ fn native_binding_replacement_requires_the_exact_instance_actual_session_and_pre
         let other_instance = ReceiverSessionAttribution::new(
             accepted.conversation_id(),
             "other-instance".to_owned(),
-            placeholder.clone(),
-            scope.clone(),
+            placeholder,
+            scope,
         );
         assert!(!db
             .replace_receiver_binding_from_instance(&other_instance, 1_200)
@@ -70,7 +70,7 @@ fn native_binding_replacement_requires_the_exact_instance_actual_session_and_pre
             100,
         );
         let other_scope =
-            SessionScope::new(frontend, receiver_workspace_id(), other_job.actor.clone());
+            SessionScope::new(frontend, receiver_workspace_id(), other_job.actor);
         let other_channel = ReceiverSessionAttribution::new(
             accepted.conversation_id(),
             "other-channel-instance".to_owned(),

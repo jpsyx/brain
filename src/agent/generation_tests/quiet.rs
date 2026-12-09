@@ -16,7 +16,7 @@ fn prepare_launch_succeeds_while_the_legacy_lock_is_held() {
 
     let generation = crate::skills::generation::prepare_launch(&workspace)
         .expect("a launch never waits on the legacy sync");
-    assert!(!generation.instructions.is_empty());
+    assert_ne!(generation.instructions.len(), 0);
 }
 
 #[test]

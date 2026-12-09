@@ -244,8 +244,8 @@ mod tests {
     #[test]
     fn notes_lines_empty_renders_nothing() {
         let t = test_task("T1", "not_started");
-        assert!(notes_lines(&t, false).is_empty());
-        assert!(notes_lines(&t, true).is_empty());
+        assert_eq!(notes_lines(&t, false).len(), 0);
+        assert_eq!(notes_lines(&t, true).len(), 0);
     }
 
     #[test]

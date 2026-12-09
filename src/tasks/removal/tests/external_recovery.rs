@@ -188,7 +188,7 @@ fn removal_external_wrong_workspace_resume_has_no_adapter_or_local_effect() {
         resume(&other.command(), id).unwrap_err().code,
         "operation_unavailable"
     );
-    assert!(calls(&other).is_empty());
+    assert_eq!(calls(&other).len(), 0);
     assert_eq!(rows(&other), before);
 }
 

@@ -77,10 +77,7 @@ impl Ledger {
 
     /// Every text value any known mutation of the document at `doc` holds,
     /// by field name (`TableHistory`).
-    pub fn doc_texts(
-        &self,
-        doc: &RelPath,
-    ) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
+    pub fn doc_texts(&self, doc: &RelPath) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
         let mut statement = self
             .conn
             .prepare_cached("SELECT target, value FROM mutations WHERE doc = ?1")?;

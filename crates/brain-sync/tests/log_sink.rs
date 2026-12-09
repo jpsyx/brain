@@ -51,15 +51,21 @@ fn runner_lifecycle_and_pass_lines_reach_the_sink() {
 
     let lines = lines.lock().expect("captured log lines").clone();
     assert!(
-        lines.iter().any(|line| line.contains("brain-sync runner started")),
+        lines
+            .iter()
+            .any(|line| line.contains("brain-sync runner started")),
         "runner start is logged: {lines:?}"
     );
     assert!(
-        lines.iter().any(|line| line.contains("brain-sync pass finished")),
+        lines
+            .iter()
+            .any(|line| line.contains("brain-sync pass finished")),
         "pass finish is logged: {lines:?}"
     );
     assert!(
-        lines.iter().any(|line| line.contains("brain-sync runner stopped")),
+        lines
+            .iter()
+            .any(|line| line.contains("brain-sync runner stopped")),
         "runner stop is logged: {lines:?}"
     );
 }

@@ -18,7 +18,8 @@ impl App {
             .read_sync_mode(self.context.command())
             .unwrap_or(SyncMode::Off);
         let now = self.services.monotonic_now();
-        self.services.schedule_sync_mode_check(now + super::STATUS_POLL);
+        self.services
+            .schedule_sync_mode_check(now + super::STATUS_POLL);
         self.route_sync_to(mode, true);
         if mode == SyncMode::Off
             && startup_sync_plan(false, self.status.daily_triage_check_disabled()).check_now
@@ -37,7 +38,8 @@ impl App {
         if !self.services.sync_mode_check_due(now) {
             return;
         }
-        self.services.schedule_sync_mode_check(now + super::STATUS_POLL);
+        self.services
+            .schedule_sync_mode_check(now + super::STATUS_POLL);
         let draining_to = match self.services.sync_routing() {
             Routing::Draining { then, .. } => Some(then),
             Routing::Steady(_) => None,
@@ -55,8 +57,14 @@ impl App {
     pub(crate) fn route_sync_to(&mut self, to: SyncMode, startup: bool) {
         let from = self.services.sync_routing();
         let outgoing_alive = match from {
-            Routing::Draining { outgoing: Outgoing::Engine, .. } => self.sync_runner_alive(),
-            Routing::Draining { outgoing: Outgoing::Legacy, .. } => self
+            Routing::Draining {
+                outgoing: Outgoing::Engine,
+                ..
+            } => self.sync_runner_alive(),
+            Routing::Draining {
+                outgoing: Outgoing::Legacy,
+                ..
+            } => self
                 .services
                 .live_sync_state(self.context.workspace().paths())
                 .is_some(),
@@ -139,8 +147,7 @@ impl App {
     /// At startup the nudge waits for a journal row newer than the one seen
     /// before the startup pull (read here, before the runtime spawns it).
     fn start_legacy_sync(&mut self, startup: bool) {
-        if startup
-            && startup_sync_plan(true, self.status.daily_triage_check_disabled()).arm_refresh
+        if startup && startup_sync_plan(true, self.status.daily_triage_check_disabled()).arm_refresh
         {
             let seen = self
                 .services

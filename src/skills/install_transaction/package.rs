@@ -123,9 +123,10 @@ impl LockedInstall {
             crate::logging::log("skills install: a pending transaction was recovered first");
         }
         let previous = self.manifest()?;
-        let plan = plan(&self.identity, previous.as_ref(), package, version).inspect_err(|error| {
-            crate::logging::log(format!("skills install: planning failed: {error:#}"));
-        })?;
+        let plan =
+            plan(&self.identity, previous.as_ref(), package, version).inspect_err(|error| {
+                crate::logging::log(format!("skills install: planning failed: {error:#}"));
+            })?;
         let previous = snapshot::read_optional_file(&self.identity.cache.join("managed.json"))?;
         self.publish(&plan, previous, stamp, checkpoint)
     }

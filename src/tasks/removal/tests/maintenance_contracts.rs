@@ -118,7 +118,7 @@ fn backlog_removal_cleanup_invalid_history_or_notes_never_changes_canonical_file
         match preview_maintenance(&f.command(), MaintenanceKind::Purge, today()) {
             Ok(result) => {
                 let plan = result.plan.unwrap();
-                assert!(!plan.blockers.is_empty());
+                assert_ne!(plan.blockers.len(), 0);
                 assert!(apply(&f.command(), &plan, &plan.fingerprint, today()).is_err());
             }
             Err(error) => assert!(matches!(
@@ -195,7 +195,7 @@ fn backlog_removal_cleanup_dedupe_changes_exact_reverse_links_and_retains_forwar
         .unwrap()
         .plan
         .unwrap();
-    assert!(plan.external.is_empty());
+    assert_eq!(plan.external.len(), 0);
     assert!(plan.successors.is_empty());
     apply(&f.command(), &plan, &plan.fingerprint, today()).unwrap();
     let rows = read_csv(&f.workspace.root().join("tasks/tasks.csv"))

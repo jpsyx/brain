@@ -152,11 +152,12 @@ fn closing_a_manual_neighbor_preserves_the_other_stable_tab_and_mapping() {
 
         assert_eq!(beacon.shutdowns(), 1);
         assert_eq!(app.effective_brain_tab(), BrainTab::Main);
-        assert!(
+        assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
         assert!(app.brain.any_panel_visible());
     }
@@ -177,7 +178,7 @@ fn ctrl_x_closes_skill_metadata_but_manual_close_rejects_it() {
 
     app.close_manual_session(id);
     assert_eq!(app.effective_brain_tab(), BrainTab::Session(id));
-    assert!(recording.events().is_empty());
+    assert_eq!(recording.events().len(), 0);
     ctrl_x(&mut app);
 
     assert_eq!(recording.events(), [ControllerEvent::Shutdown]);

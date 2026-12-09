@@ -3,7 +3,9 @@
 use std::time::{Instant, SystemTime};
 
 use anyhow::Result;
-use brain_sync::client::{ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status};
+use brain_sync::client::{
+    ConflictList, RequestArgs, RequestId, RequestKind, RequestOutcome, Status,
+};
 
 use super::AppServices;
 use crate::tui::sync_engine::{

@@ -91,7 +91,7 @@ fn removal_integration_process_output_bounds_are_explicit_for_both_streams() {
         ));
         let error = invoke_with_environment(&adapter, &request(), |_| None).unwrap_err();
         assert_eq!(error.kind, kind);
-        assert!(error.stderr.is_empty());
+        assert_eq!(error.stderr.len(), 0);
     }
     let (_dir, adapter) = script(REPLY);
     let mut request = request();

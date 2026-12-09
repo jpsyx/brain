@@ -170,7 +170,7 @@ fn an_additional_restore_failure_keeps_its_durable_record_and_current_focus() {
         assert_eq!(records[1].id.as_str(), "atlas");
         assert_eq!(records[1].name.as_str(), "Atlas");
         assert_eq!(records[1].position, 1);
-        assert!(restored.brain.session_tab_ids().is_empty());
+        assert_eq!(restored.brain.session_tab_ids().len(), 0);
         assert_eq!(restored.shell.focus(), Panel::Tasks);
         assert_eq!(restored.effective_brain_tab(), BrainTab::Main);
         assert_eq!(
@@ -209,7 +209,7 @@ fn shell_shutdown_releases_every_exact_manual_lock_and_preserves_all_mappings() 
         )
         .unwrap();
 
-        assert!(app.shutdown_agent_controllers().is_empty());
+        assert_eq!(app.shutdown_agent_controllers().len(), 0);
         app.release_manual_session_locks().unwrap();
 
         assert_eq!(main.shutdowns(), 1);

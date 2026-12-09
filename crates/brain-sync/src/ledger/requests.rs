@@ -183,10 +183,8 @@ impl Board {
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
         .execute(params![started, finished, phase, outcome, detail])?;
-        tx.prepare_cached(
-            "DELETE FROM attempts WHERE id <= (SELECT MAX(id) FROM attempts) - ?1",
-        )?
-        .execute([KEEP_ATTEMPTS])?;
+        tx.prepare_cached("DELETE FROM attempts WHERE id <= (SELECT MAX(id) FROM attempts) - ?1")?
+            .execute([KEEP_ATTEMPTS])?;
         tx.commit()?;
         Ok(())
     }

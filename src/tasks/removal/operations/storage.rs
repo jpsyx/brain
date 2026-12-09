@@ -1,8 +1,8 @@
 //! Atomic, private records with operation-specific ownership.
 use super::{CommitRecord, Operation};
-use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceContext;
 use anyhow::{Result, ensure};
+use brain_sync::durable::SyncDurably as _;
 use std::{
     fs,
     io::Write,

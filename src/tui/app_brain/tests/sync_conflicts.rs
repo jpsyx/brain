@@ -107,7 +107,7 @@ fn a_legacy_workspace_is_pointed_at_the_legacy_command() {
     app.execute_global_action(GlobalAction::ReviewSyncConflicts);
 
     assert!(app.overlay.is_none());
-    assert!(engine.kinds().is_empty());
+    assert_eq!(engine.kinds().len(), 0);
     assert!(matches!(
         app.status.flash(),
         Some(FlashKind::Info(text)) if text.contains("`brain sync resolve -w family`")

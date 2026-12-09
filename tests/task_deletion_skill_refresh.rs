@@ -343,7 +343,7 @@ fn redirected_task_lock_rejects_before_recovery_opens_sqlite() {
     target(&executable);
     let output = refresh(&f, &executable, "preflight");
     assert!(!output.status.success());
-    assert!(fs::read(outside).unwrap().is_empty());
+    assert_eq!(fs::read(outside).unwrap().len(), 0);
 }
 
 #[path = "task_deletion_skill_refresh/acceptance.rs"]

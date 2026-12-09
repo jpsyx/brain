@@ -93,7 +93,7 @@ fn consent_preview_names_blocked_edges_and_surviving_rewrites() {
                 .any(|p| p["path"] == fixture::METADATA)
         );
         let output = f.run(&["tasks", "remove", "T2", "--dependents", policy, "--dry-run"]);
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout.len(), 0);
         let text = String::from_utf8_lossy(&output.stderr);
         for name in ["Last", "Middle", "Project tasks"] {
             assert!(text.contains(name), "{text}");

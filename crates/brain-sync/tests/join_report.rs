@@ -61,7 +61,12 @@ fn an_identical_tree_is_adopted_and_an_empty_one_installed() {
     assert_eq!(found.state, JoinState::Done);
     assert!(found.started_ms.is_some() && found.finished_ms.is_some());
     assert_eq!(
-        (found.adopted, found.installed, found.published, found.local_rows),
+        (
+            found.adopted,
+            found.installed,
+            found.published,
+            found.local_rows
+        ),
         (NOTES as u64 + 1, 0, 0, 0)
     );
     assert!(found.differing.is_empty(), "{found:?}");

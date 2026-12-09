@@ -250,7 +250,7 @@ mod tests {
 
             registry_only_with_io(&mut cli, &mut reader, &mut writer, Theme::dark(false)).unwrap();
 
-            assert!(writer.is_empty());
+            assert_eq!(writer.len(), 0);
         }
     }
 
@@ -298,6 +298,6 @@ mod tests {
             error.to_string().contains("workspace name must match"),
             "{error:#}"
         );
-        assert!(writer.is_empty());
+        assert_eq!(writer.len(), 0);
     }
 }

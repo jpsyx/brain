@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use brain_sync::EngineConfig;
 
-use brain_sync::durable::SyncDurably as _;
 use crate::sync::config::SyncConfig;
 use crate::workspace::WorkspaceContext;
+use brain_sync::durable::SyncDurably as _;
 
 /// Files over this many bytes use the large transfer slots.
 pub const LARGE_THRESHOLD: u64 = 8 * 1024 * 1024;
@@ -183,9 +183,7 @@ pub fn machine_identity(fallback: &Path) -> Result<String> {
             created_identity(fallback)
         }
         Err(message) => {
-            crate::logging::log(format!(
-                "sync v2 config: no machine identity: {message}"
-            ));
+            crate::logging::log(format!("sync v2 config: no machine identity: {message}"));
             Err(anyhow::anyhow!(message))
         }
     }

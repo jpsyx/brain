@@ -41,8 +41,8 @@ fn controller_drives_interactive_submit_queued_work_and_single_shutdown() {
         ]
     );
 
-    assert!(app.shutdown_agent_controllers().is_empty());
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
 
     assert_eq!(
         recording.events(),
@@ -276,7 +276,7 @@ fn shell_shutdown_releases_each_frontend_manual_session_for_the_next_shell() {
         app.brain.install_main(controller);
         app.shell.focus_brain();
 
-        assert!(app.shutdown_agent_controllers().is_empty());
+        assert_eq!(app.shutdown_agent_controllers().len(), 0);
         app.release_manual_session_locks().unwrap();
 
         assert!(!app.brain.main_controller().unwrap().is_alive().unwrap());
@@ -341,8 +341,8 @@ fn whole_shell_shutdown_explicitly_stops_every_agent_controller_once() {
         Some(AgentKind::OpenCode)
     );
 
-    assert!(app.shutdown_agent_controllers().is_empty());
-    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
+    assert_eq!(app.shutdown_agent_controllers().len(), 0);
 
     assert_eq!(main_recording.shutdowns(), 1);
     assert_eq!(triage_recording.shutdowns(), 1);

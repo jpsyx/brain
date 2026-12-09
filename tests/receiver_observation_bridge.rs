@@ -19,8 +19,8 @@ fn exact_terminal_receiver_marker_writes_one_private_fixed_schema_snapshot() {
         "bridge failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout.len(), 0);
+    assert_eq!(output.stderr.len(), 0);
     let value = snapshot(&path);
     assert_eq!(
         value

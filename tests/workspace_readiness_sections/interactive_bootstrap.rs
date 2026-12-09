@@ -138,7 +138,7 @@ fn interactive_first_user_setup_uses_display_name_and_accepts_the_proposed_id() 
         .user(&brain::users::UserId::parse("alex-smith").unwrap())
         .unwrap();
     assert_eq!(user.name, "Alex Smith");
-    assert!(user.phones.is_empty());
+    assert_eq!(user.phones.len(), 0);
     assert_eq!(user.emails[0].value, "alex@example.com");
     assert_eq!(user.response_email.as_deref(), Some("alex@example.com"));
     assert!(String::from_utf8(output).unwrap().contains("Outbound email (brain -> user)"));

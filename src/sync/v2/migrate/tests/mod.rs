@@ -268,8 +268,15 @@ fn a_genesis_and_a_join_tidy_legacy_copies_first() {
         std::fs::write(&other, b"no original\n").expect("a copy without an original");
 
         let baselines = root.path().join("no-baselines");
-        super::prepare(&remote, root.path(), state.path(), &baselines, id(), "family")
-            .expect("prepared");
+        super::prepare(
+            &remote,
+            root.path(),
+            state.path(),
+            &baselines,
+            id(),
+            "family",
+        )
+        .expect("prepared");
 
         assert!(!copy.exists(), "the identical copy is removed");
         assert!(other.is_file(), "the other copy is kept");
@@ -298,8 +305,15 @@ fn a_join_reports_and_a_fresh_store_does_not() {
     let report = |remote: &MemoryRemote| {
         let state = tempfile::tempdir().expect("a state directory");
         let baselines = root.path().join("no-baselines");
-        super::prepare(remote, root.path(), state.path(), &baselines, id(), "family")
-            .expect("prepared")
+        super::prepare(
+            remote,
+            root.path(),
+            state.path(),
+            &baselines,
+            id(),
+            "family",
+        )
+        .expect("prepared")
     };
     let joined = legacy_remote(&legacy_manifest(ID));
     put(&joined, brain_sync::layout::FORMAT, b"{}");
@@ -341,8 +355,15 @@ fn a_join_stages_the_legacy_baselines() {
     let joined = legacy_remote(&legacy_manifest(ID));
     put(&joined, brain_sync::layout::FORMAT, b"{}");
 
-    let prepared = super::prepare(&joined, root.path(), state.path(), &baselines, id(), "family")
-        .expect("prepared");
+    let prepared = super::prepare(
+        &joined,
+        root.path(),
+        state.path(),
+        &baselines,
+        id(),
+        "family",
+    )
+    .expect("prepared");
 
     let base = prepared.join_base.expect("a staged base");
     assert_eq!(

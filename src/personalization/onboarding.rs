@@ -225,8 +225,8 @@ mod tests {
     fn partial_answers_keep_only_the_provided_field() {
         let p = from_answers("", "student", "");
         assert_eq!(p.role, "student");
-        assert!(p.name.is_empty());
-        assert!(p.works_for.is_empty());
+        assert_eq!(p.name.len(), 0);
+        assert_eq!(p.works_for.len(), 0);
         assert!(!p.is_empty());
     }
 }

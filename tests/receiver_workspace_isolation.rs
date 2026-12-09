@@ -82,8 +82,8 @@ fn one_shared_process_routes_the_same_sender_to_two_exact_durable_queues() {
 
     let swapped = fixture.post_personal_signed_with_family_credentials();
     assert!(swapped.starts_with("HTTP/1.1 401"), "{swapped}");
-    assert!(fixture.personal_jobs().is_empty());
-    assert!(fixture.family_jobs().is_empty());
+    assert_eq!(fixture.personal_jobs().len(), 0);
+    assert_eq!(fixture.family_jobs().len(), 0);
 
     let personal_response = fixture.post_personal_async("SM-personal", "personal prompt");
     let family_response = fixture.post_family_async("SM-family", "family prompt");
@@ -122,8 +122,8 @@ fn the_addressed_workspaces_own_credential_is_the_one_that_must_verify() {
     let crossed = fixture.post_family_signed_with_personal_credentials();
 
     assert!(crossed.starts_with("HTTP/1.1 401"), "{crossed}");
-    assert!(fixture.family_jobs().is_empty());
-    assert!(fixture.personal_jobs().is_empty());
+    assert_eq!(fixture.family_jobs().len(), 0);
+    assert_eq!(fixture.personal_jobs().len(), 0);
     fixture.shutdown();
 }
 
@@ -148,7 +148,7 @@ fn signed_unknown_sender_is_rejected_without_enqueuing() {
         "+12125550999",
     );
     assert!(response.starts_with("HTTP/1.1 403"), "{response}");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -158,7 +158,7 @@ fn accepted_receiver_route_rejects_body_over_one_mib_before_authentication() {
 
     let response = fixture.post_oversized_sms();
     assert!(response.starts_with("HTTP/1.1 413"), "{response}");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -169,7 +169,7 @@ fn missing_email_target_returns_one_json_unavailable_and_enqueues_nothing() {
 
     let response = fixture.post_email_without_credentials();
     assert!(response.starts_with("HTTP/1.1 401"), "{response}");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -179,7 +179,7 @@ fn authenticated_non_received_email_event_returns_accepted_without_enqueue() {
 
     let response = fixture.post_ignored_email_event();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -195,7 +195,7 @@ fn repeated_resend_discard_outcomes_ack_without_enqueue_or_retry() {
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(!response.contains("queued\":true"), "{response}");
     }
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
     drop(fixture);
 
@@ -209,7 +209,7 @@ fn repeated_resend_discard_outcomes_ack_without_enqueue_or_retry() {
         assert!(response.matches("Brain is unavailable").count() <= 1);
         assert!(!response.contains("queued\":true"), "{response}");
     }
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -227,7 +227,7 @@ fn signed_resend_event_unavailable_before_credentials_is_rejected_on_live_replay
         !replay.contains("Resend"),
         "replayed unavailable event reached provider fetch: {replay}"
     );
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     let log = fixture.server_log();
     assert!(
         !log.contains("Resend"),

@@ -51,7 +51,12 @@ fn joiner(remote: &MemoryRemote, base: Option<&Path>) -> Replica {
 fn texts(pairs: &[(&str, &str, &str)]) -> BTreeMap<(String, String), String> {
     pairs
         .iter()
-        .map(|(row, field, value)| (((*row).to_owned(), (*field).to_owned()), (*value).to_owned()))
+        .map(|(row, field, value)| {
+            (
+                ((*row).to_owned(), (*field).to_owned()),
+                (*value).to_owned(),
+            )
+        })
         .collect()
 }
 
@@ -129,7 +134,7 @@ fn a_join_without_a_base_lets_the_newer_table_win() {
             "x",
             "b's older recode loses"
         );
-        assert!(!replica.engine.conflicts().expect("conflicts").is_empty());
+        assert_ne!(replica.engine.conflicts().expect("conflicts").len(), 0);
     }
 }
 

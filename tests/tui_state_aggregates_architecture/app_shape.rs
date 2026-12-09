@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::support::{
     APP_COMPOSITION_FIELDS, BRAIN_FIELDS, CONTEXT_FIELDS, SERVICE_FIELDS, SHELL_FIELDS,
-    STATUS_FIELDS, SYNC_ENGINE_FIELDS, TASK_FIELDS, extract_struct_body, field_declaration_count, field_is_private,
-    field_type, struct_field_names,
+    STATUS_FIELDS, SYNC_ENGINE_FIELDS, TASK_FIELDS, extract_struct_body, field_declaration_count,
+    field_is_private, field_type, struct_field_names,
 };
 
 #[test]

@@ -262,7 +262,9 @@ mod tests {
         let mut reporter = Reporter::new();
         let t0 = Instant::now();
         reporter.set_phase(Phase::Publishing);
-        reporter.flush(&mut board, t0, 1_000).expect("initial flush");
+        reporter
+            .flush(&mut board, t0, 1_000)
+            .expect("initial flush");
 
         reporter.checked(1_050);
         // Same phase, only 50 ms later (well within EVERY = 1 s): `last_check`
@@ -271,6 +273,9 @@ mod tests {
             .flush(&mut board, t0 + Duration::from_millis(50), 1_050)
             .expect("flush after checked");
         let values = board.status_values().expect("status");
-        assert_eq!(values.get(key::LAST_CHECK).map(String::as_str), Some("1050"));
+        assert_eq!(
+            values.get(key::LAST_CHECK).map(String::as_str),
+            Some("1050")
+        );
     }
 }

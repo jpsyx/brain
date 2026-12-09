@@ -224,7 +224,7 @@ fn missing_equal_regressed_and_mismatched_snapshots_are_conservative() {
     let observations = observation_directory(&temporary);
     let missing = observations.join("missing.json");
     let pending = read_normalized_snapshot(&request(&missing)).expect("missing is pending");
-    assert!(pending.boundaries().is_empty());
+    assert_eq!(pending.boundaries().len(), 0);
     assert_eq!(pending.next_cursor(), AgentObservationCursor::launched());
 
     let path = observations.join("snapshot.json");
@@ -243,11 +243,9 @@ fn missing_equal_regressed_and_mismatched_snapshots_are_conservative() {
         AgentSession::new(SESSION).unwrap(),
         accepted.next_cursor(),
     );
-    assert!(
-        read_normalized_snapshot(&next)
-            .unwrap()
-            .boundaries()
-            .is_empty()
+    assert_eq!(
+        read_normalized_snapshot(&next).unwrap().boundaries().len(),
+        0
     );
 
     let regressed = AgentObservationRequest::new(
@@ -347,7 +345,7 @@ fn newer_revision_can_return_a_progress_pulse_without_a_new_lifecycle_phase() {
     ))
     .expect("later progress pulse");
 
-    assert!(later.boundaries().is_empty());
+    assert_eq!(later.boundaries().len(), 0);
     assert_eq!(
         later
             .progress_pulse()

@@ -182,10 +182,7 @@ fn reopened_completion_yields_to_fresh_fifo_evidence_after_delayed_settlement() 
             let refresh = calls.lock().unwrap()[1].0;
             replies.lock().unwrap().push_back((
                 refresh,
-                Response::Settled(
-                    Box::new(Response::Refreshed),
-                    Ok((vec![row.clone()], vec![])),
-                ),
+                Response::Settled(Box::new(Response::Refreshed), Ok((vec![row], vec![]))),
             ));
             app.tick_removal();
         }

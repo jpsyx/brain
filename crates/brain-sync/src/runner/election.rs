@@ -178,9 +178,7 @@ impl Drop for RunnerLock {
         if let Err(error) = self.file.set_len(0) {
             crate::log::log_line(
                 &self.log,
-                &format!(
-                    "brain-sync election: emptying the lock file on release failed: {error}"
-                ),
+                &format!("brain-sync election: emptying the lock file on release failed: {error}"),
             );
         } else {
             crate::log::log_line(

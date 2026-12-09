@@ -17,7 +17,7 @@ fn legacy_hooks_reach_only_their_semantic_owner() {
             .hooks
             .contains_key("todo:anchors")
     );
-    assert!(projected.legacy_source_patches.is_empty());
+    assert_eq!(projected.legacy_source_patches.len(), 0);
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn absent_extensions_are_a_noop() {
         projected.workspace,
         crate::skills::extension::Extension::default()
     );
-    assert!(projected.legacy_task_context.is_empty());
+    assert_eq!(projected.legacy_task_context.len(), 0);
 }
 
 #[test]
@@ -240,8 +240,8 @@ fn legacy_filenames_accept_canonical_hook_ids() {
         "REFERENCE"
     );
     assert_eq!(projected.workspace.hooks["workspace:context"], "CONTEXT");
-    assert!(projected.workspace.catch_all.is_empty());
-    assert!(projected.legacy_task_context.is_empty());
+    assert_eq!(projected.workspace.catch_all.len(), 0);
+    assert_eq!(projected.legacy_task_context.len(), 0);
 }
 
 #[test]

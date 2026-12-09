@@ -70,10 +70,7 @@ fn unpublished(
         .map(|owned| owned.receipt);
     let package = compiled.compose_package(existing.as_deref(), prior.as_ref())?;
     Ok(PreparedWorkspaceGeneration {
-        instructions: package
-            .instructions
-            .context("composed instructions")?
-            .after,
+        instructions: package.instructions.context("composed instructions")?.after,
         extensions: package
             .extension_snapshot
             .context("composed extension snapshot")?,

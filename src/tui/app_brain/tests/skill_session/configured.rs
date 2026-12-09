@@ -155,7 +155,7 @@ fn the_builtin_daily_triage_session_is_offered_only_while_the_check_is_enabled()
     // Silencing the daily-triage check (config-seeded, palette-toggled) also
     // withdraws its builtin session — the workspace has turned the feature off.
     app.status.set_daily_triage_check_disabled(true);
-    assert!(app.available_skill_sessions().is_empty());
+    assert_eq!(app.available_skill_sessions().len(), 0);
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn triage_launch_retries_after_background_sync_releases_workspace() {
             app.run_triage();
         }
         app.tick_skill_sessions();
-        assert!(recording.launch_specs().is_empty());
+        assert_eq!(recording.launch_specs().len(), 0);
         drop(lock);
         // A real retry gets another transport after a refused controller launch.
         inject_skill_session_transport(&mut app, recording.transport());
@@ -337,6 +337,6 @@ fn invalid_sync_lock_is_reported_without_queueing_a_skill_retry() {
     std::fs::remove_dir(&lock_path).unwrap();
     inject_skill_session_transport(&mut app, recording.transport());
     app.tick_skill_sessions();
-    assert!(recording.launch_specs().is_empty());
+    assert_eq!(recording.launch_specs().len(), 0);
     assert!(!app.brain.has_skill_session(SkillSessionKey::DailyTriage));
 }

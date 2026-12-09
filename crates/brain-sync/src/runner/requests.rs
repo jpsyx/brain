@@ -49,10 +49,8 @@ impl Loop<'_> {
                 }
                 RequestKind::Stop => stops.push(row.id),
                 RequestKind::Restore | RequestKind::Dismiss => {
-                    let outcome = choose(engine, kind, &args).map_or_else(
-                        |error| format!("{error:#}"),
-                        |()| DONE.to_owned(),
-                    );
+                    let outcome = choose(engine, kind, &args)
+                        .map_or_else(|error| format!("{error:#}"), |()| DONE.to_owned());
                     self.log(&format!(
                         "brain-sync request id={} kind={} outcome={outcome}",
                         row.id,

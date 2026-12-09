@@ -63,7 +63,7 @@ fn assert_completion_rolled_back(fixture: &super::binding::CompletionFixture) {
         Some("owner")
     );
     assert!(job.completed_at_unix_ms().is_none());
-    assert!(conversation.transcript_markdown().is_empty());
+    assert_eq!(conversation.transcript_markdown().len(), 0);
     assert!(conversation.binding().is_none());
     assert_eq!(
         fixture

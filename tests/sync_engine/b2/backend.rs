@@ -118,10 +118,19 @@ impl B2Backend {
     pub fn sync_json(&self) -> Value {
         let mut map = serde_json::Map::new();
         map.insert("enabled".to_owned(), Value::Bool(true));
-        map.insert("b2_bucket".to_owned(), Value::String(self.env.bucket.clone()));
+        map.insert(
+            "b2_bucket".to_owned(),
+            Value::String(self.env.bucket.clone()),
+        );
         map.insert("b2_path".to_owned(), Value::String(self.b2_path()));
-        map.insert("b2_key_id".to_owned(), Value::String(self.env.key_id.clone()));
-        map.insert("b2_app_key".to_owned(), Value::String(self.env.app_key.clone()));
+        map.insert(
+            "b2_key_id".to_owned(),
+            Value::String(self.env.key_id.clone()),
+        );
+        map.insert(
+            "b2_app_key".to_owned(),
+            Value::String(self.env.app_key.clone()),
+        );
         map.insert("protocol".to_owned(), json!(2));
         map.insert("debounce_ms".to_owned(), json!(200));
         if let Some(password) = &self.crypt_password {

@@ -120,7 +120,7 @@ fn a_different_hardware_id_mints_a_new_replica_and_stream() {
             },
         ]
     );
-    assert!(snapshot(&moved)["own_segments"].is_empty());
+    assert_eq!(snapshot(&moved)["own_segments"].len(), 0);
     assert_eq!(
         without(snapshot(&moved), &["meta", "outbox", "own_segments"]),
         kept

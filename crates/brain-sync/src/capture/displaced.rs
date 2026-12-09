@@ -36,7 +36,10 @@ pub(crate) fn displaced(
     }
     let (sha256, len) = match stage(ctx.paths, file, &meta, None)? {
         Staged::Done(sha256, len) => (sha256, len),
-        other => bail!("the displaced file {} could not be read: {other:?}", file.display()),
+        other => bail!(
+            "the displaced file {} could not be read: {other:?}",
+            file.display()
+        ),
     };
     let remote = ctx.ledger.blob(sha256)?.is_some_and(|blob| blob.remote);
     ctx.ledger.put_blob(

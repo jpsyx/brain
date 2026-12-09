@@ -163,7 +163,7 @@ fn store_unavailable_after_boundary_retries_exact_recovery(boundary: ReceiverLau
 
     fixture.app.tick_receiver();
 
-    assert!(first_transport.launch_specs().is_empty());
+    assert_eq!(first_transport.launch_specs().len(), 0);
     fixture.restore_store();
     let claimed = fixture
         .app

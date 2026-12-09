@@ -90,7 +90,7 @@ fn two_not_started_occurrences_for_the_same_day_collapse_to_one() {
             .rows
             .contains_key("10000000-0000-4000-8000-000000000001")
     );
-    assert!(!notes.is_empty());
+    assert_ne!(notes.len(), 0);
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn distinct_occurrences_on_different_days_are_left_alone() {
 
     assert_eq!(removed, 0);
     assert_eq!(table.rows.len(), 2);
-    assert!(notes.is_empty());
+    assert_eq!(notes.len(), 0);
 }
 
 #[test]
@@ -208,5 +208,5 @@ fn a_table_with_no_recur_interval_column_is_never_touched() {
 
     assert_eq!(removed, 0);
     assert_eq!(table.rows.len(), 2);
-    assert!(notes.is_empty());
+    assert_eq!(notes.len(), 0);
 }

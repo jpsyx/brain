@@ -118,7 +118,7 @@ fn a_cancelled_job_fails_and_writes_nothing() {
     remote.cancel(id).expect("cancel");
     remote.release("heads/");
     assert!(matches!(remote.job(id), Ok(JobState::Failed(_))));
-    assert!(remote.keys().is_empty());
+    assert_eq!(remote.keys().len(), 0);
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_bumped_generation_loses_every_job() {
         remote.job(id),
         Ok(JobState::Failed("unknown job".to_owned()))
     );
-    assert!(remote.keys().is_empty());
+    assert_eq!(remote.keys().len(), 0);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn remove_drops_an_object_without_counting_a_call() {
     assert_eq!(remote.job(id), Ok(JobState::Done));
     remote.fail_next(1);
     remote.remove("objects/aa/x");
-    assert!(remote.keys().is_empty());
+    assert_eq!(remote.keys().len(), 0);
     assert!(remote.list("objects/aa").is_err(), "the failure is kept");
 }
 
@@ -263,7 +263,7 @@ fn fail_cancels_leaves_the_job_running_then_recovers() {
     assert_eq!(remote.cancel(id), Ok(()));
     remote.release("heads/");
     assert_eq!(remote.job(id), Ok(JobState::Failed("cancelled".to_owned())));
-    assert!(remote.keys().is_empty());
+    assert_eq!(remote.keys().len(), 0);
 }
 
 #[test]

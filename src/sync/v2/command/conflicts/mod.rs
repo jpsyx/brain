@@ -17,8 +17,8 @@ pub mod view;
 pub(crate) mod fixture;
 
 use anyhow::{Result, bail};
-use brain_sync::client::{ConflictList, RequestArgs, RequestKind, RequestOutcome};
 use brain_sync::Conflict;
+use brain_sync::client::{ConflictList, RequestArgs, RequestKind, RequestOutcome};
 
 use self::guide::{Guide, interactive};
 use self::select::Choice;
@@ -251,7 +251,10 @@ fn dismissals(found: &ConflictList, paths: &[String]) -> Result<Vec<Choice>> {
     let mut choices: Vec<Choice> = Vec::new();
     for path in paths {
         for conflict in select::named(&found.conflicts, Some(path), &ConflictCell::default())? {
-            if !choices.iter().any(|choice| choice.target() == &conflict.target) {
+            if !choices
+                .iter()
+                .any(|choice| choice.target() == &conflict.target)
+            {
                 choices.push(Choice::dismiss(conflict));
             }
         }

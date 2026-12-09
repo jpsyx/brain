@@ -193,7 +193,7 @@ fn status_is_stopped_when_no_runner_holds_the_lock() {
     let read = status(&space);
     assert_eq!(read.phase, Phase::Stopped);
     assert!(read.runner.is_none());
-    assert!(read.transfers.is_empty());
+    assert_eq!(read.transfers.len(), 0);
     assert_eq!(read.outbox, 1, "the crashed capture's revision waits");
 }
 

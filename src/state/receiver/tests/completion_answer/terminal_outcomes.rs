@@ -84,7 +84,7 @@ fn email_completion_without_an_authorized_recipient_is_terminal_and_restart_idem
         })
         .expect("replay terminal authorization outcome")
         .expect("existing terminal outcome");
-    assert!(!first.delivery_id().to_string().is_empty());
+    assert_ne!(first.delivery_id().to_string().len(), 0);
     assert!(!replay.newly_recorded());
 }
 

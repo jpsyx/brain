@@ -157,6 +157,8 @@ fn malformed_oldest_ready_delivery_terminalizes_before_later_fifo_claim() {
 }
 
 #[test]
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::manual_assert_eq)]
 fn malformed_delivery_identity_uses_an_alternate_when_the_first_repair_id_is_owned() {
     let fixture = answer_ready_fixture();
     let later = seed_later_ready_response(&fixture.db, "repair-id-owner", 200);

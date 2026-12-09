@@ -180,7 +180,7 @@ fn the_engine_config_names_the_workspace_paths() {
     assert_eq!(config.max_size, Some(1024));
     assert_eq!(config.max_delete_percent, 30);
     assert_eq!(config.large_threshold, 8 * 1024 * 1024);
-    assert!(!config.hardware.is_empty());
+    assert_ne!(config.hardware.len(), 0);
 }
 
 const HARDWARE: &str = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9";

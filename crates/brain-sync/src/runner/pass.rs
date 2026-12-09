@@ -265,8 +265,14 @@ mod tests {
         assert_eq!(between.capture, Capture::Hints, "the engine's own hints");
         assert!(between.discover && between.publish && between.materialize);
 
-        let hinted =
-            Pass::start(false, Asks::default(), Vec::new(), 0, RemoteCounts::default()).next_work();
+        let hinted = Pass::start(
+            false,
+            Asks::default(),
+            Vec::new(),
+            0,
+            RemoteCounts::default(),
+        )
+        .next_work();
         assert_eq!(hinted.capture, Capture::Hints);
         assert!(!hinted.discover);
     }

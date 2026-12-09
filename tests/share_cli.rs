@@ -56,7 +56,7 @@ fn cli_resolves_from_cwd_and_reports_path_expiration_and_configuration_errors() 
             .output()
             .unwrap();
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout.len(), 0);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(expected), "{stderr}");
         assert!(!stderr.contains('\x1b'));

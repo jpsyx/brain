@@ -34,8 +34,7 @@ impl Journal {
         Self::open_at(path).inspect_err(|error| {
             // Polled readers open the journal again and again: one line
             // per distinct failure, not one per poll.
-            static LAST_OPEN_ERROR: std::sync::Mutex<Option<String>> =
-                std::sync::Mutex::new(None);
+            static LAST_OPEN_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
             let message = format!("{error:#}");
             let mut last = LAST_OPEN_ERROR
                 .lock()
@@ -128,9 +127,7 @@ impl Journal {
                 Ok(())
             }
             Err(error) => {
-                crate::logging::log(format!(
-                    "sync journal: recording the run failed: {error}"
-                ));
+                crate::logging::log(format!("sync journal: recording the run failed: {error}"));
                 Err(error.into())
             }
         }

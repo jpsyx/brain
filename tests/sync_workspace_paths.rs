@@ -92,7 +92,7 @@ fn journal_rows_cannot_be_read_through_another_workspace_path() {
         .expect("personal rows");
     let family_rows = family_journal.recent(10).expect("family rows");
 
-    assert!(personal_rows.is_empty());
+    assert_eq!(personal_rows.len(), 0);
     assert_eq!(family_rows.len(), 1);
     assert_eq!(family_rows[0].note, "family-only");
 }

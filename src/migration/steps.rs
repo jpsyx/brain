@@ -139,9 +139,7 @@ pub fn mapping_issues(users: &Users, config: &Config, assignments: &[String]) ->
         if assignment.is_empty() || !seen.insert(assignment.to_owned()) {
             continue;
         }
-        let mapped = UserId::parse(assignment)
-            .ok()
-            .is_some_and(|id| users.user(&id).is_some());
+        let mapped = UserId::parse(assignment).is_ok_and(|id| users.user(&id).is_some());
         if !mapped {
             issues.push(MappingIssue::Assignment(assignment.to_owned()));
         }

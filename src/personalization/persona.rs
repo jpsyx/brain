@@ -91,7 +91,7 @@ mod tests {
         let p = Persona::parse(r#"{"role": "student"}"#);
         assert_eq!(p.role, "student");
         assert_eq!(p.name, "");
-        assert!(p.namespaces.is_empty());
+        assert_eq!(p.namespaces.len(), 0);
         assert!(p.tag_styles.is_empty());
     }
 

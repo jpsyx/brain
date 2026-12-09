@@ -57,7 +57,9 @@ fn copy_ledger(from: &Path, to: &Path) {
 fn first_listed(remote: &MemoryRemote, stream: brain_sync::StreamId) -> u64 {
     let head: Json =
         serde_json::from_slice(&fetch(remote, &layout::head(&stream))).expect("a head");
-    head["segments"][0]["first"].as_u64().expect("a first sequence")
+    head["segments"][0]["first"]
+        .as_u64()
+        .expect("a first sequence")
 }
 
 #[test]
@@ -69,10 +71,14 @@ fn a_power_cut_after_a_segment_upload_keeps_its_placement() {
     crash_at(&mut a, CrashPoint::AfterPlace);
     assert_crashed(a.try_sync(), CrashPoint::AfterPlace);
     // What a power cut can no longer take back: the placement.
-    a.stopped(Box::new(remote.clone()), |state| copy_ledger(state, &snapshot));
+    a.stopped(Box::new(remote.clone()), |state| {
+        copy_ledger(state, &snapshot);
+    });
     crash_at(&mut a, CrashPoint::AfterSegmentPut);
     assert_crashed(a.try_sync(), CrashPoint::AfterSegmentPut);
-    a.stopped(Box::new(remote.clone()), |state| copy_ledger(&snapshot, state));
+    a.stopped(Box::new(remote.clone()), |state| {
+        copy_ledger(&snapshot, state);
+    });
 
     a.write("two.md", "two\n", T0 + 1);
     a.sync();

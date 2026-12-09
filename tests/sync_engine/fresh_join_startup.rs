@@ -15,7 +15,9 @@
 use super::fresh_join::{by_content, genesis_with, synced, tasks};
 use super::initialize::slow_daemon;
 use super::legacy::{join_done, migration};
-use super::support::{Mac, WORKSPACE, World, assert_success, set_sync, status, wait_until_or, write};
+use super::support::{
+    Mac, WORKSPACE, World, assert_success, set_sync, status, wait_until_or, write,
+};
 use super::tui::{Stub, Tui};
 
 const AGENTS: &str = "AGENTS.md";
@@ -226,7 +228,10 @@ fn missing_lifecycle_files_are_regenerated_after_contact_while_store_copies_surv
     );
     write(&a, SETTINGS, owner_claude.as_bytes());
     write(&a, CODEX_HOOKS, OWNER_CODEX_HOOKS.as_bytes());
-    assert_success(&world.brain(&a, &["-w", WORKSPACE, "sync"]), "a seeds store");
+    assert_success(
+        &world.brain(&a, &["-w", WORKSPACE, "sync"]),
+        "a seeds store",
+    );
 
     let c = unbound_empty(&world, "c");
     let real = brain_sync::remote::daemon::find_rclone().expect("rclone");

@@ -223,6 +223,6 @@ mod tests {
 
         // `sam` has an entry, but an empty one: still unpersonalized.
         assert_eq!(personas.missing(&["pablo", "sam", "alex"]), ["alex", "sam"]);
-        assert!(personas.missing(&["pablo"]).is_empty());
+        assert_eq!(personas.missing(&["pablo"]).len(), 0);
     }
 }

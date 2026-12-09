@@ -411,12 +411,13 @@ fn bootstrap_with_io_and_hook(
                 "workspace: adopting the sole portable user {user_id} as the local actor of {}",
                 canonical_name.as_str()
             ));
-            adopt_local_user(&store, canonical_name.as_str(), workspace_id, &user_id)
-                .inspect_err(|error| {
+            adopt_local_user(&store, canonical_name.as_str(), workspace_id, &user_id).inspect_err(
+                |error| {
                     crate::logging::log(format!(
                         "workspace: adopting the local user failed: {error:#}"
                     ));
-                })?;
+                },
+            )?;
             after_readiness()?;
             repaired_context(&store, &canonical_name, workspace_id, home, current_dir)
         }

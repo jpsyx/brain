@@ -234,7 +234,7 @@ mod tests {
 
         run(root, false).expect("clean");
 
-        assert!(run(root, false).expect("clean again").is_empty());
+        assert_eq!(run(root, false).expect("clean again").len(), 0);
     }
 
     #[test]

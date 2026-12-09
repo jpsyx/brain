@@ -111,7 +111,7 @@ fn a_large_backlog_is_split_into_bounded_revisions_and_segments() {
         listed,
         segments.iter().map(String::as_str).collect::<Vec<_>>()
     );
-    assert!(a.engine.ledger().outbox().unwrap().is_empty());
+    assert_eq!(a.engine.ledger().outbox().unwrap().len(), 0);
 }
 
 #[test]

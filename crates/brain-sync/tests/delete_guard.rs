@@ -5,9 +5,9 @@ mod support;
 
 use std::fs;
 
-use brain_sync::{Capture, RelPath, Work};
 use brain_sync::ledger::{PendingKind, PendingRow};
 use brain_sync::testing::MemoryRemote;
+use brain_sync::{Capture, RelPath, Work};
 use support::replica::{LIVENESS, Replica, T0, workspace};
 
 fn replica(remote: &MemoryRemote, hardware: &str) -> Replica {

@@ -72,7 +72,7 @@ fn a_legacy_workspace_is_told_protection_needs_the_new_engine() {
     app.run_entry_command(EntryCommand::ProtectFromSync, &path);
 
     assert!(flash(&app).contains("protocol 2"), "{}", flash(&app));
-    assert!(engine.0.lock().unwrap().leases.is_empty());
+    assert_eq!(engine.0.lock().unwrap().leases.len(), 0);
 }
 
 #[test]

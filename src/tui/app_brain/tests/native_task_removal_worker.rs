@@ -163,8 +163,8 @@ fn canonical_middle_removal_tui_matches_cli_after_images_without_agent_prompt() 
         std::thread::sleep(Duration::from_millis(1));
     }
     canonical::assert_after(context.workspace.root(), &agenda, &date);
-    assert!(recording.launch_specs().is_empty());
-    assert!(recording.inputs().is_empty());
+    assert_eq!(recording.launch_specs().len(), 0);
+    assert_eq!(recording.inputs().len(), 0);
 }
 
 #[test]

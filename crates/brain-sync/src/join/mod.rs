@@ -58,10 +58,7 @@ impl Join {
 
     /// True while paths seen for the first time are noted.
     pub const fn active(&self) -> bool {
-        matches!(
-            self.phase,
-            Some(JoinPhase::Running | JoinPhase::Captured)
-        )
+        matches!(self.phase, Some(JoinPhase::Running | JoinPhase::Captured))
     }
 
     /// A reconcile capture of the whole root finished.

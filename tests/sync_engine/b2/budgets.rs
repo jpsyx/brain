@@ -42,8 +42,14 @@ pub struct CoreMetrics {
 /// Runs all core (non-large-file) real-B2 budget measurements for `mode`.
 pub fn run_core(world: &World, a: &Mac, b: &Mac, c: &Mac, mode: &'static str) -> CoreMetrics {
     // Seed and join both Macs.
-    assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "a initial sync");
-    assert_success(&world.brain(b, &["-w", WORKSPACE, "sync"]), "b initial sync");
+    assert_success(
+        &world.brain(a, &["-w", WORKSPACE, "sync"]),
+        "a initial sync",
+    );
+    assert_success(
+        &world.brain(b, &["-w", WORKSPACE, "sync"]),
+        "b initial sync",
+    );
 
     let batch_download_files = verify_batch_download(world, a, b, mode);
     let warm_sync = measure_warm_sync(world, a, mode);
@@ -55,8 +61,13 @@ pub fn run_core(world: &World, a: &Mac, b: &Mac, c: &Mac, mode: &'static str) ->
     let (task_bound_median, task_disabled_median, task_overhead_ms, task_started_rclone) =
         measure_task_overhead(world, a, c, mode);
 
-    let (idle_cpu_pct, daemon_idle_cpu_pct, idle_poll_calls, idle_poll_downloads, idle_poll_samples) =
-        measure_idle_cpu_and_polls(world, a, mode);
+    let (
+        idle_cpu_pct,
+        daemon_idle_cpu_pct,
+        idle_poll_calls,
+        idle_poll_downloads,
+        idle_poll_samples,
+    ) = measure_idle_cpu_and_polls(world, a, mode);
     let (b2_503, rcd_errors) = rcd_retry_summary(&a.state);
     eprintln!("[{mode}] rcd.log summary on Mac A: 503_lines={b2_503}, error_lines={rcd_errors}");
 
@@ -88,7 +99,10 @@ fn verify_batch_download(world: &World, a: &Mac, b: &Mac, mode: &str) -> usize {
         write(a, &rel, &body);
         expected.push((rel, body));
     }
-    assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "a publishes batch");
+    assert_success(
+        &world.brain(a, &["-w", WORKSPACE, "sync"]),
+        "a publishes batch",
+    );
     let before_b = last_attempt_id(&b.state);
     assert_success(&world.brain(b, &["-w", WORKSPACE, "sync"]), "b pulls batch");
     for (rel, body) in &expected {
@@ -97,7 +111,9 @@ fn verify_batch_download(world: &World, a: &Mac, b: &Mac, mode: &str) -> usize {
     }
     let passes = done_attempts_after(&b.state, before_b, "pass");
     assert!(
-        passes.iter().any(|(_, d)| d.applied >= BATCH_FILES && d.downloads >= BATCH_FILES as u64),
+        passes
+            .iter()
+            .any(|(_, d)| d.applied >= BATCH_FILES && d.downloads >= BATCH_FILES as u64),
         "{mode}: b recorded batch download in attempts: {passes:?}"
     );
     eprintln!("[{mode}] batch download: {BATCH_FILES} files verified on Mac B");
@@ -111,7 +127,10 @@ fn measure_warm_sync(world: &World, a: &Mac, mode: &str) -> Duration {
     let mut samples = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
         let t0 = Instant::now();
-        assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "warm no-change sync");
+        assert_success(
+            &world.brain(a, &["-w", WORKSPACE, "sync"]),
+            "warm no-change sync",
+        );
         samples.push(t0.elapsed());
     }
     let med = median(samples.clone());
@@ -133,7 +152,10 @@ fn measure_cold_sync(world: &World, a: &Mac, mode: &str) -> Duration {
             || format!("{:?}", status(a)),
         );
         let t0 = Instant::now();
-        assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "cold no-change sync");
+        assert_success(
+            &world.brain(a, &["-w", WORKSPACE, "sync"]),
+            "cold no-change sync",
+        );
         samples.push(t0.elapsed());
     }
     let med = median(samples.clone());
@@ -147,7 +169,10 @@ fn measure_cold_sync(world: &World, a: &Mac, mode: &str) -> Duration {
 
 fn measure_small_edit_durable(world: &World, a: &Mac, mode: &str) -> Duration {
     let _lease = hold_open(&a.state).expect("hold frontend lease");
-    assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "ensure runner live");
+    assert_success(
+        &world.brain(a, &["-w", WORKSPACE, "sync"]),
+        "ensure runner live",
+    );
     wait_idle(a);
     let mut samples = Vec::with_capacity(SAMPLES);
     let mut call_counts = Vec::with_capacity(SAMPLES);
@@ -225,7 +250,12 @@ fn measure_cross_mac(world: &World, a: &Mac, b: &Mac, mode: &str) -> Duration {
     med
 }
 
-fn measure_task_overhead(world: &World, a: &Mac, c: &Mac, mode: &str) -> (Duration, Duration, f64, bool) {
+fn measure_task_overhead(
+    world: &World,
+    a: &Mac,
+    c: &Mac,
+    mode: &str,
+) -> (Duration, Duration, f64, bool) {
     let _lease = hold_open(&a.state).expect("hold lease on a");
     assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "warm a runner");
     wait_idle(a);
@@ -237,8 +267,16 @@ fn measure_task_overhead(world: &World, a: &Mac, c: &Mac, mode: &str) -> (Durati
             &world.brain(
                 mac,
                 &[
-                    "-w", WORKSPACE, "tasks", "add", "--name", "Warmup", "--type", "personal",
-                    "--priority", "p2",
+                    "-w",
+                    WORKSPACE,
+                    "tasks",
+                    "add",
+                    "--name",
+                    "Warmup",
+                    "--type",
+                    "personal",
+                    "--priority",
+                    "p2",
                 ],
             ),
             "warmup tasks add",
@@ -266,8 +304,16 @@ fn measure_task_overhead(world: &World, a: &Mac, c: &Mac, mode: &str) -> (Durati
         a,
         &[("PATH", &path_env)],
         &[
-            "-w", WORKSPACE, "tasks", "add", "--name", "Trap check", "--type", "personal",
-            "--priority", "p2",
+            "-w",
+            WORKSPACE,
+            "tasks",
+            "add",
+            "--name",
+            "Trap check",
+            "--type",
+            "personal",
+            "--priority",
+            "p2",
         ],
     );
     assert_success(&probe, "tasks add under rclone trap");
@@ -282,8 +328,16 @@ fn measure_task_overhead(world: &World, a: &Mac, c: &Mac, mode: &str) -> (Durati
             &world.brain(
                 a,
                 &[
-                    "-w", WORKSPACE, "tasks", "add", "--name", &name, "--type", "personal",
-                    "--priority", "p2",
+                    "-w",
+                    WORKSPACE,
+                    "tasks",
+                    "add",
+                    "--name",
+                    &name,
+                    "--type",
+                    "personal",
+                    "--priority",
+                    "p2",
                 ],
             ),
             "tasks add (sync bound)",
@@ -295,8 +349,16 @@ fn measure_task_overhead(world: &World, a: &Mac, c: &Mac, mode: &str) -> (Durati
             &world.brain(
                 c,
                 &[
-                    "-w", WORKSPACE, "tasks", "add", "--name", &name, "--type", "personal",
-                    "--priority", "p2",
+                    "-w",
+                    WORKSPACE,
+                    "tasks",
+                    "add",
+                    "--name",
+                    &name,
+                    "--type",
+                    "personal",
+                    "--priority",
+                    "p2",
                 ],
             ),
             "tasks add (sync disabled)",
@@ -319,7 +381,10 @@ fn measure_idle_cpu_and_polls(world: &World, a: &Mac, mode: &str) -> (f64, f64, 
     let _lease = hold_open(&a.state).expect("hold lease on a");
     // Sync once so pending task edits are published and the scheduler is in
     // its active 5 s poll band (the busiest idle state).
-    assert_success(&world.brain(a, &["-w", WORKSPACE, "sync"]), "settle before idle");
+    assert_success(
+        &world.brain(a, &["-w", WORKSPACE, "sync"]),
+        "settle before idle",
+    );
     wait_idle(a);
     thread::sleep(Duration::from_secs(2));
     wait_idle(a);
@@ -364,7 +429,13 @@ fn measure_idle_cpu_and_polls(world: &World, a: &Mac, mode: &str) -> (f64, f64, 
         "[{mode}] idle 60 s: runner CPU {idle_cpu_pct:.2}% (daemon {daemon_cpu_pct:.2}%), {} idle polls calls={calls:?} dl={downloads:?}",
         polls.len()
     );
-    (idle_cpu_pct, daemon_cpu_pct, med_calls, med_downloads, polls.len())
+    (
+        idle_cpu_pct,
+        daemon_cpu_pct,
+        med_calls,
+        med_downloads,
+        polls.len(),
+    )
 }
 
 fn wait_idle(mac: &Mac) {

@@ -26,10 +26,10 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
 
-use brain_sync::durable::SyncDurably as _;
 use crate::sync::config::SyncConfig;
 use crate::sync::v2::remote::{LEGACY_MANIFEST, WORKSPACE_MANIFEST, join, roots, v2_path};
 use crate::workspace::{WorkspaceId, WorkspaceManifest, WorkspaceName};
+use brain_sync::durable::SyncDurably as _;
 use decide::{Decision, Facts, decide};
 
 /// rclone's exit codes for a missing directory and a missing file.

@@ -80,7 +80,7 @@ fn extract_urls_trims_trailing_punctuation() {
 
 #[test]
 fn extract_urls_empty_when_no_urls() {
-    assert!(extract_urls("just some plain notes, no links").is_empty());
+    assert_eq!(extract_urls("just some plain notes, no links").len(), 0);
 }
 
 // --- LinkPickerState ---

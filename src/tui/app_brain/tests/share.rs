@@ -96,7 +96,7 @@ fn submitted_path_advances_to_blank_expiration_and_modal_renders_default() {
     type_text(&mut app, path.to_str().unwrap());
     app.submit_share();
     assert!(matches!(state(&app).phase, SharePhase::Expiration(_)));
-    assert!(state(&app).buffer.is_empty());
+    assert_eq!(state(&app).buffer.len(), 0);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal
         .draw(|frame| crate::tui::draw::draw(frame, &mut app))

@@ -162,7 +162,7 @@ fn malformed_mcp_transport_data_is_unavailable_instead_of_entering_launch_artifa
 
     let plan = capability_plan(&config, &machine).expect("capability plan");
 
-    assert!(plan.mcps.available_names().is_empty());
+    assert_eq!(plan.mcps.available_names().len(), 0);
     for name in &config.allowed_mcps {
         assert!(
             plan.mcps.unavailable_reason(name).is_some(),

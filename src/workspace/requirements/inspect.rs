@@ -25,13 +25,11 @@ pub fn requirements(command: &CommandContext) -> Result<Vec<Requirement>> {
         crate::users::UsersStore::load_from(&crate::users::UsersStore::path(&command.workspace));
     let users_status = ready_required(users.as_ref().is_ok_and(|users| !users.users.is_empty()));
     let local_status = ready_required(
-        crate::users::UserId::parse(command.workspace.local_user_id())
-            .ok()
-            .is_some_and(|local_user| {
-                users
-                    .as_ref()
-                    .is_ok_and(|users| users.user(&local_user).is_some())
-            }),
+        crate::users::UserId::parse(command.workspace.local_user_id()).is_ok_and(|local_user| {
+            users
+                .as_ref()
+                .is_ok_and(|users| users.user(&local_user).is_some())
+        }),
     );
     let env = &selected.record().env;
     let (sync_status, watcher_status) = super::sync::statuses(env.get("sync"));

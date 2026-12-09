@@ -86,7 +86,7 @@ fn an_unknown_communication_preference_is_refused() {
 
     assert!(error.to_string().contains("--preferred-comms"), "{error}");
     // Nothing was written.
-    assert!(list(dir.path(), None, None).expect("list").is_empty());
+    assert_eq!(list(dir.path(), None, None).expect("list").len(), 0);
 }
 
 #[test]
@@ -247,7 +247,7 @@ fn the_book_is_scoped_to_the_workspace_it_is_given() {
 
     // The script this replaced resolved `~/brain` directly, so a second
     // workspace read the first one's book.
-    assert!(list(two.path(), None, None).expect("list").is_empty());
+    assert_eq!(list(two.path(), None, None).expect("list").len(), 0);
 }
 
 #[test]

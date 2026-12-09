@@ -40,7 +40,7 @@ fn an_empty_cell_the_adapter_adds_is_not_published() {
     let mut b = filled(&remote, "hw-b");
     b.sync();
     assert_eq!(note(&b, "r1").as_deref(), Some(""), "the adapter filled it");
-    assert!(new_revisions(&remote, &before).is_empty());
+    assert_eq!(new_revisions(&remote, &before).len(), 0);
     a.sync();
     assert_eq!(note(&a, "r1"), None, "nothing told a about the column");
 }

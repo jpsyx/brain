@@ -93,8 +93,9 @@ pub fn awaiting_for(config: &SyncConfig, state_dir: &Path) -> bool {
         return false;
     }
     let contacted = ledger_state(state_dir).is_ok_and(|state| state.contacted);
-    let joining = progress(state_dir)
-        .map_or(true, |join| join.is_some_and(|join| join.state == JoinState::Running));
+    let joining = progress(state_dir).map_or(true, |join| {
+        join.is_some_and(|join| join.state == JoinState::Running)
+    });
     !contacted || joining
 }
 

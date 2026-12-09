@@ -101,7 +101,10 @@ impl Ledger {
             .conn
             .prepare_cached("SELECT target, mark FROM dirty WHERE mark > ?1 ORDER BY mark")?;
         let rows = statement.query_map([mark], |row| {
-            Ok((parse_target(&row.get::<_, String>(0)?)?, row.get::<_, i64>(1)?))
+            Ok((
+                parse_target(&row.get::<_, String>(0)?)?,
+                row.get::<_, i64>(1)?,
+            ))
         })?;
         let mut targets = Vec::new();
         let mut newest = mark;
@@ -153,7 +156,11 @@ pub(super) fn insert(conn: &Connection, revision: &Revision) -> anyhow::Result<b
 /// A mark newer than every mark given so far, inside the caller's
 /// transaction.
 pub(super) fn next_mark(conn: &Connection) -> anyhow::Result<i64> {
-    let mark = get_meta(conn, MARK)?.unwrap_or_default().parse::<i64>().unwrap_or(0) + 1;
+    let mark = get_meta(conn, MARK)?
+        .unwrap_or_default()
+        .parse::<i64>()
+        .unwrap_or(0)
+        + 1;
     set_meta(conn, MARK, &mark.to_string())?;
     Ok(mark)
 }

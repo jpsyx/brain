@@ -135,13 +135,19 @@ impl SyncEngine for FakeEngine {
     fn status(&self, _workspace: &WorkspaceContext) -> anyhow::Result<Status> {
         let mut state = self.0.lock().unwrap();
         state.status_reads += 1;
-        state.status.clone().ok_or_else(|| anyhow::anyhow!("no ledger"))
+        state
+            .status
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no ledger"))
     }
 
     fn ask_stop(&self, _workspace: &WorkspaceContext) -> anyhow::Result<bool> {
         let mut state = self.0.lock().unwrap();
         state.stops += 1;
-        Ok(state.status.as_ref().is_some_and(|status| status.runner.is_some()))
+        Ok(state
+            .status
+            .as_ref()
+            .is_some_and(|status| status.runner.is_some()))
     }
 
     fn conflicts(&self, _workspace: &WorkspaceContext) -> anyhow::Result<ConflictList> {
@@ -195,15 +201,11 @@ pub(super) fn v2_app(temporary: &tempfile::TempDir) -> (App, FakeEngine) {
 /// [`v2_app`] with the fake source and the injected clock exposed.
 pub(super) fn following_app(
     temporary: &tempfile::TempDir,
-) -> (
-    App,
-    FakeEngine,
-    FakeModeSource,
-    TestReceiverSyncRuntime,
-) {
+) -> (App, FakeEngine, FakeModeSource, TestReceiverSyncRuntime) {
     let (mut app, engine) = v2_app(temporary);
     let source = FakeModeSource::default();
-    app.services.replace_sync_mode_source(Box::new(source.clone()));
+    app.services
+        .replace_sync_mode_source(Box::new(source.clone()));
     let clock = TestReceiverSyncRuntime::new();
     app.services
         .replace_receiver_sync_runtime(Box::new(clock.clone()));
@@ -237,7 +239,8 @@ pub(super) fn tick(app: &mut App) {
 /// One sync poll: the clock moves by the status poll and the tick runs.
 pub(super) fn poll(app: &mut App, clock: &TestReceiverSyncRuntime) {
     clock.advance(crate::tui::sync_engine::STATUS_POLL);
-    app.status.set_sync_poll_deadline(app.services.monotonic_now());
+    app.status
+        .set_sync_poll_deadline(app.services.monotonic_now());
     app.tick_sync_status();
 }
 
@@ -257,4 +260,3 @@ pub(super) fn launched(app: &App) -> Vec<crate::state::ReceiverJobId> {
         .map(|observation| observation.job_id)
         .collect()
 }
-

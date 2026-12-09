@@ -221,9 +221,11 @@ pub(super) fn ready_workspace_roots(home: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn workspace_roots() -> Vec<PathBuf> {
-    ready_workspace_roots_from(Path::new(""), &crate::workspace::RegistryStore::real(), |_, _| {
-        false
-    })
+    ready_workspace_roots_from(
+        Path::new(""),
+        &crate::workspace::RegistryStore::real(),
+        |_, _| false,
+    )
 }
 
 fn ready_workspace_roots_from(

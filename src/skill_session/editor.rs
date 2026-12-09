@@ -294,7 +294,7 @@ mod tests {
         let renamed = replaced(&one, 0, entry_value("Inbox", "/email-triage", ""));
         assert_eq!(renamed[0]["title"], json!("Inbox"));
 
-        assert!(deleted(&renamed, 0).as_array().unwrap().is_empty());
+        assert_eq!(deleted(&renamed, 0).as_array().unwrap().len(), 0);
         // Out-of-range edits leave the list alone rather than growing it.
         assert_eq!(replaced(&one, 5, entry_value("x", "/x", "")), one);
         assert_eq!(deleted(&one, 5), one);

@@ -18,7 +18,7 @@ fn daily_triage_is_a_builtin_offered_only_while_the_check_is_enabled() {
     assert_eq!(enabled[0].prompt, "/triage");
     assert_eq!(enabled[0].command_label, "Run daily triage");
 
-    assert!(available(false, None).is_empty());
+    assert_eq!(available(false, None).len(), 0);
 }
 
 #[test]
@@ -80,9 +80,9 @@ fn malformed_definitions_are_dropped_without_shifting_the_survivors_keys() {
 
 #[test]
 fn a_non_array_configuration_offers_nothing_rather_than_failing() {
-    assert!(custom(&json!({"prompt": "/email-triage"})).is_empty());
-    assert!(custom(&json!("/email-triage")).is_empty());
-    assert!(custom(&json!(null)).is_empty());
+    assert_eq!(custom(&json!({"prompt": "/email-triage"})).len(), 0);
+    assert_eq!(custom(&json!("/email-triage")).len(), 0);
+    assert_eq!(custom(&json!(null)).len(), 0);
 }
 
 #[test]
@@ -98,11 +98,12 @@ fn a_running_session_is_no_longer_runnable_but_its_siblings_still_are() {
         .collect();
 
     assert_eq!(offered, vec![SkillSessionKey::Custom(0)]);
-    assert!(
+    assert_eq!(
         runnable(
             &specs,
             &[SkillSessionKey::DailyTriage, SkillSessionKey::Custom(0)]
         )
-        .is_empty()
+        .len(),
+        0
     );
 }

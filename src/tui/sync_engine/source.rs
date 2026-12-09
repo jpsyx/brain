@@ -72,7 +72,10 @@ fn mode_in(path: &Path, workspace: &WorkspaceContext) -> Option<SyncMode> {
         Err(error) => {
             super::log_polled_error(
                 "sync mode registry",
-                &format!("loading {} failed: {error:#}; keeping the current mode", path.display()),
+                &format!(
+                    "loading {} failed: {error:#}; keeping the current mode",
+                    path.display()
+                ),
             );
             return None;
         }
@@ -98,19 +101,24 @@ fn mode_in(path: &Path, workspace: &WorkspaceContext) -> Option<SyncMode> {
         );
         return None;
     }
-    selected.record().env.get("sync").map_or(
-        Some(SyncMode::Off),
-        |block| match serde_json::from_value::<SyncConfig>(block.clone()) {
-            Ok(config) => Some(SyncMode::of(&config)),
-            Err(error) => {
-                super::log_polled_error(
-                    "sync mode registry",
-                    &format!("the sync block does not parse: {error}; keeping the current mode"),
-                );
-                None
+    selected
+        .record()
+        .env
+        .get("sync")
+        .map_or(Some(SyncMode::Off), |block| {
+            match serde_json::from_value::<SyncConfig>(block.clone()) {
+                Ok(config) => Some(SyncMode::of(&config)),
+                Err(error) => {
+                    super::log_polled_error(
+                        "sync mode registry",
+                        &format!(
+                            "the sync block does not parse: {error}; keeping the current mode"
+                        ),
+                    );
+                    None
+                }
             }
-        },
-    )
+        })
 }
 
 #[cfg(test)]
@@ -178,12 +186,20 @@ mod tests {
         write_registry(&path, &workspace, Some(legacy()));
 
         assert_eq!(source.read(&path, &workspace), Some(SyncMode::Legacy));
-        assert_eq!(source.read(&path, &workspace), None, "an unchanged stamp reads nothing");
+        assert_eq!(
+            source.read(&path, &workspace),
+            None,
+            "an unchanged stamp reads nothing"
+        );
 
         write_registry(&path, &workspace, Some(engine()));
         assert_eq!(source.read(&path, &workspace), Some(SyncMode::Engine));
         write_registry(&path, &workspace, None);
-        assert_eq!(source.read(&path, &workspace), Some(SyncMode::Off), "no block is Off");
+        assert_eq!(
+            source.read(&path, &workspace),
+            Some(SyncMode::Off),
+            "no block is Off"
+        );
     }
 
     #[test]
@@ -198,13 +214,29 @@ mod tests {
         assert_eq!(source.read(&path, &workspace), Some(SyncMode::Engine));
 
         std::fs::write(&path, b"{ not json").expect("a broken registry");
-        assert_eq!(source.read(&path, &workspace), None, "no answer, so no change");
+        assert_eq!(
+            source.read(&path, &workspace),
+            None,
+            "no answer, so no change"
+        );
         assert_eq!(source.read(&path, &workspace), None, "still none");
 
-        write_registry(&path, &workspace, Some(serde_json::json!({"enabled": "yes"})));
-        assert_eq!(source.read(&path, &workspace), None, "a block that does not parse (D11)");
+        write_registry(
+            &path,
+            &workspace,
+            Some(serde_json::json!({"enabled": "yes"})),
+        );
+        assert_eq!(
+            source.read(&path, &workspace),
+            None,
+            "a block that does not parse (D11)"
+        );
 
         write_registry(&path, &workspace, Some(legacy()));
-        assert_eq!(source.read(&path, &workspace), Some(SyncMode::Legacy), "read again once fixed");
+        assert_eq!(
+            source.read(&path, &workspace),
+            Some(SyncMode::Legacy),
+            "read again once fixed"
+        );
     }
 }

@@ -35,7 +35,7 @@ fn expired_claim_during_capability_planning_failure_is_not_retried() {
     app.tick_receiver();
 
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(transport.shutdowns(), 0);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
@@ -70,7 +70,7 @@ fn expired_claim_after_capability_planning_stops_before_the_availability_probe()
     app.tick_receiver();
 
     assert_eq!(*availability_probes.lock().expect("probe count"), 0);
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
     assert_eq!(job.retry_count(), 0);
@@ -105,7 +105,7 @@ fn expired_claim_after_availability_probe_stops_before_registration() {
     app.tick_receiver();
 
     assert_eq!(*registrations.lock().expect("registration count"), 0);
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(transport.shutdowns(), 1);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
@@ -154,7 +154,7 @@ fn expired_claim_after_resume_validation_stops_before_session_registration() {
     app.tick_receiver();
 
     assert_eq!(*registrations.lock().expect("registration count"), 0);
-    assert!(second_transport.launch_specs().is_empty());
+    assert_eq!(second_transport.launch_specs().len(), 0);
     assert_eq!(second_transport.shutdowns(), 1);
     let job = db.receiver_job(second.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
@@ -192,7 +192,7 @@ fn expired_claim_during_registration_failure_is_not_retried() {
     app.tick_receiver();
 
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(transport.shutdowns(), 1);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
@@ -220,7 +220,7 @@ fn expired_claim_after_successful_registration_releases_the_exact_registration()
 
     app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(transport.shutdowns(), 1);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
@@ -286,7 +286,7 @@ fn expired_claim_during_resume_registration_failure_does_not_fall_back_fresh() {
     app.tick_receiver();
 
     assert_eq!(*fallback_registrations.lock().expect("fallback count"), 0);
-    assert!(second_transport.launch_specs().is_empty());
+    assert_eq!(second_transport.launch_specs().len(), 0);
     let job = db.receiver_job(second.job_id()).unwrap().unwrap();
     assert_eq!(job.state(), ReceiverJobState::Claimed);
     assert_eq!(job.retry_count(), 0);

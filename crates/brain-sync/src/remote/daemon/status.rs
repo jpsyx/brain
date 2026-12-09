@@ -218,14 +218,14 @@ mod tests {
         let (status, names) = read_all(failed);
         assert_eq!(status.error, "error in ListJSON: directory not found");
         assert!(status.finished && !status.success);
-        assert!(names.is_empty());
+        assert_eq!(names.len(), 0);
         let (running, names) = read_all(r#"{"finished": false, "output": null, "success": false}"#);
         assert!(!running.finished);
-        assert!(names.is_empty());
+        assert_eq!(names.len(), 0);
         let (empty, names) =
             read_all(r#"{"finished": true, "output": {"list": null}, "success": true}"#);
         assert!(empty.success);
-        assert!(names.is_empty());
+        assert_eq!(names.len(), 0);
     }
 
     #[test]

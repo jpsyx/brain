@@ -7,7 +7,7 @@ fn assert_rejection(response: &str, code: &str) {
     assert_eq!(body["ok"], false);
     assert_eq!(body["queued"], false);
     assert_eq!(body["error_code"], code);
-    assert!(!body["error"].as_str().unwrap().is_empty());
+    assert_ne!(body["error"].as_str().unwrap().len(), 0);
 }
 
 #[test]
@@ -24,7 +24,7 @@ fn unrelated_recipient_is_acknowledged_without_disclosing_configured_addresses()
     );
     assert_rejection(&response, "unknown_recipient");
     assert!(!response.contains(provider_request::PERSONAL_EMAIL));
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     assert!(fixture.server_log().contains("code=unknown_recipient"));
     fixture.shutdown();
 }
@@ -39,7 +39,7 @@ fn permanent_email_rejections_return_codes_in_json_and_the_shared_log() {
         assert_rejection(&response, code);
         assert!(fixture.server_log().contains(&format!("code={code}")));
     }
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -49,7 +49,7 @@ fn verified_unavailable_email_returns_a_coded_acknowledgement() {
     fixture.unregister_target();
     assert_rejection(&fixture.post_received_email_event(), "receiver_unavailable");
     assert!(fixture.server_log().contains("code=receiver_unavailable"));
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -61,7 +61,7 @@ fn invalid_signature_remains_an_authentication_failure_with_a_code() {
     let (_, body) = response.split_once("\r\n\r\n").unwrap();
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
     assert_eq!(body["error_code"], "invalid_signature");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -124,7 +124,7 @@ fn recipient_domain_policy_filters_even_published_addresses_and_reloads_each_req
         );
         assert_rejection(&response, code);
     }
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     assert!(
         fixture
             .server_log()
@@ -143,7 +143,7 @@ fn invalid_recipient_domain_configuration_remains_a_real_failure() {
         fixture.configure_email_policy(policy, provider_request::PERSONAL_EMAIL);
         let response = fixture.post_ignored_email_event();
         assert!(response.starts_with("HTTP/1.1 500"), "{response}");
-        assert!(durable_jobs(&fixture.workspace).is_empty());
+        assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     }
     fixture.shutdown();
 }
@@ -153,7 +153,7 @@ fn missing_receiving_credentials_are_retryable_instead_of_discarding_email() {
     let mut fixture = SharedReceiverFixture::start();
     let response = fixture.post_received_email_event();
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -174,7 +174,7 @@ fn an_allowed_cc_cannot_authorize_a_workspace_on_a_forbidden_domain() {
         ),
     );
     assert_rejection(&response, "unknown_recipient");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }
 
@@ -198,6 +198,6 @@ fn an_allowed_workspace_in_cc_still_routes_when_to_belongs_to_another_app() {
         ),
     );
     assert_rejection(&response, "ignored_event");
-    assert!(durable_jobs(&fixture.workspace).is_empty());
+    assert_eq!(durable_jobs(&fixture.workspace).len(), 0);
     fixture.shutdown();
 }

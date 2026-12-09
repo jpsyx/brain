@@ -139,7 +139,7 @@ fn removal_nonterminal_requires_consent_and_json_is_noninteractive() {
             assert_eq!(document(&out, 2)["code"], "confirmation_required");
         } else {
             assert_eq!(out.status.code(), Some(2));
-            assert!(out.stdout.is_empty());
+            assert_eq!(out.stdout.len(), 0);
             assert!(String::from_utf8_lossy(&out.stderr).contains("confirmation_required"));
         }
         assert_eq!(f.bytes(), before);
@@ -299,11 +299,11 @@ fn removal_human_output_and_clap_syntax_keep_streams_and_exits() {
     let f = Fixture::new();
     let out = f.run(&["tasks", "remove", "T1", "--yes"]);
     assert!(out.status.success());
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout.len(), 0);
     assert!(String::from_utf8_lossy(&out.stderr).contains("T1"));
     let out = f.run(&["tasks", "remove", "T2", "--dependents", "invalid", "--json"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout.len(), 0);
     assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value"));
 }
 #[test]

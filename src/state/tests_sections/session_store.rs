@@ -93,7 +93,7 @@ fn seed(db: &Db, id: &str, instance: &str, locked: Option<i32>, last_active: i64
 #[test]
 fn free_sessions_is_empty_on_an_empty_db() {
     let db = Db::open_in_memory().unwrap();
-    assert!(db.sessions_by_recency(&scope()).is_empty());
+    assert_eq!(db.sessions_by_recency(&scope()).len(), 0);
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn register_fresh_then_release_makes_it_resumable() {
     let db = Db::open_in_memory().unwrap();
     db.register_scoped_fresh("s1", "i1", 999, &scope()).unwrap();
     // While locked, nothing is free to resume.
-    assert!(db.sessions_by_recency(&scope()).is_empty());
+    assert_eq!(db.sessions_by_recency(&scope()).len(), 0);
     db.release("i1").unwrap();
     assert_eq!(db.sessions_by_recency(&scope()), vec!["s1"]);
 }

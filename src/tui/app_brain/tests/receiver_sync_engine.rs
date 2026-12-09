@@ -10,8 +10,8 @@ use super::receiver_durable_answer_cleanup::{answer_fixture, job_state};
 use super::receiver_durable_support::publish_valid_completion;
 use super::receiver_sync::{TestReceiverSyncRuntime, configure_receiver_sync};
 use super::sync_support::{
-    FakeEngine, FakeModeSource, accept, following_app, idle_status, launched, poll,
-    running_status, v2_app,
+    FakeEngine, FakeModeSource, accept, following_app, idle_status, launched, poll, running_status,
+    v2_app,
 };
 use super::*;
 use crate::tui::sync_engine::{Outgoing, Routing, SyncMode};
@@ -195,13 +195,17 @@ fn a_legacy_wait_starts_on_local_state_when_protocol_2_arrives() {
     app.services
         .replace_receiver_sync_runtime(Box::new(clock.clone()));
     let source = FakeModeSource::default();
-    app.services.replace_sync_mode_source(Box::new(source.clone()));
+    app.services
+        .replace_sync_mode_source(Box::new(source.clone()));
     source.answer(SyncMode::Legacy);
     app.start_sync_routing();
     engine.set_status(checked_at(1_000));
     let (_db, accepted, _transport) = accept(&mut app, "work on fresh state");
     app.tick_receiver();
-    assert!(app.receiver.sync_gate_is_armed(), "the legacy gate waits for its pull");
+    assert!(
+        app.receiver.sync_gate_is_armed(),
+        "the legacy gate waits for its pull"
+    );
     assert_eq!(clock.launches(), [crate::sync::args::Direction::Pull]);
     clock.set_live(Some("pull"));
 
@@ -211,13 +215,20 @@ fn a_legacy_wait_starts_on_local_state_when_protocol_2_arrives() {
     app.tick_receiver();
 
     assert_eq!(launched(&app), [accepted.job_id()]);
-    assert!(engine.kinds().is_empty(), "no runner beside the legacy pull");
+    assert!(
+        engine.kinds().is_empty(),
+        "no runner beside the legacy pull"
+    );
     assert_eq!(clock.launches().len(), 1, "no second legacy pull");
     assert!(app.status.flash().is_none());
 
     clock.set_live(None);
     poll(&mut app, &clock);
-    assert_eq!(engine.kinds(), [RequestKind::Discover], "the engine starts after it");
+    assert_eq!(
+        engine.kinds(),
+        [RequestKind::Discover],
+        "the engine starts after it"
+    );
 }
 
 /// While the runner drains, a claimed run starts at once on local state:
@@ -239,7 +250,11 @@ fn a_claimed_run_starts_at_once_while_the_runner_drains() {
     app.tick_receiver();
 
     assert_eq!(launched(&app), [accepted.job_id()]);
-    assert_eq!(engine.kinds(), [RequestKind::Discover], "only the startup check");
+    assert_eq!(
+        engine.kinds(),
+        [RequestKind::Discover],
+        "only the startup check"
+    );
     assert!(clock.launches().is_empty(), "no legacy pull while draining");
     assert!(app.status.flash().is_none());
 }
@@ -290,10 +305,16 @@ fn cleanup_starts_no_sync_while_an_engine_drains() {
         app.tick_receiver();
 
         assert!(
-            !clock.launches().contains(&crate::sync::args::Direction::Push),
+            !clock
+                .launches()
+                .contains(&crate::sync::args::Direction::Push),
             "{outgoing:?}: {:?}",
             clock.launches()
         );
-        assert!(engine.kinds().is_empty(), "{outgoing:?}: {:?}", engine.kinds());
+        assert!(
+            engine.kinds().is_empty(),
+            "{outgoing:?}: {:?}",
+            engine.kinds()
+        );
     }
 }

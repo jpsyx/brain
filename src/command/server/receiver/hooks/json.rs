@@ -3,8 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use brain_sync::durable::SyncDurably as _;
 use anyhow::{Context, Result};
+use brain_sync::durable::SyncDurably as _;
 
 fn hook_lock_path(path: &Path) -> PathBuf {
     let file_name = path

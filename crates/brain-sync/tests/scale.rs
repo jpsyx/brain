@@ -140,7 +140,10 @@ fn join_5k_files() {
 #[ignore = "opt-in scale harness"]
 fn join_11k_files() {
     let took = join::on_memory(11_000);
-    println!("scale: join 11,000 files on a memory remote: {} ms", ms(took));
+    println!(
+        "scale: join 11,000 files on a memory remote: {} ms",
+        ms(took)
+    );
     assert!(took < Duration::from_secs(300), "joining took {took:?}");
 }
 
@@ -150,7 +153,10 @@ fn join_11k_files_through_the_daemon() {
     let Some(took) = join::through_a_daemon(11_000) else {
         return;
     };
-    println!("scale: join 11,000 files through a local daemon: {} ms", ms(took));
+    println!(
+        "scale: join 11,000 files through a local daemon: {} ms",
+        ms(took)
+    );
     assert!(took < Duration::from_secs(300), "joining took {took:?}");
 }
 
@@ -162,7 +168,10 @@ fn edit_samples(replica: &mut Replica, path: &str) -> Vec<Duration> {
     for round in 0..=SAMPLES {
         let mtime = T0 + 1_000_000_000 + i64::try_from(round).expect("a round") * 1_000;
         replica.write(path, &format!("an edit, round {round}\n"), mtime);
-        replica.engine.hint(std::slice::from_ref(&rel)).expect("a hint");
+        replica
+            .engine
+            .hint(std::slice::from_ref(&rel))
+            .expect("a hint");
         let (took, report) = time(|| replica.engine.step(&HINTS).expect("an edit step"));
         assert_eq!(
             (report.captured, report.hashed),

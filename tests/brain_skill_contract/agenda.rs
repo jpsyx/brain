@@ -206,13 +206,19 @@ fn daily_triage_proposes_one_plan_and_asks_at_most_one_round() {
         assert!(plan.contains(required), "plan missing {required}");
     }
     let at_risk = section(triage, "## Step 6 - Forward-looking at-risk scan", "<a id=");
-    assert!(at_risk.contains("never asks"), "at-risk must be report-only");
+    assert!(
+        at_risk.contains("never asks"),
+        "at-risk must be report-only"
+    );
     for removed in [
         "## Step 4 - 1-by-1 walk",
         "### Group-level prompt (4+ hits)",
         "1-by-1 / skip",
     ] {
-        assert!(!triage.contains(removed), "daily triage still has {removed}");
+        assert!(
+            !triage.contains(removed),
+            "daily triage still has {removed}"
+        );
     }
 }
 

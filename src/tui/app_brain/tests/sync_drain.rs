@@ -6,9 +6,7 @@
 use brain_sync::client::RequestKind;
 
 use super::receiver_sync::configure_receiver_sync;
-use super::sync_support::{
-    accept, following_app, idle_status, launched, poll, running_status,
-};
+use super::sync_support::{accept, following_app, idle_status, launched, poll, running_status};
 use crate::tui::action::GlobalAction;
 use crate::tui::modal_state::FlashKind;
 use crate::tui::sync_engine::{LegacyRequest, Outgoing, Routing, SyncMode};
@@ -29,14 +27,25 @@ fn engine_to_legacy_drains_first() {
 
     assert_eq!(engine.released(), 1, "the lease is dropped");
     assert_eq!(engine.stops(), 1, "one stop request");
-    assert_eq!(app.take_legacy_request(), None, "nothing legacy while the runner lives");
-    assert_eq!(app.status.sync_status(), Some(format!("↻ {RUNNER_NOTICE}")).as_deref());
+    assert_eq!(
+        app.take_legacy_request(),
+        None,
+        "nothing legacy while the runner lives"
+    );
+    assert_eq!(
+        app.status.sync_status(),
+        Some(format!("↻ {RUNNER_NOTICE}")).as_deref()
+    );
     app.execute_global_action(GlobalAction::SyncBrainNow);
     assert!(matches!(
         app.status.flash(),
         Some(FlashKind::Info(text)) if text == RUNNER_NOTICE
     ));
-    assert_eq!(engine.kinds(), [RequestKind::Discover], "no request while draining");
+    assert_eq!(
+        engine.kinds(),
+        [RequestKind::Discover],
+        "no request while draining"
+    );
 
     poll(&mut app, &clock);
     assert_eq!(app.take_legacy_request(), None, "still draining");
@@ -45,7 +54,10 @@ fn engine_to_legacy_drains_first() {
     engine.set_status(idle_status());
     poll(&mut app, &clock);
     assert_eq!(app.take_legacy_request(), Some(LegacyRequest::Start));
-    assert_eq!(app.services.sync_routing(), Routing::Steady(SyncMode::Legacy));
+    assert_eq!(
+        app.services.sync_routing(),
+        Routing::Steady(SyncMode::Legacy)
+    );
 }
 
 /// Engine to Off drains too, so a pin that follows at once still waits for
@@ -60,7 +72,10 @@ fn engine_to_off_drains_so_a_later_pin_waits_for_the_runner() {
     status.conflicts = 2;
     engine.set_status(status);
     poll(&mut app, &clock);
-    assert!(app.status.persistent_warning().is_some(), "the engine's warning shows");
+    assert!(
+        app.status.persistent_warning().is_some(),
+        "the engine's warning shows"
+    );
 
     source.answer(SyncMode::Off);
     poll(&mut app, &clock);
@@ -69,9 +84,15 @@ fn engine_to_off_drains_so_a_later_pin_waits_for_the_runner() {
     assert_eq!(engine.stops(), 1);
     assert_eq!(
         app.services.sync_routing(),
-        Routing::Draining { outgoing: Outgoing::Engine, then: SyncMode::Off }
+        Routing::Draining {
+            outgoing: Outgoing::Engine,
+            then: SyncMode::Off
+        }
     );
-    assert!(app.status.persistent_warning().is_none(), "D16: the engine's warning goes");
+    assert!(
+        app.status.persistent_warning().is_none(),
+        "D16: the engine's warning goes"
+    );
 
     source.answer(SyncMode::Legacy);
     poll(&mut app, &clock);
@@ -103,13 +124,19 @@ fn a_return_to_the_engine_waits_for_the_old_runner_then_starts_a_new_one() {
     assert_eq!(engine.kinds(), [RequestKind::Discover]);
     assert_eq!(
         app.services.sync_routing(),
-        Routing::Draining { outgoing: Outgoing::Engine, then: SyncMode::Engine }
+        Routing::Draining {
+            outgoing: Outgoing::Engine,
+            then: SyncMode::Engine
+        }
     );
 
     engine.set_status(idle_status());
     poll(&mut app, &clock);
 
-    assert_eq!(app.services.sync_routing(), Routing::Steady(SyncMode::Engine));
+    assert_eq!(
+        app.services.sync_routing(),
+        Routing::Steady(SyncMode::Engine)
+    );
     assert_eq!(engine.holds(), 2);
     assert_eq!(
         engine.kinds(),
@@ -136,8 +163,11 @@ fn legacy_to_engine_waits_for_the_legacy_sync() {
     poll(&mut app, &clock);
 
     assert_eq!(engine.holds(), 0, "no runner beside the legacy sync");
-    assert!(engine.kinds().is_empty());
-    assert_eq!(app.status.sync_status(), Some(format!("↻ {LEGACY_NOTICE}")).as_deref());
+    assert_eq!(engine.kinds().len(), 0);
+    assert_eq!(
+        app.status.sync_status(),
+        Some(format!("↻ {LEGACY_NOTICE}")).as_deref()
+    );
     app.execute_global_action(GlobalAction::SyncBrainNow);
     assert!(matches!(
         app.status.flash(),
@@ -147,7 +177,10 @@ fn legacy_to_engine_waits_for_the_legacy_sync() {
     clock.set_live(None);
     poll(&mut app, &clock);
 
-    assert_eq!(app.services.sync_routing(), Routing::Steady(SyncMode::Engine));
+    assert_eq!(
+        app.services.sync_routing(),
+        Routing::Steady(SyncMode::Engine)
+    );
     assert_eq!(engine.holds(), 1);
     assert_eq!(engine.kinds(), [RequestKind::Discover]);
 }
@@ -170,7 +203,10 @@ fn an_unreadable_status_keeps_the_drain_waiting() {
     assert_eq!(app.take_legacy_request(), None);
     assert_eq!(
         app.services.sync_routing(),
-        Routing::Draining { outgoing: Outgoing::Engine, then: SyncMode::Legacy }
+        Routing::Draining {
+            outgoing: Outgoing::Engine,
+            then: SyncMode::Legacy
+        }
     );
 }
 
@@ -261,12 +297,23 @@ fn the_event_loop_waits_for_nothing_while_an_engine_drains() {
         };
 
         let (then, notice, stops, kinds) = match outgoing {
-            Outgoing::Engine => (SyncMode::Legacy, RUNNER_NOTICE, 1, vec![RequestKind::Discover]),
+            Outgoing::Engine => (
+                SyncMode::Legacy,
+                RUNNER_NOTICE,
+                1,
+                vec![RequestKind::Discover],
+            ),
             Outgoing::Legacy => (SyncMode::Engine, LEGACY_NOTICE, 0, Vec::new()),
         };
         assert_eq!(outcome.stops, stops, "{outgoing:?}: asked once at most");
-        assert_eq!(outcome.holds, stops, "{outgoing:?}: no lease taken while draining");
-        assert_eq!(outcome.kinds, kinds, "{outgoing:?}: no request while draining");
+        assert_eq!(
+            outcome.holds, stops,
+            "{outgoing:?}: no lease taken while draining"
+        );
+        assert_eq!(
+            outcome.kinds, kinds,
+            "{outgoing:?}: no request while draining"
+        );
         assert!(
             outcome.reads_per_poll <= 1,
             "{outgoing:?}: {} reads in one poll",
@@ -279,7 +326,10 @@ fn the_event_loop_waits_for_nothing_while_an_engine_drains() {
             [outcome.accepted],
             "{outgoing:?}: the message started at once"
         );
-        assert_eq!(outcome.legacy_requests, 0, "{outgoing:?}: no legacy service");
+        assert_eq!(
+            outcome.legacy_requests, 0,
+            "{outgoing:?}: no legacy service"
+        );
         assert_eq!(outcome.legacy_pulls, 0, "{outgoing:?}: no legacy pull");
     }
 }

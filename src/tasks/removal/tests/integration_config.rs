@@ -49,8 +49,8 @@ fn removal_integration_policy_absent_keeps_links_without_registry() {
     let f = WorkspaceFixture::new();
     linked(&f, false);
     let plan = preview(&f.command(), &["T17".into()], Options::default(), today()).unwrap();
-    assert!(plan.external.is_empty());
-    assert!(plan.blockers.is_empty());
+    assert_eq!(plan.external.len(), 0);
+    assert_eq!(plan.blockers.len(), 0);
 }
 
 #[test]
@@ -171,11 +171,12 @@ fn removal_integration_policy_preview_checks_metadata_without_launching() {
         linked_issue: crate::tasks::removal::model::LinkedIssue::Keep,
         ..Options::default()
     };
-    assert!(
+    assert_eq!(
         preview(&f.command(), &["T17".into()], keep, today())
             .unwrap()
             .blockers
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -229,7 +230,7 @@ fn removal_integration_policy_configuration_stays_with_selected_record_after_def
     );
     command.registry_store.replace(&registry).unwrap();
     let plan = preview(&command, &["T17".into()], Options::default(), today()).unwrap();
-    assert!(plan.blockers.is_empty());
+    assert_eq!(plan.blockers.len(), 0);
     assert_eq!(plan.external.len(), 1);
 }
 
@@ -252,6 +253,6 @@ fn removal_integration_policy_accepts_executable_symlink_and_missing_no_link_is_
         b"task_id,task_name,linear_issue\nT17,Unlinked,\n",
     );
     let plan = preview(&f.command(), &["T17".into()], Options::default(), today()).unwrap();
-    assert!(plan.blockers.is_empty());
-    assert!(plan.external.is_empty());
+    assert_eq!(plan.blockers.len(), 0);
+    assert_eq!(plan.external.len(), 0);
 }

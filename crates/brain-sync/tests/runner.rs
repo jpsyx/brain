@@ -320,7 +320,9 @@ fn a_discover_request_runs_during_a_held_upload() {
 
     wait_until(|| {
         client::status(space.state()).unwrap().last_check_ms != checked_before
-            && std::fs::read_to_string(space.path("incoming.md")).ok().as_deref()
+            && std::fs::read_to_string(space.path("incoming.md"))
+                .ok()
+                .as_deref()
                 == Some("arrived during upload\n")
     });
     assert!(
@@ -545,5 +547,5 @@ fn a_dismiss_request_is_served_between_steps() {
     stop_runner(space.state(), LIVENESS).unwrap();
     assert_eq!(running.join().unwrap(), ExitReason::Stopped);
 
-    assert!(space.engine(&remote).conflicts().unwrap().is_empty());
+    assert_eq!(space.engine(&remote).conflicts().unwrap().len(), 0);
 }

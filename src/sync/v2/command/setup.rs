@@ -48,7 +48,9 @@ pub fn establish(
     })?;
     let rollback = rollback_block(previous, &block);
     write_block(Some(block)).inspect_err(|error| {
-        crate::logging::log(format!("sync setup: writing the sync block failed: {error:#}"));
+        crate::logging::log(format!(
+            "sync setup: writing the sync block failed: {error:#}"
+        ));
     })?;
     let Err(error) = sync() else {
         crate::logging::log("sync setup: the first sync under the new block completed");
@@ -169,7 +171,9 @@ pub fn sync_and_wait(workspace: &WorkspaceContext) -> Result<()> {
     })?;
     match outcome {
         RequestOutcome::Done => {
-            crate::logging::log(format!("sync setup: the establishing sync of {name} is done"));
+            crate::logging::log(format!(
+                "sync setup: the establishing sync of {name} is done"
+            ));
         }
         RequestOutcome::Failed(error) => {
             crate::logging::log(format!(

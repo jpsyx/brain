@@ -33,7 +33,7 @@ fn missing_skill_allowlist_gets_core_defaults_but_explicit_empty_stays_empty() {
             "agenda"
         ]
     );
-    assert!(empty.allowed_skills.is_empty());
+    assert_eq!(empty.allowed_skills.len(), 0);
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn requested_mcp_with_missing_machine_credential_is_unavailable() {
 
     let plan = capability_plan(&config, &machine).expect("capability plan");
 
-    assert!(plan.mcps.available_names().is_empty());
+    assert_eq!(plan.mcps.available_names().len(), 0);
     assert!(
         plan.mcps
             .unavailable_reason("notion")
@@ -128,8 +128,8 @@ fn unrestricted_mode_uses_normal_frontend_global_configuration() {
 
     assert!(plan.mcps.uses_global_configuration());
     assert!(plan.skills.uses_global_configuration());
-    assert!(plan.mcps.names().is_empty());
-    assert!(plan.skills.names().is_empty());
+    assert_eq!(plan.mcps.names().len(), 0);
+    assert_eq!(plan.skills.names().len(), 0);
 }
 
 #[test]
@@ -316,10 +316,8 @@ fn selected_registry_record_is_the_only_machine_capability_source() {
 }
 
 fn workspace_config_contains_secret(root: &std::path::Path) -> bool {
-    std::fs::read(root.join(".config/config.json"))
-        .ok()
-        .is_some_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
-            text.contains("family-secret") || text.contains("personal-secret")
-        })
+    std::fs::read(root.join(".config/config.json")).is_ok_and(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        text.contains("family-secret") || text.contains("personal-secret")
+    })
 }

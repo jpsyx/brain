@@ -299,7 +299,7 @@ mod tests {
         let removed = replace_if_unchanged(&path, Some(b"first"), b"third");
         assert!(matches!(removed, Err(TableError::Busy)), "{removed:?}");
         assert!(!path.exists());
-        assert!(left(&dir.path().join("sub")).is_empty());
+        assert_eq!(left(&dir.path().join("sub")).len(), 0);
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"saved since");
         assert_eq!(left(dir.path()), ["t.txt"]);
         remove_if_unchanged(&path, b"saved since").unwrap();
-        assert!(left(dir.path()).is_empty());
+        assert_eq!(left(dir.path()).len(), 0);
         let gone = remove_if_unchanged(&path, b"saved since");
         assert!(matches!(gone, Err(TableError::Busy)), "{gone:?}");
     }

@@ -153,7 +153,7 @@ fn claiming_an_equal_opaque_id_locks_only_the_requested_scope() {
     );
 
     assert_eq!(db.sessions_by_recency(&claude), ["same-opaque-id"]);
-    assert!(db.sessions_by_recency(&codex).is_empty());
+    assert_eq!(db.sessions_by_recency(&codex).len(), 0);
 }
 
 #[test]
@@ -171,5 +171,5 @@ fn reaping_an_equal_opaque_id_unlocks_only_the_dead_scope() {
     db.reap_dead_locks().unwrap();
 
     assert_eq!(db.sessions_by_recency(&claude), ["same-opaque-id"]);
-    assert!(db.sessions_by_recency(&codex).is_empty());
+    assert_eq!(db.sessions_by_recency(&codex).len(), 0);
 }

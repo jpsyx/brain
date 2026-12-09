@@ -8,8 +8,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::Step;
-use brain_sync::durable::SyncDurably as _;
 use crate::workspace::WorkspaceId;
+use brain_sync::durable::SyncDurably as _;
 
 const JOURNAL_SCHEMA_VERSION: u32 = 1;
 const MIGRATION_ID: &str = "multi-workspace-v1";

@@ -337,7 +337,7 @@ fn pre_spawn_reconciliation_effect_is_exactly_acknowledged_after_shutdown() {
 
     fixture.app.tick_receiver();
 
-    assert!(transport.launch_specs().is_empty());
+    assert_eq!(transport.launch_specs().len(), 0);
     assert_eq!(transport.shutdowns(), 0);
     let deadline = fixture
         .db

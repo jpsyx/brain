@@ -66,6 +66,8 @@ fn authenticated_email_uses_injected_fetch_without_external_io() {
 }
 
 #[test]
+// Task 3 privacy policy: keep this assertion boolean so failure output never prints private values.
+#[allow(clippy::manual_assert_eq)]
 fn whitespace_authenticated_receiver_completes_with_the_canonical_frozen_sender() {
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -229,7 +229,9 @@ impl App {
             self.services
                 .submit_sync(&workspace, RequestKind::Sync, &RequestArgs::default())
         {
-            crate::logging::log(format!("sync v2: the sync after a choice failed: {error:#}"));
+            crate::logging::log(format!(
+                "sync v2: the sync after a choice failed: {error:#}"
+            ));
         }
         crate::logging::log(format!(
             "sync v2: requested {} of {what} (request {})",
@@ -256,7 +258,10 @@ impl App {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return,
             Err(error) => {
-                crate::logging::log(format!("sync v2: reading request {} failed: {error:#}", id.0));
+                crate::logging::log(format!(
+                    "sync v2: reading request {} failed: {error:#}",
+                    id.0
+                ));
                 return;
             }
         };

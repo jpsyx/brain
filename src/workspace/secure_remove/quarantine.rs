@@ -52,16 +52,12 @@ pub(super) fn create_quarantine(
                     super::SecureRemoveTestBoundary::QuarantineCreatedBeforeOpen,
                     Path::new(target),
                 );
-                match open_verified_quarantine(parent, &name) {
-                    Ok(descriptor) => {
-                        return Ok(Quarantine {
-                            name,
-                            descriptor,
-                            phase: QuarantinePhase::Pending,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
+                let descriptor = open_verified_quarantine(parent, &name)?;
+                return Ok(Quarantine {
+                    name,
+                    descriptor,
+                    phase: QuarantinePhase::Pending,
+                });
             }
             Err(Errno::EEXIST) => {}
             Err(error) => return Err(io_error(error)),

@@ -29,7 +29,11 @@ fn a_tui_opened_before_setup_takes_the_engine() {
     let stub = Stub::install(&a);
     receiver::enable(&a);
     let tui = Tui::open(&world, &a, &[]);
-    wait_until_or("the stub agent starts", || !stub.starts().is_empty(), || tui.screen());
+    wait_until_or(
+        "the stub agent starts",
+        || !stub.starts().is_empty(),
+        || tui.screen(),
+    );
     wait_until_or(
         "the TUI elects the shared server",
         || receiver::server_port(&a).is_some(),
@@ -39,7 +43,11 @@ fn a_tui_opened_before_setup_takes_the_engine() {
     assert_success(&setup(&world, &a, &[]), "setup in another process");
     assert_eq!(sync_block(&a)["protocol"], 2, "setup bound the workspace");
 
-    wait_until_or("the TUI holds the runner open", || live_frontends(&a) > 0, || tui.log());
+    wait_until_or(
+        "the TUI holds the runner open",
+        || live_frontends(&a) > 0,
+        || tui.log(),
+    );
     let port = receiver::server_port(&a).expect("a port");
     let response = receiver::post_sms(port, "SM0123456789abcdef0123456789abcdee", PROMPT);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");

@@ -38,7 +38,9 @@ fn join_with(world: &World, edit: impl FnOnce(&Mac)) -> (Mac, Joined) {
     edit(&b);
     assert_success(&world.brain(&b, &["-w", WORKSPACE, "sync"]), "b joins");
     world.wait_until("b's join is done", || join_done(&b));
-    let joined = migration(&b).and_then(|report| report.join).expect("a join");
+    let joined = migration(&b)
+        .and_then(|report| report.join)
+        .expect("a join");
     (b, joined)
 }
 
@@ -100,7 +102,10 @@ fn join_of_an_identical_mac_adopts_everything() {
 
     let (b, joined) = join_with(&world, |_| {});
 
-    assert!(joined.adopted > NOTES.len() as u64, "the notes and the task table: {joined:?}");
+    assert!(
+        joined.adopted > NOTES.len() as u64,
+        "the notes and the task table: {joined:?}"
+    );
     assert_eq!(
         (joined.installed, joined.published, joined.local_rows),
         (0, 0, 0),
@@ -119,16 +124,16 @@ fn join_with_a_newer_local_file_publishes_it() {
 
     let (b, joined) = join_with(&world, |b| write(b, PLAN, b"# Plan\n\nB's newer plan.\n"));
 
-    assert_eq!(joined.differing.get(PLAN).map(String::as_str), Some("local"));
+    assert_eq!(
+        joined.differing.get(PLAN).map(String::as_str),
+        Some("local")
+    );
     let status = world.brain(&b, &["-w", WORKSPACE, "sync", "status"]);
     assert_success(&status, "brain sync status");
     let text = stdout(&status);
     assert!(text.contains("joined the store"), "{text}");
     assert!(text.contains("1 newer here"), "{text}");
-    assert!(
-        text.contains("`brain sync conflicts -w family`"),
-        "{text}"
-    );
+    assert!(text.contains("`brain sync conflicts -w family`"), "{text}");
     sync(&world, &a);
     assert_eq!(
         std::fs::read(a.root.join(PLAN)).expect("a's plan"),
@@ -149,8 +154,15 @@ fn join_with_an_older_local_file_takes_the_remote() {
         touch(b, PLAN, 1_600_000_000);
     });
 
-    assert_eq!(joined.differing.get(PLAN).map(String::as_str), Some("remote"));
-    let theirs = NOTES.iter().find(|(path, _)| *path == PLAN).expect("the plan").1;
+    assert_eq!(
+        joined.differing.get(PLAN).map(String::as_str),
+        Some("remote")
+    );
+    let theirs = NOTES
+        .iter()
+        .find(|(path, _)| *path == PLAN)
+        .expect("the plan")
+        .1;
     assert_eq!(std::fs::read(b.root.join(PLAN)).expect("b's plan"), theirs);
     sync(&world, &a);
     assert_eq!(std::fs::read(a.root.join(PLAN)).expect("a's plan"), theirs);
@@ -293,7 +305,13 @@ fn task_field(mac: &Mac, column: &str) -> String {
         .iter()
         .position(|name| *name == column)
         .expect("the column");
-    lines.next().expect("a task").split(',').nth(at).unwrap_or_default().to_owned()
+    lines
+        .next()
+        .expect("a task")
+        .split(',')
+        .nth(at)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// Each Mac changed a different field of one task since the last legacy

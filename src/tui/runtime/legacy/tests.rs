@@ -123,7 +123,11 @@ fn a_start_returns_while_its_watcher_builds() {
         "the watcher was built on the calling thread"
     );
     assert!(!legacy.watching(), "the watcher is still building");
-    assert_eq!(starts.pulls.load(Ordering::SeqCst), 1, "the pull starts at once");
+    assert_eq!(
+        starts.pulls.load(Ordering::SeqCst),
+        1,
+        "the pull starts at once"
+    );
 
     release.send(()).unwrap();
     wait_until("the built watcher is installed", || {

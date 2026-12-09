@@ -133,7 +133,7 @@ fn a_twin_that_predates_the_parking_is_not_a_re_creation() {
         ]),
     ];
 
-    assert!(dedupe::superseded(&rows).is_empty());
+    assert_eq!(dedupe::superseded(&rows).len(), 0);
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn a_done_twin_does_not_supersede_anything() {
         ]),
     ];
 
-    assert!(dedupe::superseded(&rows).is_empty());
+    assert_eq!(dedupe::superseded(&rows).len(), 0);
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn a_reworded_title_is_deliberately_not_a_match() {
         ]),
     ];
 
-    assert!(dedupe::superseded(&rows).is_empty());
+    assert_eq!(dedupe::superseded(&rows).len(), 0);
 }
 
 #[test]
