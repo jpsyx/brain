@@ -1,7 +1,7 @@
 ---
 id: BR-38
 title: Clear the strict lint and format gate on a chore branch
-status: in-progress
+status: done
 priority: medium
 assignee: jpsyx
 labels: [chore]
@@ -24,9 +24,9 @@ updated: 2026-12-08
 
 ## Acceptance criteria
 
-- [ ] On its own `chore/` branch: both commands pass for the whole workspace.
-- [ ] No behavior change; the full release suite stays green.
-- [ ] A version bump, per AGENTS.md.
+- [x] On its own `chore/` branch: both commands pass for the whole workspace.
+- [x] No behavior change; the full release suite stays green.
+- [x] A version bump, per AGENTS.md.
 
 ## Notes
 
@@ -42,3 +42,4 @@ High-level guide to where and how to complete this, not a detailed plan.
 
 - 2026-12-08 created from the Pigeon M1 branch review.
 - 2026-12-08 dispatched to a Claude Haiku 5.5 agent (effort max) in an Orca worktree on branch `chore/lint-cleanup`, based on `main`; it merges to `main` and closes this task when clippy, fmt, and the full release suite are green.
+- 2026-12-08 done. Both gates pass on `chore/lint-cleanup`, which merged to `main` as `687e0d27`. The full release suite passed (5725 passed, 0 failed, 31 pre-existing ignores). Open follow-up: the `fetch_update` allow in `crates/brain-sync/tests/support/wrapped.rs` (TODO(BR-38)) waits on an MSRV decision before `try_update` can replace it.
