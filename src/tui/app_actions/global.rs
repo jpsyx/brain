@@ -102,6 +102,7 @@ impl App {
             GlobalAction::ShowShortcuts => {
                 open_overlay(&mut self.overlay, Overlay::Help(HelpState { scroll: 0 }));
             }
+            GlobalAction::RestartBrain => self.shell.request_restart(),
             GlobalAction::Quit => self.shell.request_quit(),
         }
     }

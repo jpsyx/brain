@@ -57,6 +57,26 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         area
     };
 
+    let area = if let Some(update) = app.status.available_update() {
+        let [content, notice] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+        let color = if update.migration_pending {
+            ratatui::style::Color::LightYellow
+        } else {
+            crate::render::TEXT_DIM
+        };
+        f.render_widget(
+            ratatui::widgets::Paragraph::new(crate::tui::update_notice::format_update_strip(
+                update,
+            ))
+            .style(ratatui::style::Style::default().fg(color)),
+            notice,
+        );
+        content
+    } else {
+        area
+    };
+
     // The permanent brain panel takes half the width on its configured side,
     // including while Main's controller is unavailable.
     let (main_area, brain_area) = if app.brain.any_panel_visible() {

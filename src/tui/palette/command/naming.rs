@@ -72,6 +72,9 @@ fn global_label(action: GlobalAction, context: &PaletteContext) -> String {
         }
         .to_owned(),
         GlobalAction::ToggleLayout => layout_choice_label(context.panel_side).to_owned(),
+        GlobalAction::RestartBrain => crate::tui::update_notice::format_restart_palette_label(
+            context.available_update.as_ref(),
+        ),
         other => static_global_label(other).to_owned(),
     }
 }
@@ -135,7 +138,8 @@ fn static_global_label(action: GlobalAction) -> &'static str {
         GlobalAction::ToggleReceiver
         | GlobalAction::ToggleDailyTriageAlert
         | GlobalAction::ToggleHiddenFiles
-        | GlobalAction::ToggleLayout => "",
+        | GlobalAction::ToggleLayout
+        | GlobalAction::RestartBrain => "",
     }
 }
 

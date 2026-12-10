@@ -64,6 +64,7 @@ fn the_newly_reachable_commands_are_all_listed() {
 
     for action in [
         GlobalAction::ShowShortcuts,
+        GlobalAction::RestartBrain,
         GlobalAction::Quit,
         GlobalAction::NewConversation,
         GlobalAction::FocusBrainPanel,
@@ -116,6 +117,7 @@ fn direct_shortcuts_are_advertised_next_to_their_rows() {
         (Command::Global(GlobalAction::ToggleHiddenFiles), Some(".")),
         (Command::Entry(EntryCommand::Explore), Some("⌥↵")),
         (Command::Global(GlobalAction::Quit), Some("^Q")),
+        (Command::Global(GlobalAction::RestartBrain), None),
         (Command::Global(GlobalAction::SyncBrainNow), None),
         (Command::Entry(EntryCommand::ProtectFromSync), None),
         (Command::Entry(EntryCommand::StopProtecting), None),
@@ -124,4 +126,31 @@ fn direct_shortcuts_are_advertised_next_to_their_rows() {
     for (command, expected) in cases {
         assert_eq!(shortcut_for(command), expected, "{command:?}");
     }
+}
+
+#[test]
+fn restart_brain_row_reflects_detected_update_state() {
+    let label_for = |update| {
+        let state = palette(&PaletteContext {
+            available_update: update,
+            ..shared_workspace()
+        });
+        label_of(&state, Command::Global(GlobalAction::RestartBrain))
+            .expect("RestartBrain row listed")
+    };
+    assert_eq!(label_for(None), "Restart brain");
+    assert_eq!(
+        label_for(Some(crate::tui::update_notice::AvailableUpdate {
+            installed_version: "0.114.1".to_owned(),
+            migration_pending: false,
+        })),
+        "Restart brain (update to v0.114.1)"
+    );
+    assert_eq!(
+        label_for(Some(crate::tui::update_notice::AvailableUpdate {
+            installed_version: "0.115.0".to_owned(),
+            migration_pending: true,
+        })),
+        "Restart brain (apply pending v0.115.0 migrations)"
+    );
 }

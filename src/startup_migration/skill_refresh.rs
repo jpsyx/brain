@@ -17,6 +17,7 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 use target::{Profile, Target};
 
+#[cfg(test)]
 pub(super) const fn current_profile_schema() -> u32 {
     Profile::Current.schema()
 }

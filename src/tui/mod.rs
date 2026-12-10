@@ -62,6 +62,7 @@ mod sync_conflicts;
 mod sync_engine;
 mod task_removal;
 mod tree_view;
+pub(crate) mod update_notice;
 
 #[cfg(test)]
 mod tests;

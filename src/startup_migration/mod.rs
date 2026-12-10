@@ -71,6 +71,7 @@ const PRE_MIGRATION_VERSION: Version = Version::new(0, 70, 0);
 
 struct Migration {
     introduced: Version,
+    #[cfg_attr(not(test), allow(dead_code))]
     compat_epoch: u32,
     up: fn(&Path) -> Result<()>,
     down: fn(&Path) -> Result<()>,

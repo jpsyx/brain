@@ -56,9 +56,9 @@ pub(in crate::tui) fn event_loop(runtime: &mut crate::tui::runtime::TuiRuntime) 
             continue;
         }
         let event = event::read()?;
-        if update_application(runtime.app_mut(), &event) {
-            crate::logging::log("event loop exited");
-            return Ok(TuiExit::Quit);
+        if let Some(exit) = update_application_exit(runtime.app_mut(), &event) {
+            crate::logging::log(format!("event loop exited disposition={exit:?}"));
+            return Ok(exit);
         }
     }
 }
@@ -84,12 +84,17 @@ fn classify_application_event(event: &Event) -> ApplicationEvent {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn update_application(app: &mut App, event: &Event) -> bool {
+    update_application_exit(app, event).is_some()
+}
+
+pub(crate) fn update_application_exit(app: &mut App, event: &Event) -> Option<TuiExit> {
     let k = match classify_application_event(event) {
-        ApplicationEvent::Ignore => return false,
+        ApplicationEvent::Ignore => return None,
         ApplicationEvent::Mouse(mouse) => {
             handle_mouse(app, mouse);
-            return false;
+            return None;
         }
         ApplicationEvent::Key(key) => key,
     };
@@ -98,14 +103,22 @@ pub(crate) fn update_application(app: &mut App, event: &Event) -> bool {
     // All exit routes still wait for accepted task changes to settle.
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     if ctrl_quits(k.code, ctrl) {
-        return app.task_changes_allow_quit();
+        return app.task_changes_allow_quit().then_some(TuiExit::Quit);
     }
 
-    // The palette's "Quit brain" row sets the same flag the chord returns, so
-    // either route leaves through one door.
-    let requested = dispatch_key(app, &k);
-    let palette_requested = app.shell.take_quit_request();
-    (requested || palette_requested) && app.task_changes_allow_quit()
+    // The palette's "Quit brain" and "Restart brain" rows leave through the
+    // same task-settlement gate as `Ctrl+Q`.
+    let requested_quit = dispatch_key(app, &k);
+    let palette_quit = app.shell.take_quit_request();
+    let palette_restart = app.shell.take_restart_request();
+    let disposition = if palette_restart {
+        Some(TuiExit::Restart)
+    } else if requested_quit || palette_quit {
+        Some(TuiExit::Quit)
+    } else {
+        None
+    };
+    disposition.filter(|_| app.task_changes_allow_quit())
 }
 
 fn dispatch_key(app: &mut App, k: &KeyEvent) -> bool {
