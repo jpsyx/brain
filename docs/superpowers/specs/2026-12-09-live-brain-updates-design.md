@@ -1,6 +1,6 @@
 # Live Brain Updates Design
 
-**Status:** Draft for user review
+**Status:** Approved for implementation
 **Date:** 2026-12-09
 **Target versions:** `brain` `0.114.0` (additive live-update lifecycle, compat-epoch fencing, TUI update indicator, and `Restart brain` palette command); companion update in `jpsyx-configs` (`jpsyx-cli`)
 **Repositories:** `jpsyx/brain` (primary), `jpsyx/jpsyx-configs` (companion)
