@@ -1337,7 +1337,7 @@ git commit -m "feat(runtime): hand off startup lock to live guards and add escap
 
 ### Task 7: Running-TUI Update Indicator and `Restart brain` Command-Palette Action
 
-help-me-pick: implement L2 (hours=1.5 cause=known material=familiar stakes=medium verified=yes)
+help-me-pick: implement L2 (hours=1.5 cause=known material=familiar stakes=none verified=yes)
 
 **Files:**
 - Create: `src/tui/update_notice.rs`
@@ -1521,7 +1521,7 @@ git commit -m "feat(install): ship live Brain updates (0.114.0) with tests and d
 
 ### Task 9: Companion `jpsyx-configs` Changes (Live Workstation Installs, Post-Install `avandarmini` Bounce, Deferred Skills Sync)
 
-help-me-pick: implement L2 (hours=1.0 cause=known material=familiar stakes=medium verified=yes)
+help-me-pick: implement L2 (hours=1.0 cause=known material=familiar stakes=high verified=yes)
 
 **Worktree:** Create `feat/live-brain-updates` in `jpsyx-configs` via `cd ~/src/jpsyx/jpsyx-configs && wt new feat live-brain-updates origin/main`.
 
