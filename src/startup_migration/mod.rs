@@ -6,6 +6,7 @@ pub mod compat;
 pub mod invocation;
 mod job_socket_cutover;
 mod lifecycle;
+pub mod live;
 mod manual_session;
 mod pi_frontend;
 mod receive;
