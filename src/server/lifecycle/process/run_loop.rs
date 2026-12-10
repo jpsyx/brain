@@ -28,7 +28,33 @@ pub fn run_process(
     port: u16,
     background: bool,
 ) -> Result<()> {
+    run_process_with_guard(paths, generation, port, background, None)
+}
+
+/// Run the token-guarded shared server process, handing off `startup_guard`
+/// only after the kernel-flocked live server record is published.
+pub fn run_process_with_guard(
+    paths: &ServerPaths,
+    generation: ServerGeneration,
+    port: u16,
+    background: bool,
+    startup_guard: Option<crate::startup_migration::invocation::Guard>,
+) -> Result<()> {
     let election = ElectionGuard::adopt(paths, generation)?;
+    let runtime_home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+    let _live = if runtime_home.as_os_str().is_empty() {
+        None
+    } else {
+        match crate::startup_migration::live::LiveGuard::register_server(&runtime_home) {
+            Ok(guard) => Some(guard),
+            Err(error) if startup_guard.is_some() => return Err(error),
+            Err(error) => {
+                crate::logging::log(format!("shared-server live guard skipped: {error:#}"));
+                None
+            }
+        }
+    };
+    drop(startup_guard);
     let _owner = ProcessOwner {
         paths: paths.clone(),
         generation,
@@ -65,7 +91,6 @@ pub fn run_process(
         "shared-server started port={actual_port} background={background}"
     ));
     trigger_retention(paths);
-    let runtime_home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let control_server = Arc::new(Mutex::new(ControlServer::new(
         generation,
         crate::workspace::RegistryStore::real(),

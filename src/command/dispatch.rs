@@ -10,6 +10,26 @@ use crate::workspace::{
     invocation_for,
 };
 
+/// What the top-level binary should do after command dispatch returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchOutcome {
+    Completed,
+    RestartTui,
+}
+
+/// Commands that remain available even while breaking migrations are pending on
+/// older running Brain TUIs (decision D1).
+#[must_use]
+pub fn is_pre_guard_escape_hatch(cli: &Cli) -> bool {
+    matches!(
+        &cli.command,
+        Some(Cmd::Killall)
+            | Some(Cmd::Server(crate::cli::ServerArgs {
+                action: crate::cli::ServerAction::Status,
+            }))
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 enum DispatchCapability<'a> {
     None,
@@ -45,10 +65,19 @@ fn capability_for(
 }
 
 pub fn run(
-    mut cli: Cli,
+    cli: Cli,
     agent_kind: crate::session::AgentKind,
     bootstrap: &BootstrapContext,
 ) -> Result<()> {
+    run_with_guard(cli, agent_kind, bootstrap, None).map(|_| ())
+}
+
+pub fn run_with_guard(
+    mut cli: Cli,
+    agent_kind: crate::session::AgentKind,
+    bootstrap: &BootstrapContext,
+    startup_guard: Option<crate::startup_migration::invocation::Guard>,
+) -> Result<DispatchOutcome> {
     anyhow::ensure!(
         !crate::skills::repair::is_requested(&cli),
         "all-workspace skills repair must use its invocation entry point"
@@ -57,71 +86,83 @@ pub fn run(
     let capability = capability_for(invocation_for(&cli), bootstrap)?;
     if let Some(Cmd::Workspace(args)) = &cli.command {
         crate::logging::log("dispatch workspace");
-        return match capability {
+        match capability {
             DispatchCapability::Registry(store) => {
-                super::workspace::run_registry_only(args, cli.workspace_selector.as_deref(), store)
+                super::workspace::run_registry_only(args, cli.workspace_selector.as_deref(), store)?;
             }
             DispatchCapability::Ready(context) => {
-                super::workspace::run_ready(args, context, cli.workspace_selector.is_some())
+                super::workspace::run_ready(args, context, cli.workspace_selector.is_some())?;
             }
             DispatchCapability::None => {
                 anyhow::bail!("internal workspace command dispatch expected a workspace capability")
             }
-        };
+        }
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::User(args)) = &cli.command {
         crate::logging::log("dispatch user");
-        return match capability {
+        match capability {
             DispatchCapability::Registry(store) => {
-                super::users::run(args, cli.workspace_selector.as_deref(), store)
+                super::users::run(args, cli.workspace_selector.as_deref(), store)?;
             }
             DispatchCapability::None | DispatchCapability::Ready(_) => {
                 anyhow::bail!("internal user command dispatch expected a workspace registry")
             }
-        };
+        }
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Server(args)) = &cli.command {
         crate::logging::log("dispatch server");
-        return super::server::run_server(args);
+        super::server::run_server_with_guard(args, startup_guard)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if matches!(&cli.command, Some(Cmd::Killall)) {
         crate::logging::log("dispatch killall");
-        return super::server::killall();
+        super::server::killall()?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Logs(args)) = &cli.command {
         if args.is_data_stdout_action() {
             crate::logging::set_stdout_enabled(false);
         }
         crate::logging::log("dispatch logs");
-        return super::logs::run(args, cli.workspace_selector.as_deref());
+        super::logs::run(args, cli.workspace_selector.as_deref())?;
+        return Ok(DispatchOutcome::Completed);
     }
     let context = ready_context(capability)?;
     if let Some(Cmd::Config(args)) = &cli.command {
         crate::logging::log("dispatch config");
-        return super::configuration::run_config(args, context);
+        super::configuration::run_config(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Env(args)) = &cli.command {
         crate::logging::log("dispatch env");
-        return super::configuration::run_env(args, context);
+        super::configuration::run_env(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Share(args)) = &cli.command {
-        return super::share::run(args, context);
+        super::share::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Sync(args)) = &cli.command {
         crate::logging::log("dispatch sync");
-        return super::sync::run(args, context);
+        super::sync::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Persona(args)) = &cli.command {
         crate::logging::log("dispatch persona");
-        return super::configuration::run_persona(args, context);
+        super::configuration::run_persona(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Skills(args)) = &cli.command {
         crate::logging::log("dispatch skills");
-        return super::configuration::run_skills(args, context);
+        super::configuration::run_skills(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Receiver(args)) = &cli.command {
         crate::logging::log("dispatch receiver");
-        return super::server::run_receiver(args, context, cli.workspace_selector.is_some());
+        super::server::run_receiver(args, context, cli.workspace_selector.is_some())?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Habits(args)) = &cli.command {
         match &args.action {
@@ -145,11 +186,13 @@ pub fn run(
                 crate::logging::log("dispatch habits complete-managed-triage");
             }
         }
-        return super::server::run_habits(args, context);
+        super::server::run_habits(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Backlog(args)) = &cli.command {
         crate::logging::log("dispatch backlog");
-        return super::backlog::run(args, context);
+        super::backlog::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Clean(args)) = &cli.command {
         crate::logging::log("dispatch clean");
@@ -158,36 +201,42 @@ pub fn run(
             "{}",
             crate::clean::render(&removals, args.dry_run, crate::theme::Theme::active())
         );
-        return Ok(());
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Project(args)) = &cli.command {
         crate::logging::log("dispatch project");
-        return super::project::run(args, context);
+        super::project::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Contacts(args)) = &cli.command {
         crate::logging::log("dispatch contacts");
-        return super::contacts::run(args, context);
+        super::contacts::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Triage(args)) = &cli.command {
         crate::logging::log("dispatch triage");
-        return super::triage::run(args, context);
+        super::triage::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if matches!(&cli.command, Some(Cmd::Check)) {
         crate::logging::log("dispatch check");
         let config = crate::sync::config::SyncConfig::load(context);
         if crate::sync::v2::engine_active(&config) {
-            return crate::sync::v2::command::check(&context.workspace, &config);
+            crate::sync::v2::command::check(&context.workspace, &config)?;
+        } else {
+            crate::sync::check::run(
+                context.workspace.paths(),
+                context.workspace.id(),
+                &config,
+                context.workspace.root(),
+            )?;
         }
-        return crate::sync::check::run(
-            context.workspace.paths(),
-            context.workspace.id(),
-            &config,
-            context.workspace.root(),
-        );
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Reindex(args)) = &cli.command {
         crate::logging::log("dispatch reindex");
-        return super::reindex::run(args, context);
+        super::reindex::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
 
     if cli.with_receiver
@@ -210,6 +259,7 @@ pub fn run(
             context,
             agent_kind,
             skip_daily_triage_check,
+            startup_guard,
         ),
         Some(Cmd::Tasks(ref mut args)) => {
             crate::logging::log("dispatch tasks");
@@ -223,6 +273,7 @@ pub fn run(
                 context,
                 agent_kind,
                 skip_daily_triage_check,
+                startup_guard,
             )
         }
         Some(Cmd::Version) => unreachable!("version exits before bootstrap"),
@@ -324,5 +375,34 @@ mod tests {
                 .contains("workspace registry")
         );
         assert!(none_error.to_string().contains("no workspace capability"));
+    }
+
+    #[test]
+    fn killall_and_server_status_bypass_pending_migration_gate() {
+        use clap::Parser as _;
+        let killall = crate::cli::Cli::try_parse_from(["brain", "killall"]).unwrap();
+        let status = crate::cli::Cli::try_parse_from(["brain", "server", "status"]).unwrap();
+        assert!(super::is_pre_guard_escape_hatch(&killall));
+        assert!(super::is_pre_guard_escape_hatch(&status));
+    }
+
+    #[test]
+    fn server_run_and_ordinary_commands_do_not_bypass_gate() {
+        use clap::Parser as _;
+        let server_run = crate::cli::Cli::try_parse_from([
+            "brain",
+            "server",
+            "run",
+            "--generation",
+            "57b162df-983a-45c3-ac7e-bad94eb27a99",
+            "--port",
+            "8787",
+        ])
+        .unwrap();
+        let ws_list = crate::cli::Cli::try_parse_from(["brain", "workspace", "list"]).unwrap();
+        let bare = crate::cli::Cli::try_parse_from(["brain"]).unwrap();
+        assert!(!super::is_pre_guard_escape_hatch(&server_run));
+        assert!(!super::is_pre_guard_escape_hatch(&ws_list));
+        assert!(!super::is_pre_guard_escape_hatch(&bare));
     }
 }

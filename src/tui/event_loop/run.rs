@@ -32,9 +32,10 @@ use crate::tui::search_view::{apply_brain_dir_effect, handle_search_view_key};
 use crate::tui::state::BrainDirView;
 use crate::tui::tree_view::handle_tree_view_key;
 
+use super::TuiExit;
 use super::modal_route::route_modal_key;
 
-pub(in crate::tui) fn event_loop(runtime: &mut crate::tui::runtime::TuiRuntime) -> Result<()> {
+pub(in crate::tui) fn event_loop(runtime: &mut crate::tui::runtime::TuiRuntime) -> Result<TuiExit> {
     crate::logging::log("event loop started");
     // Poll often enough that PTY output appears responsive without burning
     // CPU when idle. 50ms feels live to a typing user.
@@ -57,7 +58,7 @@ pub(in crate::tui) fn event_loop(runtime: &mut crate::tui::runtime::TuiRuntime) 
         let event = event::read()?;
         if update_application(runtime.app_mut(), &event) {
             crate::logging::log("event loop exited");
-            return Ok(());
+            return Ok(TuiExit::Quit);
         }
     }
 }

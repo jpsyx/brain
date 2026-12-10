@@ -66,7 +66,7 @@ mod tree_view;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use event_loop::run_tui;
+pub(crate) use event_loop::{TuiExit, run_tui};
 pub(crate) use launch::TuiLaunch;
 
 use ratatui::style::Color;

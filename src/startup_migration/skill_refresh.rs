@@ -27,13 +27,15 @@ pub fn refresh_workspace_skills(args: &RefreshWorkspaceSkillsArgs) -> Result<()>
     let home = super::home_dir()?;
     // A sync runner holds the shared startup lock like any Brain process.
     super::sync_engine::stop_runners(&home)?;
+    let coordinator_version = super::version::Version::parse(env!("CARGO_PKG_VERSION"))?;
     let target_version = super::version::Version::parse(&args.target_version)?;
     let from_version = args
         .from_version
         .as_deref()
         .map(super::version::Version::parse)
         .transpose()?;
-    let direction = super::compat::install_direction(from_version, target_version);
+    let direction =
+        super::compat::install_direction(from_version, coordinator_version, target_version);
     let installation = match direction {
         super::compat::InstallDirection::Downgrade => {
             super::invocation::Guard::exclusive_downgrade()?

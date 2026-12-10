@@ -3,6 +3,13 @@
 use anyhow::Result;
 
 pub fn run_server(args: &crate::cli::ServerArgs) -> Result<()> {
+    run_server_with_guard(args, None)
+}
+
+pub fn run_server_with_guard(
+    args: &crate::cli::ServerArgs,
+    startup_guard: Option<crate::startup_migration::invocation::Guard>,
+) -> Result<()> {
     use crate::cli::ServerAction;
     match &args.action {
         ServerAction::Status => {
@@ -20,9 +27,9 @@ pub fn run_server(args: &crate::cli::ServerArgs) -> Result<()> {
         } => {
             crate::logging::log(format!("server run generation={generation} port={port}"));
             if *background {
-                crate::server::run_background(*generation, *port)
+                crate::server::run_background_with_guard(*generation, *port, startup_guard)
             } else {
-                crate::server::run(*generation, *port)
+                crate::server::run_with_guard(*generation, *port, startup_guard)
             }
         }
     }

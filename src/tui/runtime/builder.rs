@@ -125,6 +125,21 @@ impl RuntimeBuilder {
         let singleton = timed_stage("acquire_workspace_boundary", || {
             self.acquire_workspace_boundary()
         })?;
+        let live = timed_stage("register_live_tui", || {
+            let workspace = &self.launch()?.command_context.workspace;
+            crate::startup_migration::live::LiveGuard::register_tui(
+                &crate::startup_migration::home_dir()?,
+                workspace.id(),
+                workspace.name().as_str(),
+            )
+        })?;
+        // Hand off startup.lock only after the kernel-flocked live record is
+        // durably published on disk so there is never an invisible window.
+        let startup_guard = self
+            .launch
+            .as_mut()
+            .and_then(|launch| launch.startup_guard.take());
+        drop(startup_guard);
         let server_lease = timed_stage("start_server_lease", || self.start_server_lease())?;
         let startup_resources = StartupResources::new(server_lease);
         let prepared =
@@ -142,6 +157,7 @@ impl RuntimeBuilder {
                 server_lease: Some(server_lease),
                 legacy,
                 lifecycle,
+                _live: live,
                 singleton,
             }
         });
@@ -252,6 +268,7 @@ impl RuntimeBuilder {
             active_view,
             initial_search,
             skip_daily_triage_check,
+            startup_guard: _,
         } = launch;
         let configured =
             crate::env::resolve_one(&command_context, crate::main_view::STARTUP_VIEW_ENV_VAR);

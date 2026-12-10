@@ -19,7 +19,7 @@ mod run_loop;
 pub(crate) use active_log::append_event_log;
 #[cfg(test)]
 use active_log::append_log;
-pub use run_loop::run_process;
+pub use run_loop::{run_process, run_process_with_guard};
 
 const PREFERRED_PORT: u16 = 8787;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);

@@ -35,7 +35,8 @@ pub(super) fn run(
     today: NaiveDate,
     agent_kind: crate::session::AgentKind,
     skip_daily_triage_check: bool,
-) -> Result<()> {
+    startup_guard: Option<crate::startup_migration::invocation::Guard>,
+) -> Result<crate::command::dispatch::DispatchOutcome> {
     crate::logging::log("tasks browse");
     let root = context.workspace.root();
     let csv_path = cli.csv.clone().unwrap_or_else(|| default_csv_path(root));
@@ -93,24 +94,29 @@ pub(super) fn run(
         crate::logging::log("render tasks no-tui");
         let tag_styles = crate::personalization::load_tag_styles(&context.workspace);
         crate::tasks::plain::print_plain(&view, today, cli.display.full_notes, &tag_styles);
-    } else {
-        crate::logging::set_stdout_enabled(false);
-        crate::logging::log("enter tui");
-        crate::tui::run_tui(crate::tui::TuiLaunch {
-            command_context: context.clone(),
-            view,
-            task_options,
-            agent_kind,
-            today,
-            csv_path,
-            all_tasks,
-            all_habits: habits,
-            active_view: start_view,
-            initial_search,
-            skip_daily_triage_check,
-        })?;
+        drop(startup_guard);
+        return Ok(crate::command::dispatch::DispatchOutcome::Completed);
     }
-    Ok(())
+    crate::logging::set_stdout_enabled(false);
+    crate::logging::log("enter tui");
+    let exit = crate::tui::run_tui(crate::tui::TuiLaunch {
+        command_context: context.clone(),
+        view,
+        task_options,
+        agent_kind,
+        today,
+        csv_path,
+        all_tasks,
+        all_habits: habits,
+        active_view: start_view,
+        initial_search,
+        skip_daily_triage_check,
+        startup_guard,
+    })?;
+    Ok(match exit {
+        crate::tui::TuiExit::Quit => crate::command::dispatch::DispatchOutcome::Completed,
+        crate::tui::TuiExit::Restart => crate::command::dispatch::DispatchOutcome::RestartTui,
+    })
 }
 
 fn default_csv_path(root: &Path) -> PathBuf {

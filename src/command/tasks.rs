@@ -12,7 +12,9 @@ pub fn launch(
     context: &crate::workspace::CommandContext,
     agent_kind: crate::session::AgentKind,
     skip_daily_triage_check: bool,
-) -> Result<()> {
+    startup_guard: Option<crate::startup_migration::invocation::Guard>,
+) -> Result<crate::command::dispatch::DispatchOutcome> {
+    use crate::command::dispatch::DispatchOutcome;
     if !matches!(
         cli.command,
         Some(TasksCommand::Doctor | TasksCommand::Remove(_))
@@ -23,10 +25,8 @@ pub fn launch(
     let today = Local::now().date_naive();
     let initial = match cli.command.take() {
         Some(TasksCommand::Complete(args)) => {
-            return sync_hint::after_command(
-                context,
-                crate::tasks::complete::run(context, &args.id),
-            );
+            sync_hint::after_command(context, crate::tasks::complete::run(context, &args.id))?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Add(args)) => {
             let request = crate::tasks::add::CreateRequest {
@@ -61,49 +61,74 @@ pub fn launch(
                 println!("{}", format_add_result(&result, args.json)?);
                 Ok(())
             });
-            return sync_hint::after_command(context, added);
+            sync_hint::after_command(context, added)?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Set(args)) => {
-            return sync_hint::after_command(
+            sync_hint::after_command(
                 context,
                 set::run(&context.registry_store, &context.workspace, *args),
-            );
+            )?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::SyncAgenda(args)) => {
-            return sync_agenda::run(context, &args);
+            sync_agenda::run(context, &args)?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Lint(args)) if args.fix => {
-            return sync_hint::after_command(context, run_lint(context, true));
+            sync_hint::after_command(context, run_lint(context, true))?;
+            return Ok(DispatchOutcome::Completed);
         }
-        Some(TasksCommand::Lint(_)) => return run_lint(context, false),
+        Some(TasksCommand::Lint(_)) => {
+            run_lint(context, false)?;
+            return Ok(DispatchOutcome::Completed);
+        }
         Some(TasksCommand::Streak(args)) => {
             let result = run_streak(context, &args);
-            return if streak_writes(&args) {
-                sync_hint::after_command(context, result)
+            if streak_writes(&args) {
+                sync_hint::after_command(context, result)?;
             } else {
-                result
-            };
+                result?;
+            }
+            return Ok(DispatchOutcome::Completed);
         }
-        Some(TasksCommand::AgendaPdf(args)) => return sync_agenda::run_pdf(context, &args),
-        Some(TasksCommand::Chronic(args)) => return scan::run_chronic(context, &args),
-        Some(TasksCommand::StaleWaiting(args)) => return scan::run_waiting(context, &args),
-        Some(TasksCommand::Linked(args)) => return scan::run_linked(context, &args),
+        Some(TasksCommand::AgendaPdf(args)) => {
+            sync_agenda::run_pdf(context, &args)?;
+            return Ok(DispatchOutcome::Completed);
+        }
+        Some(TasksCommand::Chronic(args)) => {
+            scan::run_chronic(context, &args)?;
+            return Ok(DispatchOutcome::Completed);
+        }
+        Some(TasksCommand::StaleWaiting(args)) => {
+            scan::run_waiting(context, &args)?;
+            return Ok(DispatchOutcome::Completed);
+        }
+        Some(TasksCommand::Linked(args)) => {
+            scan::run_linked(context, &args)?;
+            return Ok(DispatchOutcome::Completed);
+        }
         Some(TasksCommand::AgendaAppendix(args)) => {
-            return sync_agenda::run_appendix(context, &args);
+            sync_agenda::run_appendix(context, &args)?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Remove(args)) => {
             let removed =
                 mutate::run_remove(context, &args, &cli.filters, cli.csv.is_some(), &cli.query);
-            return sync_hint::after_command(context, removed);
+            sync_hint::after_command(context, removed)?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Defer(args)) => {
-            return sync_hint::after_command(context, mutate::run_defer(context, &args));
+            sync_hint::after_command(context, mutate::run_defer(context, &args))?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Touch(args)) => {
-            return sync_hint::after_command(context, mutate::run_touch(context, &args));
+            sync_hint::after_command(context, mutate::run_touch(context, &args))?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Assign(args)) => {
-            return sync_hint::after_command(context, mutate::run_assign(context, &args));
+            sync_hint::after_command(context, mutate::run_assign(context, &args))?;
+            return Ok(DispatchOutcome::Completed);
         }
         Some(TasksCommand::Search(args)) => browse::Initial::CustomSearch(args.query.join(" ")),
         Some(TasksCommand::Doctor) => {
@@ -165,6 +190,7 @@ pub fn launch(
         today,
         agent_kind,
         skip_daily_triage_check,
+        startup_guard,
     )
 }
 

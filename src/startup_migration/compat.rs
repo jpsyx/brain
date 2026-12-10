@@ -35,10 +35,15 @@ pub(crate) enum InstallPlan {
 }
 
 #[must_use]
-pub(super) fn install_direction(from: Option<Version>, to: Version) -> InstallDirection {
-    match from {
-        Some(from) if from > to => InstallDirection::Downgrade,
-        _ => InstallDirection::FreshOrUpgrade,
+pub(super) fn install_direction(
+    from: Option<Version>,
+    coordinator: Version,
+    to: Version,
+) -> InstallDirection {
+    if to < coordinator || from.is_some_and(|from| from > to) {
+        InstallDirection::Downgrade
+    } else {
+        InstallDirection::FreshOrUpgrade
     }
 }
 
@@ -146,21 +151,29 @@ mod tests {
 
     #[test]
     fn direction_distinguishes_fresh_upgrade_reinstall_and_downgrade() {
+        let v0 = Version::new(0, 101, 0);
         let v1 = Version::new(0, 114, 0);
         let v2 = Version::new(0, 114, 1);
         assert_eq!(
-            install_direction(None, v1),
+            install_direction(None, v1, v1),
             InstallDirection::FreshOrUpgrade
         );
         assert_eq!(
-            install_direction(Some(v1), v1),
+            install_direction(Some(v1), v1, v1),
             InstallDirection::FreshOrUpgrade
         );
         assert_eq!(
-            install_direction(Some(v1), v2),
+            install_direction(Some(v1), v2, v2),
             InstallDirection::FreshOrUpgrade
         );
-        assert_eq!(install_direction(Some(v2), v1), InstallDirection::Downgrade);
+        assert_eq!(
+            install_direction(Some(v2), v2, v1),
+            InstallDirection::Downgrade
+        );
+        assert_eq!(
+            install_direction(None, v1, v0),
+            InstallDirection::Downgrade
+        );
     }
 
     #[test]

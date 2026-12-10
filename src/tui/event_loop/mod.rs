@@ -7,6 +7,12 @@ mod modal_route;
 mod run;
 mod setup;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TuiExit {
+    Quit,
+    Restart,
+}
+
 pub(super) use run::event_loop;
 pub(crate) use setup::run_tui;
 
