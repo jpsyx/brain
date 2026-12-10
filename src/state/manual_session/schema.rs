@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-pub(super) const VERSION: i32 = 14;
+pub(crate) const VERSION: i32 = 14;
 
 pub(in crate::state) const TABLE: &str = "manual_sessions";
 pub(in crate::state) const COLUMNS: &str = "manual_session_id, agent_kind, agent_session_id, workspace_id, actor_id, \

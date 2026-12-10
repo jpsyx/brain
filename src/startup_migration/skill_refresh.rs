@@ -17,6 +17,10 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 use target::{Profile, Target};
 
+pub(super) const fn current_profile_schema() -> u32 {
+    Profile::Current.schema()
+}
+
 /// Refresh every available registered workspace with the actual target's output.
 /// This route deliberately runs before ordinary startup or selected bootstrap.
 pub fn refresh_workspace_skills(args: &RefreshWorkspaceSkillsArgs) -> Result<()> {

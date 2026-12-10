@@ -2,6 +2,7 @@
 
 pub(crate) mod brain_skills;
 mod capture_directory;
+pub mod compat;
 pub mod invocation;
 mod job_socket_cutover;
 mod lifecycle;
@@ -64,6 +65,7 @@ const PRE_MIGRATION_VERSION: Version = Version::new(0, 70, 0);
 
 struct Migration {
     introduced: Version,
+    compat_epoch: u32,
     up: fn(&Path) -> Result<()>,
     down: fn(&Path) -> Result<()>,
 }
@@ -71,91 +73,109 @@ struct Migration {
 const MIGRATIONS: [Migration; 18] = [
     Migration {
         introduced: LIFECYCLE_VERSION,
+        compat_epoch: 1,
         up: lifecycle::up,
         down: lifecycle::down,
     },
     Migration {
         introduced: RECEIVER_MODEL_VERSION,
+        compat_epoch: 1,
         up: receiver_model::up,
         down: receiver_model::down,
     },
     Migration {
         introduced: RECEIVER_LAUNCH_VERSION,
+        compat_epoch: 1,
         up: receiver_launch::up,
         down: receiver_launch::down,
     },
     Migration {
         introduced: RECEIVER_SESSION_REGISTRATION_VERSION,
+        compat_epoch: 1,
         up: receiver_session_registration::up,
         down: receiver_session_registration::down,
     },
     Migration {
         introduced: RECEIVER_OBSERVATION_VERSION,
+        compat_epoch: 1,
         up: receiver_observation::up,
         down: receiver_observation::down,
     },
     Migration {
         introduced: RECEIVER_LIFECYCLE_OBSERVATION_VERSION,
+        compat_epoch: 1,
         up: receiver_lifecycle_observation::up,
         down: receiver_lifecycle_observation::down,
     },
     Migration {
         introduced: RECEIVER_RECOVERY_VERSION,
+        compat_epoch: 1,
         up: receiver_recovery::up,
         down: receiver_recovery::down,
     },
     Migration {
         introduced: RECEIVER_RECOVERY_CLEANUP_VERSION,
+        compat_epoch: 1,
         up: receiver_recovery_cleanup::up,
         down: receiver_recovery_cleanup::down,
     },
     Migration {
         introduced: RECEIVER_UNAVAILABLE_NOTICE_VERSION,
+        compat_epoch: 1,
         up: receiver_unavailable_notice::up,
         down: receiver_unavailable_notice::down,
     },
     Migration {
         introduced: RECEIVER_DELIVERY_VERSION,
+        compat_epoch: 1,
         up: receiver_delivery::up,
         down: receiver_delivery::down,
     },
     Migration {
         introduced: RECEIVER_NOTICE_CUTOVER_VERSION,
+        compat_epoch: 1,
         up: receiver_notice_cutover::up,
         down: receiver_notice_cutover::down,
     },
     Migration {
         introduced: JOB_SOCKET_CUTOVER_VERSION,
+        compat_epoch: 1,
         up: job_socket_cutover::up,
         down: job_socket_cutover::down,
     },
     Migration {
         introduced: MANUAL_SESSION_VERSION,
+        compat_epoch: 1,
         up: manual_session::up,
         down: manual_session::down,
     },
     Migration {
         introduced: PI_FRONTEND_VERSION,
+        compat_epoch: 1,
         up: pi_frontend::up,
         down: pi_frontend::down,
     },
     Migration {
         introduced: CAPTURE_DIRECTORY_VERSION,
+        compat_epoch: 1,
         up: capture_directory::up,
         down: capture_directory::down,
     },
     Migration {
         introduced: TASK_DELETION_SKILLS_VERSION,
+        compat_epoch: 1,
         up: task_deletion_skills::up,
         down: task_deletion_skills::down,
     },
     Migration {
         introduced: BRAIN_SKILLS_VERSION,
+        compat_epoch: 1,
         up: brain_skills::up,
         down: brain_skills::down,
     },
     Migration {
         introduced: SYNC_ENGINE,
+        compat_epoch: 1,
         up: sync_engine::up,
         down: sync_engine::down,
     },
@@ -164,6 +184,19 @@ const MIGRATIONS: [Migration; 18] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_migration_epoch_is_within_runtime_compat_epoch() {
+        for migration in &MIGRATIONS {
+            assert!(
+                migration.compat_epoch <= compat::RUNTIME_COMPAT_EPOCH,
+                "migration {} declares compat_epoch {} above RUNTIME_COMPAT_EPOCH {}",
+                migration.introduced,
+                migration.compat_epoch,
+                compat::RUNTIME_COMPAT_EPOCH
+            );
+        }
+    }
 
     #[test]
     fn the_sync_engine_version_is_its_migration_boundary() {
