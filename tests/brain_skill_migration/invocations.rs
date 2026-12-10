@@ -2,7 +2,7 @@ use super::*;
 use fs2::FileExt as _;
 
 fn lock(f: &Fixture) -> std::fs::File {
-    let path = f.home.join(".cache/brain/invocations.lock");
+    let path = f.home.join(".cache/brain/startup.lock");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::OpenOptions::new()
         .read(true)

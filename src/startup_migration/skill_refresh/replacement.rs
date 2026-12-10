@@ -2,7 +2,10 @@
 use super::target::{Target, digest};
 use crate::cli::{RefreshPhase, RefreshWorkspaceSkillsArgs};
 use anyhow::{Result, ensure};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[cfg(test)]
 mod tests;
@@ -61,7 +64,9 @@ impl Replacement {
 
     pub(super) fn publish(
         self,
+        home: &Path,
         target: &Target,
+        compat_epoch: u32,
         _ownership: super::super::invocation::ExclusiveGuard,
     ) -> Result<()> {
         #[cfg(test)]
@@ -75,6 +80,15 @@ impl Replacement {
             digest(&self.path)? == expected,
             "installed executable digest changed"
         );
+        super::super::pending::write_installed_version(
+            home,
+            &super::super::pending::InstalledVersion {
+                schema_version: super::super::pending::METADATA_SCHEMA_VERSION,
+                version: target.version.clone(),
+                compat_epoch,
+                binary_sha256: expected,
+            },
+        )?;
         Ok(())
     }
 }

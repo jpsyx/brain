@@ -37,7 +37,7 @@ fn contender_at_finalization_boundary_cannot_reconcile_before_atomic_replacement
     let ownership =
         crate::startup_migration::invocation::Guard::exclusive_for_test(temporary.path()).unwrap();
     let replacement = Replacement::prepare(&args, &target).unwrap().unwrap();
-    let lock = temporary.path().join(".cache/brain/invocations.lock");
+    let lock = temporary.path().join(".cache/brain/startup.lock");
     BEFORE_REPLACE.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             let contender = fs::File::open(lock).unwrap();
@@ -49,12 +49,24 @@ fn contender_at_finalization_boundary_cannot_reconcile_before_atomic_replacement
             );
         }));
     });
-    replacement.publish(&target, ownership).unwrap();
+    replacement
+        .publish(
+            temporary.path(),
+            &target,
+            crate::startup_migration::compat::RUNTIME_COMPAT_EPOCH,
+            ownership,
+        )
+        .unwrap();
     assert_eq!(
         digest(&installed).unwrap(),
-        args.expected_target_sha256.unwrap()
+        args.expected_target_sha256.clone().unwrap()
     );
-    let contender = fs::File::open(temporary.path().join(".cache/brain/invocations.lock")).unwrap();
+    let recorded = crate::startup_migration::pending::read_installed_version(temporary.path())
+        .unwrap()
+        .expect("installed-version metadata written");
+    assert_eq!(recorded.version, "0.101.0");
+    assert_eq!(recorded.binary_sha256, args.expected_target_sha256.unwrap());
+    let contender = fs::File::open(temporary.path().join(".cache/brain/startup.lock")).unwrap();
     fs2::FileExt::try_lock_shared(&contender).unwrap();
 }
 
@@ -87,7 +99,16 @@ fn interruption_before_replacement_keeps_installed_bytes_and_revalidates_candida
             fs::write(changed, "changed candidate").unwrap();
         }));
     });
-    assert!(replacement.publish(&target, ownership).is_err());
+    assert!(
+        replacement
+            .publish(
+                temporary.path(),
+                &target,
+                crate::startup_migration::compat::RUNTIME_COMPAT_EPOCH,
+                ownership,
+            )
+            .is_err()
+    );
     assert_eq!(fs::read(&installed).unwrap(), before);
     fs::write(&candidate, staged).unwrap();
     let ownership =
@@ -95,7 +116,12 @@ fn interruption_before_replacement_keeps_installed_bytes_and_revalidates_candida
     Replacement::prepare(&args, &target)
         .unwrap()
         .unwrap()
-        .publish(&target, ownership)
+        .publish(
+            temporary.path(),
+            &target,
+            crate::startup_migration::compat::RUNTIME_COMPAT_EPOCH,
+            ownership,
+        )
         .unwrap();
     assert_eq!(
         digest(&installed).unwrap(),

@@ -37,7 +37,12 @@ pub fn refresh_workspace_skills(args: &RefreshWorkspaceSkillsArgs) -> Result<()>
     }
     refresh_target(args, &target)?;
     if let Some(replacement) = replacement {
-        replacement.publish(&target, installation)?;
+        replacement.publish(
+            &super::home_dir()?,
+            &target,
+            super::compat::RUNTIME_COMPAT_EPOCH,
+            installation,
+        )?;
     }
     Ok(())
 }
