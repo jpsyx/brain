@@ -38,15 +38,11 @@ impl Guard {
         Ok(guard)
     }
 
-    pub(super) fn exclusive() -> Result<ExclusiveGuard> {
-        Self::exclusive_downgrade()
-    }
-
     pub(super) fn exclusive_startup(wait: Duration) -> Result<ExclusiveGuard> {
         Self::exclusive_startup_at(&super::home_dir()?, wait)
     }
 
-    fn exclusive_startup_at(home: &Path, wait: Duration) -> Result<ExclusiveGuard> {
+    pub(super) fn exclusive_startup_at(home: &Path, wait: Duration) -> Result<ExclusiveGuard> {
         let started = Instant::now();
         let deadline = started + wait;
         let mut narrated = false;
@@ -88,6 +84,15 @@ impl Guard {
             _startup: startup,
             _legacy: Some(legacy),
         })
+    }
+
+    pub(super) fn acquire_shared_at(home: &Path) -> Result<Self> {
+        Self::acquire_named(home, STARTUP_LOCK_NAME, false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_for_test(home: &Path) -> Result<Self> {
+        Self::acquire_shared_at(home)
     }
 
     #[cfg(test)]

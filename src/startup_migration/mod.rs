@@ -31,8 +31,10 @@ mod version;
 pub(crate) use lifecycle::install_missing_workspace_hooks;
 pub use skill_refresh::refresh_workspace_skills;
 
-use runner::home_dir;
-pub use runner::{recover_interrupted_pull, run_current, run_explicit, run_installer};
+pub(crate) use runner::home_dir;
+pub use runner::{
+    recover_interrupted_pull, run_current, run_explicit, run_installer, settle_pending_if_needed,
+};
 pub(crate) use runner::{run_current_with_refresh, run_current_with_setup};
 #[cfg(test)]
 use runner::{runs_on_downgrade, runs_on_upgrade};
