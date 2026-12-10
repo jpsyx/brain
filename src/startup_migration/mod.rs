@@ -7,7 +7,9 @@ pub mod invocation;
 mod job_socket_cutover;
 mod lifecycle;
 pub mod live;
+mod live_updates;
 mod manual_session;
+pub mod pending;
 mod pi_frontend;
 mod receive;
 mod receiver_delivery;
@@ -59,6 +61,7 @@ const CAPTURE_DIRECTORY_VERSION: Version = Version::new(0, 94, 0);
 const TASK_DELETION_SKILLS_VERSION: Version = Version::new(0, 102, 25);
 const BRAIN_SKILLS_VERSION: Version = Version::new(0, 106, 0);
 const SYNC_ENGINE: Version = Version::new(0, 112, 0);
+const LIVE_UPDATES_VERSION: Version = Version::new(0, 114, 0);
 /// The first Brain that binds workspaces to the new sync engine (plan unit
 /// M6.1). Genesis raises the legacy remote manifest's minimum to it.
 pub const SYNC_ENGINE_VERSION: &str = "0.112.0";
@@ -71,7 +74,7 @@ struct Migration {
     down: fn(&Path) -> Result<()>,
 }
 
-const MIGRATIONS: [Migration; 18] = [
+const MIGRATIONS: [Migration; 19] = [
     Migration {
         introduced: LIFECYCLE_VERSION,
         compat_epoch: 1,
@@ -179,6 +182,12 @@ const MIGRATIONS: [Migration; 18] = [
         compat_epoch: 1,
         up: sync_engine::up,
         down: sync_engine::down,
+    },
+    Migration {
+        introduced: LIVE_UPDATES_VERSION,
+        compat_epoch: 1,
+        up: live_updates::up,
+        down: live_updates::down,
     },
 ];
 
