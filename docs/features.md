@@ -396,7 +396,14 @@ The "ask which one" step is a picker of its own:
   *Sync brain now*, *Show sync status*, *Review sync conflicts*, *Enable /
   Disable receiver*, *Show
   receiver server status*, *Show receiver logs*, *Disable / Enable daily triage
-  alert*, *Show keyboard shortcuts* `[⌥S]`, and *Quit brain* `[^Q]`.
+  alert*, *Show keyboard shortcuts* `[⌥S]`, *Restart brain*, and *Quit brain*
+  `[^Q]`. *Restart brain* is always available in the palette (no direct
+  shortcut); when a newer binary is installed it names the target version
+  (or pending migrations) and cleanly shuts down and `exec`s the newly
+  installed binary in place. Running TUIs also check for installed updates on a
+  5-second cadence without spawning subprocesses and display a 1-line bottom
+  indicator (dim for compatible updates, yellow when breaking migrations wait
+  for a restart).
 
 **Copy current log path** and **Search brain logs** are palette-only (no
 direct shortcuts) and are listed from every main view. *Copy current log
@@ -853,7 +860,17 @@ is best-effort during ordinary startup:
 if its directory is read-only, idempotent reconciliation repeats next time and
 the requested command retains its own diagnostics. `install.sh` detects an existing binary and performs the
 same forward transition during upgrade or the registered reverse transition
-before downgrade. The installer accepts `--name <command>` to select the binary
+before downgrade. Forward upgrades run live without requiring running Brain
+TUIs or the shared HTTP server to stop first: same-epoch upgrades apply
+migrations, refresh workspace skills, and swap the binary in place while open
+TUIs stay undisturbed and display a subtle bottom update strip. When a future
+upgrade increments `RUNTIME_COMPAT_EPOCH` while an older-epoch TUI is open, the
+new binary is still installed and migrations are deferred until older TUIs
+restart; during that window ordinary CLI commands exit with code `75`
+(`EX_TEMPFAIL`) and tell you to run **Restart brain** or `brain killall`, while
+`--help`, `--version`, `brain server status`, and `brain killall` stay usable.
+Downgrades still require all running Brain TUIs and servers to stop and refuse
+while deferred migrations are unsettled. The installer accepts `--name <command>` to select the binary
 filename (default `brain`) and `BIN_DIR` to select its directory (default
 `$HOME/.local/bin`). Version detection and migrations use that exact named
 binary; repeating the invocation replaces it in place. Help exits before tool

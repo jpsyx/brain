@@ -89,12 +89,15 @@ fn refresh_companion(
     }
 }
 
+enum UpdateProbe {
+    Unchanged,
+    Changed(Option<crate::tui::update_notice::AvailableUpdate>),
+}
+
 /// Adopt/rotate shared-server and runner companion logs and re-arm the
 /// 6-hour retention sweep. Runs off in-memory throttles only (no `App`
 /// fields), so the 50ms tick stays cheap and silent.
-fn tick_log_companions(
-    workspace_paths: &crate::workspace::WorkspacePaths,
-) -> Option<Option<crate::tui::update_notice::AvailableUpdate>> {
+fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) -> UpdateProbe {
     let now = Instant::now();
     let mut state = companion_state()
         .lock()
@@ -103,7 +106,7 @@ fn tick_log_companions(
         .last_check
         .is_some_and(|last| now.duration_since(last) < COMPANION_CHECK_INTERVAL)
     {
-        return None;
+        return UpdateProbe::Unchanged;
     }
     state.last_check = Some(now);
     let server_paths = crate::server::lifecycle::ServerPaths::default();
@@ -121,10 +124,10 @@ fn tick_log_companions(
         crate::tui::update_notice::probe_available_update_at(&home, env!("CARGO_PKG_VERSION"))
     });
     let update_changed = if state.available_update == update {
-        None
+        UpdateProbe::Unchanged
     } else {
         state.available_update.clone_from(&update);
-        Some(update)
+        UpdateProbe::Changed(update)
     };
     let cleanup_interval = Duration::from_secs(crate::logging::retention::CLEANUP_INTERVAL_SECS);
     if state
@@ -171,7 +174,7 @@ pub(super) const fn recurring_stages() -> [RecurringStage; 6] {
 }
 
 pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
-    if let Some(update) = tick_log_companions(app.context.workspace().paths()) {
+    if let UpdateProbe::Changed(update) = tick_log_companions(app.context.workspace().paths()) {
         app.status.set_available_update(update);
     }
     app.tick_share();

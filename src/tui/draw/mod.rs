@@ -57,7 +57,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         area
     };
 
-    let area = if let Some(update) = app.status.available_update() {
+    let area = app.status.available_update().map_or(area, |update| {
         let [content, notice] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let color = if update.migration_pending {
@@ -73,9 +73,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             notice,
         );
         content
-    } else {
-        area
-    };
+    });
 
     // The permanent brain panel takes half the width on its configured side,
     // including while Main's controller is unavailable.

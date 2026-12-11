@@ -304,7 +304,7 @@ Shared across the app; a captive modal consumes all input.
   (**Enable/Disable receiver**, **Disable/Enable daily triage alert**),
   **Sync brain now**, **Show sync status**, **Review sync conflicts**,
   **Protect file from sync**, **Stop protecting file**, **Show
-  keyboard shortcuts**, and
+  keyboard shortcuts**, **Restart brain**, and
   **Quit brain** are all listed no matter which view is showing. The set never
   changes with app state — only each row's wording does:
   - A command whose target is already highlighted names it: *Mark T123 as
@@ -393,9 +393,10 @@ in the input modal with an error. During sharing, the modal displays progress;
 Esc cancels the child process. The result shows the URL and exact expiry and
 copies the link to the clipboard; Enter retries copying and Esc closes it.
 
-All normal quit routes, including contextual Esc/Ctrl+C and the Quit brain
-palette command, wait while accepted task changes are saving. Read-only deletion
-previews alone do not prevent exit.
+All normal quit and restart routes, including contextual Esc/Ctrl+C, the
+**Quit brain** palette command, and the palette-only **Restart brain** command
+(no direct key), wait while accepted task changes are saving. Read-only deletion
+previews alone do not prevent exit or restart.
 
 ### Native removal modal
 

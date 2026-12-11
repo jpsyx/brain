@@ -93,10 +93,11 @@ pub(super) fn run_current_prepared(
     Ok(())
 }
 
-/// Settle deferred breaking migrations once all incompatible live TUIs and
-/// servers have exited. Returns `Ok(guard)` with shared `startup.lock` ready
-/// for ordinary dispatch, or `Err(PendingMigrationBlockedError)` if
-/// incompatible processes are still running.
+/// Settle deferred breaking migrations once incompatible live processes exit.
+///
+/// Returns `Ok(guard)` with shared `startup.lock` ready for ordinary dispatch,
+/// or `Err(PendingMigrationBlockedError)` if incompatible TUIs or servers are
+/// still running.
 pub fn settle_pending_if_needed(guard: invocation::Guard) -> Result<invocation::Guard> {
     let home = home_dir()?;
     let settled = settle_pending_at(&home, guard, |from_version| {
@@ -457,7 +458,7 @@ mod settle_tests {
         .unwrap();
         let _old_tui = LiveGuard::register_at(
             home,
-            LiveRecord {
+            &LiveRecord {
                 schema_version: 1,
                 kind: LiveKind::Tui,
                 pid: std::process::id(),

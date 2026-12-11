@@ -118,6 +118,17 @@ pub fn read_pending_migration(home: &Path) -> Result<Option<PendingMigration>> {
     read_owned_json(home, &pending_migration_path(home))
 }
 
+/// Non-throwing probe for whether a deferred breaking migration marker is
+/// currently present under the active `HOME`.
+#[must_use]
+pub fn has_pending_migration() -> bool {
+    super::home_dir()
+        .ok()
+        .and_then(|home| read_pending_migration(&home).ok())
+        .flatten()
+        .is_some()
+}
+
 pub fn write_pending_migration(home: &Path, record: &PendingMigration) -> Result<()> {
     write_owned_json(home, &pending_migration_path(home), record)
 }

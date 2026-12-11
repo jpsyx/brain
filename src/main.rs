@@ -32,17 +32,38 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if brain::command::dispatch::is_pre_guard_escape_hatch(&cli) {
-        return match &cli.command {
-            Some(brain::cli::Cmd::Killall) => brain::command::server::killall(),
-            Some(brain::cli::Cmd::Server(args)) => brain::command::server::run_server(args),
-            _ => unreachable!("pre-guard escape hatch matched unexpected command"),
-        };
+    if matches!(&cli.command, Some(brain::cli::Cmd::Killall)) {
+        return brain::command::server::killall();
     }
 
-    let invocation = brain::startup_migration::invocation::Guard::ordinary()?;
+    let is_status_escape = brain::command::dispatch::is_pre_guard_escape_hatch(&cli);
+    if is_status_escape
+        && brain::command::dispatch::should_bypass_startup_for_status(
+            brain::startup_migration::pending::has_pending_migration(),
+            true,
+        )
+    {
+        return run_status_escape_hatch(&cli);
+    }
+
+    let invocation = match brain::startup_migration::invocation::Guard::ordinary() {
+        Ok(guard) => guard,
+        Err(_)
+            if is_status_escape
+                && brain::command::dispatch::should_bypass_startup_for_status(false, false) =>
+        {
+            return run_status_escape_hatch(&cli);
+        }
+        Err(error) => return Err(error),
+    };
     let invocation = match brain::startup_migration::settle_pending_if_needed(invocation) {
         Ok(guard) => guard,
+        Err(error)
+            if is_status_escape
+                && brain::startup_migration::pending::is_pending_migration_blocked(&error) =>
+        {
+            return run_status_escape_hatch(&cli);
+        }
         Err(error) => exit_with_error(&error, None, false),
     };
 
@@ -165,6 +186,13 @@ fn main() -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn run_status_escape_hatch(cli: &brain::cli::Cli) -> Result<()> {
+    match &cli.command {
+        Some(brain::cli::Cmd::Server(args)) => brain::command::server::run_server(args),
+        _ => unreachable!("status escape hatch matched unexpected command"),
+    }
 }
 
 /// Best-effort migration logging: an unwritable log directory must never

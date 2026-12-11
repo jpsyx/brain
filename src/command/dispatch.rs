@@ -23,11 +23,27 @@ pub enum DispatchOutcome {
 pub fn is_pre_guard_escape_hatch(cli: &Cli) -> bool {
     matches!(
         &cli.command,
-        Some(Cmd::Killall)
-            | Some(Cmd::Server(crate::cli::ServerArgs {
-                action: crate::cli::ServerAction::Status,
-            }))
+        Some(
+            Cmd::Killall
+                | Cmd::Server(crate::cli::ServerArgs {
+                    action: crate::cli::ServerAction::Status,
+                })
+        )
     )
+}
+
+/// Whether `brain server status` should bypass startup migrations and run
+/// read-only directly.
+///
+/// Bypasses when breaking migrations are pending or an active installer holds
+/// `startup.lock`. When neither condition holds, `server status` runs ordinary
+/// startup reconciliation so healthy machines stay self-healing.
+#[must_use]
+pub const fn should_bypass_startup_for_status(
+    has_pending_migration: bool,
+    guard_acquired: bool,
+) -> bool {
+    has_pending_migration || !guard_acquired
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -404,5 +420,13 @@ mod tests {
         assert!(!super::is_pre_guard_escape_hatch(&server_run));
         assert!(!super::is_pre_guard_escape_hatch(&ws_list));
         assert!(!super::is_pre_guard_escape_hatch(&bare));
+    }
+
+    #[test]
+    fn status_bypasses_startup_only_when_pending_or_install_locked() {
+        assert!(!super::should_bypass_startup_for_status(false, true));
+        assert!(super::should_bypass_startup_for_status(true, true));
+        assert!(super::should_bypass_startup_for_status(false, false));
+        assert!(super::should_bypass_startup_for_status(true, false));
     }
 }

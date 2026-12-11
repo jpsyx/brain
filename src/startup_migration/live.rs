@@ -84,7 +84,7 @@ impl LiveGuard {
     ) -> Result<Self> {
         Self::register_at(
             home,
-            LiveRecord {
+            &LiveRecord {
                 schema_version: RECORD_SCHEMA_VERSION,
                 kind: LiveKind::Tui,
                 pid: std::process::id(),
@@ -99,7 +99,7 @@ impl LiveGuard {
     pub fn register_server(home: &Path) -> Result<Self> {
         Self::register_at(
             home,
-            LiveRecord {
+            &LiveRecord {
                 schema_version: RECORD_SCHEMA_VERSION,
                 kind: LiveKind::Server,
                 pid: std::process::id(),
@@ -111,7 +111,7 @@ impl LiveGuard {
         )
     }
 
-    pub fn register_at(home: &Path, record: LiveRecord) -> Result<Self> {
+    pub fn register_at(home: &Path, record: &LiveRecord) -> Result<Self> {
         let dir = prepare_live_dir(home)?;
         let prefix = match record.kind {
             LiveKind::Tui => "tui",
@@ -128,7 +128,7 @@ impl LiveGuard {
             .with_context(|| format!("creating live record {}", path.display()))?;
         file.try_lock_exclusive()
             .with_context(|| format!("locking live record {}", path.display()))?;
-        let bytes = serde_json::to_vec(&record).context("serializing live process record")?;
+        let bytes = serde_json::to_vec(record).context("serializing live process record")?;
         file.write_all(&bytes)
             .with_context(|| format!("writing live record {}", path.display()))?;
         file.flush()
@@ -170,9 +170,11 @@ pub(crate) fn prepare_live_dir(home: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Scan kernel-flocked records in `~/.cache/brain/live/` (reaping unlocked crash
-/// remnants) plus conservative legacy `tui.lock` / `server/process.json`
-/// fallback for pre-`0.114.0` processes whose PID is not already represented.
+/// Scan kernel-flocked live records under `~/.cache/brain/live/`.
+///
+/// Reaps unlocked crash remnants and appends conservative legacy `tui.lock`
+/// and `server/process.json` fallback records for pre-`0.114.0` processes
+/// whose PID is not already represented.
 pub fn scan_live_instances(home: &Path) -> Result<Vec<LiveInstance>> {
     let mut found = Vec::new();
     let mut seen_pids = HashSet::new();

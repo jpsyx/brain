@@ -2182,3 +2182,31 @@ that apply waits, unrelated CSV edits survive, and changed target data or new
 dependencies reject the deletion without modifying files. A composed TUI test
 checks immediate hiding, retention across refresh, restoration of the synced
 row and the status-line cancellation message.
+
+### Live updates and compatibility-epoch guards
+
+- **Compatibility contract guard** (`startup_migration::compat`).
+  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` alongside
+  `CONTROL_PROTOCOL_VERSION`, `CURRENT_SCHEMA_VERSION`,
+  `REGISTRY_SCHEMA_VERSION`, `USERS_SCHEMA_VERSION`, `TASK_SCHEMA_VERSION`,
+  managed skill `compatibility_revision`, and sync-v2 `Profile::Current` schema
+  version so any breaking protocol or schema bump forces an explicit decision
+  about the compatibility epoch. Pure unit tests cover `install_direction`,
+  `instance_compatible_with`, and `decide_install_plan` across same-epoch,
+  breaking-epoch, chained-pending, and downgrade inputs.
+- **Live registry, metadata, and TUI update notice** (`startup_migration::{live,pending,live_updates,invocation,runner}`, `tui::update_notice`).
+  Unit tests exercise kernel-locked `LiveGuard` registration, crash reaping,
+  corrupt/legacy conservative epoch-`0` fallback, `stop_idle_background_server`,
+  atomic mode-`0600` `installed-version.json` / `pending.json` IO, earliest
+  `from_version` preservation on chained deferrals, bounded exclusive waits on
+  `startup.lock`, dual-lock downgrade enforcement, deferred settlement, pure
+  escape-hatch classification (`killall` and `server status`), and pure TUI
+  update detection/formatting and dynamic **Restart brain** palette labels.
+- **End-to-end live-update integration suite** (`tests/live_updates.rs`).
+  Real-process tests run the compiled `brain` binary against isolated `HOME`
+  and `BIN_DIR` fixtures to verify same-epoch `__refresh-workspace-skills`
+  replacement while live TUI and server guards are held, exit code `75` plus
+  escape-hatch bypasses and automatic settlement on pending breaking
+  migrations, chained pending deferral preserving the earliest `from_version`,
+  downgrade refusal under active live guards or pending migrations, and full
+  cleanup during the `0.114.0 -> 0.113.4` reverse migration.
