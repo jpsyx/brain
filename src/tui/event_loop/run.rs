@@ -89,6 +89,7 @@ pub(crate) fn update_application(app: &mut App, event: &Event) -> bool {
     update_application_exit(app, event).is_some()
 }
 
+/// Processes one terminal event and returns `Some(TuiExit)` when the shell should leave.
 pub(crate) fn update_application_exit(app: &mut App, event: &Event) -> Option<TuiExit> {
     let k = match classify_application_event(event) {
         ApplicationEvent::Ignore => return None,

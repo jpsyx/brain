@@ -10,18 +10,21 @@ use super::version::Version;
 /// workspace/user registry schemas, or managed skill package format.
 pub const RUNTIME_COMPAT_EPOCH: u32 = 1;
 
+/// Whether an install operation moves forward/in-place or reverts to an older version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InstallDirection {
     FreshOrUpgrade,
     Downgrade,
 }
 
+/// Minimal view of a live Brain process needed to evaluate install compatibility.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompatSubject {
     pub(crate) label: String,
     pub(crate) compat_epoch: u32,
 }
 
+/// Action the installer takes after checking direction, live processes, and pending state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InstallPlan {
     /// Run migrations, refresh workspace skills, and publish binary now.
@@ -47,11 +50,13 @@ pub(super) fn install_direction(
     }
 }
 
+/// Returns whether a running process at `instance_epoch` can coexist with `target_epoch`.
 #[must_use]
 pub(crate) const fn instance_compatible_with(instance_epoch: u32, target_epoch: u32) -> bool {
     target_epoch <= 1 || instance_epoch >= target_epoch
 }
 
+/// Decides whether an install applies immediately, defers breaking migrations, or refuses a downgrade.
 #[must_use]
 pub(crate) fn decide_install_plan(
     direction: InstallDirection,
@@ -69,12 +74,12 @@ pub(crate) fn decide_install_plan(
                 };
             }
             if !live_subjects.is_empty() {
-                let names: Vec<&str> = live_subjects.iter().map(|s| s.label.as_str()).collect();
+                let names: Vec<&str> = live_subjects
+                    .iter()
+                    .map(|subject| subject.label.as_str())
+                    .collect();
                 return InstallPlan::RefuseDowngrade {
-                    reason: format!(
-                        "Close Brain TUIs before downgrading ({})",
-                        names.join(", ")
-                    ),
+                    reason: format!("Close Brain TUIs before downgrading ({})", names.join(", ")),
                 };
             }
             InstallPlan::ApplyNow
@@ -110,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_compat_epoch_contract_guard() {
+    fn runtime_compat_epoch_matches_pinned_subsystem_contract_versions() {
         assert_eq!(
             crate::server::control::CONTROL_PROTOCOL_VERSION,
             2,
@@ -151,27 +156,27 @@ mod tests {
 
     #[test]
     fn direction_distinguishes_fresh_upgrade_reinstall_and_downgrade() {
-        let v0 = Version::new(0, 101, 0);
-        let v1 = Version::new(0, 114, 0);
-        let v2 = Version::new(0, 114, 1);
+        let older_version = Version::new(0, 101, 0);
+        let current_version = Version::new(0, 114, 0);
+        let newer_version = Version::new(0, 114, 1);
         assert_eq!(
-            install_direction(None, v1, v1),
+            install_direction(None, current_version, current_version),
             InstallDirection::FreshOrUpgrade
         );
         assert_eq!(
-            install_direction(Some(v1), v1, v1),
+            install_direction(Some(current_version), current_version, current_version),
             InstallDirection::FreshOrUpgrade
         );
         assert_eq!(
-            install_direction(Some(v1), v2, v2),
+            install_direction(Some(current_version), newer_version, newer_version),
             InstallDirection::FreshOrUpgrade
         );
         assert_eq!(
-            install_direction(Some(v2), v2, v1),
+            install_direction(Some(newer_version), newer_version, current_version),
             InstallDirection::Downgrade
         );
         assert_eq!(
-            install_direction(None, v1, v0),
+            install_direction(None, current_version, older_version),
             InstallDirection::Downgrade
         );
     }

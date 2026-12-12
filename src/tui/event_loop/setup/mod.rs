@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use crate::tui::{TuiExit, TuiLaunch};
 
+/// Starts the TUI runtime, drives its event loop, and restores the terminal before returning.
 pub(crate) fn run_tui(launch: TuiLaunch) -> Result<TuiExit> {
     let mut runtime = crate::tui::runtime::TuiRuntime::start(launch)?;
     let run_result = runtime.run();

@@ -6,12 +6,14 @@ use crate::startup_migration::pending::{
     InstalledVersion, PendingMigration, read_installed_version, read_pending_migration,
 };
 
+/// Live update detected on disk relative to the running TUI binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AvailableUpdate {
     pub(crate) installed_version: String,
     pub(crate) migration_pending: bool,
 }
 
+/// Purely compares `running_version` against on-disk installed and pending metadata.
 #[must_use]
 pub(crate) fn detect_available_update(
     running_version: &str,
@@ -35,6 +37,7 @@ pub(crate) fn detect_available_update(
     None
 }
 
+/// Formats the one-line bottom notice strip shown when a newer binary is installed.
 #[must_use]
 pub(crate) fn format_update_strip(update: &AvailableUpdate) -> String {
     if update.migration_pending {
@@ -50,6 +53,7 @@ pub(crate) fn format_update_strip(update: &AvailableUpdate) -> String {
     }
 }
 
+/// Formats the command-palette row label for `RestartBrain` given any detected update.
 #[must_use]
 pub(crate) fn format_restart_palette_label(update: Option<&AvailableUpdate>) -> String {
     match update {
@@ -62,6 +66,7 @@ pub(crate) fn format_restart_palette_label(update: Option<&AvailableUpdate>) -> 
     }
 }
 
+/// Probes `home` for installed-version and pending-migration metadata without throwing.
 #[must_use]
 pub(crate) fn probe_available_update_at(
     home: &Path,
@@ -135,27 +140,27 @@ mod tests {
 
     #[test]
     fn format_strip_and_palette_label_distinguish_compatible_vs_pending() {
-        let compat = AvailableUpdate {
+        let compatible_update = AvailableUpdate {
             installed_version: "0.114.1".to_owned(),
             migration_pending: false,
         };
-        let breaking = AvailableUpdate {
+        let breaking_update = AvailableUpdate {
             installed_version: "0.115.0".to_owned(),
             migration_pending: true,
         };
 
-        assert!(format_update_strip(&compat).contains("Update ready: v0.114.1"));
-        assert!(format_update_strip(&compat).contains("Restart brain"));
-        assert!(format_update_strip(&breaking).contains("Restart required for v0.115.0"));
-        assert!(format_update_strip(&breaking).contains("migrations pending"));
+        assert!(format_update_strip(&compatible_update).contains("Update ready: v0.114.1"));
+        assert!(format_update_strip(&compatible_update).contains("Restart brain"));
+        assert!(format_update_strip(&breaking_update).contains("Restart required for v0.115.0"));
+        assert!(format_update_strip(&breaking_update).contains("migrations pending"));
 
         assert_eq!(format_restart_palette_label(None), "Restart brain");
         assert_eq!(
-            format_restart_palette_label(Some(&compat)),
+            format_restart_palette_label(Some(&compatible_update)),
             "Restart brain (update to v0.114.1)"
         );
         assert_eq!(
-            format_restart_palette_label(Some(&breaking)),
+            format_restart_palette_label(Some(&breaking_update)),
             "Restart brain (apply pending v0.115.0 migrations)"
         );
     }

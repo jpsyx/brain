@@ -11,8 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Filename for the short-lived startup coordination lock under `~/.cache/brain/`.
 pub(crate) const STARTUP_LOCK_NAME: &str = "startup.lock";
+/// Filename for the legacy invocation lock still acquired exclusively during downgrades.
 pub(crate) const LEGACY_INVOCATIONS_LOCK_NAME: &str = "invocations.lock";
+/// Default wait budget for an installer or settler acquiring `startup.lock` exclusively.
 pub(crate) const DEFAULT_EXCLUSIVE_WAIT: Duration = Duration::from_secs(5);
 
 /// Shared ownership held across startup migrations, bootstrap, and short CLI
@@ -231,7 +234,8 @@ mod tests {
     #[test]
     fn exclusive_downgrade_requires_both_startup_and_legacy_invocation_locks() {
         let root = tempfile::tempdir().unwrap();
-        let legacy = Guard::acquire_named(root.path(), LEGACY_INVOCATIONS_LOCK_NAME, false).unwrap();
+        let legacy =
+            Guard::acquire_named(root.path(), LEGACY_INVOCATIONS_LOCK_NAME, false).unwrap();
         let blocked = Guard::exclusive_downgrade_at(root.path());
         assert!(blocked.is_err());
         drop(legacy);

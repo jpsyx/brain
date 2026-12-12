@@ -7,6 +7,7 @@ mod modal_route;
 mod run;
 mod setup;
 
+/// Whether the TUI session ended normally or asked the binary to re-exec in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TuiExit {
     Quit,

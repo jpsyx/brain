@@ -273,11 +273,13 @@ impl StatusState {
         self.last_seen_apply_generation = Some(generation);
     }
 
+    /// Returns the live update detected on disk, if newer than the running binary.
     #[must_use]
     pub(crate) const fn available_update(&self) -> Option<&AvailableUpdate> {
         self.available_update.as_ref()
     }
 
+    /// Updates the detected live-update notice shown in the footer strip and command palette.
     pub(crate) fn set_available_update(&mut self, update: Option<AvailableUpdate>) {
         self.available_update = update;
     }

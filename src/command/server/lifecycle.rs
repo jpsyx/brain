@@ -6,6 +6,7 @@ pub fn run_server(args: &crate::cli::ServerArgs) -> Result<()> {
     run_server_with_guard(args, None)
 }
 
+/// Dispatches `brain server` subcommands, handing off `startup_guard` to long-running server processes.
 pub fn run_server_with_guard(
     args: &crate::cli::ServerArgs,
     startup_guard: Option<crate::startup_migration::invocation::Guard>,

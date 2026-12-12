@@ -36,35 +36,9 @@ fn main() -> Result<()> {
         return brain::command::server::killall();
     }
 
-    let is_status_escape = brain::command::dispatch::is_pre_guard_escape_hatch(&cli);
-    if is_status_escape
-        && brain::command::dispatch::should_bypass_startup_for_status(
-            brain::startup_migration::pending::has_pending_migration(),
-            true,
-        )
-    {
-        return run_status_escape_hatch(&cli);
-    }
-
-    let invocation = match brain::startup_migration::invocation::Guard::ordinary() {
-        Ok(guard) => guard,
-        Err(_)
-            if is_status_escape
-                && brain::command::dispatch::should_bypass_startup_for_status(false, false) =>
-        {
-            return run_status_escape_hatch(&cli);
-        }
-        Err(error) => return Err(error),
-    };
-    let invocation = match brain::startup_migration::settle_pending_if_needed(invocation) {
-        Ok(guard) => guard,
-        Err(error)
-            if is_status_escape
-                && brain::startup_migration::pending::is_pending_migration_blocked(&error) =>
-        {
-            return run_status_escape_hatch(&cli);
-        }
-        Err(error) => exit_with_error(&error, None, false),
+    let invocation = match acquire_startup_invocation(&cli)? {
+        StartupGate::RunStatusEscapeHatch => return run_status_escape_hatch(&cli),
+        StartupGate::Proceed(guard) => guard,
     };
 
     if brain::env::repair::is_requested(&cli) {
@@ -188,6 +162,43 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+enum StartupGate {
+    RunStatusEscapeHatch,
+    Proceed(brain::startup_migration::invocation::Guard),
+}
+
+fn acquire_startup_invocation(cli: &brain::cli::Cli) -> Result<StartupGate> {
+    let is_status_escape = brain::command::dispatch::is_pre_guard_escape_hatch(cli);
+    if is_status_escape
+        && brain::command::dispatch::should_bypass_startup_for_status(
+            brain::startup_migration::pending::has_pending_migration(),
+            true,
+        )
+    {
+        return Ok(StartupGate::RunStatusEscapeHatch);
+    }
+    let invocation = match brain::startup_migration::invocation::Guard::ordinary() {
+        Ok(guard) => guard,
+        Err(_)
+            if is_status_escape
+                && brain::command::dispatch::should_bypass_startup_for_status(false, false) =>
+        {
+            return Ok(StartupGate::RunStatusEscapeHatch);
+        }
+        Err(error) => return Err(error),
+    };
+    match brain::startup_migration::settle_pending_if_needed(invocation) {
+        Ok(guard) => Ok(StartupGate::Proceed(guard)),
+        Err(error)
+            if is_status_escape
+                && brain::startup_migration::pending::is_pending_migration_blocked(&error) =>
+        {
+            Ok(StartupGate::RunStatusEscapeHatch)
+        }
+        Err(error) => exit_with_error(&error, None, false),
+    }
+}
+
 fn run_status_escape_hatch(cli: &brain::cli::Cli) -> Result<()> {
     match &cli.command {
         Some(brain::cli::Cmd::Server(args)) => brain::command::server::run_server(args),
@@ -271,14 +282,14 @@ fn validate_selected_agent(selected_agent: Option<brain::agent::AgentKind>) {
 fn exec_restart() -> Result<()> {
     use std::os::unix::process::CommandExt as _;
 
-    let executable = resolve_restart_executable();
+    let executable = restart_executable_path();
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let error = std::process::Command::new(&executable).args(&args).exec();
     Err(anyhow::Error::new(error))
-        .map_err(|err| err.context(format!("restarting Brain from {}", executable.display())))
+        .map_err(|error| error.context(format!("restarting Brain from {}", executable.display())))
 }
 
-fn resolve_restart_executable() -> std::path::PathBuf {
+fn restart_executable_path() -> std::path::PathBuf {
     if let Ok(current) = std::env::current_exe()
         && current.is_file()
     {
@@ -290,9 +301,10 @@ fn resolve_restart_executable() -> std::path::PathBuf {
             return installed;
         }
     }
-    std::env::args_os()
-        .next()
-        .map_or_else(|| std::path::PathBuf::from("brain"), std::path::PathBuf::from)
+    std::env::args_os().next().map_or_else(
+        || std::path::PathBuf::from("brain"),
+        std::path::PathBuf::from,
+    )
 }
 
 fn exit_with_error(

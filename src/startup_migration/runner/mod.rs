@@ -1,8 +1,10 @@
 //! Step execution for automatic machine migrations: current, installer,
 //! and explicit runs, with the version stamp they maintain.
 
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+mod settle;
+mod state;
+
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
@@ -11,6 +13,10 @@ use super::{
     BRAIN_SKILLS_VERSION, MIGRATIONS, PRE_MIGRATION_VERSION, TASK_DELETION_SKILLS_VERSION,
     invocation, receive, setup, sync_engine, task_deletion_skills,
 };
+
+pub use settle::settle_pending_if_needed;
+pub(crate) use state::home_dir;
+pub(super) use state::{read_state, state_path, write_state};
 
 /// Reconcile every migration owned by this binary before ordinary dispatch.
 pub fn run_current() -> Result<()> {
@@ -93,108 +99,6 @@ pub(super) fn run_current_prepared(
     Ok(())
 }
 
-/// Settle deferred breaking migrations once incompatible live processes exit.
-///
-/// Returns `Ok(guard)` with shared `startup.lock` ready for ordinary dispatch,
-/// or `Err(PendingMigrationBlockedError)` if incompatible TUIs or servers are
-/// still running.
-pub fn settle_pending_if_needed(guard: invocation::Guard) -> Result<invocation::Guard> {
-    let home = home_dir()?;
-    let settled = settle_pending_at(&home, guard, |from_version| {
-        run_explicit(from_version, env!("CARGO_PKG_VERSION"))
-    })?;
-    Ok(settled)
-}
-
-fn settle_pending_at(
-    home: &Path,
-    guard: invocation::Guard,
-    apply_migrations: impl FnOnce(&str) -> Result<()>,
-) -> Result<invocation::Guard> {
-    if super::pending::read_pending_migration(home)?.is_none() {
-        return Ok(guard);
-    }
-    drop(guard);
-    let exclusive =
-        invocation::Guard::exclusive_startup_at(home, invocation::DEFAULT_EXCLUSIVE_WAIT)?;
-    let Some(pending) = super::pending::read_pending_migration(home)? else {
-        drop(exclusive);
-        return invocation::Guard::acquire_shared_at(home);
-    };
-    let _ = sync_engine::stop_runners(home);
-    wait_for_exiting_old_server(
-        home,
-        pending.required_epoch,
-        std::time::Duration::from_secs(3),
-    )?;
-    let live = super::live::scan_live_instances(home)?;
-    let blocking: Vec<String> = live
-        .iter()
-        .filter(|instance| {
-            !super::compat::instance_compatible_with(instance.compat_epoch, pending.required_epoch)
-        })
-        .map(super::live::LiveInstance::label)
-        .collect();
-    if !blocking.is_empty() {
-        return Err(anyhow::Error::new(
-            super::pending::PendingMigrationBlockedError {
-                to_version: pending.to_version,
-                blocking_labels: blocking,
-            },
-        ));
-    }
-    let current = env!("CARGO_PKG_VERSION");
-    eprintln!(
-        "{}",
-        crate::theme::Theme::active().info(&format!(
-            "Applying deferred Brain migrations ({} -> {current})…",
-            pending.from_version
-        ))
-    );
-    apply_migrations(&pending.from_version)?;
-    super::pending::remove_pending_migration(home)?;
-    drop(exclusive);
-    invocation::Guard::acquire_shared_at(home)
-}
-
-fn wait_for_exiting_old_server(
-    home: &Path,
-    required_epoch: u32,
-    timeout: std::time::Duration,
-) -> Result<()> {
-    let started = std::time::Instant::now();
-    let deadline = started + timeout;
-    let mut tried_stop = false;
-    loop {
-        let live = super::live::scan_live_instances(home)?;
-        let incompatible: Vec<_> = live
-            .iter()
-            .filter(|instance| {
-                !super::compat::instance_compatible_with(instance.compat_epoch, required_epoch)
-            })
-            .collect();
-        if incompatible.is_empty()
-            || incompatible
-                .iter()
-                .any(|instance| instance.kind == super::live::LiveKind::Tui)
-        {
-            return Ok(());
-        }
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Ok(());
-        }
-        if !tried_stop && started.elapsed() >= std::time::Duration::from_millis(500) {
-            tried_stop = true;
-            let _ = super::live::stop_idle_background_server(
-                home,
-                deadline.saturating_duration_since(now),
-            )?;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
 /// Validate the modern installer's downgrade handoff before any migration IO.
 pub fn run_installer(args: &crate::cli::InternalMigrationArgs) -> Result<()> {
     let from = Version::parse(&args.from_version)?;
@@ -269,6 +173,7 @@ pub(super) fn run(home: &Path, from: Version, to: Version, reconcile: bool) -> R
     }
     Ok(())
 }
+
 /// Run one migration step, logging its version, direction, duration, and
 /// outcome.
 pub(super) fn run_step(
@@ -366,147 +271,4 @@ pub(super) fn runs_on_upgrade(introduced: Version, from: Version, to: Version) -
 
 pub(super) fn runs_on_downgrade(introduced: Version, from: Version, to: Version) -> bool {
     introduced <= from && introduced > to
-}
-
-pub(crate) fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
-}
-
-pub(super) fn state_path() -> PathBuf {
-    crate::paths::machine_config_dir().join("migrations/version")
-}
-
-pub(super) fn read_state(path: &Path) -> Result<Option<Version>> {
-    match std::fs::read_to_string(path) {
-        Ok(value) => Version::parse(value.trim()).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => {
-            Err(error).with_context(|| format!("read migration state {}", path.display()))
-        }
-    }
-}
-
-pub(super) fn write_state(path: &Path, version: Version) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create migration state directory {}", parent.display()))?;
-    let temporary = parent.join(format!(".version.tmp-{}", uuid::Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temporary)
-        .with_context(|| format!("create migration state {}", temporary.display()))?;
-    let result = (|| {
-        writeln!(file, "{version}")
-            .with_context(|| format!("write migration state {}", temporary.display()))?;
-        file.sync_all()
-            .with_context(|| format!("sync migration state {}", temporary.display()))?;
-        drop(file);
-        std::fs::rename(&temporary, path).with_context(|| {
-            format!(
-                "replace migration state {} from {}",
-                path.display(),
-                temporary.display()
-            )
-        })?;
-        Ok(())
-    })();
-    if result.is_err()
-        && let Err(error) = std::fs::remove_file(&temporary)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        crate::logging::log(format!(
-            "startup migration: removing the temporary version stamp {} failed: {error}",
-            temporary.display()
-        ));
-    }
-    result
-}
-
-#[cfg(test)]
-mod settle_tests {
-    use super::*;
-    use crate::startup_migration::live::{LiveGuard, LiveKind, LiveRecord};
-    use crate::startup_migration::pending::{
-        build_pending_record, is_pending_migration_blocked, read_pending_migration,
-        write_pending_migration,
-    };
-
-    #[test]
-    fn settle_pending_blocks_when_incompatible_tui_is_alive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        write_pending_migration(
-            home,
-            &build_pending_record(
-                None,
-                "0.114.0",
-                "0.115.0",
-                1,
-                2,
-                &"a".repeat(64),
-                "2026-12-09T00:00:00Z",
-            ),
-        )
-        .unwrap();
-        let _old_tui = LiveGuard::register_at(
-            home,
-            &LiveRecord {
-                schema_version: 1,
-                kind: LiveKind::Tui,
-                pid: std::process::id(),
-                version: "0.114.0".to_owned(),
-                compat_epoch: 1,
-                workspace_id: None,
-                workspace_name: Some("brain".to_owned()),
-            },
-        )
-        .unwrap();
-        let shared = invocation::Guard::shared_for_test(home).unwrap();
-        let mut applied = false;
-        let err = settle_pending_at(home, shared, |_| {
-            applied = true;
-            Ok(())
-        })
-        .err()
-        .expect("should block while incompatible TUI is alive");
-        assert!(!applied);
-        assert!(is_pending_migration_blocked(&err), "{err:#}");
-        assert!(read_pending_migration(home).unwrap().is_some());
-    }
-
-    #[test]
-    fn settle_pending_applies_and_removes_marker_once_quiescent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        write_pending_migration(
-            home,
-            &build_pending_record(
-                None,
-                "0.114.0",
-                "0.115.0",
-                1,
-                2,
-                &"a".repeat(64),
-                "2026-12-09T00:00:00Z",
-            ),
-        )
-        .unwrap();
-        let shared = invocation::Guard::shared_for_test(home).unwrap();
-        let mut applied_from = None;
-        let _settled_guard = settle_pending_at(home, shared, |from| {
-            applied_from = Some(from.to_owned());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(applied_from.as_deref(), Some("0.114.0"));
-        assert_eq!(read_pending_migration(home).unwrap(), None);
-    }
 }

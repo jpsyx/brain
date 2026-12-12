@@ -1,5 +1,9 @@
 //! Top-level command routing glue.
 
+mod escape_hatch;
+#[cfg(test)]
+mod tests;
+
 use anyhow::Result;
 use clap::Parser;
 
@@ -10,41 +14,9 @@ use crate::workspace::{
     invocation_for,
 };
 
-/// What the top-level binary should do after command dispatch returns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DispatchOutcome {
-    Completed,
-    RestartTui,
-}
-
-/// Commands that remain available even while breaking migrations are pending on
-/// older running Brain TUIs (decision D1).
-#[must_use]
-pub fn is_pre_guard_escape_hatch(cli: &Cli) -> bool {
-    matches!(
-        &cli.command,
-        Some(
-            Cmd::Killall
-                | Cmd::Server(crate::cli::ServerArgs {
-                    action: crate::cli::ServerAction::Status,
-                })
-        )
-    )
-}
-
-/// Whether `brain server status` should bypass startup migrations and run
-/// read-only directly.
-///
-/// Bypasses when breaking migrations are pending or an active installer holds
-/// `startup.lock`. When neither condition holds, `server status` runs ordinary
-/// startup reconciliation so healthy machines stay self-healing.
-#[must_use]
-pub const fn should_bypass_startup_for_status(
-    has_pending_migration: bool,
-    guard_acquired: bool,
-) -> bool {
-    has_pending_migration || !guard_acquired
-}
+pub use escape_hatch::{
+    DispatchOutcome, is_pre_guard_escape_hatch, should_bypass_startup_for_status,
+};
 
 #[derive(Debug, Clone, Copy)]
 enum DispatchCapability<'a> {
@@ -80,6 +52,7 @@ fn capability_for(
     }
 }
 
+/// Dispatches a parsed CLI invocation without handing off a startup lock guard.
 pub fn run(
     cli: Cli,
     agent_kind: crate::session::AgentKind,
@@ -88,6 +61,9 @@ pub fn run(
     run_with_guard(cli, agent_kind, bootstrap, None).map(|_| ())
 }
 
+/// Dispatches a parsed CLI invocation, threading `startup_guard` to long-lived
+/// TUI and shared-server entry points so they release `startup.lock` only after
+/// publishing their kernel-flocked live record.
 pub fn run_with_guard(
     mut cli: Cli,
     agent_kind: crate::session::AgentKind,
@@ -104,7 +80,11 @@ pub fn run_with_guard(
         crate::logging::log("dispatch workspace");
         match capability {
             DispatchCapability::Registry(store) => {
-                super::workspace::run_registry_only(args, cli.workspace_selector.as_deref(), store)?;
+                super::workspace::run_registry_only(
+                    args,
+                    cli.workspace_selector.as_deref(),
+                    store,
+                )?;
             }
             DispatchCapability::Ready(context) => {
                 super::workspace::run_ready(args, context, cli.workspace_selector.is_some())?;
@@ -337,96 +317,4 @@ fn ready_context(capability: DispatchCapability<'_>) -> Result<&CommandContext> 
         anyhow::bail!("internal command dispatch expected a ready workspace");
     };
     Ok(context)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-
-    use super::capability_for;
-    use crate::workspace::{
-        BootstrapContext, CommandContext, Invocation, RegistryStore, WorkspaceContext, WorkspaceId,
-        WorkspaceName,
-    };
-
-    #[test]
-    fn dispatch_rejects_bootstrap_capabilities_for_the_wrong_policy() {
-        let store = RegistryStore::from_path(std::path::PathBuf::from("/tmp/registry.json"));
-        let ready = BootstrapContext::Ready(CommandContext::for_test(
-            Arc::new(
-                WorkspaceContext::new(
-                    Path::new("/home/tester"),
-                    WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap(),
-                    WorkspaceName::parse("brain").unwrap(),
-                    Path::new("/brains/brain"),
-                    "tester",
-                    Path::new("/"),
-                )
-                .unwrap(),
-            ),
-            RegistryStore::from_path(PathBuf::from("/tmp/ready.json")),
-            "tester",
-        ));
-
-        let ordinary_error =
-            capability_for(Invocation::Config, &BootstrapContext::RegistryOnly(store)).unwrap_err();
-        let registry_error =
-            capability_for(Invocation::WorkspaceCreate, &BootstrapContext::None).unwrap_err();
-        let ready_for_registry_error =
-            capability_for(Invocation::WorkspaceCreate, &ready).unwrap_err();
-        let none_error = capability_for(
-            Invocation::Help,
-            &BootstrapContext::RegistryOnly(RegistryStore::from_path(PathBuf::from(
-                "/tmp/help.json",
-            ))),
-        )
-        .unwrap_err();
-
-        assert!(ordinary_error.to_string().contains("ready workspace"));
-        assert!(registry_error.to_string().contains("workspace registry"));
-        assert!(
-            ready_for_registry_error
-                .to_string()
-                .contains("workspace registry")
-        );
-        assert!(none_error.to_string().contains("no workspace capability"));
-    }
-
-    #[test]
-    fn killall_and_server_status_bypass_pending_migration_gate() {
-        use clap::Parser as _;
-        let killall = crate::cli::Cli::try_parse_from(["brain", "killall"]).unwrap();
-        let status = crate::cli::Cli::try_parse_from(["brain", "server", "status"]).unwrap();
-        assert!(super::is_pre_guard_escape_hatch(&killall));
-        assert!(super::is_pre_guard_escape_hatch(&status));
-    }
-
-    #[test]
-    fn server_run_and_ordinary_commands_do_not_bypass_gate() {
-        use clap::Parser as _;
-        let server_run = crate::cli::Cli::try_parse_from([
-            "brain",
-            "server",
-            "run",
-            "--generation",
-            "57b162df-983a-45c3-ac7e-bad94eb27a99",
-            "--port",
-            "8787",
-        ])
-        .unwrap();
-        let ws_list = crate::cli::Cli::try_parse_from(["brain", "workspace", "list"]).unwrap();
-        let bare = crate::cli::Cli::try_parse_from(["brain"]).unwrap();
-        assert!(!super::is_pre_guard_escape_hatch(&server_run));
-        assert!(!super::is_pre_guard_escape_hatch(&ws_list));
-        assert!(!super::is_pre_guard_escape_hatch(&bare));
-    }
-
-    #[test]
-    fn status_bypasses_startup_only_when_pending_or_install_locked() {
-        assert!(!super::should_bypass_startup_for_status(false, true));
-        assert!(super::should_bypass_startup_for_status(true, true));
-        assert!(super::should_bypass_startup_for_status(false, false));
-        assert!(super::should_bypass_startup_for_status(true, false));
-    }
 }

@@ -34,21 +34,20 @@ fn remove_file_if_present(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::startup_migration::pending::{
-        InstalledVersion, METADATA_SCHEMA_VERSION, build_pending_record,
-        installed_version_path, pending_migration_path, write_installed_version,
-        write_pending_migration,
+        InstalledVersion, METADATA_SCHEMA_VERSION, build_pending_record, installed_version_path,
+        pending_migration_path, write_installed_version, write_pending_migration,
     };
 
     #[test]
     fn up_creates_live_dir_and_down_cleans_all_live_update_artifacts() {
-        let tmp = tempfile::tempdir().unwrap();
-        up(tmp.path()).unwrap();
-        assert!(super::super::live::live_dir(tmp.path()).is_dir());
+        let temp_home = tempfile::tempdir().unwrap();
+        up(temp_home.path()).unwrap();
+        assert!(super::super::live::live_dir(temp_home.path()).is_dir());
 
-        let startup_lock = tmp.path().join(".cache/brain/startup.lock");
+        let startup_lock = temp_home.path().join(".cache/brain/startup.lock");
         fs::write(&startup_lock, b"").unwrap();
         write_installed_version(
-            tmp.path(),
+            temp_home.path(),
             &InstalledVersion {
                 schema_version: METADATA_SCHEMA_VERSION,
                 version: "0.114.0".to_owned(),
@@ -58,7 +57,7 @@ mod tests {
         )
         .unwrap();
         write_pending_migration(
-            tmp.path(),
+            temp_home.path(),
             &build_pending_record(
                 None,
                 "0.114.0",
@@ -71,10 +70,10 @@ mod tests {
         )
         .unwrap();
 
-        down(tmp.path()).unwrap();
-        assert!(!super::super::live::live_dir(tmp.path()).exists());
+        down(temp_home.path()).unwrap();
+        assert!(!super::super::live::live_dir(temp_home.path()).exists());
         assert!(!startup_lock.exists());
-        assert!(!installed_version_path(tmp.path()).exists());
-        assert!(!pending_migration_path(tmp.path()).exists());
+        assert!(!installed_version_path(temp_home.path()).exists());
+        assert!(!pending_migration_path(temp_home.path()).exists());
     }
 }

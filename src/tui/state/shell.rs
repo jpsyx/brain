@@ -121,6 +121,7 @@ impl ShellState {
         requested
     }
 
+    /// Records a request to exit cleanly and re-exec Brain onto the installed binary.
     pub(crate) const fn request_restart(&mut self) {
         self.restart_requested = true;
     }

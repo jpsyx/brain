@@ -2202,7 +2202,7 @@ row and the status-line cancellation message.
   `startup.lock`, dual-lock downgrade enforcement, deferred settlement, pure
   escape-hatch classification (`killall` and `server status`), and pure TUI
   update detection/formatting and dynamic **Restart brain** palette labels.
-- **End-to-end live-update integration suite** (`tests/live_updates.rs`).
+- **End-to-end live-update integration suite** (`tests/live_updates/`).
   Real-process tests run the compiled `brain` binary against isolated `HOME`
   and `BIN_DIR` fixtures to verify same-epoch `__refresh-workspace-skills`
   replacement while live TUI and server guards are held, exit code `75` plus

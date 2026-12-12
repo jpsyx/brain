@@ -75,6 +75,7 @@ pub fn run(generation: lifecycle::ServerGeneration, port: u16) -> Result<()> {
     lifecycle::run_process(&lifecycle::ServerPaths::default(), generation, port, false)
 }
 
+/// Runs the shared server process for lease-backed TUI clients, releasing `startup_guard` after live registration.
 pub fn run_with_guard(
     generation: lifecycle::ServerGeneration,
     port: u16,
@@ -93,6 +94,7 @@ pub fn run_background(generation: lifecycle::ServerGeneration, port: u16) -> Res
     lifecycle::run_process(&lifecycle::ServerPaths::default(), generation, port, true)
 }
 
+/// Runs the shared server in background mode, releasing `startup_guard` after live registration.
 pub fn run_background_with_guard(
     generation: lifecycle::ServerGeneration,
     port: u16,

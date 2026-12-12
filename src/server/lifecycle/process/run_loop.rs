@@ -42,18 +42,7 @@ pub fn run_process_with_guard(
 ) -> Result<()> {
     let election = ElectionGuard::adopt(paths, generation)?;
     let runtime_home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
-    let _live = if runtime_home.as_os_str().is_empty() {
-        None
-    } else {
-        match crate::startup_migration::live::LiveGuard::register_server(&runtime_home) {
-            Ok(guard) => Some(guard),
-            Err(error) if startup_guard.is_some() => return Err(error),
-            Err(error) => {
-                crate::logging::log(format!("shared-server live guard skipped: {error:#}"));
-                None
-            }
-        }
-    };
+    let _live = register_server_live_guard(&runtime_home, startup_guard.is_some())?;
     drop(startup_guard);
     let _owner = ProcessOwner {
         paths: paths.clone(),
@@ -188,6 +177,23 @@ impl Drop for ProcessOwner {
         ) && super::super::validate_election_token(&self.paths, self.generation).is_ok()
         {
             let _ = super::super::state::remove_unpublished(&self.paths);
+        }
+    }
+}
+
+fn register_server_live_guard(
+    runtime_home: &std::path::Path,
+    require_registration: bool,
+) -> Result<Option<crate::startup_migration::live::LiveGuard>> {
+    if runtime_home.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    match crate::startup_migration::live::LiveGuard::register_server(runtime_home) {
+        Ok(guard) => Ok(Some(guard)),
+        Err(error) if require_registration => Err(error),
+        Err(error) => {
+            crate::logging::log(format!("shared-server live guard skipped: {error:#}"));
+            Ok(None)
         }
     }
 }

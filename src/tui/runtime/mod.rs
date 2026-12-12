@@ -37,6 +37,7 @@ impl TuiRuntime {
         RuntimeBuilder::new(launch).start()
     }
 
+    /// Runs the TUI event loop until the user quits or requests an in-place restart.
     pub(crate) fn run(&mut self) -> Result<TuiExit> {
         crate::tui::event_loop::event_loop(self)
     }

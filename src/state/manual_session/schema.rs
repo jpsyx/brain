@@ -1,6 +1,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
+/// Current SQLite schema version for `state.db`.
 pub(crate) const VERSION: i32 = 14;
 
 pub(in crate::state) const TABLE: &str = "manual_sessions";

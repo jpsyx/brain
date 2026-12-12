@@ -200,15 +200,22 @@ mod tests {
 
     #[test]
     fn every_migration_epoch_is_within_runtime_compat_epoch() {
-        for migration in &MIGRATIONS {
-            assert!(
-                migration.compat_epoch <= compat::RUNTIME_COMPAT_EPOCH,
-                "migration {} declares compat_epoch {} above RUNTIME_COMPAT_EPOCH {}",
-                migration.introduced,
-                migration.compat_epoch,
-                compat::RUNTIME_COMPAT_EPOCH
-            );
-        }
+        let invalid: Vec<_> = MIGRATIONS
+            .iter()
+            .filter(|migration| migration.compat_epoch > compat::RUNTIME_COMPAT_EPOCH)
+            .map(|migration| {
+                format!(
+                    "{} (epoch {})",
+                    migration.introduced, migration.compat_epoch
+                )
+            })
+            .collect();
+        assert!(
+            invalid.is_empty(),
+            "migrations exceed RUNTIME_COMPAT_EPOCH {}: {}",
+            compat::RUNTIME_COMPAT_EPOCH,
+            invalid.join(", ")
+        );
     }
 
     #[test]

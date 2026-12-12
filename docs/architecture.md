@@ -512,7 +512,7 @@ Read-only status probes and `Cmd::Logs` create no run log file; with
 `logging::set_stdout_enabled`. Short-lived `Cli` runs finish with a capped,
 throttled retention check (24-hour interval, at most 50 deletions) so cleanup
 stays sub-5ms and never blocks exit. It links the library modules instead of declaring a duplicate module
-tree. `command/dispatch.rs` owns the exhaustive `Cmd` routing, while focused
+tree. `command/dispatch/` owns the exhaustive `Cmd` routing and pre-guard escape hatches, while focused
 `command/{configuration,tasks,sync,server,workspace,users,reindex}` modules own the
 existing handlers. `command/server/` further separates receiver setup, HTTP
 server lifecycle, habits dispatch, and machine-wide process cleanup. Receiver command ownership is reflected
@@ -538,7 +538,7 @@ submodule.
 ### `startup_migration/`
 
 `startup_migration/mod.rs` owns a small ordered table of version boundaries,
-and `startup_migration/runner.rs` owns step execution and the version stamp.
+and `startup_migration/runner/` owns step execution, deferred settlement, and the version stamp.
 `workspace/setup.rs` owns the four explicit preparatory routes: Repair,
 Create, Attach and Migrate. The first three reuse registry-only preflight and
 transactions; Migrate reuses migration-only bootstrap and the complete rollout

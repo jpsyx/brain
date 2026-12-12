@@ -94,6 +94,18 @@ enum UpdateProbe {
     Changed(Option<crate::tui::update_notice::AvailableUpdate>),
 }
 
+fn probe_update_if_changed(state: &mut CompanionState) -> UpdateProbe {
+    let update = crate::startup_migration::home_dir().ok().and_then(|home| {
+        crate::tui::update_notice::probe_available_update_at(&home, env!("CARGO_PKG_VERSION"))
+    });
+    if state.available_update == update {
+        UpdateProbe::Unchanged
+    } else {
+        state.available_update.clone_from(&update);
+        UpdateProbe::Changed(update)
+    }
+}
+
 /// Adopt/rotate shared-server and runner companion logs and re-arm the
 /// 6-hour retention sweep. Runs off in-memory throttles only (no `App`
 /// fields), so the 50ms tick stays cheap and silent.
@@ -120,15 +132,7 @@ fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) -> Up
         &crate::logging::index::runner_active_log_path(workspace_paths),
         &mut state.runner,
     );
-    let update = crate::startup_migration::home_dir().ok().and_then(|home| {
-        crate::tui::update_notice::probe_available_update_at(&home, env!("CARGO_PKG_VERSION"))
-    });
-    let update_changed = if state.available_update == update {
-        UpdateProbe::Unchanged
-    } else {
-        state.available_update.clone_from(&update);
-        UpdateProbe::Changed(update)
-    };
+    let update_changed = probe_update_if_changed(&mut state);
     let cleanup_interval = Duration::from_secs(crate::logging::retention::CLEANUP_INTERVAL_SECS);
     if state
         .last_cleanup_attempt

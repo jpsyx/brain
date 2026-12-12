@@ -13,8 +13,10 @@ use uuid::Uuid;
 /// Exit code returned when ordinary CLI commands are blocked by unsettled
 /// breaking migrations waiting for older running Brain processes (`EX_TEMPFAIL`).
 pub const PENDING_MIGRATION_EXIT_CODE: i32 = 75;
+/// Schema version written into `installed-version.json` and `pending.json`.
 pub const METADATA_SCHEMA_VERSION: u32 = 1;
 
+/// On-disk record of the Brain binary currently published in the install target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledVersion {
@@ -24,6 +26,7 @@ pub struct InstalledVersion {
     pub binary_sha256: String,
 }
 
+/// On-disk marker recording breaking migrations deferred until incompatible processes exit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingMigration {
@@ -36,6 +39,7 @@ pub struct PendingMigration {
     pub created_at: String,
 }
 
+/// Typed error raised when ordinary commands cannot settle pending breaking migrations yet.
 #[derive(Debug, Clone)]
 pub struct PendingMigrationBlockedError {
     pub to_version: String,
@@ -55,18 +59,23 @@ impl Display for PendingMigrationBlockedError {
 
 impl std::error::Error for PendingMigrationBlockedError {}
 
+/// Returns whether `error` is or wraps a [`PendingMigrationBlockedError`].
 #[must_use]
 pub fn is_pending_migration_blocked(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.downcast_ref::<PendingMigrationBlockedError>().is_some())
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<PendingMigrationBlockedError>()
+            .is_some()
+    })
 }
 
+/// Path to the installed-version metadata file under `home`.
 #[must_use]
 pub fn installed_version_path(home: &Path) -> PathBuf {
     home.join(".cache/brain/installed-version.json")
 }
 
+/// Path to the deferred breaking-migration marker file under `home`.
 #[must_use]
 pub fn pending_migration_path(home: &Path) -> PathBuf {
     home.join(".cache/brain/migrations/pending.json")
@@ -94,26 +103,29 @@ pub fn build_pending_record(
             target_sha256: target_sha256.to_owned(),
             created_at: now_rfc3339.to_owned(),
         },
-        |prev| PendingMigration {
+        |previous| PendingMigration {
             schema_version: METADATA_SCHEMA_VERSION,
-            from_version: prev.from_version.clone(),
+            from_version: previous.from_version.clone(),
             to_version: to_version.to_owned(),
-            from_epoch: prev.from_epoch,
-            required_epoch: prev.required_epoch.max(required_epoch),
+            from_epoch: previous.from_epoch,
+            required_epoch: previous.required_epoch.max(required_epoch),
             target_sha256: target_sha256.to_owned(),
-            created_at: prev.created_at.clone(),
+            created_at: previous.created_at.clone(),
         },
     )
 }
 
+/// Reads the published installed-version metadata under `home`, if present.
 pub fn read_installed_version(home: &Path) -> Result<Option<InstalledVersion>> {
     read_owned_json(home, &installed_version_path(home))
 }
 
+/// Atomically writes the published installed-version metadata under `home`.
 pub fn write_installed_version(home: &Path, record: &InstalledVersion) -> Result<()> {
     write_owned_json(home, &installed_version_path(home), record)
 }
 
+/// Reads the deferred breaking-migration marker under `home`, if present.
 pub fn read_pending_migration(home: &Path) -> Result<Option<PendingMigration>> {
     read_owned_json(home, &pending_migration_path(home))
 }
@@ -129,10 +141,12 @@ pub fn has_pending_migration() -> bool {
         .is_some()
 }
 
+/// Atomically writes the deferred breaking-migration marker under `home`.
 pub fn write_pending_migration(home: &Path, record: &PendingMigration) -> Result<()> {
     write_owned_json(home, &pending_migration_path(home), record)
 }
 
+/// Removes the deferred breaking-migration marker under `home` if it exists.
 pub fn remove_pending_migration(home: &Path) -> Result<()> {
     let path = pending_migration_path(home);
     match fs::remove_file(&path) {
@@ -143,13 +157,13 @@ pub fn remove_pending_migration(home: &Path) -> Result<()> {
 }
 
 fn read_owned_json<T: serde::de::DeserializeOwned>(home: &Path, path: &Path) -> Result<Option<T>> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
     };
     ensure!(
-        meta.is_file() && meta.uid() == fs::metadata(home)?.uid(),
+        metadata.is_file() && metadata.uid() == fs::metadata(home)?.uid(),
         "unsafe Brain metadata file {}",
         path.display()
     );
@@ -174,17 +188,17 @@ fn write_owned_json<T: Serialize>(home: &Path, path: &Path, value: &T) -> Result
         .open(&temp)
         .with_context(|| format!("creating {}", temp.display()))?;
     let bytes = serde_json::to_vec(value).context("serializing Brain metadata")?;
-    let write_res = (|| -> Result<()> {
+    let write_result = (|| -> Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, path)?;
         Ok(())
     })();
-    if write_res.is_err() {
+    if write_result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    write_res
+    write_result
 }
 
 #[cfg(test)]
@@ -193,8 +207,8 @@ mod tests {
 
     #[test]
     fn installed_version_round_trips_atomically_with_owner_only_permissions() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(read_installed_version(tmp.path()).unwrap(), None);
+        let temp_home = tempfile::tempdir().unwrap();
+        assert_eq!(read_installed_version(temp_home.path()).unwrap(), None);
 
         let record = InstalledVersion {
             schema_version: METADATA_SCHEMA_VERSION,
@@ -202,12 +216,12 @@ mod tests {
             compat_epoch: 1,
             binary_sha256: "a".repeat(64),
         };
-        write_installed_version(tmp.path(), &record).unwrap();
+        write_installed_version(temp_home.path(), &record).unwrap();
         assert_eq!(
-            read_installed_version(tmp.path()).unwrap().as_ref(),
+            read_installed_version(temp_home.path()).unwrap().as_ref(),
             Some(&record)
         );
-        let mode = fs::symlink_metadata(installed_version_path(tmp.path()))
+        let mode = fs::symlink_metadata(installed_version_path(temp_home.path()))
             .unwrap()
             .permissions()
             .mode()
@@ -242,24 +256,24 @@ mod tests {
         assert_eq!(second.target_sha256, "c".repeat(64));
         assert_eq!(second.created_at, "2026-12-09T10:00:00Z");
 
-        let tmp = tempfile::tempdir().unwrap();
-        write_pending_migration(tmp.path(), &second).unwrap();
+        let temp_home = tempfile::tempdir().unwrap();
+        write_pending_migration(temp_home.path(), &second).unwrap();
         assert_eq!(
-            read_pending_migration(tmp.path()).unwrap().as_ref(),
+            read_pending_migration(temp_home.path()).unwrap().as_ref(),
             Some(&second)
         );
-        remove_pending_migration(tmp.path()).unwrap();
-        assert_eq!(read_pending_migration(tmp.path()).unwrap(), None);
+        remove_pending_migration(temp_home.path()).unwrap();
+        assert_eq!(read_pending_migration(temp_home.path()).unwrap(), None);
     }
 
     #[test]
     fn pending_migration_blocked_error_is_typed_and_actionable() {
-        let err = anyhow::Error::new(PendingMigrationBlockedError {
+        let error = anyhow::Error::new(PendingMigrationBlockedError {
             to_version: "0.115.0".to_owned(),
             blocking_labels: vec!["TUI brain (pid 42)".to_owned()],
         });
-        assert!(is_pending_migration_blocked(&err));
-        let text = err.to_string();
+        assert!(is_pending_migration_blocked(&error));
+        let text = error.to_string();
         assert!(text.contains("0.115.0"), "{text}");
         assert!(text.contains("TUI brain (pid 42)"), "{text}");
         assert!(text.contains("Restart brain"), "{text}");
