@@ -14,13 +14,6 @@
       "source": "actionbook/rust-skills",
       "sourceType": "github"
     },
-    "diff-review": {
-      "commit": "b27e46b516669ae4b4ddcb6761a3e16c42596dae",
-      "computedHash": "da570f4e3ef68b62c5e869d71924726e302804ba6bc331332a93b978db6de3bd",
-      "skillPath": "agent-skills/public-skills/skills/diff-review/SKILL.md",
-      "source": "AvandarLabs/avandar",
-      "sourceType": "github"
-    },
     "domain-cli": {
       "commit": "5c40d3ad785193231b7d0dbfb8e1eb447e5edd94",
       "computedHash": "4fab5f15aca943d231bc76827e5525edb48bddca3a1583737e22bccbe9ad4613",
@@ -33,6 +26,13 @@
       "computedHash": "7519adaddbbaac21506a528898d9abc46fedf02b092c5d7700f8c6106d834772",
       "skillPath": "skills/repo-product-manager/SKILL.md",
       "source": "jpsyx/agent-skills",
+      "sourceType": "github"
+    },
+    "review-prep": {
+      "commit": "89dcebcd9ad4a2adb0cc09cda5900c24b758b47b",
+      "computedHash": "8e2f3880163bc8c4fb159cf51fe3a998e802346c788dfe52f29b80e232a6ebfd",
+      "skillPath": "agent-skills/public-skills/skills/review-prep/SKILL.md",
+      "source": "AvandarLabs/avandar",
       "sourceType": "github"
     },
     "rust-call-graph": {
