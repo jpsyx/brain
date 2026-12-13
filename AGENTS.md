@@ -203,8 +203,12 @@ Currently pinned (all directly relevant to this Rust, TDD-first repo):
 - **`test-driven-development`** (obra/superpowers) — the red/green loop this
   repo's "iron law" requires.
 - **`systematic-debugging`** (obra/superpowers) — for any bug/test-failure.
-- **`avandar-code-review`** and **`diff-review`** (AvandarLabs/avandar) for
-  branch review and walkthroughs when finishing a plan.
+- **`avandar-code-review`** and **`review-prep`** (AvandarLabs/avandar) for
+  branch review and walkthroughs when finishing a plan. Restore them with
+  `npx skills experimental_install`; never copy a skill into a worktree by hand.
+  `npx skills add` may also link a new skill into the product `skills/`
+  directory for some agents; delete that link, since `skills/` holds only the
+  product skills brain ships.
 
 Add more with `npx skills add <owner>/<repo>@<skill>` (project scope by default)
 and commit the updated `skills-lock.json`. Do **not** rely on globally-installed

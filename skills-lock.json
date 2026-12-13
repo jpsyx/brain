@@ -1,8 +1,8 @@
 {
   "skills": {
     "avandar-code-review": {
-      "commit": "b27e46b516669ae4b4ddcb6761a3e16c42596dae",
-      "computedHash": "833add98b467e313c51e2d21d7cfbdc5a127564de7f9edd407758503e7096492",
+      "commit": "50dae86cd4d004d8de965feae9231e4bac3a26fa",
+      "computedHash": "1ad18cc401e0d192a682033bd72d5f1e0d7766c01cd670f8e4b718d8b46e29d9",
       "skillPath": "agent-skills/public-skills/skills/avandar-code-review/SKILL.md",
       "source": "AvandarLabs/avandar",
       "sourceType": "github"
@@ -12,13 +12,6 @@
       "computedHash": "ba0a5f9bf6b89da76fee85bcc92d6dbd34c5e92098d0d8b6fd732ee198b09068",
       "skillPath": "skills/coding-guidelines/SKILL.md",
       "source": "actionbook/rust-skills",
-      "sourceType": "github"
-    },
-    "diff-review": {
-      "commit": "b27e46b516669ae4b4ddcb6761a3e16c42596dae",
-      "computedHash": "da570f4e3ef68b62c5e869d71924726e302804ba6bc331332a93b978db6de3bd",
-      "skillPath": "agent-skills/public-skills/skills/diff-review/SKILL.md",
-      "source": "AvandarLabs/avandar",
       "sourceType": "github"
     },
     "domain-cli": {
@@ -33,6 +26,13 @@
       "computedHash": "7519adaddbbaac21506a528898d9abc46fedf02b092c5d7700f8c6106d834772",
       "skillPath": "skills/repo-product-manager/SKILL.md",
       "source": "jpsyx/agent-skills",
+      "sourceType": "github"
+    },
+    "review-prep": {
+      "commit": "50dae86cd4d004d8de965feae9231e4bac3a26fa",
+      "computedHash": "91144a89328c40c55e9fc915d0b2eb0407c3769ec10304f47bde38dc773e80f9",
+      "skillPath": "agent-skills/public-skills/skills/review-prep/SKILL.md",
+      "source": "AvandarLabs/avandar",
       "sourceType": "github"
     },
     "rust-call-graph": {
@@ -99,14 +99,14 @@
       "sourceType": "github"
     },
     "systematic-debugging": {
-      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
-      "computedHash": "79ff0583175346e39431b0dc713b223edd1bd7a7ea2b6c8b78b2fb9a3fed6782",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "14693affd1af7c3c480d49856f25f3315dd19c418d9ec554da4890f533825153",
       "skillPath": "skills/systematic-debugging/SKILL.md",
       "source": "obra/superpowers",
       "sourceType": "github"
     },
     "test-driven-development": {
-      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "computedHash": "2782702b2cf69ace085ed30d067b6f8bfd2d777ad51770fc5bdae9cb5c1b5c04",
       "skillPath": "skills/test-driven-development/SKILL.md",
       "source": "obra/superpowers",
