@@ -32,7 +32,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let _invocation = brain::startup_migration::invocation::Guard::ordinary()?;
+    if matches!(&cli.command, Some(brain::cli::Cmd::Killall)) {
+        return brain::command::server::killall();
+    }
+
+    let invocation = match acquire_startup_invocation(&cli)? {
+        StartupGate::RunStatusEscapeHatch => return run_status_escape_hatch(&cli),
+        StartupGate::Proceed(guard) => guard,
+    };
 
     if brain::env::repair::is_requested(&cli) {
         validate_selected_agent(selected_agent);
@@ -126,8 +133,18 @@ fn main() -> Result<()> {
     }
 
     let agent_kind = brain::agent::resolved_frontend(selected_agent, &bootstrap);
-    if let Err(error) = brain::command::dispatch::run(cli, agent_kind, &bootstrap) {
-        exit_with_error(&error, log_guard, removal_json);
+    let outcome = match brain::command::dispatch::run_with_guard(
+        cli,
+        agent_kind,
+        &bootstrap,
+        Some(invocation),
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => exit_with_error(&error, log_guard, removal_json),
+    };
+    if outcome == brain::command::dispatch::DispatchOutcome::RestartTui {
+        drop(log_guard);
+        return exec_restart();
     }
     if role == brain::logging::ProcessRole::Cli && log_guard.is_some() {
         let protected: std::collections::HashSet<std::path::PathBuf> =
@@ -143,6 +160,50 @@ fn main() -> Result<()> {
         );
     }
     Ok(())
+}
+
+enum StartupGate {
+    RunStatusEscapeHatch,
+    Proceed(brain::startup_migration::invocation::Guard),
+}
+
+fn acquire_startup_invocation(cli: &brain::cli::Cli) -> Result<StartupGate> {
+    let is_status_escape = brain::command::dispatch::is_pre_guard_escape_hatch(cli);
+    if is_status_escape
+        && brain::command::dispatch::should_bypass_startup_for_status(
+            brain::startup_migration::pending::has_pending_migration(),
+            true,
+        )
+    {
+        return Ok(StartupGate::RunStatusEscapeHatch);
+    }
+    let invocation = match brain::startup_migration::invocation::Guard::ordinary() {
+        Ok(guard) => guard,
+        Err(_)
+            if is_status_escape
+                && brain::command::dispatch::should_bypass_startup_for_status(false, false) =>
+        {
+            return Ok(StartupGate::RunStatusEscapeHatch);
+        }
+        Err(error) => return Err(error),
+    };
+    match brain::startup_migration::settle_pending_if_needed(invocation) {
+        Ok(guard) => Ok(StartupGate::Proceed(guard)),
+        Err(error)
+            if is_status_escape
+                && brain::startup_migration::pending::is_pending_migration_blocked(&error) =>
+        {
+            Ok(StartupGate::RunStatusEscapeHatch)
+        }
+        Err(error) => exit_with_error(&error, None, false),
+    }
+}
+
+fn run_status_escape_hatch(cli: &brain::cli::Cli) -> Result<()> {
+    match &cli.command {
+        Some(brain::cli::Cmd::Server(args)) => brain::command::server::run_server(args),
+        _ => unreachable!("status escape hatch matched unexpected command"),
+    }
 }
 
 /// Best-effort migration logging: an unwritable log directory must never
@@ -218,12 +279,48 @@ fn validate_selected_agent(selected_agent: Option<brain::agent::AgentKind>) {
     }
 }
 
+fn exec_restart() -> Result<()> {
+    use std::os::unix::process::CommandExt as _;
+
+    let executable = restart_executable_path();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let error = std::process::Command::new(&executable).args(&args).exec();
+    Err(anyhow::Error::new(error))
+        .map_err(|error| error.context(format!("restarting Brain from {}", executable.display())))
+}
+
+fn restart_executable_path() -> std::path::PathBuf {
+    if let Ok(current) = std::env::current_exe()
+        && current.is_file()
+    {
+        return current;
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let installed = std::path::PathBuf::from(home).join(".local/bin/brain");
+        if installed.is_file() {
+            return installed;
+        }
+    }
+    std::env::args_os().next().map_or_else(
+        || std::path::PathBuf::from("brain"),
+        std::path::PathBuf::from,
+    )
+}
+
 fn exit_with_error(
     error: &anyhow::Error,
     log_guard: Option<brain::logging::Guard>,
     removal_json: bool,
 ) -> ! {
     brain::logging::log_error("fatal exit", error);
+    if brain::startup_migration::pending::is_pending_migration_blocked(error) {
+        eprintln!(
+            "{}",
+            brain::theme::Theme::active().error_line("🔴", &error.to_string())
+        );
+        drop(log_guard);
+        std::process::exit(brain::startup_migration::pending::PENDING_MIGRATION_EXIT_CODE);
+    }
     let code = error.downcast_ref::<brain::command::tasks::RenderedExit>().map_or_else(|| {
         if removal_json {
             println!("{}", serde_json::json!({

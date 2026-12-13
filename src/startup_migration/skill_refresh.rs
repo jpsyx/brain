@@ -1,4 +1,5 @@
 //! Installer-only target rendering, ownership preflight and publication.
+mod install_plan;
 mod package;
 mod recovery;
 mod replacement;
@@ -17,23 +18,70 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 use target::{Profile, Target};
 
+#[cfg(test)]
+pub(super) const fn current_profile_schema() -> u32 {
+    Profile::Current.schema()
+}
+
 /// Refresh every available registered workspace with the actual target's output.
 /// This route deliberately runs before ordinary startup or selected bootstrap.
 pub fn refresh_workspace_skills(args: &RefreshWorkspaceSkillsArgs) -> Result<()> {
-    // A sync runner holds the shared invocation lock like any Brain process.
-    super::sync_engine::stop_runners(&super::home_dir()?)?;
-    let installation = super::invocation::Guard::exclusive()?;
+    let home = super::home_dir()?;
+    // A sync runner holds the shared startup lock like any Brain process.
+    super::sync_engine::stop_runners(&home)?;
+    let direction = install_plan::install_direction_from_args(args)?;
+    let installation = install_plan::acquire_install_guard(direction)?;
+    let existing_pending = super::pending::read_pending_migration(&home)?;
+    let required_epoch = super::compat::RUNTIME_COMPAT_EPOCH;
+    let effective_required_epoch = existing_pending.as_ref().map_or(required_epoch, |pending| {
+        pending.required_epoch.max(required_epoch)
+    });
+    install_plan::stop_idle_server_if_needed(&home, direction, effective_required_epoch)?;
+    match install_plan::plan_install(&home, direction, required_epoch, existing_pending.as_ref())? {
+        super::compat::InstallPlan::RefuseDowngrade { reason } => anyhow::bail!("{reason}"),
+        super::compat::InstallPlan::DeferMigrationsAndPublish { blocking } => {
+            install_plan::defer_migrations_and_publish(
+                &home,
+                args,
+                existing_pending.as_ref(),
+                &blocking,
+                required_epoch,
+                effective_required_epoch,
+                installation,
+            )
+        }
+        super::compat::InstallPlan::ApplyNow => apply_install_now(
+            &home,
+            args,
+            existing_pending.as_ref(),
+            required_epoch,
+            installation,
+        ),
+    }
+}
+
+fn apply_install_now(
+    home: &Path,
+    args: &RefreshWorkspaceSkillsArgs,
+    existing_pending: Option<&super::pending::PendingMigration>,
+    required_epoch: u32,
+    installation: super::invocation::ExclusiveGuard,
+) -> Result<()> {
     let target = Target::validate(args)?;
     let replacement = replacement::Replacement::prepare(args, &target)?;
     if replacement.is_some() {
-        super::run_explicit(
-            args.from_version.as_deref().unwrap_or(&target.version),
-            &target.version,
-        )?;
+        let effective_from = existing_pending
+            .map(|pending| pending.from_version.as_str())
+            .or(args.from_version.as_deref())
+            .unwrap_or(&target.version);
+        super::run_explicit(effective_from, &target.version)?;
     }
     refresh_target(args, &target)?;
+    if args.phase == RefreshPhase::Apply {
+        super::pending::remove_pending_migration(home)?;
+    }
     if let Some(replacement) = replacement {
-        replacement.publish(&target, installation)?;
+        replacement.publish(home, &target, required_epoch, installation)?;
     }
     Ok(())
 }

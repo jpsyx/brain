@@ -120,6 +120,9 @@ impl Target {
         );
         Ok(target)
     }
+    pub(super) fn digest(&self) -> &str {
+        &self.digest
+    }
     pub(super) fn verify(&self) -> Result<()> {
         ensure!(
             digest(&self.path)? == self.digest,

@@ -70,6 +70,8 @@ pub(crate) struct PaletteContext {
     pub(crate) runnable_skill_sessions: Vec<(SkillSessionKey, String)>,
     /// Open manual and skill tabs captured with stable identities.
     pub(crate) user_sessions: Vec<SessionPaletteEntry>,
+    /// Live update detected on disk, used to tailor the Restart brain label.
+    pub(crate) available_update: Option<crate::tui::update_notice::AvailableUpdate>,
 }
 
 impl Default for PaletteContext {
@@ -89,6 +91,7 @@ impl Default for PaletteContext {
             },
             runnable_skill_sessions: Vec::new(),
             user_sessions: Vec::new(),
+            available_update: None,
         }
     }
 }

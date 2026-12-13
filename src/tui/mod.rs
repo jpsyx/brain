@@ -62,11 +62,12 @@ mod sync_conflicts;
 mod sync_engine;
 mod task_removal;
 mod tree_view;
+pub(crate) mod update_notice;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use event_loop::run_tui;
+pub(crate) use event_loop::{TuiExit, run_tui};
 pub(crate) use launch::TuiLaunch;
 
 use ratatui::style::Color;

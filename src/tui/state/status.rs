@@ -3,6 +3,7 @@ use std::time::Instant;
 use chrono::NaiveDate;
 
 use crate::tui::modal_state::FlashKind;
+use crate::tui::update_notice::AvailableUpdate;
 
 pub(crate) struct StatusStateInit {
     pub(crate) triage_day: NaiveDate,
@@ -26,6 +27,7 @@ pub(crate) struct StatusState {
     sync_status_next_poll: Instant,
     last_seen_downstream_id: Option<i64>,
     last_seen_apply_generation: Option<u64>,
+    available_update: Option<AvailableUpdate>,
 }
 
 struct TriageGate {
@@ -68,6 +70,7 @@ impl StatusState {
             sync_status_next_poll: init.sync_status_next_poll,
             last_seen_downstream_id: init.last_seen_downstream_id,
             last_seen_apply_generation: None,
+            available_update: None,
         }
     }
 
@@ -268,6 +271,17 @@ impl StatusState {
 
     pub(crate) const fn record_apply_generation(&mut self, generation: u64) {
         self.last_seen_apply_generation = Some(generation);
+    }
+
+    /// Returns the live update detected on disk, if newer than the running binary.
+    #[must_use]
+    pub(crate) const fn available_update(&self) -> Option<&AvailableUpdate> {
+        self.available_update.as_ref()
+    }
+
+    /// Updates the detected live-update notice shown in the footer strip and command palette.
+    pub(crate) fn set_available_update(&mut self, update: Option<AvailableUpdate>) {
+        self.available_update = update;
     }
 }
 

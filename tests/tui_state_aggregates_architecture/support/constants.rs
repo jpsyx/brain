@@ -111,6 +111,7 @@ pub(crate) const SHELL_FIELDS: &[&str] = &[
     "logs_view",
     "active_brain_tab",
     "quit_requested",
+    "restart_requested",
 ];
 
 pub(crate) const APP_COMPOSITION_FIELDS: &[(&str, &str)] = &[
@@ -207,4 +208,5 @@ pub(crate) const STATUS_FIELDS: &[&str] = &[
     "sync_status_next_poll",
     "last_seen_downstream_id",
     "last_seen_apply_generation",
+    "available_update",
 ];

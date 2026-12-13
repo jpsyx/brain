@@ -7,7 +7,7 @@ mod receiver;
 
 pub use habits::run_habits;
 pub use killall::killall;
-pub use lifecycle::run_server;
+pub use lifecycle::{run_server, run_server_with_guard};
 pub(crate) use receiver::apply_startup_receiver_flag;
 pub(crate) use receiver::read_receiver_status;
 pub(crate) use receiver::receiver_enabled;

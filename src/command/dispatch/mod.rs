@@ -1,5 +1,9 @@
 //! Top-level command routing glue.
 
+mod escape_hatch;
+#[cfg(test)]
+mod tests;
+
 use anyhow::Result;
 use clap::Parser;
 
@@ -8,6 +12,10 @@ use crate::tasks::cli::Cli as TasksCli;
 use crate::workspace::{
     BootstrapContext, BootstrapPolicy, CommandContext, Invocation, RegistryStore, bootstrap_policy,
     invocation_for,
+};
+
+pub use escape_hatch::{
+    DispatchOutcome, is_pre_guard_escape_hatch, should_bypass_startup_for_status,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -44,11 +52,24 @@ fn capability_for(
     }
 }
 
+/// Dispatches a parsed CLI invocation without handing off a startup lock guard.
 pub fn run(
-    mut cli: Cli,
+    cli: Cli,
     agent_kind: crate::session::AgentKind,
     bootstrap: &BootstrapContext,
 ) -> Result<()> {
+    run_with_guard(cli, agent_kind, bootstrap, None).map(|_| ())
+}
+
+/// Dispatches a parsed CLI invocation, threading `startup_guard` to long-lived
+/// TUI and shared-server entry points so they release `startup.lock` only after
+/// publishing their kernel-flocked live record.
+pub fn run_with_guard(
+    mut cli: Cli,
+    agent_kind: crate::session::AgentKind,
+    bootstrap: &BootstrapContext,
+    startup_guard: Option<crate::startup_migration::invocation::Guard>,
+) -> Result<DispatchOutcome> {
     anyhow::ensure!(
         !crate::skills::repair::is_requested(&cli),
         "all-workspace skills repair must use its invocation entry point"
@@ -57,71 +78,87 @@ pub fn run(
     let capability = capability_for(invocation_for(&cli), bootstrap)?;
     if let Some(Cmd::Workspace(args)) = &cli.command {
         crate::logging::log("dispatch workspace");
-        return match capability {
+        match capability {
             DispatchCapability::Registry(store) => {
-                super::workspace::run_registry_only(args, cli.workspace_selector.as_deref(), store)
+                super::workspace::run_registry_only(
+                    args,
+                    cli.workspace_selector.as_deref(),
+                    store,
+                )?;
             }
             DispatchCapability::Ready(context) => {
-                super::workspace::run_ready(args, context, cli.workspace_selector.is_some())
+                super::workspace::run_ready(args, context, cli.workspace_selector.is_some())?;
             }
             DispatchCapability::None => {
                 anyhow::bail!("internal workspace command dispatch expected a workspace capability")
             }
-        };
+        }
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::User(args)) = &cli.command {
         crate::logging::log("dispatch user");
-        return match capability {
+        match capability {
             DispatchCapability::Registry(store) => {
-                super::users::run(args, cli.workspace_selector.as_deref(), store)
+                super::users::run(args, cli.workspace_selector.as_deref(), store)?;
             }
             DispatchCapability::None | DispatchCapability::Ready(_) => {
                 anyhow::bail!("internal user command dispatch expected a workspace registry")
             }
-        };
+        }
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Server(args)) = &cli.command {
         crate::logging::log("dispatch server");
-        return super::server::run_server(args);
+        super::server::run_server_with_guard(args, startup_guard)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if matches!(&cli.command, Some(Cmd::Killall)) {
         crate::logging::log("dispatch killall");
-        return super::server::killall();
+        super::server::killall()?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Logs(args)) = &cli.command {
         if args.is_data_stdout_action() {
             crate::logging::set_stdout_enabled(false);
         }
         crate::logging::log("dispatch logs");
-        return super::logs::run(args, cli.workspace_selector.as_deref());
+        super::logs::run(args, cli.workspace_selector.as_deref())?;
+        return Ok(DispatchOutcome::Completed);
     }
     let context = ready_context(capability)?;
     if let Some(Cmd::Config(args)) = &cli.command {
         crate::logging::log("dispatch config");
-        return super::configuration::run_config(args, context);
+        super::configuration::run_config(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Env(args)) = &cli.command {
         crate::logging::log("dispatch env");
-        return super::configuration::run_env(args, context);
+        super::configuration::run_env(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Share(args)) = &cli.command {
-        return super::share::run(args, context);
+        super::share::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Sync(args)) = &cli.command {
         crate::logging::log("dispatch sync");
-        return super::sync::run(args, context);
+        super::sync::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Persona(args)) = &cli.command {
         crate::logging::log("dispatch persona");
-        return super::configuration::run_persona(args, context);
+        super::configuration::run_persona(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Skills(args)) = &cli.command {
         crate::logging::log("dispatch skills");
-        return super::configuration::run_skills(args, context);
+        super::configuration::run_skills(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Receiver(args)) = &cli.command {
         crate::logging::log("dispatch receiver");
-        return super::server::run_receiver(args, context, cli.workspace_selector.is_some());
+        super::server::run_receiver(args, context, cli.workspace_selector.is_some())?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Habits(args)) = &cli.command {
         match &args.action {
@@ -145,11 +182,13 @@ pub fn run(
                 crate::logging::log("dispatch habits complete-managed-triage");
             }
         }
-        return super::server::run_habits(args, context);
+        super::server::run_habits(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Backlog(args)) = &cli.command {
         crate::logging::log("dispatch backlog");
-        return super::backlog::run(args, context);
+        super::backlog::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Clean(args)) = &cli.command {
         crate::logging::log("dispatch clean");
@@ -158,44 +197,52 @@ pub fn run(
             "{}",
             crate::clean::render(&removals, args.dry_run, crate::theme::Theme::active())
         );
-        return Ok(());
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Project(args)) = &cli.command {
         crate::logging::log("dispatch project");
-        return super::project::run(args, context);
+        super::project::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Search(args)) = &cli.command {
         crate::logging::log("dispatch search");
-        return super::search::run(args, context);
+        super::search::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Stats(args)) = &cli.command {
         crate::logging::log("dispatch stats");
-        return super::stats::run(args, context);
+        super::stats::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Contacts(args)) = &cli.command {
         crate::logging::log("dispatch contacts");
-        return super::contacts::run(args, context);
+        super::contacts::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Triage(args)) = &cli.command {
         crate::logging::log("dispatch triage");
-        return super::triage::run(args, context);
+        super::triage::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
     if matches!(&cli.command, Some(Cmd::Check)) {
         crate::logging::log("dispatch check");
         let config = crate::sync::config::SyncConfig::load(context);
         if crate::sync::v2::engine_active(&config) {
-            return crate::sync::v2::command::check(&context.workspace, &config);
+            crate::sync::v2::command::check(&context.workspace, &config)?;
+        } else {
+            crate::sync::check::run(
+                context.workspace.paths(),
+                context.workspace.id(),
+                &config,
+                context.workspace.root(),
+            )?;
         }
-        return crate::sync::check::run(
-            context.workspace.paths(),
-            context.workspace.id(),
-            &config,
-            context.workspace.root(),
-        );
+        return Ok(DispatchOutcome::Completed);
     }
     if let Some(Cmd::Reindex(args)) = &cli.command {
         crate::logging::log("dispatch reindex");
-        return super::reindex::run(args, context);
+        super::reindex::run(args, context)?;
+        return Ok(DispatchOutcome::Completed);
     }
 
     if cli.with_receiver
@@ -218,6 +265,7 @@ pub fn run(
             context,
             agent_kind,
             skip_daily_triage_check,
+            startup_guard,
         ),
         Some(Cmd::Tasks(ref mut args)) => {
             crate::logging::log("dispatch tasks");
@@ -231,6 +279,7 @@ pub fn run(
                 context,
                 agent_kind,
                 skip_daily_triage_check,
+                startup_guard,
             )
         }
         Some(Cmd::Version) => unreachable!("version exits before bootstrap"),
@@ -280,59 +329,4 @@ fn ready_context(capability: DispatchCapability<'_>) -> Result<&CommandContext> 
         anyhow::bail!("internal command dispatch expected a ready workspace");
     };
     Ok(context)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-
-    use super::capability_for;
-    use crate::workspace::{
-        BootstrapContext, CommandContext, Invocation, RegistryStore, WorkspaceContext, WorkspaceId,
-        WorkspaceName,
-    };
-
-    #[test]
-    fn dispatch_rejects_bootstrap_capabilities_for_the_wrong_policy() {
-        let store = RegistryStore::from_path(std::path::PathBuf::from("/tmp/registry.json"));
-        let ready = BootstrapContext::Ready(CommandContext::for_test(
-            Arc::new(
-                WorkspaceContext::new(
-                    Path::new("/home/tester"),
-                    WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap(),
-                    WorkspaceName::parse("brain").unwrap(),
-                    Path::new("/brains/brain"),
-                    "tester",
-                    Path::new("/"),
-                )
-                .unwrap(),
-            ),
-            RegistryStore::from_path(PathBuf::from("/tmp/ready.json")),
-            "tester",
-        ));
-
-        let ordinary_error =
-            capability_for(Invocation::Config, &BootstrapContext::RegistryOnly(store)).unwrap_err();
-        let registry_error =
-            capability_for(Invocation::WorkspaceCreate, &BootstrapContext::None).unwrap_err();
-        let ready_for_registry_error =
-            capability_for(Invocation::WorkspaceCreate, &ready).unwrap_err();
-        let none_error = capability_for(
-            Invocation::Help,
-            &BootstrapContext::RegistryOnly(RegistryStore::from_path(PathBuf::from(
-                "/tmp/help.json",
-            ))),
-        )
-        .unwrap_err();
-
-        assert!(ordinary_error.to_string().contains("ready workspace"));
-        assert!(registry_error.to_string().contains("workspace registry"));
-        assert!(
-            ready_for_registry_error
-                .to_string()
-                .contains("workspace registry")
-        );
-        assert!(none_error.to_string().contains("no workspace capability"));
-    }
 }

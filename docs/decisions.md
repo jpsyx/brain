@@ -7495,3 +7495,50 @@ default, and lets Brain wire `logging::log` in `src/sync/v2/` so runner
 lifecycle, election, pass, transfer, daemon, and lease diagnostics land in
 the same run log as everything else. The daemon spawn path also rotates
 `rcd.log` past 10 MiB, which needs no logging framework either.
+
+## Compat-epoch live updates and deferred breaking migrations
+
+Brain binaries can now be upgraded while TUIs and the shared HTTP server keep
+running, instead of refusing every install whenever a Brain process is active.
+
+**Why compat epochs classify upgrades instead of version numbers alone.** Most
+Brain updates change UI, prompts, or commands while keeping the on-disk SQLite,
+registry, task, skill, sync-v2, and server control-protocol contracts
+compatible. A single monotonic `RUNTIME_COMPAT_EPOCH` (starting at `1`) paired
+with a compile/test contract guard (`runtime_compat_epoch_contract_guard` in
+`src/startup_migration/compat.rs`) pins every shared protocol and schema
+version constant. Routine same-epoch upgrades apply migrations and publish the
+binary immediately with zero interruption to open TUIs or servers; only a real
+incompatible change bumps the epoch.
+
+**Why short-lived `startup.lock` is separated from `invocations.lock` and paired
+with `~/.cache/brain/live/`.** Holding a single shared lock for the entire
+lifetime of a TUI or server made every update fail while Brain was open.
+Splitting the startup/migration critical section into `startup.lock` (acquired
+exclusively with a bounded 5-second wait during forward installs) and handing
+off to a kernel-locked `~/.cache/brain/live/<kind>-<pid>.lock` guard before
+dropping `startup.lock` guarantees zero overlap between an installer and a
+starting process while letting long-lived processes remain open. Kernel flocks
+also make crash detection exact and avoid PID-reuse hazards, with corrupt or
+legacy records conservatively treated as epoch `0`.
+
+**Why breaking-epoch upgrades defer migrations into `pending.json` with exit
+code `75`.** Killing active user TUIs mid-thought is unacceptable, and running
+a destructive schema migration underneath an old-epoch TUI would corrupt state.
+Deferring migrations in `~/.cache/brain/migrations/pending.json` (preserving
+the earliest unmigrated `from_version` across chained live upgrades) lets the
+new binary install cleanly while protecting live state. Until old-epoch TUIs
+restart, ordinary CLI invocations fail fast with `EX_TEMPFAIL` (`75`) and an
+actionable message, while `--help`, `--version`, `brain server status`, and
+`brain killall` stay outside the gate so users and scripts can always inspect
+or recover.
+
+**Why idle background servers auto-stop only when needed, and downgrades stay
+quiescent.** Leaving the shared server running on same-epoch updates keeps
+open `/habits` browser tabs alive with zero disruption. On a breaking upgrade
+or downgrade with no incompatible TUI open, the installer checks `live_leases`
+and cleanly stops an idle background-only server (`live_leases == 0`) so a
+forgotten background server never wedges updates. Downgrades keep full
+quiescence (checking both `startup.lock` and legacy `invocations.lock`, plus
+refusing unsettled `pending.json`) because reverse migrations are intentionally
+rare and destructive.

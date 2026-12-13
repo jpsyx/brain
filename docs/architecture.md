@@ -514,7 +514,7 @@ Read-only status probes and `Cmd::Logs` create no run log file; with
 `logging::set_stdout_enabled`. Short-lived `Cli` runs finish with a capped,
 throttled retention check (24-hour interval, at most 50 deletions) so cleanup
 stays sub-5ms and never blocks exit. It links the library modules instead of declaring a duplicate module
-tree. `command/dispatch.rs` owns the exhaustive `Cmd` routing, while focused
+tree. `command/dispatch/` owns the exhaustive `Cmd` routing and pre-guard escape hatches, while focused
 `command/{configuration,tasks,sync,server,workspace,users,reindex}` modules own the
 existing handlers. `command/server/` further separates receiver setup, HTTP
 server lifecycle, habits dispatch, and machine-wide process cleanup. Receiver command ownership is reflected
@@ -540,7 +540,7 @@ submodule.
 ### `startup_migration/`
 
 `startup_migration/mod.rs` owns a small ordered table of version boundaries,
-and `startup_migration/runner.rs` owns step execution and the version stamp.
+and `startup_migration/runner/` owns step execution, deferred settlement, and the version stamp.
 `workspace/setup.rs` owns the four explicit preparatory routes: Repair,
 Create, Attach and Migrate. The first three reuse registry-only preflight and
 transactions; Migrate reuses migration-only bootstrap and the complete rollout
@@ -681,9 +681,32 @@ the ones already returned. The store's exclude and the local `sync-v2` state
 stay.
 `run_installer` and the skills refresh route first stop the runner of every
 registered workspace that has a `sync-v2` state directory
-(`sync::v2::client::stop_all_at`), then take the exclusive invocation guard:
-a runner holds the shared invocation lock like any Brain process, so an
-install would otherwise be refused while one lives (C9).
+(`sync::v2::client::stop_all_at`), then acquire the installer fence:
+forward upgrades and fresh installs take an exclusive lock on the short-lived
+`~/.cache/brain/startup.lock` (bounded 5-second wait so brief CLI startups
+finish cleanly), while downgrades also require an exclusive lock on the legacy
+`~/.cache/brain/invocations.lock` and full process quiescence (`quiescence::check`).
+Long-lived TUIs and the shared HTTP server hold shared `startup.lock` only
+during startup and migration settlement; before entering steady state they
+register a kernel-locked record under `~/.cache/brain/live/` (`LiveGuard`,
+carrying PID, version, and `RUNTIME_COMPAT_EPOCH`) and drop `startup.lock`.
+`compat::decide_install_plan` compares the target binary's `RUNTIME_COMPAT_EPOCH`
+against every live record (with an explicit contract guard test pinning all
+shared protocol and schema versions). Same-epoch upgrades apply migrations,
+refresh workspace skills, publish the new binary, and atomically write
+`~/.cache/brain/installed-version.json` without disturbing running TUIs or
+servers. Breaking-epoch upgrades auto-stop an idle background-only server
+(`live_leases == 0`) if no incompatible TUI is open; if an incompatible TUI is
+open, they publish the binary and defer migrations in
+`~/.cache/brain/migrations/pending.json` (preserving the earliest unmigrated
+`from_version` across chained upgrades). Ordinary commands settle `pending.json`
+automatically once incompatible processes exit, or fail fast with exit code `75`
+(`EX_TEMPFAIL`) while `--help`, `--version`, `brain server status`, and
+`brain killall` stay available as pre-guard escape hatches. Running TUIs poll
+`installed-version.json` and `pending.json` on the existing 5-second tick via
+`tui/update_notice.rs`, render a 1-line bottom update strip, and let the
+**Restart brain** palette command return `TuiExit::Restart` so `main` drops
+runtime/log guards and `exec`s the installed binary in place.
 The version stamp lives at
 `$XDG_CONFIG_HOME/brain/migrations/version` (falling back to
 `~/.config/brain/migrations/version`). Help and version exit before this module.

@@ -96,6 +96,7 @@ const COMMANDS: &[Command] = &[
     Global(GlobalAction::ShowReceiverServerLogs),
     Global(GlobalAction::ToggleDailyTriageAlert),
     Global(GlobalAction::ShowShortcuts),
+    Global(GlobalAction::RestartBrain),
     Global(GlobalAction::Quit),
 ];
 

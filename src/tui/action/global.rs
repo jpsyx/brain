@@ -78,6 +78,8 @@ pub(crate) enum GlobalAction {
     CreateCaptureNote,
     /// Open the keyboard-shortcuts help modal (`Alt+S`).
     ShowShortcuts,
+    /// Cleanly shut down and re-exec Brain onto the installed binary.
+    RestartBrain,
     /// Leave the shell (`Ctrl+Q`).
     Quit,
 }
@@ -130,7 +132,8 @@ impl GlobalAction {
             | Self::ChooseAssigneeFilter
             | Self::SearchBucket(_)
             | Self::SearchEverything
-            | Self::CreateCaptureNote => None,
+            | Self::CreateCaptureNote
+            | Self::RestartBrain => None,
         }
     }
 }

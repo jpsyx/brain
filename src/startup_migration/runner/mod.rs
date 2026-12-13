@@ -1,9 +1,10 @@
 //! Step execution for automatic machine migrations: current, installer,
 //! and explicit runs, with the version stamp they maintain.
 
-use brain_sync::durable::SyncDurably as _;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+mod settle;
+mod state;
+
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
@@ -12,6 +13,10 @@ use super::{
     BRAIN_SKILLS_VERSION, MIGRATIONS, PRE_MIGRATION_VERSION, TASK_DELETION_SKILLS_VERSION,
     invocation, receive, setup, sync_engine, task_deletion_skills,
 };
+
+pub use settle::settle_pending_if_needed;
+pub(crate) use state::home_dir;
+pub(super) use state::{read_state, state_path, write_state};
 
 /// Reconcile every migration owned by this binary before ordinary dispatch.
 pub fn run_current() -> Result<()> {
@@ -111,12 +116,18 @@ pub fn run_installer(args: &crate::cli::InternalMigrationArgs) -> Result<()> {
     crate::logging::log(format!(
         "startup migration: installer handoff from {from} to {to}"
     ));
-    sync_engine::stop_runners(&home_dir()?).inspect_err(|error| {
+    let home = home_dir()?;
+    sync_engine::stop_runners(&home).inspect_err(|error| {
         crate::logging::log(format!(
             "startup migration: stopping the sync runners for the installer handoff failed: {error:#}"
         ));
     })?;
-    let _installation = invocation::Guard::exclusive().inspect_err(|error| {
+    let _installation = if from > to {
+        invocation::Guard::exclusive_downgrade()
+    } else {
+        invocation::Guard::exclusive_startup(invocation::DEFAULT_EXCLUSIVE_WAIT)
+    }
+    .inspect_err(|error| {
         crate::logging::log(format!(
             "startup migration: taking the invocation lock failed: {error:#}"
         ));
@@ -162,6 +173,7 @@ pub(super) fn run(home: &Path, from: Version, to: Version, reconcile: bool) -> R
     }
     Ok(())
 }
+
 /// Run one migration step, logging its version, direction, duration, and
 /// outcome.
 pub(super) fn run_step(
@@ -259,66 +271,4 @@ pub(super) fn runs_on_upgrade(introduced: Version, from: Version, to: Version) -
 
 pub(super) fn runs_on_downgrade(introduced: Version, from: Version, to: Version) -> bool {
     introduced <= from && introduced > to
-}
-
-pub(super) fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
-}
-
-pub(super) fn state_path() -> PathBuf {
-    crate::paths::machine_config_dir().join("migrations/version")
-}
-
-pub(super) fn read_state(path: &Path) -> Result<Option<Version>> {
-    match std::fs::read_to_string(path) {
-        Ok(value) => Version::parse(value.trim()).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => {
-            Err(error).with_context(|| format!("read migration state {}", path.display()))
-        }
-    }
-}
-
-pub(super) fn write_state(path: &Path, version: Version) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create migration state directory {}", parent.display()))?;
-    let temporary = parent.join(format!(".version.tmp-{}", uuid::Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temporary)
-        .with_context(|| format!("create migration state {}", temporary.display()))?;
-    let result = (|| {
-        writeln!(file, "{version}")
-            .with_context(|| format!("write migration state {}", temporary.display()))?;
-        file.sync_durably()
-            .with_context(|| format!("sync migration state {}", temporary.display()))?;
-        drop(file);
-        std::fs::rename(&temporary, path).with_context(|| {
-            format!(
-                "replace migration state {} from {}",
-                path.display(),
-                temporary.display()
-            )
-        })?;
-        Ok(())
-    })();
-    if result.is_err()
-        && let Err(error) = std::fs::remove_file(&temporary)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        crate::logging::log(format!(
-            "startup migration: removing the temporary version stamp {} failed: {error}",
-            temporary.display()
-        ));
-    }
-    result
 }

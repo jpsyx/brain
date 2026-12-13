@@ -11,12 +11,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Shared ownership remains alive until ordinary dispatch, including a TUI, exits.
+/// Filename for the short-lived startup coordination lock under `~/.cache/brain/`.
+pub(crate) const STARTUP_LOCK_NAME: &str = "startup.lock";
+/// Filename for the legacy invocation lock still acquired exclusively during downgrades.
+pub(crate) const LEGACY_INVOCATIONS_LOCK_NAME: &str = "invocations.lock";
+/// Default wait budget for an installer or settler acquiring `startup.lock` exclusively.
+pub(crate) const DEFAULT_EXCLUSIVE_WAIT: Duration = Duration::from_secs(5);
+
+/// Shared ownership held across startup migrations, bootstrap, and short CLI
+/// commands; long-lived TUIs and shared servers hand off to [`super::live::LiveGuard`].
 pub struct Guard {
     _file: File,
 }
 pub(super) struct ExclusiveGuard {
-    _guard: Guard,
+    _startup: Guard,
+    _legacy: Option<Guard>,
 }
 
 impl Guard {
@@ -32,26 +41,79 @@ impl Guard {
         Ok(guard)
     }
 
-    pub(super) fn exclusive() -> Result<ExclusiveGuard> {
-        let home = super::home_dir()?;
-        let guard = Self::acquire(&home, true)?;
-        quiescence::check(&home).context(
+    pub(super) fn exclusive_startup(wait: Duration) -> Result<ExclusiveGuard> {
+        Self::exclusive_startup_at(&super::home_dir()?, wait)
+    }
+
+    pub(super) fn exclusive_startup_at(home: &Path, wait: Duration) -> Result<ExclusiveGuard> {
+        let started = Instant::now();
+        let deadline = started + wait;
+        let mut narrated = false;
+        loop {
+            match Self::acquire_named(home, STARTUP_LOCK_NAME, true) {
+                Ok(startup) => {
+                    return Ok(ExclusiveGuard {
+                        _startup: startup,
+                        _legacy: None,
+                    });
+                }
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => {
+                    if !narrated && started.elapsed() >= Duration::from_millis(250) {
+                        narrated = true;
+                        eprintln!(
+                            "{}",
+                            crate::theme::Theme::active()
+                                .info("Waiting for active Brain commands to finish…")
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    pub(super) fn exclusive_downgrade() -> Result<ExclusiveGuard> {
+        Self::exclusive_downgrade_at(&super::home_dir()?)
+    }
+
+    fn exclusive_downgrade_at(home: &Path) -> Result<ExclusiveGuard> {
+        let startup = Self::acquire_named(home, STARTUP_LOCK_NAME, true)?;
+        let legacy = Self::acquire_named(home, LEGACY_INVOCATIONS_LOCK_NAME, true)?;
+        quiescence::check(home).context(
             "Close Brain TUIs and wait for active commands to finish, then retry installation",
         )?;
-        Ok(ExclusiveGuard { _guard: guard })
+        Ok(ExclusiveGuard {
+            _startup: startup,
+            _legacy: Some(legacy),
+        })
+    }
+
+    pub(super) fn acquire_shared_at(home: &Path) -> Result<Self> {
+        Self::acquire_named(home, STARTUP_LOCK_NAME, false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_for_test(home: &Path) -> Result<Self> {
+        Self::acquire_shared_at(home)
     }
 
     #[cfg(test)]
     pub(super) fn exclusive_for_test(home: &Path) -> Result<ExclusiveGuard> {
         Ok(ExclusiveGuard {
-            _guard: Self::acquire(home, true)?,
+            _startup: Self::acquire(home, true)?,
+            _legacy: None,
         })
     }
 
     fn acquire(home: &Path, exclusive: bool) -> Result<Self> {
+        Self::acquire_named(home, STARTUP_LOCK_NAME, exclusive)
+    }
+
+    fn acquire_named(home: &Path, name: &str, exclusive: bool) -> Result<Self> {
         let directory = home.join(".cache/brain");
         crate::skills::install_transaction::prepare_cache_directory(&directory)?;
-        let path = directory.join("invocations.lock");
+        let path = directory.join(name);
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -154,5 +216,31 @@ mod tests {
     fn unlinked_running_executable_refuses_ordinary_work() {
         let root = tempfile::tempdir().unwrap();
         assert!(verify_executable(&root.path().join("gone"), env!("CARGO_PKG_VERSION")).is_err());
+    }
+
+    #[test]
+    fn exclusive_startup_waits_for_brief_shared_holder_and_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Guard::acquire_named(root.path(), STARTUP_LOCK_NAME, false).unwrap();
+        let dropper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            drop(held);
+        });
+        let exclusive = Guard::exclusive_startup_at(root.path(), Duration::from_secs(2)).unwrap();
+        drop(exclusive);
+        dropper.join().unwrap();
+    }
+
+    #[test]
+    fn exclusive_downgrade_requires_both_startup_and_legacy_invocation_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy =
+            Guard::acquire_named(root.path(), LEGACY_INVOCATIONS_LOCK_NAME, false).unwrap();
+        let blocked = Guard::exclusive_downgrade_at(root.path());
+        assert!(blocked.is_err());
+        drop(legacy);
+
+        let acquired = Guard::exclusive_downgrade_at(root.path()).unwrap();
+        drop(acquired);
     }
 }

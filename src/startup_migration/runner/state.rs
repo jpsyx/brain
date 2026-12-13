@@ -1,0 +1,72 @@
+//! Home-directory lookup and atomic migration version-stamp persistence.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use brain_sync::durable::SyncDurably as _;
+
+use super::super::version::Version;
+
+/// Reads the current user's `HOME` directory path from the environment.
+pub(crate) fn home_dir() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
+}
+
+pub(in crate::startup_migration) fn state_path() -> PathBuf {
+    crate::paths::machine_config_dir().join("migrations/version")
+}
+
+pub(in crate::startup_migration) fn read_state(path: &Path) -> Result<Option<Version>> {
+    match std::fs::read_to_string(path) {
+        Ok(value) => Version::parse(value.trim()).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(error).with_context(|| format!("read migration state {}", path.display()))
+        }
+    }
+}
+
+pub(in crate::startup_migration) fn write_state(path: &Path, version: Version) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("create migration state directory {}", parent.display()))?;
+    let temporary = parent.join(format!(".version.tmp-{}", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temporary)
+        .with_context(|| format!("create migration state {}", temporary.display()))?;
+    let result = (|| {
+        writeln!(file, "{version}")
+            .with_context(|| format!("write migration state {}", temporary.display()))?;
+        file.sync_durably()
+            .with_context(|| format!("sync migration state {}", temporary.display()))?;
+        drop(file);
+        std::fs::rename(&temporary, path).with_context(|| {
+            format!(
+                "replace migration state {} from {}",
+                path.display(),
+                temporary.display()
+            )
+        })?;
+        Ok(())
+    })();
+    if result.is_err()
+        && let Err(error) = std::fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::log(format!(
+            "startup migration: removing the temporary version stamp {} failed: {error}",
+            temporary.display()
+        ));
+    }
+    result
+}

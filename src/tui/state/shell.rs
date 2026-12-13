@@ -25,6 +25,10 @@ pub(crate) struct ShellState {
     /// it after every keystroke, so a command leaves the shell through the same
     /// door as the `Ctrl+Q` chord.
     quit_requested: bool,
+    /// Set by the palette's "Restart brain" row. Checked after every keystroke
+    /// and waits for pending task mutations before shutting down and execing
+    /// the updated binary.
+    restart_requested: bool,
 }
 
 /// The brain-directory main view's effect enum, covering **both** sub-views
@@ -102,6 +106,7 @@ impl ShellState {
             logs_view: None,
             active_brain_tab: BrainTab::Main,
             quit_requested: false,
+            restart_requested: false,
         }
     }
 
@@ -113,6 +118,18 @@ impl ShellState {
     pub(crate) const fn take_quit_request(&mut self) -> bool {
         let requested = self.quit_requested;
         self.quit_requested = false;
+        requested
+    }
+
+    /// Records a request to exit cleanly and re-exec Brain onto the installed binary.
+    pub(crate) const fn request_restart(&mut self) {
+        self.restart_requested = true;
+    }
+
+    /// Whether a command asked to restart Brain in place, clearing the request.
+    pub(crate) const fn take_restart_request(&mut self) -> bool {
+        let requested = self.restart_requested;
+        self.restart_requested = false;
         requested
     }
 

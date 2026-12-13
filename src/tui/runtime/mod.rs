@@ -3,9 +3,10 @@
 use anyhow::Result;
 
 use crate::server::control::HeartbeatWorker;
+use crate::startup_migration::live::LiveGuard;
 use crate::tui::draw::draw;
 use crate::tui::singleton::Guard;
-use crate::tui::{App, TuiLaunch};
+use crate::tui::{App, TuiExit, TuiLaunch};
 
 mod active_logs;
 pub(super) mod builder;
@@ -25,6 +26,8 @@ pub(crate) struct TuiRuntime {
     server_lease: Option<HeartbeatWorker>,
     legacy: LegacyServices,
     lifecycle: RuntimeLifecycle,
+    // Declared before `singleton` so both release only after orderly shutdown.
+    _live: LiveGuard,
     // Declared last so Rust drops the singleton after every other field.
     singleton: Guard,
 }
@@ -34,7 +37,8 @@ impl TuiRuntime {
         RuntimeBuilder::new(launch).start()
     }
 
-    pub(crate) fn run(&mut self) -> Result<()> {
+    /// Runs the TUI event loop until the user quits or requests an in-place restart.
+    pub(crate) fn run(&mut self) -> Result<TuiExit> {
         crate::tui::event_loop::event_loop(self)
     }
 

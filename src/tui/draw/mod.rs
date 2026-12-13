@@ -11,7 +11,7 @@ pub(super) mod tasks_panel;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
 };
 
 use crate::main_view::MainView;
@@ -56,6 +56,8 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     } else {
         area
     };
+
+    let area = render_update_notice(f, area, app.status.available_update());
 
     // The permanent brain panel takes half the width on its configured side,
     // including while Main's controller is unavailable.
@@ -158,4 +160,28 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         Some(Overlay::SyncConflicts(review)) => crate::tui::sync_conflicts::draw(f, review, area),
         None => {}
     }
+}
+
+fn render_update_notice(
+    f: &mut Frame,
+    area: Rect,
+    update: Option<&crate::tui::update_notice::AvailableUpdate>,
+) -> Rect {
+    update.map_or(area, |update| {
+        let [content, notice] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+        let color = if update.migration_pending {
+            ratatui::style::Color::LightYellow
+        } else {
+            crate::render::TEXT_DIM
+        };
+        f.render_widget(
+            ratatui::widgets::Paragraph::new(crate::tui::update_notice::format_update_strip(
+                update,
+            ))
+            .style(ratatui::style::Style::default().fg(color)),
+            notice,
+        );
+        content
+    })
 }

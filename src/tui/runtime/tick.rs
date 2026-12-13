@@ -24,6 +24,7 @@ struct CompanionState {
     last_cleanup_attempt: Option<Instant>,
     server: Option<KnownCompanion>,
     runner: Option<KnownCompanion>,
+    available_update: Option<crate::tui::update_notice::AvailableUpdate>,
 }
 
 fn companion_state() -> &'static Mutex<CompanionState> {
@@ -34,6 +35,7 @@ fn companion_state() -> &'static Mutex<CompanionState> {
             last_cleanup_attempt: None,
             server: None,
             runner: None,
+            available_update: None,
         })
     })
 }
@@ -87,10 +89,27 @@ fn refresh_companion(
     }
 }
 
+enum UpdateProbe {
+    Unchanged,
+    Changed(Option<crate::tui::update_notice::AvailableUpdate>),
+}
+
+fn probe_update_if_changed(state: &mut CompanionState) -> UpdateProbe {
+    let update = crate::startup_migration::home_dir().ok().and_then(|home| {
+        crate::tui::update_notice::probe_available_update_at(&home, env!("CARGO_PKG_VERSION"))
+    });
+    if state.available_update == update {
+        UpdateProbe::Unchanged
+    } else {
+        state.available_update.clone_from(&update);
+        UpdateProbe::Changed(update)
+    }
+}
+
 /// Adopt/rotate shared-server and runner companion logs and re-arm the
 /// 6-hour retention sweep. Runs off in-memory throttles only (no `App`
 /// fields), so the 50ms tick stays cheap and silent.
-fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) {
+fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) -> UpdateProbe {
     let now = Instant::now();
     let mut state = companion_state()
         .lock()
@@ -99,7 +118,7 @@ fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) {
         .last_check
         .is_some_and(|last| now.duration_since(last) < COMPANION_CHECK_INTERVAL)
     {
-        return;
+        return UpdateProbe::Unchanged;
     }
     state.last_check = Some(now);
     let server_paths = crate::server::lifecycle::ServerPaths::default();
@@ -113,6 +132,7 @@ fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) {
         &crate::logging::index::runner_active_log_path(workspace_paths),
         &mut state.runner,
     );
+    let update_changed = probe_update_if_changed(&mut state);
     let cleanup_interval = Duration::from_secs(crate::logging::retention::CLEANUP_INTERVAL_SECS);
     if state
         .last_cleanup_attempt
@@ -133,6 +153,7 @@ fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) {
             protected,
         );
     }
+    update_changed
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +178,9 @@ pub(super) const fn recurring_stages() -> [RecurringStage; 6] {
 }
 
 pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
-    tick_log_companions(app.context.workspace().paths());
+    if let UpdateProbe::Changed(update) = tick_log_companions(app.context.workspace().paths()) {
+        app.status.set_available_update(update);
+    }
     app.tick_share();
     app.tick_removal();
     for stage in recurring_stages() {

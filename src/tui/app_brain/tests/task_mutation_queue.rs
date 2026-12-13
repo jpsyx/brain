@@ -308,8 +308,28 @@ fn every_quit_route_waits_for_accepted_jobs_but_preview_alone_can_exit() {
     assert!(!key(&mut app, KeyCode::Char('q')));
     app.execute_command(Command::Global(crate::tui::action::GlobalAction::Quit));
     assert!(!key(&mut app, KeyCode::Null));
+    app.execute_command(Command::Global(
+        crate::tui::action::GlobalAction::RestartBrain,
+    ));
+    assert_eq!(
+        crate::tui::event_loop::update_application_exit(
+            &mut app,
+            &Event::Key(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE)),
+        ),
+        None
+    );
     drop(owner);
     drain(&mut app);
+    app.execute_command(Command::Global(
+        crate::tui::action::GlobalAction::RestartBrain,
+    ));
+    assert_eq!(
+        crate::tui::event_loop::update_application_exit(
+            &mut app,
+            &Event::Key(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE)),
+        ),
+        Some(crate::tui::TuiExit::Restart)
+    );
     assert!(key(&mut app, KeyCode::Char('q')));
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use fs2::FileExt as _;
 
 fn lock(f: &Fixture) -> std::fs::File {
-    let path = f.home.join(".cache/brain/invocations.lock");
+    let path = f.home.join(".cache/brain/startup.lock");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::OpenOptions::new()
         .read(true)
@@ -19,7 +19,7 @@ fn ordinary_and_hidden_maintenance_refuse_an_active_installation() {
     let held = lock(&f);
     held.lock_exclusive().unwrap();
     for args in [
-        vec!["server", "status"],
+        vec!["workspace", "list"],
         vec![
             "__migrate",
             "--from-version",
@@ -31,10 +31,12 @@ fn ordinary_and_hidden_maintenance_refuse_an_active_installation() {
         let output = f.run(&args);
         assert!(
             !output.status.success(),
-            "maintenance bypassed active installation"
+            "maintenance bypassed active installation: {args:?}"
         );
         assert!(String::from_utf8_lossy(&output.stderr).contains("retry"));
     }
+    // Escape-hatch commands remain usable even when startup.lock is held.
+    assert!(f.run(&["server", "status"]).status.success());
     assert!(!f.root.join("AGENTS.md").exists());
 }
 
@@ -95,7 +97,7 @@ fn ordinary_command_already_waiting_for_sync_prevents_installer_replacement() {
     std::fs::write(extensions.join("agenda.md"), "[agenda:anchors]\nWAITING\n").unwrap();
     let sync = brain::sync::lock::try_acquire(&f.cache().join("sync/sync.lock")).unwrap();
     let child = brain_command::command()
-        .args(["server", "status"])
+        .args(["workspace", "list"])
         .env_clear()
         .env("HOME", &f.home)
         .env("XDG_CONFIG_HOME", f.home.join(".config"))
