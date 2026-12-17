@@ -2,7 +2,6 @@
 //! logging must be recorded without leaking configured commands, env
 //! values, or signal contents.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -99,26 +98,22 @@ impl AgentTransport for RecordingTransport {
     }
 }
 
+#[path = "common/compiled_fixture.rs"]
+mod compiled_fixture;
+
 /// A fake Claude that passes the version probe. Its file name carries the
 /// canary so any log line echoing the configured command fails the test.
 fn fake_claude_command(dir: &Path) -> String {
-    let script = dir.join(format!("{CANARY}-claude"));
-    let shebang = if Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
-    std::fs::write(
-        &script,
-        format!(
-            "{shebang}\nimport sys\narg = sys.argv[1] if len(sys.argv) > 1 else ''\nif arg == '--version':\n    print('2.1.200 (Claude Code)')\nelif arg == '--help':\n    print('--system-prompt-snapshot off')\nelse:\n    sys.exit(64)\n"
-        ),
-    )
-    .expect("fake claude");
-    let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&script, permissions).expect("chmod");
-    format!("'{}'", script.display())
+    let ver = dir.join("ver.txt");
+    let help = dir.join("help.txt");
+    std::fs::write(&ver, "2.1.200 (Claude Code)\n").expect("write ver");
+    std::fs::write(&help, "--system-prompt-snapshot off\n").expect("write help");
+    let bin = compiled_fixture::install_fixture(
+        dir,
+        &format!("{CANARY}-claude"),
+        &format!("VERSION_FILE={}\nHELP_FILE={}\n", ver.display(), help.display()),
+    );
+    format!("'{}'", bin.display())
 }
 
 fn read_log() -> String {

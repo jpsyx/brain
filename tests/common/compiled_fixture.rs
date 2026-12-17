@@ -6,8 +6,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
+
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 const FIXTURE_SOURCE: &str = r#"
 use std::{
@@ -25,7 +30,11 @@ fn read_file(path: &str) -> String {
 }
 
 fn main() {
-    let exe = env::current_exe().expect("current_exe");
+    let exe = env::args_os()
+        .next()
+        .map(PathBuf::from)
+        .filter(|p| PathBuf::from(format!("{}.cfg", p.display())).is_file())
+        .unwrap_or_else(|| env::current_exe().expect("current_exe"));
     let cfg_path = PathBuf::from(format!("{}.cfg", exe.display()));
     let cfg = fs::read_to_string(&cfg_path).unwrap_or_default();
     let args: Vec<String> = env::args().skip(1).collect();
@@ -136,7 +145,7 @@ pub fn fixture_binary() -> &'static Path {
         .get_or_init(|| {
             let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
             fs::create_dir_all(&cache_dir).expect("create target/tmp for test fixture");
-            let bin_path = cache_dir.join("brain-test-fixture-v2");
+            let bin_path = cache_dir.join("brain-test-fixture-v3");
             if fs::metadata(&bin_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
                 return bin_path;
             }
@@ -169,8 +178,9 @@ pub fn fixture_binary() -> &'static Path {
 pub fn install_fixture(dir: &Path, name: &str, cfg: &str) -> PathBuf {
     let dest = dir.join(name);
     let src = fixture_binary();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     if !dest.is_file() {
-        let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
         let _ = fs::remove_file(&tmp);
         if fs::hard_link(src, &tmp).is_err() {
             fs::copy(src, &tmp).expect("copy compiled test fixture");
@@ -180,7 +190,7 @@ pub fn install_fixture(dir: &Path, name: &str, cfg: &str) -> PathBuf {
         }
     }
     let cfg_path = PathBuf::from(format!("{}.cfg", dest.display()));
-    let tmp_cfg = dir.join(format!(".{name}.{}.cfg.tmp", std::process::id()));
+    let tmp_cfg = dir.join(format!(".{name}.{}.{seq}.cfg.tmp", std::process::id()));
     fs::write(&tmp_cfg, cfg).expect("write fixture cfg");
     let _ = fs::rename(&tmp_cfg, &cfg_path);
     dest

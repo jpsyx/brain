@@ -61,14 +61,14 @@ fn downgrade_refuses_while_pending_migration_is_unsettled() {
 
 #[test]
 fn downgrade_migration_cleans_up_live_update_state() {
-    let fixture = LiveFixture::new("0.120.0");
+    let fixture = LiveFixture::new(env!("CARGO_PKG_VERSION"));
     let live_directory = fixture.home.join(".cache/brain/live");
     fs::create_dir_all(&live_directory).unwrap();
     write_installed_version(
         &fixture.home,
         &InstalledVersion {
             schema_version: METADATA_SCHEMA_VERSION,
-            version: "0.120.0".to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             compat_epoch: 1,
             binary_sha256: "a".repeat(64),
         },
@@ -79,7 +79,7 @@ fn downgrade_migration_cleans_up_live_update_state() {
         &build_pending_record(
             None,
             "0.119.14",
-            "0.120.0",
+            env!("CARGO_PKG_VERSION"),
             1,
             2,
             &"a".repeat(64),
@@ -91,7 +91,7 @@ fn downgrade_migration_cleans_up_live_update_state() {
     let output = fixture.run(&[
         "__migrate",
         "--from-version",
-        "0.120.0",
+        env!("CARGO_PKG_VERSION"),
         "--to-version",
         "0.119.14",
     ]);

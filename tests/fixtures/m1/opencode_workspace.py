@@ -236,7 +236,6 @@ def opencode_config_json(
 ) -> str:
     return json.dumps(
         {
-            "$schema": "https://opencode.ai/config.json",
             "autoupdate": False,
             "model": f"openai/{model_server.model_id}",
             "provider": {

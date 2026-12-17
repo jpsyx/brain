@@ -99,7 +99,7 @@ pub(crate) mod compiled_fixture;
 
 fn hermetic_frontend_command(kind: AgentKind, command: &str) -> String {
     if kind == AgentKind::Claude {
-        let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude")
+        let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "claude")
             .display()
             .to_string();
         return command.replacen("claude", &fake_claude, 1);

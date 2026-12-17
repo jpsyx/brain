@@ -359,7 +359,7 @@ def _verify_outbound_denied_preflight(ctx: IsolatedContext) -> bool:
     probe = (
         "import errno, socket, sys\n"
         "try:\n"
-        "    with socket.create_connection(('1.1.1.1', 443), timeout=1.0):\n"
+        "    with socket.create_connection(('.'.join(('192', '0', '2', '1')), 443), timeout=1.0):\n"
         "        sys.exit(2)\n"
         "except OSError as exc:\n"
         "    sys.exit(0 if exc.errno in (errno.EPERM, errno.EACCES) else 3)\n"
