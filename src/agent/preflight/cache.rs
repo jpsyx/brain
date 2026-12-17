@@ -207,6 +207,14 @@ impl<V: Clone, E: Clone> CapabilityCache<V, E> {
                     };
                     let producer = compute.take().expect("leader invokes compute once");
                     let result = producer();
+                    if result.is_err() && (cancel.is_cancelled() || Instant::now() >= deadline) {
+                        drop(guard);
+                        return if cancel.is_cancelled() {
+                            Err(CacheError::Cancelled)
+                        } else {
+                            Err(CacheError::TimedOut)
+                        };
+                    }
                     self.complete_flight(key, &flight, &result);
                     guard.finished = true;
                     return result.map_err(CacheError::Inner);

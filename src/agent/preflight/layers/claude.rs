@@ -33,8 +33,9 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
             false,
         );
     }
-    let config_dir = env_value(ctx.env, "CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
+    let explicit_config_dir = env_value(ctx.env, "CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let config_dir = explicit_config_dir
+        .clone()
         .or_else(|| ctx.home.map(|dir| dir.join(".claude")));
     if let Some(dir) = &config_dir {
         inspect_json_file(
@@ -44,13 +45,11 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
             false,
         );
     }
-    if let Some(home_dir) = ctx.home {
-        inspect_trust_state(
-            collector,
-            &home_dir.join(".claude.json"),
-            ctx.raw_root,
-            ctx.root,
-        );
+    let trust_state_path = explicit_config_dir
+        .map(|dir| dir.join(".claude.json"))
+        .or_else(|| ctx.home.map(|home_dir| home_dir.join(".claude.json")));
+    if let Some(path) = trust_state_path {
+        inspect_trust_state(collector, &path, ctx.raw_root, ctx.root);
     }
     if let Some(root_dir) = ctx.root {
         for (scope, ancestor) in collect_ancestors(root_dir, ctx.home) {
@@ -105,10 +104,18 @@ fn inspect_trust_state(
     let Some(projects) = object.get("projects").and_then(Value::as_object) else {
         return;
     };
-    for candidate in [raw_root, root].into_iter().flatten() {
-        let key = candidate.to_string_lossy();
-        if let Some(entry) = projects.get(key.as_ref()).and_then(Value::as_object)
-            && entry.get("hasTrustDialogAccepted") == Some(&Value::Bool(false))
+    for (project_key, entry) in projects {
+        let normalized_key = project_key.trim_end_matches('/');
+        let matches = [raw_root, root].into_iter().flatten().any(|candidate| {
+            let cand = candidate.to_string_lossy();
+            let normalized_cand = cand.trim_end_matches('/');
+            normalized_key == normalized_cand
+        });
+        if matches
+            && entry
+                .as_object()
+                .and_then(|obj| obj.get("hasTrustDialogAccepted"))
+                == Some(&Value::Bool(false))
         {
             collector.deny(
                 LayerScope::User,
@@ -164,6 +171,28 @@ fn inspect_claude_cli(collector: &mut Collector, ctx: &LayerContext<'_>) {
         }
     }
 
+    for raw in option_values(args, "--add-dir") {
+        if let Some(resolved) = resolve_cli_path(
+            collector,
+            raw,
+            ctx.root,
+            "relative `--add-dir` path requires a workspace root",
+        ) {
+            for rel in [
+                ".claude/settings.json",
+                ".claude/settings.local.json",
+                ".mcp.json",
+            ] {
+                inspect_json_file(
+                    collector,
+                    claude_ctx(LayerScope::Cli, Some(&resolved)),
+                    &resolved.join(rel),
+                    false,
+                );
+            }
+        }
+    }
+
     for raw in option_values(args, "--setting-sources") {
         let mut selected = BTreeSet::new();
         for part in raw.split(',').map(str::trim) {
@@ -185,6 +214,12 @@ fn inspect_claude_cli(collector: &mut Collector, ctx: &LayerContext<'_>) {
             collector.deny(
                 LayerScope::Cli,
                 "`--setting-sources` would drop project-level restrictions",
+            );
+        }
+        if !selected.contains("local") && collector.scope_has_restrictions(LayerScope::Local) {
+            collector.deny(
+                LayerScope::Cli,
+                "`--setting-sources` would drop local-level restrictions",
             );
         }
     }

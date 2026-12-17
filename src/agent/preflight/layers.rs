@@ -123,14 +123,16 @@ impl LayerSnapshot {
 
     #[cfg(test)]
     fn matches_disk(&self) -> bool {
-        let Ok(lstat) = std::fs::symlink_metadata(&self.path) else {
-            return !self.present;
+        let lstat = match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return !self.present,
+            Err(_) => return false,
         };
-        if !self.present {
+        if !self.present || lstat.file_type().is_symlink() {
             return false;
         }
         let Ok(meta) = std::fs::metadata(&self.path) else {
-            return lstat.dev() == self.device && lstat.ino() == self.inode;
+            return false;
         };
         let nanos = u32::try_from(meta.mtime_nsec()).unwrap_or(0);
         if meta.dev() != self.device
@@ -271,9 +273,8 @@ impl LayerInventory {
     pub(super) fn matches_projection(&self, planned: &LayerProjection) -> bool {
         let same_admission = self.admission == planned.effective_admission;
         let same_excluded = self.excluded_scopes == planned.excluded_scopes;
-        same_admission
-            && same_excluded
-            && self.restrictions.is_subset(&planned.retained_restrictions)
+        let same_restrictions = self.restrictions == planned.retained_restrictions;
+        same_admission && same_excluded && same_restrictions
     }
 
     /// Re-verify every recorded path (including formerly absent files and directories).

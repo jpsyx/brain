@@ -213,14 +213,20 @@ impl AgentFrontend for ClaudeFrontend {
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
-        let home = self
+        let inferred_home = self
             .projects_dir
             .as_deref()
             .and_then(std::path::Path::parent)
             .filter(|dir| dir.file_name() == Some(std::ffi::OsStr::new(".claude")))
             .and_then(std::path::Path::parent)
-            .filter(|dir| !dir.as_os_str().is_empty());
-        probe::ensure_compatible_in(&self.command, Some(&self.workspace_root), home)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        probe::ensure_compatible_in(
+            &self.command,
+            Some(&self.workspace_root),
+            inferred_home.as_deref(),
+        )
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {

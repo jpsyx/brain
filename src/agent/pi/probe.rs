@@ -189,6 +189,26 @@ fn run_catalog(preflight: &Preflight) -> Result<ProbeOutput, ProbeRunError> {
             "HOME".to_owned(),
             home.display().to_string(),
         );
+        set_env(
+            &mut environment,
+            "XDG_CONFIG_HOME".to_owned(),
+            home.join(".config").display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_CACHE_HOME".to_owned(),
+            home.join(".cache").display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_DATA_HOME".to_owned(),
+            home.join(".local/share").display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_STATE_HOME".to_owned(),
+            home.join(".local/state").display().to_string(),
+        );
     }
     for name in ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
         if let Ok(value) = std::env::var(name)

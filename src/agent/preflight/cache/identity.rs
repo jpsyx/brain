@@ -2,7 +2,6 @@
 
 use std::{
     fmt::{Debug, Formatter},
-    fs::File,
     io::Read as _,
     os::unix::fs::MetadataExt as _,
     path::Path,
@@ -81,7 +80,12 @@ pub(in crate::agent::preflight) fn hash_file_identity(
     cancel: &CancelToken,
 ) -> Result<FileIdentity, IdentityError> {
     check_budget(deadline, cancel)?;
-    let mut file = File::open(path).map_err(|error| map_io_error(&error))?;
+    let mut file = std::os::unix::fs::OpenOptionsExt::custom_flags(
+        std::fs::OpenOptions::new().read(true),
+        nix::fcntl::OFlag::O_NONBLOCK.bits(),
+    )
+    .open(path)
+    .map_err(|error| map_io_error(&error))?;
     let before_meta = file.metadata().map_err(|_| IdentityError::Io)?;
     if !before_meta.is_file() {
         return Err(IdentityError::NotRegularFile);

@@ -408,13 +408,21 @@ fn ambient_frontend_environment(
     kind: AgentKind,
     ambient: impl IntoIterator<Item = (String, String)>,
 ) -> Vec<(String, String)> {
-    if kind != AgentKind::OpenCode {
-        return Vec::new();
+    match kind {
+        AgentKind::OpenCode => ambient
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("OPENCODE_"))
+            .collect(),
+        AgentKind::Claude => ambient
+            .into_iter()
+            .filter(|(name, _)| name == "CLAUDE_CONFIG_DIR")
+            .collect(),
+        AgentKind::Codex => ambient
+            .into_iter()
+            .filter(|(name, _)| name == "CODEX_HOME")
+            .collect(),
+        AgentKind::Pi => Vec::new(),
     }
-    ambient
-        .into_iter()
-        .filter(|(name, _)| name.starts_with("OPENCODE_"))
-        .collect()
 }
 
 fn workspace_preparation_error(error: &anyhow::Error) -> AgentError {

@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeSet,
-    fs::File,
     io::Read as _,
     os::unix::fs::MetadataExt as _,
     path::{Component, Path, PathBuf},
@@ -143,7 +142,21 @@ impl Collector {
             self.deny(scope, "symlinked configuration file is not allowed");
             return None;
         }
-        let mut file = match File::open(path) {
+        if !allow_symlink && has_symlink_parent(path) {
+            self.deny(scope, "symlinked configuration directory is not allowed");
+            return None;
+        }
+        let open_flags = if allow_symlink {
+            nix::fcntl::OFlag::O_NONBLOCK.bits()
+        } else {
+            (nix::fcntl::OFlag::O_NONBLOCK | nix::fcntl::OFlag::O_NOFOLLOW).bits()
+        };
+        let mut file = match std::os::unix::fs::OpenOptionsExt::custom_flags(
+            std::fs::OpenOptions::new().read(true),
+            open_flags,
+        )
+        .open(path)
+        {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.snapshots
@@ -371,11 +384,12 @@ impl Collector {
             return;
         };
         let visit_key = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
-        if let Some(limit) = ctx.boundary
-            && !visit_key.starts_with(limit)
-        {
-            self.deny(ctx.scope, "configuration include escapes scope boundary");
-            return;
+        if let Some(limit) = ctx.boundary {
+            let canonical_limit = std::fs::canonicalize(limit).unwrap_or_else(|_| limit.to_path_buf());
+            if !visit_key.starts_with(&canonical_limit) {
+                self.deny(ctx.scope, "configuration include escapes scope boundary");
+                return;
+            }
         }
         if !self.includes_visited.insert(visit_key) {
             self.deny(ctx.scope, "cyclic configuration include");
@@ -391,6 +405,41 @@ impl Collector {
         };
         self.inspect_json_object(next_ctx, &object);
     }
+}
+
+fn has_symlink_parent(path: &Path) -> bool {
+    let mut current = path.parent();
+    while let Some(dir) = current {
+        let is_config_segment = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(
+                    name,
+                    ".claude"
+                        | ".codex"
+                        | ".opencode"
+                        | ".pi"
+                        | ".brain"
+                        | "plugins"
+                        | "plugin"
+                        | "tools"
+                        | "command"
+                        | "commands"
+                        | "extensions"
+                        | "packages"
+                        | "hooks"
+                )
+            });
+        if is_config_segment
+            && std::fs::symlink_metadata(dir)
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return true;
+        }
+        current = dir.parent();
+    }
+    false
 }
 
 fn same_stat(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
