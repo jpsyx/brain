@@ -1,70 +1,69 @@
-#!/usr/bin/env python3
-import os
-import sys
+#!/bin/sh
+set -eu
 
-args = sys.argv[1:]
-joined = " ".join(args)
-cwd = os.getcwd()
-log_path = os.environ.get("OPENCODE_TEST_LOG", "")
-
-def append_log(data: bytes) -> None:
-    if log_path:
-        with open(log_path, "ab") as handle:
-            handle.write(data)
-
-if log_path:
-    line = bytearray(cwd.encode("utf-8", "surrogateescape") + b"|")
-    for index, argument in enumerate(args):
-        if index >= 64:
-            line.extend(b" [truncated]")
+if [ -n "${OPENCODE_TEST_LOG:-}" ]; then
+    printf '%s|' "$PWD" >> "$OPENCODE_TEST_LOG"
+    index=0
+    for argument in "$@"; do
+        if [ "$index" -ge 64 ]; then
+            printf ' [truncated]' >> "$OPENCODE_TEST_LOG"
             break
-        if index > 0:
-            line.extend(b" ")
-        line.extend(argument.encode("utf-8", "surrogateescape")[:4096])
-    line.extend(b"\n")
-    append_log(bytes(line))
+        fi
+        if [ "$index" -gt 0 ]; then
+            printf ' ' >> "$OPENCODE_TEST_LOG"
+        fi
+        printf '%s' "$argument" | head -c 4096 >> "$OPENCODE_TEST_LOG"
+        index=$((index + 1))
+    done
+    printf '\n' >> "$OPENCODE_TEST_LOG"
+fi
 
-if joined == "--version":
-    print("1.18.14")
-elif joined == "--help":
-    print("--agent --prompt --session")
-elif joined == "session list --help":
-    print("--format json")
-elif joined == "debug config --help":
-    print("--pure")
-elif joined in ("debug config --pure", "debug config"):
-    print("{}")
-elif joined == "session list --format json":
-    print(
-        f'[{{"id":"session-1","directory":"{cwd}","unknown":true}},'
-        f'{{"id":"session-1","directory":"{cwd}"}},'
-        f'{{"id":"child","directory":"{cwd}","parentID":"session-1"}},'
-        f'{{"id":"wrong-root","directory":"{cwd}/other"}}]'
-    )
-elif "--agent brain" in joined:
-    stdin_bytes = sys.stdin.buffer.read()
-    if log_path:
-        out = bytearray(f"launch|{cwd}\n".encode("utf-8", "surrogateescape"))
-        for index, argument in enumerate(args):
-            if index >= 64:
-                out.extend(b"arg|truncated\n")
-                break
-            out.extend(f"arg|{index}|".encode("utf-8"))
-            out.extend(argument.encode("utf-8", "surrogateescape")[:4096])
-            out.extend(b"\n")
-        for name in (
-            "BRAIN_ACTOR_ID",
-            "BRAIN_AGENT_KIND",
-            "BRAIN_CHANNEL",
-            "BRAIN_ROOT",
-            "BRAIN_WORKSPACE",
-            "BRAIN_WORKSPACE_ID",
-            "OPENCODE_CONFIG_CONTENT",
-        ):
-            if name in os.environ:
-                out.extend(f"env|{name}\n".encode("utf-8"))
-        out.extend(f"input|{stdin_bytes[:65536].hex()}\n".encode("utf-8"))
-        append_log(bytes(out))
-else:
-    sys.stderr.write(f"unexpected fake OpenCode invocation: {joined}\n")
-    sys.exit(64)
+case "$*" in
+    "--version")
+        printf '1.18.14\n'
+        ;;
+    "--help")
+        printf '%s\n' '--agent --prompt --session'
+        ;;
+    "session list --help")
+        printf '%s\n' '--format json'
+        ;;
+    "debug config --help")
+        printf '%s\n' '--pure'
+        ;;
+    "debug config --pure"|"debug config")
+        printf '{}\n'
+        ;;
+    "session list --format json")
+        printf '[{"id":"session-1","directory":"%s","unknown":true},{"id":"session-1","directory":"%s"},{"id":"child","directory":"%s","parentID":"session-1"},{"id":"wrong-root","directory":"%s/other"}]\n' "$PWD" "$PWD" "$PWD" "$PWD"
+        ;;
+    *"--agent brain"*)
+        if [ -n "${OPENCODE_TEST_LOG:-}" ]; then
+            printf 'launch|%s\n' "$PWD" >> "$OPENCODE_TEST_LOG"
+            index=0
+            for argument in "$@"; do
+                if [ "$index" -ge 64 ]; then
+                    printf 'arg|truncated\n' >> "$OPENCODE_TEST_LOG"
+                    break
+                fi
+                printf 'arg|%s|' "$index" >> "$OPENCODE_TEST_LOG"
+                printf '%s' "$argument" | head -c 4096 >> "$OPENCODE_TEST_LOG"
+                printf '\n' >> "$OPENCODE_TEST_LOG"
+                index=$((index + 1))
+            done
+            for name in BRAIN_ACTOR_ID BRAIN_AGENT_KIND BRAIN_CHANNEL BRAIN_ROOT BRAIN_WORKSPACE BRAIN_WORKSPACE_ID OPENCODE_CONFIG_CONTENT; do
+                if printenv "$name" >/dev/null 2>&1; then
+                    printf 'env|%s\n' "$name" >> "$OPENCODE_TEST_LOG"
+                fi
+            done
+            input_hex=$({ head -c 65536; cat >/dev/null; } | od -An -tx1 -v | tr -d ' \n')
+            printf 'input|%s\n' "$input_hex" >> "$OPENCODE_TEST_LOG"
+        else
+            cat >/dev/null
+        fi
+        ;;
+    *)
+        printf 'unexpected fake OpenCode invocation: %s\n' "$*" >&2
+        exit 64
+        ;;
+esac

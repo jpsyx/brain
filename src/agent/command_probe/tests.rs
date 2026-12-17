@@ -25,27 +25,18 @@ fn invalid_utf8_stdout_is_rejected_instead_of_changing_instruction_bytes() {
     assert!(matches!(output, Err(super::ProbeRunError::Capture)));
 }
 
-fn write_python_script(dir: &std::path::Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt as _;
-    let path = dir.join(name);
-    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
-    std::fs::write(&path, format!("{shebang}\n{body}")).expect("write script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod script");
-    crate::agent::frontend::shell_quote(&path.display().to_string())
-}
-
 #[test]
 fn rejects_valid_json_followed_by_excess_bytes_instead_of_truncating() {
+    use std::os::unix::fs::PermissionsExt as _;
     let temp = tempfile::tempdir().expect("tempdir");
-    let command = write_python_script(
-        temp.path(),
-        "flood",
-        "import sys\npayload = '{\"ok\":true}' + (' ' * 256)\n(sys.stdout if sys.argv[1] == 'stdout' else sys.stderr).write(payload)\n",
-    );
+    let path = temp.path().join("flood.sh");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\npayload='{\"ok\":true}                                                                                                                                '\nif [ \"$1\" = \"stdout\" ]; then printf '%s' \"$payload\"; else printf '%s' \"$payload\" >&2; fi\n",
+    )
+    .expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod script");
+    let command = crate::agent::frontend::shell_quote(&path.display().to_string());
     let runner = ShellProbeRunner::with_limits(Duration::from_secs(2), 64);
     assert_eq!(
         runner.run(&command, &["stdout"]).err(),
