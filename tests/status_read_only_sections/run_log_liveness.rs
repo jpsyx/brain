@@ -22,14 +22,14 @@ fn pid_log_observer_detects_same_size_reused_pid_log_mutation() {
     let _ = std::fs::remove_file(&log_path);
 }
 
+#[path = "../common/compiled_fixture.rs"]
+mod compiled_fixture;
+
 fn seed_ready_workspace(home: &Path) {
     let root = home.join("brain");
-    let fake_claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude/claude");
-    let fake_opencode = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/opencode/fake_opencode.sh");
-    let fake_pi =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/fake_pi.sh");
+    let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude");
+    let fake_opencode = compiled_fixture::repo_fake_bin("opencode/fake_opencode.sh", "fake-opencode");
+    let fake_pi = compiled_fixture::repo_fake_bin("pi/fake_pi.sh", "fake-pi");
     std::fs::create_dir_all(root.join(".config")).expect("workspace config directory");
     std::fs::create_dir_all(home.join(".config/brain")).expect("machine config directory");
     std::fs::write(

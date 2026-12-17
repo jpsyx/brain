@@ -195,3 +195,12 @@ pub fn wrap_script(dir: &Path, name: &str, script: &Path, env: &[(&str, &str)]) 
     }
     install_fixture(dir, name, &cfg)
 }
+
+pub fn repo_fake_bin(rel_script: &str, bin_name: &str) -> PathBuf {
+    let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp/int-fake-bins");
+    fs::create_dir_all(&cache_dir).expect("create int-fake-bins dir");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(rel_script);
+    wrap_script(&cache_dir, bin_name, &script, &[])
+}

@@ -94,23 +94,23 @@ pub(crate) fn launch_with_spawn_failure(
     controller.launch(request)
 }
 
+#[path = "../common/compiled_fixture.rs"]
+pub(crate) mod compiled_fixture;
+
 fn hermetic_frontend_command(kind: AgentKind, command: &str) -> String {
     if kind == AgentKind::Claude {
-        let fake_claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/claude/claude")
+        let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude")
             .display()
             .to_string();
         return command.replacen("claude", &fake_claude, 1);
     }
     if kind == AgentKind::Codex && command == "codex" {
-        return std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/codex/fake_codex.sh")
+        return compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex")
             .display()
             .to_string();
     }
     if kind == AgentKind::OpenCode && command == "opencode" {
-        return std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/opencode/fake_opencode.sh")
+        return compiled_fixture::repo_fake_bin("opencode/fake_opencode.sh", "fake-opencode")
             .display()
             .to_string();
     }
