@@ -211,7 +211,9 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the text.
     pub fn type_text(&mut self, text: &str) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
+        if !self.transport.is_alive() {
+            self.frontend.ensure_available()?;
+        }
         self.transport
             .send(self.frontend.input_for(AgentAction::TypeText(text))?)
     }
@@ -222,7 +224,9 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the bytes.
     pub fn forward_terminal_input(&mut self, bytes: Vec<u8>) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
+        if !self.transport.is_alive() {
+            self.frontend.ensure_available()?;
+        }
         self.transport.send(InputSequence::bytes(bytes))
     }
 
@@ -232,7 +236,9 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the frontend input.
     pub fn submit_now(&mut self) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
+        if !self.transport.is_alive() {
+            self.frontend.ensure_available()?;
+        }
         self.transport
             .send(self.frontend.input_for(AgentAction::SubmitNow)?)
     }
@@ -244,7 +250,9 @@ impl AgentController {
     /// Returns [`AgentError::EmptyInput`] for blank text or an error when the
     /// transport cannot deliver the frontend input.
     pub fn queue_after_active_turn(&mut self, text: &str) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
+        if !self.transport.is_alive() {
+            self.frontend.ensure_available()?;
+        }
         if text.trim().is_empty() {
             return Err(AgentError::EmptyInput);
         }
@@ -276,7 +284,9 @@ impl AgentController {
     pub fn start_new_session(&mut self) -> Result<(), AgentError> {
         let frontend = self.frontend.kind().as_str();
         let result = (|| {
-            self.frontend.ensure_available()?;
+            if !self.transport.is_alive() {
+                self.frontend.ensure_available()?;
+            }
             self.transport
                 .send(self.frontend.input_for(AgentAction::StartNewSession)?)
         })();
