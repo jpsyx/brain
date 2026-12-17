@@ -1,0 +1,293 @@
+"""Unit tests for the hermetic M1 PTY and model fixture."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+import urllib.error
+import urllib.request
+
+if __package__:
+    from .isolated import IsolatedContext, validate_loopback_url
+    from .model import LoopbackModelServer, ToolCallSpec, TurnSpec
+    from .terminal import run_pty
+else:
+    from isolated import IsolatedContext, validate_loopback_url
+    from model import LoopbackModelServer, ToolCallSpec, TurnSpec
+    from terminal import run_pty
+
+_CANARY_SCRIPT = """
+import json, os, select, sys
+
+is_tty = sys.stdin.isatty()
+r, _, _ = select.select([sys.stdin], [], [], 0.15)
+input_bytes = len(os.read(sys.stdin.fileno(), 4096)) if r else 0
+secret = "M1_TEST_AMBIENT_SECRET" in os.environ
+report = {"tty": is_tty, "input_bytes": input_bytes, "secret": secret}
+sys.stdout.write("CANARY_REPORT:" + json.dumps(report, sort_keys=True) + "\\n")
+sys.stdout.flush()
+"""
+
+_OUTBOUND_CANARY_SCRIPT = """
+import json, socket, sys, threading
+
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+port = srv.getsockname()[1]
+
+def accept_one():
+    conn, _ = srv.accept()
+    conn.sendall(b"ok")
+    conn.close()
+    srv.close()
+
+t = threading.Thread(target=accept_one, daemon=True)
+t.start()
+loopback_ok = False
+try:
+    with socket.create_connection(("127.0.0.1", port), timeout=1.0) as client:
+        loopback_ok = client.recv(8) == b"ok"
+except OSError:
+    loopback_ok = False
+t.join(1.0)
+
+outbound_denied = False
+try:
+    with socket.create_connection(("1.1.1.1", 443), timeout=1.0):
+        outbound_denied = False
+except OSError:
+    outbound_denied = True
+
+sys.stdout.write("CANARY_REPORT:" + json.dumps({
+    "loopback_ok": loopback_ok,
+    "outbound_denied": outbound_denied,
+}, sort_keys=True) + "\\n")
+sys.stdout.flush()
+"""
+
+
+def _extract_canary_report(output: bytes) -> dict[str, object]:
+    text = output.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        if "CANARY_REPORT:" in line:
+            payload = line.split("CANARY_REPORT:", 1)[1].strip()
+            return json.loads(payload)
+    raise AssertionError(f"missing CANARY_REPORT in PTY output: {text!r}")
+
+
+class M1FixtureTest(unittest.TestCase):
+    def test_no_input_or_ambient_secrets(self) -> None:
+        sentinel_key = "M1_TEST_AMBIENT_SECRET"
+        previous = os.environ.get(sentinel_key)
+        os.environ[sentinel_key] = "do-not-leak-test-value"
+        try:
+            with IsolatedContext.create() as ctx:
+                result = run_pty(
+                    sys.executable,
+                    ["-B", "-c", _CANARY_SCRIPT],
+                    cwd=ctx.root,
+                    env=ctx.env,
+                    timeout_seconds=5.0,
+                )
+        finally:
+            if previous is None:
+                os.environ.pop(sentinel_key, None)
+            else:
+                os.environ[sentinel_key] = previous
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertFalse(result.timed_out)
+        report = _extract_canary_report(result.output)
+        self.assertEqual(report, {"tty": True, "input_bytes": 0, "secret": False})
+
+    def test_denied_outbound_network_and_loopback_validation(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_loopback_url("https://api.example.com/v1/messages")
+        self.assertEqual(
+            validate_loopback_url("http://127.0.0.1:8080/v1"),
+            "http://127.0.0.1:8080/v1",
+        )
+
+        with IsolatedContext.create() as ctx:
+            result = run_pty(
+                sys.executable,
+                ["-B", "-c", _OUTBOUND_CANARY_SCRIPT],
+                cwd=ctx.root,
+                env=ctx.env,
+                timeout_seconds=5.0,
+                loopback_only=True,
+            )
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertFalse(result.timed_out)
+        report = _extract_canary_report(result.output)
+        self.assertEqual(report, {"loopback_ok": True, "outbound_denied": True})
+
+    def test_exact_turn_only(self) -> None:
+        def post_json(
+            url: str,
+            payload: dict[str, object],
+            headers: dict[str, str],
+        ) -> tuple[int, str]:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    return resp.status, resp.read().decode("utf-8")
+            except urllib.error.HTTPError as err:
+                body = err.read().decode("utf-8", errors="replace")
+                code = err.code
+                err.close()
+                return code, body
+
+        turns = [
+            TurnSpec(
+                nonce="nonce-anthropic-1",
+                answer_text="anthropic-exact-answer",
+                tool_call=ToolCallSpec(
+                    name="read_note",
+                    call_id="call_anth_1",
+                    arguments={"path": "note.md"},
+                ),
+            ),
+            TurnSpec(
+                nonce="nonce-responses-1",
+                answer_text="responses-exact-answer",
+                tool_call=ToolCallSpec(
+                    name="read_note",
+                    call_id="call_resp_1",
+                    arguments={"path": "note.md"},
+                ),
+            ),
+            TurnSpec(
+                nonce="nonce-chat-1",
+                answer_text="chat-exact-answer",
+                tool_call=ToolCallSpec(
+                    name="read_note",
+                    call_id="call_chat_1",
+                    arguments={"path": "note.md"},
+                ),
+            ),
+        ]
+
+        with LoopbackModelServer(turns, api_key="test-m1-secret-key") as srv:
+            anth_headers = {"x-api-key": "test-m1-secret-key"}
+            oai_headers = {"Authorization": "Bearer test-m1-secret-key"}
+
+            # 1. Missing/wrong credentials rejected.
+            status, _ = post_json(
+                f"{srv.base_url}/v1/messages",
+                {"model": "test", "stream": True, "messages": [{"role": "user", "content": "nonce-anthropic-1"}]},
+                {},
+            )
+            self.assertEqual(status, 401)
+
+            # 2. Unrelated request rejected by default.
+            status, _ = post_json(
+                f"{srv.base_url}/v1/messages",
+                {"model": "test", "stream": True, "messages": [{"role": "user", "content": "unrelated-prompt"}]},
+                anth_headers,
+            )
+            self.assertEqual(status, 400)
+
+            # 3. Anthropic Messages: tool-call frame then final-text frame, then duplicate rejected.
+            status, body = post_json(
+                f"{srv.base_url}/v1/messages",
+                {"model": "test", "stream": True, "messages": [{"role": "user", "content": "nonce-anthropic-1"}]},
+                anth_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("tool_use", body)
+            self.assertIn("call_anth_1", body)
+
+            status, body = post_json(
+                f"{srv.base_url}/v1/messages",
+                {
+                    "model": "test",
+                    "stream": True,
+                    "messages": [
+                        {"role": "user", "content": "nonce-anthropic-1"},
+                        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_anth_1", "content": "ok"}]},
+                    ],
+                },
+                anth_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("anthropic-exact-answer", body)
+
+            status, _ = post_json(
+                f"{srv.base_url}/v1/messages",
+                {"model": "test", "stream": True, "messages": [{"role": "user", "content": "nonce-anthropic-1"}]},
+                anth_headers,
+            )
+            self.assertEqual(status, 409)
+
+            # 4. OpenAI Responses: tool-call frame then final-text frame.
+            status, body = post_json(
+                f"{srv.base_url}/v1/responses",
+                {"model": "test", "stream": True, "input": [{"role": "user", "content": "nonce-responses-1"}]},
+                oai_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("function_call", body)
+            self.assertIn("call_resp_1", body)
+
+            status, body = post_json(
+                f"{srv.base_url}/v1/responses",
+                {
+                    "model": "test",
+                    "stream": True,
+                    "input": [
+                        {"role": "user", "content": "nonce-responses-1"},
+                        {"type": "function_call_output", "call_id": "call_resp_1", "output": "ok"},
+                    ],
+                },
+                oai_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("responses-exact-answer", body)
+
+            # 5. OpenAI Chat Completions: tool-call frame then final-text frame.
+            status, body = post_json(
+                f"{srv.base_url}/v1/chat/completions",
+                {"model": "test", "stream": True, "messages": [{"role": "user", "content": "nonce-chat-1"}]},
+                oai_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("tool_calls", body)
+            self.assertIn("call_chat_1", body)
+
+            status, body = post_json(
+                f"{srv.base_url}/v1/chat/completions",
+                {
+                    "model": "test",
+                    "stream": True,
+                    "messages": [
+                        {"role": "user", "content": "nonce-chat-1"},
+                        {"role": "tool", "tool_call_id": "call_chat_1", "content": "ok"},
+                    ],
+                },
+                oai_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertIn("chat-exact-answer", body)
+
+            metrics = srv.metrics()
+            self.assertEqual(metrics.matched_requests, 3)
+            self.assertEqual(metrics.tool_frames_sent, 3)
+            self.assertEqual(metrics.text_frames_sent, 3)
+            self.assertEqual(metrics.unauthorized_requests, 1)
+            self.assertEqual(metrics.rejected_requests, 1)
+            self.assertEqual(metrics.duplicate_requests, 1)
+            self.assertTrue(metrics.all_turns_matched)
+            self.assertGreaterEqual(metrics.elapsed_seconds, 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

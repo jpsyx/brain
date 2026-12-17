@@ -1,0 +1,203 @@
+"""Hermetic PTY runner for M1 frontend fixtures."""
+from __future__ import annotations
+
+import errno
+import fcntl
+import os
+import pathlib
+import pty
+import select
+import signal
+import struct
+import termios
+import time
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+if __package__:
+    from .isolated import wrap_loopback_only
+else:
+    from isolated import wrap_loopback_only
+
+# Safe VT/ANSI terminal capability queries and their protocol-only responses.
+# None of these ever emit newlines, Enter, or approval characters.
+_PROTOCOL_QUERIES: tuple[tuple[bytes, bytes], ...] = (
+    (b"\x1b[6n", b"\x1b[1;1R"),
+    (b"\x1b[0c", b"\x1b[?62;c"),
+    (b"\x1b[c", b"\x1b[?62;c"),
+    (b"\x1b]10;?\x07", b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\"),
+    (b"\x1b]11;?\x07", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),
+    (b"\x1b]10;?\x1b\\", b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\"),
+    (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),
+)
+
+
+@dataclass(frozen=True)
+class PtyResult:
+    """Bounded, in-memory outcome of a single PTY child execution."""
+
+    exit_code: int | None
+    timed_out: bool
+    stopped_early: bool
+    output: bytes
+    elapsed_seconds: float
+    protocol_responses_sent: int
+
+
+def run_pty(
+    executable: pathlib.Path | str,
+    args: Sequence[str],
+    *,
+    cwd: pathlib.Path,
+    env: dict[str, str],
+    timeout_seconds: float = 10.0,
+    rows: int = 32,
+    cols: int = 120,
+    max_buffer_bytes: int = 262_144,
+    loopback_only: bool = True,
+    stop_when: Callable[[], bool] | None = None,
+) -> PtyResult:
+    """Run a child inside a controlling PTY with no approval input."""
+    exec_path, exec_args = (
+        wrap_loopback_only(executable, args)
+        if loopback_only
+        else (pathlib.Path(executable), list(args))
+    )
+    start = time.monotonic()
+    deadline = start + timeout_seconds
+    pid, master_fd = pty.fork()
+    if pid == 0:
+        try:
+            os.chdir(cwd)
+            os.umask(0o077)
+            os.execve(str(exec_path), [str(exec_path), *exec_args], env)
+        except BaseException:
+            os._exit(127)
+
+    buf = bytearray()
+    query_tail = bytearray()
+    exit_code: int | None = None
+    timed_out = False
+    stopped_early = False
+    protocol_responses_sent = 0
+    try:
+        fcntl.ioctl(
+            master_fd,
+            termios.TIOCSWINSZ,
+            struct.pack("HHHH", rows, cols, 0, 0),
+        )
+        os.set_blocking(master_fd, False)
+
+        while True:
+            if stop_when is not None and stop_when():
+                stopped_early = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            readable, _, _ = select.select([master_fd], [], [], min(0.05, remaining))
+            if readable:
+                chunk = _read_nonblocking(master_fd)
+                if chunk:
+                    buf.extend(chunk)
+                    if len(buf) > max_buffer_bytes:
+                        del buf[: len(buf) - max_buffer_bytes]
+                    protocol_responses_sent += _respond_to_queries(
+                        master_fd,
+                        query_tail,
+                        chunk,
+                    )
+            waited_pid, status = os.waitpid(pid, os.WNOHANG)
+            if waited_pid == pid:
+                exit_code = _decode_status(status)
+                _drain_remaining(master_fd, buf, max_buffer_bytes)
+                break
+    finally:
+        if exit_code is None:
+            _terminate_group(pid)
+            try:
+                _, status = os.waitpid(pid, 0)
+                exit_code = _decode_status(status)
+            except ChildProcessError:
+                pass
+        _drain_remaining(master_fd, buf, max_buffer_bytes)
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+
+    return PtyResult(
+        exit_code=exit_code,
+        timed_out=timed_out,
+        stopped_early=stopped_early,
+        output=bytes(buf),
+        elapsed_seconds=time.monotonic() - start,
+        protocol_responses_sent=protocol_responses_sent,
+    )
+
+
+def _read_nonblocking(fd: int) -> bytes:
+    try:
+        return os.read(fd, 4096)
+    except OSError as exc:
+        if exc.errno in (errno.EIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            return b""
+        raise
+
+
+def _drain_remaining(fd: int, buf: bytearray, max_buffer_bytes: int) -> None:
+    while True:
+        chunk = _read_nonblocking(fd)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_buffer_bytes:
+            del buf[: len(buf) - max_buffer_bytes]
+
+
+def _respond_to_queries(master_fd: int, tail: bytearray, chunk: bytes) -> int:
+    tail.extend(chunk)
+    if len(tail) > 64:
+        del tail[:-64]
+    sent = 0
+    for query, response in _PROTOCOL_QUERIES:
+        if query in tail:
+            assert b"\n" not in response and b"\r" not in response
+            try:
+                os.write(master_fd, response)
+                sent += 1
+            except OSError:
+                pass
+            idx = tail.find(query)
+            if idx >= 0:
+                del tail[: idx + len(query)]
+    return sent
+
+
+def _decode_status(status: int) -> int:
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return -os.WTERMSIG(status)
+    return status
+
+
+def _terminate_group(pid: int) -> None:
+    for sig, grace in ((signal.SIGTERM, 0.3), (signal.SIGKILL, 0.0)):
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+        if grace > 0:
+            end = time.monotonic() + grace
+            while time.monotonic() < end:
+                try:
+                    done, _ = os.waitpid(pid, os.WNOHANG)
+                    if done == pid:
+                        return
+                except ChildProcessError:
+                    return
+                time.sleep(0.02)

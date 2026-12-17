@@ -1,0 +1,241 @@
+"""Deterministic loopback model server for M1 frontend fixtures.
+
+Serves Anthropic Messages, OpenAI Responses, and OpenAI Chat Completions
+streams on 127.0.0.1 with test-only credentials and exact nonce matching.
+"""
+from __future__ import annotations
+
+import http.client
+import http.server
+import json
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+if __package__:
+    from .model_frames import (
+        ToolCallSpec,
+        TurnSpec,
+        build_json_response,
+        build_sse_events,
+        has_tool_result,
+        protocol_for_path,
+    )
+else:
+    from model_frames import (
+        ToolCallSpec,
+        TurnSpec,
+        build_json_response,
+        build_sse_events,
+        has_tool_result,
+        protocol_for_path,
+    )
+
+__all__ = ["LoopbackModelServer", "ModelMetrics", "ToolCallSpec", "TurnSpec"]
+
+
+@dataclass(frozen=True)
+class ModelMetrics:
+    """Content-free counters, timing, and booleans for a fixture run."""
+
+    matched_requests: int
+    rejected_requests: int
+    unauthorized_requests: int
+    duplicate_requests: int
+    tool_frames_sent: int
+    text_frames_sent: int
+    elapsed_seconds: float
+    all_turns_matched: bool
+
+
+class LoopbackModelServer:
+    """Loopback HTTP server that answers only authorized, nonce-matched turns."""
+
+    def __init__(
+        self,
+        turns: Sequence[TurnSpec],
+        *,
+        api_key: str = "test-only-m1-key",
+        model_id: str = "m1-test-model",
+    ) -> None:
+        self._turns = list(turns)
+        self.api_key = api_key
+        self.model_id = model_id
+        self._start = time.monotonic()
+        self._lock = threading.Lock()
+        self._consumed_nonces: set[str] = set()
+        self._matched = 0
+        self._rejected = 0
+        self._unauthorized = 0
+        self._duplicate = 0
+        self._tool_frames = 0
+        self._text_frames = 0
+
+        outer = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                path = urllib.parse.urlparse(self.path).path.rstrip("/")
+                if not outer._authorized(self.headers):
+                    outer._record_unauthorized()
+                    self._send_json(401, {"error": {"message": "unauthorized"}})
+                    return
+                if path in ("/v1/models", "/models"):
+                    self._send_json(
+                        200,
+                        {
+                            "object": "list",
+                            "data": [{"id": outer.model_id, "object": "model"}],
+                        },
+                    )
+                    return
+                self._send_json(404, {"error": {"message": "not found"}})
+
+            def do_POST(self) -> None:
+                path = urllib.parse.urlparse(self.path).path.rstrip("/")
+                raw_body = self._read_body()
+                if not outer._authorized(self.headers):
+                    outer._record_unauthorized()
+                    self._send_json(401, {"error": {"message": "unauthorized"}})
+                    return
+                try:
+                    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    outer._record_rejected()
+                    self._send_json(400, {"error": {"message": "invalid json"}})
+                    return
+
+                protocol = protocol_for_path(path)
+                if protocol is None:
+                    outer._record_rejected()
+                    self._send_json(404, {"error": {"message": "unsupported endpoint"}})
+                    return
+
+                decision, turn, emit_tool = outer._match_turn(payload)
+                if decision == "rejected":
+                    self._send_json(400, {"error": {"message": "unmatched turn"}})
+                    return
+                if decision == "duplicate":
+                    self._send_json(409, {"error": {"message": "turn already answered"}})
+                    return
+
+                assert turn is not None
+                stream = bool(payload.get("stream", False))
+                model_name = str(payload.get("model") or outer.model_id)
+                if stream:
+                    events = build_sse_events(protocol, model_name, turn, emit_tool)
+                    self._send_sse(events)
+                else:
+                    body = build_json_response(protocol, model_name, turn, emit_tool)
+                    self._send_json(200, body)
+
+            def _read_body(self) -> bytes:
+                length = int(self.headers.get("Content-Length", "0"))
+                return self.rfile.read(length) if length > 0 else b""
+
+            def _send_json(self, status: int, body: dict[str, Any]) -> None:
+                encoded = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def _send_sse(self, events: Sequence[str]) -> None:
+                encoded = "".join(events).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(encoded)
+                self.wfile.flush()
+
+            def log_message(self, _format: str, *_args: object) -> None:
+                return
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server.daemon_threads = True
+        self.port = int(self._server.server_address[1])
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def start(self) -> LoopbackModelServer:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2.0)
+
+    def add_turn(self, turn: TurnSpec) -> None:
+        """Register an additional expected turn without restarting the server."""
+        with self._lock:
+            self._turns.append(turn)
+
+    def metrics(self) -> ModelMetrics:
+        with self._lock:
+            all_matched = all(t.nonce in self._consumed_nonces for t in self._turns)
+            return ModelMetrics(
+                matched_requests=self._matched,
+                rejected_requests=self._rejected,
+                unauthorized_requests=self._unauthorized,
+                duplicate_requests=self._duplicate,
+                tool_frames_sent=self._tool_frames,
+                text_frames_sent=self._text_frames,
+                elapsed_seconds=time.monotonic() - self._start,
+                all_turns_matched=all_matched,
+            )
+
+    def _authorized(self, headers: http.client.HTTPMessage) -> bool:
+        x_api_key = headers.get("x-api-key")
+        if x_api_key == self.api_key:
+            return True
+        auth = headers.get("Authorization", "")
+        return auth == f"Bearer {self.api_key}"
+
+    def _record_unauthorized(self) -> None:
+        with self._lock:
+            self._unauthorized += 1
+
+    def _record_rejected(self) -> None:
+        with self._lock:
+            self._rejected += 1
+
+    def _match_turn(self, payload: dict[str, Any]) -> tuple[str, TurnSpec | None, bool]:
+        serialized = json.dumps(payload, sort_keys=True)
+        with self._lock:
+            matched_consumed = False
+            for turn in self._turns:
+                if turn.nonce not in serialized:
+                    continue
+                if turn.nonce in self._consumed_nonces:
+                    matched_consumed = True
+                    continue
+                if turn.tool_call is not None and not has_tool_result(
+                    payload, turn.tool_call.call_id
+                ):
+                    self._tool_frames += 1
+                    return "matched", turn, True
+                self._consumed_nonces.add(turn.nonce)
+                self._matched += 1
+                self._text_frames += 1
+                return "matched", turn, False
+            if matched_consumed:
+                self._duplicate += 1
+                return "duplicate", None, False
+            self._rejected += 1
+            return "rejected", None, False
+
+    def __enter__(self) -> LoopbackModelServer:
+        return self.start()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()
