@@ -85,7 +85,7 @@ impl Budget {
                 if remaining.is_zero() {
                     return None;
                 }
-                now.checked_add(remaining)?
+                now.checked_add(remaining).unwrap_or(default_end)
             }
         };
         let end = default_end.min(authority);
@@ -98,7 +98,7 @@ impl Budget {
         if duration.is_zero() {
             return None;
         }
-        let end = now.checked_add(duration)?;
+        let end = now.checked_add(duration.min(TOTAL_PREPARATION_CAP))?;
         Some(Self {
             end,
             authority: end,
@@ -122,7 +122,7 @@ impl Budget {
         authority_wall_end: SystemTime,
     ) -> Option<Self> {
         let remaining = authority_wall_end.duration_since(wall_now).ok()?;
-        let candidate = now.checked_add(remaining)?;
+        let candidate = now.checked_add(remaining).unwrap_or(self.authority);
         let authority = self.authority.min(candidate);
         let end = self.end.min(authority);
         (end > now).then_some(Self { end, authority })

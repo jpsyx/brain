@@ -150,7 +150,11 @@ impl ChildGroupGuard {
 
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
-        if !self.reaped {
+        if self.reaped {
+            if let Some(pgid) = self.pgid {
+                let _ = killpg(pgid, Signal::SIGKILL);
+            }
+        } else {
             self.terminate_and_reap(CLEANUP_REAP_BUDGET);
         }
     }
@@ -424,6 +428,9 @@ impl PipedRpcChild {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<(), ProbeRunError> {
+        if self.stdin.is_none() {
+            return Err(ProbeRunError::Capture);
+        }
         if payload.contains('\n') || payload.contains('\r') || payload.contains('\0') {
             return Err(ProbeRunError::Capture);
         }
@@ -432,6 +439,10 @@ impl PipedRpcChild {
         frame.push(b'\n');
         let mut offset = 0;
         let mut scratch = [0_u8; READ_CHUNK_BYTES];
+        let read_ready =
+            PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL;
+        let write_ready =
+            PollFlags::POLLOUT | PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL;
         while offset < frame.len() {
             if cancel.is_cancelled() {
                 return Err(ProbeRunError::Cancelled);
@@ -441,12 +452,20 @@ impl PipedRpcChild {
                 return Err(ProbeRunError::TimedOut);
             }
             let wait = deadline.saturating_duration_since(now).min(POLL_SLICE);
-            let (in_ev, _, err_ev) =
-                poll_streams(self.stdin.as_ref(), None, self.stderr.as_ref(), true, wait)?;
-            if err_ev.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR) {
+            let (in_ev, out_ev, err_ev) = poll_streams(
+                self.stdin.as_ref(),
+                self.stdout.as_ref(),
+                self.stderr.as_ref(),
+                true,
+                wait,
+            )?;
+            if err_ev.intersects(read_ready) {
                 self.drain_stderr(&mut scratch)?;
             }
-            if in_ev.intersects(PollFlags::POLLOUT | PollFlags::POLLHUP | PollFlags::POLLERR) {
+            if out_ev.intersects(read_ready) {
+                self.drain_stdout(&mut scratch)?;
+            }
+            if in_ev.intersects(write_ready) {
                 let Some(writer) = self.stdin.as_mut() else {
                     return Err(ProbeRunError::Capture);
                 };
@@ -506,39 +525,47 @@ impl PipedRpcChild {
             if err_ev.intersects(read_ready) {
                 self.drain_stderr(&mut scratch)?;
             }
-            if out_ev.intersects(read_ready)
-                && let Some(reader) = self.stdout.as_mut()
-            {
-                let remaining = self.max_total_bytes.saturating_sub(self.total_bytes);
-                let to_read = remaining.saturating_add(1).min(READ_CHUNK_BYTES);
-                match reader.read(&mut scratch[..to_read]) {
-                    Ok(0) => self.stdout = None,
-                    Ok(read) => {
-                        self.total_bytes = self.total_bytes.saturating_add(read);
-                        if self.total_bytes > self.max_total_bytes {
-                            return Err(ProbeRunError::OutputLimitExceeded);
-                        }
-                        self.stdout_pending.extend_from_slice(&scratch[..read]);
-                        match std::str::from_utf8(&self.stdout_pending[self.valid_utf8_len..]) {
-                            Ok(_) => self.valid_utf8_len = self.stdout_pending.len(),
-                            Err(error) => {
-                                self.valid_utf8_len += error.valid_up_to();
-                                if error.error_len().is_some() {
-                                    return Err(ProbeRunError::Capture);
-                                }
-                            }
-                        }
-                    }
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => return Err(ProbeRunError::Capture),
-                }
+            if out_ev.intersects(read_ready) {
+                self.drain_stdout(&mut scratch)?;
             }
         }
     }
 
+    fn drain_stdout(&mut self, scratch: &mut [u8; READ_CHUNK_BYTES]) -> Result<(), ProbeRunError> {
+        let Some(reader) = self.stdout.as_mut() else {
+            return Ok(());
+        };
+        let remaining = self.max_total_bytes.saturating_sub(self.total_bytes);
+        let to_read = remaining.saturating_add(1).min(READ_CHUNK_BYTES);
+        match reader.read(&mut scratch[..to_read]) {
+            Ok(0) => self.stdout = None,
+            Ok(read) => {
+                self.total_bytes = self.total_bytes.saturating_add(read);
+                if self.total_bytes > self.max_total_bytes {
+                    return Err(ProbeRunError::OutputLimitExceeded);
+                }
+                self.stdout_pending.extend_from_slice(&scratch[..read]);
+                match std::str::from_utf8(&self.stdout_pending[self.valid_utf8_len..]) {
+                    Ok(_) => self.valid_utf8_len = self.stdout_pending.len(),
+                    Err(error) => {
+                        self.valid_utf8_len += error.valid_up_to();
+                        if error.error_len().is_some() {
+                            return Err(ProbeRunError::Capture);
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Err(ProbeRunError::Capture),
+        }
+        Ok(())
+    }
+
     fn drain_stderr(&mut self, scratch: &mut [u8; READ_CHUNK_BYTES]) -> Result<(), ProbeRunError> {
         let before = self.stderr_buf.bytes.len();
+        let remaining = self.max_total_bytes.saturating_sub(self.total_bytes);
+        self.stderr_buf.limit = before.saturating_add(remaining);
         if let Some(reader) = self.stderr.as_mut() {
             let eof = drain_reader(reader, &mut self.stderr_buf, scratch)?;
             if eof {

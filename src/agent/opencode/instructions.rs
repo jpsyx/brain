@@ -83,7 +83,7 @@ fn resolve_inner(
         .with_budget(probe.budget, probe.cancel)
         .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
         .map_err(|_| error())?;
-    if !output.success || output.stdout.len() >= OUTPUT_LIMIT {
+    if !output.success || output.stdout.len() > OUTPUT_LIMIT {
         return Err(error());
     }
     let config: Value = serde_json::from_str(&output.stdout).map_err(|_| error())?;

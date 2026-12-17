@@ -58,7 +58,7 @@ fn compose_inner(
         let output = runner
             .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
             .map_err(|_| error())?;
-        if !output.success || output.stdout.len() >= OUTPUT_LIMIT {
+        if !output.success || output.stdout.len() > OUTPUT_LIMIT {
             return Err(error());
         }
         serde_json::from_str::<Value>(&output.stdout).map_err(|_| error())
