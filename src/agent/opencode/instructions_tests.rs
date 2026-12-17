@@ -44,13 +44,17 @@ fn prepared(root: &Path) -> LaunchRequest {
 }
 
 fn executable(path: &Path, body: &str) {
+    let script = path.with_extension("py");
     let shebang = if Path::new("/usr/bin/python3").is_file() {
         "#!/usr/bin/python3"
     } else {
         "#!/usr/bin/env python3"
     };
-    std::fs::write(path, format!("{shebang}\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&script, format!("{shebang}\n{body}\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let parent = path.parent().expect("parent");
+    let name = path.file_name().expect("file_name").to_str().expect("utf8");
+    crate::agent::compiled_fixture::wrap_script(parent, name, &script, &[]);
 }
 
 #[test]

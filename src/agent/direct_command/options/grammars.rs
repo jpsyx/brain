@@ -70,21 +70,21 @@ pub(crate) const CLAUDE_GRAMMAR: CommandGrammar = CommandGrammar {
             &["--permission-mode"],
             Value,
             Single,
-            true,
+            false,
         ),
         allowed(
             "--dangerously-skip-permissions",
             &["--dangerously-skip-permissions"],
             Flag,
             Single,
-            true,
+            false,
         ),
         allowed(
             "--allow-dangerously-skip-permissions",
             &["--allow-dangerously-skip-permissions"],
             Flag,
             Single,
-            true,
+            false,
         ),
         allowed("--settings", &["--settings"], Value, Single, false),
         allowed(
@@ -137,9 +137,9 @@ pub(crate) const CLAUDE_GRAMMAR: CommandGrammar = CommandGrammar {
         allowed("--autocompact", &["--autocompact"], Value, Single, true),
         allowed("--verbose", &["--verbose"], Flag, Single, true),
         allowed("--brief", &["--brief"], Flag, Single, true),
-        allowed("--chrome", &["--chrome"], Flag, Single, true),
+        allowed("--chrome", &["--chrome"], Flag, Single, false),
         allowed("--no-chrome", &["--no-chrome"], Flag, Single, true),
-        allowed("--ide", &["--ide"], Flag, Single, true),
+        allowed("--ide", &["--ide"], Flag, Single, false),
         allowed(
             "--disable-slash-commands",
             &["--disable-slash-commands"],
@@ -233,6 +233,7 @@ pub(crate) const CLAUDE_GRAMMAR: CommandGrammar = CommandGrammar {
     conflicts: &[
         ("--chrome", "--no-chrome"),
         ("--append-system-prompt", "--append-system-prompt-file"),
+        ("--permission-mode", "--dangerously-skip-permissions"),
     ],
 };
 
@@ -245,34 +246,34 @@ pub(crate) const CODEX_GRAMMAR: CommandGrammar = CommandGrammar {
         allowed("--config", &["--config", "-c"], Value, Repeatable, false),
         allowed("--enable", &["--enable"], Value, Repeatable, false),
         allowed("--disable", &["--disable"], Value, Repeatable, false),
-        allowed("--sandbox", &["--sandbox", "-s"], Value, Single, true),
+        allowed("--sandbox", &["--sandbox", "-s"], Value, Single, false),
         allowed(
             "--ask-for-approval",
             &["--ask-for-approval", "-a"],
             Value,
             Single,
-            true,
+            false,
         ),
         allowed(
             "--approve-for-me",
             &["--approve-for-me"],
             Flag,
             Single,
-            true,
+            false,
         ),
         allowed(
             "--dangerously-bypass-approvals-and-sandbox",
             &["--dangerously-bypass-approvals-and-sandbox"],
             Flag,
             Single,
-            true,
+            false,
         ),
         allowed(
             "--dangerously-bypass-hook-trust",
             &["--dangerously-bypass-hook-trust"],
             Flag,
             Single,
-            true,
+            false,
         ),
         allowed("--add-dir", &["--add-dir"], Value, Repeatable, false),
         allowed("--strict-config", &["--strict-config"], Flag, Single, false),
@@ -301,7 +302,17 @@ pub(crate) const CODEX_GRAMMAR: CommandGrammar = CommandGrammar {
         owned("--help", &["--help", "-h"], Flag),
         owned("--version", &["--version", "-V"], Flag),
     ],
-    conflicts: &[],
+    conflicts: &[
+        ("--sandbox", "--dangerously-bypass-approvals-and-sandbox"),
+        (
+            "--ask-for-approval",
+            "--dangerously-bypass-approvals-and-sandbox",
+        ),
+        (
+            "--approve-for-me",
+            "--dangerously-bypass-approvals-and-sandbox",
+        ),
+    ],
 };
 
 pub(crate) const OPENCODE_GRAMMAR: CommandGrammar = CommandGrammar {
@@ -309,14 +320,14 @@ pub(crate) const OPENCODE_GRAMMAR: CommandGrammar = CommandGrammar {
     short_adjacent: false,
     options: &[
         allowed("--model", &["--model", "-m"], Value, Single, true),
-        allowed("--mini", &["--mini"], Flag, Single, true),
+        allowed("--mini", &["--mini"], Flag, Single, false),
         allowed("--variant", &["--variant"], Value, Single, true),
         allowed("--log-level", &["--log-level"], Value, Single, true),
         allowed("--print-logs", &["--print-logs"], Flag, Single, true),
-        allowed("--port", &["--port"], Value, Single, true),
-        allowed("--hostname", &["--hostname"], Value, Single, true),
-        allowed("--mdns", &["--mdns"], Flag, Single, true),
-        allowed("--mdns-domain", &["--mdns-domain"], Value, Single, true),
+        allowed("--port", &["--port"], Value, Single, false),
+        allowed("--hostname", &["--hostname"], Value, Single, false),
+        allowed("--mdns", &["--mdns"], Flag, Single, false),
+        allowed("--mdns-domain", &["--mdns-domain"], Value, Single, false),
         allowed("--cors", &["--cors"], Value, Repeatable, false),
         allowed("--title", &["--title"], Value, Single, true),
         owned("--agent", &["--agent"], Value),
@@ -433,5 +444,5 @@ pub(crate) const PI_GRAMMAR: CommandGrammar = CommandGrammar {
         forbidden("--api-key", &["--api-key"], Value),
         forbidden("--system-prompt", &["--system-prompt"], Value),
     ],
-    conflicts: &[],
+    conflicts: &[("--tools", "--no-tools")],
 };

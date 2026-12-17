@@ -66,7 +66,7 @@ impl OpenCodeFrontend {
         workspace_root: impl Into<PathBuf>,
     ) -> Self {
         let command = command.into();
-        let command = command.trim();
+        let command = command.trim_matches([' ', '\t']);
         Self {
             command: if command.is_empty() {
                 DEFAULT_COMMAND.to_owned()

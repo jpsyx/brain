@@ -287,27 +287,24 @@ fn actor() -> ActorContext {
     .expect("actor")
 }
 
+#[path = "common/compiled_fixture.rs"]
+mod compiled_fixture;
+
 fn fake_command(log: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt as _;
     let fake =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
-    let launcher = log.with_extension("py");
-    let shebang = if Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
+    let dir = log.parent().expect("log parent");
+    let stem = log
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("opencode");
     let log_str = log.display().to_string();
-    let fake_str = fake.display().to_string();
-    std::fs::write(
-        &launcher,
-        format!(
-            "{shebang}\nimport os, sys\nos.environ['OPENCODE_TEST_LOG'] = {log_str:?}\nos.execv({fake_str:?}, [{fake_str:?}] + sys.argv[1:])\n"
-        ),
-    )
-    .expect("write fake OpenCode launcher");
-    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))
-        .expect("chmod fake OpenCode launcher");
+    let launcher = compiled_fixture::wrap_script(
+        dir,
+        &format!("{stem}-launcher"),
+        &fake,
+        &[("OPENCODE_TEST_LOG", &log_str)],
+    );
     shell_word(&launcher)
 }
 

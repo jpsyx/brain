@@ -71,6 +71,9 @@ fn find_option<'a>(
             .options
             .iter()
             .find(|spec| spec.names.contains(&head))
+        && (head.starts_with("--")
+            || grammar.short_adjacent
+            || spec.arity == OptionArity::FlagOrEqualsValue)
     {
         return Some((spec, Some(value)));
     }
@@ -169,7 +172,8 @@ pub(super) fn parse_options(
                         })?
                         .clone()
                 };
-                (Some(value), false)
+                let keep_equals = value.starts_with('-');
+                (Some(value), keep_equals)
             }
         };
         match spec.repeat {

@@ -13,7 +13,7 @@ use super::super::{
     options::{self, invalid_command},
     parse_words,
 };
-use super::{extract_prefix, is_shell_name, record_assignment};
+use super::{extract_prefix, is_env_assignment, is_forbidden_executable, is_shell_name, record_assignment};
 
 const MAX_FORWARDER_BYTES: usize = 16 * 1024;
 const MAX_FORWARDER_DEPTH: usize = 8;
@@ -40,13 +40,14 @@ pub(in crate::agent) fn resolve_executable(
     use std::collections::BTreeSet;
     use std::io::Read as _;
 
-    let initial = locate_executable(kind, &command.executable, cwd, path_env)?;
+    let initial = locate_executable(kind, &command.executable, path_env)?;
     let mut current = initial;
     let mut forwarder_chain = Vec::new();
     let mut visited = BTreeSet::new();
     let mut merged_assignments: Vec<(String, String)> = Vec::new();
     let mut merged_args: Vec<String> = Vec::new();
     let mut expanded_wrapper = command.is_wrapper();
+    let _ = cwd;
 
     loop {
         if !visited.insert(current.clone()) {
@@ -55,13 +56,7 @@ pub(in crate::agent) fn resolve_executable(
                 "shell wrapper forwarder contains a cycle",
             )));
         }
-        let file = std::fs::File::open(&current).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                ResolveError::NotFound
-            } else {
-                ResolveError::Rejected(invalid_command(kind, "executable cannot be opened"))
-            }
-        })?;
+        let file = open_nonblocking_regular(kind, &current)?;
         let mut head = Vec::new();
         file.take(MAX_FORWARDER_BYTES as u64 + 1)
             .read_to_end(&mut head)
@@ -69,9 +64,9 @@ pub(in crate::agent) fn resolve_executable(
                 ResolveError::Rejected(invalid_command(kind, "executable cannot be read"))
             })?;
         let first_line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
-        let is_shell = is_shell_shebang(first_line)
+        let shebang = classify_shebang(kind, first_line, &current)
             .map_err(|reason| ResolveError::Rejected(invalid_command(kind, reason)))?;
-        if !is_shell {
+        if shebang != ShebangKind::ShellForwarder {
             break;
         }
         if head.len() > MAX_FORWARDER_BYTES {
@@ -93,7 +88,7 @@ pub(in crate::agent) fn resolve_executable(
         merged_args.extend(fixed_args);
         forwarder_chain.push(current);
         expanded_wrapper = true;
-        current = locate_executable(kind, &target, None, None)?;
+        current = locate_executable(kind, &target, None)?;
     }
 
     let final_assignments = merge_assignments(kind, &merged_assignments, &command.assignments)
@@ -119,26 +114,46 @@ pub(in crate::agent) fn resolve_executable(
     })
 }
 
+fn open_nonblocking_regular(kind: AgentKind, path: &Path) -> Result<std::fs::File, ResolveError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ResolveError::NotFound
+            } else {
+                ResolveError::Rejected(invalid_command(kind, "executable cannot be opened"))
+            }
+        })?;
+    let metadata = file.metadata().map_err(|_| {
+        ResolveError::Rejected(invalid_command(kind, "executable cannot be inspected"))
+    })?;
+    if !metadata.is_file() {
+        return Err(ResolveError::Rejected(invalid_command(
+            kind,
+            "configured executable is not a regular file",
+        )));
+    }
+    Ok(file)
+}
+
 fn locate_executable(
     kind: AgentKind,
     executable: &Path,
-    cwd: Option<&Path>,
     path_env: Option<&OsStr>,
 ) -> Result<PathBuf, ResolveError> {
     let has_separator = executable.components().count() > 1 || executable.is_absolute();
     if has_separator {
-        let candidate = if executable.is_absolute() {
-            executable.to_path_buf()
-        } else {
-            let Some(root) = cwd else {
-                return Err(ResolveError::Rejected(invalid_command(
-                    kind,
-                    "relative executable path requires a workspace root",
-                )));
-            };
-            root.join(executable)
-        };
-        return verify_executable_path(kind, &candidate)?.ok_or(ResolveError::NotFound);
+        if !executable.is_absolute() {
+            return Err(ResolveError::Rejected(invalid_command(
+                kind,
+                "relative executable paths are not allowed",
+            )));
+        }
+        return verify_executable_path(kind, executable, false)?.ok_or(ResolveError::NotFound);
     }
 
     let Some(path_env) = path_env else {
@@ -149,38 +164,62 @@ fn locate_executable(
             continue;
         }
         let candidate = directory.join(executable);
-        if let Some(resolved) = verify_executable_path(kind, &candidate)? {
+        if let Some(resolved) = verify_executable_path(kind, &candidate, true)? {
             return Ok(resolved);
         }
     }
     Err(ResolveError::NotFound)
 }
 
-fn verify_executable_path(kind: AgentKind, path: &Path) -> Result<Option<PathBuf>, ResolveError> {
+fn verify_executable_path(
+    kind: AgentKind,
+    path: &Path,
+    skip_non_executable: bool,
+) -> Result<Option<PathBuf>, ResolveError> {
     use std::os::unix::fs::PermissionsExt as _;
 
     match std::fs::metadata(path) {
         Ok(metadata) => {
             if !metadata.is_file() {
+                if skip_non_executable {
+                    return Ok(None);
+                }
                 return Err(ResolveError::Rejected(invalid_command(
                     kind,
                     "configured executable is not a regular file",
                 )));
             }
             if metadata.permissions().mode() & 0o111 == 0 {
+                if skip_non_executable {
+                    return Ok(None);
+                }
                 return Err(ResolveError::Rejected(invalid_command(
                     kind,
                     "configured executable is not executable",
                 )));
             }
-            std::fs::canonicalize(path).map(Some).map_err(|_| {
+            let canonical = std::fs::canonicalize(path).map_err(|_| {
                 ResolveError::Rejected(invalid_command(
                     kind,
                     "configured executable path cannot be canonicalized",
                 ))
-            })
+            })?;
+            let Some(canonical_name) = canonical.file_name().and_then(OsStr::to_str) else {
+                return Err(ResolveError::Rejected(invalid_command(
+                    kind,
+                    "configured executable path must be valid UTF-8",
+                )));
+            };
+            if is_forbidden_executable(canonical_name) {
+                return Err(ResolveError::Rejected(invalid_command(
+                    kind,
+                    "shell, interpreter, and launcher wrappers are not allowed",
+                )));
+            }
+            Ok(Some(canonical))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) if skip_non_executable => Ok(None),
         Err(_) => Err(ResolveError::Rejected(invalid_command(
             kind,
             "configured executable cannot be inspected",
@@ -188,9 +227,33 @@ fn verify_executable_path(kind: AgentKind, path: &Path) -> Result<Option<PathBuf
     }
 }
 
-fn is_shell_shebang(first_line: &[u8]) -> Result<bool, &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShebangKind {
+    Native,
+    ShellForwarder,
+    NodeEntrypoint,
+}
+
+fn is_allowed_node_entrypoint(kind: AgentKind, path: &Path) -> bool {
+    let grammar = crate::agent::registration(kind).command_grammar();
+    let is_js = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
+    let is_native_name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name == grammar.executable);
+    is_js || is_native_name
+}
+
+fn classify_shebang(
+    kind: AgentKind,
+    first_line: &[u8],
+    path: &Path,
+) -> Result<ShebangKind, &'static str> {
     let Some(rest) = first_line.strip_prefix(b"#!") else {
-        return Ok(false);
+        return Ok(ShebangKind::Native);
     };
     let rest = std::str::from_utf8(rest).map_err(|_| "shell wrapper has invalid shebang")?;
     let tokens = rest
@@ -207,35 +270,31 @@ fn is_shell_shebang(first_line: &[u8]) -> Result<bool, &'static str> {
         if tokens.len() > 1 {
             return Err("shell wrapper shebang must not pass flags");
         }
-        return Ok(true);
+        return Ok(ShebangKind::ShellForwarder);
     }
     if name.eq_ignore_ascii_case("env") {
-        let Some(second) = tokens.get(1) else {
-            return Err("executable has an incomplete env shebang");
+        if tokens.len() != 2 {
+            return Err("shebang must not pass env flags, assignments, or extra arguments");
+        }
+        let target = tokens[1];
+        if target.starts_with('-') || target.contains('=') {
+            return Err("shebang must not pass env flags or assignments");
+        }
+        let Some(target_name) = Path::new(target).file_name().and_then(OsStr::to_str) else {
+            return Err("executable has an invalid env shebang target");
         };
-        if second.starts_with('-') {
-            if tokens.iter().skip(1).any(|token| {
-                Path::new(token)
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(is_shell_name)
-            }) {
-                return Err("shell wrapper shebang must not pass env flags");
-            }
-            return Ok(false);
+        if is_shell_name(target_name) {
+            return Ok(ShebangKind::ShellForwarder);
         }
-        let target_is_shell = Path::new(second)
-            .file_name()
-            .and_then(OsStr::to_str)
-            .is_some_and(is_shell_name);
-        if target_is_shell {
-            if tokens.len() > 2 {
-                return Err("shell wrapper shebang must not pass flags");
-            }
-            return Ok(true);
+        if target_name == "node" && is_allowed_node_entrypoint(kind, path) {
+            return Ok(ShebangKind::NodeEntrypoint);
         }
+        return Err("arbitrary interpreter scripts are not allowed");
     }
-    Ok(false)
+    if name == "node" && tokens.len() == 1 && is_allowed_node_entrypoint(kind, path) {
+        return Ok(ShebangKind::NodeEntrypoint);
+    }
+    Err("arbitrary interpreter scripts are not allowed")
 }
 
 type ParsedForwarder = (Vec<(String, String)>, PathBuf, Vec<String>);
@@ -293,7 +352,26 @@ fn parse_shell_forwarder(kind: AgentKind, contents: &[u8]) -> Result<ParsedForwa
             "shell wrapper contains dynamic syntax or unsupported tokens",
         )
     })?;
-    let Some(first) = words.first() else {
+    let mut pre_exec_assignments = Vec::new();
+    let mut pre_exec_seen = BTreeMap::new();
+    let mut idx = 0;
+    while let Some(word) = words.get(idx) {
+        if !word.quoted_before_equals && is_env_assignment(&word.value) {
+            if let Some((name, value)) = word.value.split_once('=') {
+                record_assignment(
+                    kind,
+                    name,
+                    value,
+                    &mut pre_exec_assignments,
+                    &mut pre_exec_seen,
+                )?;
+            }
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    let Some(first) = words.get(idx) else {
         return Err(invalid_command(
             kind,
             "shell wrapper must begin with `exec`",
@@ -305,7 +383,7 @@ fn parse_shell_forwarder(kind: AgentKind, contents: &[u8]) -> Result<ParsedForwa
             "shell wrapper must contain only a single `exec` forwarder",
         ));
     }
-    let mut rest = &words[1..];
+    let mut rest = &words[idx + 1..];
     if let Some(next) = rest.first() {
         if !next.quoted && next.value == "--" {
             rest = &rest[1..];
@@ -316,6 +394,15 @@ fn parse_shell_forwarder(kind: AgentKind, contents: &[u8]) -> Result<ParsedForwa
             ));
         }
     }
+    if let Some(next) = rest.first()
+        && !next.quoted_before_equals
+        && is_env_assignment(&next.value)
+    {
+        return Err(invalid_command(
+            kind,
+            "POSIX `exec` does not accept bare environment assignments after `exec`; place them before `exec` or use `exec env`",
+        ));
+    }
     let extracted = extract_prefix(kind, rest)?;
     if !extracted.executable.is_absolute() {
         return Err(invalid_command(
@@ -323,9 +410,11 @@ fn parse_shell_forwarder(kind: AgentKind, contents: &[u8]) -> Result<ParsedForwa
             "shell wrapper must target a pinned absolute executable",
         ));
     }
+    let merged_assignments =
+        merge_assignments(kind, &pre_exec_assignments, &extracted.assignments)?;
     let fixed_options = options::parse_options(kind, &extracted.args)?;
     Ok((
-        extracted.assignments,
+        merged_assignments,
         extracted.executable,
         options::flatten_options(&fixed_options, false),
     ))

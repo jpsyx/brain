@@ -39,8 +39,21 @@ fn a_plain_invocation_of_the_named_executable_is_direct() {
 fn each_frontend_owns_its_own_flag_set() {
     // `--skill` is Brain's to supply for pi, but means nothing for Claude.
     assert!(!is_direct_invocation("pi --skill /skills", "pi", &PI_FLAGS));
+    assert!(!is_direct_invocation("pi -ns", "pi", &PI_FLAGS));
+    assert!(!is_direct_invocation("pi -e /custom.ts", "pi", &PI_FLAGS));
     assert!(is_direct_invocation(
-        "claude --skill /skills",
+        "pi --model --no-skills",
+        "pi",
+        &PI_FLAGS
+    ));
+    assert!(!is_direct_invocation("claude -r abc", "claude", &CLAUDE_FLAGS));
+    assert!(is_direct_invocation(
+        "claude --model --bare",
+        "claude",
+        &CLAUDE_FLAGS
+    ));
+    assert!(is_direct_invocation(
+        "claude --model sonnet",
         "claude",
         &CLAUDE_FLAGS
     ));
@@ -163,7 +176,7 @@ fn parse_launch_accepts_option_looking_literal_values_and_rejects_unsafe_forms()
     let parsed = super::parse_launch(AgentKind::Pi, "pi --model '--approve' -na")
         .expect("flag-like value stays literal data");
     assert_eq!(parsed.executable, std::path::PathBuf::from("pi"));
-    assert_eq!(parsed.args, ["--model", "--approve", "--no-approve"]);
+    assert_eq!(parsed.args, ["--model=--approve", "--no-approve"]);
 
     for raw in [
         "pi --",
@@ -325,17 +338,13 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
 
     let temporary = tempfile::tempdir().expect("tempdir");
     let canonical_dir = std::fs::canonicalize(temporary.path()).expect("canonical tempdir");
-    let target = canonical_dir.join("claude");
-    std::fs::write(&target, "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
-        .expect("write target");
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700))
-        .expect("chmod target");
+    let target = crate::agent::compiled_fixture::install_fixture(&canonical_dir, "claude", "");
 
     let quoted_target = crate::agent::frontend::shell_quote(&target.display().to_string());
     let forwarder = canonical_dir.join("claude-forwarder");
     std::fs::write(
         &forwarder,
-        format!("#!/bin/sh\n# comment\n\nexec NO_COLOR=1 {quoted_target} --model sonnet \"$@\"\n"),
+        format!("#!/bin/sh\n# comment\n\nNO_COLOR=1 exec {quoted_target} --model sonnet \"$@\"\n"),
     )
     .expect("write forwarder");
     std::fs::set_permissions(&forwarder, std::fs::Permissions::from_mode(0o700))
@@ -373,6 +382,84 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
         resolve_executable(AgentKind::Claude, &conflicting, None, None),
         Err(ResolveError::Rejected(_))
     ));
+
+    // C1: symlink to forbidden shell/interpreter is rejected after canonicalization.
+    let sym_shell = canonical_dir.join("my-claude");
+    std::os::unix::fs::symlink("/bin/sh", &sym_shell).expect("symlink to sh");
+    let sym_parsed = super::parse_launch(
+        AgentKind::Claude,
+        &crate::agent::frontend::shell_quote(&sym_shell.display().to_string()),
+    )
+    .expect("parse symlink");
+    assert!(matches!(
+        resolve_executable(AgentKind::Claude, &sym_parsed, None, None),
+        Err(ResolveError::Rejected(_))
+    ));
+
+    // C1: env-prefixed shell shebang smuggling and arbitrary python3 interpreter scripts are rejected.
+    for (name, content) in [
+        ("env-assign-sh", "#!/usr/bin/env FOO=bar sh\nexec /bin/true\n"),
+        ("env-s-sh", "#!/usr/bin/env -S 'sh'\nexec /bin/true\n"),
+        ("py-script", "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"),
+        (
+            "bad-posix-exec",
+            &format!("#!/bin/sh\nexec NO_COLOR=1 {quoted_target} \"$@\"\n"),
+        ),
+    ] {
+        let bad = canonical_dir.join(name);
+        std::fs::write(&bad, content).expect("write bad script");
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let bad_parsed = super::parse_launch(
+            AgentKind::Claude,
+            &crate::agent::frontend::shell_quote(&bad.display().to_string()),
+        )
+        .expect("parse bad");
+        assert!(
+            matches!(
+                resolve_executable(AgentKind::Claude, &bad_parsed, None, None),
+                Err(ResolveError::Rejected(_))
+            ),
+            "expected rejection for {name}"
+        );
+    }
+
+    // M2: relative executable with separator is rejected instead of resolving in workspace.
+    let rel_parsed =
+        super::parse_launch(AgentKind::Claude, "./claude").expect("parse relative");
+    assert!(matches!(
+        resolve_executable(AgentKind::Claude, &rel_parsed, Some(&canonical_dir), None),
+        Err(ResolveError::Rejected(_))
+    ));
+
+    // M4: high-authority flags are excluded from isolated_probe_args.
+    let bypass = super::parse_launch(
+        AgentKind::Claude,
+        "claude --model sonnet --dangerously-skip-permissions --chrome --ide",
+    )
+    .expect("parse claude bypass");
+    assert_eq!(
+        bypass
+            .isolated_probe_args(AgentKind::Claude)
+            .expect("isolated probe args"),
+        ["--model", "sonnet"]
+    );
+
+    // N3: intra-command conflicts are rejected.
+    assert!(
+        super::parse_launch(
+            AgentKind::Claude,
+            "claude --permission-mode default --dangerously-skip-permissions"
+        )
+        .is_err()
+    );
+    assert!(
+        super::parse_launch(
+            AgentKind::Codex,
+            "codex --sandbox read-only --dangerously-bypass-approvals-and-sandbox"
+        )
+        .is_err()
+    );
+    assert!(super::parse_launch(AgentKind::Pi, "pi --tools read --no-tools").is_err());
 
     // Opaque, conditional, dropping, reordering, unpinned, or dangling shell wrappers are rejected.
     let bad_scripts = [

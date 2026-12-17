@@ -1,3 +1,6 @@
+#[path = "../common/compiled_fixture.rs"]
+mod compiled_fixture;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -55,27 +58,21 @@ pub(crate) fn prepare(fixture: &DualWorkspaceReceiverFixture) -> Scenario {
             }]
         }),
     );
-    family_record.env.insert(
-        "opencode_cmd".to_owned(),
-        serde_json::Value::String(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/opencode/fake_opencode.sh")
-                .display()
-                .to_string(),
-        ),
-    );
-    for (key, fixture) in [
-        ("claude_cmd", "claude/claude"),
-        ("codex_cmd", "codex/fake_codex.sh"),
-        ("pi_cmd", "pi/fake_pi.sh"),
+    let bin_dir = home.join("fake-bins");
+    std::fs::create_dir_all(&bin_dir).expect("fake-bins dir");
+    for (key, name, fixture) in [
+        ("opencode_cmd", "fake-opencode", "opencode/fake_opencode.sh"),
+        ("claude_cmd", "fake-claude", "claude/claude"),
+        ("codex_cmd", "fake-codex", "codex/fake_codex.sh"),
+        ("pi_cmd", "fake-pi", "pi/fake_pi.sh"),
     ] {
-        family_record.env.insert(
-            key.to_owned(),
-            serde_json::Value::String(format!(
-                "{}/tests/fixtures/{fixture}",
-                env!("CARGO_MANIFEST_DIR")
-            )),
-        );
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture);
+        let bin = compiled_fixture::wrap_script(&bin_dir, name, &script, &[]);
+        family_record
+            .env
+            .insert(key.to_owned(), serde_json::Value::String(bin.display().to_string()));
     }
     store.replace(&registry).expect("acceptance registry");
 

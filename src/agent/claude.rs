@@ -49,7 +49,7 @@ impl ClaudeFrontend {
     #[must_use]
     pub fn new(command: impl Into<String>, workspace_root: PathBuf, projects_dir: PathBuf) -> Self {
         let command = command.into();
-        let command = command.trim();
+        let command = command.trim_matches([' ', '\t']);
         // Claude keeps its per-process session registry next to the transcript
         // projects tree, both under `~/.claude`.
         let sessions_dir = projects_dir

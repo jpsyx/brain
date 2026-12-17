@@ -80,7 +80,19 @@ fn prepare_inner(
             "--append-system-prompt" => &mut inline,
             "--append-system-prompt-file" => &mut file,
             _ => {
-                index += 1;
+                if equals_value.is_none()
+                    && crate::agent::direct_command::CLAUDE_GRAMMAR
+                        .options
+                        .iter()
+                        .any(|spec| {
+                            spec.names.contains(&flag)
+                                && spec.arity == crate::agent::direct_command::OptionArity::Value
+                        })
+                {
+                    index += 2;
+                } else {
+                    index += 1;
+                }
                 continue;
             }
         };

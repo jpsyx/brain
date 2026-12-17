@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 #[test]
 fn codex_preserves_effective_developer_instructions_and_configured_prefix() {
     let temp = tempfile::tempdir().unwrap();
-    let script = temp.path().join("codex-fixture");
+    let script = temp.path().join("codex-fixture.py");
     let output = serde_json::json!([{
         "type":"message", "role":"developer",
         "content":[{"type":"input_text","text":"Existing profile rules '\"é🙂"}],
@@ -27,10 +27,11 @@ fn codex_preserves_effective_developer_instructions_and_configured_prefix() {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let bin = crate::agent::compiled_fixture::wrap_script(temp.path(), "codex-fixture", &script, &[]);
     let request = prepared(temp.path());
     let prefix = format!(
         "{} --profile chosen",
-        shell_quote(&script.display().to_string())
+        shell_quote(&bin.display().to_string())
     );
     let spec = CodexFrontend::new(&prefix).launch_spec(&request).unwrap();
     assert!(spec.command.starts_with(&prefix));
@@ -79,7 +80,7 @@ fn prepared(root: &std::path::Path) -> LaunchRequest {
 #[test]
 fn codex_suppresses_quoted_dotted_mcps_and_integrations_only_for_the_probe() {
     let temp = tempfile::tempdir().unwrap();
-    let script = temp.path().join("codex-suppression-fixture");
+    let script = temp.path().join("codex-suppression-fixture.py");
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/fake_codex.sh");
     let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
@@ -97,7 +98,13 @@ fn codex_suppresses_quoted_dotted_mcps_and_integrations_only_for_the_probe() {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let spec = CodexFrontend::new(shell_quote(&script.display().to_string()))
+    let bin = crate::agent::compiled_fixture::wrap_script(
+        temp.path(),
+        "codex-suppression-fixture",
+        &script,
+        &[],
+    );
+    let spec = CodexFrontend::new(shell_quote(&bin.display().to_string()))
         .launch_spec(&prepared(temp.path()))
         .unwrap();
     assert!(!temp.path().join("unsafe-marker").exists());

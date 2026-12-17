@@ -7,7 +7,9 @@
 //! prompt.
 
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+#[path = "../common/compiled_fixture.rs"]
+mod compiled_fixture;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -28,17 +30,24 @@ impl Stub {
     pub fn install(mac: &Mac) -> Self {
         let starts = mac.home.join("agent-starts");
         std::fs::create_dir_all(&starts).expect("the start directory");
-        let script = mac.home.join("stub-agent");
-        let starts_str = starts.display().to_string();
+        let ver = mac.home.join("stub-ver.txt");
+        let help = mac.home.join("stub-help.txt");
+        std::fs::write(&ver, "2.1.308 (Claude Code)\n").expect("stub ver");
         std::fs::write(
-            &script,
-            format!(
-                "#!/usr/bin/env python3\nimport os, sys, time\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' --version ' in joined:\n    print('2.1.308 (Claude Code)')\n    sys.exit(0)\nif ' --help ' in joined:\n    print('--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>')\n    sys.exit(0)\nwith open(os.path.join({starts_str:?}, str(os.getpid())), 'w') as handle:\n    handle.write(' '.join(args))\ntime.sleep(300)\n"
-            ),
+            &help,
+            "--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>\n",
         )
-        .expect("the stub agent");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("an executable stub");
+        .expect("stub help");
+        let script = compiled_fixture::install_fixture(
+            &mac.home,
+            "stub-agent",
+            &format!(
+                "VERSION_FILE={}\nHELP_FILE={}\nPID_DIR={}\nSLEEP_MS=300000\nDEFAULT_EXIT=0\n",
+                ver.display(),
+                help.display(),
+                starts.display(),
+            ),
+        );
         edit_record(mac, |record| {
             record
                 .env

@@ -1,5 +1,3 @@
-use std::{os::unix::fs::PermissionsExt as _, path::Path};
-
 use crate::agent::{AgentError, AgentKind, registration};
 
 use super::{lists_a_model, parse_version};
@@ -22,33 +20,20 @@ struct FakePi {
 /// A stand-in `pi` answering the three read-only questions the probe asks.
 fn fake_pi(version: &str, help: &str, models: &str, catalog_status: u8) -> FakePi {
     let directory = tempfile::tempdir().expect("temporary pi command");
-    for (name, contents) in [
-        ("version.txt", version),
-        ("help.txt", help),
-        ("models.txt", models),
-    ] {
-        std::fs::write(directory.path().join(name), contents).expect("write fake pi output");
-    }
-    let script = directory.path().join("fake-pi");
-    let shebang = if Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
-    let dir_str = directory.path().display().to_string();
-    std::fs::write(
-        &script,
-        format!(
-            "{shebang}\nimport os, sys\nhere = {dir_str:?}\narg = sys.argv[1] if len(sys.argv) > 1 else ''\nif arg == '--version':\n    sys.stdout.write(open(os.path.join(here, 'version.txt')).read())\nelif arg == '--help':\n    sys.stdout.write(open(os.path.join(here, 'help.txt')).read())\nelif arg == '--list-models':\n    sys.stdout.write(open(os.path.join(here, 'models.txt')).read())\n    sys.exit({catalog_status})\nelse:\n    sys.exit(64)\n"
-        ),
-    )
-    .expect("write fake pi command");
-    let mut permissions = std::fs::metadata(&script)
-        .expect("fake pi metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&script, permissions).expect("make fake pi executable");
-    let command = crate::agent::frontend::shell_quote(&script.display().to_string());
+    let version_file = directory.path().join("version.txt");
+    let help_file = directory.path().join("help.txt");
+    let models_file = directory.path().join("models.txt");
+    std::fs::write(&version_file, version).expect("write fake pi version");
+    std::fs::write(&help_file, help).expect("write fake pi help");
+    std::fs::write(&models_file, models).expect("write fake pi models");
+    let cfg = format!(
+        "VERSION_FILE={}\nHELP_FILE={}\nMODELS_FILE={}\nMODELS_EXIT={catalog_status}\n",
+        version_file.display(),
+        help_file.display(),
+        models_file.display(),
+    );
+    let binary = crate::agent::compiled_fixture::install_fixture(directory.path(), "fake-pi", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
     FakePi {
         _directory: directory,
         command,

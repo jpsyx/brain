@@ -33,7 +33,7 @@ impl CodexFrontend {
     #[must_use]
     pub fn new(command: impl Into<String>) -> Self {
         let command = command.into();
-        let command = command.trim();
+        let command = command.trim_matches([' ', '\t']);
         Self {
             command: if command.is_empty() {
                 DEFAULT_COMMAND.to_owned()

@@ -120,20 +120,20 @@ fn every_frontend_delivers_shared_instructions_for_every_channel_access_mode_and
                     let frontend: Box<dyn AgentFrontend> = match kind {
                         AgentKind::Claude => Box::new(ClaudeFrontend::new(
                             format!(
-                                "{}/tests/fixtures/claude/fake_claude.sh --model configured-prefix",
-                                env!("CARGO_MANIFEST_DIR")
+                                "{} --model configured-prefix",
+                                crate::agent::compiled_fixture::fake_claude_bin().display()
                             ),
                             temp.path().into(),
                             temp.path().join("projects"),
                         )),
                         AgentKind::Codex => Box::new(CodexFrontend::new(format!(
-                            "{}/tests/fixtures/codex/fake_codex.sh --model configured-prefix",
-                            env!("CARGO_MANIFEST_DIR")
+                            "{} --model configured-prefix",
+                            crate::agent::compiled_fixture::fake_codex_bin().display()
                         ))),
                         AgentKind::OpenCode => Box::new(OpenCodeFrontend::for_workspace(
                             format!(
-                                "{}/tests/fixtures/opencode/capture_opencode.sh --model configured-prefix",
-                                env!("CARGO_MANIFEST_DIR")
+                                "{} --model configured-prefix",
+                                crate::agent::compiled_fixture::capture_opencode_bin().display()
                             ),
                             temp.path(),
                         )),

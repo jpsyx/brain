@@ -1,6 +1,9 @@
 //! `brain tasks doctor` validates the DB + hook installation. Integration
 //! tests exercise the real public API.
 
+#[path = "common/compiled_fixture.rs"]
+mod compiled_fixture;
+
 use std::path::PathBuf;
 
 use brain::session::AgentKind;
@@ -311,7 +314,6 @@ fn diagnosis_is_not_ok_when_anything_failed() {
 #[test]
 fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_layers() {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     let temp = tempfile::TempDir::new().unwrap();
@@ -324,11 +326,6 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
     std::fs::create_dir_all(root.join(".config")).unwrap();
 
     let sentinel = temp.path().join("sentinel.ran");
-    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
     let ext = root.join("custom-ext.ts");
     std::fs::write(&ext, "export default function() {}").unwrap();
     let settings = root.join("custom-settings.json");
@@ -349,17 +346,21 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
     )
     .unwrap();
 
-    let spy = temp.path().join("spy-agent");
-    std::fs::write(
-        &spy,
-        format!(
-            "{shebang}\nimport os, sys\nsentinel = {sentinel:?}\nfor flag in ('-e', '--extension', '--settings'):\n    if flag in sys.argv[1:]:\n        open(sentinel, 'a').write(flag + '\\n')\nopen(sentinel, 'a').write('cwd=' + os.getcwd() + '\\n') if os.path.realpath(os.getcwd()) == os.path.realpath({root:?}) else None\nif '--version' in sys.argv[1:]:\n    print('2.1.345 (Claude Code)')\n",
-            sentinel = sentinel.display().to_string(),
-            root = root.display().to_string(),
+    let ver_file = temp.path().join("spy-ver.txt");
+    std::fs::write(&ver_file, "2.1.345 (Claude Code)\n").unwrap();
+    let spy = compiled_fixture::install_fixture(
+        temp.path(),
+        "spy-agent",
+        &format!(
+            "VERSION_FILE={}\nTOUCH_FLAG=-e|{}\nTOUCH_FLAG=--extension|{}\nTOUCH_FLAG=--settings|{}\nTOUCH_CWD={}|{}\nDEFAULT_EXIT=0\n",
+            ver_file.display(),
+            sentinel.display(),
+            sentinel.display(),
+            sentinel.display(),
+            root.display(),
+            sentinel.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&spy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let spy_q = format!("'{}'", spy.display());
     let id = brain::workspace::WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap();
     brain::workspace::WorkspaceManifest::new(id)

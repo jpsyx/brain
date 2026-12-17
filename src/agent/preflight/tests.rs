@@ -41,10 +41,10 @@ fn python_shebang() -> &'static str {
 }
 
 fn write_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, format!("{}\n{body}\n", python_shebang())).expect("write script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-    path
+    let py_path = dir.join(format!("{name}.py"));
+    std::fs::write(&py_path, format!("{}\n{body}\n", python_shebang())).expect("write script");
+    std::fs::set_permissions(&py_path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    crate::agent::compiled_fixture::wrap_script(dir, name, &py_path, &[])
 }
 
 fn write_file(path: &Path, contents: &str) {
@@ -213,10 +213,12 @@ else:
 #[test]
 fn capability_cache_invalidates_replaced_binary_and_never_caches_pi_models() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let fake_claude = write_executable(
+    let ver1 = temp.path().join("ver1.txt");
+    write_file(&ver1, "2.1.345 (Claude Code)\n");
+    let fake_claude = crate::agent::compiled_fixture::install_fixture(
         temp.path(),
         "claude-replace",
-        "print('2.1.345 (Claude Code)')",
+        &format!("VERSION_FILE={}\n", ver1.display()),
     );
     let cmd = shell_quote(&fake_claude.display().to_string());
     assert_eq!(
@@ -225,11 +227,15 @@ fn capability_cache_invalidates_replaced_binary_and_never_caches_pi_models() {
             .expect("probe"),
         Ok(Some("2.1.345".to_owned()))
     );
-    std::fs::write(
-        &fake_claude,
-        format!("{}\nprint('2.1.195 (Claude Code)')\n", python_shebang()),
-    )
-    .expect("replace claude");
+    // Replace the binary on disk (new inode + new version file) so identity changes.
+    let ver2 = temp.path().join("ver2.txt");
+    write_file(&ver2, "2.1.195 (Claude Code)\n");
+    let fake_claude = crate::agent::compiled_fixture::install_distinct_copy(
+        temp.path(),
+        "claude-replace",
+        &format!("VERSION_FILE={}\n", ver2.display()),
+    );
+    let _ = fake_claude;
     assert!(
         registration(AgentKind::Claude)
             .check_compatibility(&cmd, None, None)
@@ -239,23 +245,22 @@ fn capability_cache_invalidates_replaced_binary_and_never_caches_pi_models() {
     );
 
     let models_file = temp.path().join("models.txt");
+    let pi_ver = temp.path().join("pi-ver.txt");
+    let pi_help = temp.path().join("pi-help.txt");
     write_file(&models_file, "provider model\nfake m1\n");
-    let fake_pi = write_executable(
+    write_file(&pi_ver, "0.85.1\n");
+    write_file(
+        &pi_help,
+        "--session-id --append-system-prompt --extension --skill --no-skills --no-approve\n",
+    );
+    let fake_pi = crate::agent::compiled_fixture::install_fixture(
         temp.path(),
         "pi-models",
         &format!(
-            r#"import sys
-args = sys.argv[1:]
-if "--version" in args:
-    print("0.85.1")
-elif "--help" in args:
-    print("--session-id --append-system-prompt --extension --skill --no-skills --no-approve")
-elif "--list-models" in args:
-    print(open({models:?}).read(), end="")
-else:
-    sys.exit(64)
-"#,
-            models = models_file.display().to_string(),
+            "VERSION_FILE={}\nHELP_FILE={}\nMODELS_FILE={}\nMODELS_EXIT=0\n",
+            pi_ver.display(),
+            pi_help.display(),
+            models_file.display(),
         ),
     );
     let pi_cmd = shell_quote(&fake_pi.display().to_string());

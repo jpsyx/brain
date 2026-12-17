@@ -274,7 +274,7 @@ pub(crate) fn primary_session_health_check() -> Option<HealthCheckDescriptor> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, os::unix::fs::PermissionsExt as _};
+    use std::collections::BTreeSet;
 
     use super::*;
 
@@ -337,27 +337,18 @@ mod tests {
 
     fn fake_claude_command(version_output: &str) -> (tempfile::TempDir, String) {
         let temporary = tempfile::tempdir().expect("temporary Claude command");
-        let script = temporary.path().join("fake claude");
-        let shebang = if Path::new("/usr/bin/python3").is_file() {
-            "#!/usr/bin/python3"
-        } else {
-            "#!/usr/bin/env python3"
-        };
-        std::fs::write(
-            &script,
-            format!(
-                "{shebang}\nimport sys\nif sys.argv[1:] != ['--model', 'brain', '--version']:\n    sys.exit(64)\nprint({version_output:?})\n"
-            ),
-        )
-        .expect("write fake Claude command");
-        let mut permissions = std::fs::metadata(&script)
-            .expect("fake Claude metadata")
-            .permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).expect("make fake Claude executable");
+        let version_file = temporary.path().join("version.txt");
+        std::fs::write(&version_file, format!("{version_output}\n"))
+            .expect("write fake Claude version");
+        let cfg = format!("VERSION_FILE={}\n", version_file.display());
+        let binary = crate::agent::compiled_fixture::install_fixture(
+            temporary.path(),
+            "fake claude",
+            &cfg,
+        );
         let command = format!(
             "{} --model brain",
-            crate::agent::frontend::shell_quote(&script.display().to_string())
+            crate::agent::frontend::shell_quote(&binary.display().to_string())
         );
         (temporary, command)
     }

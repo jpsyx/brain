@@ -57,8 +57,7 @@ fn normalizes_singletons_preserves_repeatables_and_handles_split_and_attached_va
         flatten_options(&pi, false),
         [
             "--no-approve",
-            "--model",
-            "--approve",
+            "--model=--approve",
             "--extension",
             "first.ts",
             "--extension",
@@ -67,7 +66,7 @@ fn normalizes_singletons_preserves_repeatables_and_handles_split_and_attached_va
     );
     assert_eq!(
         flatten_options(&pi, true),
-        ["--no-approve", "--model", "--approve"]
+        ["--no-approve", "--model=--approve"]
     );
 
     let codex = parse_options(

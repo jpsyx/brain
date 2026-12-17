@@ -2,28 +2,16 @@ include!("test_support.rs");
 
 #[test]
 fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let temporary = tempfile::tempdir().expect("temporary Claude command");
-    let script = temporary.path().join("old-claude");
-    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
-    std::fs::write(
-        &script,
-        format!(
-            "{shebang}\nimport sys\nif sys.argv[1:] != ['--version']:\n    sys.exit(64)\nprint('2.1.195 (Claude Code)')\n"
-        ),
-    )
-    .expect("write old Claude command");
-    let mut permissions = std::fs::metadata(&script)
-        .expect("old Claude metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&script, permissions).expect("make old Claude executable");
-    let command = crate::agent::frontend::shell_quote(&script.display().to_string());
+    let version_file = temporary.path().join("version.txt");
+    std::fs::write(&version_file, "2.1.195 (Claude Code)\n").expect("write old Claude version");
+    let cfg = format!(
+        "VERSION_EXACT_ONLY=1\nVERSION_FILE={}\n",
+        version_file.display()
+    );
+    let binary =
+        crate::agent::compiled_fixture::install_fixture(temporary.path(), "old-claude", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
     let workspace = workspace();
     let actor = crate::actor::test_actor("pablo");
     let recording = Recording::default();

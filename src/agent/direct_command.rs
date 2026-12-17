@@ -12,8 +12,10 @@ mod prefix;
 #[cfg(test)]
 mod tests;
 
+use crate::agent::AgentKind;
+
 pub(crate) use options::{
-    CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, PI_GRAMMAR,
+    CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, OptionArity, PI_GRAMMAR,
 };
 pub(super) use prefix::{ResolveError, is_loader_or_interpreter_var, resolve_executable};
 #[cfg(test)]
@@ -128,6 +130,25 @@ fn is_shell_safe_bare(value: &str) -> bool {
 /// `--` is treated as owned whenever it appears in `owned_flags`: a command
 /// that already ends option parsing cannot receive Brain's own arguments.
 pub(super) fn is_direct_invocation(command: &str, executable: &str, owned_flags: &[&str]) -> bool {
+    let kind = match executable {
+        "claude" => Some(AgentKind::Claude),
+        "codex" => Some(AgentKind::Codex),
+        "opencode" => Some(AgentKind::OpenCode),
+        "pi" => Some(AgentKind::Pi),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        let Ok(parsed) = parse_launch(kind, command) else {
+            return false;
+        };
+        if parsed.is_wrapper() || !parsed.assignments.is_empty() {
+            return false;
+        }
+        return !parsed.args.iter().any(|argument| {
+            let head = argument.split_once('=').map_or(argument.as_str(), |(h, _)| h);
+            owned_flags.contains(&head)
+        });
+    }
     let Some(arguments) = parse(command) else {
         return false;
     };
@@ -312,33 +333,5 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
 
 /// A literal command prefix whose executable will receive appended options.
 pub(super) fn accepts_appended_options(command: &str) -> bool {
-    let Some(words) = parse(command) else {
-        return false;
-    };
-    let mut words = words.iter().skip_while(|word| assignment(word));
-    let Some(mut executable) = words.next() else {
-        return false;
-    };
-    if std::path::Path::new(executable)
-        .file_name()
-        .is_some_and(|name| name == "env")
-    {
-        let Some(program) = words.find(|word| !assignment(word)) else {
-            return false;
-        };
-        executable = program;
-    }
-    !executable.starts_with('-')
-        && !std::path::Path::new(executable)
-            .file_name()
-            .is_some_and(|name| {
-                ["sh", "bash", "zsh", "dash", "fish", "csh", "ksh"]
-                    .iter()
-                    .any(|shell| name == *shell)
-            })
-        && !words.any(|word| word == "--")
-}
-
-fn assignment(word: &str) -> bool {
-    prefix::is_env_assignment(word)
+    parse_launch(AgentKind::OpenCode, command).is_ok()
 }

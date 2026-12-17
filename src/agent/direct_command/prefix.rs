@@ -363,7 +363,7 @@ fn is_versioned_interpreter(name: &str) -> bool {
     false
 }
 
-fn is_forbidden_executable(name: &str) -> bool {
+pub(super) fn is_forbidden_executable(name: &str) -> bool {
     is_shell_name(name)
         || is_versioned_interpreter(name)
         || FORBIDDEN_EXECUTABLES
