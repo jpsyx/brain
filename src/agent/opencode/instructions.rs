@@ -1,8 +1,11 @@
 //! Read the native resolved prompt without loading external integrations.
 
-use crate::agent::{AgentError, command_probe::ShellProbeRunner};
+use crate::agent::{
+    AgentError,
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const DIAGNOSTIC: &str = "cannot preserve OpenCode instructions; use a compatible OpenCode command with `debug config --pure` and literal arguments. Existing instructions were not replaced";
@@ -64,7 +67,8 @@ fn resolve_inner(
     if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
         return Err(error());
     }
-    let output = ShellProbeRunner::with_limits(Duration::from_secs(15), OUTPUT_LIMIT)
+    let output = ShellProbeRunner::for_stage(ProbeStage::OpenCodeConfig)
+        .with_budget(Budget::default_now(), CancelToken::new())
         .run_at_with_environment(command, &arguments, Some(cwd), Some(environment))
         .map_err(|_| error())?;
     if !output.success || output.stdout.len() >= OUTPUT_LIMIT {

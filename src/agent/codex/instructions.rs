@@ -1,8 +1,11 @@
 //! Preserve Codex's native layered developer instructions without loading integrations.
 
-use crate::agent::{AgentError, command_probe::ShellProbeRunner};
+use crate::agent::{
+    AgentError,
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const DIAGNOSTIC: &str = "cannot safely read Codex developer instructions; use a compatible Codex version with `mcp list --json` and tagged `debug prompt-input`, and a codex_cmd executable that forwards arguments. Existing instructions were not replaced";
@@ -41,7 +44,8 @@ fn compose_inner(
     if !crate::agent::direct_command::accepts_appended_options(command) {
         return Err(error());
     }
-    let runner = ShellProbeRunner::with_limits(Duration::from_secs(5), OUTPUT_LIMIT);
+    let runner = ShellProbeRunner::for_stage(ProbeStage::Inventory)
+        .with_budget(Budget::default_now(), CancelToken::new());
     let run = |arguments: &[&str]| {
         let bytes = arguments.iter().fold(command.len(), |total, arg| {
             total.saturating_add(crate::agent::frontend::shell_quote(arg).len() + 1)

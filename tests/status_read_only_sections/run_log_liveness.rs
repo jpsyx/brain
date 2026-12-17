@@ -24,6 +24,8 @@ fn pid_log_observer_detects_same_size_reused_pid_log_mutation() {
 
 fn seed_ready_workspace(home: &Path) {
     let root = home.join("brain");
+    let fake_claude = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude/claude");
     let fake_opencode = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/opencode/fake_opencode.sh");
     let fake_pi =
@@ -69,7 +71,7 @@ fn seed_ready_workspace(home: &Path) {
                     "local_user_id": "pablo",
                     "receiver_enabled": true,
                     "env": {
-                        "claude_cmd": "sh -c 'for argument do if [ \"$argument\" = --version ]; then printf \"2.1.196 (Claude Code)\\n\"; exit 0; fi; done; exit 64' brain-claude",
+                        "claude_cmd": fake_claude,
                         "opencode_cmd": fake_opencode,
                         "pi_cmd": fake_pi
                     }

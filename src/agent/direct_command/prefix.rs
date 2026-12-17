@@ -179,7 +179,7 @@ pub(super) fn is_valid_env_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-pub(super) fn is_env_assignment(word: &str) -> bool {
+pub(in crate::agent) fn is_env_assignment(word: &str) -> bool {
     word.split_once('=')
         .is_some_and(|(name, _)| is_valid_env_name(name))
 }
@@ -342,7 +342,7 @@ fn record_assignment(
     Ok(())
 }
 
-pub(super) fn is_shell_name(name: &str) -> bool {
+pub(in crate::agent) fn is_shell_name(name: &str) -> bool {
     SHELL_NAMES
         .iter()
         .any(|shell| name.eq_ignore_ascii_case(shell))

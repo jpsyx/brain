@@ -1,6 +1,9 @@
 //! Compose configured Claude append content without retaining conflicting flags.
 
-use crate::agent::{AgentError, command_probe::ShellProbeRunner};
+use crate::agent::{
+    AgentError,
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+};
 use std::{io::Read as _, path::Path};
 
 const DIAGNOSTIC: &str = "cannot preserve Claude launch instructions; use a direct claude_cmd with literal --append-system-prompt or --append-system-prompt-file arguments";
@@ -39,7 +42,8 @@ fn prepare_inner(
         return Err(error());
     }
     let words = crate::agent::direct_command::parse_words(command).ok_or_else(error)?;
-    let help = ShellProbeRunner::default()
+    let help = ShellProbeRunner::for_stage(ProbeStage::VersionHelp)
+        .with_budget(Budget::default_now(), CancelToken::new())
         .run_at_with_environment(command, &["--help"], Some(root), Some(environment))
         .map_err(|_| error())?;
     if !help.success

@@ -10,13 +10,13 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::Duration,
 };
 
 use crate::agent::{
     AgentError,
     command_probe::{
-        ProbeOutput, ProbeRunError, ProbeRunner as _, ShellProbeRunner, probe_run_error_label,
+        Budget, CancelToken, ProbeOutput, ProbeRunError, ProbeRunner as _, ProbeStage,
+        ShellProbeRunner, default_probe_environment, probe_run_error_label, set_env,
     },
 };
 
@@ -44,10 +44,9 @@ const MALFORMED: &str = "pi is incompatible: the configured command returned an 
 const UNREADABLE_CATALOG: &str = "pi is not configured: `pi --list-models` could not be read on this machine. Run `pi --list-models` yourself, or set `brain env set pi_cmd <command>` to a working command.";
 const NO_MODELS: &str = "pi is not configured: no model's provider credentials resolve on this machine, so the brain panel could not run a turn. Run `pi` and use `/login`, or export the provider's API key, then check `pi --list-models`.";
 
-/// Timeout for the model catalog, which reads the user's providers rather than
-/// printing a fixed string.
-const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
-const CATALOG_OUTPUT_LIMIT: usize = 64 * 1_024;
+/// Timeout and limit for the model catalog, which reads the user's providers
+/// rather than printing a fixed string.
+const CATALOG_STAGE: ProbeStage = ProbeStage::Inventory;
 
 #[derive(Default)]
 struct ProbeCache {
@@ -153,11 +152,16 @@ fn inspect(command: &str) -> Result<String, AgentError> {
 /// `PI_OFFLINE=1` keeps the read from touching the network, so the probe stays
 /// fast, works on a plane, and never updates a catalog as a side effect.
 fn run_catalog(command: &str) -> Result<ProbeOutput, ProbeRunError> {
-    ShellProbeRunner::with_limits(CATALOG_TIMEOUT, CATALOG_OUTPUT_LIMIT).run_at(
-        &format!("PI_OFFLINE=1 {command}"),
-        &["--list-models"],
-        None,
-    )
+    let mut environment = default_probe_environment();
+    for name in ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        if let Ok(value) = std::env::var(name) {
+            set_env(&mut environment, name.to_owned(), value);
+        }
+    }
+    set_env(&mut environment, "PI_OFFLINE".to_owned(), "1".to_owned());
+    ShellProbeRunner::for_stage(CATALOG_STAGE)
+        .with_budget(Budget::default_now(), CancelToken::new())
+        .run_at_with_environment(command, &["--list-models"], None, Some(&environment))
 }
 
 /// Whether `pi --list-models` printed its table header and at least one model.

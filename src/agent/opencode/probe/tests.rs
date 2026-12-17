@@ -237,7 +237,7 @@ fn shell_runner_terminates_a_stalled_probe_at_its_deadline() {
     let started = Instant::now();
 
     let error = runner
-        .run("sleep 2;", &["--version"])
+        .run("/bin/sleep", &["2"])
         .expect_err("stalled probe must time out");
 
     assert_eq!(error, ProbeRunError::TimedOut);
@@ -298,18 +298,27 @@ fn process_group_termination_kills_the_wrapped_descendant() {
 }
 
 #[test]
-fn shell_runner_bounds_captured_stdout_and_stderr() {
-    let runner = ShellProbeRunner::with_limits(Duration::from_secs(1), 128);
+fn shell_runner_rejects_stdout_and_stderr_overflow() {
+    let temporary = tempfile::tempdir().expect("temporary command directory");
+    let script = temporary.path().join("noisy-opencode");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nif [ \"$1\" = stdout ]; then printf '%0256d' 0; else printf '%0256d' 0 >&2; fi\n",
+    )
+    .expect("write noisy command");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+        .expect("make noisy command executable");
+    let command = shell_quote(&script.display().to_string());
+    let runner = ShellProbeRunner::with_limits(Duration::from_secs(5), 128);
 
-    let output = runner
-        .run(
-            "i=0; while [ $i -lt 1000 ]; do printf x; printf y >&2; i=$((i + 1)); done;",
-            &["--version"],
-        )
-        .expect("bounded noisy probe");
-
-    assert_eq!(output.stdout.len(), 128);
-    assert_eq!(output.stderr.len(), 128);
+    assert_eq!(
+        runner.run(&command, &["stdout"]).err(),
+        Some(ProbeRunError::OutputLimitExceeded)
+    );
+    assert_eq!(
+        runner.run(&command, &["stderr"]).err(),
+        Some(ProbeRunError::OutputLimitExceeded)
+    );
 }
 
 #[test]

@@ -15,6 +15,7 @@ mod tests;
 pub(crate) use options::{
     CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, PI_GRAMMAR,
 };
+pub(super) use prefix::{is_env_assignment, is_shell_name};
 
 /// A validated, literal frontend command before shell requoting or direct exec.
 #[derive(Clone, PartialEq, Eq)]

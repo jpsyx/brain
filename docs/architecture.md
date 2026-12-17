@@ -1010,8 +1010,14 @@ skills Brain selected, and loads its own lifecycle extension; its probe checks
 the version floor and the appended flags in a disposable root, then reads this
 machine's real model catalog offline to answer whether pi could run a turn at
 all. `pi/sessions.rs` reproduces pi's own working-directory encoding so resume
-evidence is the session file pi would have written. `agent/command_probe.rs` owns
-the bounded process-group runner and read-only command capture; each frontend's
+evidence is the session file pi would have written. `agent/command_probe.rs` (split into `budget.rs` for the copyable 30 s /
+authority-clamped monotonic `Budget`, `CancelToken`, and per-stage `ProbeStage`
+caps, and `io.rs` for nonblocking `nix::poll` direct execution, incremental UTF-8
+validation, and process-group teardown) runs resolved argv directly with
+`env_clear()`, null stdin, selected `cwd`, and `process_group(0)` instead of
+shell interpolation; overflow past the per-stream cap or invalid UTF-8 on either
+stream is rejected rather than truncated, and descendants holding pipes after
+leader exit are terminated with the owned process group. Each frontend's
 `probe.rs` retains only compatibility policy and caching. Successful reports
 are cached by configured command for the process; failed probes remain
 actionable and are not cached as compatibility evidence. Session discovery runs

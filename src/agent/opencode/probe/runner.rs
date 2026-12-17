@@ -1,6 +1,10 @@
+#[cfg(test)]
 use std::time::Duration;
 
-use crate::agent::{AgentError, command_probe, frontend::shell_quote};
+use crate::agent::{
+    AgentError,
+    command_probe::{self, Budget, CancelToken, ProbeStage},
+};
 
 #[cfg(test)]
 pub(super) use crate::agent::command_probe::terminate_process_group;
@@ -29,7 +33,7 @@ pub(super) trait ProbeRunner {
 
 pub(super) struct ShellProbeRunner {
     shared: command_probe::ShellProbeRunner,
-    output_limit: usize,
+    config_output_limit: usize,
 }
 
 impl ShellProbeRunner {
@@ -37,17 +41,8 @@ impl ShellProbeRunner {
     pub(super) const fn with_limits(timeout: Duration, output_limit: usize) -> Self {
         Self {
             shared: command_probe::ShellProbeRunner::with_limits(timeout, output_limit),
-            output_limit,
+            config_output_limit: output_limit,
         }
-    }
-
-    fn run_at(
-        &self,
-        command: &str,
-        arguments: &[&str],
-        cwd: Option<&std::path::Path>,
-    ) -> Result<ProbeOutput, ProbeRunError> {
-        self.shared.run_at(command, arguments, cwd)
     }
 }
 
@@ -55,7 +50,7 @@ impl Default for ShellProbeRunner {
     fn default() -> Self {
         Self {
             shared: command_probe::ShellProbeRunner::default(),
-            output_limit: 32 * 1_024,
+            config_output_limit: ProbeStage::OpenCodeConfig.stream_limit(),
         }
     }
 }
@@ -74,11 +69,7 @@ impl ProbeRunner for ShellProbeRunner {
     }
 
     fn run_config(&self, command: &str, load_plugin: bool) -> Result<ProbeOutput, ProbeRunError> {
-        let directory = std::env::temp_dir().join(format!(
-            "brain-opencode-config-probe-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&directory).map_err(|_| ProbeRunError::Start)?;
+        let directory = command_probe::create_private_probe_dir("brain-opencode-config-probe")?;
         let result = (|| {
             if load_plugin {
                 let plugin = directory.join(".opencode/plugins/brain.js");
@@ -93,21 +84,39 @@ impl ProbeRunner for ShellProbeRunner {
                 )
                 .map_err(|_| ProbeRunError::Start)?;
             }
-            let path = shell_quote(&directory.display().to_string());
-            let config = shell_quote(
-                &crate::agent::opencode::config::compatibility_probe(&directory)
-                    .map_err(|_| ProbeRunError::Start)?,
+            let config = crate::agent::opencode::config::compatibility_probe(&directory)
+                .map_err(|_| ProbeRunError::Start)?;
+            let mut environment = command_probe::isolated_environment(&directory);
+            command_probe::set_env(
+                &mut environment,
+                "BRAIN_ROOT".to_owned(),
+                directory.display().to_string(),
             );
-            let isolated = format!(
-                "HOME={path} XDG_CONFIG_HOME={path} XDG_CACHE_HOME={path} XDG_DATA_HOME={path} XDG_STATE_HOME={path} BRAIN_ROOT={path} BRAIN_AGENT_KIND=opencode OPENCODE_CONFIG_CONTENT={config} {command}"
+            command_probe::set_env(
+                &mut environment,
+                "BRAIN_AGENT_KIND".to_owned(),
+                "opencode".to_owned(),
+            );
+            command_probe::set_env(
+                &mut environment,
+                "OPENCODE_CONFIG_CONTENT".to_owned(),
+                config,
             );
             let arguments = if load_plugin {
                 &["debug", "config"][..]
             } else {
                 &["debug", "config", "--pure"][..]
             };
-            command_probe::ShellProbeRunner::with_limits(Duration::from_secs(15), self.output_limit)
-                .run_at(&isolated, arguments, Some(&directory))
+            command_probe::ShellProbeRunner::with_limits(
+                ProbeStage::OpenCodeConfig.timeout(),
+                self.config_output_limit,
+            )
+            .run_at_with_environment(
+                command,
+                arguments,
+                Some(&directory),
+                Some(&environment),
+            )
         })();
         let _ = std::fs::remove_dir_all(directory);
         result
@@ -121,7 +130,8 @@ pub(in crate::agent::opencode) fn read_only_output(
     operation: &str,
 ) -> Result<String, AgentError> {
     let started = std::time::Instant::now();
-    let output = ShellProbeRunner::default()
+    let output = command_probe::ShellProbeRunner::for_stage(ProbeStage::Inventory)
+        .with_budget(Budget::default_now(), CancelToken::new())
         .run_at(command, arguments, Some(cwd))
         .map_err(|error| {
             crate::logging::log(format!(
@@ -156,6 +166,8 @@ const fn run_error_label(error: ProbeRunError) -> &'static str {
         ProbeRunError::Start => "command could not start",
         ProbeRunError::Wait => "command status was unavailable",
         ProbeRunError::Capture => "command output could not be captured",
+        ProbeRunError::OutputLimitExceeded => "command output exceeded the safety limit",
+        ProbeRunError::Cancelled => "command was cancelled",
         ProbeRunError::TimedOut => "command timed out",
     }
 }
