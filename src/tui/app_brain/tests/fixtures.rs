@@ -44,13 +44,14 @@ impl TestWorkspaceFixture {
             "task_uuid,task_id,task_name,status,assigned_to,system_key\n",
         )
         .expect("write habits");
-        let fake_opencode =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
-        let fake_pi = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/fake_pi.sh");
+        let fake_claude = crate::agent::compiled_fixture::fake_claude_bin();
+        let fake_codex = crate::agent::compiled_fixture::fake_codex_bin();
+        let fake_opencode = crate::agent::compiled_fixture::fake_opencode_bin();
+        let fake_pi = crate::agent::compiled_fixture::fake_pi_bin();
         std::fs::write(
             root.join(".config/config.json"),
             serde_json::json!({
-                "claude_cmd": format!("{}/tests/fixtures/claude/fake_claude.sh", env!("CARGO_MANIFEST_DIR")),
+                "claude_cmd": fake_claude.display().to_string(),
             })
             .to_string(),
         )
@@ -80,10 +81,7 @@ impl TestWorkspaceFixture {
                         env: serde_json::Map::from_iter([
                             (
                                 "codex_cmd".to_owned(),
-                                serde_json::Value::String(format!(
-                                    "{}/tests/fixtures/codex/fake_codex.sh",
-                                    env!("CARGO_MANIFEST_DIR")
-                                )),
+                                serde_json::Value::String(fake_codex.display().to_string()),
                             ),
                             (
                                 "opencode_cmd".to_owned(),

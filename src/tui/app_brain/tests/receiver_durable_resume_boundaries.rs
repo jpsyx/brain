@@ -109,7 +109,7 @@ fn malformed_session_command(temporary: &tempfile::TempDir) -> String {
     use std::os::unix::fs::PermissionsExt as _;
     let fake =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
-    let wrapper = temporary.path().join("opencode-malformed-session.sh");
+    let wrapper_py = temporary.path().join("opencode-malformed-session.py");
     let shebang = if Path::new("/usr/bin/python3").is_file() {
         "#!/usr/bin/python3"
     } else {
@@ -117,15 +117,21 @@ fn malformed_session_command(temporary: &tempfile::TempDir) -> String {
     };
     let fake_str = fake.display().to_string();
     std::fs::write(
-        &wrapper,
+        &wrapper_py,
         format!(
             "{shebang}\nimport os, sys\nif sys.argv[1:] == ['session', 'list', '--format', 'json']:\n    print('not-json')\n    sys.exit(0)\nos.execv({fake_str:?}, [{fake_str:?}] + sys.argv[1:])\n"
         ),
     )
     .expect("write malformed-session OpenCode fixture");
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))
+    std::fs::set_permissions(&wrapper_py, std::fs::Permissions::from_mode(0o700))
         .expect("make malformed-session wrapper executable");
-    crate::agent::frontend::shell_quote(&wrapper.display().to_string())
+    let bin = crate::agent::compiled_fixture::wrap_script(
+        temporary.path(),
+        "opencode-malformed-session",
+        &wrapper_py,
+        &[],
+    );
+    crate::agent::frontend::shell_quote(&bin.display().to_string())
 }
 
 fn validation_error_app(

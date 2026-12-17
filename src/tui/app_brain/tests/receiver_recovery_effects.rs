@@ -84,8 +84,8 @@ fn due_recovery_launches_before_later_ordinary_work_in_the_persisted_frontend() 
         .insert(
             "codex_cmd".to_owned(),
             serde_json::Value::String(format!(
-                "{}/tests/fixtures/codex/fake_codex.sh --profile codex-recovery-command",
-                env!("CARGO_MANIFEST_DIR")
+                "{} --profile codex-recovery-command",
+                crate::agent::compiled_fixture::fake_codex_bin().display()
             )),
         );
     registry_store

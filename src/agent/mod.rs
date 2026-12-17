@@ -8,7 +8,7 @@ mod claude;
 mod codex;
 mod command_probe;
 #[cfg(test)]
-pub(super) mod compiled_fixture;
+pub(crate) mod compiled_fixture;
 mod controller;
 pub mod default_frontend;
 mod direct_command;
