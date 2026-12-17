@@ -95,12 +95,6 @@ fn rejects_and_terminates_descendant_holding_pipe_after_leader_exits() {
 
 #[test]
 fn invalid_utf8_stderr_is_rejected() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let command = write_python_script(
-        temp.path(),
-        "bad_stderr",
-        "import sys\nsys.stderr.buffer.write(b'\\xff\\xfe')\n",
-    );
-    let output = ShellProbeRunner::default().run(&command, &[]);
+    let output = ShellProbeRunner::default().run("printf '\\377\\376' >&2", &[]);
     assert!(matches!(output, Err(super::ProbeRunError::Capture)));
 }
