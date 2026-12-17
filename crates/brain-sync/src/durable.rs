@@ -1,6 +1,8 @@
-//! Durable writes for Brain and this crate: `File::sync_all` and SQLite's
-//! `fullfsync`, unless `BRAIN_TEST_PLAIN_FSYNC=1` (set only for cargo-run
-//! tests) asks for a plain `fsync` instead. Production never sets it.
+//! Durable writes for Brain and this crate.
+//!
+//! Uses `File::sync_all` and SQLite's `fullfsync`, unless
+//! `BRAIN_TEST_PLAIN_FSYNC=1` (set only for cargo-run tests) asks for a plain
+//! `fsync` instead. Production never sets it.
 
 use std::ffi::OsStr;
 use std::fs::File;
