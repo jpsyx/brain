@@ -174,6 +174,8 @@ def _anthropic_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str
 
 def _responses_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str]:
     resp_id = f"resp_{abs(hash(turn.nonce)) % 100000}"
+    created_at = int(time.time())
+    usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
     if emit_tool and turn.tool_call is not None:
         tc = turn.tool_call
         args_json = json.dumps(tc.arguments)
@@ -188,53 +190,176 @@ def _responses_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str
         return [
             _sse(
                 "response.created",
-                {"type": "response.created", "response": {"id": resp_id, "model": model_name, "status": "in_progress", "output": []}},
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {
+                        "id": resp_id,
+                        "object": "response",
+                        "created_at": created_at,
+                        "model": model_name,
+                        "status": "in_progress",
+                        "output": [],
+                    },
+                },
             ),
             _sse(
                 "response.output_item.added",
-                {"type": "response.output_item.added", "output_index": 0, "item": {**item, "status": "in_progress", "arguments": ""}},
+                {
+                    "type": "response.output_item.added",
+                    "sequence_number": 1,
+                    "output_index": 0,
+                    "item": {**item, "status": "in_progress", "arguments": ""},
+                },
             ),
             _sse(
                 "response.function_call_arguments.delta",
-                {"type": "response.function_call_arguments.delta", "output_index": 0, "item_id": item["id"], "delta": args_json},
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "sequence_number": 2,
+                    "output_index": 0,
+                    "item_id": item["id"],
+                    "delta": args_json,
+                },
+            ),
+            _sse(
+                "response.function_call_arguments.done",
+                {
+                    "type": "response.function_call_arguments.done",
+                    "sequence_number": 3,
+                    "output_index": 0,
+                    "item_id": item["id"],
+                    "arguments": args_json,
+                },
             ),
             _sse(
                 "response.output_item.done",
-                {"type": "response.output_item.done", "output_index": 0, "item": item},
+                {
+                    "type": "response.output_item.done",
+                    "sequence_number": 4,
+                    "output_index": 0,
+                    "item": item,
+                },
             ),
             _sse(
                 "response.completed",
-                {"type": "response.completed", "response": {"id": resp_id, "model": model_name, "status": "completed", "output": [item]}},
+                {
+                    "type": "response.completed",
+                    "sequence_number": 5,
+                    "response": {
+                        "id": resp_id,
+                        "object": "response",
+                        "created_at": created_at,
+                        "model": model_name,
+                        "status": "completed",
+                        "output": [item],
+                        "usage": usage,
+                    },
+                },
             ),
         ]
 
+    part = {"type": "output_text", "text": turn.answer_text, "annotations": []}
     msg_item = {
         "id": f"msg_{resp_id}",
         "type": "message",
         "role": "assistant",
         "status": "completed",
-        "content": [{"type": "output_text", "text": turn.answer_text}],
+        "content": [part],
     }
     return [
         _sse(
             "response.created",
-            {"type": "response.created", "response": {"id": resp_id, "model": model_name, "status": "in_progress", "output": []}},
+            {
+                "type": "response.created",
+                "sequence_number": 0,
+                "response": {
+                    "id": resp_id,
+                    "object": "response",
+                    "created_at": created_at,
+                    "model": model_name,
+                    "status": "in_progress",
+                    "output": [],
+                },
+            },
         ),
         _sse(
             "response.output_item.added",
-            {"type": "response.output_item.added", "output_index": 0, "item": {**msg_item, "status": "in_progress", "content": []}},
+            {
+                "type": "response.output_item.added",
+                "sequence_number": 1,
+                "output_index": 0,
+                "item": {**msg_item, "status": "in_progress", "content": []},
+            },
+        ),
+        _sse(
+            "response.content_part.added",
+            {
+                "type": "response.content_part.added",
+                "sequence_number": 2,
+                "item_id": msg_item["id"],
+                "output_index": 0,
+                "content_index": 0,
+                "part": {"type": "output_text", "text": "", "annotations": []},
+            },
         ),
         _sse(
             "response.output_text.delta",
-            {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": msg_item["id"], "delta": turn.answer_text},
+            {
+                "type": "response.output_text.delta",
+                "sequence_number": 3,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": msg_item["id"],
+                "delta": turn.answer_text,
+            },
+        ),
+        _sse(
+            "response.output_text.done",
+            {
+                "type": "response.output_text.done",
+                "sequence_number": 4,
+                "output_index": 0,
+                "content_index": 0,
+                "item_id": msg_item["id"],
+                "text": turn.answer_text,
+            },
+        ),
+        _sse(
+            "response.content_part.done",
+            {
+                "type": "response.content_part.done",
+                "sequence_number": 5,
+                "item_id": msg_item["id"],
+                "output_index": 0,
+                "content_index": 0,
+                "part": part,
+            },
         ),
         _sse(
             "response.output_item.done",
-            {"type": "response.output_item.done", "output_index": 0, "item": msg_item},
+            {
+                "type": "response.output_item.done",
+                "sequence_number": 6,
+                "output_index": 0,
+                "item": msg_item,
+            },
         ),
         _sse(
             "response.completed",
-            {"type": "response.completed", "response": {"id": resp_id, "model": model_name, "status": "completed", "output": [msg_item]}},
+            {
+                "type": "response.completed",
+                "sequence_number": 7,
+                "response": {
+                    "id": resp_id,
+                    "object": "response",
+                    "created_at": created_at,
+                    "model": model_name,
+                    "status": "completed",
+                    "output": [msg_item],
+                    "usage": usage,
+                },
+            },
         ),
     ]
 

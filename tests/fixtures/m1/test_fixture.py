@@ -11,10 +11,12 @@ import urllib.request
 if __package__:
     from .isolated import IsolatedContext, validate_loopback_url
     from .model import LoopbackModelServer, ToolCallSpec, TurnSpec
+    from .registry import LoopbackNpmRegistry
     from .terminal import run_pty
 else:
     from isolated import IsolatedContext, validate_loopback_url
     from model import LoopbackModelServer, ToolCallSpec, TurnSpec
+    from registry import LoopbackNpmRegistry
     from terminal import run_pty
 
 _CANARY_SCRIPT = """
@@ -287,6 +289,28 @@ class M1FixtureTest(unittest.TestCase):
             self.assertEqual(metrics.duplicate_requests, 1)
             self.assertTrue(metrics.all_turns_matched)
             self.assertGreaterEqual(metrics.elapsed_seconds, 0.0)
+
+    def test_loopback_npm_registry_fast_404_and_hang(self) -> None:
+        with LoopbackNpmRegistry(mode="fast_404") as reg:
+            req = urllib.request.Request(f"{reg.base_url}/@opencode-ai%2fplugin", method="GET")
+            try:
+                urllib.request.urlopen(req, timeout=2.0)
+                self.fail("expected 404 from fast_404 registry")
+            except urllib.error.HTTPError as err:
+                code = err.code
+                err.close()
+            self.assertEqual(code, 404)
+            metrics = reg.metrics()
+            self.assertEqual(metrics.total_requests, 1)
+            self.assertEqual(metrics.plugin_package_requests, 1)
+
+        with LoopbackNpmRegistry(mode="hang", hang_seconds=5.0) as hang_reg:
+            req = urllib.request.Request(f"{hang_reg.base_url}/@opencode-ai%2fplugin", method="GET")
+            with self.assertRaises(OSError):
+                urllib.request.urlopen(req, timeout=0.25)
+            metrics = hang_reg.metrics()
+            self.assertEqual(metrics.total_requests, 1)
+            self.assertEqual(metrics.plugin_package_requests, 1)
 
 
 if __name__ == "__main__":

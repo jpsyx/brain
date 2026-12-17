@@ -210,6 +210,10 @@ class LoopbackModelServer:
             self._rejected += 1
 
     def _match_turn(self, payload: dict[str, Any]) -> tuple[str, TurnSpec | None, bool]:
+        if _is_auxiliary_request(payload):
+            with self._lock:
+                self._rejected += 1
+            return "rejected", None, False
         serialized = json.dumps(payload, sort_keys=True)
         with self._lock:
             matched_consumed = False
@@ -239,3 +243,22 @@ class LoopbackModelServer:
 
     def __exit__(self, *_exc: object) -> None:
         self.stop()
+
+
+def _is_auxiliary_request(payload: dict[str, Any]) -> bool:
+    """Reject background helper prompts (e.g. title generation) as unrelated."""
+    markers = ("you are a title generator", "generate a brief title")
+    for field in ("input", "messages"):
+        items = payload.get(field)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if item.get("role") not in ("system", "developer"):
+                continue
+            content = str(item.get("content", "")).lower()
+            if any(m in content for m in markers):
+                return True
+    instructions = str(payload.get("instructions", "")).lower()
+    return any(m in instructions for m in markers)
