@@ -95,6 +95,12 @@ fn rejects_and_terminates_descendant_holding_pipe_after_leader_exits() {
 
 #[test]
 fn invalid_utf8_stderr_is_rejected() {
-    let output = ShellProbeRunner::default().run("printf '\\377\\376' >&2", &[]);
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("bad_stderr.sh");
+    std::fs::write(&path, "#!/bin/sh\nprintf '\\377\\376' >&2\n").expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod script");
+    let command = crate::agent::frontend::shell_quote(&path.display().to_string());
+    let output = ShellProbeRunner::default().run(&command, &[]);
     assert!(matches!(output, Err(super::ProbeRunError::Capture)));
 }

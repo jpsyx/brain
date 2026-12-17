@@ -196,11 +196,20 @@ pub(crate) fn fixture_binary() -> &'static Path {
 pub(crate) fn install_fixture(dir: &Path, name: &str, cfg: &str) -> PathBuf {
     let dest = dir.join(name);
     let src = fixture_binary();
-    let _ = fs::remove_file(&dest);
-    if fs::hard_link(src, &dest).is_err() {
-        fs::copy(src, &dest).expect("copy compiled test fixture");
+    if !dest.is_file() {
+        let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        if fs::hard_link(src, &tmp).is_err() {
+            fs::copy(src, &tmp).expect("copy compiled test fixture");
+        }
+        if fs::rename(&tmp, &dest).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
     }
-    fs::write(format!("{}.cfg", dest.display()), cfg).expect("write fixture cfg");
+    let cfg_path = PathBuf::from(format!("{}.cfg", dest.display()));
+    let tmp_cfg = dir.join(format!(".{name}.{}.cfg.tmp", std::process::id()));
+    fs::write(&tmp_cfg, cfg).expect("write fixture cfg");
+    let _ = fs::rename(&tmp_cfg, &cfg_path);
     dest
 }
 
