@@ -32,7 +32,7 @@ sys.stdout.flush()
 """
 
 _OUTBOUND_CANARY_SCRIPT = """
-import json, socket, sys, threading
+import errno, json, socket, sys, threading
 
 srv = socket.socket()
 srv.bind(("127.0.0.1", 0))
@@ -59,8 +59,8 @@ outbound_denied = False
 try:
     with socket.create_connection(("1.1.1.1", 443), timeout=1.0):
         outbound_denied = False
-except OSError:
-    outbound_denied = True
+except OSError as exc:
+    outbound_denied = exc.errno in (errno.EPERM, errno.EACCES)
 
 sys.stdout.write("CANARY_REPORT:" + json.dumps({
     "loopback_ok": loopback_ok,
@@ -311,6 +311,53 @@ class M1FixtureTest(unittest.TestCase):
             metrics = hang_reg.metrics()
             self.assertEqual(metrics.total_requests, 1)
             self.assertEqual(metrics.plugin_package_requests, 1)
+
+    def test_pty_reaps_descendant_after_clean_parent_exit(self) -> None:
+        script = (
+            "import os, subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "sys.stdout.write(f'CHILD_PID:{child.pid}\\n')\n"
+            "sys.stdout.flush()\n"
+        )
+        with IsolatedContext.create() as ctx:
+            result = run_pty(
+                sys.executable,
+                ["-B", "-c", script],
+                cwd=ctx.root,
+                env=ctx.env,
+                timeout_seconds=5.0,
+            )
+        self.assertEqual(result.exit_code, 0)
+        text = result.output.decode("utf-8", errors="replace")
+        child_pid = int(text.split("CHILD_PID:", 1)[1].splitlines()[0].strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+    def test_model_server_caps_tool_call_to_once_before_result(self) -> None:
+        turn = TurnSpec(
+            nonce="nonce-tool-once",
+            answer_text="done",
+            tool_call=ToolCallSpec(name="read_note", call_id="call_1", arguments={}),
+        )
+        with LoopbackModelServer([turn], api_key="k") as srv:
+            req = urllib.request.Request(
+                f"{srv.base_url}/v1/messages",
+                data=json.dumps({"model": "t", "messages": [{"role": "user", "content": "nonce-tool-once"}]}).encode(),
+                headers={"Content-Type": "application/json", "x-api-key": "k"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 200)
+            req2 = urllib.request.Request(
+                f"{srv.base_url}/v1/messages",
+                data=json.dumps({"model": "t", "messages": [{"role": "user", "content": "nonce-tool-once"}]}).encode(),
+                headers={"Content-Type": "application/json", "x-api-key": "k"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                urllib.request.urlopen(req2, timeout=2.0)
+            self.assertEqual(ctx_err.exception.code, 409)
+            ctx_err.exception.close()
 
 
 if __name__ == "__main__":

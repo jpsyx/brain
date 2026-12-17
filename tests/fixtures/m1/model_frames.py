@@ -1,10 +1,15 @@
 """Protocol-specific SSE and JSON frame builders for LoopbackModelServer."""
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass
 from typing import Any
+
+
+def _stable_nonce_tag(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode("utf-8")).hexdigest()[:12]
 
 
 @dataclass(frozen=True)
@@ -81,7 +86,7 @@ def build_sse_events(
 
 
 def _anthropic_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str]:
-    msg_id = f"msg_{abs(hash(turn.nonce)) % 100000}"
+    msg_id = f"msg_{_stable_nonce_tag(turn.nonce)}"
     events = [
         _sse(
             "message_start",
@@ -173,7 +178,7 @@ def _anthropic_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str
 
 
 def _responses_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str]:
-    resp_id = f"resp_{abs(hash(turn.nonce)) % 100000}"
+    resp_id = f"resp_{_stable_nonce_tag(turn.nonce)}"
     created_at = int(time.time())
     usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
     if emit_tool and turn.tool_call is not None:
@@ -365,7 +370,7 @@ def _responses_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str
 
 
 def _chat_sse(model_name: str, turn: TurnSpec, emit_tool: bool) -> list[str]:
-    comp_id = f"chatcmpl_{abs(hash(turn.nonce)) % 100000}"
+    comp_id = f"chatcmpl_{_stable_nonce_tag(turn.nonce)}"
     created = int(time.time())
     if emit_tool and turn.tool_call is not None:
         tc = turn.tool_call
@@ -427,7 +432,7 @@ def build_json_response(
             content = [{"type": "text", "text": turn.answer_text}]
             stop_reason = "end_turn"
         return {
-            "id": f"msg_{abs(hash(turn.nonce)) % 100000}",
+            "id": f"msg_{_stable_nonce_tag(turn.nonce)}",
             "type": "message",
             "role": "assistant",
             "model": model_name,
@@ -451,7 +456,7 @@ def build_json_response(
         else:
             output = [
                 {
-                    "id": f"msg_{abs(hash(turn.nonce)) % 100000}",
+                    "id": f"msg_{_stable_nonce_tag(turn.nonce)}",
                     "type": "message",
                     "role": "assistant",
                     "status": "completed",
@@ -459,7 +464,7 @@ def build_json_response(
                 }
             ]
         return {
-            "id": f"resp_{abs(hash(turn.nonce)) % 100000}",
+            "id": f"resp_{_stable_nonce_tag(turn.nonce)}",
             "model": model_name,
             "status": "completed",
             "output": output,
@@ -482,7 +487,7 @@ def build_json_response(
         message = {"role": "assistant", "content": turn.answer_text}
         finish_reason = "stop"
     return {
-        "id": f"chatcmpl_{abs(hash(turn.nonce)) % 100000}",
+        "id": f"chatcmpl_{_stable_nonce_tag(turn.nonce)}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model_name,

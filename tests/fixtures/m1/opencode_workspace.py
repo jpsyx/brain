@@ -12,10 +12,10 @@ import urllib.parse
 from typing import Any
 
 if __package__:
-    from .isolated import IsolatedContext, resolve_tool_on_path
+    from .isolated import IsolatedContext, resolve_tool_on_path, wrap_loopback_only
     from .model import LoopbackModelServer
 else:
-    from isolated import IsolatedContext, resolve_tool_on_path
+    from isolated import IsolatedContext, resolve_tool_on_path, wrap_loopback_only
     from model import LoopbackModelServer
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
@@ -51,9 +51,17 @@ def resolve_opencode_binary() -> pathlib.Path:
     return found
 
 
-def opencode_version(binary: pathlib.Path, env: dict[str, str]) -> str:
+def opencode_version(
+    binary: pathlib.Path,
+    env: dict[str, str],
+    *,
+    cwd: pathlib.Path,
+) -> str:
+    exec_path, exec_args = wrap_loopback_only(binary, ["--version"])
     proc = subprocess.run(
-        [str(binary), "--version"],
+        [str(exec_path), *exec_args],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         env=env,

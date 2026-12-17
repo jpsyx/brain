@@ -114,13 +114,16 @@ def run_pty(
                 _drain_remaining(master_fd, buf, max_buffer_bytes)
                 break
     finally:
+        reaped_code = _terminate_group(pid, already_reaped=exit_code is not None)
         if exit_code is None:
-            _terminate_group(pid)
-            try:
-                _, status = os.waitpid(pid, 0)
-                exit_code = _decode_status(status)
-            except ChildProcessError:
-                pass
+            if reaped_code is not None:
+                exit_code = reaped_code
+            else:
+                try:
+                    _, status = os.waitpid(pid, 0)
+                    exit_code = _decode_status(status)
+                except ChildProcessError:
+                    pass
         _drain_remaining(master_fd, buf, max_buffer_bytes)
         try:
             os.close(master_fd)
@@ -146,11 +149,21 @@ def _read_nonblocking(fd: int) -> bytes:
         raise
 
 
-def _drain_remaining(fd: int, buf: bytearray, max_buffer_bytes: int) -> None:
-    while True:
+def _drain_remaining(
+    fd: int,
+    buf: bytearray,
+    max_buffer_bytes: int,
+    *,
+    max_drain_seconds: float = 0.25,
+) -> None:
+    deadline = time.monotonic() + max_drain_seconds
+    total_read = 0
+    cap = max(max_buffer_bytes * 2, 65_536)
+    while time.monotonic() < deadline and total_read < cap:
         chunk = _read_nonblocking(fd)
         if not chunk:
             break
+        total_read += len(chunk)
         buf.extend(chunk)
         if len(buf) > max_buffer_bytes:
             del buf[: len(buf) - max_buffer_bytes]
@@ -183,21 +196,26 @@ def _decode_status(status: int) -> int:
     return status
 
 
-def _terminate_group(pid: int) -> None:
+def _terminate_group(pid: int, *, already_reaped: bool = False) -> int | None:
     for sig, grace in ((signal.SIGTERM, 0.3), (signal.SIGKILL, 0.0)):
         try:
             os.killpg(pid, sig)
         except ProcessLookupError:
-            return
+            return None
         except OSError:
             pass
+        if already_reaped:
+            if sig == signal.SIGTERM:
+                time.sleep(0.05)
+            continue
         if grace > 0:
             end = time.monotonic() + grace
             while time.monotonic() < end:
                 try:
-                    done, _ = os.waitpid(pid, os.WNOHANG)
+                    done, status = os.waitpid(pid, os.WNOHANG)
                     if done == pid:
-                        return
+                        return _decode_status(status)
                 except ChildProcessError:
-                    return
+                    return None
                 time.sleep(0.02)
+    return None

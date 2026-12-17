@@ -78,7 +78,9 @@ def wrap_loopback_only(
         if not sandbox.is_file():
             raise RuntimeError("macOS sandbox-exec is required for loopback-only enforcement")
         return sandbox, ["-p", LOOPBACK_ONLY_SEATBELT_PROFILE, str(executable), *args]
-    return pathlib.Path(executable), list(args)
+    raise RuntimeError(
+        f"loopback-only network deny sandbox is unsupported on platform {sys.platform!r}"
+    )
 
 
 @dataclass

@@ -5,13 +5,14 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
 if __package__:
-    from .isolated import IsolatedContext
+    from .isolated import IsolatedContext, wrap_loopback_only
     from .model import LoopbackModelServer, TurnSpec
     from .opencode_workspace import (
         WORKSPACE_ID,
@@ -32,7 +33,7 @@ if __package__:
     from .registry import LoopbackNpmRegistry
     from .terminal import run_pty
 else:
-    from isolated import IsolatedContext
+    from isolated import IsolatedContext, wrap_loopback_only
     from model import LoopbackModelServer, TurnSpec
     from opencode_workspace import (
         WORKSPACE_ID,
@@ -181,8 +182,10 @@ def _run_opencode_turn(
 
     accepted_before_stop = bool(
         obs is not None
+        and obs.get("phase") == "completed"
         and obs.get("accepted_at_unix_ms") is not None
         and obs.get("completed_at_unix_ms") is not None
+        and int(obs["accepted_at_unix_ms"]) <= int(obs["completed_at_unix_ms"])
         and int(obs["revision"]) >= 2
     )
     event_order = [
@@ -216,9 +219,13 @@ def run_cold_warm_control(binary: pathlib.Path) -> dict[str, Any]:
         ) as ctx:
             write_bunfig(ctx.home, fast_reg.base_url)
             t0 = time.monotonic()
+            pure_exec, pure_args = wrap_loopback_only(
+                binary, ["session", "list", "--format", "json", "--pure"]
+            )
             pure_proc = subprocess.run(
-                [str(binary), "session", "list", "--format", "json", "--pure"],
+                [str(pure_exec), *pure_args],
                 cwd=ctx.root,
+                stdin=subprocess.DEVNULL,
                 env=ctx.env,
                 capture_output=True,
                 text=True,
@@ -347,9 +354,37 @@ def run_cold_warm_control(binary: pathlib.Path) -> dict[str, Any]:
     }
 
 
+def _verify_outbound_denied_preflight(ctx: IsolatedContext) -> bool:
+    """Confirm the loopback-only sandbox denies non-loopback egress with EPERM/EACCES."""
+    probe = (
+        "import errno, socket, sys\n"
+        "try:\n"
+        "    with socket.create_connection(('1.1.1.1', 443), timeout=1.0):\n"
+        "        sys.exit(2)\n"
+        "except OSError as exc:\n"
+        "    sys.exit(0 if exc.errno in (errno.EPERM, errno.EACCES) else 3)\n"
+    )
+    exec_path, exec_args = wrap_loopback_only(sys.executable, ["-B", "-c", probe])
+    proc = subprocess.run(
+        [str(exec_path), *exec_args],
+        cwd=ctx.root,
+        stdin=subprocess.DEVNULL,
+        env=ctx.env,
+        capture_output=True,
+        timeout=5.0,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def run_opencode_native_controls() -> dict[str, Any]:
     """Run fresh, full-resume, mini-resume, and cold/warm controls on OpenCode."""
     binary = resolve_opencode_binary()
+    with IsolatedContext.create(extra_path_dirs=[binary.parent]) as preflight_ctx:
+        outbound_denied = _verify_outbound_denied_preflight(preflight_ctx)
+        if not outbound_denied:
+            raise RuntimeError("loopback-only outbound deny preflight failed before launching OpenCode")
+
     with LoopbackNpmRegistry(mode="fast_404") as registry:
         with LoopbackModelServer([]) as model:
             # 1. Positive fresh-turn control.
@@ -357,7 +392,7 @@ def run_opencode_native_controls() -> dict[str, Any]:
                 extra_path_dirs=[binary.parent],
                 registry_url=registry.base_url,
             ) as ctx:
-                version = opencode_version(binary, ctx.env)
+                version = opencode_version(binary, ctx.env, cwd=ctx.root)
                 fresh_run = _prepare_session_run(ctx, binary, model, registry.base_url)
                 fresh = _run_opencode_turn(
                     fresh_run,
@@ -367,6 +402,8 @@ def run_opencode_native_controls() -> dict[str, Any]:
                     answer="fresh-turn-ok",
                     timeout_seconds=20.0,
                 )
+                if not (fresh["new_requests"] == 1 and fresh["accepted_before_stop"]):
+                    raise RuntimeError(f"OpenCode fresh positive control failed: {fresh!r}")
 
             # 2. Separate seeded session for full-mode prompted resume.
             with IsolatedContext.create(
@@ -384,7 +421,11 @@ def run_opencode_native_controls() -> dict[str, Any]:
                     timeout_seconds=20.0,
                 )
                 full_session_id = seed_full["recorded_session_id"]
-                if not full_session_id:
+                if not (
+                    full_session_id
+                    and seed_full["new_requests"] == 1
+                    and seed_full["accepted_before_stop"]
+                ):
                     raise RuntimeError("failed to seed full-resume OpenCode session")
                 full = _run_opencode_turn(
                     full_run,
@@ -413,7 +454,11 @@ def run_opencode_native_controls() -> dict[str, Any]:
                     timeout_seconds=20.0,
                 )
                 mini_session_id = seed_mini["recorded_session_id"]
-                if not mini_session_id:
+                if not (
+                    mini_session_id
+                    and seed_mini["new_requests"] == 1
+                    and seed_mini["accepted_before_stop"]
+                ):
                     raise RuntimeError("failed to seed mini-resume OpenCode session")
                 mini = _run_opencode_turn(
                     mini_run,
@@ -432,6 +477,7 @@ def run_opencode_native_controls() -> dict[str, Any]:
 
     return {
         "opencode_version": version,
+        "outbound_denied": outbound_denied,
         "fresh": fresh,
         "full_resume": full,
         "mini_resume": mini,

@@ -66,6 +66,7 @@ class LoopbackModelServer:
         self._start = time.monotonic()
         self._lock = threading.Lock()
         self._consumed_nonces: set[str] = set()
+        self._tool_emitted_nonces: set[str] = set()
         self._matched = 0
         self._rejected = 0
         self._unauthorized = 0
@@ -134,6 +135,27 @@ class LoopbackModelServer:
                     self._send_json(200, body)
 
             def _read_body(self) -> bytes:
+                transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+                if "chunked" in transfer_encoding:
+                    chunks: list[bytes] = []
+                    while True:
+                        size_line = self.rfile.readline()
+                        if not size_line:
+                            break
+                        size_token = size_line.split(b";", 1)[0].strip()
+                        if not size_token:
+                            continue
+                        chunk_size = int(size_token, 16)
+                        if chunk_size == 0:
+                            # Consume trailing headers/CRLF.
+                            while True:
+                                trailer = self.rfile.readline()
+                                if not trailer or trailer in (b"\r\n", b"\n"):
+                                    break
+                            break
+                        chunks.append(self.rfile.read(chunk_size))
+                        self.rfile.readline()
+                    return b"".join(chunks)
                 length = int(self.headers.get("Content-Length", "0"))
                 return self.rfile.read(length) if length > 0 else b""
 
@@ -226,6 +248,10 @@ class LoopbackModelServer:
                 if turn.tool_call is not None and not has_tool_result(
                     payload, turn.tool_call.call_id
                 ):
+                    if turn.nonce in self._tool_emitted_nonces:
+                        self._duplicate += 1
+                        return "duplicate", None, False
+                    self._tool_emitted_nonces.add(turn.nonce)
                     self._tool_frames += 1
                     return "matched", turn, True
                 self._consumed_nonces.add(turn.nonce)
