@@ -16,6 +16,9 @@ use crate::{
     agent::{
         AgentFrontend, AgentKind, ClaudeFrontend, CodexFrontend, OpenCodeFrontend, PiFrontend,
         SessionPlan,
+        direct_command::{
+            CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, PI_GRAMMAR,
+        },
     },
     workspace::{CommandContext, WorkspaceContext},
 };
@@ -37,6 +40,7 @@ pub(crate) struct FrontendRegistration {
     health_checks: &'static [HealthCheckDescriptor],
     capability_evidence: CapabilityEvidence,
     compatibility_probe: Option<CompatibilityProbe>,
+    command_grammar: &'static CommandGrammar,
 }
 
 impl FrontendRegistration {
@@ -51,9 +55,13 @@ impl FrontendRegistration {
     }
 
     #[must_use]
-    #[cfg(test)]
     pub(crate) const fn command_key(&self) -> &'static str {
         self.command_key
+    }
+
+    #[must_use]
+    pub(crate) const fn command_grammar(&self) -> &'static CommandGrammar {
+        self.command_grammar
     }
 
     #[must_use]
@@ -163,6 +171,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         health_checks: &CLAUDE_HEALTH,
         capability_evidence: ClaudeFrontend::mcp_enforcement_evidence,
         compatibility_probe: Some(super::claude_compatibility_version),
+        command_grammar: &CLAUDE_GRAMMAR,
     },
     FrontendRegistration {
         kind: AgentKind::Codex,
@@ -175,6 +184,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         health_checks: &CODEX_HEALTH,
         capability_evidence: advisory_evidence,
         compatibility_probe: None,
+        command_grammar: &CODEX_GRAMMAR,
     },
     FrontendRegistration {
         kind: AgentKind::OpenCode,
@@ -187,6 +197,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         health_checks: &OPENCODE_HEALTH,
         capability_evidence: advisory_evidence,
         compatibility_probe: Some(super::opencode_compatibility_version),
+        command_grammar: &OPENCODE_GRAMMAR,
     },
     FrontendRegistration {
         kind: AgentKind::Pi,
@@ -199,6 +210,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         health_checks: &PI_HEALTH,
         capability_evidence: PiFrontend::capability_evidence,
         compatibility_probe: Some(super::pi_compatibility_version),
+        command_grammar: &PI_GRAMMAR,
     },
 ];
 
@@ -257,6 +269,10 @@ mod tests {
             assert_ne!(registration.default_command().len(), 0);
             assert_ne!(registration.lifecycle().len(), 0);
             assert_ne!(registration.health_checks().len(), 0);
+            assert_eq!(
+                registration.command_grammar().executable,
+                registration.kind().as_str()
+            );
             let _ = registration.capability_evidence()(registration.default_command());
             let _ = registration.frontend_constructor();
         }

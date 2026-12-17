@@ -980,11 +980,15 @@ frontend-neutral `SessionStore`, immutable `SessionScope`, and durable
 the crate-level `session.rs` re-exports it and keeps adapter-backed command/env
 wrappers for compatibility callers and pure tests. `claude`, `codex`,
 `opencode`, and `pi` own launch syntax, input sequences, completion, transcript
-or session-discovery, and lifecycle rules. `direct_command` is the one parser
-behind every "is this configured command a plain invocation of the frontend's
-own executable, with none of the flags Brain appends" question, so Claude's MCP
-evidence and pi's skill evidence cannot drift apart. `registry` is the exhaustive table of
-frontend constructors, command metadata, lifecycle installations, exact health
+or session-discovery, and lifecycle rules. `direct_command` (split into `options.rs` for per-frontend option grammars, arity,
+ownership, and conflict checks and `prefix.rs` for allowlisted non-authority prefix
+assignments, wrapper screening, and static single-`exec` shell-forwarder resolution)
+is the single parser behind `parse_launch`, the compatibility builder
+`session::build_llm_command`, and every "is this configured command a plain invocation
+of the frontend's own executable, with none of the flags Brain appends" question, so
+Claude's MCP evidence and pi's skill evidence cannot drift apart. `registry` is the
+exhaustive table of frontend constructors, command metadata, command grammars, lifecycle
+installations, exact health
 checks, capability evidence, and compatibility probes. Shared command, doctor,
 and setup code consume that table instead of switching on concrete frontends.
 `PtyPane` implements `AgentTransport`. The main panel stores an
