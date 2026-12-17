@@ -11,14 +11,18 @@ pub(crate) use contract::{
     LifecyclePayload,
 };
 
+use std::path::Path;
+
 use crate::{
     access::EnforcementEvidence,
     agent::{
         AgentFrontend, AgentKind, ClaudeFrontend, CodexFrontend, OpenCodeFrontend, PiFrontend,
-        SessionPlan,
+        Preflight, SessionPlan,
+        command_probe::{Budget, CancelToken},
         direct_command::{
             CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, PI_GRAMMAR,
         },
+        preflight::{PreflightError, unavailable_error},
     },
     workspace::{CommandContext, WorkspaceContext},
 };
@@ -26,7 +30,7 @@ use crate::{
 type FrontendConstructor = fn(&WorkspaceContext, String) -> Box<dyn AgentFrontend>;
 type CommandBuilder = fn(&str, &SessionPlan, Option<&str>) -> String;
 type CapabilityEvidence = fn(&str) -> EnforcementEvidence;
-type CompatibilityProbe = fn(&str) -> Result<Option<String>, crate::agent::AgentError>;
+type CompatibilityProbe = fn(&Preflight) -> Result<Option<String>, crate::agent::AgentError>;
 
 /// Complete construction and integration contract for one functional frontend.
 pub(crate) struct FrontendRegistration {
@@ -97,9 +101,32 @@ impl FrontendRegistration {
 
     pub(crate) fn compatibility(
         &self,
-        command: &str,
+        preflight: &Preflight,
     ) -> Option<Result<Option<String>, crate::agent::AgentError>> {
-        self.compatibility_probe.map(|probe| probe(command))
+        self.compatibility_probe.map(|probe| probe(preflight))
+    }
+
+    pub(crate) fn check_compatibility(
+        &self,
+        command: &str,
+        workspace: Option<&WorkspaceContext>,
+        home: Option<&Path>,
+    ) -> Option<Result<Option<String>, crate::agent::AgentError>> {
+        self.compatibility_probe?;
+        let preflight = match Preflight::for_command(
+            self.kind,
+            command,
+            workspace.map(WorkspaceContext::root),
+            workspace.map(WorkspaceContext::id),
+            home,
+            Budget::default_now(),
+            CancelToken::new(),
+        ) {
+            Ok(preflight) => preflight,
+            Err(PreflightError::NotFound) => return Some(Err(unavailable_error(self.kind))),
+            Err(PreflightError::Rejected(error)) => return Some(Err(error)),
+        };
+        self.compatibility(&preflight)
     }
 
     #[must_use]
@@ -311,11 +338,15 @@ mod tests {
     fn fake_claude_command(version_output: &str) -> (tempfile::TempDir, String) {
         let temporary = tempfile::tempdir().expect("temporary Claude command");
         let script = temporary.path().join("fake claude");
+        let shebang = if Path::new("/usr/bin/python3").is_file() {
+            "#!/usr/bin/python3"
+        } else {
+            "#!/usr/bin/env python3"
+        };
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ \"$1\" = --profile ] || exit 64\n[ \"$2\" = brain ] || exit 65\n[ \"$3\" = --version ] || exit 66\nprintf '%s\\n' '{}'\n",
-                version_output.replace('\'', "'\\''")
+                "{shebang}\nimport sys\nif sys.argv[1:] != ['--model', 'brain', '--version']:\n    sys.exit(64)\nprint({version_output:?})\n"
             ),
         )
         .expect("write fake Claude command");
@@ -325,7 +356,7 @@ mod tests {
         permissions.set_mode(0o700);
         std::fs::set_permissions(&script, permissions).expect("make fake Claude executable");
         let command = format!(
-            "{} --profile brain",
+            "{} --model brain",
             crate::agent::frontend::shell_quote(&script.display().to_string())
         );
         (temporary, command)
@@ -333,7 +364,7 @@ mod tests {
 
     fn claude_compatibility(command: &str) -> Result<Option<String>, crate::agent::AgentError> {
         registration(AgentKind::Claude)
-            .compatibility(command)
+            .check_compatibility(command, None, None)
             .expect("Claude registry compatibility probe")
     }
 

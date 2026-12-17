@@ -1,6 +1,14 @@
-use std::os::unix::fs::PermissionsExt as _;
+use std::{os::unix::fs::PermissionsExt as _, path::Path};
 
-use super::{compatibility, lists_a_model, parse_version};
+use crate::agent::{AgentError, AgentKind, registration};
+
+use super::{lists_a_model, parse_version};
+
+fn compatibility(command: &str) -> Result<Option<String>, AgentError> {
+    registration(AgentKind::Pi)
+        .check_compatibility(command, None, None)
+        .expect("pi registry compatibility probe")
+}
 
 const FULL_HELP: &str = "Usage:\n  pi [options] [--] [@files...] [messages...]\n\nOptions:\n  --append-system-prompt <text>  Append text to the system prompt\n  --session-id <id>              Use exact project session ID, creating it if missing\n  --extension, -e <path>         Load an extension file\n  --skill <path>                 Load a skill file or directory\n  --no-skills, -ns               Disable skills discovery\n  --no-approve, -na              Ignore project-local files for this run\n";
 
@@ -22,10 +30,16 @@ fn fake_pi(version: &str, help: &str, models: &str, catalog_status: u8) -> FakeP
         std::fs::write(directory.path().join(name), contents).expect("write fake pi output");
     }
     let script = directory.path().join("fake-pi");
+    let shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let dir_str = directory.path().display().to_string();
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nhere=$(dirname \"$0\")\ncase \"$1\" in\n  --version) cat \"$here/version.txt\" ;;\n  --help) cat \"$here/help.txt\" ;;\n  --list-models) cat \"$here/models.txt\"; exit {catalog_status} ;;\n  *) exit 64 ;;\nesac\n"
+            "{shebang}\nimport os, sys\nhere = {dir_str:?}\narg = sys.argv[1] if len(sys.argv) > 1 else ''\nif arg == '--version':\n    sys.stdout.write(open(os.path.join(here, 'version.txt')).read())\nelif arg == '--help':\n    sys.stdout.write(open(os.path.join(here, 'help.txt')).read())\nelif arg == '--list-models':\n    sys.stdout.write(open(os.path.join(here, 'models.txt')).read())\n    sys.exit({catalog_status})\nelse:\n    sys.exit(64)\n"
         ),
     )
     .expect("write fake pi command");

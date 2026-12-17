@@ -8,10 +8,8 @@ use std::{
 
 use crate::agent::{AgentError, AgentKind};
 
-#[cfg(test)]
 mod forwarder;
-#[cfg(test)]
-pub(super) use forwarder::{ResolveError, resolve_executable};
+pub(in crate::agent) use forwarder::{ResolveError, resolve_executable};
 
 use super::{Word, options::invalid_command};
 
@@ -296,7 +294,7 @@ fn validate_assignment(kind: AgentKind, name: &str) -> Result<(), AgentError> {
     if name == "OPENCODE_CONFIG_CONTENT" {
         return Err(invalid_command(
             kind,
-            "OPENCODE_CONFIG_CONTENT cannot be set in the command",
+            "OPENCODE_CONFIG_CONTENT cannot be set in the command; move that configuration to a native OpenCode config file or the inherited environment",
         ));
     }
     if is_loader_or_interpreter_var(name) {

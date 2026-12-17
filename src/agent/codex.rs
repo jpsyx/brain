@@ -11,7 +11,10 @@ use crate::agent::{
     frontend::{launch_environment, shell_quote},
 };
 
+#[cfg(not(test))]
 mod instructions;
+#[cfg(test)]
+pub(super) mod instructions;
 mod sessions;
 
 pub(crate) const DEFAULT_COMMAND: &str = "codex";

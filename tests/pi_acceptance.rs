@@ -222,11 +222,26 @@ impl Fixture {
         .unwrap();
         let log_path = temporary.path().join("pi.log");
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/fake_pi.sh");
-        let configured = format!(
-            "PI_TEST_LOG={} INITIAL_PROVIDER_TOKEN=initial-provider-secret {}",
-            shell_word(&log_path),
-            shell_word(&fake)
-        );
+        let launcher = temporary.path().join("pi-launcher.py");
+        let shebang = if Path::new("/usr/bin/python3").is_file() {
+            "#!/usr/bin/python3"
+        } else {
+            "#!/usr/bin/env python3"
+        };
+        let log_str = log_path.display().to_string();
+        let fake_str = fake.display().to_string();
+        std::fs::write(
+            &launcher,
+            format!(
+                "{shebang}\nimport os, sys\nos.environ['PI_TEST_LOG'] = {log_str:?}\nos.environ['INITIAL_PROVIDER_TOKEN'] = 'initial-provider-secret'\nos.execv({fake_str:?}, [{fake_str:?}] + sys.argv[1:])\n"
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let configured = shell_word(&launcher);
         let store = RegistryStore::from_path(home.join(".config/brain/env.json"));
         store
             .replace(&MachineRegistry {

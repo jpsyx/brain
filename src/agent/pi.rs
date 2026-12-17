@@ -42,8 +42,14 @@ const PI_OWNED_FLAGS: [&str; 7] = [
     "--extension",
 ];
 
-pub(crate) fn compatibility_version(command: &str) -> Result<Option<String>, AgentError> {
-    probe::compatibility(command)
+pub(crate) fn compatibility_version(
+    preflight: &super::Preflight,
+) -> Result<Option<String>, AgentError> {
+    probe::compatibility(preflight)
+}
+
+pub(super) const fn probe_unavailable_message() -> &'static str {
+    probe::UNAVAILABLE
 }
 
 /// Which skill sources one launch exposes.
@@ -204,7 +210,11 @@ impl AgentFrontend for PiFrontend {
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
-        probe::ensure_compatible(&self.command)
+        probe::ensure_compatible_in(
+            &self.command,
+            Some(&self.workspace_root),
+            self.home.as_deref(),
+        )
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {

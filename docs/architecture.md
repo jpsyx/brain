@@ -1017,10 +1017,26 @@ validation, and process-group teardown) runs resolved argv directly with
 `env_clear()`, null stdin, selected `cwd`, and `process_group(0)` instead of
 shell interpolation; overflow past the per-stream cap or invalid UTF-8 on either
 stream is rejected rather than truncated, and descendants holding pipes after
-leader exit are terminated with the owned process group. Each frontend's
-`probe.rs` retains only compatibility policy and caching. Successful reports
-are cached by configured command for the process; failed probes remain
-actionable and are not cached as compatibility evidence. Session discovery runs
+leader exit are terminated with the owned process group. Each frontend's `probe.rs` retains only compatibility policy. `agent/preflight.rs`
+(with `preflight/context.rs` for allowlisted context-probe environment
+sanitization, `preflight/layers/` for static configuration-layer inspection
+across managed, user, profile, ancestor/repo-worktree, project, local, env, and
+CLI scopes using a recursive duplicate-key-rejecting serde visitor in
+`json.rs`, and `preflight/cache/` for streaming SHA-256 executable identity and
+per-key single-flight `CapabilityCache`) parses, resolves, hashes, and
+validates commands and static layers before any subprocess spawns. Registry
+compatibility callbacks receive `&Preflight`; isolated version/help checks run
+in fresh `0o700` empty working and `HOME`/`XDG` directories with only
+`probe_safe` options forwarded, while context-sensitive probes strip launch
+identity, response paths, skill/receiver tokens, lifecycle bindings,
+loader/interpreter variables, arbitrary hooks, and credentials. `CapabilityCache`
+keys only successful executable capability reports by normalized argv (including
+prefix), resolved file identity (device/inode, metadata, and SHA-256 digest),
+expanded forwarder chain, and exact version, using per-key single-flight
+coordination with cancellable, budgeted waits and never holding a process-wide
+mutex during IO. Policy layers, pi's model catalog (`--list-models`, run fresh
+in a disposable working directory), auth status, hooks, session history,
+receiver claims, and probe errors are never cached. Session discovery runs
 `session list --format json` in the selected root and admits only non-archived,
 non-deleted root sessions whose reported directory resolves to that same root.
 `LaunchRequest::HookMetadata` is trusted input that adapters merge into the

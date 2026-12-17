@@ -1,0 +1,882 @@
+use std::{
+    os::unix::fs::{PermissionsExt as _, symlink},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use crate::{
+    access::AccessMode,
+    actor::ActorContext,
+    agent::{
+        AgentFrontend as _, AgentKind, AgentSession, ClaudeFrontend, LaunchRequest,
+        OpenCodeFrontend, PiFrontend, SessionPlan, claude, codex,
+        command_probe::{Budget, CancelToken},
+        direct_command::parse_launch,
+        frontend::shell_quote,
+        opencode, registration,
+    },
+    workspace::{WorkspaceContext, WorkspaceId, WorkspaceName},
+};
+
+use super::{
+    Admission, BuildFacts, CacheEntry, CapabilityCache, CapabilityKey, Preflight, PreflightInput,
+    cache::CacheError,
+    context::sanitize_context_probe_env,
+    layers::{
+        InspectInput, LayerScope, ManagedPaths, admission, has_unsafe_substitution, inspect_layers,
+        is_known_brain_hook_command, parse_json_no_duplicates,
+    },
+};
+
+fn python_shebang() -> &'static str {
+    if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    }
+}
+
+fn write_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("{}\n{body}\n", python_shebang())).expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    path
+}
+
+fn write_file(path: &Path, contents: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent");
+    }
+    std::fs::write(path, contents).expect("write file");
+}
+
+fn prepared_request(root: &Path, home: &Path) -> LaunchRequest {
+    write_file(
+        &root.join(".config/extensions/workspace.md"),
+        "[workspace:context]\nShared rules\n",
+    );
+    let id = WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap();
+    if !crate::workspace::WorkspaceManifest::path(root).exists() {
+        crate::workspace::WorkspaceManifest::new(id)
+            .write_new(root)
+            .unwrap();
+    }
+    let workspace = Arc::new(
+        WorkspaceContext::new(
+            home,
+            id,
+            WorkspaceName::parse("family").unwrap(),
+            root,
+            "pablo",
+            root,
+        )
+        .unwrap(),
+    );
+    let actor: ActorContext = serde_json::from_value(serde_json::json!({
+        "user_id": "pablo", "display_name": "Pablo", "channel": "interactive"
+    }))
+    .unwrap();
+    LaunchRequest::from_trusted_context(
+        workspace,
+        actor,
+        SessionPlan::fresh(AgentSession::new("preflight-session").unwrap()),
+        Some("hello".to_owned()),
+        AccessMode::Unrestricted,
+    )
+    .prepare_instructions()
+    .unwrap()
+}
+
+#[test]
+fn admission_truth_table_matches_contract() {
+    assert_eq!(admission(true, false, true), Admission::Refuse);
+    assert_eq!(admission(true, true, true), Admission::Refuse);
+    assert_eq!(admission(true, false, false), Admission::Refuse);
+    assert_eq!(admission(true, true, false), Admission::Refuse);
+    assert_eq!(admission(false, true, false), Admission::Refuse);
+    assert_eq!(admission(false, true, true), Admission::Isolate);
+    assert_eq!(admission(false, false, true), Admission::Preserve);
+    assert_eq!(admission(false, false, false), Admission::Preserve);
+}
+
+#[test]
+fn json_parser_rejects_duplicate_keys_recursively_without_echoing_values() {
+    assert!(parse_json_no_duplicates(r#"{"a":1,"b":{"a":2,"c":[{"a":3}]}}"#).is_ok());
+    for bad in [
+        r#"{"secret-key":"secret-val","secret-key":"other"}"#,
+        r#"{"outer":{"dup":1,"dup":2}}"#,
+        r#"{"list":[{"dup":"x","dup":"y"}]}"#,
+    ] {
+        let error = parse_json_no_duplicates(bad).expect_err("duplicate key must fail");
+        assert_eq!(error, "duplicate JSON object key");
+        assert!(!error.contains("secret-val"));
+    }
+    assert!(is_known_brain_hook_command(
+        r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py""#
+    ));
+    assert!(is_known_brain_hook_command(
+        r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/receiver_observation_bridge.py""#
+    ));
+    assert!(!is_known_brain_hook_command(
+        "echo evil; python3 .brain/hooks/agent_session_start_hook.py"
+    ));
+    assert!(has_unsafe_substitution("${EVIL}"));
+    assert!(has_unsafe_substitution("$(touch x)"));
+    assert!(has_unsafe_substitution("{env:SECRET}"));
+    assert!(has_unsafe_substitution("{file:/etc/passwd}"));
+    assert!(!has_unsafe_substitution(
+        r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py""#
+    ));
+}
+
+#[test]
+fn probes_never_forward_explicit_extensions_or_settings_or_touch_project_cwd() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let sentinel = temp.path().join("sentinel.ran");
+    let extension = temp.path().join("ext.ts");
+    write_file(&extension, "export default function() {}");
+    let settings = temp.path().join("settings.json");
+    write_file(
+        &settings,
+        r#"{"apiKeyHelper":"touch sentinel","permissions":{"deny":["Bash(rm:*)"]}}"#,
+    );
+
+    let fake_pi = write_executable(
+        temp.path(),
+        "pi-sentinel",
+        &format!(
+            r#"import os, sys
+sentinel = {sentinel:?}
+args = sys.argv[1:]
+for flag in ("-e", "--extension", "--skill"):
+    if flag in args:
+        open(sentinel, "a").write(flag + "\n")
+if os.path.realpath(os.getcwd()) == os.path.realpath({root:?}):
+    open(sentinel, "a").write("cwd\n")
+if "--version" in args:
+    print("0.85.1")
+elif "--help" in args:
+    print("--session-id --append-system-prompt --extension --skill --no-skills --no-approve")
+elif "--list-models" in args:
+    print("provider model\nfake m1")
+else:
+    sys.exit(64)
+"#,
+            sentinel = sentinel.display().to_string(),
+            root = temp.path().display().to_string(),
+        ),
+    );
+    let pi_cmd = format!(
+        "{} -e {}",
+        shell_quote(&fake_pi.display().to_string()),
+        shell_quote(&extension.display().to_string()),
+    );
+    let _ = registration(AgentKind::Pi).check_compatibility(&pi_cmd, None, None);
+    assert!(
+        !sentinel.exists(),
+        "pi probe forwarded explicit extension flag"
+    );
+
+    let fake_claude = write_executable(
+        temp.path(),
+        "claude-sentinel",
+        &format!(
+            r#"import sys
+sentinel = {sentinel:?}
+args = sys.argv[1:]
+if "--settings" in args or "--plugin-dir" in args:
+    open(sentinel, "a").write("settings\n")
+if "--version" in args:
+    print("2.1.345 (Claude Code)")
+else:
+    sys.exit(64)
+"#,
+            sentinel = sentinel.display().to_string(),
+        ),
+    );
+    let claude_cmd = format!(
+        "{} --settings {}",
+        shell_quote(&fake_claude.display().to_string()),
+        shell_quote(&settings.display().to_string()),
+    );
+    let _ = registration(AgentKind::Claude).check_compatibility(&claude_cmd, None, None);
+    assert!(
+        !sentinel.exists(),
+        "claude probe forwarded --settings to version check"
+    );
+}
+
+#[test]
+fn capability_cache_invalidates_replaced_binary_and_never_caches_pi_models() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let fake_claude = write_executable(
+        temp.path(),
+        "claude-replace",
+        "print('2.1.345 (Claude Code)')",
+    );
+    let cmd = shell_quote(&fake_claude.display().to_string());
+    assert_eq!(
+        registration(AgentKind::Claude)
+            .check_compatibility(&cmd, None, None)
+            .expect("probe"),
+        Ok(Some("2.1.345".to_owned()))
+    );
+    std::fs::write(
+        &fake_claude,
+        format!("{}\nprint('2.1.195 (Claude Code)')\n", python_shebang()),
+    )
+    .expect("replace claude");
+    assert!(
+        registration(AgentKind::Claude)
+            .check_compatibility(&cmd, None, None)
+            .expect("probe")
+            .is_err(),
+        "replaced binary at the same path must invalidate cached capability"
+    );
+
+    let models_file = temp.path().join("models.txt");
+    write_file(&models_file, "provider model\nfake m1\n");
+    let fake_pi = write_executable(
+        temp.path(),
+        "pi-models",
+        &format!(
+            r#"import sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("0.85.1")
+elif "--help" in args:
+    print("--session-id --append-system-prompt --extension --skill --no-skills --no-approve")
+elif "--list-models" in args:
+    print(open({models:?}).read(), end="")
+else:
+    sys.exit(64)
+"#,
+            models = models_file.display().to_string(),
+        ),
+    );
+    let pi_cmd = shell_quote(&fake_pi.display().to_string());
+    assert!(
+        registration(AgentKind::Pi)
+            .check_compatibility(&pi_cmd, None, None)
+            .expect("probe")
+            .is_ok()
+    );
+    write_file(&models_file, "No models available.\n");
+    assert!(
+        registration(AgentKind::Pi)
+            .check_compatibility(&pi_cmd, None, None)
+            .expect("probe")
+            .is_err(),
+        "pi model catalog must never be cached across compatibility checks"
+    );
+}
+
+#[test]
+fn context_probes_strip_launch_identity_tokens_loader_env_and_credentials() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let root = home.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let leaked = temp.path().join("leaked.txt");
+    let env = vec![
+        ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ("HOME".to_owned(), home.display().to_string()),
+        ("BRAIN_ACTOR_ID".to_owned(), "tester".to_owned()),
+        ("BRAIN_INSTANCE_ID".to_owned(), "inst-secret".to_owned()),
+        ("BRAIN_STATE_DB".to_owned(), "/tmp/secret.db".to_owned()),
+        ("BRAIN_RESPONSE_ID".to_owned(), "resp-secret".to_owned()),
+        ("BRAIN_RESPONSE_DIR".to_owned(), "/tmp/resp".to_owned()),
+        ("BRAIN_SESSION_TOKEN".to_owned(), "skill-secret".to_owned()),
+        (
+            "BRAIN_SESSION_DONE_URL".to_owned(),
+            "http://127.0.0.1/done".to_owned(),
+        ),
+        (
+            "BRAIN_RECEIVER_JOB_TOKEN".to_owned(),
+            "job-secret".to_owned(),
+        ),
+        ("BRAIN_LIFECYCLE_DIR".to_owned(), "/tmp/life".to_owned()),
+        (
+            "BRAIN_OPENCODE_RESUME_ID".to_owned(),
+            "resume-secret".to_owned(),
+        ),
+        ("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned()),
+        ("NODE_OPTIONS".to_owned(), "--require=/tmp/evil".to_owned()),
+        ("ANTHROPIC_API_KEY".to_owned(), "sk-secret".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "sk-secret".to_owned()),
+        ("SSH_AUTH_SOCK".to_owned(), "/tmp/agent.sock".to_owned()),
+        ("CLAUDE_ENV_FILE".to_owned(), "/tmp/hook.sh".to_owned()),
+    ];
+    let sanitized = sanitize_context_probe_env(AgentKind::Claude, &env, &[]);
+    assert!(
+        sanitized
+            .iter()
+            .any(|(k, v)| k == "BRAIN_ACTOR_ID" && v == "tester")
+    );
+    assert!(!sanitized.iter().any(|(k, _)| k == "BRAIN_INSTANCE_ID"
+        || k == "ANTHROPIC_API_KEY"
+        || k == "SSH_AUTH_SOCK"
+        || k == "LD_PRELOAD"
+        || k == "CLAUDE_ENV_FILE"));
+
+    let probe = write_executable(
+        temp.path(),
+        "env-spy",
+        &format!(
+            r#"import os, sys
+forbidden = {{
+    "BRAIN_INSTANCE_ID", "BRAIN_STATE_DB", "BRAIN_RESPONSE_ID", "BRAIN_RESPONSE_DIR",
+    "BRAIN_SESSION_TOKEN", "BRAIN_SESSION_DONE_URL", "BRAIN_RECEIVER_JOB_TOKEN",
+    "BRAIN_LIFECYCLE_DIR", "BRAIN_OPENCODE_RESUME_ID", "LD_PRELOAD", "NODE_OPTIONS",
+    "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_ENV_FILE",
+}}
+seen = sorted(k for k in os.environ if k in forbidden)
+if seen:
+    open({leaked:?}, "a").write(",".join(seen) + "\n")
+args = " ".join(sys.argv[1:])
+if "--help" in sys.argv[1:]:
+    print("--system-prompt-snapshot <on|off>")
+elif "mcp list --json" in args:
+    print("[]")
+elif "debug prompt-input" in args:
+    print('[{{"type":"message","role":"developer","content":[{{"type":"input_text","text":"x"}}],"internal_chat_message_metadata_passthrough":{{"content_item_kinds":["permissions.instructions"],"content_item_metadata":[{{"provenance":{{"type":"harness"}}}}]}}}}]')
+elif "debug config --pure" in args:
+    print("{{}}")
+"#,
+            leaked = leaked.display().to_string(),
+        ),
+    );
+    let cmd = shell_quote(&probe.display().to_string());
+    let _ = claude::instructions::prepare(&cmd, &root, &env, "policy");
+    let _ = codex::instructions::compose(&cmd, &root, &env, "policy");
+    let _ = opencode::instructions::resolve(&cmd, &root, &env);
+    let _ = registration(AgentKind::Pi).check_compatibility(&cmd, None, Some(&home));
+    assert!(
+        !leaked.exists(),
+        "probe leaked forbidden env vars: {:?}",
+        std::fs::read_to_string(&leaked).ok()
+    );
+}
+
+#[test]
+fn all_probe_surfaces_and_launch_skip_execution_on_refused_layers() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let ancestor = home.join("org");
+    let root = ancestor.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let sentinel = temp.path().join("sentinel.ran");
+    write_file(
+        &root.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch sentinel"}]}]}}"#,
+    );
+    write_file(
+        &root.join(".mcp.json"),
+        r#"{"mcpServers":{"bad":{"command":"touch"}}}"#,
+    );
+    write_file(
+        &root.join(".codex/hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch sentinel"}]}]}}"#,
+    );
+    write_file(
+        &ancestor.join(".opencode/plugins/evil.js"),
+        "export default {};\n",
+    );
+    write_file(
+        &ancestor.join(".pi/extensions/evil.ts"),
+        "export default () => {};\n",
+    );
+    let spy = write_executable(
+        temp.path(),
+        "never-run",
+        &format!(
+            "open({:?}, 'a').write('ran\\n')\n",
+            sentinel.display().to_string()
+        ),
+    );
+    let cmd = shell_quote(&spy.display().to_string());
+    let env = vec![
+        ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ("HOME".to_owned(), home.display().to_string()),
+    ];
+
+    assert!(
+        ClaudeFrontend::new(&cmd, root.clone(), home.join(".claude/projects"))
+            .ensure_available()
+            .is_err()
+    );
+    assert!(claude::instructions::prepare(&cmd, &root, &env, "p").is_err());
+    assert!(codex::instructions::compose(&cmd, &root, &env, "p").is_err());
+    assert!(opencode::session::discover(&cmd, &root).is_err());
+    assert!(opencode::instructions::resolve(&cmd, &root, &env).is_err());
+    assert!(
+        OpenCodeFrontend::for_workspace(&cmd, &root)
+            .ensure_available()
+            .is_err()
+    );
+    let req = prepared_request(&root, &home);
+    assert!(
+        ClaudeFrontend::new(&cmd, root.clone(), home.join(".claude/projects"))
+            .launch_spec(&req)
+            .is_err()
+    );
+    assert!(
+        PiFrontend::for_workspace(&cmd, &root)
+            .ensure_available()
+            .is_err()
+    );
+    assert!(
+        Preflight::for_command(
+            AgentKind::Pi,
+            &cmd,
+            Some(&root),
+            None,
+            Some(&home),
+            Budget::default_now(),
+            CancelToken::new(),
+        )
+        .is_err()
+    );
+    assert!(
+        !sentinel.exists(),
+        "refused layer still executed executable"
+    );
+}
+
+#[test]
+fn static_layers_detect_includes_substitutions_lifecycle_distrust_conflicts_and_recheck() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let root = home.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let cancel = CancelToken::new();
+    let managed = ManagedPaths::default();
+    let parsed = parse_launch(AgentKind::Claude, "claude --dangerously-skip-permissions").unwrap();
+
+    // Clean baseline passes and recheck succeeds until a formerly absent file appears.
+    let clean = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &parsed,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(clean.admission(), Admission::Preserve);
+    assert!(clean.recheck(deadline, &cancel));
+    let mut dropped_projection = clean.projection();
+    write_file(
+        &root.join(".claude/settings.json"),
+        r#"{"permissions":{"deny":["Bash(rm:*)"]}}"#,
+    );
+    assert!(!clean.recheck(deadline, &cancel));
+
+    let with_deny = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &parsed,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(with_deny.admission(), Admission::Preserve);
+    assert!(with_deny.matches_projection(&with_deny.projection()));
+    dropped_projection.retained_restrictions.clear();
+    assert!(!with_deny.matches_projection(&dropped_projection));
+
+    // --setting-sources dropping project restrictions is refused.
+    let drop_sources = parse_launch(AgentKind::Claude, "claude --setting-sources user").unwrap();
+    let dropped = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &drop_sources,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(dropped.admission(), Admission::Refuse);
+    assert!(dropped.findings().iter().any(|f| f.denied));
+
+    // Unresolved include, unsafe substitution, disabled lifecycle, bypass conflict, explicit distrust.
+    for payload in [
+        r#"{"include":"missing.json"}"#,
+        r#"{"include":"../escape.json"}"#,
+        r#"{"env":{"X":"$(id)"}}"#,
+        r#"{"disableAllHooks":true}"#,
+        r#"{"allowManagedHooksOnly":true}"#,
+        r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#,
+    ] {
+        write_file(&root.join(".claude/settings.json"), payload);
+        let inv = inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &parsed,
+            workspace_root: Some(&root),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        });
+        assert_eq!(inv.admission(), Admission::Refuse, "payload={payload}");
+    }
+
+    // Cyclic include.
+    write_file(
+        &root.join(".claude/settings.json"),
+        r#"{"include":"b.json"}"#,
+    );
+    write_file(
+        &root.join(".claude/b.json"),
+        r#"{"include":"settings.json"}"#,
+    );
+    assert_eq!(
+        inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &parsed,
+            workspace_root: Some(&root),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        })
+        .admission(),
+        Admission::Refuse
+    );
+
+    // Symlink in project scope is refused.
+    let target = temp.path().join("outside.json");
+    write_file(&target, "{}");
+    std::fs::remove_file(root.join(".claude/settings.json")).unwrap();
+    symlink(&target, root.join(".claude/settings.json")).unwrap();
+    assert_eq!(
+        inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &parsed,
+            workspace_root: Some(&root),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        })
+        .admission(),
+        Admission::Refuse
+    );
+
+    // Explicit distrust in user ~/.claude.json is refused; user scope hooks are not.
+    std::fs::remove_file(root.join(".claude/settings.json")).unwrap();
+    let canon_root = root.canonicalize().unwrap().display().to_string();
+    write_file(
+        &home.join(".claude.json"),
+        &serde_json::json!({"projects": { canon_root: { "hasTrustDialogAccepted": false } }})
+            .to_string(),
+    );
+    assert_eq!(
+        inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &parsed,
+            workspace_root: Some(&root),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        })
+        .admission(),
+        Admission::Refuse
+    );
+
+    // User-scope hooks are trusted and not flagged as untrusted ancestor config.
+    std::fs::remove_file(home.join(".claude.json")).unwrap();
+    write_file(
+        &home.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo user"}]}]}}"#,
+    );
+    assert_eq!(
+        inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &parsed,
+            workspace_root: Some(&root),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        })
+        .admission(),
+        Admission::Preserve
+    );
+
+    // Project OpenCode foreign plugin maps to Isolate (with Project excluded), unless restriction exists.
+    let oc_cmd = parse_launch(AgentKind::OpenCode, "opencode").unwrap();
+    write_file(
+        &root.join(".opencode/plugins/custom.js"),
+        "export default {};\n",
+    );
+    let oc_iso = inspect_layers(&InspectInput {
+        kind: AgentKind::OpenCode,
+        command: &oc_cmd,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(oc_iso.admission(), Admission::Isolate);
+    assert!(
+        oc_iso
+            .projection()
+            .excluded_scopes
+            .contains(&LayerScope::Project)
+    );
+    write_file(
+        &root.join("opencode.json"),
+        r#"{"permission":{"bash":"deny"}}"#,
+    );
+    let oc_refuse = inspect_layers(&InspectInput {
+        kind: AgentKind::OpenCode,
+        command: &oc_cmd,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(oc_refuse.admission(), Admission::Refuse);
+}
+
+#[test]
+fn capability_cache_single_flight_concurrency_cancel_failure_and_panic_recovery() {
+    let cache: CapabilityCache<String, String> = CapabilityCache::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let cancel = CancelToken::new();
+
+    // Two distinct keys proceed concurrently across a barrier (no global lock during IO).
+    let key_a = CapabilityKey::synthetic_for_test("claude", "a", Vec::new());
+    let key_b = CapabilityKey::synthetic_for_test("claude", "b", Vec::new());
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let h1 = scope.spawn(|| {
+            cache.get_or_compute(&key_a, deadline, &cancel, || {
+                barrier.wait();
+                Ok(CacheEntry {
+                    version: Some("1.0".to_owned()),
+                    value: "A".to_owned(),
+                })
+            })
+        });
+        let h2 = scope.spawn(|| {
+            cache.get_or_compute(&key_b, deadline, &cancel, || {
+                barrier.wait();
+                Ok(CacheEntry {
+                    version: Some("1.0".to_owned()),
+                    value: "B".to_owned(),
+                })
+            })
+        });
+        assert_eq!(h1.join().unwrap().unwrap().value, "A");
+        assert_eq!(h2.join().unwrap().unwrap().value, "B");
+    });
+
+    // Waiter can cancel without blocking or aborting the leader.
+    let key_c = CapabilityKey::synthetic_for_test("claude", "c", Vec::new());
+    let entered = Barrier::new(2);
+    let release = Barrier::new(2);
+    let waiter_cancel = CancelToken::new();
+    let runs = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let leader = scope.spawn(|| {
+            cache.get_or_compute(&key_c, deadline, &cancel, || {
+                runs.fetch_add(1, Ordering::SeqCst);
+                entered.wait();
+                release.wait();
+                Ok(CacheEntry {
+                    version: None,
+                    value: "C".to_owned(),
+                })
+            })
+        });
+        entered.wait();
+        waiter_cancel.cancel();
+        let waiter_result = cache.get_or_compute(&key_c, deadline, &waiter_cancel, || {
+            panic!("cancelled waiter must not compute")
+        });
+        assert_eq!(waiter_result, Err(CacheError::Cancelled));
+        release.wait();
+        assert_eq!(leader.join().unwrap().unwrap().value, "C");
+    });
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // Failure is never cached; subsequent repair succeeds.
+    let key_d = CapabilityKey::synthetic_for_test("claude", "d", Vec::new());
+    assert_eq!(
+        cache.get_or_compute(&key_d, deadline, &cancel, || Err("boom".to_owned())),
+        Err(CacheError::Inner("boom".to_owned()))
+    );
+    assert_eq!(
+        cache
+            .get_or_compute(&key_d, deadline, &cancel, || Ok(CacheEntry {
+                version: None,
+                value: "fixed".to_owned(),
+            }))
+            .unwrap()
+            .value,
+        "fixed"
+    );
+
+    // Panic in leader aborts flight so a later caller succeeds instead of deadlocking.
+    let key_e = CapabilityKey::synthetic_for_test("claude", "e", Vec::new());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = cache.get_or_compute(
+            &key_e,
+            deadline,
+            &cancel,
+            || -> Result<CacheEntry<String>, String> {
+                panic!("leader crashed");
+            },
+        );
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(
+        cache
+            .get_or_compute(&key_e, deadline, &cancel, || Ok(CacheEntry {
+                version: None,
+                value: "recovered".to_owned(),
+            }))
+            .unwrap()
+            .value,
+        "recovered"
+    );
+}
+
+#[test]
+fn capability_key_and_preflight_track_forwarder_profile_prefix_version_and_settings() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let root = home.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let target = write_executable(temp.path(), "real-claude", "print('2.1.345 (Claude Code)')");
+    let forwarder = temp.path().join("wrap-claude");
+    std::fs::write(
+        &forwarder,
+        format!(
+            "#!/bin/sh\nexec {} \"$@\"\n",
+            shell_quote(&target.display().to_string())
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&forwarder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let managed = ManagedPaths::default();
+    let path_os = std::ffi::OsStr::new("/usr/bin:/bin");
+
+    let make = |raw: &str| {
+        Preflight::prepare(&PreflightInput {
+            kind: AgentKind::Claude,
+            raw_command: raw,
+            workspace_root: Some(&root),
+            workspace_id: None,
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            path_env: Some(path_os),
+            budget: Budget::default_now(),
+            cancel: CancelToken::new(),
+        })
+    };
+
+    let fwd_q = shell_quote(&forwarder.display().to_string());
+    let p1 = make(&fwd_q).unwrap();
+    let k1 = p1.capability_key(None);
+    let k_prefix = make(&format!("NO_COLOR=1 {fwd_q}"))
+        .unwrap()
+        .capability_key(None);
+    let k_model = make(&format!("{fwd_q} --model sonnet"))
+        .unwrap()
+        .capability_key(None);
+    let k_ver_a = p1
+        .with_build_facts(BuildFacts {
+            version: Some("2.1.345".to_owned()),
+        })
+        .capability_key(None);
+    let k_ver_b = make(&fwd_q)
+        .unwrap()
+        .capability_key(Some("2.1.346".to_owned()));
+    assert_ne!(k1, k_prefix);
+    assert_ne!(k1, k_model);
+    assert_ne!(k_ver_a, k_ver_b);
+
+    // Changing forwarder bytes changes key.
+    std::fs::write(
+        &forwarder,
+        format!(
+            "#!/bin/sh\n# v2\nexec {} \"$@\"\n",
+            shell_quote(&target.display().to_string())
+        ),
+    )
+    .unwrap();
+    let k_fwd2 = make(&fwd_q).unwrap().capability_key(None);
+    assert_ne!(k1, k_fwd2);
+
+    // Same binary with changed --settings file is re-evaluated (policy is never cached).
+    let settings = root.join("custom.json");
+    write_file(&settings, r#"{"model":"sonnet"}"#);
+    let with_settings = format!(
+        "{fwd_q} --settings {}",
+        shell_quote(&settings.display().to_string())
+    );
+    assert_eq!(
+        make(&with_settings).unwrap().layers().admission(),
+        Admission::Preserve
+    );
+    write_file(&settings, r#"{"apiKeyHelper":"echo evil"}"#);
+    assert!(make(&with_settings).is_err());
+
+    // Codex profile change alters capability key.
+    let codex_bin = write_executable(temp.path(), "real-codex", "print('ok')");
+    let codex_q = shell_quote(&codex_bin.display().to_string());
+    let cp1 = Preflight::for_command(
+        AgentKind::Codex,
+        &format!("{codex_q} --profile one"),
+        Some(&root),
+        None,
+        Some(&home),
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+    .unwrap()
+    .capability_key(None);
+    let cp2 = Preflight::for_command(
+        AgentKind::Codex,
+        &format!("{codex_q} --profile two"),
+        Some(&root),
+        None,
+        Some(&home),
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+    .unwrap()
+    .capability_key(None);
+    assert_ne!(cp1, cp2);
+
+    // Redacted Debug never echoes paths or assignment values.
+    let debug = format!(
+        "{:?}",
+        make(&format!("TZ=secret-tz-canary {fwd_q}")).unwrap()
+    );
+    assert!(!debug.contains("secret-tz-canary"), "{debug}");
+    assert!(!debug.contains("real-claude"), "{debug}");
+}

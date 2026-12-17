@@ -288,13 +288,27 @@ fn actor() -> ActorContext {
 }
 
 fn fake_command(log: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
     let fake =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
-    format!(
-        "OPENCODE_TEST_LOG={} {}",
-        shell_word(log),
-        shell_word(&fake)
+    let launcher = log.with_extension("py");
+    let shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let log_str = log.display().to_string();
+    let fake_str = fake.display().to_string();
+    std::fs::write(
+        &launcher,
+        format!(
+            "{shebang}\nimport os, sys\nos.environ['OPENCODE_TEST_LOG'] = {log_str:?}\nos.execv({fake_str:?}, [{fake_str:?}] + sys.argv[1:])\n"
+        ),
     )
+    .expect("write fake OpenCode launcher");
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod fake OpenCode launcher");
+    shell_word(&launcher)
 }
 
 fn recording_controller(

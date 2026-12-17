@@ -158,15 +158,7 @@ pub fn launch(
                         )
                     )
             });
-            let compatibility = crate::agent::registrations()
-                .iter()
-                .filter_map(|registration| {
-                    let command = registration.configured_command(context);
-                    registration
-                        .compatibility(&command)
-                        .map(|result| (registration.kind(), result))
-                })
-                .collect::<Vec<_>>();
+            let compatibility = crate::tasks::doctor::probe_frontend_compatibility(context, &home);
             let diagnostic = crate::tasks::doctor::run_doctor_for_workspace(
                 &db_path,
                 root,

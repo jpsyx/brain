@@ -6,9 +6,16 @@ fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
 
     let temporary = tempfile::tempdir().expect("temporary Claude command");
     let script = temporary.path().join("old-claude");
+    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
     std::fs::write(
         &script,
-        "#!/bin/sh\n[ \"$1\" = --version ] || exit 64\nprintf '%s\\n' '2.1.195 (Claude Code)'\n",
+        format!(
+            "{shebang}\nimport sys\nif sys.argv[1:] != ['--version']:\n    sys.exit(64)\nprint('2.1.195 (Claude Code)')\n"
+        ),
     )
     .expect("write old Claude command");
     let mut permissions = std::fs::metadata(&script)

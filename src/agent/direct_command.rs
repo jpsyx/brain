@@ -15,6 +15,8 @@ mod tests;
 pub(crate) use options::{
     CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, PI_GRAMMAR,
 };
+pub(super) use prefix::{ResolveError, is_loader_or_interpreter_var, resolve_executable};
+#[cfg(test)]
 pub(super) use prefix::{is_env_assignment, is_shell_name};
 
 /// A validated, literal frontend command before shell requoting or direct exec.
@@ -27,7 +29,6 @@ pub(crate) struct LiteralCommand {
 }
 
 impl LiteralCommand {
-    #[cfg(test)]
     pub(super) fn from_parts(
         assignments: Vec<(String, String)>,
         executable: std::path::PathBuf,
@@ -42,10 +43,18 @@ impl LiteralCommand {
         }
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_wrapper(&self) -> bool {
         self.wrapper
+    }
+
+    /// Return only the normalized options safe to forward to isolated probes.
+    pub(crate) fn isolated_probe_args(
+        &self,
+        kind: crate::agent::AgentKind,
+    ) -> Result<Vec<String>, crate::agent::AgentError> {
+        let parsed = options::parse_options(kind, &self.args)?;
+        Ok(options::flatten_options(&parsed, true))
     }
 
     /// Render the normalized command for a shell boundary, quoting each word at most once.
@@ -157,7 +166,6 @@ pub(super) fn parse(command: &str) -> Option<Vec<String>> {
 pub(super) struct Word {
     pub(super) value: String,
     pub(super) span: std::ops::Range<usize>,
-    #[cfg(test)]
     pub(super) quoted: bool,
     pub(super) quoted_before_equals: bool,
 }
@@ -182,7 +190,6 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
     let mut quote = Quote::None;
     let mut escaped = false;
     let mut started = false;
-    #[cfg(test)]
     let mut quoted = false;
     let mut quoted_before_equals = false;
     let mut saw_equals = false;
@@ -224,10 +231,7 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                 '"' => quote = Quote::None,
                 '\\' => {
                     escaped = true;
-                    #[cfg(test)]
-                    {
-                        quoted = true;
-                    }
+                    quoted = true;
                     if !saw_equals {
                         quoted_before_equals = true;
                     }
@@ -245,10 +249,7 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                 '\'' => {
                     quote = Quote::Single;
                     started = true;
-                    #[cfg(test)]
-                    {
-                        quoted = true;
-                    }
+                    quoted = true;
                     if !saw_equals {
                         quoted_before_equals = true;
                     }
@@ -256,10 +257,7 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                 '"' => {
                     quote = Quote::Double;
                     started = true;
-                    #[cfg(test)]
-                    {
-                        quoted = true;
-                    }
+                    quoted = true;
                     if !saw_equals {
                         quoted_before_equals = true;
                     }
@@ -267,10 +265,7 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                 '\\' => {
                     escaped = true;
                     started = true;
-                    #[cfg(test)]
-                    {
-                        quoted = true;
-                    }
+                    quoted = true;
                     if !saw_equals {
                         quoted_before_equals = true;
                     }
@@ -280,15 +275,11 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                         arguments.push(Word {
                             value: std::mem::take(&mut argument),
                             span: start..index,
-                            #[cfg(test)]
                             quoted,
                             quoted_before_equals,
                         });
                         started = false;
-                        #[cfg(test)]
-                        {
-                            quoted = false;
-                        }
+                        quoted = false;
                         quoted_before_equals = false;
                         saw_equals = false;
                     }
@@ -312,7 +303,6 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
         arguments.push(Word {
             value: argument,
             span: start..trimmed_end,
-            #[cfg(test)]
             quoted,
             quoted_before_equals,
         });

@@ -136,7 +136,6 @@ impl Budget {
     }
 
     /// The tighter of the preparation end and authority end.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn effective_end(self) -> Instant {
         self.end.min(self.authority)

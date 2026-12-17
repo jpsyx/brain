@@ -13,9 +13,19 @@ fn codex_preserves_effective_developer_instructions_and_configured_prefix() {
             "content_item_metadata":[{"provenance":{"type":"developer_instructions","from_additional_requirements":false}}]
         }
     }]);
-    std::fs::write(&script,format!(
-        "#!/bin/sh\ncase \" $* \" in *\" mcp list --json \"*) printf '[]\\n'; exit 0;; esac\n[ \"$1\" = --profile ] && [ \"$2\" = chosen ] && [ \"$3\" = debug ] && [ \"$4\" = prompt-input ] || exit 64\nprintf '%s\\n' {}\n",shell_quote(&output.to_string())
-    )).unwrap();
+    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let output_str = output.to_string();
+    std::fs::write(
+        &script,
+        format!(
+            "{shebang}\nimport sys\nargs = sys.argv[1:]\nif ' mcp list --json ' in ' ' + ' '.join(args) + ' ':\n    print('[]')\n    sys.exit(0)\nif args[:4] != ['--profile', 'chosen', 'debug', 'prompt-input']:\n    sys.exit(64)\nprint({output_str:?})\n"
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let request = prepared(temp.path());
     let prefix = format!(
@@ -72,18 +82,20 @@ fn codex_suppresses_quoted_dotted_mcps_and_integrations_only_for_the_probe() {
     let script = temp.path().join("codex-suppression-fixture");
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/fake_codex.sh");
+    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let fixture_str = fixture.display().to_string();
     let expected = r#"mcp_servers={"foo.bar\"é"={enabled=false}}"#;
-    std::fs::write(&script, format!(r#"#!/bin/sh
-case " $* " in
-  *" mcp list --json "*) printf '%s\n' '[{{"name":"foo.bar\"é","enabled":true}}]'; exit 0;;
-esac
-found=false
-for arg do [ "$arg" = {} ] && found=true; done
-if [ "$found" = false ]; then touch unsafe-marker; exit 64; fi
-case " $* " in *" --disable apps --disable plugins --disable hooks --disable shell_snapshot "*) ;; *) touch unsafe-marker; exit 64;; esac
-[ "$BRAIN_ACTOR_ID" = pablo ] || exit 64
-exec {} "$@"
-"#, shell_quote(expected),shell_quote(&fixture.display().to_string()))).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "{shebang}\nimport os, sys\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' mcp list --json ' in joined:\n    print('[{{\"name\":\"foo.bar\\\\\"é\",\"enabled\":true}}]')\n    sys.exit(0)\nif {expected:?} not in args:\n    open('unsafe-marker', 'w').close()\n    sys.exit(64)\nif ' --disable apps --disable plugins --disable hooks --disable shell_snapshot ' not in joined:\n    open('unsafe-marker', 'w').close()\n    sys.exit(64)\nif os.environ.get('BRAIN_ACTOR_ID') != 'pablo':\n    sys.exit(64)\nos.execv({fixture_str:?}, [{fixture_str:?}] + args)\n"
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let spec = CodexFrontend::new(shell_quote(&script.display().to_string()))
         .launch_spec(&prepared(temp.path()))

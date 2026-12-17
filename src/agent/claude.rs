@@ -1,6 +1,9 @@
 //! Claude Code translation behind the frontend-neutral agent facade.
 
+#[cfg(not(test))]
 mod instructions;
+#[cfg(test)]
+pub(super) mod instructions;
 mod probe;
 
 use std::path::PathBuf;
@@ -22,8 +25,14 @@ pub(crate) use transcript::transcript_has_conversation;
 
 pub(crate) const DEFAULT_COMMAND: &str = "claude --dangerously-skip-permissions";
 
-pub(crate) fn compatibility_version(command: &str) -> Result<Option<String>, AgentError> {
-    probe::compatibility(command)
+pub(crate) fn compatibility_version(
+    preflight: &super::Preflight,
+) -> Result<Option<String>, AgentError> {
+    probe::compatibility(preflight)
+}
+
+pub(super) const fn probe_unavailable_message() -> &'static str {
+    probe::UNAVAILABLE
 }
 
 /// Claude Code command, input, completion, and transcript conventions.
@@ -204,7 +213,14 @@ impl AgentFrontend for ClaudeFrontend {
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
-        probe::ensure_compatible(&self.command)
+        let home = self
+            .projects_dir
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .filter(|dir| dir.file_name() == Some(std::ffi::OsStr::new(".claude")))
+            .and_then(std::path::Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty());
+        probe::ensure_compatible_in(&self.command, Some(&self.workspace_root), home)
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {

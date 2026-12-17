@@ -1,13 +1,17 @@
 //! Read-only OpenCode command compatibility probing.
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
+use std::{path::Path, sync::OnceLock};
+
+use crate::agent::{
+    AgentError, AgentKind,
+    command_probe::{Budget, CancelToken},
+    preflight::{
+        CacheEntry, CapabilityCache, CapabilityKey, Preflight, PreflightError, map_cache_error,
+        unavailable_error,
+    },
 };
 
-use crate::agent::AgentError;
-
-const UNAVAILABLE: &str = "OpenCode is unavailable: the configured command could not run. Install OpenCode or set `brain env set opencode_cmd <command>`.";
+pub(super) const UNAVAILABLE: &str = "OpenCode is unavailable: the configured command could not run. Install OpenCode or set `brain env set opencode_cmd <command>`.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompatibilityReport {
@@ -24,53 +28,87 @@ impl CompatibilityReport {
 mod runner;
 
 pub(super) use runner::read_only_output;
+use runner::{PreflightProbeRunner, ProbeOutput, ProbeRunError, ProbeRunner};
 #[cfg(test)]
-use runner::terminate_process_group;
-use runner::{ProbeOutput, ProbeRunError, ProbeRunner, ShellProbeRunner};
+use runner::{ShellProbeRunner, terminate_process_group};
 
-#[derive(Default)]
-struct ProbeCache {
-    successful: Mutex<HashMap<String, CompatibilityReport>>,
-}
-
-static PROBE_CACHE: OnceLock<ProbeCache> = OnceLock::new();
+static PROBE_CACHE: OnceLock<CapabilityCache<CompatibilityReport>> = OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn seed_fixture_compatibility(command: &str) {
-    let previous = PROBE_CACHE
-        .get_or_init(ProbeCache::default)
-        .successful
-        .lock()
-        .expect("OpenCode probe cache lock")
-        .insert(command.to_owned(), CompatibilityReport { version: None });
-    assert!(previous.is_none(), "fixture command must be unique");
-}
-
-pub(super) fn ensure_compatible(command: &str) -> Result<(), AgentError> {
-    compatibility(command).map(|_| ())
-}
-
-pub(super) fn compatibility(command: &str) -> Result<CompatibilityReport, AgentError> {
-    inspect_cached_with(
+    let preflight = Preflight::for_command(
+        AgentKind::OpenCode,
         command,
-        &ShellProbeRunner::default(),
-        PROBE_CACHE.get_or_init(ProbeCache::default),
+        None,
+        None,
+        None,
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+    .expect("fixture command must pass preflight");
+    let inserted = PROBE_CACHE
+        .get_or_init(CapabilityCache::default)
+        .insert_for_test(
+            preflight.capability_key(None),
+            CacheEntry {
+                version: None,
+                value: CompatibilityReport { version: None },
+            },
+        );
+    assert!(inserted, "fixture command must be unique");
+}
+
+pub(super) fn ensure_compatible_in(
+    command: &str,
+    workspace_root: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<(), AgentError> {
+    let preflight = Preflight::for_command(
+        AgentKind::OpenCode,
+        command,
+        workspace_root,
+        None,
+        home,
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+    .map_err(|error| match error {
+        PreflightError::NotFound => unavailable_error(AgentKind::OpenCode),
+        PreflightError::Rejected(err) => err,
+    })?;
+    compatibility(&preflight).map(|_| ())
+}
+
+pub(super) fn compatibility(preflight: &Preflight) -> Result<CompatibilityReport, AgentError> {
+    let runner = PreflightProbeRunner::new(preflight);
+    inspect_cached_with(
+        "",
+        &preflight.capability_key(None),
+        &runner,
+        preflight.budget(),
+        preflight.cancel(),
+        PROBE_CACHE.get_or_init(CapabilityCache::default),
     )
 }
 
 fn inspect_cached_with(
     command: &str,
+    key: &CapabilityKey,
     runner: &dyn ProbeRunner,
-    cache: &ProbeCache,
+    budget: Budget,
+    cancel: &CancelToken,
+    cache: &CapabilityCache<CompatibilityReport>,
 ) -> Result<CompatibilityReport, AgentError> {
-    let mut successful = cache.successful.lock().expect("OpenCode probe cache lock");
-    if let Some(report) = successful.get(command).cloned() {
-        return Ok(report);
-    }
-    let report = inspect_with(command, runner)?;
-    successful.insert(command.to_owned(), report.clone());
-    drop(successful);
-    Ok(report)
+    let entry = cache
+        .get_or_compute(key, budget.effective_end(), cancel, || {
+            let report = inspect_with(command, runner)?;
+            Ok(CacheEntry {
+                version: report.version.clone(),
+                value: report,
+            })
+        })
+        .map_err(|error| map_cache_error(AgentKind::OpenCode, error))?;
+    Ok(entry.value)
 }
 
 fn inspect_with(

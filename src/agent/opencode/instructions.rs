@@ -1,8 +1,9 @@
 //! Read the native resolved prompt without loading external integrations.
 
 use crate::agent::{
-    AgentError,
-    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+    AgentError, AgentKind,
+    command_probe::{ProbeStage, ShellProbeRunner, set_env},
+    preflight::{Admission, prepare_context_probe},
 };
 use serde_json::Value;
 use std::path::Path;
@@ -34,7 +35,7 @@ pub(super) fn validate_prefix(command: &str) -> Result<(), AgentError> {
     Ok(())
 }
 
-pub(super) fn resolve(
+pub(in crate::agent) fn resolve(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
@@ -67,9 +68,20 @@ fn resolve_inner(
     if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
         return Err(error());
     }
+    let mut probe = prepare_context_probe(AgentKind::OpenCode, command, cwd, environment, false)
+        .map_err(|_| error())?;
+    if probe.admission == Admission::Isolate {
+        set_env(
+            &mut probe.environment,
+            "OPENCODE_DISABLE_PROJECT_CONFIG".to_owned(),
+            "1".to_owned(),
+        );
+    }
+    let mut argv = probe.args;
+    argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
     let output = ShellProbeRunner::for_stage(ProbeStage::OpenCodeConfig)
-        .with_budget(Budget::default_now(), CancelToken::new())
-        .run_at_with_environment(command, &arguments, Some(cwd), Some(environment))
+        .with_budget(probe.budget, probe.cancel)
+        .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
         .map_err(|_| error())?;
     if !output.success || output.stdout.len() >= OUTPUT_LIMIT {
         return Err(error());

@@ -1,8 +1,11 @@
 //! Bounded, direct-exec probe runner with shared monotonic deadlines and cleanup.
 
+#[cfg(test)]
+use std::ffi::OsStr;
+#[cfg(test)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
-    ffi::OsStr,
-    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
+    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -77,6 +80,7 @@ pub(super) const fn probe_run_error_label(error: ProbeRunError) -> &'static str 
     }
 }
 
+#[cfg(test)]
 pub(super) trait ProbeRunner {
     fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError>;
 
@@ -116,6 +120,7 @@ impl ShellProbeRunner {
         self
     }
 
+    #[cfg(test)]
     pub(super) fn run_at(
         &self,
         command: &str,
@@ -125,6 +130,7 @@ impl ShellProbeRunner {
         self.run_at_with_environment(command, arguments, cwd, None)
     }
 
+    #[cfg(test)]
     pub(super) fn run_at_with_environment(
         &self,
         command: &str,
@@ -299,12 +305,14 @@ pub(super) fn terminate_process_group(child: &mut std::process::Child) {
     }
 }
 
+#[cfg(test)]
 impl Default for ShellProbeRunner {
     fn default() -> Self {
         Self::for_stage(ProbeStage::VersionHelp)
     }
 }
 
+#[cfg(test)]
 impl ProbeRunner for ShellProbeRunner {
     fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError> {
         self.run_at(command, arguments, None)
@@ -324,12 +332,14 @@ impl ProbeRunner for ShellProbeRunner {
     }
 }
 
+#[cfg(test)]
 struct ParsedProbeCommand {
     assignments: Vec<(String, String)>,
     executable: PathBuf,
     args: Vec<String>,
 }
 
+#[cfg(test)]
 fn parse_probe_command(command: &str) -> Option<ParsedProbeCommand> {
     let words = crate::agent::direct_command::parse_words(command)?;
     let mut assignments = Vec::new();
@@ -395,6 +405,7 @@ fn parse_probe_command(command: &str) -> Option<ParsedProbeCommand> {
     })
 }
 
+#[cfg(test)]
 fn resolve_probe_executable(
     executable: &Path,
     cwd: &Path,
@@ -425,6 +436,7 @@ fn resolve_probe_executable(
     None
 }
 
+#[cfg(test)]
 fn is_runnable(path: &Path) -> bool {
     std::fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)

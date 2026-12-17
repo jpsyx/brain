@@ -44,7 +44,12 @@ fn prepared(root: &Path) -> LaunchRequest {
 }
 
 fn executable(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    let shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    std::fs::write(path, format!("{shebang}\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
@@ -55,16 +60,15 @@ fn effective_native_and_inherited_prompts_are_preserved_exactly_once() {
         let script = temp.path().join("configured-opencode");
         let effective =
             serde_json::json!({"agent":{"brain":{"prompt":"User rules é🙂"}}}).to_string();
+        let expected_cwd = temp.path().canonicalize().unwrap().display().to_string();
         executable(
             &script,
             &format!(
-                "[ \"$PWD\" = {} ] && [ \"$BRAIN_ACTOR_ID\" = pablo ] && [ \"$KEEP\" = 'literal value' ] || exit 64\n[ \"$*\" = '--model configured-model debug config --pure' ] || {{ touch unsafe-marker; exit 64; }}\nprintf '%s\\n' {}",
-                shell_quote(&temp.path().canonicalize().unwrap().display().to_string()),
-                shell_quote(&effective),
+                "import os, sys\nif os.path.realpath(os.getcwd()) != {expected_cwd:?} or os.environ.get('BRAIN_ACTOR_ID') != 'pablo' or os.environ.get('TZ') != 'literal value':\n    sys.exit(64)\nif sys.argv[1:] != ['--model', 'configured-model', 'debug', 'config', '--pure']:\n    open('unsafe-marker', 'w').close()\n    sys.exit(64)\nprint({effective:?})",
             ),
         );
         let prefix = format!(
-            "KEEP='literal value' {} --model configured-model",
+            "TZ='literal value' {} --model configured-model",
             shell_quote(&script.display().to_string())
         );
         let mut frontend = OpenCodeFrontend::for_workspace(&prefix, temp.path());
@@ -92,12 +96,10 @@ fn effective_native_and_inherited_prompts_are_preserved_exactly_once() {
 fn prefix_owned_config_is_refused_before_any_probe() {
     let temp = tempfile::tempdir().unwrap();
     let script = temp.path().join("configured-opencode");
+    let marker = temp.path().join("probe-marker").display().to_string();
     executable(
         &script,
-        &format!(
-            "touch {}; printf '{{}}'",
-            shell_quote(&temp.path().join("probe-marker").display().to_string())
-        ),
+        &format!("open({marker:?}, 'w').close()\nprint('{{}}')"),
     );
     for prefix in [
         "OPENCODE_CONFIG_CONTENT='secret-config'",
@@ -135,7 +137,7 @@ fn malformed_unavailable_and_oversized_native_prompts_fail_closed() {
         r#"{"agent":{"brain":{"prompt":42}}}"#.to_owned(),
         serde_json::json!({"agent":{"brain":{"prompt":"x".repeat(20 * 1024)}}}).to_string(),
     ] {
-        executable(&script, &format!("printf '%s\\n' {}", shell_quote(&output)));
+        executable(&script, &format!("print({output:?})"));
         let frontend = OpenCodeFrontend::for_workspace(
             shell_quote(&script.display().to_string()),
             temp.path(),
@@ -145,7 +147,7 @@ fn malformed_unavailable_and_oversized_native_prompts_fail_closed() {
             .expect_err("invalid native prompt");
         assert!(!error.to_string().contains("secret-invalid-json"));
     }
-    executable(&script, "exit 64");
+    executable(&script, "import sys\nsys.exit(64)");
     let frontend =
         OpenCodeFrontend::for_workspace(shell_quote(&script.display().to_string()), temp.path());
     assert!(frontend.launch_spec(&request).is_err());

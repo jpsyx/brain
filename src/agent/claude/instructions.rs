@@ -1,8 +1,9 @@
 //! Compose configured Claude append content without retaining conflicting flags.
 
 use crate::agent::{
-    AgentError,
-    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+    AgentError, AgentKind,
+    command_probe::{ProbeStage, ShellProbeRunner, create_private_probe_dir},
+    preflight::prepare_context_probe,
 };
 use std::{io::Read as _, path::Path};
 
@@ -11,7 +12,7 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
-pub(super) fn prepare(
+pub(in crate::agent) fn prepare(
     command: &str,
     root: &Path,
     environment: &[(String, String)],
@@ -38,14 +39,23 @@ fn prepare_inner(
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<(String, String), AgentError> {
-    if !crate::agent::direct_command::accepts_appended_options(command) {
-        return Err(error());
-    }
     let words = crate::agent::direct_command::parse_words(command).ok_or_else(error)?;
-    let help = ShellProbeRunner::for_stage(ProbeStage::VersionHelp)
-        .with_budget(Budget::default_now(), CancelToken::new())
-        .run_at_with_environment(command, &["--help"], Some(root), Some(environment))
+    let probe = prepare_context_probe(AgentKind::Claude, command, root, environment, true)
         .map_err(|_| error())?;
+    let probe_dir = create_private_probe_dir("brain-claude-help-probe").map_err(|_| error())?;
+    let mut argv = probe.args;
+    argv.push("--help".to_owned());
+    let help = ShellProbeRunner::for_stage(ProbeStage::VersionHelp)
+        .with_budget(probe.budget, probe.cancel)
+        .run_direct(
+            &probe.executable,
+            &argv,
+            &probe_dir,
+            &probe.environment,
+            None,
+        );
+    let _ = std::fs::remove_dir_all(probe_dir);
+    let help = help.map_err(|_| error())?;
     if !help.success
         || !help
             .stdout

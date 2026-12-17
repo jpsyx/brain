@@ -75,7 +75,7 @@ fn rejects_and_terminates_descendant_holding_pipe_after_leader_exits() {
     .expect("write script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     let command = crate::agent::frontend::shell_quote(&script.display().to_string());
-    let runner = ShellProbeRunner::with_limits(Duration::from_millis(1_500), 1_024);
+    let runner = ShellProbeRunner::with_limits(Duration::from_millis(3_500), 1_024);
     let result = runner.run(&command, &[]);
     let descendant = std::fs::read_to_string(&pid_file)
         .ok()

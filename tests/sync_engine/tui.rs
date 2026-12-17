@@ -29,11 +29,11 @@ impl Stub {
         let starts = mac.home.join("agent-starts");
         std::fs::create_dir_all(&starts).expect("the start directory");
         let script = mac.home.join("stub-agent");
+        let starts_str = starts.display().to_string();
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ncase \" $* \" in\n  *\" --version \"*) echo '2.1.308 (Claude Code)'; exit 0 ;;\n  *\" --help \"*) echo '--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>'; exit 0 ;;\nesac\nprintf '%s' \"$*\" > '{}/'\"$$\"\nexec sleep 300\n",
-                starts.display()
+                "#!/usr/bin/env python3\nimport os, sys, time\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' --version ' in joined:\n    print('2.1.308 (Claude Code)')\n    sys.exit(0)\nif ' --help ' in joined:\n    print('--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>')\n    sys.exit(0)\nwith open(os.path.join({starts_str:?}, str(os.getpid())), 'w') as handle:\n    handle.write(' '.join(args))\ntime.sleep(300)\n"
             ),
         )
         .expect("the stub agent");

@@ -110,11 +110,16 @@ fn malformed_session_command(temporary: &tempfile::TempDir) -> String {
     let fake =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
     let wrapper = temporary.path().join("opencode-malformed-session.sh");
+    let shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let fake_str = fake.display().to_string();
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nset -eu\nif [ \"$*\" = \"session list --format json\" ]; then\n  printf 'not-json\\n'\n  exit 0\nfi\nexec {} \"$@\"\n",
-            crate::agent::frontend::shell_quote(&fake.display().to_string())
+            "{shebang}\nimport os, sys\nif sys.argv[1:] == ['session', 'list', '--format', 'json']:\n    print('not-json')\n    sys.exit(0)\nos.execv({fake_str:?}, [{fake_str:?}] + sys.argv[1:])\n"
         ),
     )
     .expect("write malformed-session OpenCode fixture");

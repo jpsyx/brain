@@ -1,58 +1,66 @@
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-};
+use std::{path::Path, sync::OnceLock};
 
 use crate::agent::{
-    AgentError,
-    command_probe::{ProbeRunner, ShellProbeRunner, probe_run_error_label},
+    AgentError, AgentKind,
+    command_probe::{Budget, CancelToken, ProbeStage, probe_run_error_label},
+    preflight::{
+        CacheEntry, CapabilityCache, Preflight, PreflightError, map_cache_error, unavailable_error,
+    },
 };
 
 const MINIMUM_VERSION: (u64, u64, u64) = (2, 1, 196);
 const MINIMUM_VERSION_LABEL: &str = "2.1.196";
-const UNAVAILABLE: &str = "Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
+pub(super) const UNAVAILABLE: &str = "Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 const MALFORMED: &str = "Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 
-#[derive(Default)]
-struct ProbeCache {
-    successful: Mutex<HashMap<String, String>>,
-}
+static PROBE_CACHE: OnceLock<CapabilityCache<String>> = OnceLock::new();
 
-static PROBE_CACHE: OnceLock<ProbeCache> = OnceLock::new();
-
-pub(super) fn ensure_compatible(command: &str) -> Result<(), AgentError> {
-    compatibility(command).map(|_| ())
-}
-
-pub(super) fn compatibility(command: &str) -> Result<Option<String>, AgentError> {
-    inspect_cached_with(
-        command,
-        &ShellProbeRunner::default(),
-        PROBE_CACHE.get_or_init(ProbeCache::default),
-    )
-    .map(Some)
-}
-
-fn inspect_cached_with(
+pub(super) fn ensure_compatible_in(
     command: &str,
-    runner: &dyn ProbeRunner,
-    cache: &ProbeCache,
-) -> Result<String, AgentError> {
-    let mut successful = cache.successful.lock().expect("Claude probe cache lock");
-    if let Some(version) = successful.get(command).cloned() {
-        return Ok(version);
-    }
-    let version = inspect_with(command, runner)?;
-    successful.insert(command.to_owned(), version.clone());
-    drop(successful);
-    Ok(version)
+    workspace_root: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<(), AgentError> {
+    let preflight = Preflight::for_command(
+        AgentKind::Claude,
+        command,
+        workspace_root,
+        None,
+        home,
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+    .map_err(|error| match error {
+        PreflightError::NotFound => unavailable_error(AgentKind::Claude),
+        PreflightError::Rejected(err) => err,
+    })?;
+    compatibility(&preflight).map(|_| ())
 }
 
-fn inspect_with(command: &str, runner: &dyn ProbeRunner) -> Result<String, AgentError> {
+pub(super) fn compatibility(preflight: &Preflight) -> Result<Option<String>, AgentError> {
+    let key = preflight.capability_key(None);
+    let cache = PROBE_CACHE.get_or_init(CapabilityCache::default);
+    let entry = cache
+        .get_or_compute(
+            &key,
+            preflight.budget().effective_end(),
+            preflight.cancel(),
+            || {
+                let version = inspect(preflight)?;
+                Ok(CacheEntry {
+                    version: Some(version.clone()),
+                    value: version,
+                })
+            },
+        )
+        .map_err(|error| map_cache_error(AgentKind::Claude, error))?;
+    Ok(Some(entry.value))
+}
+
+fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
     // The configured command string never reaches the log.
     let started = std::time::Instant::now();
-    let output = runner
-        .run_isolated(command, &["--version"])
+    let output = preflight
+        .run_isolated_stage(ProbeStage::VersionHelp, &["--version"])
         .map_err(|error| {
             crate::logging::log(format!(
                 "claude probe failed elapsed_ms={} error={}",

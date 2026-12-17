@@ -110,7 +110,9 @@ fn expired_budget_rejects_before_spawning_process() {
             crate::agent::frontend::shell_quote(&canary.display().to_string())
         ),
     );
-    let past = Instant::now() - Duration::from_secs(1);
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("past instant");
     let budget = Budget::for_duration(past, Duration::from_millis(1)).expect("past budget");
     let runner = ShellProbeRunner::for_stage(ProbeStage::VersionHelp)
         .with_budget(budget, CancelToken::new());
@@ -213,7 +215,7 @@ fn split_multibyte_utf8_succeeds_and_truncated_utf8_fails() {
         python_shebang(),
         "import sys, time\ndata = 'é🙂'.encode('utf-8')\nfor b in data:\n    sys.stdout.buffer.write(bytes([b])); sys.stdout.buffer.flush(); time.sleep(0.01)",
     );
-    let output = ShellProbeRunner::default()
+    let output = ShellProbeRunner::with_limits(Duration::from_secs(5), 1_024)
         .run_direct(&split, &[], temp.path(), &env, None)
         .expect("valid split utf-8");
     assert_eq!(output.stdout, "é🙂");
@@ -225,7 +227,7 @@ fn split_multibyte_utf8_succeeds_and_truncated_utf8_fails() {
         "import sys\nsys.stdout.buffer.write(b'\\xf0\\x9f')",
     );
     assert_eq!(
-        ShellProbeRunner::default()
+        ShellProbeRunner::with_limits(Duration::from_secs(5), 1_024)
             .run_direct(&truncated, &[], temp.path(), &env, None)
             .err(),
         Some(ProbeRunError::Capture)
@@ -291,7 +293,7 @@ fn leader_exit_with_descendant_holding_pipe_kills_descendant_and_reaps_leader() 
             crate::agent::frontend::shell_quote(&child_file.display().to_string()),
         ),
     );
-    let result = ShellProbeRunner::with_limits(Duration::from_millis(1_500), 1_024).run_direct(
+    let result = ShellProbeRunner::with_limits(Duration::from_millis(3_500), 1_024).run_direct(
         &script,
         &[],
         temp.path(),

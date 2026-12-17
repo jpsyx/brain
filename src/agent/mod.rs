@@ -17,6 +17,7 @@ mod instructions;
 mod observation;
 mod opencode;
 mod pi;
+mod preflight;
 mod registry;
 pub mod session;
 
@@ -64,6 +65,7 @@ pub(crate) use pi::sessions::{
     override_sessions_dir_for_test as override_pi_sessions_dir_for_test,
     session_file_name as pi_session_file_name,
 };
+pub(crate) use preflight::Preflight;
 pub(crate) use registry::{
     HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, LifecycleInstallation,
     LifecyclePayload, primary_session_health_check, registration, registrations,

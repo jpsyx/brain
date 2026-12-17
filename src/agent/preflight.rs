@@ -1,0 +1,289 @@
+//! Validated preflight context separating safe isolated probes from effective launch settings.
+
+use std::{
+    ffi::OsStr,
+    fmt::{Debug, Formatter},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use crate::{
+    agent::{
+        AgentError, AgentKind,
+        command_probe::{
+            Budget, CancelToken, ProbeOutput, ProbeRunError, ProbeStage, ShellProbeRunner,
+            create_private_probe_dir, isolated_environment, sanitized_path_env, set_env,
+        },
+        direct_command::{LiteralCommand, ResolveError, parse_launch, resolve_executable},
+    },
+    workspace::WorkspaceId,
+};
+
+mod cache;
+mod context;
+mod layers;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) use cache::{CacheEntry, CapabilityCache, CapabilityKey};
+use cache::{FileIdentity, hash_file_identity};
+use context::{ambient_selector_env, map_identity_error, preflight_error};
+pub(super) use context::{
+    is_safe_absolute_dir, map_cache_error, prepare_context_probe, unavailable_error,
+};
+pub(super) use layers::Admission;
+use layers::{InspectInput, LayerInventory, ManagedPaths, inspect_layers};
+
+/// Positive executable build facts attached after compatibility probing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BuildFacts {
+    pub(crate) version: Option<String>,
+}
+
+/// Failure returned while constructing a `Preflight` context before spawning any subprocess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreflightError {
+    NotFound,
+    Rejected(AgentError),
+}
+
+/// Validated, pre-execution context shared across compatibility probes and launch checks.
+pub(crate) struct Preflight {
+    kind: AgentKind,
+    command: LiteralCommand,
+    resolved_executable: PathBuf,
+    executable_identity: FileIdentity,
+    forwarder_chain: Vec<(PathBuf, FileIdentity)>,
+    workspace_root: Option<PathBuf>,
+    workspace_id: Option<WorkspaceId>,
+    home: Option<PathBuf>,
+    budget: Budget,
+    cancel: CancelToken,
+    layers: LayerInventory,
+    build_facts: Option<BuildFacts>,
+}
+
+impl Debug for Preflight {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Preflight")
+            .field("kind", &self.kind)
+            .field("command", &self.command)
+            .field("identity", &self.executable_identity)
+            .field("forwarders_n", &self.forwarder_chain.len())
+            .field("has_workspace_root", &self.workspace_root.is_some())
+            .field("has_workspace_id", &self.workspace_id.is_some())
+            .field("has_home", &self.home.is_some())
+            .field("layers", &self.layers)
+            .field("build_facts", &self.build_facts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Inputs for `Preflight::prepare`.
+pub(in crate::agent::preflight) struct PreflightInput<'a> {
+    pub(in crate::agent::preflight) kind: AgentKind,
+    pub(in crate::agent::preflight) raw_command: &'a str,
+    pub(in crate::agent::preflight) workspace_root: Option<&'a Path>,
+    pub(in crate::agent::preflight) workspace_id: Option<WorkspaceId>,
+    pub(in crate::agent::preflight) home: Option<&'a Path>,
+    pub(in crate::agent::preflight) managed: &'a ManagedPaths,
+    pub(in crate::agent::preflight) env: &'a [(String, String)],
+    pub(in crate::agent::preflight) path_env: Option<&'a OsStr>,
+    pub(in crate::agent::preflight) budget: Budget,
+    pub(in crate::agent::preflight) cancel: CancelToken,
+}
+
+impl Preflight {
+    /// Parse, resolve, hash, and statically validate a configured command before running it.
+    pub(in crate::agent::preflight) fn prepare(
+        input: &PreflightInput<'_>,
+    ) -> Result<Self, PreflightError> {
+        let deadline = input.budget.effective_end();
+        if input.cancel.is_cancelled() {
+            return Err(PreflightError::Rejected(preflight_error(
+                input.kind,
+                "preflight was cancelled",
+            )));
+        }
+        if Instant::now() >= deadline {
+            return Err(PreflightError::Rejected(preflight_error(
+                input.kind,
+                "preflight budget expired",
+            )));
+        }
+        let parsed =
+            parse_launch(input.kind, input.raw_command).map_err(PreflightError::Rejected)?;
+        let resolved =
+            resolve_executable(input.kind, &parsed, input.workspace_root, input.path_env).map_err(
+                |error| match error {
+                    ResolveError::NotFound => PreflightError::NotFound,
+                    ResolveError::Rejected(err) => PreflightError::Rejected(err),
+                },
+            )?;
+        let executable_identity =
+            hash_file_identity(&resolved.resolved_executable, deadline, &input.cancel)
+                .map_err(|error| map_identity_error(input.kind, error))?;
+        let mut forwarder_chain = Vec::with_capacity(resolved.forwarder_chain.len());
+        for forwarder in resolved.forwarder_chain {
+            let identity = hash_file_identity(&forwarder, deadline, &input.cancel)
+                .map_err(|error| map_identity_error(input.kind, error))?;
+            forwarder_chain.push((forwarder, identity));
+        }
+        let layers = inspect_layers(&InspectInput {
+            kind: input.kind,
+            command: &resolved.command,
+            workspace_root: input.workspace_root,
+            home: input.home,
+            managed: input.managed,
+            env: input.env,
+            deadline,
+            cancel: &input.cancel,
+        });
+        if layers.admission() == Admission::Refuse {
+            return Err(PreflightError::Rejected(preflight_error(
+                input.kind,
+                layers.first_denial_reason(),
+            )));
+        }
+        let workspace_root = input
+            .workspace_root
+            .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+        Ok(Self {
+            kind: input.kind,
+            command: resolved.command,
+            resolved_executable: resolved.resolved_executable,
+            executable_identity,
+            forwarder_chain,
+            workspace_root,
+            workspace_id: input.workspace_id,
+            home: input.home.map(Path::to_path_buf),
+            budget: input.budget,
+            cancel: input.cancel.clone(),
+            layers,
+            build_facts: None,
+        })
+    }
+
+    /// Convenience builder using system managed paths and ambient selector env variables.
+    pub(crate) fn for_command(
+        kind: AgentKind,
+        raw_command: &str,
+        workspace_root: Option<&Path>,
+        workspace_id: Option<WorkspaceId>,
+        home: Option<&Path>,
+        budget: Budget,
+        cancel: CancelToken,
+    ) -> Result<Self, PreflightError> {
+        let managed = ManagedPaths::system();
+        let env = ambient_selector_env(kind);
+        let path_value = std::ffi::OsString::from(sanitized_path_env());
+        Self::prepare(&PreflightInput {
+            kind,
+            raw_command,
+            workspace_root,
+            workspace_id,
+            home,
+            managed: &managed,
+            env: &env,
+            path_env: Some(path_value.as_os_str()),
+            budget,
+            cancel,
+        })
+    }
+
+    #[must_use]
+    pub(super) const fn command(&self) -> &LiteralCommand {
+        &self.command
+    }
+
+    #[must_use]
+    pub(super) fn resolved_executable(&self) -> &Path {
+        &self.resolved_executable
+    }
+
+    #[must_use]
+    pub(super) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    #[must_use]
+    pub(super) const fn budget(&self) -> Budget {
+        self.budget
+    }
+
+    #[must_use]
+    pub(super) const fn cancel(&self) -> &CancelToken {
+        &self.cancel
+    }
+
+    #[must_use]
+    pub(super) const fn admission(&self) -> Admission {
+        self.layers.admission()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    const fn layers(&self) -> &LayerInventory {
+        &self.layers
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn with_build_facts(mut self, facts: BuildFacts) -> Self {
+        self.build_facts = Some(facts);
+        self
+    }
+
+    /// Build the exact capability-cache key for this resolved executable and command.
+    #[must_use]
+    pub(super) fn capability_key(&self, expected_version: Option<String>) -> CapabilityKey {
+        let mut assignments = self.command.assignments.clone();
+        assignments.sort();
+        CapabilityKey {
+            kind: self.kind.as_str(),
+            assignments,
+            executable: self.resolved_executable.clone(),
+            args: self.command.args.clone(),
+            identity: self.executable_identity.clone(),
+            forwarder_chain: self.forwarder_chain.clone(),
+            expected_version: expected_version
+                .or_else(|| self.build_facts.as_ref().and_then(|f| f.version.clone())),
+        }
+    }
+
+    /// Normalized configured arguments safe to pass to an isolated probe.
+    pub(super) fn isolated_probe_args(&self) -> Result<Vec<String>, AgentError> {
+        self.command.isolated_probe_args(self.kind)
+    }
+
+    /// Execute one bounded probe stage in a fresh `0o700` empty `cwd` and `HOME`/`XDG`.
+    pub(super) fn run_isolated_stage(
+        &self,
+        stage: ProbeStage,
+        extra_args: &[&str],
+    ) -> Result<ProbeOutput, ProbeRunError> {
+        let safe_args = self
+            .isolated_probe_args()
+            .map_err(|_| ProbeRunError::Start)?;
+        let directory = create_private_probe_dir("brain-agent-probe")?;
+        let mut environment = isolated_environment(&directory);
+        for (name, value) in &self.command.assignments {
+            set_env(&mut environment, name.clone(), value.clone());
+        }
+        let mut argv = safe_args;
+        argv.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
+        let result = ShellProbeRunner::for_stage(stage)
+            .with_budget(self.budget, self.cancel.clone())
+            .run_direct(
+                &self.resolved_executable,
+                &argv,
+                &directory,
+                &environment,
+                None,
+            );
+        let _ = std::fs::remove_dir_all(directory);
+        result
+    }
+}

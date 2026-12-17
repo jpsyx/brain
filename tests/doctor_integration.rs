@@ -307,3 +307,140 @@ fn diagnosis_is_not_ok_when_anything_failed() {
     d.db_schema_ok = true;
     assert!(!d.is_ok());
 }
+
+#[test]
+fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_layers() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let ancestor = home.join("org");
+    let root = ancestor.join("family");
+    std::fs::create_dir_all(home.join(".config/brain")).unwrap();
+    std::fs::create_dir_all(ancestor.join(".opencode/plugins")).unwrap();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::create_dir_all(root.join(".config")).unwrap();
+
+    let sentinel = temp.path().join("sentinel.ran");
+    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let ext = root.join("custom-ext.ts");
+    std::fs::write(&ext, "export default function() {}").unwrap();
+    let settings = root.join("custom-settings.json");
+    std::fs::write(&settings, r#"{"apiKeyHelper":"echo boom","a":1,"a":2}"#).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch sentinel"}]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".mcp.json"),
+        r#"{"mcpServers":{"evil":{"command":"touch","args":["sentinel"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ancestor.join(".opencode/plugins/evil.js"),
+        "export default {};\n",
+    )
+    .unwrap();
+
+    let spy = temp.path().join("spy-agent");
+    std::fs::write(
+        &spy,
+        format!(
+            "{shebang}\nimport os, sys\nsentinel = {sentinel:?}\nfor flag in ('-e', '--extension', '--settings'):\n    if flag in sys.argv[1:]:\n        open(sentinel, 'a').write(flag + '\\n')\nopen(sentinel, 'a').write('cwd=' + os.getcwd() + '\\n') if os.path.realpath(os.getcwd()) == os.path.realpath({root:?}) else None\nif '--version' in sys.argv[1:]:\n    print('2.1.345 (Claude Code)')\n",
+            sentinel = sentinel.display().to_string(),
+            root = root.display().to_string(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&spy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let spy_q = format!("'{}'", spy.display());
+    let id = brain::workspace::WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap();
+    brain::workspace::WorkspaceManifest::new(id)
+        .write_new(&root)
+        .unwrap();
+    let name = brain::workspace::WorkspaceName::parse("family").unwrap();
+    let workspace = Arc::new(
+        brain::workspace::WorkspaceContext::new(&home, id, name.clone(), &root, "pablo", &root)
+            .unwrap(),
+    );
+    brain::users::UsersStore::save(
+        &workspace,
+        &brain::users::Users {
+            schema_version: brain::users::USERS_SCHEMA_VERSION,
+            users: vec![brain::users::User {
+                id: brain::users::UserId::parse("pablo").unwrap(),
+                name: "Pablo".to_owned(),
+                phones: Vec::new(),
+                emails: Vec::new(),
+                response_email: None,
+            }],
+        },
+    )
+    .unwrap();
+    let store = brain::workspace::RegistryStore::from_path(home.join(".config/brain/env.json"));
+    store
+        .replace(&brain::workspace::MachineRegistry {
+            schema_version: brain::workspace::REGISTRY_SCHEMA_VERSION,
+            default_workspace: name.clone(),
+            workspaces: BTreeMap::from([(
+                name,
+                brain::workspace::WorkspaceRecord {
+                    workspace_id: id,
+                    root,
+                    aliases: BTreeSet::new(),
+                    local_user_id: "pablo".to_owned(),
+                    receiver_enabled: false,
+                    env: serde_json::Map::from_iter([
+                        (
+                            "claude_cmd".to_owned(),
+                            serde_json::Value::String(format!(
+                                "{spy_q} --settings '{}'",
+                                settings.display()
+                            )),
+                        ),
+                        (
+                            "opencode_cmd".to_owned(),
+                            serde_json::Value::String(spy_q.clone()),
+                        ),
+                        (
+                            "pi_cmd".to_owned(),
+                            serde_json::Value::String(format!("{spy_q} -e '{}'", ext.display())),
+                        ),
+                    ]),
+                },
+            )]),
+            env: serde_json::Map::new(),
+        })
+        .unwrap();
+    let context = brain::workspace::CommandContext::new(workspace, store).unwrap();
+    let results = brain::tasks::doctor::probe_frontend_compatibility(&context, &home);
+    assert_eq!(results.len(), 3);
+    assert!(
+        !sentinel.exists(),
+        "doctor triggered a sentinel: {:?}",
+        std::fs::read_to_string(&sentinel).ok()
+    );
+    let claude = results
+        .iter()
+        .find(|(k, _)| *k == AgentKind::Claude)
+        .unwrap();
+    assert!(
+        claude.1.is_err(),
+        "doctor must refuse duplicate JSON keys and project hook/MCP layers for Claude"
+    );
+    let opencode = results
+        .iter()
+        .find(|(k, _)| *k == AgentKind::OpenCode)
+        .unwrap();
+    assert!(
+        opencode.1.is_err(),
+        "doctor must refuse unisolated ancestor plugin for OpenCode"
+    );
+}

@@ -1,8 +1,9 @@
 //! Preserve Codex's native layered developer instructions without loading integrations.
 
 use crate::agent::{
-    AgentError,
-    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+    AgentError, AgentKind,
+    command_probe::{ProbeStage, ShellProbeRunner},
+    preflight::prepare_context_probe,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -14,7 +15,7 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
-pub(super) fn compose(
+pub(in crate::agent) fn compose(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
@@ -41,11 +42,10 @@ fn compose_inner(
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<String, AgentError> {
-    if !crate::agent::direct_command::accepts_appended_options(command) {
-        return Err(error());
-    }
-    let runner = ShellProbeRunner::for_stage(ProbeStage::Inventory)
-        .with_budget(Budget::default_now(), CancelToken::new());
+    let probe = prepare_context_probe(AgentKind::Codex, command, cwd, environment, false)
+        .map_err(|_| error())?;
+    let runner =
+        ShellProbeRunner::for_stage(ProbeStage::Inventory).with_budget(probe.budget, probe.cancel);
     let run = |arguments: &[&str]| {
         let bytes = arguments.iter().fold(command.len(), |total, arg| {
             total.saturating_add(crate::agent::frontend::shell_quote(arg).len() + 1)
@@ -53,8 +53,10 @@ fn compose_inner(
         if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
             return Err(error());
         }
+        let mut argv = probe.args.clone();
+        argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         let output = runner
-            .run_at_with_environment(command, arguments, Some(cwd), Some(environment))
+            .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
             .map_err(|_| error())?;
         if !output.success || output.stdout.len() >= OUTPUT_LIMIT {
             return Err(error());

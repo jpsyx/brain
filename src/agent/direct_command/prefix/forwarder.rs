@@ -19,19 +19,19 @@ const MAX_FORWARDER_BYTES: usize = 16 * 1024;
 const MAX_FORWARDER_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::agent::direct_command) enum ResolveError {
+pub(in crate::agent) enum ResolveError {
     NotFound,
     Rejected(AgentError),
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(in crate::agent::direct_command) struct ResolvedCommand {
-    pub(in crate::agent::direct_command) command: LiteralCommand,
-    pub(in crate::agent::direct_command) resolved_executable: PathBuf,
-    pub(in crate::agent::direct_command) forwarder_chain: Vec<PathBuf>,
+pub(in crate::agent) struct ResolvedCommand {
+    pub(in crate::agent) command: LiteralCommand,
+    pub(in crate::agent) resolved_executable: PathBuf,
+    pub(in crate::agent) forwarder_chain: Vec<PathBuf>,
 }
 
-pub(in crate::agent::direct_command) fn resolve_executable(
+pub(in crate::agent) fn resolve_executable(
     kind: AgentKind,
     command: &LiteralCommand,
     cwd: Option<&Path>,
@@ -238,10 +238,9 @@ fn is_shell_shebang(first_line: &[u8]) -> Result<bool, &'static str> {
     Ok(false)
 }
 
-fn parse_shell_forwarder(
-    kind: AgentKind,
-    contents: &[u8],
-) -> Result<(Vec<(String, String)>, PathBuf, Vec<String>), AgentError> {
+type ParsedForwarder = (Vec<(String, String)>, PathBuf, Vec<String>);
+
+fn parse_shell_forwarder(kind: AgentKind, contents: &[u8]) -> Result<ParsedForwarder, AgentError> {
     let text = std::str::from_utf8(contents)
         .map_err(|_| invalid_command(kind, "shell wrapper must be valid UTF-8"))?;
     if text

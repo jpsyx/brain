@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::agent::{AgentError, AgentSession};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct SessionSnapshot {
+pub(in crate::agent) struct SessionSnapshot {
     ids: HashSet<String>,
 }
 
@@ -30,7 +30,7 @@ struct ListedSession {
     deleted: bool,
 }
 
-pub(super) fn discover(
+pub(in crate::agent) fn discover(
     command: &str,
     workspace_root: &Path,
 ) -> Result<SessionSnapshot, AgentError> {

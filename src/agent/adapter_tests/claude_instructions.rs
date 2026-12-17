@@ -151,11 +151,16 @@ fn claude_help_probe_uses_the_launch_environment() {
     let script = temp.path().join("configured-claude");
     let fake =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake_claude.sh");
+    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    let fake_str = fake.display().to_string();
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\n[ \"$BRAIN_ACTOR_ID\" = pablo ] || exit 64\nexec {} \"$@\"\n",
-            shell_quote(&fake.display().to_string()),
+            "{shebang}\nimport os, sys\nif os.environ.get('BRAIN_ACTOR_ID') != 'pablo':\n    sys.exit(64)\nos.execv({fake_str:?}, [{fake_str:?}] + sys.argv[1:])\n",
         ),
     )
     .unwrap();
@@ -170,7 +175,7 @@ fn claude_help_probe_uses_the_launch_environment() {
 
 fn assert_composed_append_option(root: &std::path::Path, option: &str, prior: &str) {
     let base = format!(
-        "KEEP='literal value' {}/tests/fixtures/claude/fake_claude.sh --model 'configured-model'",
+        "TZ='literal value' {}/tests/fixtures/claude/fake_claude.sh --model 'configured-model'",
         env!("CARGO_MANIFEST_DIR")
     );
     let suffix = "--permission-mode 'default'";

@@ -103,9 +103,16 @@ impl AgentTransport for RecordingTransport {
 /// canary so any log line echoing the configured command fails the test.
 fn fake_claude_command(dir: &Path) -> String {
     let script = dir.join(format!("{CANARY}-claude"));
+    let shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
     std::fs::write(
         &script,
-        "#!/bin/sh\ncase \"$1\" in\n--version) printf '%s\\n' '2.1.200 (Claude Code)' ;;\n--help) printf '%s\\n' '--system-prompt-snapshot off' ;;\n*) exit 64 ;;\nesac\n",
+        format!(
+            "{shebang}\nimport sys\narg = sys.argv[1] if len(sys.argv) > 1 else ''\nif arg == '--version':\n    print('2.1.200 (Claude Code)')\nelif arg == '--help':\n    print('--system-prompt-snapshot off')\nelse:\n    sys.exit(64)\n"
+        ),
     )
     .expect("fake claude");
     let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();

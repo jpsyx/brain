@@ -1,9 +1,15 @@
 //! OpenCode translation behind the frontend-neutral agent facade.
 
 mod config;
+#[cfg(not(test))]
 mod instructions;
+#[cfg(test)]
+pub(super) mod instructions;
 mod probe;
+#[cfg(not(test))]
 mod session;
+#[cfg(test)]
+pub(super) mod session;
 
 #[cfg(test)]
 pub(crate) use probe::seed_fixture_compatibility;
@@ -24,8 +30,14 @@ use crate::agent::{
 
 pub(crate) const DEFAULT_COMMAND: &str = "opencode";
 
-pub(crate) fn compatibility_version(command: &str) -> Result<Option<String>, AgentError> {
-    probe::compatibility(command).map(|report| report.version().map(str::to_owned))
+pub(crate) fn compatibility_version(
+    preflight: &super::Preflight,
+) -> Result<Option<String>, AgentError> {
+    probe::compatibility(preflight).map(|report| report.version().map(str::to_owned))
+}
+
+pub(super) const fn probe_unavailable_message() -> &'static str {
+    probe::UNAVAILABLE
 }
 
 /// OpenCode command, input, completion, and session conventions.
@@ -107,7 +119,8 @@ impl AgentFrontend for OpenCodeFrontend {
 
     fn ensure_available(&self) -> Result<(), AgentError> {
         instructions::validate_prefix(&self.command)?;
-        probe::ensure_compatible(&self.command)
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        probe::ensure_compatible_in(&self.command, Some(&self.workspace_root), home.as_deref())
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {

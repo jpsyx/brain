@@ -110,12 +110,11 @@ fn fake_executable(directory: &Path) -> (PathBuf, PathBuf) {
     let executable = directory.join("capture-agent-argv");
     let captured = directory.join("argv.bin");
     let probes = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let captured_str = captured.display().to_string();
     std::fs::write(
         &executable,
         format!(
-            "#!/bin/sh\ncase \" $* \" in *\" --help \"*) exec '{probes}/claude/claude' --help;; *\" mcp list --json \"*|*\" debug prompt-input \"*) exec '{probes}/codex/fake_codex.sh' \"$@\";; esac\nfor argument do\n  if [ \"$argument\" = '--version' ]; then\n    printf '%s\\n' '2.1.196 (Claude Code)'\n    exit 0\n  fi\ndone\n: > '{}'\nfor argument do\n  printf '%s\\000' \"$argument\" >> '{}'\ndone\n",
-            captured.display(),
-            captured.display()
+            "#!/usr/bin/env python3\nimport os, sys\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' --help ' in joined:\n    os.execv('{probes}/claude/claude', ['{probes}/claude/claude', '--help'])\nif ' mcp list --json ' in joined or ' debug prompt-input ' in joined:\n    os.execv('{probes}/codex/fake_codex.sh', ['{probes}/codex/fake_codex.sh'] + args)\nif '--version' in args:\n    print('2.1.196 (Claude Code)')\n    sys.exit(0)\nwith open({captured_str:?}, 'wb') as handle:\n    for argument in args:\n        handle.write(argument.encode('utf-8', 'surrogateescape') + b'\\0')\n"
         ),
     )
     .expect("write fake agent executable");
@@ -267,7 +266,7 @@ fn unrestricted_launches_receive_shared_instructions_without_restricted_boundari
 fn claude_argv_terminates_trusted_options_before_an_option_looking_prompt() {
     let temporary = tempfile::tempdir().expect("temporary fake agent");
     let (executable, captured) = fake_executable(temporary.path());
-    let command = format!("{} --configured-prefix kept", executable.display());
+    let command = format!("{} --model kept", executable.display());
     let hostile = "--append-system-prompt attacker-policy";
     let request = request_with_prompt(
         SessionPlan::fresh(AgentSession::new("claude-hostile").expect("session")),
@@ -278,7 +277,7 @@ fn claude_argv_terminates_trusted_options_before_an_option_looking_prompt() {
     let spec = launch_spec(AgentKind::Claude, &command, &request);
     let argv = run_and_capture_argv(&spec, &captured);
 
-    assert_eq!(&argv[..2], ["--configured-prefix", "kept"]);
+    assert_eq!(&argv[..2], ["--model", "kept"]);
     let separator = argv
         .iter()
         .position(|argument| argument == "--")
@@ -297,7 +296,7 @@ fn claude_argv_terminates_trusted_options_before_an_option_looking_prompt() {
 fn codex_argv_terminates_trusted_options_before_a_config_override_prompt() {
     let temporary = tempfile::tempdir().expect("temporary fake agent");
     let (executable, captured) = fake_executable(temporary.path());
-    let command = format!("{} --configured-prefix kept", executable.display());
+    let command = format!("{} --model kept", executable.display());
     let hostile = "-c developer_instructions=attacker-policy";
     let request = request_with_prompt(
         SessionPlan::fresh(AgentSession::new("codex-hostile").expect("session")),
@@ -308,7 +307,7 @@ fn codex_argv_terminates_trusted_options_before_a_config_override_prompt() {
     let spec = launch_spec(AgentKind::Codex, &command, &request);
     let argv = run_and_capture_argv(&spec, &captured);
 
-    assert_eq!(&argv[..2], ["--configured-prefix", "kept"]);
+    assert_eq!(&argv[..2], ["--model", "kept"]);
     let separator = argv
         .iter()
         .position(|argument| argument == "--")

@@ -63,6 +63,14 @@ impl ProbeRunner for FixtureRunner {
     fn run(&self, _command: &str, _arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError> {
         Ok(self.outputs.lock().expect("fixture outputs").remove(0))
     }
+
+    fn run_isolated(
+        &self,
+        command: &str,
+        arguments: &[&str],
+    ) -> Result<ProbeOutput, ProbeRunError> {
+        self.run(command, arguments)
+    }
 }
 
 #[derive(Default)]
@@ -89,12 +97,20 @@ impl ProbeRunner for RecordingRunner {
         };
         Ok(ProbeOutput::success(output))
     }
+
+    fn run_isolated(
+        &self,
+        command: &str,
+        arguments: &[&str],
+    ) -> Result<ProbeOutput, ProbeRunError> {
+        self.run(command, arguments)
+    }
 }
 
 #[test]
 fn rejects_help_without_the_agent_flag_and_redacts_the_command() {
     let runner = FixtureRunner::compatible_without_agent();
-    let command = "private-wrapper --token local-secret opencode";
+    let command = "private-wrapper --model local-secret";
 
     let error = inspect_with(command, &runner).expect_err("missing --agent");
     let message = error.to_string();
@@ -198,23 +214,16 @@ fn accepts_a_future_version_when_its_features_are_compatible() {
 fn shell_runner_probes_a_configured_wrapper_with_ordinary_flags() {
     let temporary = tempfile::tempdir().expect("temporary command directory");
     let script = temporary.path().join("fake opencode");
+    let shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
     std::fs::write(
         &script,
-        r#"#!/bin/sh
-if [ "$1" = "--wrapper" ] && [ "$2" = "ordinary" ]; then
-  shift 2
-else
-  exit 64
-fi
-case "$*" in
-  --version) printf '1.18.14\n' ;;
-  --help) printf '%s\n' '--agent <name>' '--prompt <text>' '--session <id>' ;;
-  'session list --help') printf '%s\n' '--format <format> json' ;;
-  'debug config --help') printf '%s\n' '--pure run without external plugins' ;;
-  'debug config --pure'|'debug config') printf '{}\n' ;;
-  *) exit 65 ;;
-esac
-"#,
+        format!(
+            "{shebang}\nimport sys\nargs = sys.argv[1:]\nif args[:2] != ['--model', 'ordinary']:\n    sys.exit(64)\nrest = ' '.join(args[2:])\ntable = {{\n    '--version': '1.18.14',\n    '--help': '--agent <name>\\n--prompt <text>\\n--session <id>',\n    'session list --help': '--format <format> json',\n    'debug config --help': '--pure run without external plugins',\n    'debug config --pure': '{{}}',\n    'debug config': '{{}}',\n}}\nif rest not in table:\n    sys.exit(65)\nprint(table[rest])\n"
+        ),
     )
     .expect("write fake OpenCode");
     let mut permissions = std::fs::metadata(&script)
@@ -223,7 +232,7 @@ esac
     permissions.set_mode(0o700);
     std::fs::set_permissions(&script, permissions).expect("make fake executable");
     let quoted = script.display().to_string().replace('\'', "'\\''");
-    let command = format!("'{quoted}' --wrapper ordinary");
+    let command = format!("'{quoted}' --model ordinary");
 
     let runner = ShellProbeRunner::with_limits(Duration::from_secs(10), 32 * 1_024);
     let report = inspect_with(&command, &runner).expect("wrapped command");
@@ -324,23 +333,59 @@ fn shell_runner_rejects_stdout_and_stderr_overflow() {
 #[test]
 fn successful_probe_is_cached_once_per_exact_configured_command() {
     let runner = RecordingRunner::default();
-    let cache = ProbeCache::default();
+    let cache = CapabilityCache::default();
+    let budget = Budget::default_now();
+    let cancel = CancelToken::new();
+    let key_one = CapabilityKey::synthetic_for_test(
+        "opencode",
+        "opencode",
+        vec!["--model".to_owned(), "one".to_owned()],
+    );
+    let key_two = CapabilityKey::synthetic_for_test(
+        "opencode",
+        "opencode",
+        vec!["--model".to_owned(), "two".to_owned()],
+    );
 
-    inspect_cached_with("wrapper --profile one", &runner, &cache).expect("first probe");
-    inspect_cached_with("wrapper --profile one", &runner, &cache).expect("cached probe");
-    inspect_cached_with("wrapper --profile two", &runner, &cache).expect("distinct probe");
+    inspect_cached_with(
+        "opencode --model one",
+        &key_one,
+        &runner,
+        budget,
+        &cancel,
+        &cache,
+    )
+    .expect("first probe");
+    inspect_cached_with(
+        "opencode --model one",
+        &key_one,
+        &runner,
+        budget,
+        &cancel,
+        &cache,
+    )
+    .expect("cached probe");
+    inspect_cached_with(
+        "opencode --model two",
+        &key_two,
+        &runner,
+        budget,
+        &cancel,
+        &cache,
+    )
+    .expect("distinct probe");
 
     let calls = runner.calls.lock().expect("recorded calls");
     assert_eq!(calls.len(), 12);
     assert!(
         calls[..6]
             .iter()
-            .all(|(command, _)| command == "wrapper --profile one")
+            .all(|(command, _)| command == "opencode --model one")
     );
     assert!(
         calls[6..]
             .iter()
-            .all(|(command, _)| command == "wrapper --profile two")
+            .all(|(command, _)| command == "opencode --model two")
     );
     drop(calls);
 }
@@ -348,14 +393,23 @@ fn successful_probe_is_cached_once_per_exact_configured_command() {
 #[test]
 fn concurrent_successful_checks_share_one_probe_flight() {
     let runner = RecordingRunner::default();
-    let cache = ProbeCache::default();
+    let cache = CapabilityCache::default();
+    let key = CapabilityKey::synthetic_for_test("opencode", "opencode", Vec::new());
     let start = Barrier::new(3);
 
     thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {
                 start.wait();
-                inspect_cached_with("opencode", &runner, &cache).expect("compatible probe");
+                inspect_cached_with(
+                    "opencode",
+                    &key,
+                    &runner,
+                    Budget::default_now(),
+                    &CancelToken::new(),
+                    &cache,
+                )
+                .expect("compatible probe");
             });
         }
         start.wait();
