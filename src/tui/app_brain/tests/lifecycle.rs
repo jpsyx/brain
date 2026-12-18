@@ -350,10 +350,36 @@ fn whole_shell_shutdown_explicitly_stops_every_agent_controller_once() {
 
 #[test]
 fn whole_shell_shutdown_returns_controller_errors_instead_of_swallowing_them() {
+    struct FailingShutdownTransport;
+    impl crate::agent::AgentTransport for FailingShutdownTransport {
+        fn spawn(&mut self, _spec: &crate::agent::LaunchSpec) -> Result<(), crate::agent::AgentError> {
+            Ok(())
+        }
+        fn send(&mut self, _input: crate::agent::InputSequence) -> Result<(), crate::agent::AgentError> {
+            Ok(())
+        }
+        fn snapshot(&self) -> String {
+            String::new()
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+        fn shutdown(&mut self) -> Result<(), crate::agent::AgentError> {
+            Err(crate::agent::AgentError::Transport(
+                "injected shutdown failure".to_owned(),
+            ))
+        }
+    }
+
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
-    let controller = unavailable_recording_controller(&app);
+    let controller = AgentController::configured(
+        app.context.command(),
+        AgentKind::OpenCode,
+        app.brain.interactive_actor().clone(),
+        Box::new(FailingShutdownTransport),
+    );
     app.brain.install_main(controller);
 
     let errors = app.shutdown_agent_controllers();
@@ -361,7 +387,7 @@ fn whole_shell_shutdown_returns_controller_errors_instead_of_swallowing_them() {
     assert_eq!(errors.len(), 1);
     assert_eq!(
         errors[0].to_string(),
-        "frontend error: injected shutdown failure"
+        "transport error: injected shutdown failure"
     );
 }
 

@@ -355,6 +355,6 @@ fn build_llm_command_requotes_literal_data_once_and_normalizes_singletons() {
     .expect("valid literal pi command");
     assert_eq!(
         cmd,
-        "cd '/workspaces/family' && pi --model 'a$b c' --no-approve --no-approve --session-id 'fresh-1'"
+        "cd '/workspaces/family' && pi --model 'a$b c' --no-approve --session-id 'fresh-1'"
     );
 }

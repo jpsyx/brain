@@ -1,5 +1,27 @@
 #[test]
 fn rollback_preserves_the_controller_shutdown_diagnostic_after_cleanup_and_durable_retry() {
+    struct FailingShutdownTransport(Arc<Mutex<u32>>);
+    impl AgentTransport for FailingShutdownTransport {
+        fn spawn(&mut self, _spec: &LaunchSpec) -> Result<(), AgentError> {
+            Ok(())
+        }
+        fn send(&mut self, _input: InputSequence) -> Result<(), AgentError> {
+            Ok(())
+        }
+        fn snapshot(&self) -> String {
+            String::new()
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+        fn shutdown(&mut self) -> Result<(), AgentError> {
+            *self.0.lock().expect("shutdown lock") += 1;
+            Err(AgentError::Transport(
+                "receiver shutdown probe failed".to_owned(),
+            ))
+        }
+    }
+
     let workspace = workspace();
     let actor = actor();
     let db = Db::open_in_memory().expect("state DB");
@@ -28,9 +50,9 @@ fn rollback_preserves_the_controller_shutdown_diagnostic_after_cleanup_and_durab
         Arc::clone(&workspace),
         actor,
         Box::new(LaunchFrontend {
-            shutdown_diagnostic: Some("receiver shutdown probe failed"),
+            shutdown_diagnostic: None,
         }),
-        Box::new(ShutdownTransport(Arc::clone(&shutdowns))),
+        Box::new(FailingShutdownTransport(Arc::clone(&shutdowns))),
     );
 
     let error = rollback_receiver_launch(Some(registration), &mut controller, || {

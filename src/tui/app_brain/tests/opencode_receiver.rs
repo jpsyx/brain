@@ -167,10 +167,10 @@ fn artifact_precedence_persists_exact_body_and_lifecycle_only_waits_without_prov
     app.brain
         .replace_receiver_transport(first_transport.transport());
     app.tick_receiver();
-    let completion_path =
-        publish_valid_rotated_completion(&app, "session-1", "exact artifact body");
     let producer_completed_at = clock.unix_ms() + 60_000;
     write_completed_snapshot(&app, "session-1", producer_completed_at);
+    let completion_path =
+        publish_valid_rotated_completion(&app, "session-1", "exact artifact body");
 
     app.tick_receiver();
 
@@ -247,7 +247,7 @@ fn write_completed_snapshot(app: &App, session_id: &str, completed_at_unix_ms: u
             "instance_id": instance,
             "session_id": session_id,
             "turn_id": null,
-            "accepted_at_unix_ms": null,
+            "accepted_at_unix_ms": completed_at_unix_ms.saturating_sub(1_000),
             "progressing_at_unix_ms": null,
             "latest_progress_at_unix_ms": null,
             "completed_at_unix_ms": completed_at_unix_ms,

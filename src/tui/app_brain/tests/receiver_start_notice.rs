@@ -72,7 +72,6 @@ fn fast_completion_still_sends_start_before_final_answer_without_submit_hook() {
     app.tick_receiver();
     super::receiver_durable_support::publish_valid_completion(&app, "Finished");
     app.tick_receiver();
-    app.tick_receiver();
     assert_eq!(starts.start_count(), 1);
     assert_eq!(
         answers.start_count(),

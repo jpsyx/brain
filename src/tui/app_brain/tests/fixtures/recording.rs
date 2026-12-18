@@ -285,23 +285,6 @@ pub(crate) fn recording_controller_for_actor(
     (controller, recording)
 }
 
-pub(crate) fn unavailable_recording_controller(app: &App) -> AgentController {
-    let recording = ControllerRecording::default();
-    AgentController::new(
-        Arc::clone(&app.context.command().workspace),
-        app.brain.interactive_actor().clone(),
-        Box::new(RecordingFrontend {
-            kind: app.context.agent_kind(),
-            recording: recording.clone(),
-            available: false,
-        }),
-        Box::new(RecordingTransport {
-            recording,
-            alive: true,
-            snapshot: String::new(),
-        }),
-    )
-}
 
 /// A transport whose spawn always fails, for the launch-failure paths.
 pub(crate) struct FailingSpawnTransport;
