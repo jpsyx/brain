@@ -60,7 +60,7 @@ fn live_transport_input_methods_do_not_rerun_availability_probes() {
         command,
         actor,
         Box::new(RecordingTransport {
-            recording: recording.clone(),
+            recording,
             pending_text: None,
         }),
     );

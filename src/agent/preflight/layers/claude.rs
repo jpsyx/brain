@@ -33,20 +33,17 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
             false,
         );
     }
-    let explicit_config_dir = match env_value(ctx.env, "CLAUDE_CONFIG_DIR") {
-        Some(raw) => {
-            if !crate::agent::preflight::is_safe_absolute_dir(raw) {
-                collector.deny(
-                    LayerScope::Env,
-                    "CLAUDE_CONFIG_DIR must be a clean absolute directory path",
-                );
-                None
-            } else {
-                Some(PathBuf::from(raw))
-            }
+    let explicit_config_dir = env_value(ctx.env, "CLAUDE_CONFIG_DIR").and_then(|raw| {
+        if crate::agent::preflight::is_safe_absolute_dir(raw) {
+            Some(PathBuf::from(raw))
+        } else {
+            collector.deny(
+                LayerScope::Env,
+                "CLAUDE_CONFIG_DIR must be a clean absolute directory path",
+            );
+            None
         }
-        None => None,
-    };
+    });
     let config_dir = explicit_config_dir
         .clone()
         .or_else(|| ctx.home.map(|dir| dir.join(".claude")));
