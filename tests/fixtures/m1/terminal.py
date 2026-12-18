@@ -77,6 +77,7 @@ def run_pty(
     buf = bytearray()
     query_tail = bytearray()
     exit_code: int | None = None
+    exited = False
     timed_out = False
     stopped_early = False
     protocol_responses_sent = 0
@@ -108,22 +109,18 @@ def run_pty(
                         query_tail,
                         chunk,
                     )
-            waited_pid, status = os.waitpid(pid, os.WNOHANG)
-            if waited_pid == pid:
-                exit_code = _decode_status(status)
+            exited = _peek_exited(pid)
+            if exited:
                 _drain_remaining(master_fd, buf, max_buffer_bytes)
                 break
     finally:
-        reaped_code = _terminate_group(pid, already_reaped=exit_code is not None)
-        if exit_code is None:
-            if reaped_code is not None:
-                exit_code = reaped_code
-            else:
-                try:
-                    _, status = os.waitpid(pid, 0)
-                    exit_code = _decode_status(status)
-                except ChildProcessError:
-                    pass
+        # Signal the process group while the leader PID/PGID is still pinned
+        # (never call killpg after reaping, to avoid PID/PGID reuse races).
+        reaped_code = _terminate_group(pid, leader_already_exited=exited)
+        if reaped_code is not None:
+            exit_code = reaped_code
+        else:
+            exit_code = _reap_bounded(pid, timeout_seconds=0.3)
         _drain_remaining(master_fd, buf, max_buffer_bytes)
         try:
             os.close(master_fd)
@@ -196,7 +193,47 @@ def _decode_status(status: int) -> int:
     return status
 
 
-def _terminate_group(pid: int, *, already_reaped: bool = False) -> int | None:
+def _peek_exited(pid: int) -> bool:
+    """Check whether `pid` has exited without reaping it (keeps PID/PGID pinned)."""
+    try:
+        info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return True
+    return info is not None and info.si_pid == pid
+
+
+def _reap_bounded(pid: int, *, timeout_seconds: float = 0.3) -> int | None:
+    end = time.monotonic() + timeout_seconds
+    while time.monotonic() < end:
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                return _decode_status(status)
+        except ChildProcessError:
+            return None
+        time.sleep(0.01)
+    try:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done == pid:
+            return _decode_status(status)
+    except ChildProcessError:
+        return None
+    return None
+
+
+def _terminate_group(pid: int, *, leader_already_exited: bool = False) -> int | None:
+    if leader_already_exited:
+        # Leader is a zombie pinning the PGID: terminate any lingering descendants
+        # before reaping the leader so the OS cannot recycle the PGID in between.
+        for sig, delay in ((signal.SIGTERM, 0.05), (signal.SIGKILL, 0.0)):
+            try:
+                os.killpg(pid, sig)
+            except (ProcessLookupError, OSError):
+                break
+            if delay > 0:
+                time.sleep(delay)
+        return _reap_bounded(pid, timeout_seconds=0.1)
+
     for sig, grace in ((signal.SIGTERM, 0.3), (signal.SIGKILL, 0.0)):
         try:
             os.killpg(pid, sig)
@@ -204,18 +241,8 @@ def _terminate_group(pid: int, *, already_reaped: bool = False) -> int | None:
             return None
         except OSError:
             pass
-        if already_reaped:
-            if sig == signal.SIGTERM:
-                time.sleep(0.05)
-            continue
         if grace > 0:
-            end = time.monotonic() + grace
-            while time.monotonic() < end:
-                try:
-                    done, status = os.waitpid(pid, os.WNOHANG)
-                    if done == pid:
-                        return _decode_status(status)
-                except ChildProcessError:
-                    return None
-                time.sleep(0.02)
-    return None
+            reaped = _reap_bounded(pid, timeout_seconds=grace)
+            if reaped is not None:
+                return reaped
+    return _reap_bounded(pid, timeout_seconds=0.1)

@@ -317,3 +317,58 @@ fn leader_exit_with_descendant_holding_pipe_kills_descendant_and_reaps_leader() 
     );
     assert!(wait_until_gone(leader), "leader {leader} was not reaped");
 }
+
+#[test]
+fn budget_clamps_overflow_durations_and_rpc_drains_stdout_while_writing_large_frame() {
+    // N4: huge durations must not panic when computing Instant deadlines.
+    let now = Instant::now();
+    let clamped = Budget::for_duration(now, Duration::MAX).expect("clamped budget");
+    assert!(clamped.stage_end(now, Duration::MAX).is_some());
+
+    // M5: PipedRpcChild::write_frame drains stdout concurrently so bidirectional large frames never deadlock,
+    // and drain_stderr stays bounded by remaining budget.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let env = isolated_environment(temp.path());
+    let script = write_script(
+        temp.path(),
+        "duplex_rpc.py",
+        python_shebang(),
+        r#"import sys
+# Emit >128 KiB on stdout while reading stdin so naive blocking write_all would deadlock.
+payload = "y" * 16384 + "\n"
+for _ in range(8):
+    sys.stdout.write(payload)
+    sys.stdout.flush()
+line = sys.stdin.readline()
+sys.stderr.write("err-note\n")
+sys.stderr.flush()
+sys.stdout.write(f"len={len(line)}\n")
+sys.stdout.flush()
+"#,
+    );
+    let cancel = CancelToken::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut rpc = PipedRpcChild::spawn(
+        &script,
+        &[],
+        temp.path(),
+        &env,
+        512 * 1_024,
+        deadline,
+        &cancel,
+    )
+    .expect("spawn rpc");
+    let big_frame = "x".repeat(128 * 1_024);
+    rpc.write_frame(&big_frame, deadline, &cancel)
+        .expect("write_frame must not deadlock while stdout is full");
+    let mut saw_len = false;
+    for _ in 0..16 {
+        if let Some(frame) = rpc.read_frame(deadline, &cancel).expect("read_frame")
+            && frame.starts_with("len=")
+        {
+            saw_len = true;
+            break;
+        }
+    }
+    assert!(saw_len, "expected echoed length frame");
+}

@@ -38,6 +38,46 @@ fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
 }
 
 #[test]
+fn live_transport_input_methods_do_not_rerun_availability_probes() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let touch_log = temporary.path().join("probe-runs.log");
+    let version_file = temporary.path().join("version.txt");
+    std::fs::write(&version_file, "2.1.345 (Claude Code)\n").expect("write version");
+    let cfg = format!(
+        "TOUCH_ON_ANY={}\nVERSION_FILE={}\n",
+        touch_log.display(),
+        version_file.display()
+    );
+    let binary =
+        crate::agent::compiled_fixture::install_fixture(temporary.path(), "spy-claude", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
+    let workspace = workspace();
+    let actor = crate::actor::test_actor("pablo");
+    let recording = Recording::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        workspace,
+        AgentKind::Claude,
+        command,
+        actor,
+        Box::new(RecordingTransport {
+            recording: recording.clone(),
+            pending_text: None,
+        }),
+    );
+
+    // Calling live-transport input methods must never invoke the frontend binary.
+    controller.type_text("hi").expect("type_text");
+    controller.submit_now().expect("submit_now");
+    controller
+        .queue_after_active_turn("next")
+        .expect("queue_after_active_turn");
+    assert!(
+        !touch_log.exists(),
+        "live-transport input methods must not invoke frontend availability probes"
+    );
+}
+
+#[test]
 fn semantic_operations_deliver_follow_up_without_timer_ticks() {
     let (mut controller, recording, _, _) = controller();
 

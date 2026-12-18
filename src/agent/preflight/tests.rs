@@ -697,7 +697,7 @@ fn capability_cache_single_flight_concurrency_cancel_failure_and_panic_recovery(
         assert_eq!(h2.join().unwrap().unwrap().value, "B");
     });
 
-    // Waiter can cancel without blocking or aborting the leader.
+    // Waiter genuinely parked inside wait_for_flight can cancel without blocking or aborting the leader.
     let key_c = CapabilityKey::synthetic_for_test("claude", "c", Vec::new());
     let entered = Barrier::new(2);
     let release = Barrier::new(2);
@@ -716,15 +716,58 @@ fn capability_cache_single_flight_concurrency_cancel_failure_and_panic_recovery(
             })
         });
         entered.wait();
-        waiter_cancel.cancel();
-        let waiter_result = cache.get_or_compute(&key_c, deadline, &waiter_cancel, || {
-            panic!("cancelled waiter must not compute")
+        let waiter_cancel_bg = waiter_cancel.clone();
+        let waiter = scope.spawn(|| {
+            cache.get_or_compute(&key_c, deadline, &waiter_cancel, || {
+                panic!("cancelled waiter must not compute")
+            })
         });
+        // Give the waiter thread time to park inside wait_for_flight before cancelling.
+        std::thread::sleep(Duration::from_millis(40));
+        waiter_cancel_bg.cancel();
+        let waiter_result = waiter.join().unwrap();
         assert_eq!(waiter_result, Err(CacheError::Cancelled));
         release.wait();
         assert_eq!(leader.join().unwrap().unwrap().value, "C");
     });
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // Concurrent leader abort/cancellation releases flight so a parked waiter retries and succeeds.
+    let key_abort = CapabilityKey::synthetic_for_test("claude", "abort-retry", Vec::new());
+    let abort_entered = Barrier::new(2);
+    let leader_cancel = CancelToken::new();
+    let abort_runs = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let leader = scope.spawn(|| {
+            cache.get_or_compute(&key_abort, deadline, &leader_cancel, || {
+                abort_runs.fetch_add(1, Ordering::SeqCst);
+                abort_entered.wait();
+                std::thread::sleep(Duration::from_millis(60));
+                if leader_cancel.is_cancelled() {
+                    return Err("leader-cancelled".to_owned());
+                }
+                Ok(CacheEntry {
+                    version: None,
+                    value: "stale-leader".to_owned(),
+                })
+            })
+        });
+        abort_entered.wait();
+        let waiter = scope.spawn(|| {
+            cache.get_or_compute(&key_abort, deadline, &cancel, || {
+                abort_runs.fetch_add(1, Ordering::SeqCst);
+                Ok(CacheEntry {
+                    version: None,
+                    value: "waiter-recovered".to_owned(),
+                })
+            })
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        leader_cancel.cancel();
+        assert_eq!(leader.join().unwrap(), Err(CacheError::Cancelled));
+        assert_eq!(waiter.join().unwrap().unwrap().value, "waiter-recovered");
+    });
+    assert_eq!(abort_runs.load(Ordering::SeqCst), 2);
 
     // Failure is never cached; subsequent repair succeeds.
     let key_d = CapabilityKey::synthetic_for_test("claude", "d", Vec::new());

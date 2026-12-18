@@ -26,7 +26,7 @@ use super::{CancelToken, ProbeOutput, ProbeRunError};
 
 const POLL_SLICE: Duration = Duration::from_millis(25);
 const REAP_SLICE: Duration = Duration::from_millis(5);
-const CLEANUP_REAP_BUDGET: Duration = Duration::from_millis(500);
+const CLEANUP_REAP_BUDGET: Duration = Duration::from_millis(50);
 const READ_CHUNK_BYTES: usize = 8 * 1_024;
 
 pub(super) struct ProbeSpec<'a> {
@@ -113,11 +113,11 @@ impl ChildGroupGuard {
                 let _ = self.child.kill();
             }
         }
-        let deadline = Instant::now() + budget;
+        let deadline = Instant::now().checked_add(budget);
         while !self.reaped {
             match self.child.try_wait() {
                 Ok(Some(_)) => self.reaped = true,
-                Ok(None) if Instant::now() >= deadline => break,
+                Ok(None) if deadline.is_some_and(|end| Instant::now() >= end) => break,
                 Ok(None) => thread::sleep(REAP_SLICE),
                 Err(_) => break,
             }
@@ -150,11 +150,9 @@ impl ChildGroupGuard {
 
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
-        if self.reaped {
-            if let Some(pgid) = self.pgid {
-                let _ = killpg(pgid, Signal::SIGKILL);
-            }
-        } else {
+        // Never signal `killpg` after `self.reaped`: once the leader is reaped,
+        // the OS may immediately recycle its PID/PGID for an unrelated process.
+        if !self.reaped {
             self.terminate_and_reap(CLEANUP_REAP_BUDGET);
         }
     }

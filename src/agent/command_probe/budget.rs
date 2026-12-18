@@ -131,7 +131,8 @@ impl Budget {
     /// Compute the monotonic deadline for the next stage, or `None` when expired.
     #[must_use]
     pub(crate) fn stage_end(self, now: Instant, cap: Duration) -> Option<Instant> {
-        let stop = self.end.min(self.authority).min(now.checked_add(cap)?);
+        let cap_end = now.checked_add(cap).unwrap_or(self.end);
+        let stop = self.end.min(self.authority).min(cap_end);
         (stop > now).then_some(stop)
     }
 
