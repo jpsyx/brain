@@ -47,6 +47,7 @@ pub(crate) struct OpenCodeFrontend {
     workspace_root: PathBuf,
     inherited_config: Option<String>,
     session_snapshot: Mutex<Option<Result<session::SessionSnapshot, AgentError>>>,
+    compatibility_report: Mutex<Option<probe::CompatibilityReport>>,
 }
 
 impl OpenCodeFrontend {
@@ -77,6 +78,7 @@ impl OpenCodeFrontend {
             workspace_root: workspace_root.into(),
             inherited_config: std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
             session_snapshot: Mutex::new(None),
+            compatibility_report: Mutex::new(None),
         }
     }
 
@@ -96,11 +98,21 @@ impl OpenCodeFrontend {
     }
 
     pub(super) fn command_for(command: &str, plan: &SessionPlan, prompt: Option<&str>) -> String {
-        let mut parts = vec![
-            command.trim().to_owned(),
-            "--agent".to_owned(),
-            "brain".to_owned(),
-        ];
+        Self::command_for_with_mode(command, plan, prompt, false)
+    }
+
+    fn command_for_with_mode(
+        command: &str,
+        plan: &SessionPlan,
+        prompt: Option<&str>,
+        use_mini: bool,
+    ) -> String {
+        let mut parts = vec![command.trim().to_owned()];
+        if use_mini && !command.split_whitespace().any(|token| token == "--mini") {
+            parts.push("--mini".to_owned());
+        }
+        parts.push("--agent".to_owned());
+        parts.push("brain".to_owned());
         if let SessionPlan::Resume(session) = plan {
             parts.push("--session".to_owned());
             parts.push(shell_quote(session.as_str()));
@@ -110,6 +122,26 @@ impl OpenCodeFrontend {
             parts.push(shell_quote(prompt));
         }
         parts.join(" ")
+    }
+
+    fn should_use_mini(
+        version: Option<&str>,
+        supports_mini: bool,
+        plan: &SessionPlan,
+        prompt: Option<&str>,
+    ) -> Result<bool, AgentError> {
+        if !matches!(plan, SessionPlan::Resume(_))
+            || prompt.is_none_or(|text| text.trim().is_empty())
+        {
+            return Ok(false);
+        }
+        if version == Some("1.19.5") && supports_mini {
+            Ok(true)
+        } else {
+            Err(AgentError::Frontend(
+                "use OpenCode 1.19.5 with `--mini` support for prompted resume".to_owned(),
+            ))
+        }
     }
 }
 
@@ -121,7 +153,12 @@ impl AgentFrontend for OpenCodeFrontend {
     fn ensure_available(&self) -> Result<(), AgentError> {
         instructions::validate_prefix(&self.command)?;
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        probe::ensure_compatible_in(&self.command, Some(&self.workspace_root), home.as_deref())
+        let report =
+            probe::compatibility_in(&self.command, Some(&self.workspace_root), home.as_deref())?;
+        if let Ok(mut cached) = self.compatibility_report.lock() {
+            *cached = Some(report);
+        }
+        Ok(())
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {
@@ -188,11 +225,26 @@ impl AgentFrontend for OpenCodeFrontend {
         let capabilities = capability_plan.map_or_else(Default::default, |plan| {
             plan.enforcement_report(crate::access::EnforcementEvidence::advisory_only())
         });
+        let cached_report = self
+            .compatibility_report
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let use_mini = match cached_report {
+            Some(report) => Self::should_use_mini(
+                report.version(),
+                report.supports_mini(),
+                request.session_plan(),
+                request.initial_prompt(),
+            )?,
+            None => false,
+        };
         Ok(LaunchSpec::new(
-            Self::command_for(
+            Self::command_for_with_mode(
                 &self.command,
                 request.session_plan(),
                 request.initial_prompt(),
+                use_mini,
             ),
             request.workspace().root().to_path_buf(),
             environment,

@@ -138,7 +138,7 @@ fn opencode_input_and_workspace_scoped_session_contracts_are_explicit() {
     let invocations = std::fs::read_to_string(&log).expect("invocation log");
     let session_invocations = invocations
         .lines()
-        .filter(|line| line.ends_with("|session list --format json"))
+        .filter(|line| line.ends_with("|session list --format json --pure"))
         .collect::<Vec<_>>();
     assert_eq!(
         session_invocations.len(),
@@ -154,7 +154,7 @@ fn opencode_input_and_workspace_scoped_session_contracts_are_explicit() {
         Path::new(cwd)
             .canonicalize()
             .is_ok_and(|path| path == canonical_workspace)
-            && arguments == "session list --format json"
+            && arguments == "session list --format json --pure"
     }));
     let first = controller.response_id(&session).expect("response identity");
     assert_eq!(

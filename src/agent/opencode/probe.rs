@@ -16,12 +16,18 @@ pub(super) const UNAVAILABLE: &str = "OpenCode is unavailable: the configured co
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompatibilityReport {
     version: Option<String>,
+    supports_mini: bool,
 }
 
 impl CompatibilityReport {
     #[must_use]
     pub(crate) fn version(&self) -> Option<&str> {
         self.version.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) const fn supports_mini(&self) -> bool {
+        self.supports_mini
     }
 }
 
@@ -52,18 +58,21 @@ pub(crate) fn seed_fixture_compatibility(command: &str) {
         .insert_for_test(
             preflight.capability_key(None),
             CacheEntry {
-                version: None,
-                value: CompatibilityReport { version: None },
+                version: Some("1.19.5".to_owned()),
+                value: CompatibilityReport {
+                    version: Some("1.19.5".to_owned()),
+                    supports_mini: true,
+                },
             },
         );
     assert!(inserted, "fixture command must be unique");
 }
 
-pub(super) fn ensure_compatible_in(
+pub(super) fn compatibility_in(
     command: &str,
     workspace_root: Option<&Path>,
     home: Option<&Path>,
-) -> Result<(), AgentError> {
+) -> Result<CompatibilityReport, AgentError> {
     let preflight = Preflight::for_command(
         AgentKind::OpenCode,
         command,
@@ -82,7 +91,7 @@ pub(super) fn ensure_compatible_in(
             "OpenCode preflight refused: untrusted project configuration or plugins require explicit plugin isolation before launch.".to_owned(),
         ));
     }
-    compatibility(&preflight).map(|_| ())
+    compatibility(&preflight)
 }
 
 pub(super) fn compatibility(preflight: &Preflight) -> Result<CompatibilityReport, AgentError> {
@@ -212,6 +221,7 @@ fn inspect_with(
     }
     let report = CompatibilityReport {
         version: parse_version(&version.combined_output()),
+        supports_mini: has_option(&help_output, "--mini"),
     };
     crate::logging::log(format!(
         "opencode probe ok version={} elapsed_ms={}",

@@ -20,10 +20,10 @@ fi
 
 case "$*" in
     "--version")
-        printf '1.18.14\n'
+        printf '%s\n' "${FAKE_OPENCODE_VERSION:-1.18.14}"
         ;;
     "--help")
-        printf '%s\n' '--agent --prompt --session'
+        printf '%s\n' '--agent --prompt --session --mini'
         ;;
     "session list --help")
         printf '%s\n' '--format json'
@@ -57,7 +57,7 @@ case "$*" in
                 printf '\n' >> "$OPENCODE_TEST_LOG"
                 index=$((index + 1))
             done
-            for name in BRAIN_ACTOR_ID BRAIN_AGENT_KIND BRAIN_CHANNEL BRAIN_ROOT BRAIN_WORKSPACE BRAIN_WORKSPACE_ID OPENCODE_CONFIG_CONTENT; do
+            for name in BRAIN_ACTOR_ID BRAIN_AGENT_KIND BRAIN_CHANNEL BRAIN_ROOT BRAIN_WORKSPACE BRAIN_WORKSPACE_ID BRAIN_OPENCODE_RESUME_ID OPENCODE_CONFIG_CONTENT; do
                 if printenv "$name" >/dev/null 2>&1; then
                     printf 'env|%s\n' "$name" >> "$OPENCODE_TEST_LOG"
                 fi

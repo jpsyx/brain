@@ -59,6 +59,16 @@ impl Preparation {
         spec.environment
             .retain(|(name, _)| !RESERVED_LAUNCH_ENV.contains(&name.as_str()));
 
+        // Seed BRAIN_OPENCODE_RESUME_ID solely from the authenticated validated resume plan.
+        if frontend.kind() == crate::agent::AgentKind::OpenCode
+            && let crate::agent::SessionPlan::Resume(session) = prepared.session_plan()
+        {
+            spec.environment.push((
+                "BRAIN_OPENCODE_RESUME_ID".to_owned(),
+                session.as_str().to_owned(),
+            ));
+        }
+
         if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
             let error = AgentError::Frontend(
                 "agent launch command exceeds the 96 KiB shell argument safety limit".to_owned(),

@@ -134,12 +134,14 @@ fn facade_drives_a_real_fake_opencode_process_with_semantic_input() {
     assert!(log.contains("env|BRAIN_ACTOR_ID"), "{log}");
     assert!(log.contains("env|BRAIN_AGENT_KIND"), "{log}");
     assert!(log.contains("env|OPENCODE_CONFIG_CONTENT"), "{log}");
+    assert!(!log.contains("env|BRAIN_OPENCODE_RESUME_ID"), "{log}");
+    assert!(!log.contains("|--mini"), "{log}");
     assert!(!log.contains("initial-provider-secret"), "{log}");
 }
 
 #[test]
 fn facade_passes_a_validated_resume_session_as_one_argument() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new_with_version("1.19.5");
     let mut controller = AgentController::configured(
         &fixture.command,
         AgentKind::OpenCode,
@@ -160,10 +162,46 @@ fn facade_passes_a_validated_resume_session_as_one_argument() {
     controller.shutdown().expect("shutdown");
 
     let log = fixture.log();
-    assert!(log.contains("arg|2|--session"), "{log}");
-    assert!(log.contains("arg|3|session-1"), "{log}");
-    assert!(log.contains("arg|4|--prompt"), "{log}");
-    assert!(log.contains("arg|5|resume safely"), "{log}");
+    assert!(log.contains("|--mini"), "{log}");
+    assert!(log.contains("|--session"), "{log}");
+    assert!(log.contains("|session-1"), "{log}");
+    assert!(log.contains("|--prompt"), "{log}");
+    assert!(log.contains("|resume safely"), "{log}");
+    assert!(log.contains("env|BRAIN_OPENCODE_RESUME_ID"), "{log}");
+}
+
+#[test]
+fn facade_rejects_prompted_resume_on_uncharacterized_version_and_omits_mini_on_idle_resume() {
+    let fixture = Fixture::new_with_version("1.18.14");
+    let mut controller = AgentController::configured(
+        &fixture.command,
+        AgentKind::OpenCode,
+        fixture.command.actor.clone(),
+        Box::new(ProcessTransport::new()),
+    );
+    let session = AgentSession::new("session-1").unwrap();
+    assert!(
+        controller
+            .resume_candidate_exists(&session)
+            .expect("workspace-scoped session discovery")
+    );
+
+    // Idle resume on uncharacterized version succeeds WITHOUT --mini.
+    let idle_request = fixture.request(SessionPlan::resume(session.clone()), None);
+    controller
+        .launch(&idle_request)
+        .expect("idle resumed OpenCode launch");
+    controller.shutdown().expect("shutdown");
+    let log = fixture.log();
+    assert!(!log.contains("|--mini"), "{log}");
+    assert!(log.contains("env|BRAIN_OPENCODE_RESUME_ID"), "{log}");
+
+    // Prompted resume on uncharacterized 1.18.14 fails closed even when --help lists --mini.
+    let prompted_request = fixture.request(SessionPlan::resume(session), Some("resume turn"));
+    assert!(
+        controller.launch(&prompted_request).is_err(),
+        "prompted resume must fail on uncharacterized version"
+    );
 }
 
 struct Fixture {
@@ -174,6 +212,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::new_with_version("1.18.14")
+    }
+
+    fn new_with_version(version: &str) -> Self {
         let temporary = tempfile::tempdir().expect("temporary acceptance root");
         let home = temporary.path().join("home");
         let root = temporary.path().join("family");
@@ -211,6 +253,7 @@ impl Fixture {
             &fake,
             &[
                 ("OPENCODE_TEST_LOG", &log_str),
+                ("FAKE_OPENCODE_VERSION", version),
                 ("INITIAL_PROVIDER_TOKEN", "initial-provider-secret"),
             ],
         );
