@@ -10,7 +10,7 @@ use crate::agent::{
 
 use super::{
     Admission, Preflight, PreflightError, PreflightInput,
-    cache::{CacheError, IdentityError},
+    cache::CacheError,
     layers::ManagedPaths,
 };
 
@@ -210,33 +210,6 @@ pub(super) fn ambient_selector_env(kind: AgentKind) -> Vec<(String, String)> {
                 .map(|value| ((*name).to_owned(), value))
         })
         .collect()
-}
-
-pub(super) fn map_identity_error(kind: AgentKind, error: IdentityError) -> PreflightError {
-    match error {
-        IdentityError::NotFound => PreflightError::NotFound,
-        IdentityError::NotRegularFile => {
-            PreflightError::Rejected(preflight_error(kind, "executable is not a regular file"))
-        }
-        IdentityError::TooLarge => PreflightError::Rejected(preflight_error(
-            kind,
-            "executable exceeds the maximum inspected size",
-        )),
-        IdentityError::Changed => PreflightError::Rejected(preflight_error(
-            kind,
-            "executable changed during preflight hashing",
-        )),
-        IdentityError::Cancelled => {
-            PreflightError::Rejected(preflight_error(kind, "preflight was cancelled"))
-        }
-        IdentityError::TimedOut => {
-            PreflightError::Rejected(preflight_error(kind, "preflight budget expired"))
-        }
-        IdentityError::Io => PreflightError::Rejected(preflight_error(
-            kind,
-            "executable could not be read for verification",
-        )),
-    }
 }
 
 pub(super) fn preflight_error(kind: AgentKind, reason: &str) -> AgentError {

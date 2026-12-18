@@ -183,10 +183,7 @@ pub(in crate::agent) fn is_env_assignment(word: &str) -> bool {
 }
 
 fn is_env_command(word: &Word) -> bool {
-    Path::new(&word.value)
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("env"))
+    matches!(word.value.as_str(), "env" | "/usr/bin/env" | "/bin/env")
 }
 
 pub(crate) fn is_loader_or_interpreter_var(name: &str) -> bool {
@@ -434,6 +431,12 @@ pub(super) fn extract_prefix(
         return Err(invalid_command(
             kind,
             "executable must be a literal program name or path",
+        ));
+    }
+    if executable.contains('/') && !Path::new(executable).is_absolute() {
+        return Err(invalid_command(
+            kind,
+            "relative executable paths are not allowed",
         ));
     }
     let Some(executable_name) = Path::new(executable).file_name().and_then(OsStr::to_str) else {

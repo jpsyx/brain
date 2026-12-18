@@ -2,7 +2,7 @@
 
 use std::{
     fmt::{Debug, Formatter},
-    io::Read as _,
+    io::{Read as _, Seek as _, SeekFrom},
     os::unix::fs::MetadataExt as _,
     path::Path,
     time::Instant,
@@ -18,7 +18,7 @@ const CHECK_INTERVAL_CHUNKS: usize = 256;
 
 /// Verified regular-file metadata and content digest for a resolved executable or forwarder.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub(in crate::agent::preflight) struct FileIdentity {
+pub(in crate::agent) struct FileIdentity {
     pub(super) device: u64,
     pub(super) inode: u64,
     pub(super) len: u64,
@@ -40,7 +40,7 @@ impl Debug for FileIdentity {
 
 /// Failure while hashing a resolved executable or forwarder script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::agent::preflight) enum IdentityError {
+pub(in crate::agent) enum IdentityError {
     NotFound,
     NotRegularFile,
     TooLarge,
@@ -73,19 +73,15 @@ impl StatSnapshot {
     }
 }
 
-/// Stream-hash `path` with SHA-256 under `deadline` and `cancel`, rejecting concurrent changes.
-pub(in crate::agent::preflight) fn hash_file_identity(
+/// Stream-hash an already-opened regular file descriptor under `deadline` and `cancel`.
+pub(in crate::agent) fn hash_open_file_identity(
+    file: &mut std::fs::File,
     path: &Path,
     deadline: Instant,
     cancel: &CancelToken,
 ) -> Result<FileIdentity, IdentityError> {
     check_budget(deadline, cancel)?;
-    let mut file = std::os::unix::fs::OpenOptionsExt::custom_flags(
-        std::fs::OpenOptions::new().read(true),
-        nix::fcntl::OFlag::O_NONBLOCK.bits(),
-    )
-    .open(path)
-    .map_err(|error| map_io_error(&error))?;
+    file.seek(SeekFrom::Start(0)).map_err(|_| IdentityError::Io)?;
     let before_meta = file.metadata().map_err(|_| IdentityError::Io)?;
     if !before_meta.is_file() {
         return Err(IdentityError::NotRegularFile);
@@ -103,7 +99,11 @@ pub(in crate::agent::preflight) fn hash_file_identity(
         if chunks % CHECK_INTERVAL_CHUNKS == 0 {
             check_budget(deadline, cancel)?;
         }
-        let read = file.read(&mut buffer).map_err(|_| IdentityError::Io)?;
+        let read = match file.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(IdentityError::Io),
+        };
         if read == 0 {
             break;
         }
@@ -119,7 +119,10 @@ pub(in crate::agent::preflight) fn hash_file_identity(
     if StatSnapshot::from_metadata(&after_meta) != before || total != before.len {
         return Err(IdentityError::Changed);
     }
-    let path_meta = std::fs::metadata(path).map_err(|error| map_io_error(&error))?;
+    let path_meta = std::fs::symlink_metadata(path).map_err(|error| map_io_error(&error))?;
+    if path_meta.file_type().is_symlink() {
+        return Err(IdentityError::Changed);
+    }
     let current = StatSnapshot::from_metadata(&path_meta);
     if current.device != before.device || current.inode != before.inode {
         return Err(IdentityError::Changed);

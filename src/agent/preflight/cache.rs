@@ -16,7 +16,7 @@ use crate::agent::{AgentError, command_probe::CancelToken};
 
 mod identity;
 
-pub(super) use identity::{FileIdentity, IdentityError, hash_file_identity};
+pub(in crate::agent) use identity::{FileIdentity, IdentityError, hash_open_file_identity};
 
 const WAIT_SLICE: Duration = Duration::from_millis(25);
 

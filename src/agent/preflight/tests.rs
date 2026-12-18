@@ -774,7 +774,7 @@ fn capability_key_and_preflight_track_forwarder_profile_prefix_version_and_setti
     let home = temp.path().join("home");
     let root = home.join("ws");
     std::fs::create_dir_all(&root).unwrap();
-    let target = write_executable(temp.path(), "real-claude", "print('2.1.345 (Claude Code)')");
+    let target = write_executable(temp.path(), "claude", "print('2.1.345 (Claude Code)')");
     let forwarder = temp.path().join("wrap-claude");
     std::fs::write(
         &forwarder,

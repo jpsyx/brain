@@ -26,9 +26,11 @@ mod layers;
 #[cfg(test)]
 mod tests;
 
-pub(super) use cache::{CacheEntry, CapabilityCache, CapabilityKey};
-use cache::{FileIdentity, hash_file_identity};
-use context::{ambient_selector_env, map_identity_error, preflight_error};
+pub(super) use cache::{
+    CacheEntry, CapabilityCache, CapabilityKey, FileIdentity, IdentityError,
+    hash_open_file_identity,
+};
+use context::{ambient_selector_env, preflight_error};
 pub(super) use context::{
     is_safe_absolute_dir, map_cache_error, prepare_context_probe, unavailable_error,
 };
@@ -116,21 +118,13 @@ impl Preflight {
         let parsed =
             parse_launch(input.kind, input.raw_command).map_err(PreflightError::Rejected)?;
         let resolved =
-            resolve_executable(input.kind, &parsed, input.workspace_root, input.path_env).map_err(
-                |error| match error {
+            resolve_executable(input.kind, &parsed, input.path_env, deadline, &input.cancel)
+                .map_err(|error| match error {
                     ResolveError::NotFound => PreflightError::NotFound,
                     ResolveError::Rejected(err) => PreflightError::Rejected(err),
-                },
-            )?;
-        let executable_identity =
-            hash_file_identity(&resolved.resolved_executable, deadline, &input.cancel)
-                .map_err(|error| map_identity_error(input.kind, error))?;
-        let mut forwarder_chain = Vec::with_capacity(resolved.forwarder_chain.len());
-        for forwarder in resolved.forwarder_chain {
-            let identity = hash_file_identity(&forwarder, deadline, &input.cancel)
-                .map_err(|error| map_identity_error(input.kind, error))?;
-            forwarder_chain.push((forwarder, identity));
-        }
+                })?;
+        let executable_identity = resolved.executable_identity;
+        let forwarder_chain = resolved.forwarder_chain;
         let layers = inspect_layers(&InspectInput {
             kind: input.kind,
             command: &resolved.command,

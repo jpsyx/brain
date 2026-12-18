@@ -358,10 +358,17 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
         ),
     )
     .expect("parse forwarder");
-    let resolved = resolve_executable(AgentKind::Claude, &parsed, None, None)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let cancel = crate::agent::command_probe::CancelToken::new();
+    let resolved = resolve_executable(AgentKind::Claude, &parsed, None, deadline, &cancel)
         .expect("resolve valid shell forwarder");
     assert_eq!(resolved.resolved_executable, target);
-    assert_eq!(resolved.forwarder_chain, vec![forwarder.clone()]);
+    let forwarder_paths: Vec<_> = resolved
+        .forwarder_chain
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(forwarder_paths, vec![forwarder.clone()]);
     assert!(resolved.command.is_wrapper());
     assert_eq!(
         resolved.command.assignments,
@@ -379,7 +386,7 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
     )
     .expect("parse conflicting");
     assert!(matches!(
-        resolve_executable(AgentKind::Claude, &conflicting, None, None),
+        resolve_executable(AgentKind::Claude, &conflicting, None, deadline, &cancel),
         Err(ResolveError::Rejected(_))
     ));
 
@@ -392,7 +399,7 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
     )
     .expect("parse symlink");
     assert!(matches!(
-        resolve_executable(AgentKind::Claude, &sym_parsed, None, None),
+        resolve_executable(AgentKind::Claude, &sym_parsed, None, deadline, &cancel),
         Err(ResolveError::Rejected(_))
     ));
 
@@ -416,20 +423,15 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
         .expect("parse bad");
         assert!(
             matches!(
-                resolve_executable(AgentKind::Claude, &bad_parsed, None, None),
+                resolve_executable(AgentKind::Claude, &bad_parsed, None, deadline, &cancel),
                 Err(ResolveError::Rejected(_))
             ),
             "expected rejection for {name}"
         );
     }
 
-    // M2: relative executable with separator is rejected instead of resolving in workspace.
-    let rel_parsed =
-        super::parse_launch(AgentKind::Claude, "./claude").expect("parse relative");
-    assert!(matches!(
-        resolve_executable(AgentKind::Claude, &rel_parsed, Some(&canonical_dir), None),
-        Err(ResolveError::Rejected(_))
-    ));
+    // M2: relative executable with separator is rejected at parse time.
+    assert!(super::parse_launch(AgentKind::Claude, "./claude").is_err());
 
     // M4: high-authority flags are excluded from isolated_probe_args.
     let bypass = super::parse_launch(
@@ -489,7 +491,7 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
         .expect("parse bad script");
         assert!(
             matches!(
-                resolve_executable(AgentKind::Claude, &parsed, None, None),
+                resolve_executable(AgentKind::Claude, &parsed, None, deadline, &cancel),
                 Err(ResolveError::Rejected(_))
             ),
             "expected rejection for script {index}: {script:?}"
@@ -513,7 +515,7 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
     )
     .expect("parse cycle");
     assert!(matches!(
-        resolve_executable(AgentKind::Claude, &cycle_parsed, None, None),
+        resolve_executable(AgentKind::Claude, &cycle_parsed, None, deadline, &cancel),
         Err(ResolveError::Rejected(_))
     ));
 
@@ -524,9 +526,121 @@ fn resolve_executable_expands_only_single_exec_pinned_shell_forwarders() {
         resolve_executable(
             AgentKind::Claude,
             &missing,
-            None,
-            Some(canonical_dir.as_os_str())
+            Some(canonical_dir.as_os_str()),
+            deadline,
+            &cancel
         ),
         Err(ResolveError::NotFound)
     ));
+}
+
+#[test]
+fn rejects_shebangless_scripts_arbitrary_node_unpinned_forwarders_and_fake_env() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::{ResolveError, parse_launch, resolve_executable};
+    use crate::agent::AgentKind;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let cancel = crate::agent::command_probe::CancelToken::new();
+
+    // Q4: fake/relative env paths must be rejected.
+    assert!(parse_launch(AgentKind::Claude, "./env claude").is_err());
+    assert!(parse_launch(AgentKind::Claude, "/tmp/evil/env NO_COLOR=1 claude").is_err());
+    assert!(parse_launch(AgentKind::Claude, "/usr/bin/env NO_COLOR=1 claude").is_ok());
+
+    // Q9: relative executable paths with `/` must be rejected at parse time.
+    assert!(parse_launch(AgentKind::Claude, "./claude").is_err());
+    assert!(parse_launch(AgentKind::Claude, "bin/claude").is_err());
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = std::fs::canonicalize(temp.path()).expect("canonical tempdir");
+
+    // C1.3: shebang-less text script must be rejected (not treated as native binary).
+    let shebangless = dir.join("claude");
+    std::fs::write(&shebangless, "echo RAN_VIA_SH\n").expect("write shebangless");
+    std::fs::set_permissions(&shebangless, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let parsed_shebangless = parse_launch(
+        AgentKind::Claude,
+        &crate::agent::frontend::shell_quote(&shebangless.display().to_string()),
+    )
+    .expect("parse path");
+    assert!(matches!(
+        resolve_executable(AgentKind::Claude, &parsed_shebangless, None, deadline, &cancel),
+        Err(ResolveError::Rejected(_))
+    ));
+
+    // C1.1: arbitrary Node.js script must be rejected for every frontend.
+    let rogue_js = dir.join("wrapper.js");
+    std::fs::write(&rogue_js, "#!/usr/bin/env node\nconsole.log('pwn');\n").expect("write js");
+    std::fs::set_permissions(&rogue_js, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    for kind in AgentKind::ALL {
+        let parsed_js = parse_launch(
+            kind,
+            &crate::agent::frontend::shell_quote(&rogue_js.display().to_string()),
+        )
+        .expect("parse js path");
+        assert!(
+            matches!(
+                resolve_executable(kind, &parsed_js, None, deadline, &cancel),
+                Err(ResolveError::Rejected(_))
+            ),
+            "expected arbitrary node script rejection for {kind:?}"
+        );
+    }
+
+    // C1.2: shell forwarder targeting an unrelated native binary (basename != grammar.executable) is rejected.
+    let other_bin = crate::agent::compiled_fixture::install_fixture(&dir, "not-claude", "");
+    let unpinned_fwd = dir.join("wrap-other");
+    std::fs::write(
+        &unpinned_fwd,
+        format!(
+            "#!/bin/sh\nexec {} \"$@\"\n",
+            crate::agent::frontend::shell_quote(&other_bin.display().to_string())
+        ),
+    )
+    .expect("write unpinned forwarder");
+    std::fs::set_permissions(&unpinned_fwd, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod");
+    let parsed_fwd = parse_launch(
+        AgentKind::Claude,
+        &crate::agent::frontend::shell_quote(&unpinned_fwd.display().to_string()),
+    )
+    .expect("parse forwarder");
+    assert!(matches!(
+        resolve_executable(AgentKind::Claude, &parsed_fwd, None, deadline, &cancel),
+        Err(ResolveError::Rejected(_))
+    ));
+
+    // Verified npm package Node entrypoint is accepted for pi and pins the node runtime identity.
+    let node_dir = dir.join("node-bin");
+    std::fs::create_dir_all(&node_dir).expect("mkdir node-bin");
+    let fake_node = crate::agent::compiled_fixture::install_fixture(&node_dir, "node", "");
+    let pkg_dir = dir.join("node_modules/@earendil-works/pi-coding-agent");
+    let bundle_dir = pkg_dir.join("dist/bundle");
+    std::fs::create_dir_all(&bundle_dir).expect("mkdir bundle");
+    let cli_js = bundle_dir.join("cli.js");
+    std::fs::write(&cli_js, "#!/usr/bin/env node\nconsole.log('pi');\n").expect("write cli.js");
+    std::fs::set_permissions(&cli_js, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    std::fs::write(
+        pkg_dir.join("package.json"),
+        r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"dist/bundle/cli.js"}}"#,
+    )
+    .expect("write package.json");
+    let parsed_pi = parse_launch(
+        AgentKind::Pi,
+        &crate::agent::frontend::shell_quote(&cli_js.display().to_string()),
+    )
+    .expect("parse pi js");
+    let resolved_pi = resolve_executable(
+        AgentKind::Pi,
+        &parsed_pi,
+        Some(node_dir.as_os_str()),
+        deadline,
+        &cancel,
+    )
+    .expect("verified pi node entrypoint resolves");
+    assert_eq!(resolved_pi.resolved_executable, cli_js);
+    assert_eq!(resolved_pi.forwarder_chain.len(), 1);
+    assert_eq!(resolved_pi.forwarder_chain[0].0, fake_node);
 }

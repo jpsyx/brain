@@ -130,13 +130,9 @@ fn is_shell_safe_bare(value: &str) -> bool {
 /// `--` is treated as owned whenever it appears in `owned_flags`: a command
 /// that already ends option parsing cannot receive Brain's own arguments.
 pub(super) fn is_direct_invocation(command: &str, executable: &str, owned_flags: &[&str]) -> bool {
-    let kind = match executable {
-        "claude" => Some(AgentKind::Claude),
-        "codex" => Some(AgentKind::Codex),
-        "opencode" => Some(AgentKind::OpenCode),
-        "pi" => Some(AgentKind::Pi),
-        _ => None,
-    };
+    let kind = AgentKind::ALL
+        .into_iter()
+        .find(|candidate| crate::agent::registration(*candidate).command_grammar().executable == executable);
     if let Some(kind) = kind {
         let Ok(parsed) = parse_launch(kind, command) else {
             return false;
