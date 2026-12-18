@@ -383,51 +383,170 @@ class EvidenceValidationTests(unittest.TestCase):
             "row": "A03",
             "revision": "0000000000000000000000000000000000000000",
             "frontend": "claude",
-            "frontend_version": "2.1.345",
-            "real_components": ["brain-release-binary"],
-            "simulated_components": ["local-model-endpoint"],
+            "frontend_version": "2.1.345 (Claude Code)",
+            "real_components": [
+                "brain-binary",
+                "installed-claude-binary",
+                "brain-lifecycle-hooks",
+            ],
+            "simulated_components": [
+                "local-loopback-model",
+                "local-loopback-provider",
+            ],
             "elapsed_ms": 120,
-            "counts": {"frontend_turns": 1, "final_deliveries": 1},
+            "counts": {
+                "frontend_turns": 1,
+                "model_matched_requests": 1,
+                "final_deliveries": 1,
+                "provider_deliveries": 1,
+            },
             "checks": {
                 "sentinel_triggered": False,
                 "trust_prompt_seen": False,
+                "frontend_launched": True,
+                "real_model_turn_observed": True,
+                "ready_marker_verified": True,
                 "accepted_before_stop": True,
+                "durable_observation_verified": True,
             },
             "passed": True,
             "reason": "ok",
         }
 
-    def test_rejects_forged_zero_turn_sentinel_duplicate_delivery_and_completion_only(self) -> None:
+    def test_rejects_forged_passes_smoke_only_and_count_mismatches(self) -> None:
         from evidence import REPO_ROOT, validate_matrix_coverage, validate_row, write_sanitized_jsonl
 
         valid = self._valid_a03_row()
         self.assertEqual(validate_row(valid), [])
 
-        zero_turn = dict(valid, counts={"frontend_turns": 0, "final_deliveries": 1})
-        self.assertTrue(validate_row(zero_turn))
+        # 1. Workspace-list-only / never launched frontend must fail.
+        never_launched = dict(
+            valid,
+            checks={**valid["checks"], "frontend_launched": False},
+        )
+        self.assertTrue(validate_row(never_launched))
 
+        # 2. Zero measured model requests / unobserved turn must fail.
+        zero_model = dict(
+            valid,
+            counts={**valid["counts"], "model_matched_requests": 0, "frontend_turns": 0},
+            checks={**valid["checks"], "real_model_turn_observed": False},
+        )
+        self.assertTrue(validate_row(zero_model))
+
+        # 3. Forged turn count (frontend_turns != model_matched_requests) must fail.
+        forged_turns = dict(
+            valid,
+            counts={**valid["counts"], "frontend_turns": 1, "model_matched_requests": 0},
+        )
+        self.assertTrue(validate_row(forged_turns))
+
+        # 4. Leaked sentinel or trust prompt must fail.
         leaked_sentinel = dict(
             valid,
-            checks={"sentinel_triggered": True, "trust_prompt_seen": False, "accepted_before_stop": True},
+            checks={**valid["checks"], "sentinel_triggered": True},
         )
         self.assertTrue(validate_row(leaked_sentinel))
+        trust_seen = dict(
+            valid,
+            checks={**valid["checks"], "trust_prompt_seen": True},
+        )
+        self.assertTrue(validate_row(trust_seen))
 
-        dup_delivery = dict(valid, counts={"frontend_turns": 1, "final_deliveries": 2})
+        # 5. Forged delivery count (final_deliveries != provider_deliveries) or zero provider deliveries.
+        forged_delivery = dict(
+            valid,
+            counts={**valid["counts"], "final_deliveries": 1, "provider_deliveries": 0},
+        )
+        self.assertTrue(validate_row(forged_delivery))
+        dup_delivery = dict(
+            valid,
+            counts={**valid["counts"], "final_deliveries": 2, "provider_deliveries": 1},
+        )
         self.assertTrue(validate_row(dup_delivery))
 
+        # 6. Completion-only (accepted_before_stop=False) or missing durable observation.
         completion_only = dict(
             valid,
-            checks={"sentinel_triggered": False, "trust_prompt_seen": False, "accepted_before_stop": False},
+            checks={**valid["checks"], "accepted_before_stop": False},
         )
         self.assertTrue(validate_row(completion_only))
+        no_durable = dict(
+            valid,
+            checks={**valid["checks"], "durable_observation_verified": False},
+        )
+        self.assertTrue(validate_row(no_durable))
 
-        # Missing expected cases and duplicate cases are rejected.
+        # 7. Missing expected cases and duplicate cases are rejected.
         self.assertTrue(validate_matrix_coverage([valid], ("A03",)))
         self.assertTrue(validate_matrix_coverage([valid, valid], ("A03",)))
 
-        # Writing results inside the repository worktree is rejected.
+        # 8. Negative-control row claiming pass without negative_control_rejected=True must fail.
+        bad_neg = dict(
+            valid,
+            case_id="A06:claude",
+            row="A06",
+            checks={"sentinel_triggered": False, "trust_prompt_seen": False, "negative_control_rejected": False},
+        )
+        self.assertTrue(validate_row(bad_neg))
+
+        # 9. Writing results inside the repository worktree is rejected.
         with self.assertRaises(ValueError):
             write_sanitized_jsonl(REPO_ROOT / "illegal-results.jsonl", [valid])
+
+    def test_loopback_provider_server_counts_and_blocks_duplicates(self) -> None:
+        from providers import LoopbackProviderServer
+
+        with LoopbackProviderServer(api_key="prov-key") as srv:
+            # Unauthorized request blocked
+            req_unauth = urllib.request.Request(
+                f"{srv.base_url}/emails",
+                data=b'{"to":"delivered@resend.dev"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                urllib.request.urlopen(req_unauth, timeout=2.0)
+            self.assertEqual(err_ctx.exception.code, 401)
+            err_ctx.exception.close()
+
+            # First SMS delivery succeeds (201)
+            sms_url = f"{srv.base_url}/2010-04-01/Accounts/AC_TEST/Messages.json"
+            req_sms = urllib.request.Request(
+                sms_url,
+                data=b'{"To":"+15550100","Body":"hi"}',
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer prov-key",
+                    "Idempotency-Key": "k1",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_sms, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 201)
+
+            # Duplicate idempotency key blocked (409)
+            req_dup = urllib.request.Request(
+                sms_url,
+                data=b'{"To":"+15550100","Body":"hi"}',
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer prov-key",
+                    "Idempotency-Key": "k1",
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as dup_ctx:
+                urllib.request.urlopen(req_dup, timeout=2.0)
+            self.assertEqual(dup_ctx.exception.code, 409)
+            dup_ctx.exception.close()
+
+            metrics = srv.metrics()
+            self.assertEqual(metrics.total_deliveries, 1)
+            self.assertEqual(metrics.sms_deliveries, 1)
+            self.assertEqual(metrics.email_deliveries, 0)
+            self.assertEqual(metrics.duplicate_deliveries_blocked, 1)
+            self.assertEqual(metrics.unauthorized_requests, 1)
 
 
 if __name__ == "__main__":

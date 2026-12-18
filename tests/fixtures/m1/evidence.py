@@ -1,4 +1,4 @@
-"""Shared expected-case registry, row validator, and sanitized JSONL writer for M1."""
+"""Shared expected-case registry, strict anti-forgery validator, and sanitized JSONL writer for M1."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,10 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11))
 FRONTENDS: tuple[str, ...] = ("claude", "codex", "opencode", "pi")
+
+POSITIVE_TURN_ROWS: frozenset[str] = frozenset({"A01", "A02", "A03", "A04", "A05"})
+RECEIVER_DELIVERY_ROWS: frozenset[str] = frozenset({"A03", "A05"})
+NEGATIVE_CONTROL_ROWS: frozenset[str] = frozenset({"A06", "A07", "A08"})
 
 REQUIRED_ROW_FIELDS: frozenset[str] = frozenset(
     {
@@ -61,21 +65,73 @@ def validate_row(row: dict[str, Any]) -> list[str]:
     if not isinstance(checks, dict) or not isinstance(counts, dict):
         errors.append("`checks` and `counts` must be dicts")
         return errors
+    if not isinstance(row["real_components"], list) or not isinstance(
+        row["simulated_components"], list
+    ):
+        errors.append("`real_components` and `simulated_components` must be lists")
+        return errors
 
-    # Forged-pass guards: positive rows cannot claim pass without real evidence.
+    # Forged-pass guards: positive rows cannot claim pass without measured real evidence.
     if row["passed"]:
         if checks.get("sentinel_triggered", False):
             errors.append("passed row cannot have sentinel_triggered=True")
         if checks.get("trust_prompt_seen", False):
             errors.append("passed row cannot have trust_prompt_seen=True")
-        if row["row"] in ("A01", "A02", "A03", "A04", "A05"):
-            if counts.get("frontend_turns", 0) < 1:
+
+        row_id = row["row"]
+        if row_id in POSITIVE_TURN_ROWS:
+            if not checks.get("frontend_launched", False):
+                errors.append("positive row requires checks.frontend_launched == True")
+            if not checks.get("real_model_turn_observed", False):
+                errors.append("positive row requires checks.real_model_turn_observed == True")
+            if not checks.get("ready_marker_verified", False):
+                errors.append("positive row requires checks.ready_marker_verified == True")
+            matched = counts.get("model_matched_requests", 0)
+            turns = counts.get("frontend_turns", 0)
+            if not isinstance(matched, int) or matched < 1:
+                errors.append("positive row requires counts.model_matched_requests >= 1")
+            if not isinstance(turns, int) or turns < 1:
                 errors.append("positive row requires counts.frontend_turns >= 1")
-        if row["row"] == "A03":
-            if counts.get("final_deliveries", 0) != 1:
-                errors.append("A03 requires counts.final_deliveries == 1")
+            if isinstance(matched, int) and isinstance(turns, int) and turns != matched:
+                errors.append(
+                    f"forged counts: frontend_turns ({turns}) != model_matched_requests ({matched})"
+                )
+            if "local-loopback-model" not in row["simulated_components"]:
+                errors.append(
+                    "positive row must declare local-loopback-model in simulated_components"
+                )
+            if "brain-binary" not in row["real_components"]:
+                errors.append("positive row must declare brain-binary in real_components")
+
+        if row_id in RECEIVER_DELIVERY_ROWS:
+            provider_deliveries = counts.get("provider_deliveries", 0)
+            final_deliveries = counts.get("final_deliveries", 0)
+            if not isinstance(provider_deliveries, int) or provider_deliveries < 1:
+                errors.append(f"{row_id} requires counts.provider_deliveries >= 1")
+            if final_deliveries != provider_deliveries:
+                errors.append(
+                    f"forged counts: final_deliveries ({final_deliveries}) != provider_deliveries ({provider_deliveries})"
+                )
             if not checks.get("accepted_before_stop", False):
-                errors.append("A03 requires checks.accepted_before_stop == True")
+                errors.append(f"{row_id} requires checks.accepted_before_stop == True")
+            if not checks.get("durable_observation_verified", False):
+                errors.append(f"{row_id} requires checks.durable_observation_verified == True")
+
+        if row_id in NEGATIVE_CONTROL_ROWS:
+            if not checks.get("negative_control_rejected", False):
+                errors.append(f"{row_id} requires checks.negative_control_rejected == True")
+
+        if row_id == "A09":
+            if not checks.get("claude_isolated_profile_verified", False):
+                errors.append("A09 requires checks.claude_isolated_profile_verified == True")
+            if not checks.get("frontend_launched", False):
+                errors.append("A09 requires checks.frontend_launched == True")
+            if counts.get("model_matched_requests", 0) < 1:
+                errors.append("A09 requires counts.model_matched_requests >= 1")
+
+        if row_id == "A10":
+            if not checks.get("nonblocking_and_recovery_verified", False):
+                errors.append("A10 requires checks.nonblocking_and_recovery_verified == True")
 
     # Never retain personal home paths in serialized evidence.
     serialized = json.dumps(row, sort_keys=True)
