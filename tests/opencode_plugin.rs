@@ -104,6 +104,11 @@ fn plugin_records_resumed_root_evidence_from_supported_session_updates() {
 }
 
 #[test]
+fn plugin_accepts_early_marker_on_seeded_resume_before_session_update() {
+    assert_harness_succeeds("early_marker");
+}
+
+#[test]
 fn repeated_idle_events_leave_one_response_artifact_through_the_real_bridge() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("family");

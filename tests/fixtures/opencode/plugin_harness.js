@@ -846,8 +846,22 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
   assert.deepEqual(fake.logs, []);
 };
 
+const earlyMarkerScenario = require("./early_marker.js");
+
 (async () => {
   const BrainPlugin = await loadPlugin();
+  const helpers = {
+    pluginPath,
+    setupCaptureRoot,
+    records,
+    sdk,
+    dispatch,
+    updated,
+    messageUpdated,
+    partUpdated,
+    idle,
+    completedAssistant,
+  };
   const scenarios = {
     roots: rootAndChildScenario,
     completion: completionScenario,
@@ -857,6 +871,7 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
     new_session: newSessionScenario,
     observations: observationScenario,
     resumed_observations: resumedObservationScenario,
+    early_marker: (plugin) => earlyMarkerScenario(plugin, helpers),
     external_observation: externalObservationScenario,
     external_observation_stage: externalObservationStageScenario,
     external_observation_privacy: externalObservationPrivacyScenario,

@@ -55,7 +55,13 @@ const MAX_CORRELATION_ENTRIES = 32;
 
 const sessionIdFrom = (event) => {
   const properties = event?.properties ?? {};
-  return properties.sessionID ?? properties.session_id ?? properties.info?.id;
+  return (
+    properties.sessionID ??
+    properties.session_id ??
+    properties.part?.sessionID ??
+    properties.info?.sessionID ??
+    properties.info?.id
+  );
 };
 
 const isRootSession = (info) => !info?.parentID && !info?.parentId;
@@ -69,8 +75,8 @@ const hookEnvironment = () =>
     ),
   );
 
-const runHook = async (hook, payload) => {
-  const child = Bun.spawn(["python3", hook], {
+const runHook = async (hook, payload, extraArgs = []) => {
+  const child = Bun.spawn(["python3", hook, ...extraArgs], {
     stdin: "pipe",
     stdout: "ignore",
     stderr: "ignore",
@@ -92,14 +98,15 @@ const hookPath = (name) => {
   return `${root}/.brain/hooks/${name}`;
 };
 
-const completedAssistantText = (messages) => {
+const completedAssistantText = (messages, requiredParentID) => {
   const message = [...messages].reverse().find((candidate) => {
     const info = candidate?.info;
     return (
       info?.role === "assistant" &&
       info.error == null &&
       info.time?.completed !== undefined &&
-      info.time?.completed !== null
+      info.time?.completed !== null &&
+      (requiredParentID === undefined || info.parentID === requiredParentID)
     );
   });
   if (!message) return undefined;
@@ -136,13 +143,13 @@ const logFailure = async (client, operation) => {
   }
 };
 
-const invokeHook = async (client, operation, hook, payload) => {
+const invokeHook = async (client, operation, hook, payload, extraArgs = []) => {
   if (!hook) {
     hookLog("opencode", "missing-hook-path");
     return false;
   }
   try {
-    await runHook(hook, payload);
+    await runHook(hook, payload, extraArgs);
     hookLog("opencode", `${operation}-ok`);
     return true;
   } catch (error) {
@@ -168,7 +175,20 @@ const exactReceiverMarker = (value) => {
   return lines.at(-1) === `<!-- brain:receiver-job-token=${token} -->`;
 };
 
-const handleIdle = async (client, directory, sessionID) => {
+const handleIdle = async (
+  client,
+  directory,
+  sessionID,
+  acceptedSessions,
+  publishedReceiverTurns,
+) => {
+  const isReceiver = Boolean(process.env.BRAIN_RECEIVER_JOB_TOKEN);
+  const acceptedTurn = acceptedSessions.get(sessionID);
+  if (isReceiver) {
+    if (typeof acceptedTurn !== "string") return;
+    if (publishedReceiverTurns.get(sessionID) === acceptedTurn) return;
+  }
+
   let info;
   try {
     info = responseData(
@@ -178,8 +198,11 @@ const handleIdle = async (client, directory, sessionID) => {
     await logFailure(client, "session_lookup");
     return;
   }
-  if (!info || typeof info !== "object" || typeof info.id !== "string") {
+  if (!info || typeof info !== "object" || typeof info.id !== "string" || info.id !== sessionID) {
     await logFailure(client, "session_lookup_response");
+    return;
+  }
+  if (typeof info.directory === "string" && info.directory !== directory) {
     return;
   }
   if (!isRootSession(info)) return;
@@ -197,12 +220,24 @@ const handleIdle = async (client, directory, sessionID) => {
     await logFailure(client, "message_lookup_response");
     return;
   }
-  const message = completedAssistantText(messages);
+  const message = completedAssistantText(messages, isReceiver ? acceptedTurn : undefined);
   if (!message) return;
-  await invokeHook(client, "session_stop_bridge", hookPath("agent_session_stop_hook.py"), {
+  const payload = {
     session_id: sessionID,
     last_assistant_message: message,
-  });
+  };
+  if (isReceiver) {
+    payload.turn_id = acceptedTurn;
+  }
+  const ok = await invokeHook(
+    client,
+    "session_stop_bridge",
+    hookPath("agent_session_stop_hook.py"),
+    payload,
+  );
+  if (ok && isReceiver) {
+    boundedSet(publishedReceiverTurns, sessionID, acceptedTurn);
+  }
 };
 
 export const BrainPlugin = async ({ client, directory }) => {
@@ -220,120 +255,167 @@ export const BrainPlugin = async ({ client, directory }) => {
     }
   }
   const rootSessions = new Map();
+  const resumeSeed = process.env.BRAIN_OPENCODE_RESUME_ID;
+  if (typeof resumeSeed === "string" && resumeSeed.trim().length > 0) {
+    boundedSet(rootSessions, resumeSeed.trim(), true);
+  }
   const userMessages = new Map();
+  const seenUserMessages = new Map();
   const currentUserMessages = new Map();
   const assistantMessages = new Map();
   const acceptedSessions = new Map();
+  const publishedReceiverTurns = new Map();
+  const sessionChains = new Map();
 
-  return {
-    event: async ({ event }) => {
-      const sessionID = sessionIdFrom(event);
-
-      if (event.type === "session.created") {
-        if (!sessionID) return;
-        const root = isRootSession(event.properties?.info);
-        boundedSet(rootSessions, sessionID, root);
-        if (!root) return;
-        await invokeHook(
-          client,
-          "session_start_bridge",
-          hookPath("agent_session_start_hook.py"),
-          { session_id: sessionID, source: "startup" },
-        );
-        return;
+  const serializeForSession = (sessionID, task) => {
+    if (typeof sessionID !== "string" || !sessionID) {
+      return Promise.resolve().then(task);
+    }
+    const previous = sessionChains.get(sessionID) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(task);
+    sessionChains.set(sessionID, next);
+    next.finally(() => {
+      if (sessionChains.get(sessionID) === next) {
+        sessionChains.delete(sessionID);
       }
+    });
+    return next;
+  };
 
-      if (event.type === "session.updated") {
-        const info = event.properties?.info;
-        if (!sessionID || typeof info?.id !== "string" || info.id !== sessionID) return;
-        boundedSet(rootSessions, sessionID, isRootSession(info));
-        return;
-      }
+  const handleEvent = async ({ event }) => {
+    const sessionID = sessionIdFrom(event);
 
-      if (event.type === "message.updated") {
-        const info = event.properties?.info;
-        if (
-          info?.role === "user" &&
-          typeof info.id === "string" &&
-          typeof info.sessionID === "string" &&
-          rootSessions.get(info.sessionID) === true
-        ) {
-          acceptedSessions.delete(info.sessionID);
-          boundedSet(userMessages, info.id, info.sessionID);
-          boundedSet(currentUserMessages, info.sessionID, info.id);
-        } else if (
-          info?.role === "assistant" &&
-          typeof info.id === "string" &&
-          typeof info.sessionID === "string" &&
-          typeof info.parentID === "string" &&
-          rootSessions.get(info.sessionID) === true &&
-          userMessages.get(info.parentID) === info.sessionID
-        ) {
-          boundedSet(assistantMessages, info.id, {
-            sessionID: info.sessionID,
-            userMessageID: info.parentID,
-          });
-        }
-        return;
-      }
-
-      if (event.type === "message.part.updated") {
-        const part = event.properties?.part;
-        if (
-          part?.type !== "text" ||
-          typeof part.messageID !== "string" ||
-          typeof part.sessionID !== "string" ||
-          userMessages.get(part.messageID) !== part.sessionID ||
-          currentUserMessages.get(part.sessionID) !== part.messageID ||
-          !exactReceiverMarker(part.text)
-        ) {
-          return;
-        }
-        const accepted = await invokeHook(
-          client,
-          "receiver_acceptance_bridge",
-          hookPath("receiver_observation_bridge.py"),
-          {
-            hook_event_name: "UserPromptSubmit",
-            session_id: part.sessionID,
-            turn_id: part.messageID,
-            prompt: part.text,
-          },
-        );
-        if (accepted) boundedSet(acceptedSessions, part.sessionID, part.messageID);
-        return;
-      }
-
-      if (event.type === "session.idle" && sessionID) {
-        await handleIdle(client, directory, sessionID);
-      }
-    },
-    "tool.execute.after": async (input) => {
-      const acceptedUserMessage = acceptedSessions.get(input?.sessionID);
-      const assistantMessage = assistantMessages.get(input?.messageID);
-      if (
-        typeof acceptedUserMessage !== "string" ||
-        assistantMessage?.sessionID !== input.sessionID ||
-        assistantMessage?.userMessageID !== acceptedUserMessage
-      ) {
+    if (event.type === "session.created") {
+      if (!sessionID) return;
+      const root = isRootSession(event.properties?.info);
+      boundedSet(rootSessions, sessionID, root);
+      if (!root) {
+        acceptedSessions.delete(sessionID);
+        currentUserMessages.delete(sessionID);
         return;
       }
       await invokeHook(
         client,
-        "receiver_progress_bridge",
+        "session_start_bridge",
+        hookPath("agent_session_start_hook.py"),
+        { session_id: sessionID, source: "startup" },
+      );
+      return;
+    }
+
+    if (event.type === "session.updated") {
+      const info = event.properties?.info;
+      if (!sessionID || typeof info?.id !== "string" || info.id !== sessionID) return;
+      const root = isRootSession(info);
+      boundedSet(rootSessions, sessionID, root);
+      if (!root) {
+        acceptedSessions.delete(sessionID);
+        currentUserMessages.delete(sessionID);
+      }
+      return;
+    }
+
+    if (event.type === "message.updated") {
+      const info = event.properties?.info;
+      if (
+        info?.role === "user" &&
+        typeof info.id === "string" &&
+        typeof info.sessionID === "string" &&
+        rootSessions.get(info.sessionID) === true
+      ) {
+        if (currentUserMessages.get(info.sessionID) === info.id) {
+          return;
+        }
+        if (seenUserMessages.get(info.id) === info.sessionID) {
+          return;
+        }
+        acceptedSessions.delete(info.sessionID);
+        publishedReceiverTurns.delete(info.sessionID);
+        boundedSet(userMessages, info.id, info.sessionID);
+        boundedSet(seenUserMessages, info.id, info.sessionID);
+        boundedSet(currentUserMessages, info.sessionID, info.id);
+      } else if (
+        info?.role === "assistant" &&
+        typeof info.id === "string" &&
+        typeof info.sessionID === "string" &&
+        typeof info.parentID === "string" &&
+        rootSessions.get(info.sessionID) === true &&
+        userMessages.get(info.parentID) === info.sessionID
+      ) {
+        boundedSet(assistantMessages, info.id, {
+          sessionID: info.sessionID,
+          userMessageID: info.parentID,
+        });
+      }
+      return;
+    }
+
+    if (event.type === "message.part.updated") {
+      const part = event.properties?.part;
+      if (
+        part?.type !== "text" ||
+        typeof part.messageID !== "string" ||
+        typeof part.sessionID !== "string" ||
+        userMessages.get(part.messageID) !== part.sessionID ||
+        currentUserMessages.get(part.sessionID) !== part.messageID ||
+        !exactReceiverMarker(part.text)
+      ) {
+        return;
+      }
+      if (acceptedSessions.get(part.sessionID) === part.messageID) {
+        return;
+      }
+      const accepted = await invokeHook(
+        client,
+        "receiver_acceptance_bridge",
         hookPath("receiver_observation_bridge.py"),
         {
-          hook_event_name: "PostToolUse",
-          session_id: input.sessionID,
-          turn_id: acceptedUserMessage,
-          tool_use_id:
-            typeof input.callID === "string"
-              ? input.callID
-              : typeof input.messageID === "string"
-                ? input.messageID
-                : null,
+          hook_event_name: "UserPromptSubmit",
+          session_id: part.sessionID,
+          turn_id: part.messageID,
+          prompt: part.text,
         },
+        ["--require-write"],
       );
-    },
+      if (accepted) boundedSet(acceptedSessions, part.sessionID, part.messageID);
+      return;
+    }
+
+    if (event.type === "session.idle" && sessionID) {
+      await handleIdle(client, directory, sessionID, acceptedSessions, publishedReceiverTurns);
+    }
+  };
+
+  return {
+    event: (payload) => serializeForSession(sessionIdFrom(payload?.event), () => handleEvent(payload)),
+    "tool.execute.after": (input) =>
+      serializeForSession(input?.sessionID, async () => {
+        const acceptedUserMessage = acceptedSessions.get(input?.sessionID);
+        const assistantMessage = assistantMessages.get(input?.messageID);
+        if (
+          typeof acceptedUserMessage !== "string" ||
+          assistantMessage?.sessionID !== input.sessionID ||
+          assistantMessage?.userMessageID !== acceptedUserMessage
+        ) {
+          return;
+        }
+        await invokeHook(
+          client,
+          "receiver_progress_bridge",
+          hookPath("receiver_observation_bridge.py"),
+          {
+            hook_event_name: "PostToolUse",
+            session_id: input.sessionID,
+            turn_id: acceptedUserMessage,
+            tool_use_id:
+              typeof input.callID === "string"
+                ? input.callID
+                : typeof input.messageID === "string"
+                  ? input.messageID
+                  : null,
+          },
+          ["--require-write"],
+        );
+      }),
   };
 };
