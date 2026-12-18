@@ -358,7 +358,7 @@ pub(crate) const PI_GRAMMAR: CommandGrammar = CommandGrammar {
         allowed("--models", &["--models"], Value, Single, true),
         allowed("--thinking", &["--thinking"], Value, Single, true),
         allowed("--name", &["--name", "-n"], Value, Single, true),
-        allowed("--no-approve", &["--no-approve", "-na"], Flag, Single, true),
+        allowed("--no-approve", &["--no-approve", "-na"], Flag, Repeatable, false),
         allowed(
             "--extension",
             &["--extension", "-e"],

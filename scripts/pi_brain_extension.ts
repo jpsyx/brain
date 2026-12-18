@@ -53,6 +53,7 @@ const BRAIN_ENVIRONMENT = [
   "BRAIN_RESPONSE_ID",
   "BRAIN_RECEIVER_JOB_TOKEN",
   "BRAIN_RECEIVER_OBSERVATION_PATH",
+  "BRAIN_LIFECYCLE_DIR",
 ];
 
 const hookEnvironment = () =>
@@ -65,6 +66,10 @@ const hookEnvironment = () =>
   );
 
 const hookPath = (name) => {
+  const bundle = process.env.BRAIN_LIFECYCLE_DIR;
+  if (bundle !== undefined) {
+    return path.isAbsolute(bundle) ? path.join(bundle, name) : undefined;
+  }
   const root = process.env.BRAIN_ROOT;
   if (!root) return undefined;
   return `${root}/.brain/hooks/${name}`;

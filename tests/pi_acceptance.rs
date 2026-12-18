@@ -183,6 +183,61 @@ fn facade_resumes_a_recorded_session_through_the_same_session_flag() {
     assert!(log.contains("arg|10|resume safely"), "{log}");
 }
 
+#[test]
+fn facade_deduplicates_no_approve_and_managed_extension_and_rejects_approve() {
+    let fixture = Fixture::new_with_extra_args(
+        "-na --no-approve -e .brain/hooks/pi_brain_extension.ts",
+    );
+    let mut controller = AgentController::configured(
+        &fixture.command,
+        AgentKind::Pi,
+        fixture.command.actor.clone(),
+        Box::new(ProcessTransport::new()),
+    );
+    let session = AgentSession::new("dedupe-pi-session").unwrap();
+    let request = fixture.request(SessionPlan::fresh(session), None);
+    controller.launch(&request).expect("deduped pi launch");
+    controller.shutdown().expect("shutdown");
+
+    let log = fixture.log();
+    let no_approve_count = log
+        .lines()
+        .filter(|line| {
+            line.starts_with("arg|")
+                && (line.ends_with("|--no-approve") || line.ends_with("|-na"))
+        })
+        .count();
+    assert_eq!(
+        no_approve_count, 1,
+        "expected exactly one --no-approve / -na flag, got {no_approve_count} in:\n{log}"
+    );
+    let ext_count = log
+        .lines()
+        .filter(|line| line.starts_with("arg|") && line.contains("pi_brain_extension.ts"))
+        .count();
+    assert_eq!(
+        ext_count, 1,
+        "expected managed pi_brain_extension.ts exactly once, got {ext_count} in:\n{log}"
+    );
+
+    // Forbidden -a / --approve must fail closed.
+    let approve_fixture = Fixture::new_with_extra_args("--approve");
+    let mut approve_controller = AgentController::configured(
+        &approve_fixture.command,
+        AgentKind::Pi,
+        approve_fixture.command.actor.clone(),
+        Box::new(ProcessTransport::new()),
+    );
+    let req = approve_fixture.request(
+        SessionPlan::fresh(AgentSession::new("approve-pi-session").unwrap()),
+        None,
+    );
+    assert!(
+        approve_controller.launch(&req).is_err(),
+        "--approve must be rejected"
+    );
+}
+
 struct Fixture {
     _temporary: tempfile::TempDir,
     command: CommandContext,
@@ -191,11 +246,21 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::new_with_extra_args("")
+    }
+
+    fn new_with_extra_args(extra_args: &str) -> Self {
         let temporary = tempfile::tempdir().expect("temporary acceptance root");
         let home = temporary.path().join("home");
         let root = temporary.path().join("family");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(root.join(".config/extensions")).unwrap();
+        std::fs::create_dir_all(root.join(".brain/hooks")).unwrap();
+        std::fs::write(
+            root.join(".brain/hooks/pi_brain_extension.ts"),
+            include_str!("../scripts/pi_brain_extension.ts"),
+        )
+        .unwrap();
         std::fs::write(
             root.join(".config/extensions/workspace.md"),
             "[workspace:context]\nAcceptance workspace guidance.",
@@ -235,7 +300,11 @@ impl Fixture {
                 ("INITIAL_PROVIDER_TOKEN", "initial-provider-secret"),
             ],
         );
-        let configured = shell_word(&launcher);
+        let configured = if extra_args.is_empty() {
+            shell_word(&launcher)
+        } else {
+            format!("{} {extra_args}", shell_word(&launcher))
+        };
         let store = RegistryStore::from_path(home.join(".config/brain/env.json"));
         store
             .replace(&MachineRegistry {

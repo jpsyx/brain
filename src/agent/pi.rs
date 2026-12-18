@@ -134,7 +134,8 @@ impl PiFrontend {
         // Brain's own workspace resources are passed explicitly below, so
         // declining project-local trust costs nothing and keeps an unattended
         // panel from ever stopping on pi's trust prompt.
-        let mut parts = vec![command.trim().to_owned(), "--no-approve".to_owned()];
+        let base_command = deduplicate_pi_prefix(command.trim(), extension);
+        let mut parts = vec![base_command, "--no-approve".to_owned()];
         match skills {
             SkillSelection::Exactly(directory) => {
                 parts.push("--no-skills".to_owned());
@@ -202,6 +203,80 @@ impl PiFrontend {
 
 fn is_direct_pi_invocation(command: &str) -> bool {
     crate::agent::direct_command::is_direct_invocation(command, "pi", &PI_OWNED_FLAGS)
+}
+
+/// Remove redundant `-na`/`--no-approve` flags and duplicate managed Brain
+/// extension flags from a validated `pi_cmd` prefix while preserving all
+/// unrelated flags and explicit extensions in their original order.
+fn deduplicate_pi_prefix(command: &str, managed_extension: Option<&Path>) -> String {
+    let Ok(mut parsed) = crate::agent::direct_command::parse_launch(AgentKind::Pi, command) else {
+        return command.to_owned();
+    };
+    let managed_canonical = managed_extension.and_then(|p| std::fs::canonicalize(p).ok());
+    let mut kept_args = Vec::with_capacity(parsed.args.len());
+    let mut index = 0;
+    while let Some(token) = parsed.args.get(index) {
+        if token == "-na" || token == "--no-approve" {
+            index += 1;
+            continue;
+        }
+        if let Some(ext_value) = token
+            .strip_prefix("--extension=")
+            .or_else(|| token.strip_prefix("-e="))
+        {
+            if is_same_managed_extension(
+                ext_value,
+                managed_extension,
+                managed_canonical.as_deref(),
+            ) {
+                index += 1;
+                continue;
+            }
+            kept_args.push(token.clone());
+            index += 1;
+            continue;
+        }
+        if (token == "-e" || token == "--extension")
+            && let Some(ext_value) = parsed.args.get(index + 1)
+        {
+            if is_same_managed_extension(
+                ext_value,
+                managed_extension,
+                managed_canonical.as_deref(),
+            ) {
+                index += 2;
+                continue;
+            }
+            kept_args.push(token.clone());
+            kept_args.push(ext_value.clone());
+            index += 2;
+            continue;
+        }
+        kept_args.push(token.clone());
+        index += 1;
+    }
+    parsed.args = kept_args;
+    parsed.render_shell()
+}
+
+fn is_same_managed_extension(
+    candidate: &str,
+    managed_extension: Option<&Path>,
+    managed_canonical: Option<&Path>,
+) -> bool {
+    let Some(managed) = managed_extension else {
+        return false;
+    };
+    let candidate_path = Path::new(candidate);
+    if candidate_path == managed || candidate == EXTENSION_RELATIVE_PATH {
+        return true;
+    }
+    if let (Some(canon), Ok(cand_canon)) =
+        (managed_canonical, std::fs::canonicalize(candidate_path))
+    {
+        return canon == cand_canon;
+    }
+    false
 }
 
 impl AgentFrontend for PiFrontend {
