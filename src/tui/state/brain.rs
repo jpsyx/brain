@@ -8,6 +8,7 @@ use crate::tui::model::{BrainTab, SessionTabId};
 
 #[cfg(test)]
 pub(super) mod exhausted_tab_ids;
+mod pending;
 mod pending_skills;
 mod receiver;
 mod sessions;
@@ -33,6 +34,7 @@ pub(crate) struct BrainPanelState {
     session_tabs: SessionTabs,
     configured_skill_sessions: Option<serde_json::Value>,
     pending_skills: Vec<crate::skill_session::SkillSessionSpec>,
+    pending_launches: pending::PendingLaunchTable,
     main_manual_session_id: ManualSessionId,
     manual_sessions_to_restore: Option<Vec<ManualSessionRecord>>,
     interactive_actor: ActorContext,
@@ -68,6 +70,7 @@ impl BrainPanelState {
             session_tabs: SessionTabs::default(),
             configured_skill_sessions: init.configured_skill_sessions,
             pending_skills: Vec::new(),
+            pending_launches: pending::PendingLaunchTable::default(),
             main_manual_session_id,
             manual_sessions_to_restore: Some(init.manual_sessions),
             interactive_actor: init.interactive_actor,
@@ -96,6 +99,14 @@ impl BrainPanelState {
     #[must_use]
     pub(crate) fn main_controller_mut(&mut self) -> Option<&mut AgentController> {
         self.main.as_mut()
+    }
+
+    pub(crate) fn poll_pending_launches(&mut self) -> Vec<pending::SettledPendingLaunch> {
+        self.pending_launches.poll_ready()
+    }
+
+    pub(crate) fn cancel_all_pending_launches(&mut self) {
+        self.pending_launches.cancel_all();
     }
 
     pub(crate) fn install_main(&mut self, controller: AgentController) {

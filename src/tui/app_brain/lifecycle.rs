@@ -7,6 +7,7 @@ use crate::tui::app_brain::launch::arrival::ExitedPanel;
 
 impl App {
     pub(in crate::tui) fn stop_main_controller(&mut self) -> bool {
+        self.cancel_pending_launches();
         if let Some(controller) = self.brain.main_controller_mut()
             && let Err(error) = controller.shutdown()
         {

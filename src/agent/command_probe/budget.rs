@@ -155,7 +155,6 @@ impl CancelToken {
         Self::default()
     }
 
-    #[cfg(test)]
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }

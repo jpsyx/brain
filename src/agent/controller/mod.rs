@@ -1,6 +1,7 @@
 //! The semantic facade shared by TUI and receiver agent callers.
 
 pub(crate) mod bundle;
+pub(crate) mod pending;
 pub(crate) mod preparation;
 
 use std::sync::{Arc, RwLock};
