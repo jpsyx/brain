@@ -1,0 +1,273 @@
+//! Atomic, verified per-workspace transition between the frozen M1 baseline
+//! layout (`HookLayout::Legacy` + `.opencode/plugins/brain.js`) and the target
+//! prompt-free layout (`HookLayout::Private` + `.brain/hooks/opencode_brain_plugin.js`).
+
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::Path;
+
+use anyhow::{Context as _, Result, bail};
+use serde_json::Value;
+
+use crate::agent::{
+    HookCommandStyle, HookLayout, ManagedEvent, render_hook_command, repair_managed_commands,
+};
+
+struct ManagedAsset {
+    name: &'static str,
+    frozen: &'static [u8],
+    current: &'static [u8],
+    executable: bool,
+}
+
+const SHARED_ASSETS: [ManagedAsset; 4] = [
+    ManagedAsset {
+        name: "agent_session_start_hook.py",
+        frozen: include_bytes!("../assets/m1/agent_session_start_hook.py"),
+        current: include_bytes!("../../../scripts/agent_session_start_hook.py"),
+        executable: true,
+    },
+    ManagedAsset {
+        name: "agent_session_stop_hook.py",
+        frozen: include_bytes!("../assets/m1/agent_session_stop_hook.py"),
+        current: include_bytes!("../../../scripts/agent_session_stop_hook.py"),
+        executable: true,
+    },
+    ManagedAsset {
+        name: "receiver_observation_bridge.py",
+        frozen: include_bytes!("../assets/m1/receiver_observation_bridge.py"),
+        current: include_bytes!("../../../scripts/receiver_observation_bridge.py"),
+        executable: true,
+    },
+    ManagedAsset {
+        name: "pi_brain_extension.ts",
+        frozen: include_bytes!("../assets/m1/pi_brain_extension.ts"),
+        current: include_bytes!("../../../scripts/pi_brain_extension.ts"),
+        executable: false,
+    },
+];
+
+const OPENCODE_FROZEN: &[u8] = include_bytes!("../assets/m1/opencode_brain_plugin.js");
+const OPENCODE_CURRENT: &[u8] = include_bytes!("../../../scripts/opencode_brain_plugin.js");
+
+/// Verify every managed path and JSON file under `root` BEFORE mutating anything.
+pub(super) fn verify_workspace(root: &Path) -> Result<()> {
+    if !root.is_dir() {
+        bail!("workspace root is unavailable: {}", root.display());
+    }
+    for rel_dir in [".brain", ".brain/hooks", ".claude", ".codex", ".opencode", ".opencode/plugins"]
+    {
+        reject_symlink(&root.join(rel_dir))?;
+    }
+    for asset in &SHARED_ASSETS {
+        let path = root.join(".brain/hooks").join(asset.name);
+        verify_recognized_file(&path, asset.frozen, asset.current)?;
+    }
+    verify_recognized_file(
+        &root.join(".brain/hooks/opencode_brain_plugin.js"),
+        OPENCODE_FROZEN,
+        OPENCODE_CURRENT,
+    )?;
+    verify_recognized_file(
+        &root.join(".opencode/plugins/brain.js"),
+        OPENCODE_FROZEN,
+        OPENCODE_CURRENT,
+    )?;
+    for rel_json in [".claude/settings.json", ".codex/hooks.json"] {
+        let path = root.join(rel_json);
+        reject_symlink(&path)?;
+        if path.exists() {
+            let bytes = fs::read(&path)
+                .with_context(|| format!("read managed hook settings {}", path.display()))?;
+            let parsed: Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("parse managed hook settings {}", path.display()))?;
+            if !parsed.is_object() {
+                bail!("managed hook settings must be a JSON object: {}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply the forward `up` transition to one already-verified workspace root.
+pub(super) fn apply_up(root: &Path) -> Result<()> {
+    let hooks_dir = root.join(".brain/hooks");
+    fs::create_dir_all(&hooks_dir)?;
+    for asset in &SHARED_ASSETS {
+        atomic_write(&hooks_dir.join(asset.name), asset.current, asset.executable)?;
+    }
+    atomic_write(
+        &hooks_dir.join("opencode_brain_plugin.js"),
+        OPENCODE_CURRENT,
+        false,
+    )?;
+    update_hook_json(
+        &root.join(".claude/settings.json"),
+        HookCommandStyle::ClaudeProjectDir,
+        HookLayout::Private,
+    )?;
+    update_hook_json(
+        &root.join(".codex/hooks.json"),
+        HookCommandStyle::PortableBrainRoot,
+        HookLayout::Private,
+    )?;
+    let legacy_plugin = root.join(".opencode/plugins/brain.js");
+    if legacy_plugin.exists() {
+        let bytes = fs::read(&legacy_plugin)?;
+        if bytes == OPENCODE_FROZEN || bytes == OPENCODE_CURRENT {
+            fs::remove_file(&legacy_plugin)?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply the reverse `down` transition to one already-verified workspace root.
+pub(super) fn apply_down(root: &Path) -> Result<()> {
+    let hooks_dir = root.join(".brain/hooks");
+    fs::create_dir_all(&hooks_dir)?;
+    for asset in &SHARED_ASSETS {
+        atomic_write(&hooks_dir.join(asset.name), asset.frozen, asset.executable)?;
+    }
+    let legacy_plugins_dir = root.join(".opencode/plugins");
+    fs::create_dir_all(&legacy_plugins_dir)?;
+    atomic_write(&legacy_plugins_dir.join("brain.js"), OPENCODE_FROZEN, false)?;
+    update_hook_json(
+        &root.join(".claude/settings.json"),
+        HookCommandStyle::ClaudeProjectDir,
+        HookLayout::Legacy,
+    )?;
+    update_hook_json(
+        &root.join(".codex/hooks.json"),
+        HookCommandStyle::PortableBrainRoot,
+        HookLayout::Legacy,
+    )?;
+    let new_plugin = hooks_dir.join("opencode_brain_plugin.js");
+    if new_plugin.exists() {
+        let bytes = fs::read(&new_plugin)?;
+        if bytes == OPENCODE_CURRENT || bytes == OPENCODE_FROZEN {
+            fs::remove_file(&new_plugin)?;
+        }
+    }
+    Ok(())
+}
+
+fn reject_symlink(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!(
+                "refusing symlinked managed lifecycle path {}; replace with a real file or directory before retrying",
+                path.display()
+            );
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn verify_recognized_file(path: &Path, frozen: &[u8], current: &[u8]) -> Result<()> {
+    reject_symlink(path)?;
+    match fs::read(path) {
+        Ok(bytes) if bytes == frozen || bytes == current => Ok(()),
+        Ok(_) => bail!(
+            "refusing to overwrite modified managed file {}; back it up or run `brain tasks doctor` for repair guidance",
+            path.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn update_hook_json(path: &Path, style: HookCommandStyle, layout: HookLayout) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut doc = if path.exists() {
+        let bytes = fs::read(path)?;
+        serde_json::from_slice::<Value>(&bytes)?
+    } else {
+        serde_json::json!({})
+    };
+    replace_managed_event_commands(&mut doc, style, layout)?;
+    let mut rendered = serde_json::to_string_pretty(&doc)?;
+    rendered.push('\n');
+    atomic_write(path, rendered.as_bytes(), false)
+}
+
+fn replace_managed_event_commands(
+    doc: &mut Value,
+    style: HookCommandStyle,
+    layout: HookLayout,
+) -> Result<()> {
+    let root_obj = doc
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("hook settings root is not a JSON object"))?;
+    let hooks_val = root_obj
+        .entry("hooks".to_owned())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let hooks_obj = hooks_val
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("`hooks` field is not a JSON object"))?;
+
+    for event in ManagedEvent::ALL {
+        let target_cmd = render_hook_command(style, layout, event);
+        let recognized = repair_managed_commands(style, event);
+        let event_val = hooks_obj
+            .entry(event.as_str().to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let groups = event_val
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("hook event `{}` is not an array", event.as_str()))?;
+        let mut replaced = false;
+        for group in groups.iter_mut() {
+            if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                for handler in handlers.iter_mut() {
+                    if let Some(cmd) = handler.get("command").and_then(Value::as_str)
+                        && (cmd == target_cmd || recognized.iter().any(|r| r == cmd))
+                        && let Some(obj) = handler.as_object_mut()
+                    {
+                        obj.insert("command".to_owned(), Value::String(target_cmd.clone()));
+                        replaced = true;
+                    }
+                }
+            }
+        }
+        if !replaced {
+            groups.push(serde_json::json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": target_cmd,
+                }]
+            }));
+        }
+    }
+    Ok(())
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing parent directory for {}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("invalid file name for {}", path.display()))?;
+    let tmp_name = format!(".{file_name}.brain-tmp-{}", uuid::Uuid::new_v4());
+    let tmp_path = parent.join(tmp_name);
+    let mode = if executable { 0o755 } else { 0o644 };
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp_path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}

@@ -11,6 +11,8 @@ mod live_updates;
 mod manual_session;
 pub mod pending;
 mod pi_frontend;
+#[cfg(test)]
+mod prompt_free;
 mod receive;
 mod receiver_delivery;
 mod receiver_launch;
