@@ -66,7 +66,7 @@ fn codex_frontend(command: &str) -> Box<dyn AgentFrontend> {
 }
 
 fn opencode_frontend(command: &str) -> Box<dyn AgentFrontend> {
-    Box::new(OpenCodeFrontend::new(command))
+    Box::new(OpenCodeFrontend::new(command).with_test_compatibility("1.19.5", true))
 }
 
 /// pi's session discovery is pinned at a directory that cannot exist, so the
@@ -124,7 +124,7 @@ fn frontend_contracts() -> [FrontendContract; 4] {
             fresh_command: "opencode-contract --agent brain",
             resume_command: "opencode-contract --agent brain --session 'resume-1'",
             fresh_prompt_command: "opencode-contract --agent brain --prompt 'receiver prompt'",
-            resume_prompt_command: "opencode-contract --agent brain --session 'resume-1' --prompt 'receiver prompt'",
+            resume_prompt_command: "opencode-contract --mini --agent brain --session 'resume-1' --prompt 'receiver prompt'",
             completion: CompletionStrategy::Hook,
             receiver_resume: None,
         },

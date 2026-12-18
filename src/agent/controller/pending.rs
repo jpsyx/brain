@@ -1,12 +1,8 @@
 //! Bounded, cancellable background launch preparation polled without blocking
 //! the TUI event loop.
 
-#[cfg(test)]
-use std::sync::mpsc;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::thread::JoinHandle;
-#[cfg(test)]
-use std::thread;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread::{self, JoinHandle};
 
 use crate::agent::{AgentError, command_probe::CancelToken};
 
@@ -21,7 +17,6 @@ pub(crate) struct PendingLaunch<T> {
 
 impl<T: Send + 'static> PendingLaunch<T> {
     /// Start one cancellable preparation task on a dedicated worker thread.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn spawn(
         generation: u64,

@@ -117,7 +117,7 @@ fn fake_executable(directory: &Path) -> (PathBuf, PathBuf) {
     std::fs::write(
         &script,
         format!(
-            "#!/usr/bin/env python3\nimport os, sys\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' --help ' in joined:\n    os.execv('{probes}/claude/claude', ['{probes}/claude/claude', '--help'])\nif ' mcp list --json ' in joined or ' debug prompt-input ' in joined:\n    os.execv('{probes}/codex/fake_codex.sh', ['{probes}/codex/fake_codex.sh'] + args)\nif '--version' in args:\n    print('2.1.196 (Claude Code)')\n    sys.exit(0)\nwith open({captured_str:?}, 'wb') as handle:\n    for argument in args:\n        handle.write(argument.encode('utf-8', 'surrogateescape') + b'\\0')\n"
+            "#!/usr/bin/env python3\nimport os, sys\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' --help ' in joined or ' auth status --json ' in joined:\n    os.execv('{probes}/claude/claude', ['{probes}/claude/claude'] + args)\nif ' mcp list --json ' in joined or ' debug prompt-input ' in joined or ' app-server ' in joined:\n    os.execv('{probes}/codex/fake_codex.sh', ['{probes}/codex/fake_codex.sh'] + args)\nif '--version' in args:\n    print('2.1.345 (Claude Code)')\n    sys.exit(0)\nwith open({captured_str:?}, 'wb') as handle:\n    for argument in args:\n        handle.write(argument.encode('utf-8', 'surrogateescape') + b'\\0')\n"
         ),
     )
     .expect("write fake agent executable");
@@ -378,6 +378,7 @@ fn launch_environment_contains_only_selected_context_and_frontend_necessities() 
         "BRAIN_CHANNEL",
         "BRAIN_AGENT_KIND",
         "BRAIN_LIFECYCLE_DIR",
+        "CLAUDE_CONFIG_DIR",
     ];
 
     assert!(keys.contains(&"HOME"));

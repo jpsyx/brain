@@ -2,8 +2,8 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::time::{Duration, Instant};
 
 use super::{
-    LaunchFailureCategory, READINESS_TIMEOUT, ReadinessState, ReadinessTracker,
-    classify_launch_failure, is_readiness_expired,
+    LaunchFailureCategory, LaunchFailureStage, READINESS_TIMEOUT, ReadinessState, ReadinessTracker,
+    classify_stage_failure, is_readiness_expired,
 };
 use crate::agent::AgentKind;
 
@@ -96,38 +96,62 @@ fn readiness_rejects_symlinks_wrong_perms_foreign_content_and_detects_early_exit
 }
 
 #[test]
-fn failure_classification_maps_closed_categories_without_echoing_canaries() {
+fn failure_classification_maps_typed_stages_without_substring_misfires() {
     let canary = "SECRET_CANARY_TOKEN_999";
     let cases = [
+        (LaunchFailureStage::Auth, LaunchFailureCategory::MissingAuth),
         (
-            format!("pi is not configured: no credentials ({canary})"),
-            LaunchFailureCategory::MissingAuth,
-        ),
-        (
-            format!("Codex is incompatible: version 0.1.0 ({canary})"),
+            LaunchFailureStage::Compatibility,
             LaunchFailureCategory::UnsupportedVersion,
         ),
         (
-            format!("hook script bytes changed ({canary})"),
+            LaunchFailureStage::Integrity,
             LaunchFailureCategory::ChangedBytes,
         ),
         (
-            format!("OpenCode plugin timed_out ({canary})"),
+            LaunchFailureStage::DependencyStartup,
             LaunchFailureCategory::DependencyStartup,
         ),
         (
-            format!("preflight refused untrusted layer ({canary})"),
+            LaunchFailureStage::Policy,
             LaunchFailureCategory::PolicyRefused,
         ),
         (
-            format!("ready event absent ({canary})"),
+            LaunchFailureStage::AuthorityLost,
+            LaunchFailureCategory::PolicyRefused,
+        ),
+        (
+            LaunchFailureStage::ReadinessTimeout,
             LaunchFailureCategory::AbsentEvent,
         ),
     ];
-    for (msg, expected) in cases {
-        let cat = classify_launch_failure(&msg);
+    for (stage, expected) in cases {
+        let cat = classify_stage_failure(stage);
         assert_eq!(cat, expected);
         assert!(!cat.code().contains(canary));
         assert!(!cat.remedy().contains(canary));
+    }
+    // Policy/AuthorityLost stay PolicyRefused regardless of arbitrary message text
+    // containing "authority", "hash", "version", or "event".
+    for (stage, label) in [
+        (LaunchFailureStage::AuthorityLost, "launch authority expired"),
+        (
+            LaunchFailureStage::Policy,
+            "policy rejected hook hash mismatch",
+        ),
+        (
+            LaunchFailureStage::Policy,
+            "policy rejected unsupported version flag",
+        ),
+        (
+            LaunchFailureStage::Policy,
+            "policy rejected ready event override",
+        ),
+    ] {
+        assert_eq!(
+            classify_stage_failure(stage),
+            LaunchFailureCategory::PolicyRefused,
+            "unexpected category for {label}"
+        );
     }
 }

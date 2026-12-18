@@ -53,6 +53,8 @@ pub struct LaunchRequest {
     hook_metadata: HookMetadata,
     instructions: Option<crate::agent::LaunchInstructions>,
     selected_capabilities: Option<crate::skills::WorkspaceCapabilityReport>,
+    launch_bundle_root: Option<PathBuf>,
+    launch_lifecycle_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for LaunchRequest {
@@ -101,6 +103,8 @@ impl LaunchRequest {
             hook_metadata: HookMetadata::none(),
             instructions: None,
             selected_capabilities: None,
+            launch_bundle_root: None,
+            launch_lifecycle_dir: None,
         }
     }
 
@@ -122,6 +126,26 @@ impl LaunchRequest {
     #[must_use]
     pub const fn instructions(&self) -> Option<&crate::agent::LaunchInstructions> {
         self.instructions.as_ref()
+    }
+
+    pub(crate) fn with_launch_bundle_paths(
+        mut self,
+        bundle_root: PathBuf,
+        lifecycle_dir: PathBuf,
+    ) -> Self {
+        self.launch_bundle_root = Some(bundle_root);
+        self.launch_lifecycle_dir = Some(lifecycle_dir);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn launch_bundle_root(&self) -> Option<&std::path::Path> {
+        self.launch_bundle_root.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) fn launch_lifecycle_dir(&self) -> Option<&std::path::Path> {
+        self.launch_lifecycle_dir.as_deref()
     }
 
     pub(crate) fn prepare_instructions(&self) -> Result<Self, AgentError> {

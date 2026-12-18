@@ -47,6 +47,10 @@ impl App {
         claimed: ClaimedReceiverRun,
         staged_attachments: PreparedReceiverAttachments,
     ) {
+        let preparation_authority = super::preparation::PreparationAuthority::begin(
+            1,
+            std::time::Instant::now(),
+        );
         let local_attachment_paths = staged_attachments
             .staged()
             .iter()
@@ -69,7 +73,25 @@ impl App {
             crate::tui::receiver::ReceiverLaunchBoundary::CapabilityPlanning,
         );
         match self.authorize_receiver_owner_now(&claimed.claim) {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => {
+                let gate = preparation_authority.check(
+                    std::time::Instant::now(),
+                    true,
+                    1,
+                    true,
+                );
+                if gate != super::preparation::PreparationGate::Authorized {
+                    let cat = crate::agent::classify_stage_failure(
+                        crate::agent::LaunchFailureStage::AuthorityLost,
+                    );
+                    crate::logging::log(format!(
+                        "receiver preparation authority lost category={}",
+                        cat.code()
+                    ));
+                    super::diag::note("launch", "preparation-budget-expired");
+                    return;
+                }
+            }
             Ok(None) => {
                 super::diag::note("launch", "owner-lost-capability");
                 return;
@@ -107,7 +129,25 @@ impl App {
             crate::tui::receiver::ReceiverLaunchBoundary::AvailabilityProbe,
         );
         match self.authorize_receiver_owner_now(&claimed.claim) {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => {
+                let gate = preparation_authority.check(
+                    std::time::Instant::now(),
+                    true,
+                    1,
+                    true,
+                );
+                if gate != super::preparation::PreparationGate::Authorized {
+                    let cat = crate::agent::classify_stage_failure(
+                        crate::agent::LaunchFailureStage::AuthorityLost,
+                    );
+                    crate::logging::log(format!(
+                        "receiver preparation authority lost category={}",
+                        cat.code()
+                    ));
+                    super::diag::note("launch", "preparation-budget-expired");
+                    return;
+                }
+            }
             Ok(None) => {
                 super::diag::note("launch", "owner-lost-availability");
                 cleanup_unregistered(&mut controller);

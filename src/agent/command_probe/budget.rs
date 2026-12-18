@@ -14,7 +14,6 @@ use std::{
 pub(crate) const TOTAL_PREPARATION_CAP: Duration = Duration::from_secs(30);
 
 const VERSION_HELP_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(test)]
 const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(5);
 const OPENCODE_CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -28,7 +27,6 @@ pub(crate) enum ProbeStage {
     /// Version, help, and simple availability checks (2 s, 32 KiB per stream).
     VersionHelp,
     /// Authentication status checks (5 s, 32 KiB per stream).
-    #[cfg(test)]
     AuthStatus,
     /// Inventory, model catalog, session discovery, and non-OpenCode instructions (5 s, 1 MiB).
     Inventory,
@@ -41,7 +39,6 @@ impl ProbeStage {
     pub(crate) const fn timeout(self) -> Duration {
         match self {
             Self::VersionHelp => VERSION_HELP_TIMEOUT,
-            #[cfg(test)]
             Self::AuthStatus => AUTH_STATUS_TIMEOUT,
             Self::Inventory => INVENTORY_TIMEOUT,
             Self::OpenCodeConfig => OPENCODE_CONFIG_TIMEOUT,
@@ -51,9 +48,7 @@ impl ProbeStage {
     #[must_use]
     pub(crate) const fn stream_limit(self) -> usize {
         match self {
-            Self::VersionHelp => SMALL_STREAM_LIMIT,
-            #[cfg(test)]
-            Self::AuthStatus => SMALL_STREAM_LIMIT,
+            Self::VersionHelp | Self::AuthStatus => SMALL_STREAM_LIMIT,
             Self::Inventory | Self::OpenCodeConfig => LARGE_STREAM_LIMIT,
         }
     }

@@ -13,6 +13,8 @@ mod pending_skills;
 mod receiver;
 mod sessions;
 
+pub(crate) use pending::PendingLaunchTarget;
+
 use sessions::SessionTabs;
 pub(crate) use sessions::{
     ManualSessionObservation, ManualSessionTabIdExhausted, ReceiverRunObservation, ReceiverRunPoll,
@@ -101,8 +103,38 @@ impl BrainPanelState {
         self.main.as_mut()
     }
 
+    pub(crate) fn schedule_pending_launch(
+        &mut self,
+        target: pending::PendingLaunchTarget,
+        task: impl FnOnce(crate::agent::CancelToken) -> Result<(), crate::agent::AgentError>
+        + Send
+        + 'static,
+    ) -> u64 {
+        self.pending_launches.schedule(target, task)
+    }
+
+    #[must_use]
+    pub(crate) fn has_pending_launches(&self) -> bool {
+        self.pending_launches.has_pending()
+    }
+
     pub(crate) fn poll_pending_launches(&mut self) -> Vec<pending::SettledPendingLaunch> {
         self.pending_launches.poll_ready()
+    }
+
+    pub(crate) fn poll_launch_readiness(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Vec<(pending::PendingLaunchTarget, crate::agent::ReadinessState)> {
+        let main_alive = self
+            .main
+            .as_ref()
+            .is_some_and(|controller| controller.is_alive().unwrap_or(false));
+        self.pending_launches.poll_readiness(now, |target| match target {
+            pending::PendingLaunchTarget::Main => main_alive,
+            pending::PendingLaunchTarget::Additional(_)
+            | pending::PendingLaunchTarget::Skill(_) => !self.session_tabs.ids().is_empty(),
+        })
     }
 
     pub(crate) fn cancel_all_pending_launches(&mut self) {
@@ -110,12 +142,23 @@ impl BrainPanelState {
     }
 
     pub(crate) fn install_main(&mut self, controller: AgentController) {
+        if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
+            let tracker = crate::agent::ReadinessTracker::new(
+                std::time::Instant::now(),
+                controller.frontend_kind(),
+                lifecycle_dir.to_path_buf(),
+            );
+            self.pending_launches
+                .track_readiness(pending::PendingLaunchTarget::Main, tracker);
+        }
         self.session_actor = Some(controller.actor().clone());
         self.main = Some(controller);
         self.brain_turn_active = false;
     }
 
     pub(crate) fn take_main(&mut self) -> Option<AgentController> {
+        self.pending_launches
+            .cancel_target(&pending::PendingLaunchTarget::Main);
         self.session_actor = None;
         self.brain_turn_active = false;
         self.main.take()
@@ -292,6 +335,18 @@ impl BrainPanelState {
         controller: AgentController,
         resumed_session_id: Option<String>,
     ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
+        let target_key = record.id.as_str().to_owned();
+        if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
+            let tracker = crate::agent::ReadinessTracker::new(
+                std::time::Instant::now(),
+                controller.frontend_kind(),
+                lifecycle_dir.to_path_buf(),
+            );
+            self.pending_launches.track_readiness(
+                pending::PendingLaunchTarget::Additional(target_key),
+                tracker,
+            );
+        }
         self.session_tabs
             .add_manual_session(record, controller, resumed_session_id)
     }
@@ -300,6 +355,11 @@ impl BrainPanelState {
         &mut self,
         id: SessionTabId,
     ) -> Option<RemovedManualSession> {
+        if let Some(manual_id) = self.session_tabs.manual_session_id(id) {
+            let key = manual_id.as_str().to_owned();
+            self.pending_launches
+                .cancel_target(&pending::PendingLaunchTarget::Additional(key));
+        }
         self.session_tabs.remove_manual_session(id)
     }
 
@@ -399,12 +459,28 @@ impl BrainPanelState {
         token: String,
         controller: AgentController,
     ) -> Result<SessionTabId, SkillSessionTabIdExhausted> {
+        if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
+            let tracker = crate::agent::ReadinessTracker::new(
+                std::time::Instant::now(),
+                controller.frontend_kind(),
+                lifecycle_dir.to_path_buf(),
+            );
+            self.pending_launches.track_readiness(
+                pending::PendingLaunchTarget::Skill(token.clone()),
+                tracker,
+            );
+        }
         self.session_tabs
             .add_skill_session(key, title, token, controller)
     }
 
     pub(crate) fn remove_skill_session(&mut self, id: SessionTabId) -> Option<RemovedSkillSession> {
-        self.session_tabs.remove_skill_session(id)
+        let removed = self.session_tabs.remove_skill_session(id);
+        if let Some(ref session) = removed {
+            self.pending_launches
+                .cancel_target(&pending::PendingLaunchTarget::Skill(session.token.clone()));
+        }
+        removed
     }
 
     #[must_use]

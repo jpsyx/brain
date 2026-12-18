@@ -130,13 +130,17 @@ fn every_frontend_delivers_shared_instructions_for_every_channel_access_mode_and
                             "{} --model configured-prefix",
                             crate::agent::compiled_fixture::fake_codex_bin().display()
                         ))),
-                        AgentKind::OpenCode => Box::new(OpenCodeFrontend::for_workspace(
-                            format!(
-                                "{} --model configured-prefix",
-                                crate::agent::compiled_fixture::capture_opencode_bin().display()
-                            ),
-                            temp.path(),
-                        )),
+                        AgentKind::OpenCode => Box::new(
+                            OpenCodeFrontend::for_workspace(
+                                format!(
+                                    "{} --model configured-prefix",
+                                    crate::agent::compiled_fixture::capture_opencode_bin()
+                                        .display()
+                                ),
+                                temp.path(),
+                            )
+                            .with_test_compatibility("1.19.5", true),
+                        ),
                         AgentKind::Pi => Box::new(PiFrontend::for_workspace(
                             format!(
                                 "{} --model configured-prefix --append-system-prompt 'Existing pi rules'",

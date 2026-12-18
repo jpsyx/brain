@@ -268,7 +268,10 @@ fn is_same_managed_extension(
         return false;
     };
     let candidate_path = Path::new(candidate);
-    if candidate_path == managed || candidate == EXTENSION_RELATIVE_PATH {
+    if candidate_path == managed
+        || candidate == EXTENSION_RELATIVE_PATH
+        || candidate.ends_with("/.brain/hooks/pi_brain_extension.ts")
+    {
         return true;
     }
     if let (Some(canon), Ok(cand_canon)) =
@@ -328,6 +331,10 @@ impl AgentFrontend for PiFrontend {
         };
         let report =
             capability_plan.map_or_else(Default::default, |plan| plan.enforcement_report(evidence));
+        let extension_path = request.launch_lifecycle_dir().map_or_else(
+            || self.workspace_root.join(EXTENSION_RELATIVE_PATH),
+            |dir| dir.join("pi_brain_extension.ts"),
+        );
         Ok(LaunchSpec::new(
             Self::command_for_with_capabilities(
                 &self.command,
@@ -335,7 +342,7 @@ impl AgentFrontend for PiFrontend {
                 request.initial_prompt(),
                 request.instruction_text().as_deref(),
                 &skills,
-                Some(&self.workspace_root.join(EXTENSION_RELATIVE_PATH)),
+                Some(&extension_path),
             ),
             request.workspace().root().to_path_buf(),
             launch_environment(request, self.kind()),

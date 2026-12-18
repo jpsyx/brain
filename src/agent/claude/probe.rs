@@ -10,9 +10,7 @@ use crate::agent::{
 
 const MINIMUM_VERSION: (u64, u64, u64) = (2, 1, 196);
 const MINIMUM_VERSION_LABEL: &str = "2.1.196";
-#[cfg(test)]
 const PRIVATE_PROFILE_VERSION: (u64, u64, u64) = (2, 1, 345);
-#[cfg(test)]
 const PRIVATE_PROFILE_VERSION_LABEL: &str = "2.1.345";
 pub(super) const UNAVAILABLE: &str = "Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 const MALFORMED: &str = "Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
@@ -118,7 +116,6 @@ fn parse_version(output: &str) -> Option<(String, (u64, u64, u64))> {
 }
 
 /// Exact build gate for Claude's private per-launch `CLAUDE_CONFIG_DIR` profile contract.
-#[cfg(test)]
 pub(super) fn verify_private_profile_build(version_output: &str) -> Result<String, AgentError> {
     let Some((label, version)) = parse_version(version_output) else {
         return Err(AgentError::Frontend(format!(

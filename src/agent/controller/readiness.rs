@@ -1,7 +1,6 @@
 //! Launch-local initialization readiness tracking (90 s bound) and closed,
 //! content-free failure classification.
 
-use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -65,40 +64,31 @@ impl LaunchFailureCategory {
     }
 }
 
-/// Classify a frontend or controller error message into a closed category.
+/// Closed stage enum returned by a failing launch or preparation stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchFailureStage {
+    Auth,
+    Policy,
+    Integrity,
+    DependencyStartup,
+    Compatibility,
+    ReadinessTimeout,
+    AuthorityLost,
+}
+
+/// Map a typed failing stage to its closed, content-free failure category
+/// without substring-matching error display text.
 #[must_use]
-pub(crate) fn classify_launch_failure(message: &str) -> LaunchFailureCategory {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("not configured")
-        || lower.contains("credentials")
-        || lower.contains("logged out")
-        || lower.contains("auth")
-        || lower.contains("login")
-    {
-        LaunchFailureCategory::MissingAuth
-    } else if lower.contains("changed")
-        || lower.contains("mismatch")
-        || lower.contains("modified")
-        || lower.contains("hash")
-    {
-        LaunchFailureCategory::ChangedBytes
-    } else if lower.contains("incompatible")
-        || lower.contains("unsupported")
-        || lower.contains("version")
-        || lower.contains("expected codex-cli")
-    {
-        LaunchFailureCategory::UnsupportedVersion
-    } else if lower.contains("timed_out")
-        || lower.contains("timeout")
-        || lower.contains("dependency")
-        || lower.contains("npm")
-        || lower.contains("plugin")
-    {
-        LaunchFailureCategory::DependencyStartup
-    } else if lower.contains("absent") || lower.contains("ready") || lower.contains("event") {
-        LaunchFailureCategory::AbsentEvent
-    } else {
-        LaunchFailureCategory::PolicyRefused
+pub(crate) const fn classify_stage_failure(stage: LaunchFailureStage) -> LaunchFailureCategory {
+    match stage {
+        LaunchFailureStage::Auth => LaunchFailureCategory::MissingAuth,
+        LaunchFailureStage::Policy | LaunchFailureStage::AuthorityLost => {
+            LaunchFailureCategory::PolicyRefused
+        }
+        LaunchFailureStage::Integrity => LaunchFailureCategory::ChangedBytes,
+        LaunchFailureStage::DependencyStartup => LaunchFailureCategory::DependencyStartup,
+        LaunchFailureStage::Compatibility => LaunchFailureCategory::UnsupportedVersion,
+        LaunchFailureStage::ReadinessTimeout => LaunchFailureCategory::AbsentEvent,
     }
 }
 
@@ -132,6 +122,7 @@ impl ReadinessTracker {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_ready(&self) -> bool {
         self.ready
@@ -210,7 +201,6 @@ fn unsafe_free_read_fd(fd: std::os::fd::RawFd) -> Option<Vec<u8>> {
             Err(_) => return None,
         }
     }
-    let _ = std::io::empty().read(&mut []);
     Some(out)
 }
 

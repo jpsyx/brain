@@ -129,7 +129,7 @@ fn facade_drives_a_real_fake_pi_process_with_semantic_input() {
     assert!(log.contains("arg|3|--append-system-prompt"), "{log}");
     assert!(log.contains("Acceptance workspace guidance."), "{log}");
     assert!(log.contains("arg|5|--extension"), "{log}");
-    assert!(log.contains(".brain/hooks/pi_brain_extension.ts"), "{log}");
+    assert!(log.contains("/lifecycle/pi_brain_extension.ts"), "{log}");
     assert!(log.contains("arg|7|--session-id"), "{log}");
     assert!(log.contains("arg|8|fresh-pi-session"), "{log}");
     // `--` keeps an option-looking prompt one argument.

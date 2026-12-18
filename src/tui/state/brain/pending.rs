@@ -2,19 +2,17 @@
 //! owned by `BrainPanelState`.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
-#[cfg(test)]
-use crate::agent::CancelToken;
-use crate::agent::{AgentError, PendingLaunch};
+use crate::agent::{
+    AgentError, CancelToken, PendingLaunch, ReadinessState, ReadinessTracker,
+};
 
 /// Logical target for an in-flight background preparation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PendingLaunchTarget {
-    #[cfg(test)]
     Main,
-    #[cfg(test)]
     Additional(String),
-    #[cfg(test)]
     Skill(String),
 }
 
@@ -29,13 +27,12 @@ pub(crate) struct SettledPendingLaunch {
 /// or closed targets immediately without blocking the UI thread.
 #[derive(Default)]
 pub(crate) struct PendingLaunchTable {
-    #[cfg(test)]
     next_generation: u64,
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<()>>,
+    readiness: BTreeMap<PendingLaunchTarget, ReadinessTracker>,
 }
 
 impl PendingLaunchTable {
-    #[cfg(test)]
     pub(crate) fn schedule(
         &mut self,
         target: PendingLaunchTarget,
@@ -46,28 +43,57 @@ impl PendingLaunchTable {
         if let Some(previous) = self.entries.remove(&target) {
             previous.cancel();
         }
+        self.readiness.remove(&target);
         let pending = PendingLaunch::spawn(generation, CancelToken::new(), task);
         self.entries.insert(target, pending);
         generation
     }
 
-    #[cfg(test)]
     pub(crate) fn cancel_target(&mut self, target: &PendingLaunchTarget) {
         if let Some(pending) = self.entries.remove(target) {
             pending.cancel();
         }
+        self.readiness.remove(target);
     }
 
     pub(crate) fn cancel_all(&mut self) {
         for (_, pending) in std::mem::take(&mut self.entries) {
             pending.cancel();
         }
+        self.readiness.clear();
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn has_pending(&self) -> bool {
         !self.entries.is_empty()
+    }
+
+    pub(crate) fn track_readiness(
+        &mut self,
+        target: PendingLaunchTarget,
+        tracker: ReadinessTracker,
+    ) {
+        self.readiness.insert(target, tracker);
+    }
+
+    pub(crate) fn poll_readiness(
+        &mut self,
+        now: Instant,
+        mut is_alive: impl FnMut(&PendingLaunchTarget) -> bool,
+    ) -> Vec<(PendingLaunchTarget, ReadinessState)> {
+        let keys: Vec<PendingLaunchTarget> = self.readiness.keys().cloned().collect();
+        let mut settled = Vec::new();
+        for key in keys {
+            let alive = is_alive(&key);
+            if let Some(tracker) = self.readiness.get_mut(&key) {
+                let state = tracker.poll(now, alive);
+                if state != ReadinessState::Pending {
+                    self.readiness.remove(&key);
+                    settled.push((key, state));
+                }
+            }
+        }
+        settled
     }
 
     pub(crate) fn poll_ready(&mut self) -> Vec<SettledPendingLaunch> {

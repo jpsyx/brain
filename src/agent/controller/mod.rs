@@ -3,7 +3,6 @@
 pub(crate) mod bundle;
 pub(crate) mod pending;
 pub(crate) mod preparation;
-#[cfg(test)]
 pub(crate) mod readiness;
 
 use std::sync::{Arc, RwLock};
@@ -275,6 +274,20 @@ impl AgentController {
     /// The selected frontend's completion mechanism.
     pub fn completion_strategy(&self) -> Result<CompletionStrategy, AgentError> {
         self.frontend.completion_strategy()
+    }
+
+    /// Returns the private lifecycle bundle directory of the active child, if any.
+    #[must_use]
+    pub(crate) fn active_lifecycle_dir(&self) -> Option<&std::path::Path> {
+        self.active_bundle
+            .as_ref()
+            .map(bundle::LaunchBundle::lifecycle_dir)
+    }
+
+    /// The active frontend kind owned by this controller.
+    #[must_use]
+    pub(crate) fn frontend_kind(&self) -> crate::agent::AgentKind {
+        self.frontend.kind()
     }
 
     /// Observe one content-free receiver lifecycle snapshot.

@@ -124,6 +124,15 @@ impl OpenCodeFrontend {
         parts.join(" ")
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_test_compatibility(self, version: &str, supports_mini: bool) -> Self {
+        if let Ok(mut cached) = self.compatibility_report.lock() {
+            *cached = Some(probe::CompatibilityReport::for_test(version, supports_mini));
+        }
+        self
+    }
+
     fn should_use_mini(
         version: Option<&str>,
         supports_mini: bool,
@@ -155,9 +164,12 @@ impl AgentFrontend for OpenCodeFrontend {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let report =
             probe::compatibility_in(&self.command, Some(&self.workspace_root), home.as_deref())?;
-        if let Ok(mut cached) = self.compatibility_report.lock() {
-            *cached = Some(report);
-        }
+        let mut cached = self
+            .compatibility_report
+            .lock()
+            .map_err(|_| AgentError::Frontend("OpenCode compatibility cache lock poisoned".to_owned()))?;
+        *cached = Some(report);
+        drop(cached);
         Ok(())
     }
 
@@ -196,6 +208,25 @@ impl AgentFrontend for OpenCodeFrontend {
         let selected_skills = selected_directory
             .as_ref()
             .zip(selected_skill_names.as_ref());
+        let plugin_path = request.launch_lifecycle_dir().map_or_else(
+            || {
+                request
+                    .workspace()
+                    .root()
+                    .join(".brain/hooks/opencode_brain_plugin.js")
+            },
+            |dir| dir.join("opencode_brain_plugin.js"),
+        );
+        if let Err(error) = plugin::merge_explicit_plugin(&mut inherited, &plugin_path) {
+            let category = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::DependencyStartup,
+            );
+            crate::logging::log(format!(
+                "opencode plugin merge failed category={}",
+                category.code()
+            ));
+            return Err(error);
+        }
         let config = config::merge(
             inherited,
             brain_prompt,
@@ -228,8 +259,8 @@ impl AgentFrontend for OpenCodeFrontend {
         let cached_report = self
             .compatibility_report
             .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+            .map_err(|_| AgentError::Frontend("OpenCode compatibility cache lock poisoned".to_owned()))?
+            .clone();
         let use_mini = match cached_report {
             Some(report) => Self::should_use_mini(
                 report.version(),
@@ -237,7 +268,12 @@ impl AgentFrontend for OpenCodeFrontend {
                 request.session_plan(),
                 request.initial_prompt(),
             )?,
-            None => false,
+            None => Self::should_use_mini(
+                None,
+                false,
+                request.session_plan(),
+                request.initial_prompt(),
+            )?,
         };
         Ok(LaunchSpec::new(
             Self::command_for_with_mode(

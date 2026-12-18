@@ -16,9 +16,9 @@ mod instructions;
 #[cfg(test)]
 pub(super) mod instructions;
 pub(crate) mod inventory;
+mod launch_trust;
 pub(crate) mod probe;
 mod sessions;
-#[cfg(test)]
 pub(crate) mod trust;
 
 pub(crate) use probe::compatibility as compatibility_version;
@@ -140,10 +140,16 @@ impl AgentFrontend for CodexFrontend {
             .map(|plan| crate::access::codex_mcp_launch(request.workspace(), plan))
             .transpose()
             .map_err(|error| AgentError::Frontend(error.to_string()))?;
-        let overrides = capability_launch
-            .as_ref()
-            .map_or(&[][..], |launch| launch.overrides.as_slice());
+        let mut overrides = Vec::new();
+        if request.launch_bundle_root().is_some() {
+            overrides.extend(launch_trust::synthesize_scoped_trust(
+                &self.command,
+                request.workspace().root(),
+                &environment,
+            )?);
+        }
         if let Some(launch) = capability_launch.as_ref() {
+            overrides.extend(launch.overrides.iter().cloned());
             environment.extend(launch.environment.iter().cloned());
         }
         let report = capability_plan.map_or_else(Default::default, |plan| {
@@ -155,7 +161,7 @@ impl AgentFrontend for CodexFrontend {
                 request.session_plan(),
                 request.initial_prompt(),
                 instruction_text.as_deref(),
-                overrides,
+                &overrides,
             ),
             request.workspace().root().to_path_buf(),
             environment,

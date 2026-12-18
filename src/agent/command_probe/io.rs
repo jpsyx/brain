@@ -1,6 +1,5 @@
 //! Nonblocking direct-exec probe I/O with process-group ownership and cleanup.
 
-#[cfg(test)]
 use std::io::Read as _;
 use std::{
     io::{ErrorKind, Write as _},
@@ -377,7 +376,6 @@ pub(super) fn run_direct(
 /// Counts cumulative stdout and stderr bytes (including notifications) and kills
 /// the owned process group on drop or any error.
 /// Bounded newline-delimited stdio JSON-RPC child owned in its own process group.
-#[cfg(test)]
 pub(in crate::agent) struct PipedRpcChild {
     guard: ChildGroupGuard,
     stdin: Option<ChildStdin>,
@@ -390,7 +388,6 @@ pub(in crate::agent) struct PipedRpcChild {
     valid_utf8_len: usize,
 }
 
-#[cfg(test)]
 impl PipedRpcChild {
     pub(in crate::agent) fn spawn(
         executable: &Path,
@@ -580,7 +577,6 @@ impl PipedRpcChild {
     }
 }
 
-#[cfg(test)]
 impl Drop for PipedRpcChild {
     fn drop(&mut self) {
         self.stdin = None;

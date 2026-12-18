@@ -14,12 +14,10 @@ use crate::agent::{
     frontend::{launch_environment, shell_quote},
 };
 
-#[cfg(test)]
 pub(crate) mod auth;
-#[cfg(test)]
+mod launch_trust;
 pub(crate) mod profile;
 mod session_registry;
-#[cfg(test)]
 pub(crate) mod settings;
 mod transcript;
 
@@ -236,7 +234,15 @@ impl AgentFrontend for ClaudeFrontend {
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {
-        let environment = launch_environment(request, self.kind());
+        let mut environment = launch_environment(request, self.kind());
+        if let Some(bundle_root) = request.launch_bundle_root() {
+            launch_trust::apply_private_trust(
+                &self.command,
+                bundle_root,
+                request.workspace().root(),
+                &mut environment,
+            )?;
+        }
         let instruction_text = request.instruction_text();
         let prepared = if request.instructions().is_some() {
             Some(instructions::prepare(

@@ -26,6 +26,16 @@ impl App {
             return false;
         }
         self.brain.begin_interactive_session_launch();
+        let launches_dir = self.context.workspace().paths().launches_dir();
+        let _ = self.brain.schedule_pending_launch(
+            crate::tui::state::PendingLaunchTarget::Main,
+            move |cancel| {
+                if !cancel.is_cancelled() {
+                    let _ = crate::agent::reap_stale_bundles(&launches_dir);
+                }
+                Ok(())
+            },
+        );
         match self.launch_manual_session(ManualLaunchTarget::Main, prompt) {
             Ok(tab) => {
                 // The launch's resume warning survives selecting Main.

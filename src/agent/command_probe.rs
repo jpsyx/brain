@@ -19,7 +19,6 @@ mod process_tests;
 mod tests;
 
 pub(crate) use budget::{Budget, CancelToken, ProbeStage};
-#[cfg(test)]
 pub(in crate::agent) use io::PipedRpcChild;
 
 const FALLBACK_PATH: &str = "/usr/bin:/bin";
@@ -40,10 +39,10 @@ const DEFAULT_INHERITED_VARS: &[&str] = &[
 ];
 
 #[derive(Debug)]
-pub(super) struct ProbeOutput {
-    pub(super) success: bool,
-    pub(super) stdout: String,
-    pub(super) stderr: String,
+pub(in crate::agent) struct ProbeOutput {
+    pub(in crate::agent) success: bool,
+    pub(in crate::agent) stdout: String,
+    pub(in crate::agent) stderr: String,
 }
 
 impl ProbeOutput {
@@ -56,13 +55,13 @@ impl ProbeOutput {
         }
     }
 
-    pub(super) fn combined_output(&self) -> String {
+    pub(in crate::agent) fn combined_output(&self) -> String {
         format!("{}\n{}", self.stdout, self.stderr)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProbeRunError {
+pub(in crate::agent) enum ProbeRunError {
     Start,
     Wait,
     Capture,
@@ -71,7 +70,7 @@ pub(super) enum ProbeRunError {
     TimedOut,
 }
 
-pub(super) const fn probe_run_error_label(error: ProbeRunError) -> &'static str {
+pub(in crate::agent) const fn probe_run_error_label(error: ProbeRunError) -> &'static str {
     match error {
         ProbeRunError::Start => "start",
         ProbeRunError::Wait => "wait",
@@ -103,11 +102,11 @@ pub(super) struct ShellProbeRunner {
 }
 
 impl ShellProbeRunner {
-    pub(super) const fn for_stage(stage: ProbeStage) -> Self {
+    pub(in crate::agent) const fn for_stage(stage: ProbeStage) -> Self {
         Self::with_limits(stage.timeout(), stage.stream_limit())
     }
 
-    pub(super) const fn with_limits(timeout: Duration, output_limit: usize) -> Self {
+    pub(in crate::agent) const fn with_limits(timeout: Duration, output_limit: usize) -> Self {
         Self {
             timeout,
             output_limit,
@@ -116,7 +115,7 @@ impl ShellProbeRunner {
         }
     }
 
-    pub(super) fn with_budget(mut self, budget: Budget, cancel: CancelToken) -> Self {
+    pub(in crate::agent) fn with_budget(mut self, budget: Budget, cancel: CancelToken) -> Self {
         self.budget = Some(budget);
         self.cancel = Some(cancel);
         self
@@ -156,7 +155,7 @@ impl ShellProbeRunner {
         self.run_direct(&executable, &argv, &working_dir, &merged_env, None)
     }
 
-    pub(super) fn run_direct(
+    pub(in crate::agent) fn run_direct(
         &self,
         executable: &Path,
         arguments: &[String],

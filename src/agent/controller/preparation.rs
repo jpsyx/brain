@@ -4,7 +4,9 @@
 use std::{
     collections::BTreeSet,
     ffi::OsString,
-    fs,
+    fs::{self, OpenOptions},
+    io::Read as _,
+    os::unix::fs::OpenOptionsExt as _,
     path::Path,
     sync::Arc,
 };
@@ -19,6 +21,29 @@ use crate::{
 };
 
 const RESERVED_LAUNCH_ENV: [&str; 2] = ["BRAIN_LIFECYCLE_DIR", "BRAIN_OPENCODE_RESUME_ID"];
+
+const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 5] = [
+    (
+        "agent_session_start_hook.py",
+        include_bytes!("../../../scripts/agent_session_start_hook.py"),
+    ),
+    (
+        "agent_session_stop_hook.py",
+        include_bytes!("../../../scripts/agent_session_stop_hook.py"),
+    ),
+    (
+        "receiver_observation_bridge.py",
+        include_bytes!("../../../scripts/receiver_observation_bridge.py"),
+    ),
+    (
+        "opencode_brain_plugin.js",
+        include_bytes!("../../../scripts/opencode_brain_plugin.js"),
+    ),
+    (
+        "pi_brain_extension.ts",
+        include_bytes!("../../../scripts/pi_brain_extension.ts"),
+    ),
+];
 
 /// Validated, single-use launch state ready to hand to `AgentTransport::spawn`.
 pub(crate) struct PreparedLaunch {
@@ -47,10 +72,34 @@ impl Preparation {
         let prepared = request.prepare_instructions()?;
         frontend.ensure_available()?;
 
+        // Verify managed workspace lifecycle bytes with O_NOFOLLOW before copying
+        // them into this launch's private 0700/0600 bundle. Fail closed on error.
+        let lifecycle_files = match verified_lifecycle_bytes(request.workspace().root()) {
+            Ok(files) => files,
+            Err(error) => {
+                rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
+                return Err(error);
+            }
+        };
+        let launches_dir = controller_workspace.paths().launches_dir();
+        let _ = crate::agent::controller::bundle::reap_stale_bundles(&launches_dir);
+        let bundle = match LaunchBundle::create(&launches_dir, &lifecycle_files) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
+                return Err(error);
+            }
+        };
+        let prepared = prepared.with_launch_bundle_paths(
+            bundle.root().to_path_buf(),
+            bundle.lifecycle_dir().to_path_buf(),
+        );
+
         let mut spec = match frontend.launch_spec(&prepared) {
             Ok(spec) => spec,
             Err(error) => {
                 rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
+                let _ = bundle.cleanup_before_spawn();
                 return Err(error);
             }
         };
@@ -69,12 +118,19 @@ impl Preparation {
             ));
         }
 
+        // Expose BRAIN_LIFECYCLE_DIR only after the bundle contains all verified 0600 scripts.
+        spec.environment.push((
+            "BRAIN_LIFECYCLE_DIR".to_owned(),
+            bundle.lifecycle_dir().display().to_string(),
+        ));
+
         if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
             let error = AgentError::Frontend(
                 "agent launch command exceeds the 96 KiB shell argument safety limit".to_owned(),
             );
             rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
             let rollback = frontend.rollback_launch(&prepared);
+            let _ = bundle.cleanup_before_spawn();
             return Err(match rollback {
                 Ok(()) => error,
                 Err(rollback_error) => AgentError::Frontend(format!(
@@ -83,21 +139,10 @@ impl Preparation {
             });
         }
 
-        // Reap conservatively any confirmed-gone prior bundles, then create this launch's bundle.
-        let launches_dir = controller_workspace.paths().launches_dir();
-        let _ = crate::agent::controller::bundle::reap_stale_bundles(&launches_dir);
-        let bundle = LaunchBundle::create(&launches_dir, &[]).ok();
-        if let Some(active) = &bundle {
-            spec.environment.push((
-                "BRAIN_LIFECYCLE_DIR".to_owned(),
-                active.lifecycle_dir().display().to_string(),
-            ));
-        }
-
         Ok(PreparedLaunch {
             spec,
             prepared_request: prepared,
-            bundle,
+            bundle: Some(bundle),
             workspace: Arc::clone(controller_workspace),
             preexisting_capabilities,
         })
@@ -213,6 +258,88 @@ pub(crate) fn rollback_scoped_capabilities(
             }
         }
     }
+}
+
+fn verified_lifecycle_bytes(workspace_root: &Path) -> Result<Vec<(&'static str, &'static [u8])>, AgentError> {
+    for rel_dir in [".brain", ".brain/hooks"] {
+        let dir_path = workspace_root.join(rel_dir);
+        match fs::symlink_metadata(&dir_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(AgentError::Frontend(format!(
+                    "refusing symlinked managed lifecycle directory `{rel_dir}`"
+                )));
+            }
+            Ok(meta) if !meta.is_dir() => {
+                return Err(AgentError::Frontend(format!(
+                    "managed lifecycle path `{rel_dir}` is not a directory"
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(AgentError::Frontend(format!(
+                    "inspect managed lifecycle directory `{rel_dir}`: {error}"
+                )));
+            }
+        }
+    }
+
+    let hooks_dir = workspace_root.join(".brain/hooks");
+    let mut verified = Vec::with_capacity(MANAGED_LIFECYCLE_ASSETS.len());
+    for &(name, expected) in &MANAGED_LIFECYCLE_ASSETS {
+        let path = hooks_dir.join(name);
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let meta = file.metadata().map_err(|error| {
+                    AgentError::Frontend(format!(
+                        "stat managed lifecycle script `.brain/hooks/{name}`: {error}"
+                    ))
+                })?;
+                if !meta.is_file() {
+                    return Err(AgentError::Frontend(format!(
+                        "managed lifecycle script `.brain/hooks/{name}` is not a regular file"
+                    )));
+                }
+                let mut actual = Vec::new();
+                file.read_to_end(&mut actual).map_err(|error| {
+                    AgentError::Frontend(format!(
+                        "read managed lifecycle script `.brain/hooks/{name}`: {error}"
+                    ))
+                })?;
+                if actual != expected {
+                    let cat = crate::agent::classify_stage_failure(
+                        crate::agent::LaunchFailureStage::Integrity,
+                    );
+                    crate::logging::log(format!(
+                        "lifecycle script integrity failed category={}",
+                        cat.code()
+                    ));
+                    return Err(AgentError::Frontend(format!(
+                        "modified managed lifecycle script `.brain/hooks/{name}` does not match expected Brain bytes"
+                    )));
+                }
+                verified.push((name, expected));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                verified.push((name, expected));
+            }
+            Err(error) if error.raw_os_error() == Some(nix::libc::ELOOP) => {
+                return Err(AgentError::Frontend(format!(
+                    "refusing symlinked managed lifecycle script `.brain/hooks/{name}`"
+                )));
+            }
+            Err(error) => {
+                return Err(AgentError::Frontend(format!(
+                    "open managed lifecycle script `.brain/hooks/{name}`: {error}"
+                )));
+            }
+        }
+    }
+    Ok(verified)
 }
 
 #[cfg(test)]

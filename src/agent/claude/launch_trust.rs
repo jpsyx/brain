@@ -1,0 +1,237 @@
+//! Production private-profile trust isolation and auth-parity verification
+//! for Claude launches prepared by `AgentController`.
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Write as _,
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+
+use crate::agent::{
+    AgentError, AgentKind,
+    claude::{auth, probe, profile, settings},
+    command_probe::{
+        Budget, CancelToken, ProbeRunError, ProbeStage, ShellProbeRunner, probe_run_error_label,
+    },
+    direct_command::{parse_launch, resolve_executable},
+    registry::HookLayout,
+};
+
+/// Materialize an isolated `CLAUDE_CONFIG_DIR` inside `bundle_root/claude`,
+/// mirror bypass-prompt acknowledgement only when already selected and allowed,
+/// verify native/prepared `auth status --json` parity, and bind the child env.
+pub(super) fn apply_private_trust(
+    command: &str,
+    bundle_root: &Path,
+    workspace_root: &Path,
+    environment: &mut Vec<(String, String)>,
+) -> Result<(), AgentError> {
+    let parsed = parse_launch(AgentKind::Claude, command)?;
+    let home = resolve_home(environment)?;
+    let path_env = env_lookup(environment, "PATH").map(str::to_owned);
+    let budget = Budget::default_now();
+    let cancel = CancelToken::new();
+    let resolved = resolve_executable(
+        AgentKind::Claude,
+        &parsed,
+        path_env.as_deref().map(std::ffi::OsStr::new),
+        budget.effective_end(),
+        &cancel,
+    )
+    .map_err(|_| AgentError::Frontend(probe::UNAVAILABLE.to_owned()))?;
+    let executable = resolved.resolved_executable;
+
+    let version_out = run_claude_subcommand(
+        budget,
+        &cancel,
+        &executable,
+        &["--version".to_owned()],
+        workspace_root,
+        environment,
+        ProbeStage::VersionHelp,
+    )?;
+    if !version_out.success {
+        return Err(AgentError::Frontend(probe::UNAVAILABLE.to_owned()));
+    }
+    probe::verify_private_profile_build(&version_out.combined_output()).inspect_err(|_| {
+        let cat = crate::agent::classify_stage_failure(
+            crate::agent::LaunchFailureStage::Compatibility,
+        );
+        crate::logging::log(format!("claude version gate failed category={}", cat.code()));
+    })?;
+
+    let prepared = profile::prepare_private_profile(
+        &bundle_root.join("claude"),
+        workspace_root,
+        &home,
+        environment,
+    )
+    .inspect_err(|_| {
+        let cat = crate::agent::classify_stage_failure(crate::agent::LaunchFailureStage::Policy);
+        crate::logging::log(format!("claude profile gate failed category={}", cat.code()));
+    })?;
+
+    let user_settings = read_optional_json(&home.join(".claude/settings.json"))?;
+    let resolved_settings = settings::resolve_claude_settings(
+        &parsed.args,
+        workspace_root,
+        user_settings.as_ref(),
+        None,
+        HookLayout::Private,
+    )?;
+    if resolved_settings.skip_dangerous_prompt {
+        mirror_skip_dangerous_prompt(&prepared.profile_json_path)?;
+    }
+
+    let mut prepared_env = environment.clone();
+    bind_private_env(&mut prepared_env, &prepared);
+
+    let native_auth = query_auth_status(budget, &cancel, &executable, workspace_root, environment)?;
+    let prepared_auth =
+        query_auth_status(budget, &cancel, &executable, workspace_root, &prepared_env)?;
+    auth::verify_auth_status_parity(&native_auth, &prepared_auth, None).inspect_err(|_| {
+        let cat = crate::agent::classify_stage_failure(crate::agent::LaunchFailureStage::Auth);
+        crate::logging::log(format!("claude auth parity failed category={}", cat.code()));
+    })?;
+
+    bind_private_env(environment, &prepared);
+    Ok(())
+}
+
+fn bind_private_env(
+    environment: &mut Vec<(String, String)>,
+    prepared: &profile::PreparedClaudeProfile,
+) {
+    environment.retain(|(k, _)| k != "CLAUDE_CONFIG_DIR");
+    environment.push((
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        prepared.config_dir.display().to_string(),
+    ));
+    if let Some((key, value)) = &prepared.secure_storage_selector {
+        environment.retain(|(k, _)| k != key);
+        environment.push((key.clone(), value.clone()));
+    }
+}
+
+fn mirror_skip_dangerous_prompt(profile_json_path: &Path) -> Result<(), AgentError> {
+    let bytes = fs::read(profile_json_path).map_err(|error| {
+        AgentError::Frontend(format!("read private Claude profile: {error}"))
+    })?;
+    let mut doc: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        AgentError::Frontend(format!("parse private Claude profile: {error}"))
+    })?;
+    let obj = doc.as_object_mut().ok_or_else(|| {
+        AgentError::Frontend("private Claude profile is not a JSON object".to_owned())
+    })?;
+    obj.insert(
+        "skipDangerousModePermissionPrompt".to_owned(),
+        Value::Bool(true),
+    );
+    let rendered = serde_json::to_vec_pretty(&doc).map_err(|error| {
+        AgentError::Frontend(format!("serialize private Claude profile: {error}"))
+    })?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+        .open(profile_json_path)
+        .map_err(|error| {
+            AgentError::Frontend(format!("update private Claude profile: {error}"))
+        })?;
+    file.write_all(&rendered)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            AgentError::Frontend(format!("write private Claude profile: {error}"))
+        })?;
+    fs::set_permissions(profile_json_path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+        AgentError::Frontend(format!("chmod private Claude profile: {error}"))
+    })?;
+    Ok(())
+}
+
+fn query_auth_status(
+    budget: Budget,
+    cancel: &CancelToken,
+    executable: &Path,
+    workspace_root: &Path,
+    environment: &[(String, String)],
+) -> Result<Value, AgentError> {
+    let args = vec![
+        "auth".to_owned(),
+        "status".to_owned(),
+        "--json".to_owned(),
+    ];
+    let output = run_claude_subcommand(
+        budget,
+        cancel,
+        executable,
+        &args,
+        workspace_root,
+        environment,
+        ProbeStage::AuthStatus,
+    )?;
+    if !output.success {
+        return Err(AgentError::Frontend(
+            "Claude `auth status --json` exited with non-zero status".to_owned(),
+        ));
+    }
+    serde_json::from_str::<Value>(output.stdout.trim()).map_err(|_| {
+        AgentError::Frontend("Claude `auth status --json` returned malformed JSON".to_owned())
+    })
+}
+
+fn run_claude_subcommand(
+    budget: Budget,
+    cancel: &CancelToken,
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    environment: &[(String, String)],
+    stage: ProbeStage,
+) -> Result<crate::agent::command_probe::ProbeOutput, AgentError> {
+    ShellProbeRunner::for_stage(stage)
+        .with_budget(budget, cancel.clone())
+        .run_direct(executable, args, cwd, environment, None)
+        .map_err(|err| probe_error(stage, err))
+}
+
+fn probe_error(stage: ProbeStage, err: ProbeRunError) -> AgentError {
+    AgentError::Frontend(format!(
+        "Claude {:?} probe failed ({})",
+        stage,
+        probe_run_error_label(err)
+    ))
+}
+
+fn read_optional_json(path: &Path) -> Result<Option<Value>, AgentError> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let parsed = serde_json::from_slice(&bytes).map_err(|_| {
+                AgentError::Frontend("Claude user settings.json is malformed JSON".to_owned())
+            })?;
+            Ok(Some(parsed))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(AgentError::Frontend(format!(
+            "read Claude user settings.json: {error}"
+        ))),
+    }
+}
+
+fn resolve_home(environment: &[(String, String)]) -> Result<PathBuf, AgentError> {
+    env_lookup(environment, "HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .ok_or_else(|| AgentError::Frontend("HOME directory is not set".to_owned()))
+}
+
+fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    env.iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}

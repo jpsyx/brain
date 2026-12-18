@@ -51,9 +51,12 @@ pub(crate) use claude::project_dir_name as claude_project_dir_name;
 pub(crate) use codex::CodexFrontend;
 pub(crate) use codex::DEFAULT_COMMAND as DEFAULT_CODEX_COMMAND;
 pub(crate) use codex::compatibility_version as codex_compatibility_version;
-#[cfg(test)]
 pub(crate) use command_probe::CancelToken;
+pub(crate) use controller::bundle::reap_stale_bundles;
 pub(crate) use controller::pending::PendingLaunch;
+pub(crate) use controller::readiness::{
+    LaunchFailureStage, ReadinessState, ReadinessTracker, classify_stage_failure,
+};
 #[cfg(test)]
 pub(crate) use codex::override_sessions_dir_for_test as override_codex_sessions_dir_for_test;
 pub(crate) use direct_command::parse_launch;

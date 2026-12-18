@@ -29,6 +29,15 @@ impl CompatibilityReport {
     pub(crate) const fn supports_mini(&self) -> bool {
         self.supports_mini
     }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn for_test(version: &str, supports_mini: bool) -> Self {
+        Self {
+            version: Some(version.to_owned()),
+            supports_mini,
+        }
+    }
 }
 
 mod fixture;

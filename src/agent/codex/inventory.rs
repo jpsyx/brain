@@ -3,17 +3,14 @@
 
 use std::path::Path;
 
-#[cfg(test)]
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, TableLike, Value as TomlValue};
 
 use crate::agent::AgentError;
-#[cfg(test)]
 use crate::agent::command_probe::{
     Budget, CancelToken, PipedRpcChild, ProbeRunError, ProbeStage, probe_run_error_label,
 };
 
-#[cfg(test)]
 const RPC_MAX_BYTES: usize = 1024 * 1024;
 const UNTRUSTED_CODE_KEYS: [&str; 5] = [
     "mcp_servers",
@@ -25,7 +22,6 @@ const UNTRUSTED_CODE_KEYS: [&str; 5] = [
 const UNTRUSTED_FEATURE_KEYS: [&str; 3] = ["shell_snapshot", "apps", "plugins"];
 
 /// One hook entry returned by `codex app-server` `hooks/list`.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HookInventoryEntry {
     pub(crate) key: String,
@@ -51,7 +47,6 @@ pub(crate) struct CodexTomlFacts {
 }
 
 /// Parse and validate one `hooks/list` JSON-RPC reply for `canonical_root`.
-#[cfg(test)]
 pub(crate) fn parse_hooks_list_response(
     response: &Value,
     expected_id: u64,
@@ -114,7 +109,6 @@ pub(crate) fn parse_hooks_list_response(
     hooks.iter().map(parse_hook_entry).collect()
 }
 
-#[cfg(test)]
 fn parse_hook_entry(value: &Value) -> Result<HookInventoryEntry, AgentError> {
     let obj = value
         .as_object()
@@ -165,7 +159,6 @@ fn parse_hook_entry(value: &Value) -> Result<HookInventoryEntry, AgentError> {
 }
 
 /// Execute bounded local `codex app-server` `initialize` -> `initialized` -> `hooks/list`.
-#[cfg(test)]
 pub(crate) fn query_hook_inventory(
     executable: &Path,
     base_args: &[String],
@@ -223,7 +216,6 @@ pub(crate) fn query_hook_inventory(
     parse_hooks_list_response(&hooks_reply, 2, cwd)
 }
 
-#[cfg(test)]
 fn write_json_frame(
     child: &mut PipedRpcChild,
     value: &Value,
@@ -237,7 +229,6 @@ fn write_json_frame(
         .map_err(|err| rpc_error("write", err))
 }
 
-#[cfg(test)]
 fn read_correlated_reply(
     child: &mut PipedRpcChild,
     expected_id: u64,
@@ -287,7 +278,6 @@ fn read_correlated_reply(
     }
 }
 
-#[cfg(test)]
 fn rpc_error(op: &str, err: crate::agent::command_probe::ProbeRunError) -> AgentError {
     AgentError::Frontend(format!(
         "Codex hook inventory RPC {op} failed ({})",

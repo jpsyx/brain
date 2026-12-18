@@ -98,7 +98,6 @@ impl LaunchBundle {
         })
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn root(&self) -> &Path {
         &self.root
