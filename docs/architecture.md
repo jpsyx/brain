@@ -1037,7 +1037,7 @@ coordination with cancellable, budgeted waits and never holding a process-wide
 mutex during IO. Policy layers, pi's model catalog (`--list-models`, run fresh
 in a disposable working directory), auth status, hooks, session history,
 receiver claims, and probe errors are never cached. Session discovery runs
-`session list --format json` in the selected root and admits only non-archived,
+`session list --format json --pure` in the selected root and admits only non-archived,
 non-deleted root sessions whose reported directory resolves to that same root.
 `LaunchRequest::HookMetadata` is trusted input that adapters merge into the
 explicit child environment. The plan-mandated `LaunchSpec::hooks` slot is
@@ -3519,3 +3519,10 @@ The native task worker has separate bounded serial lanes for read-only previews
 and mutations. A preview can finish while a mutation waits for task ownership;
 mutations retain FIFO order. Existing job-scoped projections hide confirmed
 pending deletions and restore current authoritative rows on rejection.
+
+## M1 Prompt-Free Trust & Lifecycle Architecture (2026-12-18)
+
+- **Controller & Preparation (`src/agent/controller/`):** `bundle.rs` owns process-scoped `0700`/`0600` launch snapshot bundles under `~/.cache/brain/workspaces/<uuid>/launches/<id>/` with conservative `fs2` reaping; `preparation.rs` validates immutable context, strips reserved ambient `BRAIN_LIFECYCLE_DIR`/`BRAIN_OPENCODE_RESUME_ID`, seeds `BRAIN_OPENCODE_RESUME_ID` solely from validated OpenCode resume plans, and snapshots scoped capabilities; `pending.rs` provides nonblocking cancellable background preparation polled by `BrainPanelState`; `readiness.rs` enforces the 90 s launch-local `ready` marker bound and closed content-free failure categories.
+- **Preflight & Per-Frontend Narrow Trust:** `src/agent/preflight/` enforces direct-command grammar, Mach-O/ELF & verified npm forwarder/runtime checks, descriptor-confined `openat` file verification (`files.rs`), and single-flight `CapabilityCache`. Claude isolates one canonical workspace in a private `CLAUDE_CONFIG_DIR` (`claude/{profile,settings,auth}.rs`) with `claude auth status --json` parity; Codex verifies exact `codex-cli 0.178.0`, parses TOML losslessly with `toml_edit`, queries `codex app-server` `hooks/list` (`codex/{probe,inventory,trust}.rs`), and emits merged `-c projects={...}` + `-c hooks.state={...}` for only the 4 verified Brain hooks; pi deduplicates `-na`/`--no-approve` and managed `-e` paths and rejects `-a`/`--approve`; OpenCode runs `--pure` discovery, merges an RFC 8089 `file://` plugin URI, uses a loopback 404 npm registry in isolated compatibility probes, serializes early-marker acceptance before Stop, and routes validated `1.19.5` prompted resumes through `--mini`.
+- **Reversible Migration & Epoch 2 (`0.121.0`):** `src/startup_migration/prompt_free.rs` is registered as migration #20 with `RUNTIME_COMPAT_EPOCH = 2`, atomically migrating all ready workspaces to `HookLayout::Private` + `.brain/hooks/opencode_brain_plugin.js` (retiring exact baseline `.opencode/plugins/brain.js`) and cleanly reversing on `down` using frozen assets under `src/startup_migration/assets/m1/`.
+- **Change Log (2026-12-18):** Reconciled `session list --format json --pure`, removed stale blanket `--dangerously-bypass-hook-trust` and suffix-matching claims, documented `toml_edit`, and recorded `0.121.0` compatibility epoch 2.

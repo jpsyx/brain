@@ -834,7 +834,7 @@ only when a Codex id is known and no Claude-only flags for fresh launches;
 OpenCode gets `--agent brain`, an optional validated `--session <id>`, and an
 optional separate `--prompt <text>`.
 
-OpenCode resume evidence comes from `session list --format json` run in the
+OpenCode resume evidence comes from `session list --format json --pure` run in the
 selected workspace. Brain accepts only live root sessions whose reported
 directory resolves to that exact root. This is stricter than trusting a stale
 DB row and prevents a matching opaque ID from another root or child session
@@ -4221,7 +4221,7 @@ OpenCode states the intent itself — the `.opencode/.gitignore` it writes lists
 `node_modules`, `package.json`, `package-lock.json`, `bun.lock`, and
 `.gitignore` — but rclone does not read `.gitignore`. Those paths are now
 excluded, with `node_modules/**` left unanchored so it matches at any depth,
-whatever tooling a workspace grows. Brain's own `.opencode/plugins/brain.js`
+whatever tooling a workspace grows. Brain's own `.brain/hooks/opencode_brain_plugin.js` (loaded explicitly via RFC 8089 `file://` URI; historically `.opencode/plugins/brain.js` prior to `0.121.0`)
 bridge stays synced: that is content every machine needs, and a test pins the
 distinction.
 
@@ -4423,7 +4423,7 @@ The guard needs three judgment calls encoded rather than guessed:
 ## Brain was pushing its own hook scripts to the cloud on every launch
 
 Every TUI startup reinstalls the lifecycle artifacts (`.brain/hooks/*.py`,
-`.claude/settings.json`, `.codex/hooks.json`, `.opencode/plugins/brain.js`) by writing a temp file and
+`.claude/settings.json`, `.codex/hooks.json`, `.brain/hooks/opencode_brain_plugin.js`, and legacy `.opencode/plugins/brain.js`) by writing a temp file and
 renaming it over the destination. That is correct for atomicity and wrong for
 idempotence: renaming gives the file a fresh mtime even when the bytes are
 identical. Those files live inside the workspace root, so the change-triggered
@@ -7089,7 +7089,7 @@ store's, kept it, and would have sent it to every Mac.
 Plan unit M7.0, owner decision E1. Every Brain start and TUI launch previously
 wrote the agent lifecycle files (`.claude/settings.json`,
 `.claude/brain-hooks/*`, `.codex/hooks.json`, `.brain/hooks/*`,
-`.opencode/plugins/brain.js`) immediately into the workspace root. On a joining
+`.brain/hooks/opencode_brain_plugin.js`, or legacy `.opencode/plugins/brain.js` prior to `0.121.0`) immediately into the workspace root. On a joining
 Mac whose root had not yet seen the store, that fresh `.claude/settings.json`
 or `.codex/hooks.json` was dated now and won the join over a customized copy in
 the store, turning the owner's own permissions or hooks into a conflict loser

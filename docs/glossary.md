@@ -133,3 +133,14 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 | **not syncing (pending path)** | A path the engine could not sync, with its reason, such as an unsupported file, an unreadable file, or a held deletion. It is listed by `brain sync status` and is retried. | `pending` table in the ledger |
 | **ledger** | The machine-local database of one workspace: known revisions, what the disk shows, the outbox, requests and status. It is never synced. | `<workspace-cache>/sync-v2/ledger.db`; `brain_sync::Ledger` |
 | **sync request** | A row that asks the runner for work: a full pass, a publish, a remote check, a repair, a restore, or a dismiss. Requests are durable, so a runner started later serves them. | `requests` table; `sync::v2::client::submit` |
+
+## M1 Launch & Lifecycle Vocabulary
+
+- **Workspace trust:** Scoped authorization for a single canonical workspace root (never global trust mutation and never blanket hook bypass).
+- **Verified lifecycle:** Exact byte-verified Brain hook scripts and plugin files executing from a private launch bundle (`BRAIN_LIFECYCLE_DIR`) or verified workspace path.
+- **Readiness:** Launch-local initialization proven by a `0600` regular file `BRAIN_LIFECYCLE_DIR/ready` written by the single designated component for that frontend within the 90 s startup bound (distinct from receiver job acceptance or skill completion).
+- **Launch:** One validated, single-use `AgentController` preparation and child spawn under an immutable workspace/actor/channel scope.
+- **Acceptance:** Current-attempt receiver evidence (`attempt_accepted_at_unix_ms`) proving the frontend received the exact terminal receiver job marker before Stop (distinct from lifetime acceptance on an earlier attempt).
+- **Progress:** Subsequent eligible tool-execution pulses (`PostToolUse` / `tool.execute.after`) correlated to the current accepted receiver turn.
+- **Completion:** Verified terminal Stop publication correlated to the current accepted session/turn and exact response artifact.
+- **Delivery:** Exactly-once final answer emission through the durable outbox after atomic completion commit.

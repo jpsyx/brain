@@ -231,7 +231,7 @@ conversation. Only Main's first launch without a mapping searches recency,
 excluding conversations already mapped to Additional sessions. Claude requires
 a real conversation in the workspace transcript that no live process holds.
 OpenCode asks the configured command for
-`session list --format json` in the selected root and resumes only a live,
+`session list --format json --pure` in the selected root and resumes only a live,
 non-archived, non-deleted root session whose reported directory is that exact
 root. If a stale DB row no longer has matching frontend evidence, Brain skips
 it and starts a fresh chat with a status-line explanation. Codex resumes when it
@@ -908,7 +908,7 @@ delegated task values.
   `__pycache__/**` at any depth, `*.pyc`, plus
   `.opencode/{package.json,package-lock.json,bun.lock,.gitignore}`)
   are excluded from sync and never trigger the change-watcher. Every machine
-  rebuilds them for itself. Brain's `.opencode/plugins/brain.js` bridge is still
+  rebuilds them for itself. Brain's `.brain/hooks/opencode_brain_plugin.js` bridge (loaded explicitly via RFC 8089 `file://` URI; pre-`0.121.0` `.opencode/plugins/brain.js` is retired on upgrade) is still
   synced.
 - A sync whose remote is missing `tasks/SCHEMA.json` **publishes it** rather than
   refusing, provided the remote's task CSVs hold no legacy rows. Remote CSVs that

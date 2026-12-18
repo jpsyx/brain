@@ -141,7 +141,7 @@ repeated.
 
 Then declare `HealthCheckDescriptor`s for the same artifacts: `FileContents`
 requires the exact bundled source (so a stale copy fails on its own) and `Hook`
-requires a configured event whose command ends with the current script suffix.
+requires an exact `HealthCheckExpectation::ManagedEvent` match against the canonical rendered Brain hook command (never a loose script suffix). New frontends must also provide a direct-command grammar entry in `src/agent/direct_command/options/grammars.rs`, a bounded compatibility probe, static layer preflight rules, a single designated `BRAIN_LIFECYCLE_DIR/ready` writer, reversible migration coverage, and negative refusal tests.
 `brain tasks doctor` reports one row per check.
 
 ## 4. The compatibility probe

@@ -2255,3 +2255,12 @@ row and the status-line cancellation message.
   migrations, chained pending deferral preserving the earliest `from_version`,
   downgrade refusal under active live guards or pending migrations, and full
   cleanup during the `0.114.0 -> 0.113.4` reverse migration.
+
+## M1 Prompt-Free Trust Acceptance Harness
+
+- **Offline release test (`tests/m1_harness.rs`):** Runs `python3 -B -m unittest discover -s tests/fixtures/m1` with null stdin and zero network or installed frontend requirements. Verifies forged-row rejection (zero turns, leaked sentinel, duplicate delivery, completion-only snapshot, missing/duplicate keys, and repo-local output path refusal).
+- **Real-binary compatibility & matrix scripts:**
+  - `sh scripts/check_opencode_compatibility.sh opencode` (isolated HOME/XDG + loopback 404 npm registry + explicit `file://` plugin URI + `ready` marker check).
+  - `python3 -B scripts/check_m1_trust.py --native-controls opencode --results <outside-repo.jsonl>`
+  - `python3 -B scripts/check_m1_trust.py --brain target/release/brain --matrix all --results <outside-repo.jsonl>`
+- **Pinned host builds & PATH:** Verified against `claude 2.1.345`, `codex-cli 0.178.0`, `opencode 1.19.5` (via optional `M1_OPENCODE_BIN_DIR` prepended to `PATH`), and `pi 1.10.0`. Every evidence row explicitly lists `real_components` separately from `simulated_components` (local model endpoints, simulated SMS/email delivery, and release boundary tests) and writes exclusively to mode `0600` JSONL outside the repository.

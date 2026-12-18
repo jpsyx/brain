@@ -87,7 +87,7 @@ helpers and shell-outs live in the tasks modules:
   UUID-scoped state DB schema, every registry-declared lifecycle artifact,
   Claude, OpenCode, and pi executable compatibility, `rclone version`, and the centralized
   selected-workspace requirements. Hook commands are checked by event and
-  current script suffix; Brain-owned bridge and plugin files require exact
+  exact `HealthCheckExpectation::ManagedEvent` contract matching; Brain-owned bridge and plugin files require exact
   bundled contents, so stale files fail independently. It
   opens SQLite through an immutable read-only URI so a WAL database cannot be
   checkpointed by observation, passes an explicit no-config path to the rclone
@@ -215,7 +215,7 @@ can only be read once a workspace is bootstrapped) and resolve in
 The OpenCode adapter
 launches `opencode` with the named Brain agent, translates semantic input to
 OpenCode control sequences, and supplies the trusted Brain policy through
-`OPENCODE_CONFIG_CONTENT`. The installed `.opencode/plugins/brain.js` bridge
+`OPENCODE_CONFIG_CONTENT`. The installed `.brain/hooks/opencode_brain_plugin.js` bridge (loaded explicitly via RFC 8089 `file://` URI; pre-`0.121.0` `.opencode/plugins/brain.js` is retired on upgrade)
 maps OpenCode root-session, incremental user-message part, post-tool, and idle
 events into Brain's generic lifecycle bridges. The pi adapter launches `pi` with
 Brain's chosen session id, its own workspace extension, and Brain's rendered
@@ -230,7 +230,7 @@ frontend exits with
 | Claude | `claude_cmd` in brain env, default `claude --dangerously-skip-permissions` | `<claude_cmd> [--mcp-config <cache-json> --strict-mcp-config] --resume <id>` or `--session-id <id>` |
 | Codex | `codex_cmd` in brain env, default `codex` | `<codex_cmd> [-c projects={...}] [-c hooks.state={...}] [-c <capability-override>...] resume <id>` when the exact session rollout remains on disk; otherwise the same base launch without `resume <id>` starts fresh |
 | OpenCode | `opencode_cmd` in brain env, default `opencode` | `<opencode_cmd> --agent brain [--session <validated-id>] [--prompt <initial-prompt>]`; lifecycle uses the workspace Brain plugin. |
-| pi | `pi_cmd` in brain env, default `pi` | `<pi_cmd> --no-approve [--no-skills] [--skill <dir>] [--append-system-prompt <policy>] --extension <root>/.brain/hooks/pi_brain_extension.ts --session-id <id> [-- <initial-prompt>]`. One flag serves both plans: `--session-id` opens an existing project session and creates a missing one. |
+| pi | `pi_cmd` in brain env, default `pi` | `<pi_cmd> --no-approve [--no-skills] [--skill <dir>] [--append-system-prompt <policy>] --extension <root>/.brain/hooks/pi_brain_extension.ts --session-id <id> [-- <initial-prompt>]`. Brain deduplicates `-na`/`--no-approve` and equivalent managed `-e`/`--extension` entries, rejects `-a`/`--approve`, and resolves hooks from `BRAIN_LIFECYCLE_DIR` when set. One flag serves both plans: `--session-id` opens an existing project session and creates a missing one. |
 
 **Direct-command grammar, bounded probes, and static preflight.** Before any
 frontend probe or launch runs, `agent::direct_command` parses the configured
@@ -1042,7 +1042,7 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    so a held id is not a candidate however complete its transcript is. A
    registry entry whose PID is gone is a leftover file, not a hold. OpenCode
    takes one read-only snapshot from
-   `session list --format json` in the selected root and accepts only live,
+   `session list --format json --pure` in the selected root and accepts only live,
    non-archived, non-deleted root sessions whose reported directory resolves
    to that exact root. Child sessions and another workspace's IDs are never
    resume evidence. Codex accepts a candidate only when its exact rollout
@@ -1419,13 +1419,13 @@ entries in
 `<brain-root>/.claude/settings.json`; Codex stores them in
 `<brain-root>/.codex/hooks.json`. Each command resolves a script below that
 workspace's `.brain/hooks/` directory. Brain-launched Codex sessions include
-`--dangerously-bypass-hook-trust` because Brain generated and byte-verifies the
+scoped `-c projects={...}` and `-c hooks.state={...}` overrides for the exact canonical workspace and four verified Brain lifecycle hook hashes (replacing the former blanket bypass) because Brain generated and byte-verifies the
 hook sources. This avoids an interactive trust prompt for the lifecycle bridge;
 it also means a user who adds unrelated enabled project hooks should review
 those hooks before launching that workspace through Brain.
 
 OpenCode installs one exact workspace plugin at
-`<brain-root>/.opencode/plugins/brain.js`. On a root `session.created`, the
+`<brain-root>/.brain/hooks/opencode_brain_plugin.js` (loaded via explicit RFC 8089 `file://` URI; pre-`0.121.0` installations used `.opencode/plugins/brain.js`). On a root `session.created`, the
 plugin sends `{session_id, source}` to the generic session-start bridge. A
 supported root `session.updated` also seeds bounded correlation for a resumed
 native session without invoking the start bridge again; a parent-bearing child

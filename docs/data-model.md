@@ -2169,7 +2169,7 @@ journal for recovery. There is no second success-stamp file or global done marke
   Claude process owns (a background agent, or a second attached CLI) is one
   `claude --resume` refuses outright. Either way the candidate is
   skipped (and the user gets a status-line alert when that forces a fresh
-  chat). OpenCode snapshots `session list --format json` in the selected root
+  chat). OpenCode snapshots `session list --format json --pure` in the selected root
   and accepts only a live root session whose reported directory resolves to
   that exact workspace; archived, deleted, child, malformed, and cross-root
   rows are rejected. A stale DB candidate therefore falls through to the next
