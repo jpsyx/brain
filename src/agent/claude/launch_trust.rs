@@ -26,7 +26,6 @@ pub(super) struct PrivateTrustRequest<'a> {
     pub(super) bundle_root: &'a Path,
     pub(super) workspace_root: &'a Path,
     pub(super) home: &'a Path,
-    pub(super) bypass_permissions: bool,
     pub(super) budget: Budget,
     pub(super) cancel: &'a CancelToken,
 }
@@ -42,7 +41,6 @@ pub(super) fn apply_private_trust(
     let bundle_root = params.bundle_root;
     let workspace_root = params.workspace_root;
     let home = params.home;
-    let bypass_permissions = params.bypass_permissions;
     let budget = params.budget;
     let cancel = params.cancel;
     ensure_budget_and_cancel(budget, cancel)?;
@@ -93,17 +91,20 @@ pub(super) fn apply_private_trust(
     })?;
 
     let user_settings = read_optional_json(&home.join(".claude/settings.json"), budget, cancel)?;
-    let resolved_settings = settings::resolve_claude_settings(
+    let resolved_settings = settings::resolve_claude_settings_bounded(
         &parsed.args,
         workspace_root,
         user_settings.as_ref(),
         None,
         HookLayout::Private,
+        budget,
+        cancel,
     )?;
-    if resolved_settings.skip_dangerous_prompt || bypass_permissions {
-        mirror_skip_dangerous_prompt(
+    if resolved_settings.skip_dangerous_prompt || user_settings.is_some() {
+        write_private_settings(
             &prepared.config_dir.join("settings.json"),
             user_settings.as_ref(),
+            resolved_settings.skip_dangerous_prompt,
             budget,
             cancel,
         )?;
@@ -146,9 +147,10 @@ fn bind_private_env(
     }
 }
 
-fn mirror_skip_dangerous_prompt(
+fn write_private_settings(
     settings_json_path: &Path,
     user_settings: Option<&Value>,
+    include_skip_dangerous_prompt: bool,
     budget: Budget,
     cancel: &CancelToken,
 ) -> Result<(), AgentError> {
@@ -157,6 +159,9 @@ fn mirror_skip_dangerous_prompt(
         Some(Value::Object(map)) => {
             let mut filtered = map.clone();
             filtered.remove("hooks");
+            if !include_skip_dangerous_prompt {
+                filtered.remove("skipDangerousModePermissionPrompt");
+            }
             Value::Object(filtered)
         }
         _ => Value::Object(serde_json::Map::new()),
@@ -164,10 +169,12 @@ fn mirror_skip_dangerous_prompt(
     let obj = doc.as_object_mut().ok_or_else(|| {
         AgentError::Frontend("private Claude settings is not a JSON object".to_owned())
     })?;
-    obj.insert(
-        "skipDangerousModePermissionPrompt".to_owned(),
-        Value::Bool(true),
-    );
+    if include_skip_dangerous_prompt {
+        obj.insert(
+            "skipDangerousModePermissionPrompt".to_owned(),
+            Value::Bool(true),
+        );
+    }
     let rendered = serde_json::to_vec_pretty(&doc).map_err(|error| {
         AgentError::Frontend(format!("serialize private Claude settings: {error}"))
     })?;

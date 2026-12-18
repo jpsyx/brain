@@ -253,15 +253,12 @@ impl AgentFrontend for ClaudeFrontend {
             .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
         let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         if let Some(bundle_root) = request.launch_bundle_root() {
-            let bypass_permissions =
-                request.access_policy().mode() == crate::access::AccessMode::Unrestricted;
             launch_trust::apply_private_trust(
                 &launch_trust::PrivateTrustRequest {
                     command: &self.command,
                     bundle_root,
                     workspace_root: request.workspace().root(),
                     home: request.workspace().paths().home(),
-                    bypass_permissions,
                     budget,
                     cancel: &cancel,
                 },

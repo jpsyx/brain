@@ -5,7 +5,10 @@ use std::{collections::BTreeSet, path::Path};
 use serde_json::{Map, Value, json};
 
 use crate::agent::{
-    AgentError, HookCommandStyle, HookLayout, ManagedEvent, render_hook_command,
+    AgentError, HookCommandStyle, HookLayout, ManagedEvent,
+    command_probe::{Budget, CancelToken},
+    preflight::read_regular_file_bounded,
+    render_hook_command,
 };
 
 const SECRET_OR_CODE_KEYS: [&str; 11] = [
@@ -39,13 +42,38 @@ pub(crate) struct ResolvedClaudeSettings {
 }
 
 /// Resolve Claude `--settings` (inline JSON or root-relative file) and
-/// `--setting-sources` without broadening permissions or leaking secrets.
+/// `--setting-sources` without broadening permissions or leaking secrets
+/// (test-only default-budget wrapper).
+#[cfg(test)]
 pub(crate) fn resolve_claude_settings(
     args: &[String],
     workspace_root: &Path,
     user_settings: Option<&Value>,
     managed_settings: Option<&Value>,
     hook_layout: HookLayout,
+) -> Result<ResolvedClaudeSettings, AgentError> {
+    resolve_claude_settings_bounded(
+        args,
+        workspace_root,
+        user_settings,
+        managed_settings,
+        hook_layout,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+/// Resolve Claude `--settings` (inline JSON or root-relative file) and
+/// `--setting-sources` using bounded regular-file reads (`O_NOFOLLOW | O_NONBLOCK`)
+/// and option-aware permission precedence.
+pub(crate) fn resolve_claude_settings_bounded(
+    args: &[String],
+    workspace_root: &Path,
+    user_settings: Option<&Value>,
+    managed_settings: Option<&Value>,
+    hook_layout: HookLayout,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<ResolvedClaudeSettings, AgentError> {
     let mut include_user = true;
     for raw_sources in option_values(args, "--setting-sources") {
@@ -66,7 +94,7 @@ pub(crate) fn resolve_claude_settings(
 
     let mut cli_objects = Vec::new();
     for raw_setting in option_values(args, "--settings") {
-        let value = load_cli_setting(raw_setting, workspace_root)?;
+        let value = load_cli_setting(raw_setting, workspace_root, budget, cancel)?;
         let obj = value.as_object().ok_or_else(|| {
             AgentError::Frontend("Claude `--settings` must be a JSON object".to_owned())
         })?;
@@ -94,7 +122,7 @@ pub(crate) fn resolve_claude_settings(
     let mut deny_rules = BTreeSet::new();
     let mut ask_rules = BTreeSet::new();
     let mut bypass_forbidden = false;
-    let mut default_mode_bypass = false;
+    let mut effective_default_mode: Option<&str> = None;
 
     for layer in &layers {
         let Some(obj) = layer.as_object() else {
@@ -113,8 +141,8 @@ pub(crate) fn resolve_claude_settings(
             {
                 bypass_forbidden = true;
             }
-            if perms.get("defaultMode").and_then(Value::as_str) == Some("bypassPermissions") {
-                default_mode_bypass = true;
+            if let Some(mode) = perms.get("defaultMode").and_then(Value::as_str) {
+                effective_default_mode = Some(mode);
             }
             if let Some(denies) = perms.get("deny").and_then(Value::as_array) {
                 for rule in denies.iter().filter_map(Value::as_str) {
@@ -129,11 +157,8 @@ pub(crate) fn resolve_claude_settings(
         }
     }
 
-    let cli_bypass_flag = args.iter().any(|arg| arg == "--dangerously-skip-permissions");
-    let cli_permission_mode_bypass = option_values(args, "--permission-mode")
-        .into_iter()
-        .any(|mode| mode == "bypassPermissions");
-    let bypass_selected = cli_bypass_flag || cli_permission_mode_bypass || default_mode_bypass;
+    let effective_mode = effective_cli_permission_mode(args).or(effective_default_mode);
+    let bypass_selected = effective_mode == Some("bypassPermissions");
     let skip_dangerous_prompt = acknowledge_bypass(bypass_selected, bypass_forbidden)
         .map_err(|reason| AgentError::Frontend(reason.to_owned()))?;
 
@@ -186,7 +211,12 @@ pub(crate) fn resolve_claude_settings(
     })
 }
 
-fn load_cli_setting(raw: &str, workspace_root: &Path) -> Result<Value, AgentError> {
+fn load_cli_setting(
+    raw: &str,
+    workspace_root: &Path,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<Value, AgentError> {
     let trimmed = raw.trim();
     if trimmed.starts_with('{') {
         return serde_json::from_str(trimmed).map_err(|_| {
@@ -199,18 +229,94 @@ fn load_cli_setting(raw: &str, workspace_root: &Path) -> Result<Value, AgentErro
     } else {
         workspace_root.join(path)
     };
-    let bytes = std::fs::read(&resolved).map_err(|_| {
-        AgentError::Frontend("Claude `--settings` file cannot be read".to_owned())
-    })?;
+    let bytes = read_regular_file_bounded(&resolved, budget, cancel)
+        .map_err(|_| AgentError::Frontend("Claude `--settings` file cannot be read".to_owned()))?
+        .ok_or_else(|| {
+            AgentError::Frontend("Claude `--settings` file cannot be read".to_owned())
+        })?;
     serde_json::from_slice(&bytes).map_err(|_| {
         AgentError::Frontend("Claude `--settings` file is not valid JSON".to_owned())
     })
+}
+
+/// Claude CLI flags that consume the immediately following argument as data.
+const VALUE_TAKING_FLAGS: &[&str] = &[
+    "--add-dir",
+    "--agent",
+    "--agents",
+    "--allowed-tools",
+    "--allowedTools",
+    "--append-system-prompt",
+    "--append-system-prompt-file",
+    "--betas",
+    "--debug-file",
+    "--disallowed-tools",
+    "--disallowedTools",
+    "--effort",
+    "--fallback-model",
+    "--file",
+    "--input-format",
+    "--json-schema",
+    "--max-budget-usd",
+    "--max-turns",
+    "--mcp-config",
+    "--model",
+    "--output-format",
+    "--permission-mode",
+    "--permission-prompt-tool",
+    "--plugin-dir",
+    "--resume",
+    "--session-id",
+    "--setting-sources",
+    "--settings",
+    "--system-prompt",
+    "--system-prompt-file",
+    "--system-prompt-snapshot",
+    "--tools",
+    "-r",
+];
+
+fn effective_cli_permission_mode(args: &[String]) -> Option<&str> {
+    let mut selected: Option<&str> = None;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--dangerously-skip-permissions" {
+            selected = Some("bypassPermissions");
+            index += 1;
+            continue;
+        }
+        if arg == "--permission-mode" {
+            if let Some(value) = args.get(index + 1) {
+                selected = Some(value.as_str());
+                index += 2;
+                continue;
+            }
+            break;
+        }
+        if let Some(attached) = arg.strip_prefix("--permission-mode=") {
+            selected = Some(attached);
+            index += 1;
+            continue;
+        }
+        if VALUE_TAKING_FLAGS.contains(&arg.as_str()) {
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    selected
 }
 
 fn option_values<'a>(args: &'a [String], canonical: &str) -> Vec<&'a str> {
     let mut values = Vec::new();
     let mut index = 0;
     while let Some(arg) = args.get(index) {
+        if arg == "--" {
+            break;
+        }
         if arg == canonical
             && let Some(value) = args.get(index + 1)
         {
@@ -224,6 +330,10 @@ fn option_values<'a>(args: &'a [String], canonical: &str) -> Vec<&'a str> {
         {
             values.push(attached);
             index += 1;
+            continue;
+        }
+        if VALUE_TAKING_FLAGS.contains(&arg.as_str()) {
+            index += 2;
             continue;
         }
         index += 1;

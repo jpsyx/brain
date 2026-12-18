@@ -332,14 +332,78 @@ fn claude_release_launch_materializes_private_config_dir_and_verifies_auth_parit
     let profile_raw = fs::read_to_string(config_dir.join(".claude.json")).unwrap();
     let profile: serde_json::Value = serde_json::from_str(&profile_raw).unwrap();
     assert_eq!(profile["hasCompletedOnboarding"], serde_json::json!(true));
+    assert!(profile.get("oauthAccount").is_none());
+    let settings_raw = fs::read_to_string(config_dir.join("settings.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&settings_raw).unwrap();
     assert_eq!(
-        profile["skipDangerousModePermissionPrompt"],
+        settings["skipDangerousModePermissionPrompt"],
         serde_json::json!(true)
     );
-    assert!(profile.get("oauthAccount").is_none());
     let canon_root = fs::canonicalize(&root).unwrap();
     assert_eq!(
         profile["projects"][canon_root.to_str().unwrap()]["hasTrustDialogAccepted"],
         serde_json::json!(true)
     );
+}
+
+#[test]
+fn claude_plain_unrestricted_launch_does_not_mirror_bypass_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "hasCompletedOnboarding": true,
+            "projects": {}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude/settings.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "permissions": {"allow": ["Read"]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+    let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude");
+    let transport = RecordingTransport::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Claude,
+        fake_claude.display().to_string(),
+        actor.clone(),
+        Box::new(transport.clone()),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("claude-plain-1").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+
+    controller.launch(&request).expect("plain claude launch succeeds");
+    let spec = transport.0.lock().unwrap()[0].clone();
+    let config_dir =
+        PathBuf::from(env_value(&spec, "CLAUDE_CONFIG_DIR").expect("CLAUDE_CONFIG_DIR set"));
+    let profile: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(config_dir.join(".claude.json")).unwrap())
+            .unwrap();
+    assert!(profile.get("skipDangerousModePermissionPrompt").is_none());
+    let settings_path = config_dir.join("settings.json");
+    if settings_path.is_file() {
+        let settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert!(
+            settings.get("skipDangerousModePermissionPrompt").is_none(),
+            "plain unrestricted claude must not mirror skipDangerousModePermissionPrompt: {settings}"
+        );
+    }
 }

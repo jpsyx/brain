@@ -109,3 +109,91 @@ fn private_profile_build_gate_requires_exact_2_1_345_and_rejects_multiline_or_ot
     assert!(verify_private_profile_build("wrapper\n2.1.345 (Claude Code)\n").is_err());
     assert!(verify_private_profile_build("2.1.345\n").is_err());
 }
+
+#[test]
+fn d24_option_aware_precedence_and_bounded_cli_settings_reads() {
+    use std::process::Command;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    // 1. Default / allow-only user settings: no bypass acknowledgement.
+    let allow_only = json!({"permissions": {"allow": ["Read"], "defaultMode": "default"}});
+    let res = resolve_claude_settings(&[], temp.path(), Some(&allow_only), None, HookLayout::Private)
+        .expect("allow-only resolves");
+    assert!(!res.skip_dangerous_prompt);
+
+    // 2. Non-bypass CLI override beats user defaultMode=bypassPermissions and earlier --dangerously-skip-permissions.
+    let user_bypass = json!({"permissions": {"defaultMode": "bypassPermissions"}});
+    let overridden_by_cli = resolve_claude_settings(
+        &[
+            "--dangerously-skip-permissions".to_owned(),
+            "--permission-mode".to_owned(),
+            "default".to_owned(),
+        ],
+        temp.path(),
+        Some(&user_bypass),
+        None,
+        HookLayout::Private,
+    )
+    .expect("non-bypass CLI override resolves");
+    assert!(!overridden_by_cli.skip_dangerous_prompt);
+
+    // Higher-precedence CLI --settings defaultMode="default" overrides user defaultMode="bypassPermissions".
+    let overridden_by_layer = resolve_claude_settings(
+        &[
+            "--settings".to_owned(),
+            r#"{"permissions":{"defaultMode":"default"}}"#.to_owned(),
+        ],
+        temp.path(),
+        Some(&user_bypass),
+        None,
+        HookLayout::Private,
+    )
+    .expect("non-bypass layer override resolves");
+    assert!(!overridden_by_layer.skip_dangerous_prompt);
+
+    // 3. Option-looking data (after --append-system-prompt or after `--`) is NOT treated as bypass selection.
+    let option_data = resolve_claude_settings(
+        &[
+            "--append-system-prompt".to_owned(),
+            "--dangerously-skip-permissions".to_owned(),
+            "--".to_owned(),
+            "--dangerously-skip-permissions".to_owned(),
+        ],
+        temp.path(),
+        None,
+        None,
+        HookLayout::Private,
+    )
+    .expect("option-looking data resolves");
+    assert!(!option_data.skip_dangerous_prompt);
+
+    // 4. Symlink and FIFO --settings paths are rejected without blocking.
+    let target = temp.path().join("real.json");
+    std::fs::write(&target, r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
+    let link = temp.path().join("link.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(
+        resolve_claude_settings(
+            &["--settings".to_owned(), "link.json".to_owned()],
+            temp.path(),
+            None,
+            None,
+            HookLayout::Private,
+        )
+        .is_err()
+    );
+
+    let fifo = temp.path().join("pipe.json");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    assert!(
+        resolve_claude_settings(
+            &["--settings".to_owned(), "pipe.json".to_owned()],
+            temp.path(),
+            None,
+            None,
+            HookLayout::Private,
+        )
+        .is_err()
+    );
+}
