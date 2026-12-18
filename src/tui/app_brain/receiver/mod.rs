@@ -12,6 +12,8 @@ mod dispatch;
 mod launch;
 mod launch_effects;
 mod ownership;
+#[cfg(test)]
+mod preparation;
 mod recovery;
 mod recovery_launch;
 mod resume;

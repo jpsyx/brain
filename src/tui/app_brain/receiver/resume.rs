@@ -18,6 +18,7 @@ pub(super) enum ReceiverResumeDecision<'services> {
     },
     Lost,
     Deferred,
+    ValidationFailed,
     RegistrationFailed,
 }
 
@@ -53,9 +54,9 @@ pub(super) fn decide<'services>(
         }
         Err(error) => {
             crate::logging::log(format!(
-                "receiver native resume validation failed; using portable recovery: {error}"
+                "receiver native resume validation failed; refusing fresh downgrade: {error}"
             ));
-            return ReceiverResumeDecision::Fresh;
+            return ReceiverResumeDecision::ValidationFailed;
         }
     }
 

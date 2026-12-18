@@ -179,6 +179,15 @@ impl App {
                     .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 return;
             }
+            super::resume::ReceiverResumeDecision::ValidationFailed => {
+                cleanup_unregistered(&mut controller);
+                if let Err(error) = self
+                    .retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
+                {
+                    super::diag::failed("launch-retry", error.as_ref());
+                }
+                return;
+            }
             super::resume::ReceiverResumeDecision::RegistrationFailed => {
                 cleanup_unregistered(&mut controller);
                 if let Err(error) = self
