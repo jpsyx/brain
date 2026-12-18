@@ -223,4 +223,18 @@ export default function (pi) {
       last_assistant_message: answer,
     });
   });
+
+  const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
+  if (lifecycleDir && path.isAbsolute(lifecycleDir)) {
+    try {
+      fs.writeFileSync(path.join(lifecycleDir, "ready"), "pi\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        hookLog("pi", "ready-marker-error");
+      }
+    }
+  }
 }

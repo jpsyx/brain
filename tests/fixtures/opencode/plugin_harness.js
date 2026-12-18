@@ -774,7 +774,8 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
       [sessionID]: {
         id: sessionID,
         sender: senderCanary,
-        directory: localPathCanary,
+        directory: root,
+        localPath: localPathCanary,
         host: privateHostCanary,
       },
     },
@@ -782,7 +783,7 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
       [sessionID]: [
         completedAssistant(
           [textPart(responseCanary, { localPath: localPathCanary, host: privateHostCanary })],
-          { sender: senderCanary },
+          { sender: senderCanary, parentID: "privacy-user" },
         ),
       ],
     },

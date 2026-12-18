@@ -87,13 +87,13 @@ fn plan_scoped_hook_trust_merges_only_four_verified_brain_hooks_and_preserves_tr
     let root = "/fixture/ws";
     let mut hooks = four_brain_hooks(root, "untrusted");
     hooks.push(HookInventoryEntry {
-        key: "/home/u/.codex/hooks.json:stop:0:0".to_owned(),
+        key: "/fixture/user/.codex/hooks.json:stop:0:0".to_owned(),
         event_name: "stop".to_owned(),
         handler_type: "command".to_owned(),
         command: "notify-user".to_owned(),
         is_async: false,
         matcher: None,
-        source_path: "/home/u/.codex/hooks.json".to_owned(),
+        source_path: "/fixture/user/.codex/hooks.json".to_owned(),
         source: "user".to_owned(),
         enabled: true,
         current_hash: "sha256:user-hash".to_owned(),
@@ -105,7 +105,7 @@ fn plan_scoped_hook_trust_merges_only_four_verified_brain_hooks_and_preserves_tr
     let parsed: DocumentMut = format!("{override_str}\n").parse().expect("valid toml");
     let state = parsed["hooks"]["state"].as_inline_table().expect("inline table");
     assert_eq!(state.len(), 4);
-    assert!(!state.contains_key("/home/u/.codex/hooks.json:stop:0:0"));
+    assert!(!state.contains_key("/fixture/user/.codex/hooks.json:stop:0:0"));
 }
 
 #[test]

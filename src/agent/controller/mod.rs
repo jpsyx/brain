@@ -3,6 +3,8 @@
 pub(crate) mod bundle;
 pub(crate) mod pending;
 pub(crate) mod preparation;
+#[cfg(test)]
+pub(crate) mod readiness;
 
 use std::sync::{Arc, RwLock};
 

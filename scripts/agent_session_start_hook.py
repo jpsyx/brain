@@ -82,23 +82,39 @@ def _hook_log(event: str, reason: str) -> None:
     except Exception:
         pass
 
+def _write_ready_marker(kind: str) -> None:
+    if kind not in ("claude", "codex"):
+        return
+    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
+    if not lifecycle_dir or not os.path.isabs(lifecycle_dir):
+        return
+    ready_path = os.path.join(lifecycle_dir, "ready")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(ready_path, flags, 0o600)
+        try:
+            os.write(fd, f"{kind}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        pass
+    except OSError:
+        _hook_log("session-start", "ready-marker-error")
+
+
 def main() -> None:
-    required = (
+    common_required = (
         "BRAIN_WORKSPACE_ID",
         "BRAIN_WORKSPACE",
         "BRAIN_ROOT",
         "BRAIN_ACTOR_ID",
         "BRAIN_CHANNEL",
         "BRAIN_AGENT_KIND",
-        "BRAIN_INSTANCE_ID",
-        "BRAIN_STATE_DB",
     )
-    launch = {name: os.environ.get(name) for name in required}
+    launch = {name: os.environ.get(name) for name in common_required}
     if not all(launch.values()):
         _hook_log("session-start", "missing-env")
         return
-    db_path = launch["BRAIN_STATE_DB"]
-    instance = launch["BRAIN_INSTANCE_ID"]
 
     try:
         data = json.load(sys.stdin)
@@ -121,6 +137,14 @@ def main() -> None:
     # registration and free the panel's own row.
     if source == "fork":
         _hook_log("session-start", "fork-ignored")
+        return
+
+    _write_ready_marker(launch["BRAIN_AGENT_KIND"])
+
+    db_path = os.environ.get("BRAIN_STATE_DB")
+    instance = os.environ.get("BRAIN_INSTANCE_ID")
+    if not db_path or not instance:
+        _hook_log("session-start", "missing-env")
         return
 
     pid_raw = os.environ.get("BRAIN_PID", "")
