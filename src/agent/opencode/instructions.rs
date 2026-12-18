@@ -68,7 +68,7 @@ fn resolve_inner(
     if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
         return Err(error());
     }
-    let mut probe = prepare_context_probe(AgentKind::OpenCode, command, cwd, environment, false)
+    let mut probe = prepare_context_probe(AgentKind::OpenCode, command, cwd, environment, true)
         .map_err(|_| error())?;
     if probe.admission == Admission::Isolate {
         set_env(

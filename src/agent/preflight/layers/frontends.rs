@@ -6,7 +6,10 @@ use super::{
     LayerContext, LayerScope, collect_ancestors, env_value,
     json::is_known_brain_opencode_plugin,
     option_values, resolve_cli_path,
-    rules::{JsonLayerFlavor, inspect_codex_toml},
+    rules::{
+        CodexScanCtx, JsonLayerFlavor, inspect_codex_assignment, inspect_codex_toml,
+        is_balanced_toml_value, normalize_toml_path, split_toml_key_value,
+    },
     scan::{Collector, JsonScanCtx, MAX_LAYER_FILE_BYTES, inspect_json_file},
 };
 
@@ -42,7 +45,13 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
         if let Some(bytes) =
             collector.read_file(LayerScope::Managed, path, MAX_LAYER_FILE_BYTES, false)
         {
-            inspect_codex_toml(collector, LayerScope::Managed, &bytes, ctx.root, profile);
+            let scan = CodexScanCtx {
+                scope: LayerScope::Managed,
+                raw_root: ctx.raw_root,
+                workspace_root: ctx.root,
+                profile,
+            };
+            inspect_codex_toml(collector, &scan, &bytes);
         }
     }
     let codex_home = env_value(ctx.env, "CODEX_HOME")
@@ -56,13 +65,26 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
             false,
         )
     {
-        inspect_codex_toml(collector, LayerScope::User, &bytes, ctx.root, profile);
+        let scan = CodexScanCtx {
+            scope: LayerScope::User,
+            raw_root: ctx.raw_root,
+            workspace_root: ctx.root,
+            profile,
+        };
+        inspect_codex_toml(collector, &scan, &bytes);
     }
     if let Some(root_dir) = ctx.root {
         for (scope, ancestor) in collect_ancestors(root_dir, ctx.home) {
-            inspect_codex_dir(collector, scope, &ancestor, ctx.root, profile);
+            inspect_codex_dir(collector, scope, &ancestor, ctx.raw_root, ctx.root, profile);
         }
-        inspect_codex_dir(collector, LayerScope::Project, root_dir, ctx.root, profile);
+        inspect_codex_dir(
+            collector,
+            LayerScope::Project,
+            root_dir,
+            ctx.raw_root,
+            ctx.root,
+            profile,
+        );
     }
     for disabled in option_values(args, "--disable") {
         if disabled == "hooks" {
@@ -88,67 +110,47 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
             ctx.root,
             "relative Codex `--add-dir` path requires a workspace root",
         ) {
-            inspect_codex_dir(collector, LayerScope::Cli, &resolved, ctx.root, profile);
+            inspect_codex_dir(
+                collector,
+                LayerScope::Cli,
+                &resolved,
+                ctx.raw_root,
+                ctx.root,
+                profile,
+            );
         }
     }
+    let cli_scan = CodexScanCtx {
+        scope: LayerScope::Cli,
+        raw_root: ctx.raw_root,
+        workspace_root: ctx.root,
+        profile,
+    };
     for entry in option_values(args, "--config") {
-        inspect_codex_cli_config(collector, entry, ctx.root);
+        inspect_codex_cli_config(collector, &cli_scan, entry);
     }
 }
 
-fn inspect_codex_cli_config(collector: &mut Collector, entry: &str, root: Option<&Path>) {
+fn inspect_codex_cli_config(collector: &mut Collector, scan: &CodexScanCtx<'_>, entry: &str) {
     let trimmed = entry.trim();
-    let Some((raw_key, raw_value)) = trimmed.split_once('=') else {
+    let Some((raw_key, raw_value)) = split_toml_key_value(trimmed) else {
         collector.deny(LayerScope::Cli, "malformed Codex `--config` override");
         return;
     };
-    let key = raw_key
-        .trim()
-        .split('.')
-        .map(|part| part.trim().trim_matches(['"', '\'']))
-        .collect::<Vec<_>>()
-        .join(".");
+    let key = normalize_toml_path(raw_key.trim());
     let value = raw_value.trim();
-    if (key == "hooks" || key == "features.hooks") && value == "false" {
-        collector.deny(LayerScope::Cli, "Codex hooks are disabled via `--config`");
+    if key.is_empty() || !is_balanced_toml_value(value) {
+        collector.deny(LayerScope::Cli, "malformed Codex `--config` override");
         return;
     }
-    if (key == "trust_level" || key.ends_with(".trust_level"))
-        && matches!(value, "\"untrusted\"" | "'untrusted'")
-    {
-        collector.deny(LayerScope::Cli, "Codex trust is disabled via `--config`");
-        return;
-    }
-    if key == "projects" && value.contains("untrusted") {
-        let matches_root = root.is_none_or(|r| {
-            let r_str = r.to_string_lossy();
-            value.contains(r_str.as_ref())
-        });
-        if matches_root {
-            collector.deny(LayerScope::Cli, "Codex workspace is marked untrusted via `--config`");
-            return;
-        }
-    }
-    if (matches!(
-        key.as_str(),
-        "mcp_servers" | "plugins" | "apps" | "shell_snapshot" | "experimental_instructions_file"
-    ) || key.starts_with("mcp_servers.")
-        || key.starts_with("plugins.")
-        || key.starts_with("apps."))
-        && !matches!(value, "{}" | "[]" | "false")
-    {
-        collector.grant_code(
-            LayerScope::Cli,
-            false,
-            "Codex `--config` activates untrusted code source",
-        );
-    }
+    inspect_codex_assignment(collector, scan, "", &key, value);
 }
 
 fn inspect_codex_dir(
     collector: &mut Collector,
     scope: LayerScope,
     dir: &Path,
+    raw_root: Option<&Path>,
     root: Option<&Path>,
     profile: Option<&str>,
 ) {
@@ -158,7 +160,13 @@ fn inspect_codex_dir(
         MAX_LAYER_FILE_BYTES,
         false,
     ) {
-        inspect_codex_toml(collector, scope, &bytes, root, profile);
+        let scan = CodexScanCtx {
+            scope,
+            raw_root,
+            workspace_root: root,
+            profile,
+        };
+        inspect_codex_toml(collector, &scan, &bytes);
     }
     inspect_json_file(
         collector,

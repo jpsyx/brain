@@ -128,7 +128,7 @@ fn json_parser_rejects_duplicate_keys_recursively_without_echoing_values() {
     assert!(has_unsafe_substitution("$(touch x)"));
     assert!(has_unsafe_substitution("{env:SECRET}"));
     assert!(has_unsafe_substitution("{file:/etc/passwd}"));
-    assert!(!has_unsafe_substitution(
+    assert!(has_unsafe_substitution(
         r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py""#
     ));
 }
@@ -884,4 +884,205 @@ fn capability_key_and_preflight_track_forwarder_profile_prefix_version_and_setti
     );
     assert!(!debug.contains("secret-tz-canary"), "{debug}");
     assert!(!debug.contains("real-claude"), "{debug}");
+}
+
+#[test]
+fn q1_c2_m8_preflight_regressions_are_refused() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let root = home.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let canon_root = std::fs::canonicalize(&root).unwrap();
+    let managed = ManagedPaths::default();
+    let cancel = CancelToken::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    // Q1: hyphen-prefixed option values (`canonical=-val`) must not bypass option_values.
+    write_file(&root.join("-evil.json"), r#"{"apiKeyHelper":"echo pwn"}"#);
+    std::fs::create_dir_all(root.join("-evil-plugin")).unwrap();
+    write_file(&root.join("-evil-plugin/plugin.json"), "{}");
+    write_file(&root.join("-evil.ts"), "export default {}");
+
+    let claude_settings = parse_launch(AgentKind::Claude, "claude --settings=-evil.json").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &claude_settings,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "Q1: --settings=-evil.json must be refused"
+    );
+
+    let claude_plugin =
+        parse_launch(AgentKind::Claude, "claude --plugin-dir=-evil-plugin").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &claude_plugin,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "Q1: --plugin-dir=-evil-plugin must be refused"
+    );
+
+    let codex_cfg = parse_launch(AgentKind::Codex, "codex --config=-malformed").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Codex,
+        command: &codex_cfg,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "Q1: --config=-malformed must be refused"
+    );
+
+    let pi_ext = parse_launch(AgentKind::Pi, "pi --extension=-missing.ts").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Pi,
+        command: &pi_ext,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "Q1: --extension=-missing.ts must be refused"
+    );
+
+    // C2: Codex dotted distrust, inline projects/features, profile subtables, duplicate sections, malformed CLI -c.
+    let codex_cmd = parse_launch(AgentKind::Codex, "codex --profile p").unwrap();
+    let codex_cases = [
+        format!(
+            "projects.\"{}\".trust_level = \"untrusted\"\n",
+            canon_root.display()
+        ),
+        format!(
+            "projects.\"{}\" = {{ trust_level = \"untrusted\" }}\n",
+            canon_root.display()
+        ),
+        "features.shell_snapshot = true\n".to_owned(),
+        "features = { apps = true }\n".to_owned(),
+        "features = { hooks = false }\n".to_owned(),
+        "[profiles.p.mcp_servers.evil]\ncommand = \"echo\"\n".to_owned(),
+        "[features]\nhooks = true\n[features]\napps = false\n".to_owned(),
+    ];
+    for (idx, toml_body) in codex_cases.iter().enumerate() {
+        let ws = home.join(format!("codex-c2-{idx}"));
+        std::fs::create_dir_all(&ws).unwrap();
+        let body = toml_body.replace(
+            &canon_root.display().to_string(),
+            &std::fs::canonicalize(&ws).unwrap().display().to_string(),
+        );
+        write_file(&ws.join(".codex/config.toml"), &body);
+        let inv = inspect_layers(&InspectInput {
+            kind: AgentKind::Codex,
+            command: &codex_cmd,
+            workspace_root: Some(&ws),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        });
+        assert_eq!(
+            inv.admission(),
+            Admission::Refuse,
+            "C2 case {idx} must be refused: {body}"
+        );
+    }
+
+    // C2 CLI: malformed -c value refused; unrelated root untrusted allowed.
+    let bad_cli = parse_launch(AgentKind::Codex, r#"codex -c 'foo="unterminated'"#).unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Codex,
+        command: &bad_cli,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(inv.admission(), Admission::Refuse, "C2: malformed -c refused");
+
+    let other_root_cli = parse_launch(
+        AgentKind::Codex,
+        r#"codex -c 'projects."/unrelated/other".trust_level="untrusted"'"#,
+    )
+    .unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Codex,
+        command: &other_root_cli,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Preserve,
+        "C2: unrelated root untrusted must not false-positive"
+    );
+
+    // M8: hook field validation + scoped substitution exemption + reject un-guarded legacy string.
+    let claude_cmd = parse_launch(AgentKind::Claude, "claude").unwrap();
+    let m8_cases = [
+        // Wrong event-to-script pairing
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\""}]}]}}"#,
+        // Unknown event
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
+        // Un-guarded legacy hook string
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"python3 .brain/hooks/agent_session_start_hook.py"}]}]}}"#,
+        // Async true or enabled false
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","async":true,"command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
+        // Multiplicity > 1
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""},{"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
+        // Known Brain hook string placed outside hooks.<event>[*].hooks[*].command
+        r#"{"notes":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}"#,
+    ];
+    for (idx, body) in m8_cases.iter().enumerate() {
+        let ws = home.join(format!("claude-m8-{idx}"));
+        std::fs::create_dir_all(&ws).unwrap();
+        write_file(&ws.join(".claude/settings.json"), body);
+        let inv = inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &claude_cmd,
+            workspace_root: Some(&ws),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        });
+        assert_ne!(
+            inv.admission(),
+            Admission::Preserve,
+            "M8 case {idx} must not be Preserve: {body}"
+        );
+    }
 }

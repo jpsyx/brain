@@ -14,7 +14,9 @@ use crate::agent::command_probe::CancelToken;
 
 use super::{
     LayerFinding, LayerKind, LayerScope, LayerSnapshot,
-    json::{has_unsafe_substitution, parse_json_no_duplicates},
+    json::{
+        has_unsafe_substitution, is_known_brain_hook_command_for_event, parse_json_no_duplicates,
+    },
     rules::{JsonLayerFlavor, inspect_json_object_rules},
 };
 
@@ -301,9 +303,62 @@ impl Collector {
         ctx: JsonScanCtx<'_>,
         object: &Map<String, Value>,
     ) {
-        self.scan_substitutions(ctx.scope, &Value::Object(object.clone()));
+        self.scan_root_substitutions(ctx.scope, object);
         inspect_json_object_rules(self, ctx, object);
         self.scan_includes(ctx, object);
+    }
+
+    fn scan_root_substitutions(&mut self, scope: LayerScope, object: &Map<String, Value>) {
+        if matches!(scope, LayerScope::User | LayerScope::Managed) {
+            return;
+        }
+        for (key, value) in object {
+            if key == "hooks"
+                && let Value::Object(events) = value
+            {
+                self.scan_hooks_substitutions(scope, events);
+            } else {
+                self.scan_substitutions(scope, value);
+            }
+        }
+    }
+
+    fn scan_hooks_substitutions(&mut self, scope: LayerScope, events: &Map<String, Value>) {
+        for (event, groups) in events {
+            let Value::Array(group_list) = groups else {
+                self.scan_substitutions(scope, groups);
+                continue;
+            };
+            for group in group_list {
+                let Value::Object(group_map) = group else {
+                    self.scan_substitutions(scope, group);
+                    continue;
+                };
+                for (gkey, gval) in group_map {
+                    if gkey == "hooks"
+                        && let Value::Array(handlers) = gval
+                    {
+                        for handler in handlers {
+                            let Value::Object(hmap) = handler else {
+                                self.scan_substitutions(scope, handler);
+                                continue;
+                            };
+                            for (hkey, hval) in hmap {
+                                if hkey == "command"
+                                    && let Value::String(cmd) = hval
+                                    && is_known_brain_hook_command_for_event(event, cmd)
+                                {
+                                    continue;
+                                }
+                                self.scan_substitutions(scope, hval);
+                            }
+                        }
+                    } else {
+                        self.scan_substitutions(scope, gval);
+                    }
+                }
+            }
+        }
     }
 
     fn scan_substitutions(&mut self, scope: LayerScope, value: &Value) {

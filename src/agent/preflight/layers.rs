@@ -393,6 +393,14 @@ pub(super) fn option_values<'a>(args: &'a [String], canonical: &str) -> Vec<&'a 
             index += 2;
             continue;
         }
+        if let Some(attached) = arg
+            .strip_prefix(canonical)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            values.push(attached);
+            index += 1;
+            continue;
+        }
         index += 1;
     }
     values

@@ -44,6 +44,7 @@ fn compose_inner(
 ) -> Result<String, AgentError> {
     let probe = prepare_context_probe(AgentKind::Codex, command, cwd, environment, false)
         .map_err(|_| error())?;
+    let safe_probe_args = filter_codex_instruction_probe_args(&probe.args);
     let runner =
         ShellProbeRunner::for_stage(ProbeStage::Inventory).with_budget(probe.budget, probe.cancel);
     let run = |arguments: &[&str]| {
@@ -53,7 +54,7 @@ fn compose_inner(
         if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
             return Err(error());
         }
-        let mut argv = probe.args.clone();
+        let mut argv = safe_probe_args.clone();
         argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         let output = runner
             .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
@@ -63,7 +64,19 @@ fn compose_inner(
         }
         serde_json::from_str::<Value>(&output.stdout).map_err(|_| error())
     };
-    let inventory = run(&["mcp", "list", "--json"])?;
+    let inventory = run(&[
+        "mcp",
+        "list",
+        "--json",
+        "--disable",
+        "apps",
+        "--disable",
+        "plugins",
+        "--disable",
+        "hooks",
+        "--disable",
+        "shell_snapshot",
+    ])?;
     let mut arguments = vec!["debug".to_owned(), "prompt-input".to_owned()];
     let mut disabled_servers = Vec::new();
     for server in inventory.as_array().ok_or_else(error)? {
@@ -92,6 +105,41 @@ fn compose_inner(
     );
     crate::agent::instructions::validate_size(&combined)?;
     Ok(combined)
+}
+
+/// Forward only validated instruction-relevant options into read-only Codex probes,
+/// stripping authority, approval, sandbox, and `--enable` flags.
+fn filter_codex_instruction_probe_args(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        let head = arg.split_once('=').map_or(arg.as_str(), |(h, _)| h);
+        let has_attached = arg.contains('=');
+        match head {
+            "--model" | "--profile" | "--config" | "--disable" | "--add-dir" => {
+                kept.push(arg.clone());
+                if !has_attached
+                    && let Some(val) = args.get(index + 1)
+                {
+                    kept.push(val.clone());
+                    index += 2;
+                    continue;
+                }
+                index += 1;
+            }
+            "--strict-config" | "--no-alt-screen" | "--no-daemon" => {
+                kept.push(arg.clone());
+                index += 1;
+            }
+            "--sandbox" | "--ask-for-approval" | "--enable" | "--local-provider" => {
+                index += if has_attached { 1 } else { 2 };
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+    kept
 }
 
 fn developer_instructions(value: &Value) -> Result<Option<&str>, AgentError> {

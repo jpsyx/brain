@@ -8,12 +8,6 @@ use serde::{
 };
 use serde_json::{Map, Number, Value};
 
-const BRAIN_HOOK_SCRIPTS: [&str; 3] = [
-    "agent_session_start_hook.py",
-    "agent_session_stop_hook.py",
-    "receiver_observation_bridge.py",
-];
-
 const BUNDLED_OPENCODE_PLUGIN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/scripts/opencode_brain_plugin.js"
@@ -124,45 +118,66 @@ pub(in crate::agent::preflight) fn parse_json_no_duplicates(
     Ok(value)
 }
 
+/// Expected Brain hook script for a known lifecycle event name.
+#[must_use]
+pub(in crate::agent::preflight) fn expected_brain_hook_script(event: &str) -> Option<&'static str> {
+    match event {
+        "SessionStart" => Some("agent_session_start_hook.py"),
+        "Stop" => Some("agent_session_stop_hook.py"),
+        "UserPromptSubmit" | "PostToolUse" => Some("receiver_observation_bridge.py"),
+        _ => None,
+    }
+}
+
+/// Whether `command` matches one of Brain's exact canonical managed hook commands
+/// for the specific lifecycle `event`. Never performs a suffix match and never
+/// accepts un-guarded relative commands.
+#[must_use]
+pub(in crate::agent::preflight) fn is_known_brain_hook_command_for_event(
+    event: &str,
+    command: &str,
+) -> bool {
+    let Some(script) = expected_brain_hook_script(event) else {
+        return false;
+    };
+    let candidates = [
+        format!(
+            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#
+        ),
+        format!(
+            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#
+        ),
+        format!(
+            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
+        ),
+        format!(
+            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR:-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
+        ),
+        format!(r#"python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#),
+        format!(r#"python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#),
+    ];
+    candidates.iter().any(|candidate| candidate == command)
+}
+
 /// Whether `command` matches one of Brain's exact canonical managed hook commands.
 ///
 /// Never performs a suffix match.
+#[cfg(test)]
 #[must_use]
 pub(in crate::agent::preflight) fn is_known_brain_hook_command(command: &str) -> bool {
-    for script in BRAIN_HOOK_SCRIPTS {
-        let candidates = [
-            format!(
-                r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#
-            ),
-            format!(
-                r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#
-            ),
-            format!(
-                r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
-            ),
-            format!(
-                r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR:-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
-            ),
-            format!(r#"python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#),
-            format!(r#"python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#),
-            format!("python3 .brain/hooks/{script}"),
-        ];
-        if candidates.iter().any(|candidate| candidate == command) {
-            return true;
-        }
-    }
-    false
+    ["SessionStart", "Stop", "UserPromptSubmit", "PostToolUse"]
+        .into_iter()
+        .any(|event| is_known_brain_hook_command_for_event(event, command))
 }
 
 /// Whether `value` contains unvalidated shell or config substitution syntax.
 #[must_use]
 pub(in crate::agent::preflight) fn has_unsafe_substitution(value: &str) -> bool {
-    !is_known_brain_hook_command(value)
-        && (value.contains("${")
-            || value.contains("$(")
-            || value.contains('`')
-            || value.contains("{env:")
-            || value.contains("{file:"))
+    value.contains("${")
+        || value.contains("$(")
+        || value.contains('`')
+        || value.contains("{env:")
+        || value.contains("{file:")
 }
 
 /// Whether `bytes` exactly match Brain's bundled OpenCode lifecycle plugin.
