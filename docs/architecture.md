@@ -417,10 +417,11 @@ uses these operations from the one recurring `App::tick_receiver` call.
 recovery-claim, then ordinary-claim tick order;
 `recovery.rs` executes exact local cleanup effects, including the persisted
 stale-PID proof required when a restarted App has no local tab;
-`recovery_launch.rs` owns accepted-work resume validation, exact session claim,
+`recovery_launch.rs` (with `recovery_launch/probing.rs` and `recovery_launch/preparing.rs`) owns accepted-work resume validation, exact session claim,
 and launch through the persisted frontend;
-`resume.rs` owns resume validation and registration; `launch.rs` owns capability
-checks, fresh registration, planning, and launch preparation;
+`resume.rs` owns resume validation and registration; `launch/mod.rs` owns capability
+checks, fresh registration, planning, and launch preparation (with `launch/probing.rs`
+and `launch/preparing.rs` owning the asynchronous probe and prepare polls);
 `launch_effects.rs` owns controller spawn and background insertion; and
 `ownership.rs` owns the semantic fresh-clock exact-owner gates used after slow
 effects and before retry mutation. `attachment_dispatch.rs` owns nonblocking
