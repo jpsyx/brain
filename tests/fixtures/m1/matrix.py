@@ -9,7 +9,7 @@ from typing import Any
 
 from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
 from manual import run_a01_manual_variant, run_a01_restart_palette
-from receiver_e2e import run_public_receiver_channel
+from receiver_e2e import run_brain_receiver_webhook_e2e
 from receiver_recovery import (
     run_a03_forced_terminal_failure,
     run_a03_fresh_followup_dup_unrelated,
@@ -282,7 +282,7 @@ def _execute_case(
 
     if row_id == "A05":
         channel = parts[2]
-        res = run_public_receiver_channel(
+        res = run_brain_receiver_webhook_e2e(
             brain_bin=brain_bin,
             frontend="opencode",
             channel=channel,
@@ -499,7 +499,7 @@ def run_matrix(
 
     if slow_a03:
         # Each slow wall-clock A03 case runs in its own isolated temp HOME/workspace/ports.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             futures = {
                 executor.submit(_execute_case, resolved_brain, revision, versions, cid): cid
                 for cid in slow_a03

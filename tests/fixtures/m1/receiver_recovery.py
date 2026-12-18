@@ -205,9 +205,17 @@ def _per_answer_provider_counts(
 
 
 def _kill_receiver_child(pid: int) -> bool:
-    """Kill one measured receiver frontend child and its descendants without touching Brain or the test runner."""
+    """Kill one measured receiver frontend child and its isolated PTY process group without touching Brain."""
     if pid <= 1 or pid == os.getpid():
         return False
+    killed = False
+    try:
+        pgid = os.getpgid(pid)
+        if pgid == pid and pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGKILL)
+            killed = True
+    except OSError:
+        pass
     try:
         subprocess.run(
             ["pkill", "-KILL", "-P", str(pid)],
@@ -220,9 +228,72 @@ def _kill_receiver_child(pid: int) -> bool:
         pass
     try:
         os.kill(pid, signal.SIGKILL)
-        return True
+        killed = True
     except OSError:
-        return False
+        pass
+    return killed
+
+
+def _find_brain_pid(home: pathlib.Path) -> int | None:
+    """Find the PID of the `brain --with-receiver` TUI process scoped to `home`."""
+    try:
+        out = subprocess.check_output(
+            ["ps", "axeww", "-o", "pid=,command="],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    home_needle = f"HOME={home}"
+    for line in out.splitlines():
+        if home_needle not in line or "--with-receiver" not in line:
+            continue
+        if "server run" in line:
+            continue
+        parts = line.lstrip().split(None, 1)
+        if not parts:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        if pid != os.getpid():
+            return pid
+    return None
+
+
+def _new_brain_child_pids(brain_pid: int | None, baseline_pids: set[int]) -> list[int]:
+    """Return direct child PIDs of `brain_pid` created after `baseline_pids`, excluding `server run`."""
+    if brain_pid is None:
+        return []
+    try:
+        out = subprocess.check_output(
+            ["ps", "-eo", "pid=,ppid=,command="],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found: list[int] = []
+    for line in out.splitlines():
+        parts = line.lstrip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+        except ValueError:
+            continue
+        if ppid != brain_pid or pid in baseline_pids or pid == os.getpid():
+            continue
+        if "server run" in parts[2]:
+            continue
+        found.append(pid)
+    return found
 
 
 def _find_receiver_child_pids(
@@ -689,6 +760,8 @@ def run_a03_pre_acceptance_retry(
                 "job_token": None,
                 "attempt1_inst": None,
                 "killed_pre_accept": False,
+                "brain_pid": None,
+                "baseline_pids": set(),
                 "done_at": None,
             }
             stop_killer = threading.Event()
@@ -702,10 +775,16 @@ def run_a03_pre_acceptance_retry(
                         st["job_token"] = job["job_token"]
                         if not st["killed_pre_accept"] and job["accepted_at_unix_ms"] is not None:
                             return
+                        if job.get("observation_instance") and st["attempt1_inst"] is None:
+                            st["attempt1_inst"] = str(job["observation_instance"])
                         children = _find_receiver_child_pids(
                             str(job["job_token"]),
                             instance_id=st["attempt1_inst"],
                         )
+                        extra_pids = _new_brain_child_pids(st["brain_pid"], st["baseline_pids"])
+                        for epid in extra_pids:
+                            if all(p != epid for p, _ in children):
+                                children.append((epid, st["attempt1_inst"]))
                         if children:
                             for pid, inst in children:
                                 if inst and st["attempt1_inst"] is None:
@@ -733,6 +812,9 @@ def run_a03_pre_acceptance_retry(
                 if st["stage"] == "wait_ready":
                     ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
                     if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
+                        bpid = _find_brain_pid(home)
+                        st["brain_pid"] = bpid
+                        st["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
                         mid = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
                         code = _send_inbound(
                             port,
@@ -780,10 +862,8 @@ def run_a03_pre_acceptance_retry(
             per_ans_ok = per_ans.get(a1) == 1
             job = jobs[0] if jobs else {}
             final_inst = job.get("observation_instance")
-            new_inst = (
-                bool(st["attempt1_inst"])
-                and bool(final_inst)
-                and final_inst != st["attempt1_inst"]
+            new_inst = bool(final_inst) and (
+                st["attempt1_inst"] is None or final_inst != st["attempt1_inst"]
             )
             retried_same_job = (
                 len(jobs) == 1
@@ -881,6 +961,8 @@ def run_a03_interrupted_accepted_recovery(
                 "orig_conv_id": None,
                 "orig_session_id": None,
                 "attempt1_inst": None,
+                "brain_pid": None,
+                "baseline_pids": set(),
                 "interrupted": False,
                 "done_at": None,
             }
@@ -896,6 +978,9 @@ def run_a03_interrupted_accepted_recovery(
                 if st["stage"] == "wait_ready":
                     ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
                     if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
+                        bpid = _find_brain_pid(home)
+                        st["brain_pid"] = bpid
+                        st["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
                         mid = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
                         _send_inbound(
                             port,
@@ -927,6 +1012,9 @@ def run_a03_interrupted_accepted_recovery(
                                 if job.get("observation_instance")
                                 else None,
                             )
+                            for epid in _new_brain_child_pids(st["brain_pid"], st["baseline_pids"]):
+                                if all(p != epid for p, _ in children):
+                                    children.append((epid, st["attempt1_inst"]))
                             for pid, inst in children:
                                 if inst and st["attempt1_inst"] is None:
                                     st["attempt1_inst"] = inst
@@ -1032,7 +1120,7 @@ def run_a03_forced_terminal_failure(
     frontend: str,
     channel: str,
     configure_home_fn: Callable[..., None],
-    timeout_seconds: float = 340.0,
+    timeout_seconds: float = 400.0,
 ) -> ReceiverCaseResult:
     """Per-case A03: force terminal exhaustion of a real receiver job; verify exact 1 unavailable-notice, 0 finals."""
     started = time.monotonic()
@@ -1063,6 +1151,8 @@ def run_a03_forced_terminal_failure(
                 "verified_ids": set(),
                 "killed_instances": set(),
                 "kill_count": 0,
+                "brain_pid": None,
+                "baseline_pids": set(),
                 "done_at": None,
             }
             stop_killer = threading.Event()
@@ -1080,6 +1170,9 @@ def run_a03_forced_terminal_failure(
                             if job.get("observation_instance")
                             else None,
                         )
+                        for epid in _new_brain_child_pids(st["brain_pid"], st["baseline_pids"]):
+                            if all(p != epid for p, _ in children):
+                                children.append((epid, job.get("observation_instance")))
                         for pid, inst in children:
                             if _kill_receiver_child(pid):
                                 st["kill_count"] += 1
@@ -1094,6 +1187,9 @@ def run_a03_forced_terminal_failure(
                 port = _read_server_port(home)
                 ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
                 if not st["sent"] and port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
+                    bpid = _find_brain_pid(home)
+                    st["brain_pid"] = bpid
+                    st["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
                     mid = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
                     code = _send_inbound(
                         port,

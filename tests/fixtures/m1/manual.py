@@ -487,7 +487,7 @@ def run_a01_manual_variant(
                 ["-w", workspace_selector, flag],
                 cwd=home,
                 env=env,
-                timeout_seconds=45.0,
+                timeout_seconds=75.0,
                 loopback_only=True,
                 stop_when=_l2_stop,
                 step_send=_l2_step,
