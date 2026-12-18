@@ -2,6 +2,7 @@ use super::receiver_durable_producer_matrix::{
     active_completion_path, active_observation_path, rotate_active_session, run_stop_hook,
     snapshot_timestamp,
 };
+use super::receiver_durable_producer_support::{ProducerStage, produce_stage};
 use super::receiver_durable_support::{ReceiverClock, accept_email_job};
 use super::*;
 
@@ -25,6 +26,13 @@ fn stop_hook_future_completion_evidence_uses_fresh_local_lease_authority() {
     let observation_path = active_observation_path(&app);
     let completion_path = active_completion_path(&app);
 
+    produce_stage(
+        &app,
+        AgentKind::Claude,
+        &session,
+        &observation_path,
+        ProducerStage::Accepted,
+    );
     run_stop_hook(&app, AgentKind::Claude, &session, &observation_path);
 
     let snapshot: serde_json::Value = serde_json::from_slice(

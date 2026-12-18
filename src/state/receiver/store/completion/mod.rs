@@ -26,6 +26,18 @@ impl Db {
         observation: Option<&ReceiverObservationSet>,
     ) -> Result<Option<ReceiverCompletionOutcome>> {
         let authorized = authorization::validate_request(&self.workspace_id, request)?;
-        transaction::complete(self, request, observation, &authorized)
+        transaction::complete(self, request, observation, &authorized, false)
+    }
+
+    /// Commit one exact durable answer for a current launch attempt, requiring
+    /// verified current-attempt acceptance either already stored or atomically
+    /// merged from `observation`.
+    pub fn complete_receiver_job_with_current_attempt_observation(
+        &self,
+        request: &ReceiverCompletionRequest<'_>,
+        observation: Option<&ReceiverObservationSet>,
+    ) -> Result<Option<ReceiverCompletionOutcome>> {
+        let authorized = authorization::validate_request(&self.workspace_id, request)?;
+        transaction::complete(self, request, observation, &authorized, true)
     }
 }

@@ -265,7 +265,7 @@ impl AppServices {
         observation: Option<&crate::state::ReceiverObservationSet>,
     ) -> Result<Option<crate::state::ReceiverCompletionOutcome>> {
         self.db
-            .complete_receiver_job_with_observation(request, observation)
+            .complete_receiver_job_with_current_attempt_observation(request, observation)
     }
 
     pub(crate) fn receiver_answer_cleanup(

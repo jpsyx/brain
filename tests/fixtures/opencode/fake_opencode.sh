@@ -20,7 +20,7 @@ fi
 
 case "$*" in
     "--version")
-        printf '%s\n' "${FAKE_OPENCODE_VERSION:-1.18.14}"
+        printf '%s\n' "${FAKE_OPENCODE_VERSION:-1.19.5}"
         ;;
     "--help")
         printf '%s\n' '--agent --prompt --session --mini'

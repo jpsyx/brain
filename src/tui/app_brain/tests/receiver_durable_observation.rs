@@ -194,8 +194,6 @@ fn artifact_and_lifecycle_completion_in_one_tick_finish_once_through_artifact_de
     let transport = TransportRecording::default();
     app.brain.replace_receiver_transport(transport.transport());
     app.tick_receiver();
-    let response =
-        publish_valid_rotated_completion(&app, "native-artifact-and-lifecycle", "exact response");
     let session = AgentSession::new("native-artifact-and-lifecycle").unwrap();
     write_active_snapshot(
         &app,
@@ -206,6 +204,8 @@ fn artifact_and_lifecycle_completion_in_one_tick_finish_once_through_artifact_de
         Some(1_100),
         Some(1_200),
     );
+    let response =
+        publish_valid_rotated_completion(&app, "native-artifact-and-lifecycle", "exact response");
 
     app.tick_receiver();
 

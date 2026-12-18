@@ -21,7 +21,9 @@ pub(super) fn produce_stage(
     path: &Path,
     stage: ProducerStage,
 ) {
-    if kind == AgentKind::OpenCode {
+    if kind == AgentKind::OpenCode
+        && matches!(stage, ProducerStage::ReorderedProgress | ProducerStage::Accepted)
+    {
         run_opencode_stage(app, session, path, stage);
         return;
     }
@@ -179,7 +181,12 @@ fn acceptance_payload(app: &App, kind: AgentKind, session: &AgentSession) -> ser
         "prompt": marker,
     });
     payload[session_field(kind)] = serde_json::json!(session.as_str());
-    payload[accepted_turn_field(kind)] = serde_json::json!(RECEIVER_TURN_ID);
+    let turn_id = if kind == AgentKind::OpenCode {
+        "matrix-user"
+    } else {
+        RECEIVER_TURN_ID
+    };
+    payload[accepted_turn_field(kind)] = serde_json::json!(turn_id);
     payload
 }
 
@@ -207,7 +214,12 @@ fn progress_payload(kind: AgentKind, session: &AgentSession, turn: &str) -> serd
         "tool_use_id": turn,
     });
     payload[session_field(kind)] = serde_json::json!(session.as_str());
-    payload[accepted_turn_field(kind)] = serde_json::json!(RECEIVER_TURN_ID);
+    let turn_id = if kind == AgentKind::OpenCode {
+        "matrix-user"
+    } else {
+        RECEIVER_TURN_ID
+    };
+    payload[accepted_turn_field(kind)] = serde_json::json!(turn_id);
     payload
 }
 

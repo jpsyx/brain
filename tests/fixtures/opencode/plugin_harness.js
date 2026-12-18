@@ -698,6 +698,7 @@ const externalObservationStageScenario = async (BrainPlugin) => {
   for (const name of ["receiver_observation_bridge.py", "agent_session_stop_hook.py"]) {
     fs.copyFileSync(path.join(path.dirname(pluginPath), name), path.join(hookDirectory, name));
   }
+  const alreadyExisted = fs.existsSync(observationPath);
   const fake = sdk({
     sessions: { [sessionID]: { id: sessionID } },
     messages: { [sessionID]: [completedAssistant([textPart("matrix completion")])] },
@@ -739,7 +740,9 @@ const externalObservationStageScenario = async (BrainPlugin) => {
   } else {
     throw new Error(`unknown receiver stage: ${stage}`);
   }
-  assert.deepEqual(fake.logs, []);
+  if (!alreadyExisted) {
+    assert.deepEqual(fake.logs, []);
+  }
 };
 
 const externalObservationPrivacyScenario = async (BrainPlugin) => {

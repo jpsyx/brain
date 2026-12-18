@@ -13,6 +13,7 @@ fn local_compatibility_script_runs_all_non_provider_probes_in_isolation() {
         .arg(script)
         .arg(&fake)
         .env("OPENCODE_TEST_LOG", &log)
+        .env("FAKE_OPENCODE_VERSION", "1.18.14")
         .output()
         .expect("run local OpenCode compatibility script");
 
