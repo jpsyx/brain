@@ -28,6 +28,7 @@ mod compiled_fixture;
 fn seed_ready_workspace(home: &Path) {
     let root = home.join("brain");
     let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude");
+    let fake_codex = compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex");
     let fake_opencode = compiled_fixture::repo_fake_bin("opencode/fake_opencode.sh", "fake-opencode");
     let fake_pi = compiled_fixture::repo_fake_bin("pi/fake_pi.sh", "fake-pi");
     std::fs::create_dir_all(root.join(".config")).expect("workspace config directory");
@@ -72,6 +73,7 @@ fn seed_ready_workspace(home: &Path) {
                     "receiver_enabled": true,
                     "env": {
                         "claude_cmd": fake_claude,
+                        "codex_cmd": fake_codex,
                         "opencode_cmd": fake_opencode,
                         "pi_cmd": fake_pi
                     }

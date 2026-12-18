@@ -117,7 +117,7 @@ impl Fixture {
             ".brain/hooks/agent_session_start_hook.py",
             ".brain/hooks/agent_session_stop_hook.py",
             ".claude/settings.json",
-            ".opencode/plugins/brain.js",
+            ".brain/hooks/opencode_brain_plugin.js",
         ] {
             assert!(!self.context.workspace.root().join(path).exists(), "{path}");
         }

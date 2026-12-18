@@ -172,7 +172,7 @@ fn doctor_rejects_stale_opencode_plugin_and_bridge_contents() {
     make_db(&db_path);
     let settings_dir = tmp.path().join("brain/.claude");
     install_bridge_files(&settings_dir);
-    let plugin = tmp.path().join("brain/.opencode/plugins/brain.js");
+    let plugin = tmp.path().join("brain/.brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&plugin, "stale plugin").unwrap();
 
@@ -237,7 +237,7 @@ fn diagnosis_is_ok_when_all_checks_pass() {
     let codex_hooks = tmp.path().join("brain/.codex/hooks.json");
     std::fs::create_dir_all(codex_hooks.parent().unwrap()).unwrap();
     std::fs::write(&codex_hooks, codex_hook_settings()).unwrap();
-    let plugin = tmp.path().join("brain/.opencode/plugins/brain.js");
+    let plugin = tmp.path().join("brain/.brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(plugin, include_str!("../scripts/opencode_brain_plugin.js")).unwrap();
     std::fs::write(

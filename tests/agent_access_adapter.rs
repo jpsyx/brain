@@ -377,6 +377,7 @@ fn launch_environment_contains_only_selected_context_and_frontend_necessities() 
         "BRAIN_ACTOR_ID",
         "BRAIN_CHANNEL",
         "BRAIN_AGENT_KIND",
+        "BRAIN_LIFECYCLE_DIR",
     ];
 
     assert!(keys.contains(&"HOME"));

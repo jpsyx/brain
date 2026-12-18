@@ -14,13 +14,13 @@ use uuid::Uuid;
 
 use crate::agent::AgentError;
 use owner::{
-    OWNER_LOCK_FILE, OWNER_RECORD_FILE, OWNER_RECORD_TMP, OWNER_SCHEMA_VERSION, OwnerRecord,
+    OWNER_LEASE_NAME, OWNER_RECORD_FILE, OWNER_RECORD_TMP, OWNER_SCHEMA_VERSION, OwnerRecord,
     SpawnState, try_claim_for_reap, write_owner_record_atomic,
 };
 
 const LIFECYCLE_SUBDIR: &str = "lifecycle";
 const RECOGNIZED_SUBDIRS: [&str; 5] = [LIFECYCLE_SUBDIR, "claude", "codex", "opencode", "pi"];
-const RECOGNIZED_FILES: [&str; 3] = [OWNER_LOCK_FILE, OWNER_RECORD_FILE, OWNER_RECORD_TMP];
+const RECOGNIZED_FILES: [&str; 3] = [OWNER_LEASE_NAME, OWNER_RECORD_FILE, OWNER_RECORD_TMP];
 
 /// One private per-launch snapshot directory with exclusive kernel ownership.
 pub(crate) struct LaunchBundle {
@@ -47,7 +47,7 @@ impl LaunchBundle {
             return Err(error);
         }
 
-        let lock_path = root.join(OWNER_LOCK_FILE);
+        let lock_path = root.join(OWNER_LEASE_NAME);
         let owner_lock = match OpenOptions::new()
             .read(true)
             .write(true)

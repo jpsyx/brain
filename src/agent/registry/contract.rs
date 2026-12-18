@@ -207,7 +207,7 @@ pub(super) const CODEX_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstall
 
 pub(super) const OPENCODE_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstallation {
     id: "opencode-plugin",
-    target: LifecycleTarget::Workspace(".opencode/plugins/brain.js"),
+    target: LifecycleTarget::Workspace(".brain/hooks/opencode_brain_plugin.js"),
     payload: LifecyclePayload::StaticFile {
         contents: OPENCODE_PLUGIN,
         mode: 0o644,
@@ -326,7 +326,7 @@ pub(super) const CODEX_HEALTH: [HealthCheckDescriptor; 7] = [
 pub(super) const OPENCODE_HEALTH: [HealthCheckDescriptor; 4] = [
     HealthCheckDescriptor {
         label: "Brain plugin",
-        target: HealthCheckTarget::WorkspaceFile(".opencode/plugins/brain.js"),
+        target: HealthCheckTarget::WorkspaceFile(".brain/hooks/opencode_brain_plugin.js"),
         expectation: HealthCheckExpectation::FileContents(OPENCODE_PLUGIN),
     },
     HealthCheckDescriptor {

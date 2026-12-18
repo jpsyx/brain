@@ -171,7 +171,7 @@ fn verify_recognized_file(path: &Path, frozen: &[u8], current: &[u8]) -> Result<
     match fs::read(path) {
         Ok(bytes) if bytes == frozen || bytes == current => Ok(()),
         Ok(_) => bail!(
-            "refusing to overwrite modified managed file {}; back it up or run `brain tasks doctor` for repair guidance",
+            "refusing to overwrite modified managed file {}; back it up or run `brain tasks doctor -w <workspace>` for repair guidance",
             path.display()
         ),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),

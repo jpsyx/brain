@@ -57,7 +57,7 @@ impl LaunchFailureCategory {
         match self {
             Self::MissingAuth => "Sign in to the selected frontend or configure provider credentials.",
             Self::PolicyRefused => "Review workspace/user frontend configuration and remove conflicting or untrusted entries.",
-            Self::ChangedBytes => "Run `brain tasks doctor` or reinstall managed hooks so workspace scripts match Brain's expected bytes.",
+            Self::ChangedBytes => "Run `brain tasks doctor -w <workspace>` or reinstall managed hooks so workspace scripts match Brain's expected bytes.",
             Self::DependencyStartup => "Check local runtime/plugin startup and retry; inspect `brain logs` for the phase code.",
             Self::UnsupportedVersion => "Install a supported frontend build or update the configured command in `brain env`.",
             Self::AbsentEvent => "Verify managed lifecycle hooks are enabled and retry the launch.",

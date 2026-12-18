@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentError;
 
 pub(super) const OWNER_SCHEMA_VERSION: u32 = 1;
-pub(super) const OWNER_LOCK_FILE: &str = "owner.lock";
+pub(super) const OWNER_LEASE_NAME: &str = "owner.lock";
 pub(super) const OWNER_RECORD_FILE: &str = "owner.json";
 pub(super) const OWNER_RECORD_TMP: &str = ".owner.json.tmp";
 const MAX_OWNER_RECORD_BYTES: u64 = 16 * 1_024;
@@ -111,7 +111,7 @@ pub(super) fn inspect_process_life(pid: u32, recorded_start_secs: Option<u64>) -
 /// Holds an exclusive lock on `owner.lock` while checking and returns the lock
 /// file on `Some(lock_file)` so callers can reap while still holding the lock.
 pub(super) fn try_claim_for_reap(bundle_dir: &Path) -> Option<fs::File> {
-    let lock_path = bundle_dir.join(OWNER_LOCK_FILE);
+    let lock_path = bundle_dir.join(OWNER_LEASE_NAME);
     let lock_meta = fs::symlink_metadata(&lock_path).ok()?;
     if !lock_meta.is_file() || lock_meta.file_type().is_symlink() {
         return None;

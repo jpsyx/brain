@@ -175,7 +175,7 @@ fn install_adds_an_idempotent_opencode_brain_plugin() {
 
     install_for_home(&root, &home).unwrap();
 
-    let plugin = root.join(".opencode/plugins/brain.js");
+    let plugin = root.join(".brain/hooks/opencode_brain_plugin.js");
     let source = std::fs::read_to_string(&plugin).unwrap();
     assert!(source.contains("session.created"));
     assert!(source.contains("session.idle"));
@@ -190,7 +190,7 @@ fn workspace_static_artifact_preserves_an_in_workspace_symlink_idempotently() {
     let root = temp.path().join("family");
     let home = temp.path().join("home");
     let target = root.join("rendered/brain.js");
-    let plugin = root.join(".opencode/plugins/brain.js");
+    let plugin = root.join(".brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&target, "old\n").unwrap();
@@ -214,7 +214,7 @@ fn workspace_static_artifact_rejects_a_leaf_symlink_outside_the_workspace() {
     let root = temp.path().join("family");
     let home = temp.path().join("home");
     let outside = temp.path().join("outside.js");
-    let plugin = root.join(".opencode/plugins/brain.js");
+    let plugin = root.join(".brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&outside, "outside\n").unwrap();
     std::os::unix::fs::symlink(&outside, &plugin).unwrap();
@@ -235,17 +235,17 @@ fn workspace_static_artifact_rejects_a_parent_symlink_outside_the_workspace() {
     let root = temp.path().join("family");
     let home = temp.path().join("home");
     let outside = temp.path().join("outside-plugins");
-    let plugins = root.join(".opencode/plugins");
+    let plugins = root.join(".brain/hooks");
     std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("brain.js"), "outside\n").unwrap();
+    std::fs::write(outside.join("opencode_brain_plugin.js"), "outside\n").unwrap();
     std::os::unix::fs::symlink(&outside, &plugins).unwrap();
 
     let result = install_for_home(&root, &home);
 
     assert!(result.is_err());
     assert_eq!(
-        std::fs::read_to_string(outside.join("brain.js")).unwrap(),
+        std::fs::read_to_string(outside.join("opencode_brain_plugin.js")).unwrap(),
         "outside\n"
     );
     assert!(std::fs::symlink_metadata(plugins)
@@ -280,7 +280,7 @@ fn install_missing_keeps_existing_files_and_regenerates_only_missing() {
     let root = temp.path().join("family");
     let home = temp.path().join("home");
     let settings_path = root.join(".claude/settings.json");
-    let plugin_path = root.join(".opencode/plugins/brain.js");
+    let plugin_path = root.join(".brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
     let custom_settings = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\\\"\"}]}],\n        \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\\\"\"}]}],\n        \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}],\n        \"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}]\n    }\n}\n";
