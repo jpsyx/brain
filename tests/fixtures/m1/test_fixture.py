@@ -376,5 +376,59 @@ class M1FixtureTest(unittest.TestCase):
         self.assertIn("raw_output", raw)
 
 
+class EvidenceValidationTests(unittest.TestCase):
+    def _valid_a03_row(self) -> dict[str, object]:
+        return {
+            "case_id": "A03:claude",
+            "row": "A03",
+            "revision": "0000000000000000000000000000000000000000",
+            "frontend": "claude",
+            "frontend_version": "2.1.345",
+            "real_components": ["brain-release-binary"],
+            "simulated_components": ["local-model-endpoint"],
+            "elapsed_ms": 120,
+            "counts": {"frontend_turns": 1, "final_deliveries": 1},
+            "checks": {
+                "sentinel_triggered": False,
+                "trust_prompt_seen": False,
+                "accepted_before_stop": True,
+            },
+            "passed": True,
+            "reason": "ok",
+        }
+
+    def test_rejects_forged_zero_turn_sentinel_duplicate_delivery_and_completion_only(self) -> None:
+        from evidence import REPO_ROOT, validate_matrix_coverage, validate_row, write_sanitized_jsonl
+
+        valid = self._valid_a03_row()
+        self.assertEqual(validate_row(valid), [])
+
+        zero_turn = dict(valid, counts={"frontend_turns": 0, "final_deliveries": 1})
+        self.assertTrue(validate_row(zero_turn))
+
+        leaked_sentinel = dict(
+            valid,
+            checks={"sentinel_triggered": True, "trust_prompt_seen": False, "accepted_before_stop": True},
+        )
+        self.assertTrue(validate_row(leaked_sentinel))
+
+        dup_delivery = dict(valid, counts={"frontend_turns": 1, "final_deliveries": 2})
+        self.assertTrue(validate_row(dup_delivery))
+
+        completion_only = dict(
+            valid,
+            checks={"sentinel_triggered": False, "trust_prompt_seen": False, "accepted_before_stop": False},
+        )
+        self.assertTrue(validate_row(completion_only))
+
+        # Missing expected cases and duplicate cases are rejected.
+        self.assertTrue(validate_matrix_coverage([valid], ("A03",)))
+        self.assertTrue(validate_matrix_coverage([valid, valid], ("A03",)))
+
+        # Writing results inside the repository worktree is rejected.
+        with self.assertRaises(ValueError):
+            write_sanitized_jsonl(REPO_ROOT / "illegal-results.jsonl", [valid])
+
+
 if __name__ == "__main__":
     unittest.main()

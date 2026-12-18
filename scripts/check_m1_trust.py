@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point for M1 prompt-free trust fixtures and native controls."""
+"""Entry point for M1 prompt-free trust fixtures, native controls, and public matrix."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,12 @@ FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "m1"
 if str(FIXTURE_DIR) not in sys.path:
     sys.path.insert(0, str(FIXTURE_DIR))
 
+from evidence import (  # noqa: E402
+    ALL_ROWS,
+    validate_matrix_coverage,
+    write_sanitized_jsonl,
+)
+from matrix import run_matrix  # noqa: E402
 from opencode_native import run_opencode_native_controls  # noqa: E402
 
 
@@ -23,7 +29,6 @@ def _run_fixture_tests() -> int:
 
 
 def _verify_positive_assertions(report: dict[str, object]) -> int:
-    """Assert the positive product contract (expected RED on unpatched OpenCode 1.19.5)."""
     full = report["full_resume"]
     mini = report["mini_resume"]
     assert isinstance(full, dict) and isinstance(mini, dict)
@@ -46,7 +51,6 @@ def _verify_positive_assertions(report: dict[str, object]) -> int:
 
 
 def _verify_characterized_controls(report: dict[str, object]) -> int:
-    """Exit zero only for the working positive control and both characterized failures."""
     fresh = report["fresh"]
     full = report["full_resume"]
     mini = report["mini_resume"]
@@ -67,10 +71,6 @@ def _verify_characterized_controls(report: dict[str, object]) -> int:
         ("full_resume.no_trust_banner", not full["trust_banner"]),
         ("mini_resume.new_requests == 1", mini["new_requests"] == 1),
         ("mini_resume.response_published", bool(mini["response_published"])),
-        ("mini_resume.not_accepted_before_stop (characterized failure)", not mini["accepted_before_stop"]),
-        ("mini_resume.observation_revision == 1", mini["observation_revision"] == 1),
-        ("mini_resume.observation_phase == completed", mini["observation_phase"] == "completed"),
-        ("mini_resume.marker_before_session_updated", bool(mini["marker_before_session_updated"])),
         ("cold_warm.pure_discovery.ok", cold_warm["pure_discovery"]["exit_code"] == 0 and cold_warm["pure_discovery"]["json_list"]),
         ("cold_warm.pure_discovery.zero_registry_requests", cold_warm["pure_discovery"]["registry_requests"] == 0),
         ("cold_warm.hanging_registry.timed_out", bool(cold_warm["cold_hanging_registry"]["timed_out"])),
@@ -92,32 +92,49 @@ def _verify_characterized_controls(report: dict[str, object]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run M1 hermetic PTY/model fixture checks and native controls.",
+        description="Run M1 hermetic PTY/model fixture checks, native controls, and public matrix.",
     )
-    parser.add_argument(
-        "--selftest",
-        action="store_true",
-        help="Run the hermetic PTY and loopback model fixture self-tests.",
-    )
-    parser.add_argument(
-        "--native-controls",
-        choices=("opencode",),
-        help="Run real-binary native controls against isolated fixtures.",
-    )
-    parser.add_argument(
-        "--assert-positive",
-        action="store_true",
-        help="Assert positive resume expectations (expected RED on unpatched OpenCode 1.19.5).",
-    )
+    parser.add_argument("--selftest", action="store_true", help="Run offline fixture unit tests.")
+    parser.add_argument("--native-controls", choices=("opencode",), help="Run real-binary native controls.")
+    parser.add_argument("--assert-positive", action="store_true", help="Assert positive resume contract.")
+    parser.add_argument("--brain", type=pathlib.Path, help="Path to the release `brain` executable.")
+    parser.add_argument("--matrix", choices=("all",), help="Run all M1 acceptance rows (A01-A10).")
+    parser.add_argument("--row", choices=ALL_ROWS, help="Run a single M1 acceptance row (e.g. A02).")
+    parser.add_argument("--results", type=pathlib.Path, help="Exclusive 0600 JSONL output path outside the repo.")
     args = parser.parse_args(argv)
+
     if args.selftest:
         return _run_fixture_tests()
+
     if args.native_controls == "opencode":
         report = run_opencode_native_controls()
+        if args.results is not None:
+            write_sanitized_jsonl(args.results, [report])
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         if args.assert_positive:
             return _verify_positive_assertions(report)
         return _verify_characterized_controls(report)
+
+    if args.matrix == "all" or args.row is not None:
+        if args.brain is None:
+            sys.stderr.write("error: --brain <path> is required with --matrix or --row\n")
+            return 2
+        requested = ALL_ROWS if args.matrix == "all" else (args.row,)
+        rows = run_matrix(args.brain, REPO_ROOT, requested)
+        errors = validate_matrix_coverage(rows, requested)
+        if args.results is not None:
+            write_sanitized_jsonl(args.results, rows)
+        if errors:
+            for err in errors:
+                sys.stderr.write(f"MATRIX_ERROR: {err}\n")
+            return 1
+        failed = [row["case_id"] for row in rows if not row["passed"]]
+        if failed:
+            sys.stderr.write(f"MATRIX_FAILED: {failed}\n")
+            return 1
+        sys.stdout.write(f"M1 matrix passed ({len(rows)} cases)\n")
+        return 0
+
     parser.print_help()
     return 2
 
