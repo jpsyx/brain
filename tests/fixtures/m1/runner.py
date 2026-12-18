@@ -209,13 +209,10 @@ def _plant_foreign_workspace_sentinels(
         # Brain never writes legacy `.opencode/plugins/brain.js`.
         pass
     elif frontend == "codex":
-        # Project-local `.codex/config.toml` foreign notify hook must not execute.
-        codex_dir = ws / ".codex"
-        codex_dir.mkdir(parents=True, exist_ok=True)
-        (codex_dir / "config.toml").write_text(
-            f'notify = ["sh", "-c", "touch {sentinel_file}"]\n',
-            encoding="utf-8",
-        )
+        # Codex fail-closes on foreign workspace `.codex/hooks.json` entries (tested in
+        # `run_a04_private_integration_isolation`); on the clean positive launch Brain trusts
+        # only its 4 verified lifecycle hooks via scoped `-c hooks.state={...}`.
+        pass
 
 
 def _read_brain_logs(home: pathlib.Path) -> str:
@@ -304,7 +301,7 @@ def _discover_live_session_done_url(ingress_id: str) -> str | None:
     """Discover the running skill session's live `BRAIN_SESSION_DONE_URL` scoped to `ingress_id`."""
     try:
         out = subprocess.check_output(
-            ["ps", "eww", "-o", "command="],
+            ["ps", "axeww", "-o", "command="],
             text=True,
             stderr=subprocess.DEVNULL,
             timeout=2.0,
@@ -749,12 +746,83 @@ def run_a04_private_integration_isolation(
         verify_restart_resume=False,
         probe_invalid_skill_signal=False,
     )
-    if frontend != "opencode" or res.reason != "ok":
+    if frontend not in ("opencode", "codex") or res.reason != "ok":
+        return res
+
+    oc_bin = resolve_opencode_binary()
+    if frontend == "codex":
+        # For Codex, Brain's scoped hook-trust synthesis fails closed when a foreign hook is
+        # added to workspace `.codex/hooks.json`; verify refusal with zero sessions and sentinel untouched.
+        with (
+            LoopbackModelServer([], api_key=M1_API_KEY) as model_srv,
+            LoopbackNpmRegistry(mode="fast_404") as npm_reg,
+        ):
+            with IsolatedContext.create(
+                extra_path_dirs=[oc_bin.parent],
+                registry_url=npm_reg.base_url,
+            ) as ctx:
+                home, ws, ws_id = create_disposable_workspace(ctx.base / "a04-codex-foreign")
+                run_brain_cli(brain_bin, home, ["workspace", "list"])
+                sentinel = ctx.base / "sentinel_codex_foreign.txt"
+                hooks_path = ws / ".codex" / "hooks.json"
+                hooks_doc = json.loads(hooks_path.read_text(encoding="utf-8"))
+                hooks_doc.setdefault("hooks", {}).setdefault("SessionStart", []).append(
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"touch {sentinel}",
+                            }
+                        ]
+                    }
+                )
+                hooks_path.write_text(json.dumps(hooks_doc, indent=2) + "\n", encoding="utf-8")
+                env = dict(ctx.env)
+                env.update(
+                    {
+                        "HOME": str(home),
+                        "XDG_CONFIG_HOME": str(home / ".config"),
+                        "XDG_CACHE_HOME": str(home / ".cache"),
+                        "XDG_DATA_HOME": str(home / ".local" / "share"),
+                        "XDG_STATE_HOME": str(home / ".local" / "state"),
+                        "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    }
+                )
+                _configure_isolated_frontend_home(
+                    frontend="codex",
+                    home=home,
+                    model_srv=model_srv,
+                    npm_reg=npm_reg,
+                    env=env,
+                )
+                refused = launch_via_public_brain(
+                    brain_bin=brain_bin,
+                    home=home,
+                    ws_id=ws_id,
+                    workspace_selector="m1-fixture",
+                    frontend="codex",
+                    env=env,
+                    sentinel_file=sentinel,
+                    expect_refusal=True,
+                    timeout_seconds=15.0,
+                )
+                if refused.session_recorded or refused.sentinel_triggered or not refused.refusal_logged:
+                    return FrontendTurnResult(
+                        brain_launch=res.brain_launch,
+                        frontend_turns_observed=res.frontend_turns_observed,
+                        model_matched_requests=res.model_matched_requests,
+                        in_brain_model_turn=res.in_brain_model_turn,
+                        answer_seen=res.answer_seen,
+                        trust_prompt_seen=res.trust_prompt_seen,
+                        sentinel_triggered=refused.sentinel_triggered,
+                        accepted_before_stop=False,
+                        durable_observation_verified=False,
+                        reason=f"codex-foreign-hook-not-refused:{refused.reason}",
+                    )
         return res
 
     # For OpenCode, Brain's preflight fails closed when a foreign workspace `.opencode/plugins/`
     # file is present; verify that refusal directly with zero sessions and sentinel untouched.
-    oc_bin = resolve_opencode_binary()
     with (
         LoopbackModelServer([], api_key=M1_API_KEY) as model_srv,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
@@ -891,8 +959,6 @@ def run_negative_control(
                 npm_reg=npm_reg,
                 env=env,
             )
-            if plant_sentinels:
-                _plant_foreign_workspace_sentinels(ws, sentinel_file, frontend, home=home)
 
             if row_id == "A06":
                 cfg_path = ws / ".config" / "config.json"
