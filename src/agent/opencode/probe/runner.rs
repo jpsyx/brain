@@ -61,10 +61,52 @@ impl ProbeRunner for PreflightProbeRunner<'_> {
             .map_err(|_| ProbeRunError::Start)?;
         let directory = command_probe::create_private_probe_dir("brain-opencode-config-probe")?;
         let result = (|| {
-            if load_plugin {
-                write_bundled_plugin(&directory)?;
-            }
             let mut environment = config_probe_environment(&directory)?;
+            let _registry = if load_plugin {
+                let lifecycle_dir = directory.join("lifecycle");
+                std::fs::create_dir_all(&lifecycle_dir).map_err(|_| ProbeRunError::Start)?;
+                let plugin_file = lifecycle_dir.join("opencode_brain_plugin.js");
+                std::fs::write(
+                    &plugin_file,
+                    include_str!("../../../../scripts/opencode_brain_plugin.js"),
+                )
+                .map_err(|_| ProbeRunError::Start)?;
+                write_bundled_plugin(&directory)?;
+                command_probe::set_env(
+                    &mut environment,
+                    "BRAIN_LIFECYCLE_DIR".to_owned(),
+                    lifecycle_dir.display().to_string(),
+                );
+                command_probe::set_env(
+                    &mut environment,
+                    "OPENCODE_DISABLE_AUTOUPDATE".to_owned(),
+                    "1".to_owned(),
+                );
+                command_probe::set_env(
+                    &mut environment,
+                    "OPENCODE_DISABLE_DEFAULT_PLUGINS".to_owned(),
+                    "1".to_owned(),
+                );
+                if let Some((_, raw_cfg)) = environment
+                    .iter_mut()
+                    .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+                    && let Ok(mut parsed) =
+                        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw_cfg)
+                    && super::super::plugin::merge_explicit_plugin(&mut parsed, &plugin_file).is_ok()
+                    && let Ok(serialized) = serde_json::to_string(&parsed)
+                {
+                    *raw_cfg = serialized;
+                }
+                super::fixture::Loopback404Registry::start().ok().inspect(|registry| {
+                    command_probe::set_env(
+                        &mut environment,
+                        "npm_config_registry".to_owned(),
+                        registry.url(),
+                    );
+                })
+            } else {
+                None
+            };
             for (name, value) in &self.preflight.command().assignments {
                 command_probe::set_env(&mut environment, name.clone(), value.clone());
             }

@@ -32,7 +32,7 @@ fn local_compatibility_script_runs_all_non_provider_probes_in_isolation() {
         "--version",
         "--help",
         "session list --help",
-        "session list --format json",
+        "session list --format json --pure",
         "debug config --help",
         "debug config --pure",
     ] {
@@ -49,5 +49,26 @@ fn local_compatibility_script_runs_all_non_provider_probes_in_isolation() {
             .collect::<std::collections::BTreeSet<_>>(),
         std::iter::once(std::ffi::OsString::from("opencode.log")).collect(),
         "the script must clean its isolated workspace"
+    );
+}
+
+#[test]
+fn local_compatibility_script_fails_when_plugin_initialization_marker_is_missing() {
+    let fake =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check_opencode_compatibility.sh");
+
+    let output = Command::new("/bin/sh")
+        .arg(script)
+        .arg(&fake)
+        .env("FAKE_OPENCODE_SKIP_READY", "1")
+        .output()
+        .expect("run local OpenCode compatibility script");
+
+    assert!(
+        !output.status.success(),
+        "script must fail when plugin initialization marker is missing; stdout:\n{}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }

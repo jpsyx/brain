@@ -31,10 +31,16 @@ case "$*" in
     "debug config --help")
         printf '%s\n' '--pure'
         ;;
-    "debug config --pure"|"debug config")
+    "debug config --pure")
         printf '{}\n'
         ;;
-    "session list --format json")
+    "debug config")
+        if [ -n "${BRAIN_LIFECYCLE_DIR:-}" ] && [ "${FAKE_OPENCODE_SKIP_READY:-0}" != "1" ]; then
+            printf 'opencode\n' > "$BRAIN_LIFECYCLE_DIR/ready"
+        fi
+        printf '{}\n'
+        ;;
+    "session list --format json"|"session list --format json --pure")
         printf '[{"id":"session-1","directory":"%s","unknown":true},{"id":"session-1","directory":"%s"},{"id":"child","directory":"%s","parentID":"session-1"},{"id":"wrong-root","directory":"%s/other"}]\n' "$PWD" "$PWD" "$PWD" "$PWD"
         ;;
     *"--agent brain"*)

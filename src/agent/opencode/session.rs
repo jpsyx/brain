@@ -36,7 +36,7 @@ pub(in crate::agent) fn discover(
 ) -> Result<SessionSnapshot, AgentError> {
     let output = super::probe::read_only_output(
         command,
-        &["session", "list", "--format", "json"],
+        &["session", "list", "--format", "json", "--pure"],
         workspace_root,
         "session discovery",
     )?;
@@ -64,16 +64,30 @@ fn parse(output: &str, workspace_root: &Path) -> Result<SessionSnapshot, AgentEr
         ));
     }
     let workspace_root = normalize(workspace_root);
-    let ids = sessions
-        .into_iter()
-        .filter(|session| {
-            session.parent_id.is_none()
-                && !session.archived
-                && !session.deleted
-                && normalize(&session.directory) == workspace_root
-        })
-        .map(|session| session.id)
-        .collect();
+    let mut seen: std::collections::HashMap<String, (PathBuf, Option<String>, bool, bool)> =
+        std::collections::HashMap::new();
+    let mut ids = HashSet::new();
+    for session in sessions {
+        let dir = normalize(&session.directory);
+        let entry = (dir.clone(), session.parent_id.clone(), session.archived, session.deleted);
+        if let Some(prev) = seen.get(&session.id) {
+            if prev != &entry {
+                return Err(AgentError::Frontend(
+                    "OpenCode session discovery returned conflicting duplicate session IDs"
+                        .to_owned(),
+                ));
+            }
+        } else {
+            seen.insert(session.id.clone(), entry);
+        }
+        if session.parent_id.is_none()
+            && !session.archived
+            && !session.deleted
+            && dir == workspace_root
+        {
+            ids.insert(session.id);
+        }
+    }
     Ok(SessionSnapshot { ids })
 }
 

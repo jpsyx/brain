@@ -25,6 +25,7 @@ impl CompatibilityReport {
     }
 }
 
+mod fixture;
 mod runner;
 
 pub(super) use runner::read_only_output;

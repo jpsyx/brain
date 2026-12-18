@@ -5,6 +5,7 @@ mod config;
 mod instructions;
 #[cfg(test)]
 pub(super) mod instructions;
+pub(crate) mod plugin;
 mod probe;
 #[cfg(not(test))]
 mod session;

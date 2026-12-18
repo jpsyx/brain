@@ -48,6 +48,7 @@ const BRAIN_ENVIRONMENT = [
   "BRAIN_RESPONSE_ID",
   "BRAIN_RECEIVER_JOB_TOKEN",
   "BRAIN_RECEIVER_OBSERVATION_PATH",
+  "BRAIN_LIFECYCLE_DIR",
 ];
 
 const MAX_CORRELATION_ENTRIES = 32;
@@ -82,6 +83,10 @@ const runHook = async (hook, payload) => {
 };
 
 const hookPath = (name) => {
+  const bundle = process.env.BRAIN_LIFECYCLE_DIR;
+  if (bundle !== undefined) {
+    return path.isAbsolute(bundle) ? path.join(bundle, name) : undefined;
+  }
   const root = process.env.BRAIN_ROOT;
   if (!root) return undefined;
   return `${root}/.brain/hooks/${name}`;
@@ -201,6 +206,19 @@ const handleIdle = async (client, directory, sessionID) => {
 };
 
 export const BrainPlugin = async ({ client, directory }) => {
+  const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
+  if (lifecycleDir && path.isAbsolute(lifecycleDir)) {
+    try {
+      fs.writeFileSync(path.join(lifecycleDir, "ready"), "opencode\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        hookLog("opencode", "ready-marker-error");
+      }
+    }
+  }
   const rootSessions = new Map();
   const userMessages = new Map();
   const currentUserMessages = new Map();
