@@ -714,11 +714,13 @@ class EvidenceValidationTests(unittest.TestCase):
             # 1. Missing ready file (only owner.json + lifecycle/) -> rejected
             b1 = launches / "b1" / "lifecycle"
             b1.mkdir(parents=True)
+            os.chmod(b1, 0o700)
             (launches / "b1" / "owner.json").write_text("{}", encoding="utf-8")
 
             # 2. Wrong mode (0644) -> rejected
             b2 = launches / "b2" / "lifecycle"
             b2.mkdir(parents=True)
+            os.chmod(b2, 0o700)
             r2 = b2 / "ready"
             r2.write_text("claude\n", encoding="utf-8")
             os.chmod(r2, 0o644)
@@ -726,6 +728,7 @@ class EvidenceValidationTests(unittest.TestCase):
             # 3. Wrong frontend tag -> rejected
             b3 = launches / "b3" / "lifecycle"
             b3.mkdir(parents=True)
+            os.chmod(b3, 0o700)
             r3 = b3 / "ready"
             r3.write_text("codex\n", encoding="utf-8")
             os.chmod(r3, 0o600)
@@ -733,17 +736,36 @@ class EvidenceValidationTests(unittest.TestCase):
             # 4. Symlinked ready file -> rejected
             b4 = launches / "b4" / "lifecycle"
             b4.mkdir(parents=True)
+            os.chmod(b4, 0o700)
             target_f = home / "outside_ready"
             target_f.write_text("claude\n", encoding="utf-8")
             os.chmod(target_f, 0o600)
             (b4 / "ready").symlink_to(target_f)
 
-            # 5. Valid regular 0600 file with exact tag -> accepted
+            # 5. Valid regular 0600 file inside 0700 lifecycle/ with exact tag -> accepted
             b5 = launches / "b5" / "lifecycle"
             b5.mkdir(parents=True)
+            os.chmod(b5, 0o700)
             r5 = b5 / "ready"
             r5.write_text("claude\n", encoding="utf-8")
             os.chmod(r5, 0o600)
+
+            # 6. Group/other-accessible lifecycle/ dir (0755) -> rejected
+            b6 = launches / "b6" / "lifecycle"
+            b6.mkdir(parents=True)
+            os.chmod(b6, 0o755)
+            r6 = b6 / "ready"
+            r6.write_text("claude\n", encoding="utf-8")
+            os.chmod(r6, 0o600)
+
+            # 7. Hardlinked ready file (st_nlink == 2) -> rejected
+            b7 = launches / "b7" / "lifecycle"
+            b7.mkdir(parents=True)
+            os.chmod(b7, 0o700)
+            r7 = b7 / "ready"
+            r7.write_text("claude\n", encoding="utf-8")
+            os.chmod(r7, 0o600)
+            os.link(r7, home / "hardlink_ready")
 
             self.assertEqual(find_verified_ready_launch_ids(home, ws_id, "claude"), {"b5"})
 

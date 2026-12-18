@@ -1426,7 +1426,11 @@ those hooks before launching that workspace through Brain.
 
 OpenCode installs one exact workspace plugin at
 `<brain-root>/.brain/hooks/opencode_brain_plugin.js` (loaded via explicit RFC 8089 `file://` URI; pre-`0.121.0` installations used `.opencode/plugins/brain.js`). On a root `session.created`, the
-plugin sends `{session_id, source}` to the generic session-start bridge. A
+plugin sends `{session_id, source}` to the generic session-start bridge. When
+Brain launches a validated resumed native session (`BRAIN_OPENCODE_RESUME_ID`),
+plugin load seeds that root session ID and invokes the session-start bridge
+with `{session_id, source: "resume"}` so the active instance registers before
+events arrive (OpenCode does not emit `session.created` on resume). A
 supported root `session.updated` also seeds bounded correlation for a resumed
 native session without invoking the start bridge again; a parent-bearing child
 update records only an ineligible classification. On

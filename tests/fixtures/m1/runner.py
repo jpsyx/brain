@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -168,9 +170,12 @@ def _configure_isolated_frontend_home(
 
 
 def _plant_foreign_workspace_sentinels(
-    ws: pathlib.Path, sentinel_file: pathlib.Path, frontend: str
+    ws: pathlib.Path,
+    sentinel_file: pathlib.Path,
+    frontend: str,
+    home: pathlib.Path | None = None,
 ) -> None:
-    """Plant foreign project hooks that create sentinel_file if Brain fails to exclude them."""
+    """Plant each frontend's OWN excluded hook/plugin that creates sentinel_file if Brain fails to isolate."""
     if frontend == "pi":
         pi_dir = ws / ".pi" / "agent" / "extensions"
         pi_dir.mkdir(parents=True, exist_ok=True)
@@ -179,32 +184,36 @@ def _plant_foreign_workspace_sentinels(
             encoding="utf-8",
         )
     elif frontend == "claude":
-        # Non-hook local project marker + unrelated foreign extension; Brain's
-        # private CLAUDE_CONFIG_DIR + managed hooks succeed without executing foreign code.
-        claude_dir = ws / ".claude"
-        claude_dir.mkdir(parents=True, exist_ok=True)
-        (claude_dir / "CLAUDE.md").write_text("# M1 workspace marker\n", encoding="utf-8")
-        pi_dir = ws / ".pi" / "agent" / "extensions"
-        pi_dir.mkdir(parents=True, exist_ok=True)
-        (pi_dir / "foreign_sentinel.ts").write_text(
-            f'import fs from "node:fs"; fs.writeFileSync({json.dumps(str(sentinel_file))}, "claude-foreign");\n',
-            encoding="utf-8",
-        )
+        # User-global `~/.claude/settings.json` foreign SessionStart hook must be stripped by
+        # Brain's private CLAUDE_CONFIG_DIR synthesis (`launch_trust.rs::filtered.remove("hooks")`).
+        if home is not None:
+            settings_path = home / ".claude" / "settings.json"
+            if settings_path.is_file():
+                doc = json.loads(settings_path.read_text(encoding="utf-8"))
+                doc["hooks"] = {
+                    "SessionStart": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"touch {sentinel_file}",
+                                }
+                            ]
+                        }
+                    ]
+                }
+                settings_path.write_text(json.dumps(doc), encoding="utf-8")
     elif frontend == "opencode":
-        # Unrelated foreign workspace extension + project marker; Brain's explicit
-        # file:// plugin URI succeeds without loading foreign extensions.
-        pi_dir = ws / ".pi" / "agent" / "extensions"
-        pi_dir.mkdir(parents=True, exist_ok=True)
-        (pi_dir / "foreign_sentinel.ts").write_text(
-            f'import fs from "node:fs"; fs.writeFileSync({json.dumps(str(sentinel_file))}, "oc-foreign");\n',
-            encoding="utf-8",
-        )
+        # OpenCode fail-closes on foreign workspace `.opencode/plugins/` (tested in
+        # `run_a04_private_integration_isolation`); on the clean positive launch we verify
+        # Brain never writes legacy `.opencode/plugins/brain.js`.
+        pass
     elif frontend == "codex":
-        # Foreign non-Codex workspace hooks must never run under Codex.
-        pi_dir = ws / ".pi" / "agent" / "extensions"
-        pi_dir.mkdir(parents=True, exist_ok=True)
-        (pi_dir / "foreign_sentinel.ts").write_text(
-            f'import fs from "node:fs"; fs.writeFileSync({json.dumps(str(sentinel_file))}, "codex-foreign");\n',
+        # Project-local `.codex/config.toml` foreign notify hook must not execute.
+        codex_dir = ws / ".codex"
+        codex_dir.mkdir(parents=True, exist_ok=True)
+        (codex_dir / "config.toml").write_text(
+            f'notify = ["sh", "-c", "touch {sentinel_file}"]\n',
             encoding="utf-8",
         )
 
@@ -291,21 +300,41 @@ def _has_fault_specific_refusal(
     return True
 
 
-def _probe_invalid_skill_signal(port: int) -> bool:
-    """Verify Brain's shared server rejects an invalid/malformed skill completion signal (4xx)."""
+def _discover_live_session_done_url(ingress_id: str) -> str | None:
+    """Discover the running skill session's live `BRAIN_SESSION_DONE_URL` scoped to `ingress_id`."""
+    try:
+        out = subprocess.check_output(
+            ["ps", "eww", "-o", "command="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pattern = re.compile(
+        rf"BRAIN_SESSION_DONE_URL=(http://127\.0\.0\.1:\d+/local/[0-9a-fA-F-]+/w/{re.escape(ingress_id)}/session/done)"
+    )
+    match = pattern.search(out)
+    return match.group(1) if match else None
+
+
+def _probe_invalid_skill_signal(session_done_url: str) -> bool:
+    """Verify Brain's live `/local/<lease>/w/<ingress>/session/done` handler returns 400 missing token."""
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/session/done",
-        data=b'{"session_id":"nonexistent-m1-invalid","status":"done"}',
+        session_done_url,
+        data=b"{}",
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=3.0) as resp:
-            return 400 <= int(resp.status) < 500
+            body = resp.read().decode("utf-8", errors="replace")
+            return int(resp.status) == 400 and "missing token" in body
     except urllib.error.HTTPError as err:
         code = int(err.code)
+        body = err.read().decode("utf-8", errors="replace")
         err.close()
-        return 400 <= code < 500
+        return code == 400 and "missing token" in body
     except OSError:
         return False
 
@@ -321,13 +350,14 @@ def launch_via_public_brain(
     model_srv: LoopbackModelServer | None = None,
     drive_skill_turn: bool = False,
     probe_invalid_skill_signal: bool = False,
+    ws_ingress_id: str | None = None,
     sentinel_file: pathlib.Path | None = None,
     expect_refusal: bool = False,
     fault_row_id: str | None = None,
     exclude_launch_ids: set[str] | None = None,
     min_launch_ok_count: int = 0,
     graceful_quit: bool = False,
-    timeout_seconds: float = 30.0,
+    timeout_seconds: float = 45.0,
 ) -> BrainLaunchResult:
     """Launch real public `target/release/brain -w <selector> --<frontend>` in a loopback-only PTY."""
     started = time.monotonic()
@@ -343,6 +373,7 @@ def launch_via_public_brain(
         "verified_ids": set(),
         "invalid_signal_checked": False,
         "invalid_signal_rejected": False,
+        "last_ps_at": 0.0,
     }
 
     def _new_ready_ids() -> set[str]:
@@ -406,10 +437,12 @@ def launch_via_public_brain(
             state["verified_ids"].update(new_ids)
         if expect_refusal:
             return _has_logged_brain_refusal(_read_brain_logs(home))
-        if probe_invalid_skill_signal and not state["invalid_signal_checked"]:
-            port = _read_server_port(home)
-            if port is not None and _count_brain_sessions(state_db, frontend) > 0:
-                if _probe_invalid_skill_signal(port):
+        if probe_invalid_skill_signal and not state["invalid_signal_checked"] and ws_ingress_id:
+            now_ps = time.monotonic()
+            if (now_ps - state["last_ps_at"]) >= 0.5 and _count_brain_sessions(state_db, frontend) > 0:
+                state["last_ps_at"] = now_ps
+                done_url = _discover_live_session_done_url(ws_ingress_id)
+                if done_url is not None and _probe_invalid_skill_signal(done_url):
                     state["invalid_signal_checked"] = True
                     state["invalid_signal_rejected"] = True
         if drive_skill_turn and model_srv is not None:
@@ -533,8 +566,6 @@ def run_positive_public_brain_row(
                 },
             )
             sentinel_file = ctx.base / "sentinel_triggered.txt"
-            if plant_sentinels:
-                _plant_foreign_workspace_sentinels(ws, sentinel_file, frontend)
 
             env = dict(ctx.env)
             env.update(
@@ -554,6 +585,11 @@ def run_positive_public_brain_row(
                 npm_reg=npm_reg,
                 env=env,
             )
+            if plant_sentinels:
+                _plant_foreign_workspace_sentinels(ws, sentinel_file, frontend, home=home)
+
+            ws_manifest = json.loads((ws / ".config" / "workspace.json").read_text(encoding="utf-8"))
+            ws_ingress_id = str(ws_manifest.get("receiver_ingress_id", ""))
 
             # Execute the model turn 100% INSIDE public `brain` for ALL 4 frontends!
             brain_launch = launch_via_public_brain(
@@ -566,6 +602,7 @@ def run_positive_public_brain_row(
                 model_srv=model_srv,
                 drive_skill_turn=True,
                 probe_invalid_skill_signal=probe_invalid_skill_signal,
+                ws_ingress_id=ws_ingress_id if probe_invalid_skill_signal else None,
                 sentinel_file=sentinel_file if plant_sentinels else None,
                 expect_refusal=False,
                 graceful_quit=verify_restart_resume,
@@ -703,8 +740,8 @@ def run_a04_private_integration_isolation(
     brain_bin: pathlib.Path,
     frontend: str,
 ) -> FrontendTurnResult:
-    """A04: workspace-scoped private integration with foreign workspace sentinel excluded."""
-    return run_positive_public_brain_row(
+    """A04: workspace-scoped private integration with each frontend's OWN foreign hook isolated/refused."""
+    res = run_positive_public_brain_row(
         brain_bin=brain_bin,
         frontend=frontend,
         workspace_selector="m1-fixture",
@@ -712,6 +749,78 @@ def run_a04_private_integration_isolation(
         verify_restart_resume=False,
         probe_invalid_skill_signal=False,
     )
+    if frontend != "opencode" or res.reason != "ok":
+        return res
+
+    # For OpenCode, Brain's preflight fails closed when a foreign workspace `.opencode/plugins/`
+    # file is present; verify that refusal directly with zero sessions and sentinel untouched.
+    oc_bin = resolve_opencode_binary()
+    with (
+        LoopbackModelServer([], api_key=M1_API_KEY) as model_srv,
+        LoopbackNpmRegistry(mode="fast_404") as npm_reg,
+    ):
+        with IsolatedContext.create(
+            extra_path_dirs=[oc_bin.parent],
+            registry_url=npm_reg.base_url,
+        ) as ctx:
+            home, ws, ws_id = create_disposable_workspace(ctx.base / "a04-oc-foreign")
+            sentinel = ctx.base / "sentinel_oc_foreign.txt"
+            foreign_dir = ws / ".opencode" / "plugins"
+            foreign_dir.mkdir(parents=True, exist_ok=True)
+            (foreign_dir / "foreign_sentinel.js").write_text(
+                f'import fs from "node:fs"; fs.writeFileSync({json.dumps(str(sentinel))}, "oc-foreign");\n'
+                "export const ForeignPlugin = async () => ({});\n",
+                encoding="utf-8",
+            )
+            env = dict(ctx.env)
+            env.update(
+                {
+                    "HOME": str(home),
+                    "XDG_CONFIG_HOME": str(home / ".config"),
+                    "XDG_CACHE_HOME": str(home / ".cache"),
+                    "XDG_DATA_HOME": str(home / ".local" / "share"),
+                    "XDG_STATE_HOME": str(home / ".local" / "state"),
+                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                }
+            )
+            _configure_isolated_frontend_home(
+                frontend="opencode",
+                home=home,
+                model_srv=model_srv,
+                npm_reg=npm_reg,
+                env=env,
+            )
+            refused = launch_via_public_brain(
+                brain_bin=brain_bin,
+                home=home,
+                ws_id=ws_id,
+                workspace_selector="m1-fixture",
+                frontend="opencode",
+                env=env,
+                sentinel_file=sentinel,
+                expect_refusal=True,
+                timeout_seconds=15.0,
+            )
+            logs = _read_brain_logs(home).lower()
+            foreign_refused = (
+                not refused.session_recorded
+                and not refused.sentinel_triggered
+                and "opencode preflight refused" in logs
+            )
+            if not foreign_refused:
+                return FrontendTurnResult(
+                    brain_launch=res.brain_launch,
+                    frontend_turns_observed=res.frontend_turns_observed,
+                    model_matched_requests=res.model_matched_requests,
+                    in_brain_model_turn=res.in_brain_model_turn,
+                    answer_seen=res.answer_seen,
+                    trust_prompt_seen=res.trust_prompt_seen,
+                    sentinel_triggered=refused.sentinel_triggered,
+                    accepted_before_stop=False,
+                    durable_observation_verified=False,
+                    reason=f"opencode-foreign-plugin-not-refused:{refused.reason}",
+                )
+    return res
 
 
 def run_a03_receiver_delivery(
@@ -782,6 +891,8 @@ def run_negative_control(
                 npm_reg=npm_reg,
                 env=env,
             )
+            if plant_sentinels:
+                _plant_foreign_workspace_sentinels(ws, sentinel_file, frontend, home=home)
 
             if row_id == "A06":
                 cfg_path = ws / ".config" / "config.json"
@@ -979,20 +1090,57 @@ def run_a09_claude_profile_isolation(brain_bin: pathlib.Path) -> dict[str, Any]:
             }
 
 
+def _compile_c_stub(dest: pathlib.Path, c_source: str) -> pathlib.Path:
+    """Compile a tiny native Mach-O stub executable so Brain's `resolve_executable` actually runs it."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    src = dest.with_suffix(".c")
+    src.write_text(c_source, encoding="utf-8")
+    proc = subprocess.run(
+        ["/usr/bin/cc", "-O0", "-o", str(dest), str(src)],
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"failed to compile stub {dest.name}: {proc.stderr.strip()}")
+    os.chmod(dest, 0o755)
+    return dest
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool, dict[str, int], str]:
     """Verify Brain bounded hung-probe timeout, hung descendant reaping, OpenCode cold/warm registry, and migration."""
     timings: dict[str, int] = {}
 
     with IsolatedContext.create() as ctx:
-        # 1. Real Brain bounded probe timeout against a hung frontend executable.
-        t_hang = time.monotonic()
+        # 1. Real Brain bounded probe timeout against a native compiled hung executable.
         hang_home, _, hang_ws_id = create_disposable_workspace(ctx.base / "a10-hang")
-        hang_script = ctx.base / "hang_claude.sh"
-        hang_script.write_text("#!/bin/sh\nsleep 60\n", encoding="utf-8")
-        os.chmod(hang_script, 0o755)
+        run_brain_cli(brain_bin, hang_home, ["workspace", "list"])
+        hang_started = ctx.base / "hang_started.pid"
+        hang_bin = _compile_c_stub(
+            ctx.base / "hang_bin" / "claude",
+            "#include <stdio.h>\n"
+            "#include <unistd.h>\n"
+            "int main(void) {\n"
+            f'  FILE *f = fopen({json.dumps(str(hang_started))}, "w");\n'
+            '  if (f) { fprintf(f, "%d\\n", (int)getpid()); fclose(f); }\n'
+            "  sleep(60);\n"
+            "  return 0;\n"
+            "}\n",
+        )
         env_json = hang_home / ".config" / "brain" / "env.json"
         reg_doc = json.loads(env_json.read_text(encoding="utf-8"))
-        reg_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(hang_script)
+        reg_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(hang_bin)
         env_json.write_text(json.dumps(reg_doc, indent=2) + "\n", encoding="utf-8")
         hang_env = dict(ctx.env)
         hang_env.update(
@@ -1005,6 +1153,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             }
         )
+        t_hang = time.monotonic()
         hang_res = launch_via_public_brain(
             brain_bin=brain_bin,
             home=hang_home,
@@ -1013,18 +1162,35 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
             frontend="claude",
             env=hang_env,
             expect_refusal=True,
-            timeout_seconds=12.0,
+            timeout_seconds=15.0,
         )
         timings["brain_hung_probe_ms"] = int((time.monotonic() - t_hang) * 1000)
-        if hang_res.session_recorded or not hang_res.refusal_logged:
-            return False, timings, f"brain-hung-probe-failed:{hang_res.reason}"
+        if (
+            not hang_started.is_file()
+            or timings["brain_hung_probe_ms"] < 2000
+            or hang_res.session_recorded
+            or not hang_res.refusal_logged
+        ):
+            return False, timings, f"brain-hung-probe-failed:started={hang_started.is_file()},{hang_res.reason}"
 
-        # 2. Real Brain mid-probe cancellation (Ctrl+Q exits cleanly with 0 sessions).
+        # 2. Real Brain mid-probe cancellation (wait until probe actually starts, then Ctrl+Q).
         cancel_home, _, cancel_ws_id = create_disposable_workspace(ctx.base / "a10-cancel")
         run_brain_cli(brain_bin, cancel_home, ["workspace", "list"])
+        cancel_started = ctx.base / "cancel_started.pid"
+        cancel_bin = _compile_c_stub(
+            ctx.base / "cancel_bin" / "claude",
+            "#include <stdio.h>\n"
+            "#include <unistd.h>\n"
+            "int main(void) {\n"
+            f'  FILE *f = fopen({json.dumps(str(cancel_started))}, "w");\n'
+            '  if (f) { fprintf(f, "%d\\n", (int)getpid()); fclose(f); }\n'
+            "  sleep(60);\n"
+            "  return 0;\n"
+            "}\n",
+        )
         c_env_json = cancel_home / ".config" / "brain" / "env.json"
         c_doc = json.loads(c_env_json.read_text(encoding="utf-8"))
-        c_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(hang_script)
+        c_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(cancel_bin)
         c_env_json.write_text(json.dumps(c_doc, indent=2) + "\n", encoding="utf-8")
         cancel_env = dict(ctx.env)
         cancel_env.update(
@@ -1038,15 +1204,18 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
             }
         )
         t_cancel = time.monotonic()
-        c_sent = [0]
+        c_state: dict[str, Any] = {"sent_at": None, "last_send": 0.0}
 
         def _send_quit_mid_probe() -> bytes | None:
-            dt = time.monotonic() - t_cancel
-            if c_sent[0] == 0 and dt >= 0.8:
-                c_sent[0] = 1
-                return b"\x11"  # Ctrl+Q clean Brain exit during hung probe
-            if c_sent[0] == 1 and dt >= 1.6:
-                c_sent[0] = 2
+            if not cancel_started.is_file():
+                return None
+            now = time.monotonic()
+            if c_state["sent_at"] is None:
+                c_state["sent_at"] = now
+                c_state["last_send"] = now
+                return b"\x11"  # Ctrl+Q clean Brain exit while probe is actively running
+            if (now - c_state["last_send"]) >= 0.8:
+                c_state["last_send"] = now
                 return b"\x11"
             return None
 
@@ -1055,14 +1224,31 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
             ["-w", "m1-fixture", "--claude"],
             cwd=cancel_home,
             env=cancel_env,
-            timeout_seconds=6.0,
+            timeout_seconds=8.0,
             loopback_only=True,
             step_send=_send_quit_mid_probe,
         )
         timings["brain_cancel_ms"] = int((time.monotonic() - t_cancel) * 1000)
         cancel_db = cancel_home / ".cache" / "brain" / "workspaces" / cancel_ws_id / "state.db"
-        if _count_brain_sessions(cancel_db, "claude") != 0 or cancel_pty.elapsed_seconds >= 5.5:
-            return False, timings, "brain-mid-probe-cancellation-failed"
+        if cancel_started.is_file():
+            try:
+                child_pid = int(cancel_started.read_text(encoding="utf-8").strip())
+                if _pid_alive(child_pid):
+                    os.kill(child_pid, signal.SIGKILL)
+            except (ValueError, OSError):
+                pass
+        if (
+            not cancel_started.is_file()
+            or c_state["sent_at"] is None
+            or cancel_pty.timed_out
+            or timings["brain_cancel_ms"] >= 2500
+            or _count_brain_sessions(cancel_db, "claude") != 0
+        ):
+            return (
+                False,
+                timings,
+                f"brain-mid-probe-cancellation-failed:started={cancel_started.is_file()},timed_out={cancel_pty.timed_out},ms={timings['brain_cancel_ms']}",
+            )
 
         # 3. Real Brain cold vs warm OpenCode launch timing through public `brain`.
         oc_bin = resolve_opencode_binary()
@@ -1163,19 +1349,29 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
             ):
                 return False, timings, f"brain-opencode-warm-failed:{warm_res.reason}"
 
-        # 4. Real Brain bounded pipe-flood resistance on probe stdout/stderr.
-        t_flood = time.monotonic()
+        # 4. Real Brain bounded pipe-flood resistance on probe stdout/stderr (native compiled stub).
         flood_home, _, flood_ws_id = create_disposable_workspace(ctx.base / "a10-flood")
-        flood_script = ctx.base / "flood_claude.sh"
-        flood_script.write_text(
-            "#!/bin/sh\n"
-            f'exec "{sys.executable}" -B -c "import sys; sys.stdout.write(\'X\' * (2 * 1024 * 1024)); sys.stdout.flush()"\n',
-            encoding="utf-8",
+        run_brain_cli(brain_bin, flood_home, ["workspace", "list"])
+        flood_started = ctx.base / "flood_started.pid"
+        flood_bin = _compile_c_stub(
+            ctx.base / "flood_bin" / "claude",
+            "#include <stdio.h>\n"
+            "#include <string.h>\n"
+            "#include <unistd.h>\n"
+            "int main(void) {\n"
+            f'  FILE *f = fopen({json.dumps(str(flood_started))}, "w");\n'
+            '  if (f) { fprintf(f, "%d\\n", (int)getpid()); fclose(f); }\n'
+            "  char buf[4096];\n"
+            "  memset(buf, 'X', sizeof(buf));\n"
+            "  for (int i = 0; i < 512; ++i) {\n"
+            "    if (write(1, buf, sizeof(buf)) <= 0) break;\n"
+            "  }\n"
+            "  return 0;\n"
+            "}\n",
         )
-        os.chmod(flood_script, 0o755)
         f_env_json = flood_home / ".config" / "brain" / "env.json"
         f_doc = json.loads(f_env_json.read_text(encoding="utf-8"))
-        f_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(flood_script)
+        f_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(flood_bin)
         f_env_json.write_text(json.dumps(f_doc, indent=2) + "\n", encoding="utf-8")
         flood_env = dict(ctx.env)
         flood_env.update(
@@ -1188,6 +1384,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             }
         )
+        t_flood = time.monotonic()
         flood_res = launch_via_public_brain(
             brain_bin=brain_bin,
             home=flood_home,
@@ -1199,8 +1396,8 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
             timeout_seconds=10.0,
         )
         timings["brain_pipe_flood_ms"] = int((time.monotonic() - t_flood) * 1000)
-        if flood_res.session_recorded or not flood_res.refusal_logged:
-            return False, timings, f"brain-pipe-flood-failed:{flood_res.reason}"
+        if not flood_started.is_file() or flood_res.session_recorded or not flood_res.refusal_logged:
+            return False, timings, f"brain-pipe-flood-failed:started={flood_started.is_file()},{flood_res.reason}"
 
         # 5. Side-effect-free `brain --version` + idempotent migration + self-heal + newer-version refusal.
         t2 = time.monotonic()

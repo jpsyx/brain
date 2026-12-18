@@ -96,6 +96,8 @@ def find_verified_ready_launch_ids(
             continue
         if not stat.S_ISDIR(dir_stat.st_mode):
             continue
+        if (stat.S_IMODE(dir_stat.st_mode) & 0o077) != 0:
+            continue
         if not stat.S_ISREG(file_stat.st_mode):
             continue
         if file_stat.st_nlink != 1:
@@ -197,12 +199,6 @@ def _inspect_durable_receiver_state(
                     "SELECT COUNT(*) FROM receiver_session_registrations"
                 ).fetchone()
                 regs = int(row_r[0]) if row_r else 0
-            if regs == 0 and "receiver_conversations" in tables:
-                row_c = conn.execute(
-                    "SELECT COUNT(*) FROM receiver_conversations "
-                    "WHERE agent_session_id IS NOT NULL"
-                ).fetchone()
-                regs = int(row_c[0]) if row_c else 0
             return ack_finals, done_jobs, total_jobs, regs
         finally:
             conn.close()
