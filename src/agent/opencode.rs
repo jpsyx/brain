@@ -203,9 +203,18 @@ impl AgentFrontend for OpenCodeFrontend {
         if let Some(config) = &self.inherited_config {
             environment.push(("OPENCODE_CONFIG_CONTENT".to_owned(), config.clone()));
         }
+        let budget = request
+            .preparation_budget()
+            .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
+        let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         if request.instructions().is_some() {
-            let prior =
-                instructions::resolve(&self.command, request.workspace().root(), &environment)?;
+            let prior = instructions::resolve_with(
+                &self.command,
+                request.workspace().root(),
+                &environment,
+                budget,
+                &cancel,
+            )?;
             config::set_effective_prompt(&mut inherited, prior)?;
         }
         let instruction_text = request.instruction_text();

@@ -248,28 +248,35 @@ impl AgentFrontend for ClaudeFrontend {
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {
         let mut environment = launch_environment(request, self.kind());
+        let budget = request
+            .preparation_budget()
+            .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
+        let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         if let Some(bundle_root) = request.launch_bundle_root() {
-            let budget = request
-                .preparation_budget()
-                .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
-            let cancel = request.preparation_cancel().cloned().unwrap_or_default();
+            let bypass_permissions =
+                request.access_policy().mode() == crate::access::AccessMode::Unrestricted;
             launch_trust::apply_private_trust(
-                &self.command,
-                bundle_root,
-                request.workspace().root(),
-                request.workspace().paths().home(),
+                &launch_trust::PrivateTrustRequest {
+                    command: &self.command,
+                    bundle_root,
+                    workspace_root: request.workspace().root(),
+                    home: request.workspace().paths().home(),
+                    bypass_permissions,
+                    budget,
+                    cancel: &cancel,
+                },
                 &mut environment,
-                budget,
-                &cancel,
             )?;
         }
         let instruction_text = request.instruction_text();
         let prepared = if request.instructions().is_some() {
-            Some(instructions::prepare(
+            Some(instructions::prepare_with(
                 &self.command,
                 request.workspace().root(),
                 &environment,
                 instruction_text.as_deref().expect("prepared instructions"),
+                budget,
+                &cancel,
             )?)
         } else {
             None

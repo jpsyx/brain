@@ -2,8 +2,8 @@
 
 use crate::agent::{
     AgentError, AgentKind,
-    command_probe::{ProbeStage, ShellProbeRunner, set_env},
-    preflight::{Admission, prepare_context_probe},
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner, set_env},
+    preflight::{Admission, prepare_context_probe_with},
 };
 use serde_json::Value;
 use std::path::Path;
@@ -35,13 +35,30 @@ pub(super) fn validate_prefix(command: &str) -> Result<(), AgentError> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::agent) fn resolve(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
 ) -> Result<Option<String>, AgentError> {
+    resolve_with(
+        command,
+        cwd,
+        environment,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn resolve_with(
+    command: &str,
+    cwd: &Path,
+    environment: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<Option<String>, AgentError> {
     let started = std::time::Instant::now();
-    let result = resolve_inner(command, cwd, environment);
+    let result = resolve_inner(command, cwd, environment, budget, cancel);
     match &result {
         Ok(_) => crate::logging::log(format!(
             "opencode instructions resolved elapsed_ms={}",
@@ -59,6 +76,8 @@ fn resolve_inner(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<Option<String>, AgentError> {
     validate_prefix(command)?;
     let arguments = ["debug", "config", "--pure"];
@@ -68,8 +87,16 @@ fn resolve_inner(
     if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
         return Err(error());
     }
-    let mut probe = prepare_context_probe(AgentKind::OpenCode, command, cwd, environment, true)
-        .map_err(|_| error())?;
+    let mut probe = prepare_context_probe_with(
+        AgentKind::OpenCode,
+        command,
+        cwd,
+        environment,
+        true,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|_| error())?;
     if probe.admission == Admission::Isolate {
         set_env(
             &mut probe.environment,

@@ -20,18 +20,31 @@ use crate::agent::{
     registry::HookLayout,
 };
 
+/// Inputs for materializing a private per-launch Claude trust profile.
+pub(super) struct PrivateTrustRequest<'a> {
+    pub(super) command: &'a str,
+    pub(super) bundle_root: &'a Path,
+    pub(super) workspace_root: &'a Path,
+    pub(super) home: &'a Path,
+    pub(super) bypass_permissions: bool,
+    pub(super) budget: Budget,
+    pub(super) cancel: &'a CancelToken,
+}
+
 /// Materialize an isolated `CLAUDE_CONFIG_DIR` inside `bundle_root/claude`,
 /// mirror bypass-prompt acknowledgement only when already selected and allowed,
 /// verify native/prepared `auth status --json` parity, and bind the child env.
 pub(super) fn apply_private_trust(
-    command: &str,
-    bundle_root: &Path,
-    workspace_root: &Path,
-    home: &Path,
+    params: &PrivateTrustRequest<'_>,
     environment: &mut Vec<(String, String)>,
-    budget: Budget,
-    cancel: &CancelToken,
 ) -> Result<(), AgentError> {
+    let command = params.command;
+    let bundle_root = params.bundle_root;
+    let workspace_root = params.workspace_root;
+    let home = params.home;
+    let bypass_permissions = params.bypass_permissions;
+    let budget = params.budget;
+    let cancel = params.cancel;
     ensure_budget_and_cancel(budget, cancel)?;
     let parsed = parse_launch(AgentKind::Claude, command)?;
     let path_env = env_lookup(environment, "PATH").map(str::to_owned);
@@ -87,8 +100,13 @@ pub(super) fn apply_private_trust(
         None,
         HookLayout::Private,
     )?;
-    if resolved_settings.skip_dangerous_prompt {
-        mirror_skip_dangerous_prompt(&prepared.profile_json_path, budget, cancel)?;
+    if resolved_settings.skip_dangerous_prompt || bypass_permissions {
+        mirror_skip_dangerous_prompt(
+            &prepared.config_dir.join("settings.json"),
+            user_settings.as_ref(),
+            budget,
+            cancel,
+        )?;
     }
 
     let mut prepared_probe_env = probe_env.clone();
@@ -129,49 +147,48 @@ fn bind_private_env(
 }
 
 fn mirror_skip_dangerous_prompt(
-    profile_json_path: &Path,
+    settings_json_path: &Path,
+    user_settings: Option<&Value>,
     budget: Budget,
     cancel: &CancelToken,
 ) -> Result<(), AgentError> {
-    let bytes = crate::agent::preflight::read_regular_file_bounded(
-        profile_json_path,
-        budget,
-        cancel,
-    )
-    .map_err(|error| AgentError::Frontend(format!("read private Claude profile: {error}")))?
-    .ok_or_else(|| {
-        AgentError::Frontend("read private Claude profile: file missing".to_owned())
-    })?;
-    let mut doc: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        AgentError::Frontend(format!("parse private Claude profile: {error}"))
-    })?;
+    ensure_budget_and_cancel(budget, cancel)?;
+    let mut doc = match user_settings {
+        Some(Value::Object(map)) => {
+            let mut filtered = map.clone();
+            filtered.remove("hooks");
+            Value::Object(filtered)
+        }
+        _ => Value::Object(serde_json::Map::new()),
+    };
     let obj = doc.as_object_mut().ok_or_else(|| {
-        AgentError::Frontend("private Claude profile is not a JSON object".to_owned())
+        AgentError::Frontend("private Claude settings is not a JSON object".to_owned())
     })?;
     obj.insert(
         "skipDangerousModePermissionPrompt".to_owned(),
         Value::Bool(true),
     );
     let rendered = serde_json::to_vec_pretty(&doc).map_err(|error| {
-        AgentError::Frontend(format!("serialize private Claude profile: {error}"))
+        AgentError::Frontend(format!("serialize private Claude settings: {error}"))
     })?;
     let mut file = OpenOptions::new()
         .write(true)
+        .create(true)
         .truncate(true)
         .mode(0o600)
         .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-        .open(profile_json_path)
+        .open(settings_json_path)
         .map_err(|error| {
-            AgentError::Frontend(format!("update private Claude profile: {error}"))
+            AgentError::Frontend(format!("update private Claude settings: {error}"))
         })?;
     file.write_all(&rendered)
         .and_then(|()| file.sync_all())
         .map_err(|error| {
-            AgentError::Frontend(format!("write private Claude profile: {error}"))
+            AgentError::Frontend(format!("write private Claude settings: {error}"))
         })?;
-    fs::set_permissions(profile_json_path, fs::Permissions::from_mode(0o600)).map_err(|error| {
-        AgentError::Frontend(format!("chmod private Claude profile: {error}"))
-    })?;
+    fs::set_permissions(settings_json_path, fs::Permissions::from_mode(0o600)).map_err(
+        |error| AgentError::Frontend(format!("chmod private Claude settings: {error}")),
+    )?;
     Ok(())
 }
 

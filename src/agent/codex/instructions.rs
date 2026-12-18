@@ -2,8 +2,8 @@
 
 use crate::agent::{
     AgentError, AgentKind,
-    command_probe::{ProbeStage, ShellProbeRunner},
-    preflight::prepare_context_probe,
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+    preflight::prepare_context_probe_with,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -15,14 +15,33 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
+#[cfg(test)]
 pub(in crate::agent) fn compose(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<String, AgentError> {
+    compose_with(
+        command,
+        cwd,
+        environment,
+        payload,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn compose_with(
+    command: &str,
+    cwd: &Path,
+    environment: &[(String, String)],
+    payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<String, AgentError> {
     let started = std::time::Instant::now();
-    let result = compose_inner(command, cwd, environment, payload);
+    let result = compose_inner(command, cwd, environment, payload, budget, cancel);
     match &result {
         Ok(_) => crate::logging::log(format!(
             "codex instructions composed elapsed_ms={}",
@@ -41,9 +60,19 @@ fn compose_inner(
     cwd: &Path,
     environment: &[(String, String)],
     payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<String, AgentError> {
-    let probe = prepare_context_probe(AgentKind::Codex, command, cwd, environment, false)
-        .map_err(|_| error())?;
+    let probe = prepare_context_probe_with(
+        AgentKind::Codex,
+        command,
+        cwd,
+        environment,
+        false,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|_| error())?;
     let safe_probe_args = filter_codex_instruction_probe_args(&probe.args);
     let runner =
         ShellProbeRunner::for_stage(ProbeStage::Inventory).with_budget(probe.budget, probe.cancel);

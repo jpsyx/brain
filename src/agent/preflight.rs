@@ -33,8 +33,7 @@ pub(super) use cache::{
 };
 use context::{ambient_selector_env, preflight_error};
 pub(super) use context::{
-    is_safe_absolute_dir, map_cache_error, prepare_context_probe, prepare_context_probe_with,
-    unavailable_error,
+    is_safe_absolute_dir, map_cache_error, prepare_context_probe_with, unavailable_error,
 };
 pub(super) use files::read_regular_file_bounded;
 pub(super) use layers::Admission;

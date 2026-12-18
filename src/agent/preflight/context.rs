@@ -61,26 +61,8 @@ pub(in crate::agent) struct ContextProbe {
     pub(in crate::agent) cancel: CancelToken,
 }
 
-/// Parse, resolve, validate layers, and sanitize environment before a context-sensitive probe.
-pub(in crate::agent) fn prepare_context_probe(
-    kind: AgentKind,
-    raw_command: &str,
-    cwd: &Path,
-    base_environment: &[(String, String)],
-    probe_safe_args_only: bool,
-) -> Result<ContextProbe, AgentError> {
-    prepare_context_probe_with(
-        kind,
-        raw_command,
-        cwd,
-        base_environment,
-        probe_safe_args_only,
-        Budget::default_now(),
-        CancelToken::new(),
-    )
-}
-
-/// Same as `prepare_context_probe`, sharing an existing preparation `budget` and `cancel` token.
+/// Parse, resolve, validate layers, and sanitize environment before a context-sensitive probe,
+/// sharing an existing preparation `budget` and `cancel` token.
 pub(in crate::agent) fn prepare_context_probe_with(
     kind: AgentKind,
     raw_command: &str,

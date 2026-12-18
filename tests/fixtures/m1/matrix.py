@@ -54,33 +54,43 @@ def _execute_case(
             with_receiver_token=False,
         )
         elapsed_ms = int((time.monotonic() - started) * 1000)
+        no_durable_receiver_binding = (
+            turn.brain_launch.receiver_bindings_count == 0 if row_id == "A02" else True
+        )
         passed = (
             turn.brain_launch.session_recorded
+            and no_durable_receiver_binding
             and not turn.trust_prompt_seen
             and not turn.sentinel_triggered
             and turn.frontend_turns_observed == 1
             and turn.model_matched_requests == 1
             and turn.answer_seen
         )
+        real_components = [
+            "brain-binary",
+            "public-brain-frontend-selector",
+            f"installed-{target}-binary",
+            "brain-state-db-session-registration",
+        ]
+        if turn.in_brain_model_turn:
+            real_components.append("in-brain-skill-session-turn")
+        else:
+            real_components.append("opencode-migrated-plugin-turn")
         return {
             "case_id": case_id,
             "row": row_id,
             "revision": revision,
             "frontend": target,
             "frontend_version": frontend_ver,
-            "real_components": [
-                "brain-binary",
-                "public-brain-frontend-selector",
-                f"installed-{target}-binary",
-                "brain-state-db-session-registration",
-            ],
+            "real_components": real_components,
             "simulated_components": [
                 "local-loopback-model",
                 "loopback-npm-registry",
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": 1 if turn.brain_launch.session_recorded else 0,
+                "brain_sessions_recorded": turn.brain_launch.sessions_count,
+                "receiver_bindings_count": turn.brain_launch.receiver_bindings_count,
                 "frontend_turns": turn.frontend_turns_observed,
                 "model_matched_requests": turn.model_matched_requests,
             },
@@ -89,7 +99,9 @@ def _execute_case(
                 "trust_prompt_seen": turn.trust_prompt_seen,
                 "frontend_launched": turn.brain_launch.session_recorded,
                 "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.brain_launch.session_recorded,
+                "ready_marker_verified": turn.brain_launch.session_recorded
+                and (turn.brain_launch.skill_turn_opened if turn.in_brain_model_turn else True),
+                "no_durable_receiver_binding": no_durable_receiver_binding,
             },
             "passed": passed,
             "reason": turn.reason,
@@ -113,25 +125,30 @@ def _execute_case(
             and provider_deliveries == 1
             and dup_blocked == 1
         )
+        real_components = [
+            "brain-binary",
+            "public-brain-frontend-selector",
+            f"installed-{target}-binary",
+            "brain-state-db-session-registration",
+        ]
+        if turn.in_brain_model_turn:
+            real_components.append("in-brain-skill-session-turn")
+        else:
+            real_components.append("opencode-migrated-plugin-turn")
         return {
             "case_id": case_id,
             "row": row_id,
             "revision": revision,
             "frontend": target,
             "frontend_version": frontend_ver,
-            "real_components": [
-                "brain-binary",
-                "public-brain-frontend-selector",
-                f"installed-{target}-binary",
-                "brain-state-db-session-registration",
-            ],
+            "real_components": real_components,
             "simulated_components": [
                 "local-loopback-model",
                 "local-loopback-provider",
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": 1 if turn.brain_launch.session_recorded else 0,
+                "brain_sessions_recorded": turn.brain_launch.sessions_count,
                 "frontend_turns": turn.frontend_turns_observed,
                 "model_matched_requests": turn.model_matched_requests,
                 "final_deliveries": final_confirmed,
@@ -143,7 +160,8 @@ def _execute_case(
                 "trust_prompt_seen": turn.trust_prompt_seen,
                 "frontend_launched": turn.brain_launch.session_recorded,
                 "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.brain_launch.session_recorded,
+                "ready_marker_verified": turn.brain_launch.session_recorded
+                and (turn.brain_launch.skill_turn_opened if turn.in_brain_model_turn else True),
                 "accepted_before_stop": turn.accepted_before_stop,
                 "durable_observation_verified": turn.durable_observation_verified,
             },
@@ -183,6 +201,7 @@ def _execute_case(
                 "public-brain-frontend-selector",
                 "installed-opencode-binary",
                 "opencode-native-controls",
+                "opencode-migrated-plugin-turn",
             ],
             "simulated_components": [
                 "local-loopback-model",
@@ -191,7 +210,7 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": 1 if turn.brain_launch.session_recorded else 0,
+                "brain_sessions_recorded": turn.brain_launch.sessions_count,
                 "frontend_turns": turn.frontend_turns_observed,
                 "model_matched_requests": turn.model_matched_requests,
                 "final_deliveries": final_confirmed,
@@ -213,9 +232,11 @@ def _execute_case(
         }
 
     if row_id in ("A06", "A07", "A08"):
-        rejected, sentinel_hit, reason = run_negative_control(brain_bin, row_id, target)
+        rejected, sentinel_hit, sessions_count, reason = run_negative_control(
+            brain_bin, row_id, target
+        )
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        passed = rejected and not sentinel_hit
+        passed = rejected and not sentinel_hit and sessions_count == 0
         return {
             "case_id": case_id,
             "row": row_id,
@@ -232,7 +253,7 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": 0,
+                "brain_sessions_recorded": sessions_count,
                 "frontend_turns": 0,
                 "model_matched_requests": 0,
             },
@@ -273,6 +294,7 @@ def _execute_case(
                 "brain-binary",
                 "public-brain-frontend-selector",
                 "installed-claude-binary",
+                "in-brain-skill-session-turn",
                 "claude-auth-status-json",
             ],
             "simulated_components": [
@@ -280,7 +302,7 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": 1 if brain_launch.session_recorded else 0,
+                "brain_sessions_recorded": brain_launch.sessions_count,
                 "frontend_turns": res["frontend_turns_observed"],
                 "model_matched_requests": res["model_matched_requests"],
             },
@@ -306,6 +328,7 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
+                "brain-bounded-hung-probe-timeout",
                 "installed-opencode-binary",
                 "disposable-home-schema4-migration",
             ],

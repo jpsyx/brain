@@ -56,6 +56,7 @@ def run_pty(
     max_buffer_bytes: int = 262_144,
     loopback_only: bool = True,
     stop_when: Callable[[], bool] | None = None,
+    step_send: Callable[[], bytes | None] | None = None,
 ) -> PtyResult:
     """Run a child inside a controlling PTY with no approval input."""
     exec_path, exec_args = (
@@ -93,6 +94,13 @@ def run_pty(
             if stop_when is not None and stop_when():
                 stopped_early = True
                 break
+            if step_send is not None:
+                payload = step_send()
+                if payload:
+                    try:
+                        os.write(master_fd, payload)
+                    except OSError:
+                        pass
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True

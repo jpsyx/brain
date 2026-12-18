@@ -3,10 +3,11 @@
 use crate::agent::{
     AgentError, AgentKind,
     command_probe::{
-        ProbeStage, ShellProbeRunner, create_private_probe_dir, isolated_environment, set_env,
+        Budget, CancelToken, ProbeStage, ShellProbeRunner, create_private_probe_dir,
+        isolated_environment, set_env,
     },
     direct_command::parse_launch,
-    preflight::prepare_context_probe,
+    preflight::prepare_context_probe_with,
 };
 use std::{io::Read as _, path::Path};
 
@@ -15,14 +16,33 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
+#[cfg(test)]
 pub(in crate::agent) fn prepare(
     command: &str,
     root: &Path,
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<(String, String), AgentError> {
+    prepare_with(
+        command,
+        root,
+        environment,
+        payload,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn prepare_with(
+    command: &str,
+    root: &Path,
+    environment: &[(String, String)],
+    payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<(String, String), AgentError> {
     let started = std::time::Instant::now();
-    let result = prepare_inner(command, root, environment, payload);
+    let result = prepare_inner(command, root, environment, payload, budget, cancel);
     match &result {
         Ok(_) => crate::logging::log(format!(
             "claude instructions prepared elapsed_ms={}",
@@ -41,11 +61,21 @@ fn prepare_inner(
     root: &Path,
     environment: &[(String, String)],
     payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<(String, String), AgentError> {
     let words = crate::agent::direct_command::parse_words(command).ok_or_else(error)?;
     let parsed = parse_launch(AgentKind::Claude, command).map_err(|_| error())?;
-    let probe = prepare_context_probe(AgentKind::Claude, command, root, environment, true)
-        .map_err(|_| error())?;
+    let probe = prepare_context_probe_with(
+        AgentKind::Claude,
+        command,
+        root,
+        environment,
+        true,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|_| error())?;
     let probe_dir = create_private_probe_dir("brain-claude-help-probe").map_err(|_| error())?;
     let mut help_env = isolated_environment(&probe_dir);
     for (key, value) in &parsed.assignments {

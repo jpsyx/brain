@@ -112,13 +112,19 @@ impl AgentFrontend for CodexFrontend {
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {
+        let budget = request
+            .preparation_budget()
+            .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
+        let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         let mut environment = launch_environment(request, self.kind());
         let instruction_text = match request.instruction_text() {
-            Some(payload) if request.instructions().is_some() => Some(instructions::compose(
+            Some(payload) if request.instructions().is_some() => Some(instructions::compose_with(
                 &self.command,
                 request.workspace().root(),
                 &environment,
                 &payload,
+                budget,
+                &cancel,
             )?),
             other => other,
         };

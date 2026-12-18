@@ -151,6 +151,12 @@ pub(crate) fn prepare_private_profile_bounded(
     if let Some(theme) = native_map.get("theme").and_then(Value::as_str) {
         private_profile.insert("theme".to_owned(), Value::String(theme.to_owned()));
     }
+    if let Some(approved_keys) = native_map
+        .get("customApiKeyResponses")
+        .filter(|value| value.is_object())
+    {
+        private_profile.insert("customApiKeyResponses".to_owned(), approved_keys.clone());
+    }
     let mut projects_map = Map::new();
     projects_map.insert(
         canon_ws.display().to_string(),
