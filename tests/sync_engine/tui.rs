@@ -32,19 +32,28 @@ impl Stub {
         std::fs::create_dir_all(&starts).expect("the start directory");
         let ver = mac.home.join("stub-ver.txt");
         let help = mac.home.join("stub-help.txt");
-        std::fs::write(&ver, "2.1.308 (Claude Code)\n").expect("stub ver");
+        let auth = mac.home.join("stub-auth.json");
+        std::fs::write(
+            mac.home.join(".claude.json"),
+            r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+        )
+        .expect("seed claude profile");
+        std::fs::write(&ver, "2.1.345 (Claude Code)\n").expect("stub ver");
         std::fs::write(
             &help,
             "--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>\n",
         )
         .expect("stub help");
+        std::fs::write(&auth, "{\"loggedIn\":true,\"authMethod\":\"api_key\"}\n")
+            .expect("stub auth");
         let script = compiled_fixture::install_fixture(
             &mac.home,
             "stub-agent",
             &format!(
-                "VERSION_FILE={}\nHELP_FILE={}\nPID_DIR={}\nSLEEP_MS=300000\nDEFAULT_EXIT=0\n",
+                "VERSION_FILE={}\nHELP_FILE={}\nAUTH_STATUS_FILE={}\nPID_DIR={}\nSLEEP_MS=300000\nDEFAULT_EXIT=0\n",
                 ver.display(),
                 help.display(),
+                auth.display(),
                 starts.display(),
             ),
         );

@@ -21,6 +21,11 @@ pub(crate) struct Scenario {
 
 pub(crate) fn prepare(fixture: &DualWorkspaceReceiverFixture) -> Scenario {
     let home = fixture.home().to_path_buf();
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .expect("seed claude profile");
     let store = RegistryStore::from_path(home.join(".config/brain/env.json"));
     let mut registry = RegistryStore::load_from(store.path()).expect("receiver registry");
     let personal_name = WorkspaceName::parse("personal").expect("personal name");

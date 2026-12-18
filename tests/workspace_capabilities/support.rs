@@ -14,6 +14,11 @@ pub(crate) fn family_id() -> WorkspaceId {
 
 pub(crate) fn temporary_workspace() -> (tempfile::TempDir, Arc<WorkspaceContext>) {
     let home = tempfile::tempdir().expect("temporary home");
+    std::fs::write(
+        home.path().join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .expect("seed claude profile");
     let root = home.path().join("family");
     std::fs::create_dir_all(root.join(".config")).expect("workspace config directory");
     std::fs::write(root.join("AGENTS.md"), "Acceptance workspace guidance.").unwrap();

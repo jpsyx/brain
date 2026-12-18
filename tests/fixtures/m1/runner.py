@@ -437,7 +437,7 @@ def launch_via_public_brain(
             return _has_logged_brain_refusal(_read_brain_logs(home))
         if probe_invalid_skill_signal and not state["invalid_signal_checked"] and ws_ingress_id:
             now_ps = time.monotonic()
-            if state["step"] >= 4 and (now_ps - state["last_ps_at"]) >= 0.1 and _count_brain_sessions(state_db, frontend) > 0:
+            if state["step"] >= 4 and (now_ps - state["last_ps_at"]) >= 0.02 and _count_brain_sessions(state_db, frontend) > 0:
                 state["last_ps_at"] = now_ps
                 done_url = _discover_live_session_done_url(ws_ingress_id)
                 if done_url is not None and _probe_invalid_skill_signal(done_url):

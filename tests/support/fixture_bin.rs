@@ -25,6 +25,7 @@ fn main() {
     let mut version_file = None::<String>;
     let mut version_exact_only = false;
     let mut help_file = None::<String>;
+    let mut auth_status_file = None::<String>;
     let mut models_file = None::<String>;
     let mut models_exit = 0_i32;
     let mut default_exit = 64_i32;
@@ -43,6 +44,7 @@ fn main() {
                 "VERSION_FILE" => version_file = Some(val.to_owned()),
                 "VERSION_EXACT_ONLY" => version_exact_only = val == "1",
                 "HELP_FILE" => help_file = Some(val.to_owned()),
+                "AUTH_STATUS_FILE" => auth_status_file = Some(val.to_owned()),
                 "MODELS_FILE" => models_file = Some(val.to_owned()),
                 "MODELS_EXIT" => models_exit = val.parse().unwrap_or(0),
                 "DEFAULT_EXIT" => default_exit = val.parse().unwrap_or(64),
@@ -129,6 +131,12 @@ fn main() {
     }
     if args.iter().any(|a| a == "--help") {
         if let Some(path) = help_file {
+            print!("{}", read_file(&path));
+            exit(0);
+        }
+    }
+    if args.as_slice() == ["auth", "status", "--json"] {
+        if let Some(path) = auth_status_file {
             print!("{}", read_file(&path));
             exit(0);
         }

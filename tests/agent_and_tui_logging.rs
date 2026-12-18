@@ -106,12 +106,19 @@ mod compiled_fixture;
 fn fake_claude_command(dir: &Path) -> String {
     let ver = dir.join("ver.txt");
     let help = dir.join("help.txt");
-    std::fs::write(&ver, "2.1.200 (Claude Code)\n").expect("write ver");
+    let auth = dir.join("auth.json");
+    std::fs::write(&ver, "2.1.345 (Claude Code)\n").expect("write ver");
     std::fs::write(&help, "--system-prompt-snapshot off\n").expect("write help");
+    std::fs::write(&auth, "{\"loggedIn\":true,\"authMethod\":\"api_key\"}\n").expect("write auth");
     let bin = compiled_fixture::install_fixture(
         dir,
         &format!("{CANARY}-claude"),
-        &format!("VERSION_FILE={}\nHELP_FILE={}\n", ver.display(), help.display()),
+        &format!(
+            "VERSION_FILE={}\nHELP_FILE={}\nAUTH_STATUS_FILE={}\n",
+            ver.display(),
+            help.display(),
+            auth.display(),
+        ),
     );
     format!("'{}'", bin.display())
 }
@@ -126,6 +133,11 @@ fn signal_controller_and_pty_diagnostics_are_logged_without_secrets() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).expect("home");
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .expect("seed claude profile");
     let logs_dir = temp.path().join("logs");
     let _guard = init_with(LogInitConfig {
         role: ProcessRole::Tui,
@@ -272,6 +284,11 @@ fn sidecar_pointer_round_trips_owned_and_related_session_files() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).expect("home");
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .expect("seed claude profile");
     let selected = workspace(&home);
     let logs_dir = temp.path().join("logs");
     let mut logger = Logger::create_at(
