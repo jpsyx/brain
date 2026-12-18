@@ -11,6 +11,12 @@ ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11))
 FRONTENDS: tuple[str, ...] = ("claude", "codex", "opencode", "pi")
 A01_VARIANTS: tuple[str, ...] = (
     "fresh-canonical-default",
+    "fresh-canonical-custom",
+    "fresh-alias-default",
+    "fresh-alias-custom",
+    "trusted-canonical-default",
+    "trusted-canonical-custom",
+    "trusted-alias-default",
     "trusted-alias-custom",
     "restart-palette",
 )

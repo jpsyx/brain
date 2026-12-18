@@ -205,9 +205,15 @@ pub(crate) fn prepare_private_profile_bounded(
             {
                 let mut data_builder = fs::DirBuilder::new();
                 data_builder.mode(0o700);
-                data_builder.create(&src).map_err(|error| {
-                    AgentError::Frontend(format!("create native Claude `{data_dir}` dir: {error}"))
-                })?;
+                match data_builder.create(&src) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => {
+                        return Err(AgentError::Frontend(format!(
+                            "create native Claude `{data_dir}` dir: {error}"
+                        )));
+                    }
+                }
             }
             if let Ok(meta) = fs::metadata(&src)
                 && meta.is_dir()

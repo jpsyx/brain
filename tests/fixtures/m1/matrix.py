@@ -58,24 +58,17 @@ def _execute_case(
         variant = parts[2]
         if variant == "restart-palette":
             res = run_a01_restart_palette(brain_bin=brain_bin, frontend=target)
-        elif variant == "fresh-canonical-default":
-            res = run_a01_manual_variant(
-                brain_bin=brain_bin,
-                frontend=target,
-                trusted_root=False,
-                workspace_selector="m1-fixture",
-                custom_command=False,
-            )
-        elif variant == "trusted-alias-custom":
-            res = run_a01_manual_variant(
-                brain_bin=brain_bin,
-                frontend=target,
-                trusted_root=True,
-                workspace_selector="m1-alias",
-                custom_command=True,
-            )
         else:
-            raise ValueError(f"unknown A01 variant: {variant}")
+            v_parts = variant.split("-")
+            if len(v_parts) != 3 or v_parts[0] not in ("fresh", "trusted") or v_parts[1] not in ("canonical", "alias") or v_parts[2] not in ("default", "custom"):
+                raise ValueError(f"unknown A01 variant: {variant}")
+            res = run_a01_manual_variant(
+                brain_bin=brain_bin,
+                frontend=target,
+                trusted_root=(v_parts[0] == "trusted"),
+                workspace_selector="m1-alias" if v_parts[1] == "alias" else "m1-fixture",
+                custom_command=(v_parts[2] == "custom"),
+            )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         return {
             "case_id": case_id,
@@ -98,7 +91,7 @@ def _execute_case(
             "elapsed_ms": elapsed_ms,
             "counts": {
                 "brain_sessions_recorded": res.sessions_recorded,
-                "frontend_turns": res.model_matched_requests,
+                "frontend_turns": res.frontend_turns_observed,
                 "model_matched_requests": res.model_matched_requests,
             },
             "checks": {
@@ -263,18 +256,20 @@ def _execute_case(
                 if not is_forced
                 else False,
                 "ready_marker_verified": res.ready_marker_verified,
-                "accepted_before_stop": res.passed if not is_forced else True,
-                "durable_observation_verified": res.passed if not is_forced else True,
+                "accepted_before_stop": res.accepted_before_stop,
+                "durable_observation_verified": res.durable_observation_verified,
                 "per_answer_exact_once": res.per_answer_exact_once,
                 "same_conversation_verified": res.same_conversation_verified,
                 "same_native_session_verified": res.same_native_session_verified,
                 "new_attempt_instance_verified": res.new_attempt_instance_verified,
                 "unrelated_job_verified": res.unrelated_job_verified,
                 "forced_failure_notice_verified": (
-                    res.passed and res.provider_failure_notices_count == 1
+                    res.provider_failure_notices_count == 1
+                    and res.durable_final_answers_count == 0
+                    and res.durable_observation_verified
                 )
                 if is_forced
-                else False,
+                else None,
             },
             "passed": res.passed,
             "reason": res.reason,
@@ -484,6 +479,7 @@ def run_matrix(
     revision = _git_head(repo_root)
     versions: ToolVersions = probe_installed_versions()
     case_ids = expected_case_keys(requested_rows)
+    a01_cases = [cid for cid in case_ids if cid.startswith("A01:")]
     slow_a03 = [
         cid
         for cid in case_ids
@@ -491,18 +487,21 @@ def run_matrix(
         and cid.rsplit(":", 1)[-1]
         in ("pre-accept-retry", "interrupted-recovery", "forced-failure")
     ]
-    fast_cases = [cid for cid in case_ids if cid not in set(slow_a03)]
+    parallel_set = set(a01_cases) | set(slow_a03)
+    fast_cases = [cid for cid in case_ids if cid not in parallel_set]
     results_by_id: dict[str, dict[str, Any]] = {}
 
     for case_id in fast_cases:
         results_by_id[case_id] = _execute_case(resolved_brain, revision, versions, case_id)
 
-    if slow_a03:
-        # Each slow wall-clock A03 case runs in its own isolated temp HOME/workspace/ports.
+    for batch in (a01_cases, slow_a03):
+        if not batch:
+            continue
+        # Each case runs in its own isolated temp HOME/workspace/ports.
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             futures = {
                 executor.submit(_execute_case, resolved_brain, revision, versions, cid): cid
-                for cid in slow_a03
+                for cid in batch
             }
             for fut in concurrent.futures.as_completed(futures):
                 cid = futures[fut]

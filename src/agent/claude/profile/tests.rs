@@ -174,3 +174,59 @@ fn private_profile_creates_and_links_missing_native_projects_and_sessions_dirs()
         );
     }
 }
+
+#[test]
+fn concurrent_private_profile_creation_tolerates_already_exists_and_sets_0700() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for _ in 0..8 {
+        let temp = tempfile::tempdir().unwrap();
+        let home = std::sync::Arc::new(temp.path().join("home"));
+        let ws = std::sync::Arc::new(temp.path().join("ws"));
+        std::fs::create_dir_all(home.as_ref()).unwrap();
+        std::fs::create_dir_all(ws.as_ref()).unwrap();
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+        )
+        .unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for idx in 0..2 {
+            let home = std::sync::Arc::clone(&home);
+            let ws = std::sync::Arc::clone(&ws);
+            let bar = std::sync::Arc::clone(&barrier);
+            let bundle = temp.path().join(format!("bundle-{idx}/claude-config"));
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                prepare_private_profile(&bundle, &ws, &home, &[])
+            }));
+        }
+
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("thread panicked"))
+            .collect();
+        for res in results {
+            let prepared = res.expect("concurrent private profile creation must succeed");
+            for dir in ["projects", "sessions"] {
+                let native_dir = home.join(".claude").join(dir);
+                let mode = std::fs::metadata(&native_dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "native `{dir}` dir must have mode 0700");
+                let linked = prepared.config_dir.join(dir);
+                assert!(
+                    std::fs::symlink_metadata(&linked)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "private `{dir}` must symlink to native store"
+                );
+                assert_eq!(
+                    std::fs::canonicalize(&linked).unwrap(),
+                    std::fs::canonicalize(&native_dir).unwrap()
+                );
+            }
+        }
+    }
+}

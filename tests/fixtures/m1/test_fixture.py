@@ -773,9 +773,11 @@ class EvidenceValidationTests(unittest.TestCase):
         from evidence import expected_case_keys, validate_row
 
         keys = expected_case_keys()
-        self.assertEqual(len(keys), 68)
-        self.assertEqual(len(set(keys)), 68)
+        self.assertEqual(len(keys), 92)
+        self.assertEqual(len(set(keys)), 92)
         self.assertIn("A01:claude:fresh-canonical-default", keys)
+        self.assertIn("A01:claude:fresh-alias-custom", keys)
+        self.assertIn("A01:codex:trusted-canonical-default", keys)
         self.assertIn("A01:pi:trusted-alias-custom", keys)
         self.assertIn("A01:codex:restart-palette", keys)
         self.assertIn("A03:opencode:sms:pre-accept-retry", keys)

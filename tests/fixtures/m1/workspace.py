@@ -131,7 +131,11 @@ def create_disposable_workspace(
         + "\n",
         encoding="utf-8",
     )
-    ws_env: dict[str, object] = {}
+    (ws / ".config" / "config.json").write_text(
+        json.dumps({"enable_daily_triage_check": False}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    ws_env: dict[str, object] = {"sync": {"enabled": False}}
     if extra_env:
         ws_env.update(extra_env)
     registry = {

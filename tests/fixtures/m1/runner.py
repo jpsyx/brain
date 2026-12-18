@@ -463,13 +463,18 @@ def launch_via_public_brain(
                     state["skill_done_url"] = done_url
                     state["skill_done_token"] = done_token
                     if _probe_invalid_skill_signal(done_url):
-                        # Also send a wrong non-empty token and verify it does NOT close the tab.
-                        _post_skill_signal(
+                        # Also send a wrong non-empty token and verify its HTTP response + that it does NOT close the tab.
+                        wrong_code, _ = _post_skill_signal(
                             done_url,
                             json.dumps({"token": "wrong-m1-token", "require": []}).encode("utf-8"),
                         )
+                        time.sleep(0.25)
+                        close_marker = "skill session M1 Accept: completion signal received; closing"
                         state["invalid_signal_checked"] = True
-                        state["invalid_signal_rejected"] = True
+                        state["invalid_signal_rejected"] = (
+                            wrong_code in (200, 400, 401, 403, 404)
+                            and close_marker not in _read_brain_logs(home)
+                        )
         if drive_skill_turn and model_srv is not None:
             expected_matched = 2 if (min_launch_ok_count > 0) else 1
             if model_srv.metrics().matched_requests >= expected_matched and state["verified_ids"]:

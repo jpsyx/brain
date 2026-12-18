@@ -62,12 +62,14 @@ class ReceiverCaseResult:
     provider_final_deliveries_count: int
     provider_failure_notices_count: int
     provider_total_requests: int
-    per_answer_exact_once: bool
+    accepted_before_stop: bool | None
+    durable_observation_verified: bool
+    per_answer_exact_once: bool | None
     duplicate_deliveries_blocked: int
-    same_conversation_verified: bool
-    same_native_session_verified: bool
-    new_attempt_instance_verified: bool
-    unrelated_job_verified: bool
+    same_conversation_verified: bool | None
+    same_native_session_verified: bool | None
+    new_attempt_instance_verified: bool | None
+    unrelated_job_verified: bool | None
     trust_prompt_seen: bool
     elapsed_ms: int
     reason: str
@@ -658,13 +660,27 @@ def run_a03_fresh_followup_dup_unrelated(
                 and bool(jobs[1]["observation_instance"])
                 and jobs[0]["observation_instance"] != jobs[1]["observation_instance"]
             )
-            c1 = convs.get(jobs[0]["conversation_id"], {}) if jobs else {}
-            same_native = bool(c1.get("agent_session_id")) and all(
+            accepted_before_stop = len(jobs) == 3 and all(
                 j["accepted_at_unix_ms"] is not None
                 and j["completed_at_unix_ms"] is not None
                 and j["accepted_at_unix_ms"] <= j["completed_at_unix_ms"]
                 for j in jobs
             )
+            durable_obs = finals == 3 and len(jobs) == 3 and all(j["state"] == "done" for j in jobs)
+            if channel == "sms":
+                same_native = (
+                    len(jobs) == 3
+                    and bool(jobs[0].get("observation_session_id"))
+                    and jobs[0].get("observation_session_id")
+                    == jobs[1].get("observation_session_id")
+                )
+            else:
+                # Email follow-up creates a distinct fresh conversation (EmailLineage::Uncertain).
+                same_native = (
+                    len(jobs) == 3
+                    and bool(jobs[0].get("observation_session_id"))
+                    and bool(jobs[1].get("observation_session_id"))
+                )
             dup_ok = st["s1"] in (200, 202) and st["sdup"] in (200, 202) and st["jdup"] == 1
             trust_seen = has_trust_banner(pty_res.output)
 
@@ -676,6 +692,8 @@ def run_a03_fresh_followup_dup_unrelated(
                 and finals == 3
                 and prov_finals == 3
                 and per_ans_ok
+                and accepted_before_stop
+                and durable_obs
                 and same_conv
                 and same_native
                 and new_inst
@@ -707,6 +725,8 @@ def run_a03_fresh_followup_dup_unrelated(
                 provider_final_deliveries_count=prov_finals,
                 provider_failure_notices_count=0,
                 provider_total_requests=pmetrics.total_deliveries,
+                accepted_before_stop=accepted_before_stop,
+                durable_observation_verified=durable_obs,
                 per_answer_exact_once=per_ans_ok,
                 duplicate_deliveries_blocked=1 if dup_ok else 0,
                 same_conversation_verified=same_conv,
@@ -781,16 +801,21 @@ def run_a03_pre_acceptance_retry(
                             str(job["job_token"]),
                             instance_id=st["attempt1_inst"],
                         )
+                        for _, inst in children:
+                            if inst and st["attempt1_inst"] is None:
+                                st["attempt1_inst"] = inst
+                        # Wait until Attempt 1's instance ID is observed before killing so
+                        # new_attempt_instance_verified always compares two distinct observed IDs.
+                        if st["attempt1_inst"] is None:
+                            time.sleep(0.01)
+                            continue
                         extra_pids = _new_brain_child_pids(st["brain_pid"], st["baseline_pids"])
                         for epid in extra_pids:
                             if all(p != epid for p, _ in children):
                                 children.append((epid, st["attempt1_inst"]))
                         if children:
                             for pid, inst in children:
-                                if inst and st["attempt1_inst"] is None:
-                                    st["attempt1_inst"] = inst
-                                # Only kill Attempt 1 (matching attempt1_inst if known).
-                                if st["attempt1_inst"] is None or inst in (None, st["attempt1_inst"]):
+                                if inst in (None, st["attempt1_inst"]):
                                     if _kill_receiver_child(pid):
                                         st["killed_pre_accept"] = True
                             if st["killed_pre_accept"] and kill_until is None:
@@ -862,23 +887,29 @@ def run_a03_pre_acceptance_retry(
             per_ans_ok = per_ans.get(a1) == 1
             job = jobs[0] if jobs else {}
             final_inst = job.get("observation_instance")
-            new_inst = bool(final_inst) and (
-                st["attempt1_inst"] is None or final_inst != st["attempt1_inst"]
+            new_inst = (
+                bool(st["attempt1_inst"])
+                and bool(final_inst)
+                and final_inst != st["attempt1_inst"]
             )
+            accepted_before_stop = (
+                job.get("accepted_at_unix_ms") is not None
+                and job.get("completed_at_unix_ms") is not None
+                and job["accepted_at_unix_ms"] <= job["completed_at_unix_ms"]
+            )
+            durable_obs = finals == 1 and job.get("state") == "done"
             retried_same_job = (
                 len(jobs) == 1
                 and int(job.get("retry_count", 0)) >= 1
                 and job.get("job_token") == st["job_token"]
-                and job.get("accepted_at_unix_ms") is not None
-                and job.get("completed_at_unix_ms") is not None
-                and job["accepted_at_unix_ms"] <= job["completed_at_unix_ms"]
+                and accepted_before_stop
             )
             trust_seen = has_trust_banner(pty_res.output)
             passed = (
                 st["killed_pre_accept"]
                 and retried_same_job
                 and new_inst
-                and finals == 1
+                and durable_obs
                 and per_ans_ok
                 and st["max_regs"] >= 1
                 and bool(st["verified_ids"])
@@ -906,12 +937,14 @@ def run_a03_pre_acceptance_retry(
                 provider_final_deliveries_count=per_ans.get(a1, 0),
                 provider_failure_notices_count=0,
                 provider_total_requests=provider_srv.metrics().total_deliveries,
+                accepted_before_stop=accepted_before_stop,
+                durable_observation_verified=durable_obs,
                 per_answer_exact_once=per_ans_ok,
                 duplicate_deliveries_blocked=0,
-                same_conversation_verified=True,
-                same_native_session_verified=True,
+                same_conversation_verified=None,
+                same_native_session_verified=None,
                 new_attempt_instance_verified=new_inst,
-                unrelated_job_verified=True,
+                unrelated_job_verified=None,
                 trust_prompt_seen=trust_seen,
                 elapsed_ms=elapsed_ms,
                 reason=reason,
@@ -1065,12 +1098,18 @@ def run_a03_interrupted_accepted_recovery(
                 and bool(job.get("observation_instance"))
                 and job.get("observation_instance") != st["attempt1_inst"]
             )
+            accepted_before_stop = (
+                job.get("accepted_at_unix_ms") is not None
+                and job.get("completed_at_unix_ms") is not None
+                and job["accepted_at_unix_ms"] <= job["completed_at_unix_ms"]
+            )
+            durable_obs = finals == 1 and job.get("state") == "done"
             trust_seen = has_trust_banner(pty_res.output)
             passed = (
                 st["interrupted"]
                 and len(jobs) == 1
-                and job.get("state") == "done"
-                and finals == 1
+                and durable_obs
+                and accepted_before_stop
                 and per_ans_ok
                 and same_conv
                 and same_native
@@ -1102,12 +1141,14 @@ def run_a03_interrupted_accepted_recovery(
                 provider_final_deliveries_count=per_ans.get(a1, 0),
                 provider_failure_notices_count=0,
                 provider_total_requests=provider_srv.metrics().total_deliveries,
+                accepted_before_stop=accepted_before_stop,
+                durable_observation_verified=durable_obs,
                 per_answer_exact_once=per_ans_ok,
                 duplicate_deliveries_blocked=0,
                 same_conversation_verified=same_conv,
                 same_native_session_verified=same_native,
                 new_attempt_instance_verified=new_inst,
-                unrelated_job_verified=True,
+                unrelated_job_verified=None,
                 trust_prompt_seen=trust_seen,
                 elapsed_ms=elapsed_ms,
                 reason=reason,
@@ -1249,9 +1290,11 @@ def run_a03_forced_terminal_failure(
             )
             sessions = _count_sessions(state_db, frontend)
             trust_seen = has_trust_banner(pty_res.output)
+            ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
             passed = (
                 st["sent"]
                 and sessions >= 1
+                and ready_ok
                 and finals == 0
                 and notices == 1
                 and prov_failure_notices == 1
@@ -1280,12 +1323,14 @@ def run_a03_forced_terminal_failure(
                 provider_final_deliveries_count=0,
                 provider_failure_notices_count=prov_failure_notices,
                 provider_total_requests=provider_srv.metrics().total_deliveries,
-                per_answer_exact_once=True,
+                accepted_before_stop=None,
+                durable_observation_verified=notices == 1,
+                per_answer_exact_once=None,
                 duplicate_deliveries_blocked=0,
-                same_conversation_verified=True,
-                same_native_session_verified=True,
-                new_attempt_instance_verified=st["kill_count"] >= 2,
-                unrelated_job_verified=True,
+                same_conversation_verified=None,
+                same_native_session_verified=None,
+                new_attempt_instance_verified=None,
+                unrelated_job_verified=None,
                 trust_prompt_seen=trust_seen,
                 elapsed_ms=elapsed_ms,
                 reason=reason,

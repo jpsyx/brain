@@ -34,8 +34,8 @@ class ManualLifecycleResult:
     frontend: str
     variant: str
     main_turn_ok: bool
-    additional_turn_ok: bool
-    rotation_ok: bool
+    additional_turn_ok: bool | None
+    rotation_ok: bool | None
     relaunch_or_restart_ok: bool
     native_id_preserved: bool
     mapping_verified: bool
@@ -168,7 +168,7 @@ def _workspace_actor_id(ws: pathlib.Path) -> str:
 
 
 def _seed_pretrusted_root(home: pathlib.Path, ws: pathlib.Path, frontend: str) -> None:
-    """Seed an already-trusted root / prior user trust entry for the `trusted` matrix variant."""
+    """Seed an already-trusted root / prior user trust entry for every frontend in `trusted` variants."""
     canonical_ws = str(ws.resolve())
     if frontend == "claude":
         claude_json = home / ".claude.json"
@@ -182,6 +182,22 @@ def _seed_pretrusted_root(home: pathlib.Path, ws: pathlib.Path, frontend: str) -
             existing + f'\n[projects."{canonical_ws}"]\ntrust_level = "trusted"\n',
             encoding="utf-8",
         )
+    elif frontend == "opencode":
+        oc_cfg = home / ".config" / "opencode" / "opencode.json"
+        doc = json.loads(oc_cfg.read_text(encoding="utf-8"))
+        perm = doc.setdefault("permission", {})
+        ext = perm.setdefault("external_directory", {})
+        ext[canonical_ws] = "allow"
+        oc_cfg.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    elif frontend == "pi":
+        pi_cfg = home / ".pi" / "agent" / "settings.json"
+        doc = json.loads(pi_cfg.read_text(encoding="utf-8"))
+        trusted = doc.setdefault("trustedWorkspaces", [])
+        if canonical_ws not in trusted:
+            trusted.append(canonical_ws)
+        pi_cfg.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    else:
+        raise ValueError(f"unsupported frontend for trusted-root seed: {frontend}")
 
 
 def _compatible_custom_command(frontend: str, model_id: str) -> str:
@@ -261,9 +277,11 @@ def run_a01_manual_variant(
                 npm_reg=npm_reg,
                 env=env,
             )
+            unseeded_hashes = _hash_trust_files(home, frontend)
             if trusted_root:
                 _seed_pretrusted_root(home, ws, frontend)
             before_hashes = _hash_trust_files(home, frontend)
+            trusted_seed_verified = (not trusted_root) or (before_hashes != unseeded_hashes)
             state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
 
             # --- Launch 1: Main turn -> Additional turn -> Ctrl+N rotation -> Ctrl+Q quit ---
@@ -298,15 +316,12 @@ def run_a01_manual_variant(
                 if st == "send_main_turn":
                     if l1["substep"] == 0 and dt >= 1.2:
                         l1["substep"] = 1
-                        return b"n"  # Dismiss initial workspace prompt on Launch 1
-                    if l1["substep"] == 1 and dt >= 1.8:
+                        return b"\x1bl"  # Alt+L focus right brain panel (daily triage prompt disabled)
+                    if l1["substep"] == 1 and dt >= 2.0:
                         l1["substep"] = 2
-                        return b"\x1bl"  # Alt+L focus right brain panel
+                        return f"Reply concisely to {n_main}".encode("utf-8")
                     if l1["substep"] == 2 and dt >= 2.6:
                         l1["substep"] = 3
-                        return f"Reply concisely to {n_main}".encode("utf-8")
-                    if l1["substep"] == 3 and dt >= 3.2:
-                        l1["substep"] = 4
                         return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         mrows = _query_manual_sessions(state_db, frontend)
@@ -459,15 +474,12 @@ def run_a01_manual_variant(
                 if st == "send_resumed_turn":
                     if l2["substep"] == 0 and dt >= 1.5:
                         l2["substep"] = 1
-                        return b"n"  # Dismiss startup prompt on Launch 2
+                        return b"\x1bl"  # Alt+L focus Main panel (daily triage prompt disabled)
                     if l2["substep"] == 1 and dt >= 2.2:
                         l2["substep"] = 2
-                        return b"\x1bl"  # Alt+L focus Main panel
-                    if l2["substep"] == 2 and dt >= 2.9:
-                        l2["substep"] = 3
                         return f"Reply concisely to {n_res}".encode("utf-8")
-                    if l2["substep"] == 3 and dt >= 3.5:
-                        l2["substep"] = 4
+                    if l2["substep"] == 2 and dt >= 2.8:
+                        l2["substep"] = 3
                         return b"\r"
                     return None
                 return None
@@ -500,6 +512,8 @@ def run_a01_manual_variant(
             mrows_after_l2 = _query_manual_sessions(state_db, frontend)
             brows_after_l2 = _query_brain_sessions(state_db, frontend)
             main_id_l2 = mrows_after_l2[0][2] if mrows_after_l2 else None
+            add_id_l1 = mrows_after_l1[1][2] if len(mrows_after_l1) >= 2 else None
+            add_id_l2 = mrows_after_l2[1][2] if len(mrows_after_l2) >= 2 else None
 
             metrics = model_srv.metrics()
             main_ok = metrics.matched_requests >= 1
@@ -513,6 +527,8 @@ def run_a01_manual_variant(
             native_id_preserved = (
                 bool(main_id_l1)
                 and main_id_l1 == main_id_l2
+                and bool(add_id_l1)
+                and add_id_l1 == add_id_l2
             )
             expected_actor = _workspace_actor_id(ws)
             mapping_verified = (
@@ -533,6 +549,7 @@ def run_a01_manual_variant(
                 and native_id_preserved
                 and mapping_verified
                 and ready_verified
+                and trusted_seed_verified
                 and source_trust_unchanged
                 and not trust_seen
                 and metrics.text_frames_sent == 4
@@ -652,15 +669,12 @@ def run_a01_restart_palette(
                 if cur == "send_pre_restart_turn":
                     if st["substep"] == 0 and dt >= 1.2:
                         st["substep"] = 1
-                        return b"n"  # Dismiss initial workspace prompt on Launch 1
-                    if st["substep"] == 1 and dt >= 1.8:
-                        st["substep"] = 2
                         return b"\x1bl"
+                    if st["substep"] == 1 and dt >= 2.0:
+                        st["substep"] = 2
+                        return f"Reply concisely to {n_before}".encode("utf-8")
                     if st["substep"] == 2 and dt >= 2.6:
                         st["substep"] = 3
-                        return f"Reply concisely to {n_before}".encode("utf-8")
-                    if st["substep"] == 3 and dt >= 3.2:
-                        st["substep"] = 4
                         return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         st["before_ids"] = set(find_verified_ready_launch_ids(home, ws_id, frontend))
@@ -703,15 +717,12 @@ def run_a01_restart_palette(
                 if cur == "send_post_restart_turn":
                     if st["substep"] == 0 and dt >= 1.5:
                         st["substep"] = 1
-                        return b"n"  # Dismiss startup prompt after restart
+                        return b"\x1bl"  # Alt+L focus right brain panel
                     if st["substep"] == 1 and dt >= 2.2:
                         st["substep"] = 2
-                        return b"\x1bl"  # Alt+L focus right brain panel
-                    if st["substep"] == 2 and dt >= 2.9:
-                        st["substep"] = 3
                         return f"Reply concisely to {n_after}".encode("utf-8")
-                    if st["substep"] == 3 and dt >= 3.5:
-                        st["substep"] = 4
+                    if st["substep"] == 2 and dt >= 2.8:
+                        st["substep"] = 3
                         return b"\r"
                     return None
 
@@ -782,8 +793,8 @@ def run_a01_restart_palette(
                 frontend=frontend,
                 variant="restart-palette",
                 main_turn_ok=metrics.matched_requests >= 1,
-                additional_turn_ok=True,
-                rotation_ok=True,
+                additional_turn_ok=None,
+                rotation_ok=None,
                 relaunch_or_restart_ok=restart_ok,
                 native_id_preserved=native_id_preserved,
                 mapping_verified=mapping_verified,

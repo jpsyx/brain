@@ -301,7 +301,7 @@ fn restored_manual_sessions_resume_only_their_exact_native_id_for_every_frontend
 fn async_manual_preparation_never_blocks_ticks_and_honors_cancellation_without_duplicate_spawn() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
+    let mut app = test_app(&temporary, &cli, AgentKind::Codex);
     app.brain.use_real_async_workers_for_test();
 
     // 1. Schedule Main asynchronously; open_or_focus_brain returns immediately while worker runs.
