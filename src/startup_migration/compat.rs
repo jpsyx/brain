@@ -8,7 +8,7 @@ use super::version::Version;
 /// Bump ONLY when an older live TUI or shared server cannot safely coexist with
 /// the new binary's migrations, `state.db` schema, control socket protocol,
 /// workspace/user registry schemas, or managed skill package format.
-pub const RUNTIME_COMPAT_EPOCH: u32 = 1;
+pub const RUNTIME_COMPAT_EPOCH: u32 = 2;
 
 /// Whether an install operation moves forward/in-place or reverts to an older version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +151,7 @@ mod tests {
             2,
             "skill manifest schema version changed; verify live coexistence and bump RUNTIME_COMPAT_EPOCH if breaking"
         );
-        assert_eq!(RUNTIME_COMPAT_EPOCH, 1);
+        assert_eq!(RUNTIME_COMPAT_EPOCH, 2);
     }
 
     #[test]

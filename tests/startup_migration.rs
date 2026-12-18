@@ -203,29 +203,30 @@ fn ordinary_startup_removes_global_hooks_and_installs_every_workspace_frontend()
         let scripts = root.join(".brain/hooks");
         assert!(scripts.join("agent_session_start_hook.py").is_file());
         assert!(scripts.join("agent_session_stop_hook.py").is_file());
-        assert!(root.join(".opencode/plugins/brain.js").is_file());
+        assert!(scripts.join("opencode_brain_plugin.js").is_file());
+        assert!(!root.join(".opencode/plugins/brain.js").exists());
         assert_eq!(
             configured_commands(&root.join(".claude/settings.json"), "SessionStart"),
             vec![
-                r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py""#
+                r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_start_hook.py""#
             ]
         );
         assert_eq!(
             configured_commands(&root.join(".claude/settings.json"), "Stop"),
             vec![
-                r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py""#
+                r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_stop_hook.py""#
             ]
         );
         assert_eq!(
             configured_commands(&root.join(".codex/hooks.json"), "SessionStart"),
             vec![
-                r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_start_hook.py""#
+                r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/agent_session_start_hook.py""#
             ]
         );
         assert_eq!(
             configured_commands(&root.join(".codex/hooks.json"), "Stop"),
             vec![
-                r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py""#
+                r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/agent_session_stop_hook.py""#
             ]
         );
     }
@@ -530,6 +531,12 @@ mod capture_directory {
     use super::*;
 
     include!("startup_migration/capture_directory.rs");
+}
+
+mod prompt_free {
+    use super::*;
+
+    include!("startup_migration/prompt_free.rs");
 }
 
 mod sync_engine {
