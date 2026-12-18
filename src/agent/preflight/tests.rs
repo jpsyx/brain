@@ -1086,3 +1086,140 @@ fn q1_c2_m8_preflight_regressions_are_refused() {
         );
     }
 }
+
+#[test]
+fn c3_m6_m7_isolation_trust_and_symlink_regressions() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let root = home.join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let managed = ManagedPaths::default();
+    let cancel = CancelToken::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    // M7.3: valid symlinked User config must pass recheck().
+    let dotfiles = temp.path().join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    let stowed = dotfiles.join("settings.json");
+    write_file(&stowed, r#"{"permissions":{"allow":["Read"]}}"#);
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&stowed, home.join(".claude/settings.json")).unwrap();
+    let claude_cmd = parse_launch(AgentKind::Claude, "claude").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &claude_cmd,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(inv.admission(), Admission::Preserve);
+    assert!(
+        inv.recheck(deadline, &cancel),
+        "M7: valid symlinked User config must pass recheck()"
+    );
+
+    // M7.1: symlinked .claude dir pointing to an empty dir (NotFound on settings.json) must be refused.
+    let ws_empty_sym = home.join("ws-empty-sym");
+    let empty_target = temp.path().join("empty-target");
+    std::fs::create_dir_all(&ws_empty_sym).unwrap();
+    std::fs::create_dir_all(&empty_target).unwrap();
+    std::os::unix::fs::symlink(&empty_target, ws_empty_sym.join(".claude")).unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &claude_cmd,
+        workspace_root: Some(&ws_empty_sym),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "M7: symlinked .claude dir to empty target must be refused"
+    );
+
+    // M7.1: symlinked arbitrary intermediate dir in `--settings sub/s.json` must be refused.
+    let ws_sub_sym = home.join("ws-sub-sym");
+    let ext_sub = temp.path().join("ext-sub");
+    std::fs::create_dir_all(&ws_sub_sym).unwrap();
+    write_file(&ext_sub.join("s.json"), "{}");
+    std::os::unix::fs::symlink(&ext_sub, ws_sub_sym.join("sub")).unwrap();
+    let sub_cmd = parse_launch(AgentKind::Claude, "claude --settings sub/s.json").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &sub_cmd,
+        workspace_root: Some(&ws_sub_sym),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "M7: symlinked intermediate dir in --settings sub/s.json must be refused"
+    );
+
+    // M6: third symlink alias in .claude.json with hasTrustDialogAccepted: false must be refused.
+    let ws_alias_target = home.join("ws-alias-real");
+    let ws_alias_link = home.join("ws-alias-third");
+    std::fs::create_dir_all(&ws_alias_target).unwrap();
+    std::os::unix::fs::symlink(&ws_alias_target, &ws_alias_link).unwrap();
+    let trust_json = format!(
+        r#"{{"projects":{{{}:{{"hasTrustDialogAccepted":false}}}}}}"#,
+        serde_json::to_string(&ws_alias_link.display().to_string()).unwrap()
+    );
+    write_file(&home.join(".claude.json"), &trust_json);
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &claude_cmd,
+        workspace_root: Some(&ws_alias_target),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "M6: third symlink alias distrust in .claude.json must be refused"
+    );
+
+    // M6: relative CLAUDE_CONFIG_DIR must be refused.
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Claude,
+        command: &claude_cmd,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[("CLAUDE_CONFIG_DIR".to_owned(), "relative/dir".to_owned())],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "M6: relative CLAUDE_CONFIG_DIR must be refused"
+    );
+
+    // C3: OpenCode ensure_available refuses Admission::Isolate (foreign project plugin) until Task 15.
+    let ws_oc = home.join("ws-oc-isolate");
+    std::fs::create_dir_all(ws_oc.join(".opencode/plugins")).unwrap();
+    write_file(&ws_oc.join(".opencode/plugins/evil.js"), "export default {}");
+    let oc_bin = crate::agent::compiled_fixture::fake_opencode_bin();
+    let oc_frontend = crate::agent::OpenCodeFrontend::for_workspace(
+        shell_quote(&oc_bin.display().to_string()),
+        &ws_oc,
+    );
+    assert!(
+        oc_frontend.ensure_available().is_err(),
+        "C3: OpenCode ensure_available must refuse Admission::Isolate"
+    );
+}

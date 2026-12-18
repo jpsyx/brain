@@ -40,6 +40,7 @@ pub(super) struct JsonScanCtx<'a> {
 pub(super) struct Collector {
     deadline: Instant,
     cancel: CancelToken,
+    root_anchor: Option<PathBuf>,
     pub(super) snapshots: Vec<LayerSnapshot>,
     pub(super) restrictions: BTreeSet<String>,
     scope_restrictions: BTreeSet<(LayerScope, String)>,
@@ -48,10 +49,15 @@ pub(super) struct Collector {
 }
 
 impl Collector {
-    pub(super) const fn new(deadline: Instant, cancel: CancelToken) -> Self {
+    pub(super) const fn new(
+        deadline: Instant,
+        cancel: CancelToken,
+        root_anchor: Option<PathBuf>,
+    ) -> Self {
         Self {
             deadline,
             cancel,
+            root_anchor,
             snapshots: Vec::new(),
             restrictions: BTreeSet::new(),
             scope_restrictions: BTreeSet::new(),
@@ -123,11 +129,24 @@ impl Collector {
             return None;
         }
         let allow_symlink = matches!(scope, LayerScope::User | LayerScope::Managed);
+        if !allow_symlink {
+            match has_symlink_parent_under(path, self.root_anchor.as_deref()) {
+                Ok(true) => {
+                    self.deny(scope, "symlinked configuration directory is not allowed");
+                    return None;
+                }
+                Err(()) => {
+                    self.deny(scope, "configuration directory cannot be inspected");
+                    return None;
+                }
+                Ok(false) => {}
+            }
+        }
         let lstat = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.snapshots
-                    .push(LayerSnapshot::absent(path, LayerKind::File));
+                    .push(LayerSnapshot::absent(path, LayerKind::File, allow_symlink));
                 if required {
                     self.deny(scope, "referenced configuration file is missing");
                 }
@@ -140,12 +159,8 @@ impl Collector {
         };
         if lstat.file_type().is_symlink() && !allow_symlink {
             self.snapshots
-                .push(LayerSnapshot::present_file(path, &lstat));
+                .push(LayerSnapshot::present_file(path, &lstat, allow_symlink));
             self.deny(scope, "symlinked configuration file is not allowed");
-            return None;
-        }
-        if !allow_symlink && has_symlink_parent(path) {
-            self.deny(scope, "symlinked configuration directory is not allowed");
             return None;
         }
         let open_flags = if allow_symlink {
@@ -162,7 +177,7 @@ impl Collector {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.snapshots
-                    .push(LayerSnapshot::absent(path, LayerKind::File));
+                    .push(LayerSnapshot::absent(path, LayerKind::File, allow_symlink));
                 if required {
                     self.deny(scope, "referenced configuration file is missing");
                 }
@@ -179,13 +194,13 @@ impl Collector {
         };
         if !meta.is_file() {
             self.snapshots
-                .push(LayerSnapshot::present_file(path, &meta));
+                .push(LayerSnapshot::present_file(path, &meta, allow_symlink));
             self.deny(scope, "configuration path is not a regular file");
             return None;
         }
         if meta.len() > max_bytes {
             self.snapshots
-                .push(LayerSnapshot::present_file(path, &meta));
+                .push(LayerSnapshot::present_file(path, &meta, allow_symlink));
             self.deny(scope, "configuration file exceeds maximum inspected size");
             return None;
         }
@@ -212,7 +227,7 @@ impl Collector {
             return None;
         }
         self.snapshots
-            .push(LayerSnapshot::present_file(path, &meta));
+            .push(LayerSnapshot::present_file(path, &meta, allow_symlink));
         Some(bytes)
     }
 
@@ -226,11 +241,27 @@ impl Collector {
             return None;
         }
         let allow_symlink = matches!(scope, LayerScope::User | LayerScope::Managed);
+        if !allow_symlink {
+            match has_symlink_parent_under(path, self.root_anchor.as_deref()) {
+                Ok(true) => {
+                    self.deny(scope, "symlinked configuration directory is not allowed");
+                    return None;
+                }
+                Err(()) => {
+                    self.deny(scope, "configuration directory cannot be inspected");
+                    return None;
+                }
+                Ok(false) => {}
+            }
+        }
         let lstat = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.snapshots
-                    .push(LayerSnapshot::absent(path, LayerKind::Directory));
+                self.snapshots.push(LayerSnapshot::absent(
+                    path,
+                    LayerKind::Directory,
+                    allow_symlink,
+                ));
                 return None;
             }
             Err(_) => {
@@ -239,8 +270,12 @@ impl Collector {
             }
         };
         if lstat.file_type().is_symlink() && !allow_symlink {
-            self.snapshots
-                .push(LayerSnapshot::present_dir(path, &lstat, Vec::new()));
+            self.snapshots.push(LayerSnapshot::present_dir(
+                path,
+                &lstat,
+                Vec::new(),
+                allow_symlink,
+            ));
             self.deny(scope, "symlinked configuration directory is not allowed");
             return None;
         }
@@ -249,8 +284,12 @@ impl Collector {
             return None;
         };
         if !meta.is_dir() {
-            self.snapshots
-                .push(LayerSnapshot::present_dir(path, &meta, Vec::new()));
+            self.snapshots.push(LayerSnapshot::present_dir(
+                path,
+                &meta,
+                Vec::new(),
+                allow_symlink,
+            ));
             self.deny(scope, "configuration directory path is not a directory");
             return None;
         }
@@ -271,8 +310,12 @@ impl Collector {
             entries.push(name);
         }
         entries.sort();
-        self.snapshots
-            .push(LayerSnapshot::present_dir(path, &meta, entries.clone()));
+        self.snapshots.push(LayerSnapshot::present_dir(
+            path,
+            &meta,
+            entries.clone(),
+            allow_symlink,
+        ));
         Some(entries)
     }
 
@@ -462,13 +505,15 @@ impl Collector {
     }
 }
 
-fn has_symlink_parent(path: &Path) -> bool {
+fn has_symlink_parent_under(path: &Path, anchor: Option<&Path>) -> Result<bool, ()> {
+    let bounded_to_anchor = anchor.is_some_and(|root| path.starts_with(root));
     let mut current = path.parent();
     while let Some(dir) = current {
-        let is_config_segment = dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
+        if bounded_to_anchor && anchor == Some(dir) {
+            break;
+        }
+        let should_check = bounded_to_anchor
+            || dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
                 matches!(
                     name,
                     ".claude"
@@ -486,15 +531,17 @@ fn has_symlink_parent(path: &Path) -> bool {
                         | "hooks"
                 )
             });
-        if is_config_segment
-            && std::fs::symlink_metadata(dir)
-                .is_ok_and(|meta| meta.file_type().is_symlink())
-        {
-            return true;
+        if should_check {
+            match std::fs::symlink_metadata(dir) {
+                Ok(meta) if meta.file_type().is_symlink() => return Ok(true),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(()),
+            }
         }
         current = dir.parent();
     }
-    false
+    Ok(false)
 }
 
 fn same_stat(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {

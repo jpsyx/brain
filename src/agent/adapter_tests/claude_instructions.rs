@@ -144,7 +144,7 @@ fn claude_rejects_a_relative_executable_in_the_launch_workspace() {
 }
 
 #[test]
-fn claude_help_probe_uses_the_launch_environment() {
+fn claude_help_probe_uses_isolated_environment_with_prefix_assignments() {
     let temp = tempfile::tempdir().unwrap();
     let help_file = temp.path().join("help.txt");
     std::fs::write(
@@ -152,8 +152,10 @@ fn claude_help_probe_uses_the_launch_environment() {
         "--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>\n",
     )
     .unwrap();
+    // Prefix assignment NO_COLOR=1 is forwarded to the isolated --help probe,
+    // while launch identity variables (BRAIN_ACTOR_ID) must NOT leak.
     let cfg = format!(
-        "REQUIRE_ENV:BRAIN_ACTOR_ID=pablo\nHELP_FILE={}\nDEFAULT_EXIT=0\n",
+        "REQUIRE_ENV:NO_COLOR=1\nHELP_FILE={}\nDEFAULT_EXIT=0\n",
         help_file.display()
     );
     let bin = crate::agent::compiled_fixture::install_fixture(
@@ -162,11 +164,30 @@ fn claude_help_probe_uses_the_launch_environment() {
         &cfg,
     );
     let frontend = ClaudeFrontend::new(
-        shell_quote(&bin.display().to_string()),
+        format!("NO_COLOR=1 {}", shell_quote(&bin.display().to_string())),
         temp.path().into(),
         temp.path().join("projects"),
     );
     frontend.launch_spec(&prepared(temp.path())).unwrap();
+
+    let leak_cfg = format!(
+        "REQUIRE_ENV:BRAIN_ACTOR_ID=pablo\nHELP_FILE={}\nDEFAULT_EXIT=0\n",
+        help_file.display()
+    );
+    let leak_bin = crate::agent::compiled_fixture::install_fixture(
+        temp.path(),
+        "leak-check-claude",
+        &leak_cfg,
+    );
+    let leak_frontend = ClaudeFrontend::new(
+        shell_quote(&leak_bin.display().to_string()),
+        temp.path().into(),
+        temp.path().join("projects"),
+    );
+    assert!(
+        leak_frontend.launch_spec(&prepared(temp.path())).is_err(),
+        "claude --help probe must not inherit BRAIN_ACTOR_ID"
+    );
 }
 
 fn assert_composed_append_option(root: &std::path::Path, option: &str, prior: &str) {

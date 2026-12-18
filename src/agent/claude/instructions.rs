@@ -2,7 +2,10 @@
 
 use crate::agent::{
     AgentError, AgentKind,
-    command_probe::{ProbeStage, ShellProbeRunner, create_private_probe_dir},
+    command_probe::{
+        ProbeStage, ShellProbeRunner, create_private_probe_dir, isolated_environment, set_env,
+    },
+    direct_command::parse_launch,
     preflight::prepare_context_probe,
 };
 use std::{io::Read as _, path::Path};
@@ -40,20 +43,19 @@ fn prepare_inner(
     payload: &str,
 ) -> Result<(String, String), AgentError> {
     let words = crate::agent::direct_command::parse_words(command).ok_or_else(error)?;
+    let parsed = parse_launch(AgentKind::Claude, command).map_err(|_| error())?;
     let probe = prepare_context_probe(AgentKind::Claude, command, root, environment, true)
         .map_err(|_| error())?;
     let probe_dir = create_private_probe_dir("brain-claude-help-probe").map_err(|_| error())?;
+    let mut help_env = isolated_environment(&probe_dir);
+    for (key, value) in &parsed.assignments {
+        set_env(&mut help_env, key.clone(), value.clone());
+    }
     let mut argv = probe.args;
     argv.push("--help".to_owned());
     let help = ShellProbeRunner::for_stage(ProbeStage::VersionHelp)
         .with_budget(probe.budget, probe.cancel)
-        .run_direct(
-            &probe.executable,
-            &argv,
-            &probe_dir,
-            &probe.environment,
-            None,
-        );
+        .run_direct(&probe.executable, &argv, &probe_dir, &help_env, None);
     let _ = std::fs::remove_dir_all(probe_dir);
     let help = help.map_err(|_| error())?;
     if !help.success

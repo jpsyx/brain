@@ -76,6 +76,11 @@ pub(super) fn ensure_compatible_in(
         PreflightError::NotFound => unavailable_error(AgentKind::OpenCode),
         PreflightError::Rejected(err) => err,
     })?;
+    if preflight.admission() == crate::agent::preflight::Admission::Isolate {
+        return Err(AgentError::Frontend(
+            "OpenCode preflight refused: untrusted project configuration or plugins require explicit plugin isolation before launch.".to_owned(),
+        ));
+    }
     compatibility(&preflight).map(|_| ())
 }
 

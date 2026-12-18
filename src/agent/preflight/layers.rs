@@ -69,6 +69,7 @@ pub(super) enum LayerKind {
 pub(super) struct LayerSnapshot {
     path: PathBuf,
     kind: LayerKind,
+    allow_symlink: bool,
     present: bool,
     device: u64,
     inode: u64,
@@ -79,10 +80,11 @@ pub(super) struct LayerSnapshot {
 }
 
 impl LayerSnapshot {
-    pub(super) fn absent(path: &Path, kind: LayerKind) -> Self {
+    pub(super) fn absent(path: &Path, kind: LayerKind, allow_symlink: bool) -> Self {
         Self {
             path: path.to_path_buf(),
             kind,
+            allow_symlink,
             present: false,
             device: 0,
             inode: 0,
@@ -93,10 +95,11 @@ impl LayerSnapshot {
         }
     }
 
-    pub(super) fn present_file(path: &Path, meta: &std::fs::Metadata) -> Self {
+    pub(super) fn present_file(path: &Path, meta: &std::fs::Metadata, allow_symlink: bool) -> Self {
         Self {
             path: path.to_path_buf(),
             kind: LayerKind::File,
+            allow_symlink,
             present: true,
             device: meta.dev(),
             inode: meta.ino(),
@@ -107,10 +110,16 @@ impl LayerSnapshot {
         }
     }
 
-    pub(super) fn present_dir(path: &Path, meta: &std::fs::Metadata, entries: Vec<String>) -> Self {
+    pub(super) fn present_dir(
+        path: &Path,
+        meta: &std::fs::Metadata,
+        entries: Vec<String>,
+        allow_symlink: bool,
+    ) -> Self {
         Self {
             path: path.to_path_buf(),
             kind: LayerKind::Directory,
+            allow_symlink,
             present: true,
             device: meta.dev(),
             inode: meta.ino(),
@@ -128,7 +137,7 @@ impl LayerSnapshot {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return !self.present,
             Err(_) => return false,
         };
-        if !self.present || lstat.file_type().is_symlink() {
+        if !self.present || (!self.allow_symlink && lstat.file_type().is_symlink()) {
             return false;
         }
         let Ok(meta) = std::fs::metadata(&self.path) else {
@@ -317,11 +326,17 @@ pub(super) struct LayerContext<'a> {
 
 /// Inspect all static configuration layers applicable to `input.kind`.
 pub(super) fn inspect_layers(input: &InspectInput<'_>) -> LayerInventory {
-    let mut collector = Collector::new(input.deadline, input.cancel.clone());
     let canon_root = input
         .workspace_root
         .and_then(|root| std::fs::canonicalize(root).ok());
     let canon_home = input.home.and_then(|dir| std::fs::canonicalize(dir).ok());
+    let mut collector = Collector::new(
+        input.deadline,
+        input.cancel.clone(),
+        canon_root
+            .clone()
+            .or_else(|| input.workspace_root.map(Path::to_path_buf)),
+    );
     let ctx = LayerContext {
         command: input.command,
         raw_root: input.workspace_root,

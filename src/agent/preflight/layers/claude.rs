@@ -33,7 +33,20 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
             false,
         );
     }
-    let explicit_config_dir = env_value(ctx.env, "CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let explicit_config_dir = match env_value(ctx.env, "CLAUDE_CONFIG_DIR") {
+        Some(raw) => {
+            if !crate::agent::preflight::is_safe_absolute_dir(raw) {
+                collector.deny(
+                    LayerScope::Env,
+                    "CLAUDE_CONFIG_DIR must be a clean absolute directory path",
+                );
+                None
+            } else {
+                Some(PathBuf::from(raw))
+            }
+        }
+        None => None,
+    };
     let config_dir = explicit_config_dir
         .clone()
         .or_else(|| ctx.home.map(|dir| dir.join(".claude")));
@@ -106,10 +119,14 @@ fn inspect_trust_state(
     };
     for (project_key, entry) in projects {
         let normalized_key = project_key.trim_end_matches('/');
+        let canonical_key = std::fs::canonicalize(normalized_key).ok();
         let matches = [raw_root, root].into_iter().flatten().any(|candidate| {
             let cand = candidate.to_string_lossy();
             let normalized_cand = cand.trim_end_matches('/');
             normalized_key == normalized_cand
+                || canonical_key
+                    .as_deref()
+                    .is_some_and(|canon| canon == candidate)
         });
         if matches
             && entry
