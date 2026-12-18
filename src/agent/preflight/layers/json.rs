@@ -121,12 +121,7 @@ pub(in crate::agent::preflight) fn parse_json_no_duplicates(
 /// Expected Brain hook script for a known lifecycle event name.
 #[must_use]
 pub(in crate::agent::preflight) fn expected_brain_hook_script(event: &str) -> Option<&'static str> {
-    match event {
-        "SessionStart" => Some("agent_session_start_hook.py"),
-        "Stop" => Some("agent_session_stop_hook.py"),
-        "UserPromptSubmit" | "PostToolUse" => Some("receiver_observation_bridge.py"),
-        _ => None,
-    }
+    crate::agent::ManagedEvent::parse(event).map(crate::agent::ManagedEvent::script_name)
 }
 
 /// Whether `command` matches one of Brain's exact canonical managed hook commands
@@ -137,26 +132,9 @@ pub(in crate::agent::preflight) fn is_known_brain_hook_command_for_event(
     event: &str,
     command: &str,
 ) -> bool {
-    let Some(script) = expected_brain_hook_script(event) else {
-        return false;
-    };
-    let candidates = [
-        format!(
-            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#
-        ),
-        format!(
-            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#
-        ),
-        format!(
-            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
-        ),
-        format!(
-            r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR:-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
-        ),
-        format!(r#"python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#),
-        format!(r#"python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#),
-    ];
-    candidates.iter().any(|candidate| candidate == command)
+    crate::agent::ManagedEvent::parse(event).is_some_and(|managed| {
+        crate::agent::registry::events::is_canonical_command_for_event(managed, command)
+    })
 }
 
 /// Whether `command` matches one of Brain's exact canonical managed hook commands.
@@ -165,9 +143,9 @@ pub(in crate::agent::preflight) fn is_known_brain_hook_command_for_event(
 #[cfg(test)]
 #[must_use]
 pub(in crate::agent::preflight) fn is_known_brain_hook_command(command: &str) -> bool {
-    ["SessionStart", "Stop", "UserPromptSubmit", "PostToolUse"]
-        .into_iter()
-        .any(|event| is_known_brain_hook_command_for_event(event, command))
+    crate::agent::ManagedEvent::ALL.into_iter().any(|event| {
+        crate::agent::registry::events::is_canonical_command_for_event(event, command)
+    })
 }
 
 /// Whether `value` contains unvalidated shell or config substitution syntax.

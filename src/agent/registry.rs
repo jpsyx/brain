@@ -1,6 +1,7 @@
 //! Registry of functional agent frontends and their integration contracts.
 
 mod contract;
+pub(crate) mod events;
 
 use contract::{
     CLAUDE_HEALTH, CLAUDE_LIFECYCLE, CODEX_HEALTH, CODEX_LIFECYCLE, OPENCODE_HEALTH,
@@ -8,7 +9,11 @@ use contract::{
 };
 pub(crate) use contract::{
     HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, LifecycleInstallation,
-    LifecyclePayload,
+    LifecyclePayload, SHARED_BRIDGE_LIFECYCLE,
+};
+pub(crate) use events::{
+    HookLayout, ManagedEvent, find_valid_managed_hook_command,
+    has_exact_managed_hook_for_install, render_hook_command, repair_managed_commands,
 };
 
 use std::path::Path;
@@ -264,8 +269,8 @@ pub(crate) fn primary_session_health_check() -> Option<HealthCheckDescriptor> {
         .find(|descriptor| {
             matches!(
                 descriptor.expectation(),
-                HealthCheckExpectation::Hook {
-                    event: "SessionStart",
+                HealthCheckExpectation::ManagedEvent {
+                    event: ManagedEvent::SessionStart,
                     ..
                 }
             )

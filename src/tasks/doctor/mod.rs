@@ -207,7 +207,7 @@ pub fn run_doctor_for_workspace(
         diag.record_frontend_compatibility(*kind, result.clone());
     }
     diag.hook_command = primary_session
-        .and_then(|(path, _, suffix)| frontend::session_start_command(&path, suffix));
+        .and_then(|(path, style, event)| frontend::session_start_command(&path, style, event));
     crate::logging::log(format!(
         "doctor frontend integrations {}",
         crate::agent::AgentKind::ALL

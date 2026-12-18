@@ -69,8 +69,11 @@ pub(crate) use pi::sessions::{
 };
 pub(crate) use preflight::Preflight;
 pub(crate) use registry::{
-    HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, LifecycleInstallation,
-    LifecyclePayload, primary_session_health_check, registration, registrations,
+    HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, HookLayout,
+    LifecycleInstallation, LifecyclePayload, ManagedEvent, SHARED_BRIDGE_LIFECYCLE,
+    find_valid_managed_hook_command, has_exact_managed_hook_for_install,
+    primary_session_health_check, registration, registrations, render_hook_command,
+    repair_managed_commands,
 };
 
 pub(crate) fn configured_command(

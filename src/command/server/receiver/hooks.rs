@@ -4,6 +4,52 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+fn replace_managed_event(
+    settings: &mut serde_json::Value,
+    style: crate::agent::HookCommandStyle,
+    event: crate::agent::ManagedEvent,
+    command: &str,
+) {
+    let managed_commands = crate::agent::repair_managed_commands(style, event);
+    let hooks = settings
+        .as_object_mut()
+        .expect("settings JSON root is an object")
+        .entry("hooks")
+        .or_insert_with(|| serde_json::json!({}));
+    let events = hooks
+        .as_object_mut()
+        .expect("hooks JSON is an object")
+        .entry(event.as_str())
+        .or_insert_with(|| serde_json::json!([]));
+    let list = events.as_array_mut().expect("hook event is an array");
+    if crate::agent::has_exact_managed_hook_for_install(
+        list,
+        style,
+        event,
+        command,
+        &managed_commands,
+    ) {
+        return;
+    }
+    list.retain_mut(|entry| {
+        let Some(items) = entry
+            .get_mut("hooks")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return true;
+        };
+        items.retain(|item| {
+            !item
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|candidate| managed_commands.iter().any(|managed| candidate == managed))
+        });
+        !items.is_empty()
+    });
+    list.push(serde_json::json!({"hooks": [{"type": "command", "command": command}]}));
+}
+
+#[cfg(test)]
 fn has_exact_managed_hook<Command: AsRef<str>>(
     list: &[serde_json::Value],
     managed_commands: &[Command],
@@ -34,6 +80,7 @@ fn has_exact_managed_hook<Command: AsRef<str>>(
     canonical_count == 1
 }
 
+#[cfg(test)]
 fn replace_entry<Command: AsRef<str>>(
     settings: &mut serde_json::Value,
     event: &str,
@@ -76,15 +123,7 @@ fn replace_entry<Command: AsRef<str>>(
     list.push(serde_json::json!({"hooks": [{"type": "command", "command": command}]}));
 }
 
-/// Claude's hook command, anchored to the project root rather than the cwd.
-///
-/// Claude runs a hook in the session's *current* working directory, and its
-/// Bash tool's `cd` persists, so a project-relative command silently stops
-/// resolving as soon as an agent changes directory. `CLAUDE_PROJECT_DIR` is the
-/// project root Claude itself exports for exactly this. The `BRAIN_ROOT` guard
-/// keeps the Brain-owned bridge inert in a direct Claude session. No
-/// machine-specific absolute path is written, because the settings file is
-/// synced and read on every machine.
+#[cfg(test)]
 fn claude_project_dir_command(hook_path: &Path) -> String {
     let relative = hook_path
         .to_string_lossy()
@@ -95,70 +134,13 @@ fn claude_project_dir_command(hook_path: &Path) -> String {
     )
 }
 
+#[cfg(test)]
 fn portable_root_command(hook_path: &Path) -> String {
     let relative = hook_path
         .to_string_lossy()
         .trim_start_matches('/')
         .to_owned();
     format!(r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_ROOT}}/{relative}""#)
-}
-
-fn historical_home_command(script: &str) -> Option<&'static str> {
-    match script {
-        "claude_session_start_hook.py" => {
-            Some("python3 ~/brain/.claude/brain-hooks/claude_session_start_hook.py")
-        }
-        "claude_stop_hook.py" => Some("python3 ~/brain/.claude/brain-hooks/claude_stop_hook.py"),
-        _ => None,
-    }
-}
-
-fn legacy_hook_command(style: crate::agent::HookCommandStyle, script: &str) -> String {
-    match style {
-        crate::agent::HookCommandStyle::ClaudeProjectDir => format!(
-            r#"python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT:-$HOME/brain}}}}/.claude/brain-hooks/{script}""#
-        ),
-        crate::agent::HookCommandStyle::PortableBrainRoot => {
-            format!(r#"python3 "${{BRAIN_ROOT:-$HOME/brain}}/.claude/brain-hooks/{script}""#)
-        }
-    }
-}
-
-fn unguarded_workspace_hook_command(style: crate::agent::HookCommandStyle, script: &str) -> String {
-    match style {
-        crate::agent::HookCommandStyle::ClaudeProjectDir => {
-            format!(r#"python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/{script}""#)
-        }
-        crate::agent::HookCommandStyle::PortableBrainRoot => {
-            format!(r#"python3 "${{BRAIN_ROOT}}/{script}""#)
-        }
-    }
-}
-
-fn managed_hook_commands(
-    style: crate::agent::HookCommandStyle,
-    current_script: &str,
-    canonical: String,
-    legacy_scripts: &[&str],
-) -> Vec<String> {
-    let mut commands = vec![
-        canonical,
-        unguarded_workspace_hook_command(style, current_script),
-        format!("python3 {current_script}"),
-    ];
-    commands.extend(legacy_scripts.iter().flat_map(|script| {
-        [
-            legacy_hook_command(style, script),
-            format!("python3 .claude/brain-hooks/{script}"),
-        ]
-    }));
-    commands.extend(
-        legacy_scripts
-            .iter()
-            .filter_map(|script| historical_home_command(script))
-            .map(str::to_owned),
-    );
-    commands
 }
 
 mod json;
@@ -231,9 +213,14 @@ fn install_missing_for_home(root: &Path, home: &Path) -> Result<()> {
 }
 
 pub(crate) fn lifecycle_installations() -> Vec<crate::agent::LifecycleInstallation> {
-    crate::agent::registrations()
+    crate::agent::SHARED_BRIDGE_LIFECYCLE
         .iter()
-        .flat_map(|registration| registration.lifecycle().iter().copied())
+        .copied()
+        .chain(
+            crate::agent::registrations()
+                .iter()
+                .flat_map(|registration| registration.lifecycle().iter().copied()),
+        )
         .collect()
 }
 
@@ -288,59 +275,21 @@ fn install_for_home_with_policy(
                     mode,
                 )?;
             }
-            crate::agent::LifecyclePayload::HookSettings {
-                style,
-                session_script,
-                completion_script,
-                observation_script,
-                legacy_session_scripts,
-                legacy_completion_scripts,
-            } => {
+            crate::agent::LifecyclePayload::HookSettings { style, .. } => {
                 // Both styles name the script through a root variable, so no
                 // command embeds this machine's resolved path.
-                let (session, stop, observation) = match style {
-                    crate::agent::HookCommandStyle::ClaudeProjectDir => (
-                        claude_project_dir_command(Path::new(session_script)),
-                        claude_project_dir_command(Path::new(completion_script)),
-                        claude_project_dir_command(Path::new(observation_script)),
-                    ),
-                    crate::agent::HookCommandStyle::PortableBrainRoot => (
-                        portable_root_command(Path::new(session_script)),
-                        portable_root_command(Path::new(completion_script)),
-                        portable_root_command(Path::new(observation_script)),
-                    ),
-                };
                 update_json_file_with_temporary_and_lock(
                     &path,
                     &hook_temporary_path(&path),
                     |settings| {
-                        let session_commands = managed_hook_commands(
-                            style,
-                            session_script,
-                            session.clone(),
-                            legacy_session_scripts,
-                        );
-                        let completion_commands = managed_hook_commands(
-                            style,
-                            completion_script,
-                            stop.clone(),
-                            legacy_completion_scripts,
-                        );
-                        let observation_commands = managed_hook_commands(
-                            style,
-                            observation_script,
-                            observation.clone(),
-                            &[],
-                        );
-                        replace_entry(settings, "SessionStart", &session_commands, &session);
-                        replace_entry(settings, "Stop", &completion_commands, &stop);
-                        replace_entry(
-                            settings,
-                            "UserPromptSubmit",
-                            &observation_commands,
-                            &observation,
-                        );
-                        replace_entry(settings, "PostToolUse", &observation_commands, &observation);
+                        for event in crate::agent::ManagedEvent::ALL {
+                            let command = crate::agent::render_hook_command(
+                                style,
+                                crate::agent::HookLayout::Legacy,
+                                event,
+                            );
+                            replace_managed_event(settings, style, event, &command);
+                        }
                     },
                     || after_step(LifecycleInstallStep::Lock(installation)),
                 )?;
