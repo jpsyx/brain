@@ -668,18 +668,23 @@ def run_a03_fresh_followup_dup_unrelated(
             )
             durable_obs = finals == 3 and len(jobs) == 3 and all(j["state"] == "done" for j in jobs)
             if channel == "sms":
-                same_native = (
+                same_native: bool | None = (
                     len(jobs) == 3
                     and bool(jobs[0].get("observation_session_id"))
                     and jobs[0].get("observation_session_id")
                     == jobs[1].get("observation_session_id")
                 )
+                native_ok = bool(same_native)
             else:
-                # Email follow-up creates a distinct fresh conversation (EmailLineage::Uncertain).
-                same_native = (
+                # Email follow-up mints a fresh conversation (EmailLineage::Uncertain); require
+                # distinct observed native sessions rather than reporting same_native_session=True.
+                same_native = None
+                native_ok = (
                     len(jobs) == 3
                     and bool(jobs[0].get("observation_session_id"))
                     and bool(jobs[1].get("observation_session_id"))
+                    and jobs[0].get("observation_session_id")
+                    != jobs[1].get("observation_session_id")
                 )
             dup_ok = st["s1"] in (200, 202) and st["sdup"] in (200, 202) and st["jdup"] == 1
             trust_seen = has_trust_banner(pty_res.output)
@@ -695,7 +700,7 @@ def run_a03_fresh_followup_dup_unrelated(
                 and accepted_before_stop
                 and durable_obs
                 and same_conv
-                and same_native
+                and native_ok
                 and new_inst
                 and unrelated_ok
                 and st["max_regs"] >= 1

@@ -200,34 +200,32 @@ pub(crate) fn prepare_private_profile_bounded(
     if fs::metadata(&native_config_dir).is_ok_and(|meta| meta.is_dir()) {
         for data_dir in ["projects", "sessions"] {
             let src = native_config_dir.join(data_dir);
-            if let Err(err) = fs::symlink_metadata(&src)
-                && err.kind() == std::io::ErrorKind::NotFound
-            {
-                let mut data_builder = fs::DirBuilder::new();
-                data_builder.mode(0o700);
-                match data_builder.create(&src) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(error) => {
+            let mut data_builder = fs::DirBuilder::new();
+            data_builder.mode(0o700);
+            match data_builder.create(&src) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !fs::metadata(&src).is_ok_and(|meta| meta.is_dir()) {
                         return Err(AgentError::Frontend(format!(
-                            "create native Claude `{data_dir}` dir: {error}"
+                            "native Claude `{data_dir}` path is not a directory"
                         )));
                     }
                 }
+                Err(error) => {
+                    return Err(AgentError::Frontend(format!(
+                        "create native Claude `{data_dir}` dir: {error}"
+                    )));
+                }
             }
-            if let Ok(meta) = fs::metadata(&src)
-                && meta.is_dir()
-            {
-                let canon_src = fs::canonicalize(&src).map_err(|_| {
-                    AgentError::Frontend(format!(
-                        "cannot canonicalize native Claude `{data_dir}` dir"
-                    ))
-                })?;
-                let dst = bundle_claude_dir.join(data_dir);
-                std::os::unix::fs::symlink(&canon_src, &dst).map_err(|error| {
-                    AgentError::Frontend(format!("link native Claude `{data_dir}` dir: {error}"))
-                })?;
-            }
+            let canon_src = fs::canonicalize(&src).map_err(|_| {
+                AgentError::Frontend(format!(
+                    "cannot canonicalize native Claude `{data_dir}` dir"
+                ))
+            })?;
+            let dst = bundle_claude_dir.join(data_dir);
+            std::os::unix::fs::symlink(&canon_src, &dst).map_err(|error| {
+                AgentError::Frontend(format!("link native Claude `{data_dir}` dir: {error}"))
+            })?;
         }
     }
 

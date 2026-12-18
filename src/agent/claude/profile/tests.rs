@@ -230,3 +230,27 @@ fn concurrent_private_profile_creation_tolerates_already_exists_and_sets_0700() 
         }
     }
 }
+
+#[test]
+fn private_profile_rejects_non_directory_projects_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let ws = temp.path().join("ws");
+    let bundle = temp.path().join("bundle/claude-config");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .unwrap();
+    // Place a regular file where `~/.claude/projects` must be a directory.
+    std::fs::write(home.join(".claude/projects"), b"not-a-dir").unwrap();
+
+    let err = prepare_private_profile(&bundle, &ws, &home, &[])
+        .expect_err("non-directory native projects path must fail private profile creation");
+    assert!(
+        err.to_string().contains("projects"),
+        "unexpected error: {err}"
+    );
+}

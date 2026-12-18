@@ -890,6 +890,41 @@ class EvidenceValidationTests(unittest.TestCase):
                 self.assertEqual(resp2.status, 200)
                 self.assertIn("held-recovered-answer", resp2.read().decode("utf-8"))
 
+    def test_seed_pretrusted_root_changes_trust_hashes_for_all_four_frontends(self) -> None:
+        import pathlib
+        import tempfile
+        from manual import _hash_trust_files, _seed_pretrusted_root
+        from runner import _configure_isolated_frontend_home
+
+        with (
+            LoopbackModelServer([], api_key="k-seed") as ms,
+            LoopbackNpmRegistry(mode="fast_404") as reg,
+        ):
+            for fe in ("claude", "codex", "opencode", "pi"):
+                with tempfile.TemporaryDirectory() as td:
+                    base = pathlib.Path(td)
+                    home = base / "home"
+                    ws = base / "ws"
+                    home.mkdir()
+                    ws.mkdir()
+                    env: dict[str, str] = {"HOME": str(home)}
+                    _configure_isolated_frontend_home(
+                        frontend=fe,
+                        home=home,
+                        model_srv=ms,
+                        npm_reg=reg,
+                        env=env,
+                    )
+                    before = _hash_trust_files(home, fe)
+                    _seed_pretrusted_root(home, ws, fe)
+                    after = _hash_trust_files(home, fe)
+                    self.assertNotEqual(before, after, f"{fe} trust seed did not change trust hashes")
+                    if fe == "opencode":
+                        self.assertTrue((home / ".config" / "opencode" / "opencode.json").is_file())
+                    if fe == "pi":
+                        trust_doc = json.loads((home / ".pi" / "agent" / "trust.json").read_text(encoding="utf-8"))
+                        self.assertTrue(trust_doc.get(str(ws.resolve())))
+
 
 if __name__ == "__main__":
     unittest.main()

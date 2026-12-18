@@ -147,6 +147,9 @@ def _hash_trust_files(home: pathlib.Path, frontend: str) -> dict[str, str]:
         models = home / ".pi" / "agent" / "models.json"
         if models.is_file():
             hashes["models.json"] = hashlib.sha256(models.read_bytes()).hexdigest()
+        trust = home / ".pi" / "agent" / "trust.json"
+        if trust.is_file():
+            hashes["trust.json"] = hashlib.sha256(trust.read_bytes()).hexdigest()
         return hashes
     candidates: list[pathlib.Path] = []
     if frontend == "opencode":
@@ -184,18 +187,19 @@ def _seed_pretrusted_root(home: pathlib.Path, ws: pathlib.Path, frontend: str) -
         )
     elif frontend == "opencode":
         oc_cfg = home / ".config" / "opencode" / "opencode.json"
-        doc = json.loads(oc_cfg.read_text(encoding="utf-8"))
+        oc_cfg.parent.mkdir(parents=True, exist_ok=True)
+        doc = json.loads(oc_cfg.read_text(encoding="utf-8")) if oc_cfg.is_file() else {}
         perm = doc.setdefault("permission", {})
         ext = perm.setdefault("external_directory", {})
         ext[canonical_ws] = "allow"
         oc_cfg.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     elif frontend == "pi":
-        pi_cfg = home / ".pi" / "agent" / "settings.json"
-        doc = json.loads(pi_cfg.read_text(encoding="utf-8"))
-        trusted = doc.setdefault("trustedWorkspaces", [])
-        if canonical_ws not in trusted:
-            trusted.append(canonical_ws)
-        pi_cfg.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        # Installed pi 1.10.0 stores project trust in ~/.pi/agent/trust.json (ProjectTrustStore).
+        trust_path = home / ".pi" / "agent" / "trust.json"
+        trust_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = json.loads(trust_path.read_text(encoding="utf-8")) if trust_path.is_file() else {}
+        doc[canonical_ws] = True
+        trust_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     else:
         raise ValueError(f"unsupported frontend for trusted-root seed: {frontend}")
 
@@ -278,10 +282,36 @@ def run_a01_manual_variant(
                 env=env,
             )
             unseeded_hashes = _hash_trust_files(home, frontend)
+            seed_error: str | None = None
             if trusted_root:
-                _seed_pretrusted_root(home, ws, frontend)
+                try:
+                    _seed_pretrusted_root(home, ws, frontend)
+                except OSError as err:
+                    seed_error = f"trusted_root_seed_failed:{err}"
             before_hashes = _hash_trust_files(home, frontend)
-            trusted_seed_verified = (not trusted_root) or (before_hashes != unseeded_hashes)
+            trusted_seed_verified = (not trusted_root) or (
+                seed_error is None and before_hashes != unseeded_hashes
+            )
+            if not trusted_seed_verified:
+                return ManualLifecycleResult(
+                    passed=False,
+                    frontend=frontend,
+                    variant=variant,
+                    main_turn_ok=False,
+                    additional_turn_ok=False,
+                    rotation_ok=False,
+                    relaunch_or_restart_ok=False,
+                    native_id_preserved=False,
+                    mapping_verified=False,
+                    ready_marker_verified=False,
+                    source_trust_unchanged=False,
+                    trust_prompt_seen=False,
+                    model_matched_requests=0,
+                    frontend_turns_observed=0,
+                    sessions_recorded=0,
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                    reason=seed_error or "trusted_root_seed_absent",
+                )
             state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
 
             # --- Launch 1: Main turn -> Additional turn -> Ctrl+N rotation -> Ctrl+Q quit ---
