@@ -1,0 +1,137 @@
+use serde_json::{Value, json};
+
+use super::prepare_private_profile;
+use crate::agent::claude::auth::verify_auth_status_parity;
+
+fn write_native_claude_state(home: &std::path::Path, body: &Value) {
+    std::fs::create_dir_all(home.join(".claude/projects")).unwrap();
+    std::fs::create_dir_all(home.join(".claude/sessions")).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        serde_json::to_vec_pretty(body).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn private_profile_isolates_single_canonical_project_links_only_data_dirs_and_strips_account_metadata()
+{
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let ws_a = home.join("ws-a");
+    let ws_b = home.join("ws-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let canon_a = std::fs::canonicalize(&ws_a).unwrap();
+
+    write_native_claude_state(
+        &home,
+        &json!({
+            "hasCompletedOnboarding": true,
+            "theme": "dark",
+            "oauthAccount": {"emailAddress": "secret@example.test", "accountUuid": "acc-1"},
+            "userID": "secret-user-id",
+            "projects": {
+                (ws_b.display().to_string()): {"hasTrustDialogAccepted": true}
+            }
+        }),
+    );
+
+    let bundle_dir = temp.path().join("bundle/claude");
+    let prepared = prepare_private_profile(&bundle_dir, &ws_a, &home, &[])
+        .expect("prepare private Claude profile");
+
+    let profile: Value =
+        serde_json::from_slice(&std::fs::read(&prepared.profile_json_path).unwrap()).unwrap();
+    let projects = profile["projects"].as_object().expect("projects object");
+    assert_eq!(projects.len(), 1, "private profile must contain only 1 project");
+    assert_eq!(
+        projects[&canon_a.display().to_string()]["hasTrustDialogAccepted"],
+        json!(true)
+    );
+    assert_eq!(profile["hasCompletedOnboarding"], json!(true));
+    assert_eq!(profile["theme"], json!("dark"));
+    assert!(profile.get("oauthAccount").is_none(), "no account metadata");
+    assert!(profile.get("userID").is_none(), "no userID metadata");
+
+    // projects and sessions are linked; .claude.json is a regular file (never a symlink).
+    assert!(
+        std::fs::symlink_metadata(prepared.config_dir.join("projects"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        std::fs::symlink_metadata(prepared.config_dir.join("sessions"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        !std::fs::symlink_metadata(&prepared.profile_json_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn private_profile_refuses_home_root_unfinished_onboarding_and_explicit_distrust() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let ws = home.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // Home-root workspace refused.
+    write_native_claude_state(&home, &json!({"hasCompletedOnboarding": true}));
+    assert!(prepare_private_profile(&temp.path().join("b1"), &home, &home, &[]).is_err());
+
+    // Unfinished onboarding refused.
+    write_native_claude_state(&home, &json!({"hasCompletedOnboarding": false}));
+    assert!(prepare_private_profile(&temp.path().join("b2"), &ws, &home, &[]).is_err());
+
+    // Explicit distrust in native store refused.
+    let canon_ws = std::fs::canonicalize(&ws).unwrap();
+    write_native_claude_state(
+        &home,
+        &json!({
+            "hasCompletedOnboarding": true,
+            "projects": {
+                (canon_ws.display().to_string()): {"hasTrustDialogAccepted": false}
+            }
+        }),
+    );
+    assert!(prepare_private_profile(&temp.path().join("b3"), &ws, &home, &[]).is_err());
+}
+
+#[test]
+fn auth_status_parity_enforces_login_method_provider_identity_and_required_org() {
+    let native = json!({
+        "loggedIn": true,
+        "authMethod": "claude.ai",
+        "apiProvider": "firstParty",
+        "subscriptionType": "max",
+        "orgId": "org-123"
+    });
+    let prepared_ok = json!({
+        "loggedIn": true,
+        "authMethod": "claude.ai",
+        "apiProvider": "firstParty",
+        "subscriptionType": "max",
+        "orgId": "org-123"
+    });
+    assert!(verify_auth_status_parity(&native, &prepared_ok, Some("org-123")).is_ok());
+    assert!(verify_auth_status_parity(&native, &prepared_ok, Some("org-other")).is_err());
+
+    // Logged out fails.
+    let logged_out = json!({"loggedIn": false, "authMethod": "claude.ai", "apiProvider": "firstParty"});
+    assert!(verify_auth_status_parity(&native, &logged_out, None).is_err());
+
+    // Mismatched provider fails.
+    let diff_provider = json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "bedrock"});
+    assert!(verify_auth_status_parity(&native, &diff_provider, None).is_err());
+
+    // Missing required org fails even when login/method/provider match.
+    let no_org = json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"});
+    assert!(verify_auth_status_parity(&no_org, &no_org, Some("org-123")).is_err());
+}

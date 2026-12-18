@@ -14,6 +14,10 @@ use crate::agent::{
     frontend::{launch_environment, shell_quote},
 };
 
+#[cfg(test)]
+pub(crate) mod auth;
+#[cfg(test)]
+pub(crate) mod profile;
 mod session_registry;
 #[cfg(test)]
 pub(crate) mod settings;
