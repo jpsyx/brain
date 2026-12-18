@@ -297,7 +297,7 @@ fn installed_codex_parser_accepts_the_generated_per_invocation_overrides() {
     .with_capability_plan(plan);
     let spec = launch_spec(AgentKind::Codex, "codex", &request).expect("Codex launch spec");
     let fake_prefix = format!(
-        "{} --dangerously-bypass-hook-trust",
+        "{}",
         super::support::compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex")
             .display()
     );
