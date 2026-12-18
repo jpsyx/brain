@@ -78,7 +78,7 @@ impl Preparation {
 
         let prepared = request.prepare_instructions()?;
         ensure_preparation_active(budget, &cancel)?;
-        frontend.ensure_available()?;
+        frontend.ensure_available_with(budget, &cancel)?;
         ensure_preparation_active(budget, &cancel)?;
 
         // Verify managed workspace lifecycle bytes via descriptor-confined

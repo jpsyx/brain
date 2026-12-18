@@ -69,8 +69,27 @@ pub(in crate::agent) fn prepare_context_probe(
     base_environment: &[(String, String)],
     probe_safe_args_only: bool,
 ) -> Result<ContextProbe, AgentError> {
-    let budget = Budget::default_now();
-    let cancel = CancelToken::new();
+    prepare_context_probe_with(
+        kind,
+        raw_command,
+        cwd,
+        base_environment,
+        probe_safe_args_only,
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+}
+
+/// Same as `prepare_context_probe`, sharing an existing preparation `budget` and `cancel` token.
+pub(in crate::agent) fn prepare_context_probe_with(
+    kind: AgentKind,
+    raw_command: &str,
+    cwd: &Path,
+    base_environment: &[(String, String)],
+    probe_safe_args_only: bool,
+    budget: Budget,
+    cancel: CancelToken,
+) -> Result<ContextProbe, AgentError> {
     let path_value = base_environment
         .iter()
         .rfind(|(name, _)| name == "PATH")

@@ -421,5 +421,81 @@ mod unix_impl {
 #[cfg(unix)]
 use unix_impl::{recheck_unix, verify_workspace_files_unix};
 
+/// Maximum size for a native frontend configuration/profile file read during launch preparation.
+const MAX_CONFIG_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Read a native configuration/profile file without following a final symlink or blocking on a
+/// FIFO/device, bounded by the shared launch preparation `budget` and `cancel` token.
+///
+/// Returns `Ok(None)` when the path does not exist (`ENOENT`), and rejects symlinks (`ELOOP`),
+/// non-regular files (FIFOs, directories, sockets), oversize files, cancelled tokens, or expired
+/// budgets without blocking.
+pub(crate) fn read_regular_file_bounded(
+    path: &Path,
+    budget: crate::agent::command_probe::Budget,
+    cancel: &crate::agent::command_probe::CancelToken,
+) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::time::Instant;
+
+    if cancel.is_cancelled() {
+        return Err("cancelled".to_owned());
+    }
+    if Instant::now() >= budget.effective_end() {
+        return Err("preparation deadline exceeded".to_owned());
+    }
+
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW
+        .union(nix::fcntl::OFlag::O_NONBLOCK)
+        .union(nix::fcntl::OFlag::O_CLOEXEC)
+        .bits();
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("open {}: {error}", path.display())),
+    };
+
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("stat {}: {error}", path.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if metadata.len() > MAX_CONFIG_FILE_BYTES as u64 {
+        return Err(format!("{} exceeds maximum allowed size", path.display()));
+    }
+
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        if cancel.is_cancelled() {
+            return Err("cancelled".to_owned());
+        }
+        if Instant::now() >= budget.effective_end() {
+            return Err("preparation deadline exceeded".to_owned());
+        }
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len().saturating_add(n) > MAX_CONFIG_FILE_BYTES {
+                    return Err(format!("{} exceeds maximum allowed size", path.display()));
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(format!("read {} would block", path.display()));
+            }
+            Err(error) => return Err(format!("read {}: {error}", path.display())),
+        }
+    }
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests;

@@ -82,12 +82,18 @@ impl OpenCodeFrontend {
         }
     }
 
-    fn discover_once(&self) -> Result<session::SessionSnapshot, AgentError> {
+    fn discover_once_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<session::SessionSnapshot, AgentError> {
         let mut snapshot = self.session_snapshot.lock().map_err(|_| {
             AgentError::Frontend("OpenCode session discovery cache is unavailable".to_owned())
         })?;
         snapshot
-            .get_or_insert_with(|| session::discover(&self.command, &self.workspace_root))
+            .get_or_insert_with(|| {
+                session::discover_with(&self.command, &self.workspace_root, budget, cancel)
+            })
             .clone()
     }
 
@@ -160,10 +166,26 @@ impl AgentFrontend for OpenCodeFrontend {
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
         instructions::validate_prefix(&self.command)?;
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let report =
-            probe::compatibility_in(&self.command, Some(&self.workspace_root), home.as_deref())?;
+        let report = probe::compatibility_with(
+            &self.command,
+            Some(&self.workspace_root),
+            home.as_deref(),
+            budget,
+            cancel,
+        )?;
         let mut cached = self
             .compatibility_report
             .lock()
@@ -312,8 +334,21 @@ impl AgentFrontend for OpenCodeFrontend {
     }
 
     fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError> {
+        self.resume_candidate_exists_with(
+            session,
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn resume_candidate_exists_with(
+        &self,
+        session: &AgentSession,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
         let exists = self
-            .discover_once()
+            .discover_once_with(budget, cancel)
             .map(|snapshot| snapshot.contains(session))?;
         if !exists {
             crate::logging::log(

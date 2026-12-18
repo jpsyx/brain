@@ -51,10 +51,12 @@ const CATALOG_STAGE: ProbeStage = ProbeStage::Inventory;
 
 static BUILD_CACHE: OnceLock<CapabilityCache<String>> = OnceLock::new();
 
-pub(super) fn ensure_compatible_in(
+pub(super) fn ensure_compatible_with(
     command: &str,
     workspace_root: Option<&Path>,
     home: Option<&Path>,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<(), AgentError> {
     let preflight = Preflight::for_command(
         AgentKind::Pi,
@@ -62,8 +64,8 @@ pub(super) fn ensure_compatible_in(
         workspace_root,
         None,
         home,
-        Budget::default_now(),
-        CancelToken::new(),
+        budget,
+        cancel.clone(),
     )
     .map_err(|error| match error {
         PreflightError::NotFound => unavailable_error(AgentKind::Pi),

@@ -10,7 +10,11 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::agent::{AgentError, preflight::is_safe_absolute_dir};
+use crate::agent::{
+    AgentError,
+    command_probe::{Budget, CancelToken},
+    preflight::{is_safe_absolute_dir, read_regular_file_bounded},
+};
 
 /// Prepared private Claude profile directory and narrow child env bindings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,12 +24,34 @@ pub(crate) struct PreparedClaudeProfile {
     pub(crate) secure_storage_selector: Option<(String, String)>,
 }
 
-/// Materialize an isolated private `CLAUDE_CONFIG_DIR` for one workspace root.
+/// Materialize an isolated private `CLAUDE_CONFIG_DIR` for one workspace root using a default
+/// budget and cancel token (for unit tests).
+#[cfg(test)]
 pub(crate) fn prepare_private_profile(
     bundle_claude_dir: &Path,
     workspace_root: &Path,
     home: &Path,
     native_env: &[(String, String)],
+) -> Result<PreparedClaudeProfile, AgentError> {
+    prepare_private_profile_bounded(
+        bundle_claude_dir,
+        workspace_root,
+        home,
+        native_env,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+/// Materialize an isolated private `CLAUDE_CONFIG_DIR` for one workspace root, bounding the native
+/// `.claude.json` read with `O_NOFOLLOW | O_NONBLOCK`, `budget`, and `cancel`.
+pub(crate) fn prepare_private_profile_bounded(
+    bundle_claude_dir: &Path,
+    workspace_root: &Path,
+    home: &Path,
+    native_env: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<PreparedClaudeProfile, AgentError> {
     let canon_home = fs::canonicalize(home).map_err(|_| {
         AgentError::Frontend("Claude native HOME directory cannot be resolved".to_owned())
@@ -58,11 +84,17 @@ pub(crate) fn prepare_private_profile(
         .as_ref()
         .map_or_else(|| canon_home.join(".claude.json"), |dir| dir.join(".claude.json"));
 
-    let native_bytes = fs::read(&native_profile_json).map_err(|_| {
-        AgentError::Frontend(
-            "Claude native profile (.claude.json) is missing or unreadable; complete Claude onboarding first".to_owned(),
-        )
-    })?;
+    let native_bytes = read_regular_file_bounded(&native_profile_json, budget, cancel)
+        .map_err(|_| {
+            AgentError::Frontend(
+                "Claude native profile (.claude.json) is missing or unreadable; complete Claude onboarding first".to_owned(),
+            )
+        })?
+        .ok_or_else(|| {
+            AgentError::Frontend(
+                "Claude native profile (.claude.json) is missing or unreadable; complete Claude onboarding first".to_owned(),
+            )
+        })?;
     let native_obj: Value = serde_json::from_slice(&native_bytes).map_err(|_| {
         AgentError::Frontend("Claude native profile (.claude.json) is malformed JSON".to_owned())
     })?;

@@ -28,6 +28,7 @@ pub(crate) struct SettledManualLaunch {
     pub(crate) prepared: PreparedLaunch,
     pub(crate) response_id: String,
     pub(crate) resumed_session_id: Option<String>,
+    pub(crate) skipped_missing: bool,
     pub(crate) select_on_ready: bool,
 }
 

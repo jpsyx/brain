@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::agent::{
     AgentError, AgentKind,
     command_probe::{self, ProbeStage},
-    preflight::{Admission, Preflight, prepare_context_probe},
+    preflight::{Admission, Preflight, prepare_context_probe_with},
 };
 
 #[cfg(test)]
@@ -226,11 +226,13 @@ impl ProbeRunner for ShellProbeRunner {
     }
 }
 
-pub(in crate::agent::opencode) fn read_only_output(
+pub(in crate::agent::opencode) fn read_only_output_with(
     command: &str,
     arguments: &[&str],
     cwd: &std::path::Path,
     operation: &str,
+    budget: command_probe::Budget,
+    cancel: &command_probe::CancelToken,
 ) -> Result<String, AgentError> {
     let started = std::time::Instant::now();
     let mut base_env = command_probe::default_probe_environment();
@@ -245,7 +247,15 @@ pub(in crate::agent::opencode) fn read_only_output(
             command_probe::set_env(&mut base_env, name.to_owned(), value);
         }
     }
-    let mut probe = prepare_context_probe(AgentKind::OpenCode, command, cwd, &base_env, true)?;
+    let mut probe = prepare_context_probe_with(
+        AgentKind::OpenCode,
+        command,
+        cwd,
+        &base_env,
+        true,
+        budget,
+        cancel.clone(),
+    )?;
     if probe.admission == Admission::Isolate {
         command_probe::set_env(
             &mut probe.environment,

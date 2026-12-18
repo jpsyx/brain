@@ -34,11 +34,27 @@ pub(in crate::agent) fn discover(
     command: &str,
     workspace_root: &Path,
 ) -> Result<SessionSnapshot, AgentError> {
-    let output = super::probe::read_only_output(
+    discover_with(
+        command,
+        workspace_root,
+        crate::agent::command_probe::Budget::default_now(),
+        &crate::agent::command_probe::CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn discover_with(
+    command: &str,
+    workspace_root: &Path,
+    budget: crate::agent::command_probe::Budget,
+    cancel: &crate::agent::command_probe::CancelToken,
+) -> Result<SessionSnapshot, AgentError> {
+    let output = super::probe::read_only_output_with(
         command,
         &["session", "list", "--format", "json", "--pure"],
         workspace_root,
         "session discovery",
+        budget,
+        cancel,
     )?;
     parse(&output, workspace_root)
 }

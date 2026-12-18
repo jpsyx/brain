@@ -48,7 +48,7 @@ pub(super) fn synthesize_scoped_trust(
         AgentError::Frontend(format!("canonicalize Codex workspace root: {error}"))
     })?;
 
-    let user_config = load_user_codex_config(home, environment)?;
+    let user_config = load_user_codex_config(home, environment, budget, cancel)?;
     let existing_projects = user_config
         .as_ref()
         .and_then(|doc| doc.get("projects"))
@@ -106,19 +106,23 @@ pub(super) fn synthesize_scoped_trust(
 fn load_user_codex_config(
     home: &Path,
     environment: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<Option<DocumentMut>, AgentError> {
     let codex_home = env_lookup(environment, "CODEX_HOME")
         .filter(|value| !value.is_empty())
         .map_or_else(|| home.join(".codex"), PathBuf::from);
     let config_path = codex_home.join("config.toml");
-    match fs::read_to_string(&config_path) {
-        Ok(text) => text
-            .parse::<DocumentMut>()
-            .map(Some)
-            .map_err(|error| {
+    match crate::agent::preflight::read_regular_file_bounded(&config_path, budget, cancel) {
+        Ok(Some(bytes)) => {
+            let text = String::from_utf8(bytes).map_err(|error| {
                 AgentError::Frontend(format!("parse Codex user config.toml: {error}"))
-            }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            })?;
+            text.parse::<DocumentMut>().map(Some).map_err(|error| {
+                AgentError::Frontend(format!("parse Codex user config.toml: {error}"))
+            })
+        }
+        Ok(None) => Ok(None),
         Err(error) => Err(AgentError::Frontend(format!(
             "read Codex user config.toml: {error}"
         ))),

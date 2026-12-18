@@ -163,3 +163,56 @@ fn recheck_detects_replacement_same_size_mutation_and_workspace_uuid_rebind() {
         Err(FileVerifyError::WorkspaceMismatch)
     );
 }
+
+#[test]
+fn read_regular_file_bounded_rejects_symlink_fifo_cancel_and_expired_budget() {
+    use std::time::{Duration, Instant};
+
+    use super::read_regular_file_bounded;
+    use crate::agent::command_probe::{Budget, CancelToken};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let regular = temp.path().join("settings.json");
+    std::fs::write(&regular, b"{\"ok\":true}").expect("write regular");
+
+    let budget = Budget::for_duration(Instant::now(), Duration::from_secs(5)).expect("valid budget");
+    let cancel = CancelToken::new();
+
+    // Missing returns Ok(None).
+    assert_eq!(
+        read_regular_file_bounded(&temp.path().join("missing.json"), budget, &cancel).unwrap(),
+        None
+    );
+
+    // Regular file reads cleanly.
+    assert_eq!(
+        read_regular_file_bounded(&regular, budget, &cancel).unwrap(),
+        Some(b"{\"ok\":true}".to_vec())
+    );
+
+    // Symlink is rejected (O_NOFOLLOW).
+    let link = temp.path().join("link.json");
+    std::os::unix::fs::symlink(&regular, &link).expect("symlink");
+    assert!(read_regular_file_bounded(&link, budget, &cancel).is_err());
+
+    // FIFO is rejected immediately without blocking (O_NONBLOCK + !is_file()).
+    let fifo = temp.path().join("pipe.json");
+    let status = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(status.success());
+    assert!(read_regular_file_bounded(&fifo, budget, &cancel).is_err());
+
+    // Cancelled token is rejected.
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    assert!(read_regular_file_bounded(&regular, budget, &cancelled).is_err());
+
+    // Expired budget is rejected.
+    let expired = Budget::for_duration(
+        Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("past instant"),
+        Duration::from_secs(1),
+    )
+    .expect("expired budget");
+    assert!(read_regular_file_bounded(&regular, expired, &cancel).is_err());
+}

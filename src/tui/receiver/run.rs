@@ -14,8 +14,10 @@ pub(crate) enum ReceiverEffectOutcome {
 pub(crate) enum DurableReceiverRun {
     Idle,
     Claimed(ClaimedReceiverRun),
+    Probing(ProbingReceiverRun),
     Preparing(PreparingReceiverRun),
     RecoveryClaimed(ClaimedReceiverRun),
+    RecoveryProbing(ProbingRecoveryRun),
     RecoveryPreparing(PreparingRecoveryRun),
     RecoveryPreSpawnCleanup(PreSpawnRecoveryCleanup),
     RecoverySpawned(SpawnedRecoveryRun),
@@ -23,6 +25,32 @@ pub(crate) enum DurableReceiverRun {
     Exited(ActiveReceiverRun),
     AnswerCleanupPending(ActiveReceiverRun),
     CleanupPending(CleanupPendingReceiverRun),
+}
+
+pub(crate) struct ProbedReceiverController {
+    pub(crate) controller: AgentController,
+    pub(crate) availability: Result<(), crate::agent::AgentError>,
+    pub(crate) resume_exists: Option<Result<bool, crate::agent::AgentError>>,
+}
+
+pub(crate) struct ProbingReceiverRun {
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) capability_plan: Option<crate::access::CapabilityPlan>,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) budget: crate::agent::Budget,
+    pub(crate) cancel: crate::agent::CancelToken,
+    pub(crate) pending: PendingLaunch<ProbedReceiverController>,
+}
+
+pub(crate) struct ProbingRecoveryRun {
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) kind: crate::agent::AgentKind,
+    pub(crate) capability_plan: Option<crate::access::CapabilityPlan>,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) budget: crate::agent::Budget,
+    pub(crate) cancel: crate::agent::CancelToken,
+    pub(crate) pending: PendingLaunch<ProbedReceiverController>,
 }
 
 pub(crate) struct PreparedReceiverController {

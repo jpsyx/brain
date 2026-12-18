@@ -60,10 +60,107 @@ impl App {
             self.context.command(),
             kind,
             configured_command,
-            actor.clone(),
+            actor,
             transport,
         );
-        let availability = controller.ensure_available();
+        let now = std::time::Instant::now();
+        let Some(budget) = crate::agent::Budget::for_duration(
+            now,
+            preparation_authority.remaining(now),
+        ) else {
+            super::diag::note("recovery-launch", "preparation-budget-expired");
+            return;
+        };
+        let cancel = crate::agent::CancelToken::new();
+        let probe_session = session;
+        let pending = crate::agent::PendingLaunch::spawn(
+            1,
+            cancel.clone(),
+            move |worker_cancel| {
+                let availability = controller.ensure_available_with(budget, &worker_cancel);
+                let resume_exists = if availability.is_ok() {
+                    Some(controller.resume_candidate_exists_with(
+                        &probe_session,
+                        budget,
+                        &worker_cancel,
+                    ))
+                } else {
+                    None
+                };
+                Ok(crate::tui::receiver::ProbedReceiverController {
+                    controller,
+                    availability,
+                    resume_exists,
+                })
+            },
+        );
+        self.receiver
+            .store_durable_run(DurableReceiverRun::RecoveryProbing(
+                crate::tui::receiver::ProbingRecoveryRun {
+                    claimed,
+                    kind,
+                    capability_plan,
+                    authority: preparation_authority,
+                    budget,
+                    cancel,
+                    pending,
+                },
+            ));
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_preparing_receiver_for_test();
+        }
+    }
+
+    pub(super) fn poll_probing_recovery_run(
+        &mut self,
+        mut probe: crate::tui::receiver::ProbingRecoveryRun,
+        receiver_enabled: bool,
+    ) {
+        let gate = probe
+            .authority
+            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        if gate != super::preparation::PreparationGate::Authorized {
+            probe.pending.cancel();
+            return;
+        }
+        let Some(outcome) = probe.pending.try_poll() else {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::RecoveryProbing(probe));
+            return;
+        };
+        let (controller, availability, probed_resume) = match outcome {
+            Ok(crate::tui::receiver::ProbedReceiverController {
+                controller,
+                availability,
+                resume_exists,
+            }) => (controller, availability, resume_exists),
+            Err(error) => {
+                crate::logging::log(format!("receiver recovery probe worker failed: {error}"));
+                self.fail_receiver_recovery_attempt(
+                    &probe.claimed.claim,
+                    ReceiverRecoveryFailure::Planning,
+                );
+                return;
+            }
+        };
+        let claimed = probe.claimed;
+        let kind = probe.kind;
+        let capability_plan = probe.capability_plan;
+        let preparation_authority = probe.authority;
+        let budget = probe.budget;
+        let cancel = probe.cancel;
+        let actor = claimed.claim.job().inbound().actor.clone();
+        let Some(binding) = claimed.claim.conversation().binding() else {
+            super::diag::note("recovery-launch", "no-binding");
+            self.fail_receiver_recovery_resume(&claimed.claim);
+            return;
+        };
+        let Ok(session) = AgentSession::new(binding.native_session_id()) else {
+            super::diag::note("recovery-launch", "invalid-binding");
+            self.fail_receiver_recovery_resume(&claimed.claim);
+            return;
+        };
         #[cfg(test)]
         self.receiver.run_launch_boundary_hook(
             crate::tui::receiver::ReceiverLaunchBoundary::AvailabilityProbe,
@@ -106,7 +203,7 @@ impl App {
             return;
         }
 
-        let validation = controller.resume_candidate_exists(&session);
+        let validation = probed_resume.unwrap_or(Ok(false));
         #[cfg(test)]
         self.receiver.run_launch_boundary_hook(
             crate::tui::receiver::ReceiverLaunchBoundary::ResumeValidation,
@@ -345,11 +442,7 @@ impl App {
             if let Some(capability_plan) = capability_plan {
                 request = request.with_capability_plan(capability_plan);
             }
-            let now = std::time::Instant::now();
-            let Some(budget) = crate::agent::Budget::for_duration(
-                now,
-                preparation_authority.remaining(now),
-            ) else {
+            if std::time::Instant::now() >= budget.effective_end() || cancel.is_cancelled() {
                 let attribution = registration.commit();
                 pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
                     &mut self.receiver,
@@ -360,14 +453,14 @@ impl App {
                     PreSpawnRecoveryOutcome::Lost,
                 );
                 return;
-            };
+            }
             request = request.with_hook_metadata(hooks);
             let attribution = registration.commit();
             let pending = crate::agent::PendingLaunch::spawn(
                 1,
-                crate::agent::CancelToken::new(),
-                move |cancel| {
-                    let bounded_request = request.with_preparation_controls(budget, cancel);
+                cancel,
+                move |worker_cancel| {
+                    let bounded_request = request.with_preparation_controls(budget, worker_cancel);
                     let prepared = controller.prepare_launch(&bounded_request)?;
                     Ok(crate::tui::receiver::PreparedReceiverController {
                         controller,

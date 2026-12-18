@@ -217,6 +217,17 @@ impl AgentFrontend for ClaudeFrontend {
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
         let inferred_home = self
             .projects_dir
             .as_deref()
@@ -226,10 +237,12 @@ impl AgentFrontend for ClaudeFrontend {
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-        probe::ensure_compatible_in(
+        probe::ensure_compatible_with(
             &self.command,
             Some(&self.workspace_root),
             inferred_home.as_deref(),
+            budget,
+            cancel,
         )
     }
 

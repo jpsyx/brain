@@ -55,6 +55,15 @@ impl App {
                         .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 }
             }
+            DurableReceiverRun::Probing(probe)
+                if effect_matches_claimed(effect, &probe.claimed) =>
+            {
+                probe.pending.cancel();
+                self.services
+                    .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
+            }
             DurableReceiverRun::Preparing(prep)
                 if effect_matches_claimed(effect, &prep.claimed) =>
             {
@@ -77,6 +86,15 @@ impl App {
                     self.receiver
                         .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
                 }
+            }
+            DurableReceiverRun::RecoveryProbing(probe)
+                if effect_matches_claimed(effect, &probe.claimed) =>
+            {
+                probe.pending.cancel();
+                self.services
+                    .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
             }
             DurableReceiverRun::RecoveryPreparing(prep)
                 if effect_matches_claimed(effect, &prep.claimed) =>

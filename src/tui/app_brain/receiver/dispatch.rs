@@ -40,6 +40,9 @@ impl App {
             DurableReceiverRun::Exited(active) => self.hold_exited_receiver_run(active),
             DurableReceiverRun::AnswerCleanupPending(_) => unreachable!(),
             DurableReceiverRun::Claimed(claimed) => self.continue_claimed_receiver_run(claimed),
+            DurableReceiverRun::Probing(probe) => {
+                self.poll_probing_receiver_run(probe, receiver_enabled);
+            }
             DurableReceiverRun::Preparing(prep) => {
                 self.poll_preparing_receiver_run(prep, receiver_enabled);
             }
@@ -48,6 +51,9 @@ impl App {
             }
             DurableReceiverRun::RecoveryClaimed(claimed) => {
                 self.hold_claimed_receiver_recovery(claimed);
+            }
+            DurableReceiverRun::RecoveryProbing(probe) => {
+                self.poll_probing_recovery_run(probe, receiver_enabled);
             }
             DurableReceiverRun::RecoveryPreparing(prep) => {
                 self.poll_preparing_recovery_run(prep, receiver_enabled);

@@ -65,18 +65,20 @@ pub(super) fn apply_private_trust(
         crate::logging::log(format!("claude version gate failed category={}", cat.code()));
     })?;
 
-    let prepared = profile::prepare_private_profile(
+    let prepared = profile::prepare_private_profile_bounded(
         &bundle_root.join("claude"),
         workspace_root,
         home,
         environment,
+        budget,
+        cancel,
     )
     .inspect_err(|_| {
         let cat = crate::agent::classify_stage_failure(crate::agent::LaunchFailureStage::Policy);
         crate::logging::log(format!("claude profile gate failed category={}", cat.code()));
     })?;
 
-    let user_settings = read_optional_json(&home.join(".claude/settings.json"))?;
+    let user_settings = read_optional_json(&home.join(".claude/settings.json"), budget, cancel)?;
     let resolved_settings = settings::resolve_claude_settings(
         &parsed.args,
         workspace_root,
@@ -85,7 +87,7 @@ pub(super) fn apply_private_trust(
         HookLayout::Private,
     )?;
     if resolved_settings.skip_dangerous_prompt {
-        mirror_skip_dangerous_prompt(&prepared.profile_json_path)?;
+        mirror_skip_dangerous_prompt(&prepared.profile_json_path, budget, cancel)?;
     }
 
     let mut prepared_env = environment.clone();
@@ -120,9 +122,19 @@ fn bind_private_env(
     }
 }
 
-fn mirror_skip_dangerous_prompt(profile_json_path: &Path) -> Result<(), AgentError> {
-    let bytes = fs::read(profile_json_path).map_err(|error| {
-        AgentError::Frontend(format!("read private Claude profile: {error}"))
+fn mirror_skip_dangerous_prompt(
+    profile_json_path: &Path,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<(), AgentError> {
+    let bytes = crate::agent::preflight::read_regular_file_bounded(
+        profile_json_path,
+        budget,
+        cancel,
+    )
+    .map_err(|error| AgentError::Frontend(format!("read private Claude profile: {error}")))?
+    .ok_or_else(|| {
+        AgentError::Frontend("read private Claude profile: file missing".to_owned())
     })?;
     let mut doc: Value = serde_json::from_slice(&bytes).map_err(|error| {
         AgentError::Frontend(format!("parse private Claude profile: {error}"))
@@ -211,15 +223,19 @@ fn probe_error(stage: ProbeStage, err: ProbeRunError) -> AgentError {
     ))
 }
 
-fn read_optional_json(path: &Path) -> Result<Option<Value>, AgentError> {
-    match fs::read(path) {
-        Ok(bytes) => {
+fn read_optional_json(
+    path: &Path,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<Option<Value>, AgentError> {
+    match crate::agent::preflight::read_regular_file_bounded(path, budget, cancel) {
+        Ok(Some(bytes)) => {
             let parsed = serde_json::from_slice(&bytes).map_err(|_| {
                 AgentError::Frontend("Claude user settings.json is malformed JSON".to_owned())
             })?;
             Ok(Some(parsed))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(None) => Ok(None),
         Err(error) => Err(AgentError::Frontend(format!(
             "read Claude user settings.json: {error}"
         ))),

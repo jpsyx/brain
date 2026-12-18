@@ -68,9 +68,10 @@ impl App {
             .iter()
             .map(|attachment| attachment.path.as_deref())
             .collect::<Option<Vec<_>>>();
-        let Some(local_attachment_paths) = local_attachment_paths
-            .filter(|paths| paths.len() == claimed.claim.job().inbound().attachments.len())
-        else {
+        if local_attachment_paths
+            .as_ref()
+            .is_none_or(|paths| paths.len() != claimed.claim.job().inbound().attachments.len())
+        {
             crate::logging::log("receiver attachment prompt preparation failed");
             if let Err(error) =
                 self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
@@ -78,7 +79,7 @@ impl App {
                 super::diag::failed("launch-retry", error.as_ref());
             }
             return;
-        };
+        }
         let capability_plan = self.launch_capability_plan();
         #[cfg(test)]
         self.receiver.run_launch_boundary_hook(
@@ -134,8 +135,109 @@ impl App {
 
         let transport = receiver_transport(self);
         let actor = claimed.claim.job().inbound().actor.clone();
-        let mut controller = self.controller_for_transport(actor.clone(), transport);
-        let availability = controller.ensure_available();
+        let controller = self.controller_for_transport(actor, transport);
+        let now = std::time::Instant::now();
+        let Some(budget) = crate::agent::Budget::for_duration(
+            now,
+            preparation_authority.remaining(now),
+        ) else {
+            let cat = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::AuthorityLost,
+            );
+            crate::logging::log(format!(
+                "receiver preparation budget exhausted before probe category={}",
+                cat.code()
+            ));
+            super::diag::note("launch", "preparation-budget-expired");
+            return;
+        };
+        let cancel = crate::agent::CancelToken::new();
+        let resume_candidate = super::resume::candidate_session(&controller, &claimed);
+        let pending = crate::agent::PendingLaunch::spawn(
+            1,
+            cancel.clone(),
+            move |worker_cancel| {
+                let availability = controller.ensure_available_with(budget, &worker_cancel);
+                let resume_exists = if availability.is_ok() {
+                    resume_candidate.as_ref().map(|session| {
+                        controller.resume_candidate_exists_with(session, budget, &worker_cancel)
+                    })
+                } else {
+                    None
+                };
+                Ok(crate::tui::receiver::ProbedReceiverController {
+                    controller,
+                    availability,
+                    resume_exists,
+                })
+            },
+        );
+        self.receiver
+            .store_durable_run(DurableReceiverRun::Probing(
+                crate::tui::receiver::ProbingReceiverRun {
+                    claimed,
+                    staged_attachments,
+                    capability_plan,
+                    authority: preparation_authority,
+                    budget,
+                    cancel,
+                    pending,
+                },
+            ));
+    }
+
+    pub(super) fn poll_probing_receiver_run(
+        &mut self,
+        mut probe: crate::tui::receiver::ProbingReceiverRun,
+        receiver_enabled: bool,
+    ) {
+        let gate = probe
+            .authority
+            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        if gate != super::preparation::PreparationGate::Authorized {
+            let cat = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::AuthorityLost,
+            );
+            crate::logging::log(format!(
+                "receiver async probe aborted category={} gate={gate:?}",
+                cat.code()
+            ));
+            probe.pending.cancel();
+            return;
+        }
+        let Some(outcome) = probe.pending.try_poll() else {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::Probing(probe));
+            return;
+        };
+        let (mut controller, availability, probed_resume) = match outcome {
+            Ok(crate::tui::receiver::ProbedReceiverController {
+                controller,
+                availability,
+                resume_exists,
+            }) => (controller, availability, resume_exists),
+            Err(error) => {
+                crate::logging::log(format!("receiver probe worker failed: {error}"));
+                if let Err(retry_error) = self
+                    .retry_receiver_owner_now(&probe.claimed.claim, ReceiverLaunchFailure::Planning)
+                {
+                    super::diag::failed("launch-retry", retry_error.as_ref());
+                }
+                return;
+            }
+        };
+        let claimed = probe.claimed;
+        let staged_attachments = probe.staged_attachments;
+        let local_attachment_paths = staged_attachments
+            .staged()
+            .iter()
+            .filter_map(|attachment| attachment.path.as_deref())
+            .collect::<Vec<_>>();
+        let capability_plan = probe.capability_plan;
+        let preparation_authority = probe.authority;
+        let budget = probe.budget;
+        let cancel = probe.cancel;
+        let actor = claimed.claim.job().inbound().actor.clone();
         #[cfg(test)]
         self.receiver.run_launch_boundary_hook(
             crate::tui::receiver::ReceiverLaunchBoundary::AvailabilityProbe,
@@ -194,12 +296,13 @@ impl App {
         );
         #[cfg(test)]
         let receiver = &mut self.receiver;
-        let resume = super::resume::decide(
+        let resume = super::resume::decide_with_probe_result(
             &controller,
             &self.services,
             &claimed,
             pid,
             &scope,
+            probed_resume,
             |boundary| {
                 #[cfg(test)]
                 receiver.run_launch_boundary_hook(match boundary {
@@ -395,11 +498,7 @@ impl App {
         if let Some(capability_plan) = capability_plan {
             request = request.with_capability_plan(capability_plan);
         }
-        let now = std::time::Instant::now();
-        let Some(budget) = crate::agent::Budget::for_duration(
-            now,
-            preparation_authority.remaining(now),
-        ) else {
+        if std::time::Instant::now() >= budget.effective_end() || cancel.is_cancelled() {
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::AuthorityLost,
             );
@@ -409,7 +508,7 @@ impl App {
             ));
             cleanup_unregistered(&mut controller);
             return;
-        };
+        }
         request = request.with_hook_metadata(hooks);
         crate::logging::log(format!(
             "receiver launch prepare scheduled job={} prompt_bytes={} attachments={}",
@@ -420,9 +519,9 @@ impl App {
         let attribution = registration.commit();
         let pending = crate::agent::PendingLaunch::spawn(
             1,
-            crate::agent::CancelToken::new(),
-            move |cancel| {
-                let bounded_request = request.with_preparation_controls(budget, cancel);
+            cancel,
+            move |worker_cancel| {
+                let bounded_request = request.with_preparation_controls(budget, worker_cancel);
                 let prepared = controller.prepare_launch(&bounded_request)?;
                 Ok(crate::tui::receiver::PreparedReceiverController {
                     controller,
@@ -448,9 +547,25 @@ impl App {
         while std::time::Instant::now() < deadline {
             let run = self.receiver.take_durable_run();
             match run {
+                DurableReceiverRun::Probing(probe) => {
+                    let enabled = self.receiver.is_enabled();
+                    self.poll_probing_receiver_run(probe, enabled);
+                    if !self.receiver.durable_run_kind_is_preparing() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
                 DurableReceiverRun::Preparing(prep) => {
                     let enabled = self.receiver.is_enabled();
                     self.poll_preparing_receiver_run(prep, enabled);
+                    if !self.receiver.durable_run_kind_is_preparing() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                DurableReceiverRun::RecoveryProbing(probe) => {
+                    let enabled = self.receiver.is_enabled();
+                    self.poll_probing_recovery_run(probe, enabled);
                     if !self.receiver.durable_run_kind_is_preparing() {
                         break;
                     }

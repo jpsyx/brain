@@ -288,10 +288,23 @@ impl AgentFrontend for PiFrontend {
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {
-        probe::ensure_compatible_in(
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        probe::ensure_compatible_with(
             &self.command,
             Some(&self.workspace_root),
             self.home.as_deref(),
+            budget,
+            cancel,
         )
     }
 

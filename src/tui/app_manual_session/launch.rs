@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 
 use crate::agent::{
-    AgentController, AgentSession, HookMetadata, LaunchRequest, SessionPlan, SessionScope,
+    AgentSession, HookMetadata, LaunchRequest, SessionPlan, SessionScope,
     SessionStore,
 };
 use crate::manual_session::{ManualSessionId, ManualSessionName, ManualSessionRecord};
@@ -16,14 +16,6 @@ pub(crate) enum ManualLaunchTarget {
         record: ManualSessionRecord,
         tab_id: Option<SessionTabId>,
     },
-}
-
-struct PreparedManualLaunch {
-    target: ManualLaunchTarget,
-    request: LaunchRequest,
-    controller: AgentController,
-    response_id: String,
-    resumed_session_id: Option<String>,
 }
 
 fn transport(app: &mut App, target: &ManualLaunchTarget) -> Box<dyn crate::agent::AgentTransport> {
@@ -146,47 +138,6 @@ impl App {
         select_on_ready: bool,
     ) -> Result<()> {
         let budget = crate::agent::Budget::default_now();
-        let prepared = self.prepare_manual_launch(target, prompt)?;
-        let pending_target = match &prepared.target {
-            ManualLaunchTarget::Main => crate::tui::state::PendingLaunchTarget::Main,
-            ManualLaunchTarget::Additional { record, .. } => {
-                crate::tui::state::PendingLaunchTarget::Additional(record.id.as_str().to_owned())
-            }
-        };
-        let PreparedManualLaunch {
-            target,
-            request,
-            controller,
-            response_id,
-            resumed_session_id,
-        } = prepared;
-        let _ = self.brain.schedule_pending_launch(pending_target, move |cancel| {
-            let controlled_request = request.clone().with_preparation_controls(budget, cancel);
-            let prepared_launch = controller.prepare_launch(&controlled_request)?;
-            Ok(crate::tui::state::PendingLaunchOutcome::Manual(Box::new(
-                crate::tui::state::SettledManualLaunch {
-                    target,
-                    request: controlled_request,
-                    controller,
-                    prepared: prepared_launch,
-                    response_id,
-                    resumed_session_id,
-                    select_on_ready,
-                },
-            )))
-        });
-        #[cfg(test)]
-        if self.brain.deterministic_pending_drain() {
-            self.drain_pending_launches_for_test();
-        }
-        Ok(())
-    }
-
-    fn prepare_manual_launch(
-        &mut self,
-        target: ManualLaunchTarget,
-        prompt: Option<&str>,
-    ) -> Result<PreparedManualLaunch> {
         let capability_plan = self
             .launch_capability_plan()
             .context("agent capabilities are invalid")?;
@@ -199,99 +150,135 @@ impl App {
             ManualLaunchTarget::Main => self.brain.main_manual_session_id().clone(),
             ManualLaunchTarget::Additional { record, .. } => record.id.clone(),
         };
-        let saved = records.iter().find(|record| record.id == id);
-        let mut skipped_missing = false;
-        let mut resumed_session_id = None;
-        let mut response_id = None;
-        if let Some(record) = saved {
-            if !self.brain.resume_was_refused(record.agent_session.as_str())
-                && controller.resume_candidate_exists(&record.agent_session)?
-            {
-                response_id = Some(controller.response_id(&record.agent_session)?);
-                resumed_session_id = Some(record.agent_session.as_str().to_owned());
+        let saved = records.iter().find(|record| record.id == id).cloned();
+        let saved_refused = saved
+            .as_ref()
+            .is_some_and(|record| self.brain.resume_was_refused(record.agent_session.as_str()));
+        let mut initial_skipped_missing = false;
+        let recency_candidates: Vec<AgentSession> =
+            if saved.is_none() && matches!(target, ManualLaunchTarget::Main) {
+                let mut out = Vec::new();
+                for candidate in SessionStore::sessions_by_recency(&self.services, &scope) {
+                    if records
+                        .iter()
+                        .any(|record| record.agent_session.as_str() == candidate)
+                    {
+                        continue;
+                    }
+                    let Ok(session) = AgentSession::new(&candidate) else {
+                        continue;
+                    };
+                    if self.brain.resume_was_refused(&candidate) {
+                        initial_skipped_missing = true;
+                        continue;
+                    }
+                    out.push(session);
+                }
+                out
             } else {
-                skipped_missing = true;
+                Vec::new()
+            };
+
+        let pending_target = match &target {
+            ManualLaunchTarget::Main => crate::tui::state::PendingLaunchTarget::Main,
+            ManualLaunchTarget::Additional { record, .. } => {
+                crate::tui::state::PendingLaunchTarget::Additional(record.id.as_str().to_owned())
             }
-        } else if matches!(target, ManualLaunchTarget::Main) {
-            for candidate in SessionStore::sessions_by_recency(&self.services, &scope) {
-                if records
-                    .iter()
-                    .any(|record| record.agent_session.as_str() == candidate)
-                {
-                    continue;
-                }
-                let Ok(session) = AgentSession::new(&candidate) else {
-                    continue;
-                };
-                if self.brain.resume_was_refused(&candidate)
-                    || !controller.resume_candidate_exists(&session)?
-                {
-                    skipped_missing = true;
-                    continue;
-                }
-                response_id = Some(controller.response_id(&session)?);
-                resumed_session_id = Some(candidate);
-                break;
-            }
-        }
-        let fresh = match &target {
-            ManualLaunchTarget::Additional { record, .. } if saved.is_none() => {
-                record.agent_session.clone()
-            }
-            _ => AgentSession::new(uuid::Uuid::new_v4().to_string())?,
         };
-        let session_plan = SessionPlan::decide(
-            resumed_session_id
+        let workspace = Arc::clone(&self.context.command().workspace);
+        let access_mode = self.context.access_mode();
+        let state_db_path = self.context.state_db_path().display().to_string();
+        let responses_dir = self
+            .context
+            .workspace()
+            .paths()
+            .responses_dir()
+            .display()
+            .to_string();
+        let prompt_owned = prompt.map(str::to_owned);
+
+        let _ = self.brain.schedule_pending_launch(pending_target, move |cancel| {
+            let mut skipped_missing = initial_skipped_missing;
+            let mut resumed_session_id = None;
+            let mut response_id = None;
+            if let Some(record) = &saved {
+                if !saved_refused
+                    && controller.resume_candidate_exists_with(
+                        &record.agent_session,
+                        budget,
+                        &cancel,
+                    )?
+                {
+                    response_id = Some(controller.response_id(&record.agent_session)?);
+                    resumed_session_id = Some(record.agent_session.as_str().to_owned());
+                } else {
+                    skipped_missing = true;
+                }
+            } else if matches!(target, ManualLaunchTarget::Main) {
+                for session in &recency_candidates {
+                    if !controller.resume_candidate_exists_with(session, budget, &cancel)? {
+                        skipped_missing = true;
+                        continue;
+                    }
+                    response_id = Some(controller.response_id(session)?);
+                    resumed_session_id = Some(session.as_str().to_owned());
+                    break;
+                }
+            }
+            let fresh = match &target {
+                ManualLaunchTarget::Additional { record, .. } if saved.is_none() => {
+                    record.agent_session.clone()
+                }
+                _ => AgentSession::new(uuid::Uuid::new_v4().to_string())
+                    .map_err(|error| crate::agent::AgentError::Frontend(error.to_string()))?,
+            };
+            let resumed_agent_session = resumed_session_id
                 .as_deref()
                 .map(AgentSession::new)
-                .transpose()?,
-            fresh,
-        );
-        let response_id =
-            response_id.map_or_else(|| controller.response_id(session_plan.session()), Ok)?;
-        let pid = std::process::id();
-        let hooks = HookMetadata::new(vec![
-            ("BRAIN_INSTANCE_ID".to_owned(), id.as_str().to_owned()),
-            ("BRAIN_PID".to_owned(), pid.to_string()),
-            (
-                "BRAIN_STATE_DB".to_owned(),
-                self.context.state_db_path().display().to_string(),
-            ),
-            ("BRAIN_RESPONSE_ID".to_owned(), response_id.clone()),
-            (
-                "BRAIN_RESPONSE_DIR".to_owned(),
-                self.context
-                    .workspace()
-                    .paths()
-                    .responses_dir()
-                    .display()
-                    .to_string(),
-            ),
-        ]);
-        let mut request = LaunchRequest::from_trusted_context(
-            Arc::clone(&self.context.command().workspace),
-            actor,
-            session_plan,
-            prompt.map(str::to_owned),
-            self.context.access_mode(),
-        )
-        .with_hook_metadata(hooks);
-        if let Some(plan) = capability_plan {
-            request = request.with_capability_plan(plan);
+                .transpose()
+                .map_err(|error| crate::agent::AgentError::Frontend(error.to_string()))?;
+            let session_plan = SessionPlan::decide(resumed_agent_session, fresh);
+            let response_id =
+                response_id.map_or_else(|| controller.response_id(session_plan.session()), Ok)?;
+            let pid = std::process::id();
+            let hooks = HookMetadata::new(vec![
+                ("BRAIN_INSTANCE_ID".to_owned(), id.as_str().to_owned()),
+                ("BRAIN_PID".to_owned(), pid.to_string()),
+                ("BRAIN_STATE_DB".to_owned(), state_db_path),
+                ("BRAIN_RESPONSE_ID".to_owned(), response_id.clone()),
+                ("BRAIN_RESPONSE_DIR".to_owned(), responses_dir),
+            ]);
+            let mut request = LaunchRequest::from_trusted_context(
+                workspace,
+                actor,
+                session_plan,
+                prompt_owned,
+                access_mode,
+            )
+            .with_hook_metadata(hooks)
+            .with_preparation_controls(budget, cancel);
+            if let Some(plan) = capability_plan {
+                request = request.with_capability_plan(plan);
+            }
+            let prepared_launch = controller.prepare_launch(&request)?;
+            Ok(crate::tui::state::PendingLaunchOutcome::Manual(Box::new(
+                crate::tui::state::SettledManualLaunch {
+                    target,
+                    request,
+                    controller,
+                    prepared: prepared_launch,
+                    response_id,
+                    resumed_session_id,
+                    skipped_missing,
+                    select_on_ready,
+                },
+            )))
+        });
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_pending_launches_for_test();
         }
-        if matches!(target, ManualLaunchTarget::Main) {
-            self.status
-                .set_alert((skipped_missing && resumed_session_id.is_none()).then(|| {
-                    "⚠ couldn't find a session to resume; starting a new brain chat".to_owned()
-                }));
-        }
-        Ok(PreparedManualLaunch {
-            target,
-            request,
-            controller,
-            response_id,
-            resumed_session_id,
-        })
+        Ok(())
     }
 
     pub(in crate::tui) fn finish_prepared_manual_launch(
@@ -305,8 +292,15 @@ impl App {
             prepared,
             response_id,
             resumed_session_id,
+            skipped_missing,
             select_on_ready,
         } = settled;
+        if matches!(target, ManualLaunchTarget::Main) {
+            self.status
+                .set_alert((skipped_missing && resumed_session_id.is_none()).then(|| {
+                    "⚠ couldn't find a session to resume; starting a new brain chat".to_owned()
+                }));
+        }
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).context("process id is out of range")?;
         let record = match &target {

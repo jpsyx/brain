@@ -153,6 +153,22 @@ impl AgentController {
         result
     }
 
+    /// Check frontend availability under a shared preparation `budget` and `cancel` token.
+    pub(crate) fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        let result = self.frontend.ensure_available_with(budget, cancel);
+        if let Err(error) = &result {
+            crate::logging::log(format!(
+                "agent ensure_available failed frontend={} error={error}",
+                self.frontend.kind().as_str()
+            ));
+        }
+        result
+    }
+
     /// Run bounded, cancellable launch preparation without touching the transport.
     pub(crate) fn prepare_launch(
         &self,
@@ -390,6 +406,30 @@ impl AgentController {
         let result = (|| {
             self.frontend.ensure_available()?;
             self.frontend.resume_candidate_exists(session)
+        })();
+        match &result {
+            Ok(exists) => crate::logging::log(format!(
+                "agent resume_candidate_exists frontend={frontend} exists={exists}"
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent resume_candidate_exists failed frontend={frontend} error={error}"
+            )),
+        }
+        result
+    }
+
+    /// Same as `resume_candidate_exists`, sharing an existing preparation `budget` and `cancel`.
+    pub(crate) fn resume_candidate_exists_with(
+        &self,
+        session: &AgentSession,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
+        let frontend = self.frontend.kind().as_str();
+        let result = (|| {
+            self.frontend.ensure_available_with(budget, cancel)?;
+            self.frontend
+                .resume_candidate_exists_with(session, budget, cancel)
         })();
         match &result {
             Ok(exists) => crate::logging::log(format!(

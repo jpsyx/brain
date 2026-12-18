@@ -43,7 +43,7 @@ impl CompatibilityReport {
 mod fixture;
 mod runner;
 
-pub(super) use runner::read_only_output;
+pub(super) use runner::read_only_output_with;
 use runner::{PreflightProbeRunner, ProbeOutput, ProbeRunError, ProbeRunner};
 #[cfg(test)]
 use runner::{ShellProbeRunner, terminate_process_group};
@@ -77,10 +77,12 @@ pub(crate) fn seed_fixture_compatibility(command: &str) {
     assert!(inserted, "fixture command must be unique");
 }
 
-pub(super) fn compatibility_in(
+pub(super) fn compatibility_with(
     command: &str,
     workspace_root: Option<&Path>,
     home: Option<&Path>,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<CompatibilityReport, AgentError> {
     let preflight = Preflight::for_command(
         AgentKind::OpenCode,
@@ -88,8 +90,8 @@ pub(super) fn compatibility_in(
         workspace_root,
         None,
         home,
-        Budget::default_now(),
-        CancelToken::new(),
+        budget,
+        cancel.clone(),
     )
     .map_err(|error| match error {
         PreflightError::NotFound => unavailable_error(AgentKind::OpenCode),

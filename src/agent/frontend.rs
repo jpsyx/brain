@@ -343,6 +343,16 @@ pub(crate) trait AgentFrontend: Send {
         Ok(())
     }
 
+    /// Reject operations for an unavailable frontend under a shared preparation
+    /// `budget` and `cancel` token.
+    fn ensure_available_with(
+        &self,
+        _budget: crate::agent::command_probe::Budget,
+        _cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        self.ensure_available()
+    }
+
     /// Translate a neutral launch request into a complete launch spec.
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError>;
 
@@ -359,6 +369,16 @@ pub(crate) trait AgentFrontend: Send {
 
     /// Whether this known session is safe to offer as a resume candidate.
     fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError>;
+
+    /// Same as `resume_candidate_exists`, sharing an existing preparation `budget` and `cancel`.
+    fn resume_candidate_exists_with(
+        &self,
+        session: &AgentSession,
+        _budget: crate::agent::command_probe::Budget,
+        _cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
+        self.resume_candidate_exists(session)
+    }
 
     /// Stable response artifact identity for a launched session.
     fn response_id(&self, session: &AgentSession) -> Result<String, AgentError>;

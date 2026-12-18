@@ -297,7 +297,10 @@ impl ReceiverRuntime {
     pub(crate) const fn durable_run_kind_is_preparing(&self) -> bool {
         matches!(
             self.durable_run,
-            DurableReceiverRun::Preparing(_) | DurableReceiverRun::RecoveryPreparing(_)
+            DurableReceiverRun::Probing(_)
+                | DurableReceiverRun::Preparing(_)
+                | DurableReceiverRun::RecoveryProbing(_)
+                | DurableReceiverRun::RecoveryPreparing(_)
         )
     }
 
@@ -338,8 +341,10 @@ impl ReceiverRuntime {
             DurableReceiverRun::Active(active) => Some(active),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Probing(_)
             | DurableReceiverRun::Preparing(_)
             | DurableReceiverRun::RecoveryClaimed(_)
+            | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
@@ -355,7 +360,9 @@ impl ReceiverRuntime {
             DurableReceiverRun::RecoveryClaimed(claimed) => Some(claimed),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Probing(_)
             | DurableReceiverRun::Preparing(_)
+            | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
@@ -372,8 +379,10 @@ impl ReceiverRuntime {
             DurableReceiverRun::RecoverySpawned(spawned) => Some(spawned),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Probing(_)
             | DurableReceiverRun::Preparing(_)
             | DurableReceiverRun::RecoveryClaimed(_)
+            | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::Active(_)

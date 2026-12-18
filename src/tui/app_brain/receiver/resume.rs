@@ -22,26 +22,33 @@ pub(super) enum ReceiverResumeDecision<'services> {
     RegistrationFailed,
 }
 
-pub(super) fn decide<'services>(
+pub(super) fn candidate_session(
     controller: &AgentController,
-    services: &'services AppServices,
     claimed: &ClaimedReceiverRun,
-    pid: i32,
-    scope: &SessionScope,
-    mut observe_boundary: impl FnMut(ReceiverResumeBoundary),
-) -> ReceiverResumeDecision<'services> {
-    let Some(session) = claimed
+) -> Option<AgentSession> {
+    claimed
         .claim
         .conversation()
         .binding()
         .filter(|binding| binding.frontend() == controller.kind())
         .and_then(|binding| AgentSession::new(binding.native_session_id()).ok())
-    else {
+}
+
+pub(super) fn decide_with_probe_result<'services>(
+    controller: &AgentController,
+    services: &'services AppServices,
+    claimed: &ClaimedReceiverRun,
+    pid: i32,
+    scope: &SessionScope,
+    probed: Option<Result<bool, crate::agent::AgentError>>,
+    mut observe_boundary: impl FnMut(ReceiverResumeBoundary),
+) -> ReceiverResumeDecision<'services> {
+    let Some(session) = candidate_session(controller, claimed) else {
         super::diag::note("resume", "fresh-no-binding");
         return ReceiverResumeDecision::Fresh;
     };
 
-    let validation = controller.resume_candidate_exists(&session);
+    let validation = probed.unwrap_or(Ok(false));
     observe_boundary(ReceiverResumeBoundary::Validation);
     if let Err(block) = authorize_after_boundary(services, claimed, "post-resume-validation") {
         return blocked(block);
