@@ -701,6 +701,52 @@ class EvidenceValidationTests(unittest.TestCase):
             )
             self.assertTrue(rs_sig.startswith("v1,"))
 
+    def test_ready_marker_verification_enforces_mode_regular_file_and_exact_tag(self) -> None:
+        import pathlib
+        import tempfile
+        from receiver_e2e import find_verified_ready_launch_ids
+
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            ws_id = "ws-ready-test"
+            launches = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
+
+            # 1. Missing ready file (only owner.json + lifecycle/) -> rejected
+            b1 = launches / "b1" / "lifecycle"
+            b1.mkdir(parents=True)
+            (launches / "b1" / "owner.json").write_text("{}", encoding="utf-8")
+
+            # 2. Wrong mode (0644) -> rejected
+            b2 = launches / "b2" / "lifecycle"
+            b2.mkdir(parents=True)
+            r2 = b2 / "ready"
+            r2.write_text("claude\n", encoding="utf-8")
+            os.chmod(r2, 0o644)
+
+            # 3. Wrong frontend tag -> rejected
+            b3 = launches / "b3" / "lifecycle"
+            b3.mkdir(parents=True)
+            r3 = b3 / "ready"
+            r3.write_text("codex\n", encoding="utf-8")
+            os.chmod(r3, 0o600)
+
+            # 4. Symlinked ready file -> rejected
+            b4 = launches / "b4" / "lifecycle"
+            b4.mkdir(parents=True)
+            target_f = home / "outside_ready"
+            target_f.write_text("claude\n", encoding="utf-8")
+            os.chmod(target_f, 0o600)
+            (b4 / "ready").symlink_to(target_f)
+
+            # 5. Valid regular 0600 file with exact tag -> accepted
+            b5 = launches / "b5" / "lifecycle"
+            b5.mkdir(parents=True)
+            r5 = b5 / "ready"
+            r5.write_text("claude\n", encoding="utf-8")
+            os.chmod(r5, 0o600)
+
+            self.assertEqual(find_verified_ready_launch_ids(home, ws_id, "claude"), {"b5"})
+
 
 if __name__ == "__main__":
     unittest.main()

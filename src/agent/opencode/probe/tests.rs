@@ -417,3 +417,67 @@ fn concurrent_successful_checks_share_one_probe_flight() {
 
     assert_eq!(runner.calls.lock().expect("recorded calls").len(), 6);
 }
+
+#[test]
+fn read_only_output_isolates_xdg_state_and_cache_homes() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let py_script = temp.path().join("opencode.py");
+    let shebang = if std::path::Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    std::fs::write(
+        &py_script,
+        format!(
+            "{shebang}\nimport os\nprint('STATE=' + os.environ.get('XDG_STATE_HOME', ''))\nprint('CACHE=' + os.environ.get('XDG_CACHE_HOME', ''))\n"
+        ),
+    )
+    .expect("write python probe script");
+    std::fs::set_permissions(&py_script, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod python probe script");
+    let script = crate::agent::compiled_fixture::wrap_script(
+        temp.path(),
+        "opencode",
+        &py_script,
+        &[],
+    );
+
+    let output = read_only_output_with(
+        &script.to_string_lossy(),
+        &["session", "list", "--format", "json", "--pure"],
+        temp.path(),
+        "session discovery",
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+    .expect("read-only probe succeeds");
+
+    let mut seen_state = None;
+    let mut seen_cache = None;
+    for line in output.lines() {
+        if let Some(val) = line.strip_prefix("STATE=") {
+            seen_state = Some(val.to_owned());
+        } else if let Some(val) = line.strip_prefix("CACHE=") {
+            seen_cache = Some(val.to_owned());
+        }
+    }
+    let state = seen_state.expect("XDG_STATE_HOME printed");
+    let cache = seen_cache.expect("XDG_CACHE_HOME printed");
+    assert!(
+        state.contains("brain-opencode-ro-probe-") && state.ends_with("/state"),
+        "expected isolated scratch XDG_STATE_HOME, got: {state}"
+    );
+    assert!(
+        cache.contains("brain-opencode-ro-probe-") && cache.ends_with("/cache"),
+        "expected isolated scratch XDG_CACHE_HOME, got: {cache}"
+    );
+    assert!(
+        !std::path::Path::new(&state).exists(),
+        "scratch XDG_STATE_HOME must be cleaned up on drop"
+    );
+    assert!(
+        !std::path::Path::new(&cache).exists(),
+        "scratch XDG_CACHE_HOME must be cleaned up on drop"
+    );
+}

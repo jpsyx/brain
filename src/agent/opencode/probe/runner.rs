@@ -226,6 +226,42 @@ impl ProbeRunner for ShellProbeRunner {
     }
 }
 
+struct ReadOnlyScratchDir {
+    root: std::path::PathBuf,
+}
+
+impl ReadOnlyScratchDir {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "brain-opencode-ro-probe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&root)?;
+        let scratch = Self { root };
+        std::fs::create_dir_all(scratch.state_dir())?;
+        std::fs::create_dir_all(scratch.cache_dir())?;
+        Ok(scratch)
+    }
+
+    fn state_dir(&self) -> std::path::PathBuf {
+        self.root.join("state")
+    }
+
+    fn cache_dir(&self) -> std::path::PathBuf {
+        self.root.join("cache")
+    }
+}
+
+impl Drop for ReadOnlyScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 pub(in crate::agent::opencode) fn read_only_output_with(
     command: &str,
     arguments: &[&str],
@@ -235,6 +271,11 @@ pub(in crate::agent::opencode) fn read_only_output_with(
     cancel: &command_probe::CancelToken,
 ) -> Result<String, AgentError> {
     let started = std::time::Instant::now();
+    let scratch = ReadOnlyScratchDir::create().map_err(|_| {
+        AgentError::Frontend(format!(
+            "OpenCode {operation} could not prepare isolated probe directory"
+        ))
+    })?;
     let mut base_env = command_probe::default_probe_environment();
     for name in [
         "OPENCODE_CONFIG_CONTENT",
@@ -242,11 +283,23 @@ pub(in crate::agent::opencode) fn read_only_output_with(
         "OPENCODE_CONFIG_DIR",
         "OPENCODE_DISABLE_PROJECT_CONFIG",
         "OPENCODE_PURE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
     ] {
         if let Ok(value) = std::env::var(name) {
             command_probe::set_env(&mut base_env, name.to_owned(), value);
         }
     }
+    command_probe::set_env(
+        &mut base_env,
+        "XDG_STATE_HOME".to_owned(),
+        scratch.state_dir().display().to_string(),
+    );
+    command_probe::set_env(
+        &mut base_env,
+        "XDG_CACHE_HOME".to_owned(),
+        scratch.cache_dir().display().to_string(),
+    );
     let mut probe = prepare_context_probe_with(
         AgentKind::OpenCode,
         command,
@@ -263,6 +316,16 @@ pub(in crate::agent::opencode) fn read_only_output_with(
             "1".to_owned(),
         );
     }
+    command_probe::set_env(
+        &mut probe.environment,
+        "XDG_STATE_HOME".to_owned(),
+        scratch.state_dir().display().to_string(),
+    );
+    command_probe::set_env(
+        &mut probe.environment,
+        "XDG_CACHE_HOME".to_owned(),
+        scratch.cache_dir().display().to_string(),
+    );
     let mut argv = probe.args;
     argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
     let output = command_probe::ShellProbeRunner::for_stage(ProbeStage::Inventory)

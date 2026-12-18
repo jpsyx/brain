@@ -257,7 +257,14 @@ export const BrainPlugin = async ({ client, directory }) => {
   const rootSessions = new Map();
   const resumeSeed = process.env.BRAIN_OPENCODE_RESUME_ID;
   if (typeof resumeSeed === "string" && resumeSeed.trim().length > 0) {
-    boundedSet(rootSessions, resumeSeed.trim(), true);
+    const resumedId = resumeSeed.trim();
+    boundedSet(rootSessions, resumedId, true);
+    await invokeHook(
+      client,
+      "session_start_bridge",
+      hookPath("agent_session_start_hook.py"),
+      { session_id: resumedId, source: "resume" },
+    );
   }
   const userMessages = new Map();
   const seenUserMessages = new Map();

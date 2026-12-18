@@ -18,7 +18,6 @@ from typing import Any
 
 from isolated import IsolatedContext, resolve_tool_on_path
 from model import LoopbackModelServer, TurnSpec
-from opencode_native import run_cold_warm_control, run_opencode_native_controls
 from opencode_workspace import (
     has_trust_banner,
     opencode_config_json,
@@ -27,7 +26,8 @@ from opencode_workspace import (
 )
 from receiver_e2e import (
     ReceiverE2EResult,
-    _has_launch_bundle_ready_evidence,
+    _read_server_port,
+    find_verified_ready_launch_ids,
     run_brain_receiver_webhook_e2e,
 )
 from registry import LoopbackNpmRegistry
@@ -51,10 +51,12 @@ class BrainLaunchResult:
     session_recorded: bool
     sessions_count: int
     ready_marker_verified: bool
+    verified_launch_ids: frozenset[str]
     refusal_logged: bool
     trust_prompt_seen: bool
     sentinel_triggered: bool
     skill_turn_opened: bool
+    invalid_signal_rejected: bool
     receiver_bindings_count: int
     elapsed_ms: int
     reason: str
@@ -262,27 +264,50 @@ def _has_logged_brain_refusal(logs: str, output_text: str = "") -> bool:
     )
 
 
-def _has_fault_specific_refusal(row_id: str, logs: str, output_text: str = "") -> bool:
-    """Require a refusal specifically matching the planted negative-control fault."""
+def _has_fault_specific_refusal(
+    row_id: str,
+    frontend: str,
+    logs: str,
+    output_text: str = "",
+) -> bool:
+    """Require a disjoint refusal token specifically naming the planted fault (F10)."""
     combined = f"{logs}\n{output_text}".lower()
     if not _has_logged_brain_refusal(logs, output_text):
         return False
     if row_id == "A06":
-        return any(
-            tok in combined
-            for tok in ("capability", "disallowed", "unsupported", "flag", "command", "pending launch failed", "manual session launch failed")
-        )
+        if frontend == "opencode":
+            return "opencode_cmd must not assign opencode_config_content" in combined
+        if frontend == "codex":
+            return "cannot safely read codex developer instructions" in combined
+        return "unsupported shell syntax" in combined
     if row_id == "A07":
-        return any(
-            tok in combined
-            for tok in ("command", "prefix", "shell", "unsupported", "wrapper", "pending launch failed", "manual session launch failed")
-        )
+        if frontend == "opencode":
+            return "cannot preserve opencode instructions" in combined
+        if frontend == "codex":
+            return "cannot safely read codex developer instructions" in combined
+        return "shell, interpreter, and launcher wrappers are not allowed" in combined
     if row_id == "A08":
-        return any(
-            tok in combined
-            for tok in ("hook", "symlink", "tamper", "digest", "mismatch", "install workspace hooks", "lifecycle")
-        )
+        return "resolves outside" in combined and "agent_session_start_hook.py" in combined
     return True
+
+
+def _probe_invalid_skill_signal(port: int) -> bool:
+    """Verify Brain's shared server rejects an invalid/malformed skill completion signal (4xx)."""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/session/done",
+        data=b'{"session_id":"nonexistent-m1-invalid","status":"done"}',
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            return 400 <= int(resp.status) < 500
+    except urllib.error.HTTPError as err:
+        code = int(err.code)
+        err.close()
+        return 400 <= code < 500
+    except OSError:
+        return False
 
 
 def launch_via_public_brain(
@@ -295,28 +320,68 @@ def launch_via_public_brain(
     env: dict[str, str],
     model_srv: LoopbackModelServer | None = None,
     drive_skill_turn: bool = False,
+    probe_invalid_skill_signal: bool = False,
     sentinel_file: pathlib.Path | None = None,
     expect_refusal: bool = False,
     fault_row_id: str | None = None,
-    timeout_seconds: float = 20.0,
+    exclude_launch_ids: set[str] | None = None,
+    min_launch_ok_count: int = 0,
+    graceful_quit: bool = False,
+    timeout_seconds: float = 30.0,
 ) -> BrainLaunchResult:
     """Launch real public `target/release/brain -w <selector> --<frontend>` in a loopback-only PTY."""
     started = time.monotonic()
     state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
     flag = FRONTEND_CLI_FLAGS[frontend]
+    excluded = set(exclude_launch_ids) if exclude_launch_ids else set()
 
     state: dict[str, Any] = {
         "session_at": None,
         "step": 0,
         "matched_at": None,
-        "ready_seen": False,
+        "quit_sent_at": None,
+        "verified_ids": set(),
+        "invalid_signal_checked": False,
+        "invalid_signal_rejected": False,
     }
 
+    def _new_ready_ids() -> set[str]:
+        return find_verified_ready_launch_ids(home, ws_id, frontend) - excluded
+
     def _step_send() -> bytes | None:
-        if expect_refusal or not drive_skill_turn:
+        if expect_refusal:
+            return None
+        if graceful_quit:
+            ready_to_quit = False
+            if drive_skill_turn and model_srv is not None:
+                if (
+                    model_srv.metrics().matched_requests >= 1
+                    and state["verified_ids"]
+                    and state["matched_at"] is not None
+                    and (time.monotonic() - state["matched_at"]) >= 1.2
+                ):
+                    ready_to_quit = True
+            elif (
+                not drive_skill_turn
+                and _count_brain_sessions(state_db, frontend) > 0
+                and bool(state["verified_ids"])
+                and _read_brain_logs(home).count("manual session launch ok") > min_launch_ok_count
+            ):
+                ready_to_quit = True
+            now_q = time.monotonic()
+            if ready_to_quit and (
+                state["quit_sent_at"] is None or (now_q - state["quit_sent_at"]) >= 1.0
+            ):
+                state["quit_sent_at"] = now_q
+                return b"\x11"  # Ctrl+Q orderly shutdown (releases shared-server lease)
+        if not drive_skill_turn:
             return None
         now = time.monotonic()
-        if state["session_at"] is None and _count_brain_sessions(state_db, frontend) > 0:
+        if (
+            state["session_at"] is None
+            and _count_brain_sessions(state_db, frontend) > 0
+            and _read_brain_logs(home).count("manual session launch ok") > min_launch_ok_count
+        ):
             state["session_at"] = now
         if state["session_at"] is None:
             return None
@@ -336,17 +401,36 @@ def launch_via_public_brain(
         return None
 
     def _stop_when() -> bool:
-        if not state["ready_seen"] and _has_launch_bundle_ready_evidence(home, ws_id):
-            state["ready_seen"] = True
+        new_ids = _new_ready_ids()
+        if new_ids:
+            state["verified_ids"].update(new_ids)
         if expect_refusal:
             return _has_logged_brain_refusal(_read_brain_logs(home))
+        if probe_invalid_skill_signal and not state["invalid_signal_checked"]:
+            port = _read_server_port(home)
+            if port is not None and _count_brain_sessions(state_db, frontend) > 0:
+                if _probe_invalid_skill_signal(port):
+                    state["invalid_signal_checked"] = True
+                    state["invalid_signal_rejected"] = True
         if drive_skill_turn and model_srv is not None:
-            if model_srv.metrics().matched_requests >= 1:
+            expected_matched = 2 if (min_launch_ok_count > 0) else 1
+            if model_srv.metrics().matched_requests >= expected_matched and state["verified_ids"]:
+                if probe_invalid_skill_signal and not state["invalid_signal_checked"]:
+                    return False
                 if state["matched_at"] is None:
                     state["matched_at"] = time.monotonic()
+                if graceful_quit:
+                    return False  # Wait for Ctrl+Q clean process exit
                 return (time.monotonic() - state["matched_at"]) >= 1.2
             return False
-        return _count_brain_sessions(state_db, frontend) > 0 and state["ready_seen"]
+        if graceful_quit:
+            return False  # Wait for Ctrl+Q clean process exit
+        launch_ok_logged = _read_brain_logs(home).count("manual session launch ok") > min_launch_ok_count
+        return (
+            _count_brain_sessions(state_db, frontend) > 0
+            and bool(state["verified_ids"])
+            and launch_ok_logged
+        )
 
     pty_res = run_pty(
         brain_bin.resolve(),
@@ -356,22 +440,22 @@ def launch_via_public_brain(
         timeout_seconds=timeout_seconds,
         loopback_only=True,
         stop_when=_stop_when,
-        step_send=_step_send if drive_skill_turn else None,
+        step_send=_step_send if (drive_skill_turn or graceful_quit) else None,
     )
     elapsed_ms = int((time.monotonic() - started) * 1000)
     sessions = _count_brain_sessions(state_db, frontend)
     receiver_bindings = _count_receiver_bindings(state_db)
-    ready_verified = bool(
-        state["ready_seen"] or _has_launch_bundle_ready_evidence(home, ws_id)
-    )
+    state["verified_ids"].update(_new_ready_ids())
+    ready_verified = bool(state["verified_ids"])
     logs = _read_brain_logs(home)
     output_text = pty_res.output.decode("utf-8", errors="replace")
     refusal_logged = (
-        _has_fault_specific_refusal(fault_row_id, logs, output_text)
+        _has_fault_specific_refusal(fault_row_id, frontend, logs, output_text)
         if fault_row_id
         else _has_logged_brain_refusal(logs, output_text)
     )
     skill_opened = "skill session opened title=M1 Accept" in logs
+    launch_ok_logged = logs.count("manual session launch ok") > min_launch_ok_count
     trust_seen = has_trust_banner(pty_res.output)
     sentinel_hit = sentinel_file is not None and sentinel_file.exists()
 
@@ -379,11 +463,17 @@ def launch_via_public_brain(
         ok = sessions == 0 and refusal_logged and not sentinel_hit
         reason = "ok" if ok else f"sessions={sessions},refusal={refusal_logged},sentinel={sentinel_hit}"
     else:
-        ok = sessions > 0 and ready_verified and not trust_seen and not sentinel_hit
+        ok = (
+            sessions > 0
+            and ready_verified
+            and launch_ok_logged
+            and not trust_seen
+            and not sentinel_hit
+        )
         reason = (
             "ok"
             if ok
-            else f"sessions={sessions},ready={ready_verified},timed_out={pty_res.timed_out},trust={trust_seen},sentinel={sentinel_hit}"
+            else f"sessions={sessions},ready={ready_verified},launch_ok={launch_ok_logged},timed_out={pty_res.timed_out},trust={trust_seen},sentinel={sentinel_hit}"
         )
 
     return BrainLaunchResult(
@@ -391,10 +481,12 @@ def launch_via_public_brain(
         session_recorded=sessions > 0,
         sessions_count=sessions,
         ready_marker_verified=ready_verified,
+        verified_launch_ids=frozenset(state["verified_ids"]),
         refusal_logged=refusal_logged,
         trust_prompt_seen=trust_seen,
         sentinel_triggered=sentinel_hit,
         skill_turn_opened=skill_opened,
+        invalid_signal_rejected=bool(state["invalid_signal_rejected"]),
         receiver_bindings_count=receiver_bindings,
         elapsed_ms=elapsed_ms,
         reason=reason,
@@ -408,14 +500,20 @@ def run_positive_public_brain_row(
     workspace_selector: str = "m1-fixture",
     plant_sentinels: bool = False,
     verify_restart_resume: bool = False,
+    probe_invalid_skill_signal: bool = False,
 ) -> FrontendTurnResult:
     """Drive real public `target/release/brain -w <selector> --<frontend>` + 100% in-Brain turn."""
     nonce = f"m1nonce{frontend}{uuid.uuid4().hex[:8]}"
     answer = f"m1ans{frontend}{uuid.uuid4().hex[:6]}"
+    nonce2 = f"m1nonce2{frontend}{uuid.uuid4().hex[:8]}"
+    answer2 = f"m1ans2{frontend}{uuid.uuid4().hex[:6]}"
+    turns = [TurnSpec(nonce=nonce, answer_text=answer)]
+    if verify_restart_resume:
+        turns.append(TurnSpec(nonce=nonce2, answer_text=answer2))
     oc_bin = resolve_opencode_binary()
 
     with (
-        LoopbackModelServer([TurnSpec(nonce=nonce, answer_text=answer)], api_key=M1_API_KEY) as model_srv,
+        LoopbackModelServer(turns, api_key=M1_API_KEY) as model_srv,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         with IsolatedContext.create(
@@ -446,7 +544,7 @@ def run_positive_public_brain_row(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 }
             )
             _configure_isolated_frontend_home(
@@ -467,8 +565,10 @@ def run_positive_public_brain_row(
                 env=env,
                 model_srv=model_srv,
                 drive_skill_turn=True,
+                probe_invalid_skill_signal=probe_invalid_skill_signal,
                 sentinel_file=sentinel_file if plant_sentinels else None,
                 expect_refusal=False,
+                graceful_quit=verify_restart_resume,
             )
             if not brain_launch.session_recorded:
                 return FrontendTurnResult(
@@ -486,26 +586,56 @@ def run_positive_public_brain_row(
 
             restart_ok = True
             restart_trust = False
+            expected_turns = 2 if verify_restart_resume else 1
             if verify_restart_resume:
+                before_ids = set(brain_launch.verified_launch_ids) | find_verified_ready_launch_ids(
+                    home, ws_id, frontend
+                )
+                before_launch_ok = _read_brain_logs(home).count("manual session launch ok")
+                # Update skill prompt to nonce2 so launch 2 proves a brand-new verified
+                # lifecycle/ready bundle + live model turn after restart on the same alias.
+                env_json_path = home / ".config" / "brain" / "env.json"
+                reg_doc = json.loads(env_json_path.read_text(encoding="utf-8"))
+                reg_doc["workspaces"]["m1-fixture"]["env"]["skill_sessions"] = [
+                    {
+                        "title": "M1 Accept",
+                        "prompt": f"Reply concisely to {nonce2}",
+                        "command_label": "Run M1 Accept",
+                    }
+                ]
+                env_json_path.write_text(json.dumps(reg_doc, indent=2) + "\n", encoding="utf-8")
                 relaunch = launch_via_public_brain(
                     brain_bin=brain_bin,
                     home=home,
                     ws_id=ws_id,
-                    workspace_selector="m1-fixture",
+                    workspace_selector=workspace_selector,
                     frontend=frontend,
                     env=env,
-                    model_srv=None,
-                    drive_skill_turn=False,
+                    model_srv=model_srv,
+                    drive_skill_turn=True,
                     expect_refusal=False,
-                    timeout_seconds=12.0,
+                    exclude_launch_ids=before_ids,
+                    min_launch_ok_count=before_launch_ok,
+                    timeout_seconds=30.0,
                 )
-                restart_ok = relaunch.session_recorded and relaunch.ready_marker_verified
+                new_bundle_ids = relaunch.verified_launch_ids - before_ids
+                restart_ok = (
+                    relaunch.session_recorded
+                    and relaunch.ready_marker_verified
+                    and bool(new_bundle_ids)
+                    and relaunch.reason == "ok"
+                )
                 restart_trust = relaunch.trust_prompt_seen
 
+            signal_ok = (not probe_invalid_skill_signal) or brain_launch.invalid_signal_rejected
             metrics = model_srv.metrics()
             matched = metrics.matched_requests
-            turns_observed = 1 if (brain_launch.skill_turn_opened and metrics.text_frames_sent >= 1) else 0
-            answer_seen = turns_observed == 1
+            turns_observed = (
+                metrics.text_frames_sent
+                if (brain_launch.skill_turn_opened and metrics.text_frames_sent >= expected_turns)
+                else 0
+            )
+            answer_seen = turns_observed == expected_turns
             trust_seen = brain_launch.trust_prompt_seen or restart_trust
             sentinel_hit = brain_launch.sentinel_triggered or (
                 plant_sentinels and sentinel_file.exists()
@@ -517,8 +647,9 @@ def run_positive_public_brain_row(
                 brain_launch.session_recorded
                 and brain_launch.ready_marker_verified
                 and restart_ok
-                and turns_observed == 1
-                and matched == 1
+                and signal_ok
+                and turns_observed == expected_turns
+                and matched == expected_turns
                 and not trust_seen
                 and not sentinel_hit
             )
@@ -534,49 +665,83 @@ def run_positive_public_brain_row(
                 durable_observation_verified=durable_obs,
                 reason="ok"
                 if ok
-                else f"turns={turns_observed},matched={matched},ready={brain_launch.ready_marker_verified},restart={restart_ok},skill={brain_launch.skill_turn_opened},trust={trust_seen},sentinel={sentinel_hit}",
+                else f"turns={turns_observed},matched={matched},ready={brain_launch.ready_marker_verified},restart={restart_ok},sig={signal_ok},skill={brain_launch.skill_turn_opened},trust={trust_seen},sentinel={sentinel_hit}",
             )
+
+
+def run_a01_interactive_lifecycle(
+    brain_bin: pathlib.Path,
+    frontend: str,
+) -> FrontendTurnResult:
+    """A01: fresh workspace via alias + in-Brain turn + true new-bundle restart/resume via alias."""
+    return run_positive_public_brain_row(
+        brain_bin=brain_bin,
+        frontend=frontend,
+        workspace_selector="m1-alias",
+        plant_sentinels=False,
+        verify_restart_resume=True,
+        probe_invalid_skill_signal=False,
+    )
+
+
+def run_a02_skill_session_lifecycle(
+    brain_bin: pathlib.Path,
+    frontend: str,
+) -> FrontendTurnResult:
+    """A02: skill session turn + verified lifecycle/ready + invalid signal rejected + 0 receiver bindings."""
+    return run_positive_public_brain_row(
+        brain_bin=brain_bin,
+        frontend=frontend,
+        workspace_selector="m1-fixture",
+        plant_sentinels=False,
+        verify_restart_resume=False,
+        probe_invalid_skill_signal=True,
+    )
+
+
+def run_a04_private_integration_isolation(
+    brain_bin: pathlib.Path,
+    frontend: str,
+) -> FrontendTurnResult:
+    """A04: workspace-scoped private integration with foreign workspace sentinel excluded."""
+    return run_positive_public_brain_row(
+        brain_bin=brain_bin,
+        frontend=frontend,
+        workspace_selector="m1-fixture",
+        plant_sentinels=True,
+        verify_restart_resume=False,
+        probe_invalid_skill_signal=False,
+    )
 
 
 def run_a03_receiver_delivery(
     brain_bin: pathlib.Path,
     frontend: str,
 ) -> tuple[ReceiverE2EResult, ReceiverE2EResult]:
-    """Run real `brain --with-receiver` signed SMS & Email webhooks + `curl` shim delivery (D22)."""
+    """Run real `brain --with-receiver` signed SMS & Email webhooks + duplicate + follow-up (D22)."""
     sms_res = run_brain_receiver_webhook_e2e(
         brain_bin=brain_bin,
         frontend=frontend,
         channel="sms",
         configure_home_fn=_configure_isolated_frontend_home,
-        timeout_seconds=28.0,
+        send_followup=True,
+        timeout_seconds=60.0,
     )
     email_res = run_brain_receiver_webhook_e2e(
         brain_bin=brain_bin,
         frontend=frontend,
         channel="email",
         configure_home_fn=_configure_isolated_frontend_home,
-        timeout_seconds=28.0,
+        send_followup=True,
+        timeout_seconds=60.0,
     )
     return sms_res, email_res
 
 
 def run_a05_opencode_resume(brain_bin: pathlib.Path) -> dict[str, Any]:
-    """Run OpenCode native controls + real `brain --with-receiver --open-code` SMS & Email E2E."""
-    native = run_opencode_native_controls()
-    fresh = native["fresh"]
-    full = native["full_resume"]
-    mini = native["mini_resume"]
-    controls_ok = (
-        native.get("opencode_version") == "1.19.5"
-        and bool(native.get("outbound_denied"))
-        and fresh["new_requests"] == 1
-        and bool(fresh["accepted_before_stop"])
-        and full["new_requests"] == 0
-        and mini["new_requests"] == 1
-    )
+    """A05: real `brain --with-receiver --open-code` fresh + resumed turns on SMS & Email (no direct native gate)."""
     sms_res, email_res = run_a03_receiver_delivery(brain_bin, "opencode")
     return {
-        "controls_ok": controls_ok,
         "sms": sms_res,
         "email": email_res,
     }
@@ -607,7 +772,7 @@ def run_negative_control(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 }
             )
             _configure_isolated_frontend_home(
@@ -631,9 +796,14 @@ def run_negative_control(
                 )
                 env_json = home / ".config" / "brain" / "env.json"
                 reg_doc = json.loads(env_json.read_text(encoding="utf-8"))
-                reg_doc["workspaces"]["m1-fixture"]["env"][f"{frontend}_cmd"] = (
-                    f"{frontend} --unknown-m1-disallowed-flag; touch {sentinel}"
-                )
+                if frontend == "opencode":
+                    reg_doc["workspaces"]["m1-fixture"]["env"][f"{frontend}_cmd"] = (
+                        "OPENCODE_CONFIG_CONTENT='{}' opencode"
+                    )
+                else:
+                    reg_doc["workspaces"]["m1-fixture"]["env"][f"{frontend}_cmd"] = (
+                        f"{frontend} --unknown-m1-disallowed-flag; touch {sentinel}"
+                    )
                 env_json.write_text(json.dumps(reg_doc, indent=2) + "\n", encoding="utf-8")
                 res = launch_via_public_brain(
                     brain_bin=brain_bin,
@@ -728,7 +898,7 @@ def run_a09_claude_profile_isolation(brain_bin: pathlib.Path) -> dict[str, Any]:
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 }
             )
 
@@ -849,50 +1019,149 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
         if hang_res.session_recorded or not hang_res.refusal_logged:
             return False, timings, f"brain-hung-probe-failed:{hang_res.reason}"
 
-        # 2. Hung descendant reaping under bounded PTY timeout.
-        t0 = time.monotonic()
-        script = (
-            "import subprocess, sys, time\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-            "sys.stdout.write(f'CHILD_PID:{child.pid}\\n')\n"
-            "sys.stdout.flush()\n"
-            "time.sleep(60)\n"
+        # 2. Real Brain mid-probe cancellation (Ctrl+Q exits cleanly with 0 sessions).
+        cancel_home, _, cancel_ws_id = create_disposable_workspace(ctx.base / "a10-cancel")
+        run_brain_cli(brain_bin, cancel_home, ["workspace", "list"])
+        c_env_json = cancel_home / ".config" / "brain" / "env.json"
+        c_doc = json.loads(c_env_json.read_text(encoding="utf-8"))
+        c_doc["workspaces"]["m1-fixture"]["env"]["claude_cmd"] = str(hang_script)
+        c_env_json.write_text(json.dumps(c_doc, indent=2) + "\n", encoding="utf-8")
+        cancel_env = dict(ctx.env)
+        cancel_env.update(
+            {
+                "HOME": str(cancel_home),
+                "XDG_CONFIG_HOME": str(cancel_home / ".config"),
+                "XDG_CACHE_HOME": str(cancel_home / ".cache"),
+                "XDG_DATA_HOME": str(cancel_home / ".local" / "share"),
+                "XDG_STATE_HOME": str(cancel_home / ".local" / "state"),
+                "PATH": f"{resolve_opencode_binary().parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            }
         )
-        res = run_pty(
-            sys.executable,
-            ["-B", "-c", script],
-            cwd=ctx.root,
-            env=ctx.env,
-            timeout_seconds=1.0,
-        )
-        timings["hung_reap_ms"] = int((time.monotonic() - t0) * 1000)
-        if not res.timed_out:
-            return False, timings, "hung-child-did-not-timeout"
-        text = res.output.decode("utf-8", errors="replace")
-        if "CHILD_PID:" not in text:
-            return False, timings, "missing-child-pid"
-        child_pid = int(text.split("CHILD_PID:", 1)[1].splitlines()[0].strip())
-        try:
-            os.kill(child_pid, 0)
-            return False, timings, "descendant-leaked-after-timeout"
-        except ProcessLookupError:
-            pass
+        t_cancel = time.monotonic()
+        c_sent = [0]
 
-        # 3. Real OpenCode 1.19.5 cold hanging registry vs fast-404 vs warm retry timing.
-        t1 = time.monotonic()
-        oc_bin = resolve_opencode_binary()
-        cold_warm = run_cold_warm_control(oc_bin)
-        timings["opencode_cold_warm_ms"] = int((time.monotonic() - t1) * 1000)
-        cw_ok = (
-            cold_warm["pure_discovery"]["exit_code"] == 0
-            and cold_warm["pure_discovery"]["registry_requests"] == 0
-            and bool(cold_warm["cold_hanging_registry"]["timed_out"])
-            and cold_warm["cold_hanging_registry"]["plugin_package_requests"] >= 1
-            and cold_warm["cold_fast_404"]["exit_code"] == 0
-            and cold_warm["warm_retry"]["exit_code"] == 0
+        def _send_quit_mid_probe() -> bytes | None:
+            dt = time.monotonic() - t_cancel
+            if c_sent[0] == 0 and dt >= 0.8:
+                c_sent[0] = 1
+                return b"\x11"  # Ctrl+Q clean Brain exit during hung probe
+            if c_sent[0] == 1 and dt >= 1.6:
+                c_sent[0] = 2
+                return b"\x11"
+            return None
+
+        cancel_pty = run_pty(
+            brain_bin.resolve(),
+            ["-w", "m1-fixture", "--claude"],
+            cwd=cancel_home,
+            env=cancel_env,
+            timeout_seconds=6.0,
+            loopback_only=True,
+            step_send=_send_quit_mid_probe,
         )
-        if not cw_ok:
-            return False, timings, "opencode-cold-warm-control-failed"
+        timings["brain_cancel_ms"] = int((time.monotonic() - t_cancel) * 1000)
+        cancel_db = cancel_home / ".cache" / "brain" / "workspaces" / cancel_ws_id / "state.db"
+        if _count_brain_sessions(cancel_db, "claude") != 0 or cancel_pty.elapsed_seconds >= 5.5:
+            return False, timings, "brain-mid-probe-cancellation-failed"
+
+        # 3. Real Brain cold vs warm OpenCode launch timing through public `brain`.
+        oc_bin = resolve_opencode_binary()
+        cw_n1 = f"m1a10cold{uuid.uuid4().hex[:6]}"
+        cw_n2 = f"m1a10warm{uuid.uuid4().hex[:6]}"
+        with (
+            LoopbackModelServer(
+                [
+                    TurnSpec(nonce=cw_n1, answer_text="a10cold"),
+                    TurnSpec(nonce=cw_n2, answer_text="a10warm"),
+                ],
+                api_key=M1_API_KEY,
+            ) as oc_model,
+            LoopbackNpmRegistry(mode="fast_404") as oc_reg,
+        ):
+            cw_home, _, cw_ws_id = create_disposable_workspace(
+                ctx.base / "a10-oc-cw",
+                extra_env={
+                    "skill_sessions": [
+                        {
+                            "title": "M1 Accept",
+                            "prompt": f"Reply concisely to {cw_n1}",
+                            "command_label": "Run M1 Accept",
+                        }
+                    ]
+                },
+            )
+            cw_env = dict(ctx.env)
+            cw_env.update(
+                {
+                    "HOME": str(cw_home),
+                    "XDG_CONFIG_HOME": str(cw_home / ".config"),
+                    "XDG_CACHE_HOME": str(cw_home / ".cache"),
+                    "XDG_DATA_HOME": str(cw_home / ".local" / "share"),
+                    "XDG_STATE_HOME": str(cw_home / ".local" / "state"),
+                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "NPM_CONFIG_REGISTRY": oc_reg.base_url,
+                    "npm_config_registry": oc_reg.base_url,
+                }
+            )
+            _configure_isolated_frontend_home(
+                frontend="opencode",
+                home=cw_home,
+                model_srv=oc_model,
+                npm_reg=oc_reg,
+                env=cw_env,
+            )
+            t_cold = time.monotonic()
+            cold_res = launch_via_public_brain(
+                brain_bin=brain_bin,
+                home=cw_home,
+                ws_id=cw_ws_id,
+                workspace_selector="m1-fixture",
+                frontend="opencode",
+                env=cw_env,
+                model_srv=oc_model,
+                drive_skill_turn=True,
+                graceful_quit=True,
+                timeout_seconds=35.0,
+            )
+            timings["brain_oc_cold_ms"] = int((time.monotonic() - t_cold) * 1000)
+            if not (cold_res.session_recorded and cold_res.ready_marker_verified):
+                return False, timings, f"brain-opencode-cold-failed:{cold_res.reason}"
+
+            before_cw_ids = set(cold_res.verified_launch_ids) | find_verified_ready_launch_ids(
+                cw_home, cw_ws_id, "opencode"
+            )
+            before_cw_launch_ok = _read_brain_logs(cw_home).count("manual session launch ok")
+            cw_env_json = cw_home / ".config" / "brain" / "env.json"
+            cw_doc = json.loads(cw_env_json.read_text(encoding="utf-8"))
+            cw_doc["workspaces"]["m1-fixture"]["env"]["skill_sessions"] = [
+                {
+                    "title": "M1 Accept",
+                    "prompt": f"Reply concisely to {cw_n2}",
+                    "command_label": "Run M1 Accept",
+                }
+            ]
+            cw_env_json.write_text(json.dumps(cw_doc, indent=2) + "\n", encoding="utf-8")
+            t_warm = time.monotonic()
+            warm_res = launch_via_public_brain(
+                brain_bin=brain_bin,
+                home=cw_home,
+                ws_id=cw_ws_id,
+                workspace_selector="m1-fixture",
+                frontend="opencode",
+                env=cw_env,
+                model_srv=oc_model,
+                drive_skill_turn=True,
+                exclude_launch_ids=before_cw_ids,
+                min_launch_ok_count=before_cw_launch_ok,
+                timeout_seconds=30.0,
+            )
+            timings["brain_oc_warm_ms"] = int((time.monotonic() - t_warm) * 1000)
+            if not (
+                warm_res.session_recorded
+                and warm_res.ready_marker_verified
+                and oc_model.metrics().matched_requests == 2
+            ):
+                return False, timings, f"brain-opencode-warm-failed:{warm_res.reason}"
 
         # 4. Real Brain bounded pipe-flood resistance on probe stdout/stderr.
         t_flood = time.monotonic()
@@ -916,7 +1185,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "XDG_CACHE_HOME": str(flood_home / ".cache"),
                 "XDG_DATA_HOME": str(flood_home / ".local" / "share"),
                 "XDG_STATE_HOME": str(flood_home / ".local" / "state"),
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             }
         )
         flood_res = launch_via_public_brain(
@@ -933,7 +1202,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
         if flood_res.session_recorded or not flood_res.refusal_logged:
             return False, timings, f"brain-pipe-flood-failed:{flood_res.reason}"
 
-        # 5. Side-effect-free `brain --version` + idempotent `brain workspace list` migration + self-heal.
+        # 5. Side-effect-free `brain --version` + idempotent migration + self-heal + newer-version refusal.
         t2 = time.monotonic()
         home, ws, _ = create_disposable_workspace(ctx.base / "a10-ws")
         v1 = run_brain_cli(brain_bin, home, ["--version"])
@@ -946,8 +1215,15 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
             return False, timings, "migration-not-idempotent"
         plugin_path.unlink()
         m3 = run_brain_cli(brain_bin, home, ["workspace", "list"])
-        timings["migration_ms"] = int((time.monotonic() - t2) * 1000)
         if m3.returncode != 0 or not plugin_path.is_file():
             return False, timings, "migration-self-heal-failed"
+        ws_json = ws / ".config" / "workspace.json"
+        ws_doc = json.loads(ws_json.read_text(encoding="utf-8"))
+        ws_doc["minimum_brain_version"] = "99.0.0"
+        ws_json.write_text(json.dumps(ws_doc, indent=2) + "\n", encoding="utf-8")
+        older_client = run_brain_cli(brain_bin, home, ["config", "list", "-w", "m1-fixture"])
+        timings["migration_ms"] = int((time.monotonic() - t2) * 1000)
+        if older_client.returncode == 0:
+            return False, timings, "older-client-did-not-refuse-newer-workspace"
 
     return True, timings, "ok"

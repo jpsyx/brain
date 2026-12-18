@@ -45,6 +45,10 @@ module.exports = async function earlyMarkerScenario(BrainPlugin, helpers) {
     },
   });
   const plugin = await BrainPlugin({ client: fake.client, directory: root });
+  const starts = records(captureFile).filter((r) => r.hook === "agent_session_start_hook.py");
+  assert.equal(starts.length, 1, "seeded resume must register session start hook");
+  assert.equal(starts[0].payload.session_id, "s");
+  assert.equal(starts[0].payload.source, "resume");
   const marker = `Resumed prompt\n<!-- brain:receiver-job-token=${token} -->`;
 
   // Wrong-session traffic before session.updated must NOT accept.
