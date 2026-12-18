@@ -23,17 +23,18 @@ pub(super) fn synthesize_scoped_trust(
     command: &str,
     workspace_root: &Path,
     environment: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<Vec<String>, AgentError> {
+    ensure_budget_and_cancel(budget, cancel)?;
     let parsed = parse_launch(AgentKind::Codex, command)?;
     let path_env = env_lookup(environment, "PATH").map(str::to_owned);
-    let budget = Budget::default_now();
-    let cancel = CancelToken::new();
     let resolved = resolve_executable(
         AgentKind::Codex,
         &parsed,
         path_env.as_deref().map(std::ffi::OsStr::new),
         budget.effective_end(),
-        &cancel,
+        cancel,
     )
     .map_err(|_| {
         AgentError::Frontend(
@@ -58,13 +59,14 @@ pub(super) fn synthesize_scoped_trust(
         .and_then(|hooks| hooks.get("state"))
         .and_then(Item::as_table);
 
+    ensure_budget_and_cancel(budget, cancel)?;
     let before = inventory::query_hook_inventory(
         &executable,
         &base_args,
         &canonical_root,
         environment,
         budget,
-        &cancel,
+        cancel,
     )?;
 
     let mut overrides = Vec::new();
@@ -80,6 +82,7 @@ pub(super) fn synthesize_scoped_trust(
     }
 
     if !overrides.is_empty() {
+        ensure_budget_and_cancel(budget, cancel)?;
         let mut post_args = base_args;
         for entry in &overrides {
             post_args.push("-c".to_owned());
@@ -91,7 +94,7 @@ pub(super) fn synthesize_scoped_trust(
             &canonical_root,
             environment,
             budget,
-            &cancel,
+            cancel,
         )?;
         trust::verify_post_trust_inventory(&before, &after, &canonical_root)?;
     }
@@ -133,4 +136,18 @@ fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .rev()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.as_str())
+}
+
+fn ensure_budget_and_cancel(budget: Budget, cancel: &CancelToken) -> Result<(), AgentError> {
+    if cancel.is_cancelled() {
+        return Err(AgentError::Frontend(
+            "Codex launch preparation was cancelled".to_owned(),
+        ));
+    }
+    if std::time::Instant::now() >= budget.effective_end() {
+        return Err(AgentError::Frontend(
+            "Codex launch preparation exceeded its deadline".to_owned(),
+        ));
+    }
+    Ok(())
 }

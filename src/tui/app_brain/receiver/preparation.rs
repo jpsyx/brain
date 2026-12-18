@@ -36,6 +36,11 @@ impl PreparationAuthority {
     }
 
     #[must_use]
+    pub(super) fn remaining(&self, now: Instant) -> Duration {
+        self.deadline.saturating_duration_since(now)
+    }
+
+    #[must_use]
     pub(super) fn check(
         &self,
         now: Instant,

@@ -142,10 +142,16 @@ impl AgentFrontend for CodexFrontend {
             .map_err(|error| AgentError::Frontend(error.to_string()))?;
         let mut overrides = Vec::new();
         if request.launch_bundle_root().is_some() {
+            let budget = request
+                .preparation_budget()
+                .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
+            let cancel = request.preparation_cancel().cloned().unwrap_or_default();
             overrides.extend(launch_trust::synthesize_scoped_trust(
                 &self.command,
                 request.workspace().root(),
                 &environment,
+                budget,
+                &cancel,
             )?);
         }
         if let Some(launch) = capability_launch.as_ref() {

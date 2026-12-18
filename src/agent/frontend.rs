@@ -55,6 +55,8 @@ pub struct LaunchRequest {
     selected_capabilities: Option<crate::skills::WorkspaceCapabilityReport>,
     launch_bundle_root: Option<PathBuf>,
     launch_lifecycle_dir: Option<PathBuf>,
+    preparation_budget: Option<crate::agent::command_probe::Budget>,
+    preparation_cancel: Option<crate::agent::command_probe::CancelToken>,
 }
 
 impl std::fmt::Debug for LaunchRequest {
@@ -105,6 +107,8 @@ impl LaunchRequest {
             selected_capabilities: None,
             launch_bundle_root: None,
             launch_lifecycle_dir: None,
+            preparation_budget: None,
+            preparation_cancel: None,
         }
     }
 
@@ -146,6 +150,28 @@ impl LaunchRequest {
     #[must_use]
     pub(crate) fn launch_lifecycle_dir(&self) -> Option<&std::path::Path> {
         self.launch_lifecycle_dir.as_deref()
+    }
+
+    pub(crate) fn with_preparation_controls(
+        mut self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: crate::agent::command_probe::CancelToken,
+    ) -> Self {
+        self.preparation_budget = Some(budget);
+        self.preparation_cancel = Some(cancel);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn preparation_budget(&self) -> Option<crate::agent::command_probe::Budget> {
+        self.preparation_budget
+    }
+
+    #[must_use]
+    pub(crate) const fn preparation_cancel(
+        &self,
+    ) -> Option<&crate::agent::command_probe::CancelToken> {
+        self.preparation_cancel.as_ref()
     }
 
     pub(crate) fn prepare_instructions(&self) -> Result<Self, AgentError> {

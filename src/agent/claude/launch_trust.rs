@@ -28,25 +28,27 @@ pub(super) fn apply_private_trust(
     bundle_root: &Path,
     workspace_root: &Path,
     environment: &mut Vec<(String, String)>,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<(), AgentError> {
+    ensure_budget_and_cancel(budget, cancel)?;
     let parsed = parse_launch(AgentKind::Claude, command)?;
     let home = resolve_home(environment)?;
     let path_env = env_lookup(environment, "PATH").map(str::to_owned);
-    let budget = Budget::default_now();
-    let cancel = CancelToken::new();
     let resolved = resolve_executable(
         AgentKind::Claude,
         &parsed,
         path_env.as_deref().map(std::ffi::OsStr::new),
         budget.effective_end(),
-        &cancel,
+        cancel,
     )
     .map_err(|_| AgentError::Frontend(probe::UNAVAILABLE.to_owned()))?;
     let executable = resolved.resolved_executable;
 
+    ensure_budget_and_cancel(budget, cancel)?;
     let version_out = run_claude_subcommand(
         budget,
-        &cancel,
+        cancel,
         &executable,
         &["--version".to_owned()],
         workspace_root,
@@ -89,9 +91,11 @@ pub(super) fn apply_private_trust(
     let mut prepared_env = environment.clone();
     bind_private_env(&mut prepared_env, &prepared);
 
-    let native_auth = query_auth_status(budget, &cancel, &executable, workspace_root, environment)?;
+    ensure_budget_and_cancel(budget, cancel)?;
+    let native_auth = query_auth_status(budget, cancel, &executable, workspace_root, environment)?;
+    ensure_budget_and_cancel(budget, cancel)?;
     let prepared_auth =
-        query_auth_status(budget, &cancel, &executable, workspace_root, &prepared_env)?;
+        query_auth_status(budget, cancel, &executable, workspace_root, &prepared_env)?;
     auth::verify_auth_status_parity(&native_auth, &prepared_auth, None).inspect_err(|_| {
         let cat = crate::agent::classify_stage_failure(crate::agent::LaunchFailureStage::Auth);
         crate::logging::log(format!("claude auth parity failed category={}", cat.code()));
@@ -234,4 +238,18 @@ fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .rev()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.as_str())
+}
+
+fn ensure_budget_and_cancel(budget: Budget, cancel: &CancelToken) -> Result<(), AgentError> {
+    if cancel.is_cancelled() {
+        return Err(AgentError::Frontend(
+            "Claude launch preparation was cancelled".to_owned(),
+        ));
+    }
+    if std::time::Instant::now() >= budget.effective_end() {
+        return Err(AgentError::Frontend(
+            "Claude launch preparation exceeded its deadline".to_owned(),
+        ));
+    }
+    Ok(())
 }

@@ -52,6 +52,8 @@ pub(crate) struct PreparedLaunch {
     bundle: Option<LaunchBundle>,
     workspace: Arc<WorkspaceContext>,
     preexisting_capabilities: Option<BTreeSet<OsString>>,
+    budget: crate::agent::command_probe::Budget,
+    cancel: crate::agent::command_probe::CancelToken,
 }
 
 /// Drives the unified launch preparation and spawn barrier for `AgentController`.
@@ -67,10 +69,17 @@ impl Preparation {
         request: &LaunchRequest,
     ) -> Result<PreparedLaunch, AgentError> {
         validate_launch_context(controller_workspace, controller_actor, request)?;
+        let budget = request
+            .preparation_budget()
+            .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
+        let cancel = request.preparation_cancel().cloned().unwrap_or_default();
+        ensure_preparation_active(budget, &cancel)?;
 
         let preexisting_capabilities = snapshot_capability_entries(request.workspace());
         let prepared = request.prepare_instructions()?;
+        ensure_preparation_active(budget, &cancel)?;
         frontend.ensure_available()?;
+        ensure_preparation_active(budget, &cancel)?;
 
         // Verify managed workspace lifecycle bytes with O_NOFOLLOW before copying
         // them into this launch's private 0700/0600 bundle. Fail closed on error.
@@ -90,10 +99,18 @@ impl Preparation {
                 return Err(error);
             }
         };
-        let prepared = prepared.with_launch_bundle_paths(
-            bundle.root().to_path_buf(),
-            bundle.lifecycle_dir().to_path_buf(),
-        );
+        let prepared = prepared
+            .with_launch_bundle_paths(
+                bundle.root().to_path_buf(),
+                bundle.lifecycle_dir().to_path_buf(),
+            )
+            .with_preparation_controls(budget, cancel.clone());
+
+        if let Err(error) = ensure_preparation_active(budget, &cancel) {
+            rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
+            let _ = bundle.cleanup_before_spawn();
+            return Err(error);
+        }
 
         let mut spec = match frontend.launch_spec(&prepared) {
             Ok(spec) => spec,
@@ -145,6 +162,8 @@ impl Preparation {
             bundle: Some(bundle),
             workspace: Arc::clone(controller_workspace),
             preexisting_capabilities,
+            budget,
+            cancel,
         })
     }
 
@@ -155,6 +174,17 @@ impl Preparation {
         frontend: &dyn AgentFrontend,
         transport: &mut dyn AgentTransport,
     ) -> Result<Option<LaunchBundle>, AgentError> {
+        if let Err(error) = ensure_preparation_active(prepared.budget, &prepared.cancel) {
+            rollback_scoped_capabilities(
+                &prepared.workspace,
+                prepared.preexisting_capabilities.as_ref(),
+            );
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(error);
+        }
         if let Some(bundle) = prepared.bundle.as_mut() {
             let _ = bundle.mark_spawning();
         }
@@ -258,6 +288,23 @@ pub(crate) fn rollback_scoped_capabilities(
             }
         }
     }
+}
+
+fn ensure_preparation_active(
+    budget: crate::agent::command_probe::Budget,
+    cancel: &crate::agent::command_probe::CancelToken,
+) -> Result<(), AgentError> {
+    if cancel.is_cancelled() {
+        return Err(AgentError::Frontend(
+            "agent launch preparation was cancelled".to_owned(),
+        ));
+    }
+    if std::time::Instant::now() >= budget.effective_end() {
+        return Err(AgentError::Frontend(
+            "agent launch preparation exceeded its deadline".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn verified_lifecycle_bytes(workspace_root: &Path) -> Result<Vec<(&'static str, &'static [u8])>, AgentError> {

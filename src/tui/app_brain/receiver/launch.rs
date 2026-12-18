@@ -383,6 +383,22 @@ impl App {
         if let Some(capability_plan) = capability_plan {
             request = request.with_capability_plan(capability_plan);
         }
+        let now = std::time::Instant::now();
+        let Some(budget) = crate::agent::Budget::for_duration(
+            now,
+            preparation_authority.remaining(now),
+        ) else {
+            let cat = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::AuthorityLost,
+            );
+            crate::logging::log(format!(
+                "receiver preparation budget exhausted before spawn category={}",
+                cat.code()
+            ));
+            cleanup_unregistered(&mut controller);
+            return;
+        };
+        request = request.with_preparation_controls(budget, crate::agent::CancelToken::new());
         request = request.with_hook_metadata(hooks);
         crate::logging::log(format!(
             "receiver launch start job={} prompt_bytes={} attachments={}",
