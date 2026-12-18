@@ -128,7 +128,12 @@ fn check(
             managed_hook_command(&path, style, event).is_some()
         }
         crate::agent::HealthCheckExpectation::FileContents(expected) => {
-            std::fs::read_to_string(path).is_ok_and(|actual| actual == expected)
+            crate::agent::verify_static_file_contents(
+                workspace_root,
+                Path::new(descriptor.relative_path()),
+                expected.as_bytes(),
+            )
+            .is_ok()
         }
     }
 }

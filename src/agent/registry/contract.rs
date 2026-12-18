@@ -117,6 +117,13 @@ impl HealthCheckDescriptor {
     }
 
     #[must_use]
+    pub(crate) const fn relative_path(self) -> &'static str {
+        match self.target {
+            HealthCheckTarget::WorkspaceFile(relative) => relative,
+        }
+    }
+
+    #[must_use]
     pub(crate) const fn expectation(self) -> HealthCheckExpectation {
         self.expectation
     }

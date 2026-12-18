@@ -68,6 +68,7 @@ pub(crate) use pi::sessions::{
     session_file_name as pi_session_file_name,
 };
 pub(crate) use preflight::Preflight;
+pub(crate) use preflight::files::verify_static_file_contents;
 pub(crate) use registry::{
     HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, HookLayout,
     LifecycleInstallation, LifecyclePayload, ManagedEvent, SHARED_BRIDGE_LIFECYCLE,

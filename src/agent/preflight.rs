@@ -21,6 +21,7 @@ use crate::{
 
 mod cache;
 mod context;
+pub(crate) mod files;
 mod layers;
 
 #[cfg(test)]
