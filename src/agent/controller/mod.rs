@@ -1,7 +1,7 @@
 //! The semantic facade shared by TUI and receiver agent callers.
 
-#[cfg(test)]
 pub(crate) mod bundle;
+pub(crate) mod preparation;
 
 use std::sync::{Arc, RwLock};
 
@@ -66,6 +66,7 @@ pub struct AgentController {
     actor: ActorContext,
     frontend: Box<dyn AgentFrontend>,
     transport: Box<dyn AgentTransport>,
+    active_bundle: Option<bundle::LaunchBundle>,
     shutdown: bool,
 }
 
@@ -133,6 +134,7 @@ impl AgentController {
             actor,
             frontend,
             transport,
+            active_bundle: None,
             shutdown: false,
         }
     }
@@ -166,39 +168,18 @@ impl AgentController {
             "agent launch start frontend={frontend} plan={plan}"
         ));
         let result = (|| -> Result<(), AgentError> {
-            if request.workspace().id() != self.workspace.id() || request.actor() != &self.actor {
-                return Err(AgentError::ContextMismatch);
-            }
-            if !request
-                .access_policy()
-                .matches_capability_context(self.workspace.id())
-            {
-                return Err(AgentError::ContextMismatch);
-            }
-            let prepared = request.prepare_instructions()?;
-            let request = &prepared;
-            self.frontend.ensure_available()?;
-            let spec = self.frontend.launch_spec(request)?;
-            if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
-                let error = AgentError::Frontend(
-                    "agent launch command exceeds the 96 KiB shell argument safety limit"
-                        .to_owned(),
-                );
-                return Err(match rollback_launch_logged(&*self.frontend, request) {
-                    Ok(()) => error,
-                    Err(rollback_error) => AgentError::Frontend(format!(
-                        "{error}; launch rollback failed: {rollback_error}"
-                    )),
-                });
-            }
-            if let Err(spawn_error) = self.transport.spawn(&spec) {
-                return Err(match rollback_launch_logged(&*self.frontend, request) {
-                    Ok(()) => spawn_error,
-                    Err(rollback_error) => AgentError::Frontend(format!(
-                        "{spawn_error}; launch rollback failed: {rollback_error}"
-                    )),
-                });
-            }
+            let prepared = preparation::Preparation::begin(
+                &self.workspace,
+                &self.actor,
+                &*self.frontend,
+                request,
+            )?;
+            let bundle = preparation::Preparation::spawn(
+                prepared,
+                &*self.frontend,
+                &mut *self.transport,
+            )?;
+            self.active_bundle = bundle;
             Ok(())
         })();
         let elapsed_ms = started.elapsed().as_millis();
@@ -219,9 +200,6 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the text.
     pub fn type_text(&mut self, text: &str) -> Result<(), AgentError> {
-        if !self.transport.is_alive() {
-            self.frontend.ensure_available()?;
-        }
         self.transport
             .send(self.frontend.input_for(AgentAction::TypeText(text))?)
     }
@@ -232,9 +210,6 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the bytes.
     pub fn forward_terminal_input(&mut self, bytes: Vec<u8>) -> Result<(), AgentError> {
-        if !self.transport.is_alive() {
-            self.frontend.ensure_available()?;
-        }
         self.transport.send(InputSequence::bytes(bytes))
     }
 
@@ -244,9 +219,6 @@ impl AgentController {
     ///
     /// Returns an error when the transport cannot deliver the frontend input.
     pub fn submit_now(&mut self) -> Result<(), AgentError> {
-        if !self.transport.is_alive() {
-            self.frontend.ensure_available()?;
-        }
         self.transport
             .send(self.frontend.input_for(AgentAction::SubmitNow)?)
     }
@@ -258,26 +230,17 @@ impl AgentController {
     /// Returns [`AgentError::EmptyInput`] for blank text or an error when the
     /// transport cannot deliver the frontend input.
     pub fn queue_after_active_turn(&mut self, text: &str) -> Result<(), AgentError> {
-        if !self.transport.is_alive() {
-            self.frontend.ensure_available()?;
-        }
         if text.trim().is_empty() {
             return Err(AgentError::EmptyInput);
         }
         let sequence = self
             .frontend
             .input_for(AgentAction::FollowUpAfterActiveTurn(text))?;
-        // A follow-up is the only prompt brain types rather than passes as a
-        // launch argument, and the only one that has ever gone unsubmitted, so
-        // the exact wire form — including how the writes are paced — is
-        // recorded before it leaves.
         let bytes = sequence.flattened();
         crate::logging::log(format!(
-            "agent follow-up delivery: {} bytes in {} write(s) head={:02x?} tail={:02x?} paste_opened={} paste_closed={}",
+            "agent follow-up delivery: {} bytes in {} write(s) paste_opened={} paste_closed={}",
             bytes.len(),
             sequence.writes().len(),
-            &bytes[..bytes.len().min(8)],
-            &bytes[bytes.len().saturating_sub(8)..],
             bytes.starts_with(b"\x1b[200~"),
             bytes.windows(6).any(|window| window == b"\x1b[201~"),
         ));
@@ -291,13 +254,10 @@ impl AgentController {
     /// Returns an error when the transport cannot deliver the frontend input.
     pub fn start_new_session(&mut self) -> Result<(), AgentError> {
         let frontend = self.frontend.kind().as_str();
-        let result = (|| {
-            if !self.transport.is_alive() {
-                self.frontend.ensure_available()?;
-            }
-            self.transport
-                .send(self.frontend.input_for(AgentAction::StartNewSession)?)
-        })();
+        let result = self
+            .frontend
+            .input_for(AgentAction::StartNewSession)
+            .and_then(|input| self.transport.send(input));
         match &result {
             Ok(()) => {
                 crate::logging::log(format!("agent start_new_session ok frontend={frontend}"));
@@ -311,7 +271,6 @@ impl AgentController {
 
     /// The selected frontend's completion mechanism.
     pub fn completion_strategy(&self) -> Result<CompletionStrategy, AgentError> {
-        self.frontend.ensure_available()?;
         self.frontend.completion_strategy()
     }
 
@@ -356,13 +315,11 @@ impl AgentController {
 
     /// Snapshot the transport's visible output.
     pub fn snapshot(&self) -> Result<String, AgentError> {
-        self.frontend.ensure_available()?;
         Ok(self.transport.snapshot())
     }
 
     /// Whether the selected frontend child is still running.
     pub fn is_alive(&self) -> Result<bool, AgentError> {
-        self.frontend.ensure_available()?;
         Ok(self.transport.is_alive())
     }
 
@@ -373,7 +330,6 @@ impl AgentController {
         }
         let frontend = self.frontend.kind().as_str();
         let started = std::time::Instant::now();
-        let availability = self.frontend.ensure_available();
         let transport_result = self.transport.shutdown();
         let elapsed_ms = started.elapsed().as_millis();
         match &transport_result {
@@ -386,12 +342,10 @@ impl AgentController {
         }
         transport_result?;
         self.shutdown = true;
-        if let Err(error) = &availability {
-            crate::logging::log(format!(
-                "agent shutdown availability check failed frontend={frontend} error={error}"
-            ));
+        if let Some(bundle) = self.active_bundle.take() {
+            let _ = bundle.confirm_exit_and_cleanup();
         }
-        availability
+        Ok(())
     }
 
     /// The selected frontend kind.
@@ -426,73 +380,47 @@ impl AgentController {
 
     /// Stable response artifact identity for a frontend session.
     pub fn response_id(&self, session: &AgentSession) -> Result<String, AgentError> {
-        self.frontend.ensure_available()?;
         self.frontend.response_id(session)
     }
 
     /// Whether the selected frontend can resume a completed receiver session.
     pub fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        self.frontend.ensure_available()?;
         self.frontend.can_resume_response_session(session)
     }
 
     /// Terminal screen for rendering an interactive transport.
     pub fn terminal_screen(&self) -> Result<Option<Arc<RwLock<vt100::Parser>>>, AgentError> {
-        self.frontend.ensure_available()?;
         Ok(self.transport.terminal_screen())
     }
 
     /// Resize the interactive transport.
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
         self.transport.resize(rows, cols);
         Ok(())
     }
 
     /// Scroll the interactive transport up.
     pub fn scroll_up(&mut self, rows: usize) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
         self.transport.scroll_up(rows);
         Ok(())
     }
 
     /// Scroll the interactive transport down.
     pub fn scroll_down(&mut self, rows: usize) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
         self.transport.scroll_down(rows);
         Ok(())
     }
 
     /// Snap the interactive transport to live output.
     pub fn scroll_to_bottom(&mut self) -> Result<(), AgentError> {
-        self.frontend.ensure_available()?;
         self.transport.scroll_to_bottom();
         Ok(())
     }
 
     /// Current interactive terminal row count.
     pub fn terminal_rows(&self) -> Result<u16, AgentError> {
-        self.frontend.ensure_available()?;
         Ok(self.transport.terminal_rows())
     }
-}
-
-fn rollback_launch_logged(
-    frontend: &dyn AgentFrontend,
-    request: &LaunchRequest,
-) -> Result<(), AgentError> {
-    let result = frontend.rollback_launch(request);
-    match &result {
-        Ok(()) => crate::logging::log(format!(
-            "agent launch rollback ok frontend={}",
-            frontend.kind().as_str()
-        )),
-        Err(error) => crate::logging::log(format!(
-            "agent launch rollback failed frontend={} error={error}",
-            frontend.kind().as_str()
-        )),
-    }
-    result
 }
 
 #[cfg(test)]

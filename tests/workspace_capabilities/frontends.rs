@@ -129,7 +129,28 @@ fn codex_workspace_server_keys_are_stable_and_collision_free_for_punctuation() {
     let second = launch();
 
     assert_eq!(first.command, second.command);
-    assert_eq!(first.environment, second.environment);
+    let strip_bundle_dir = |env: &[(String, String)]| {
+        env.iter()
+            .filter(|(k, _)| k != "BRAIN_LIFECYCLE_DIR")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        strip_bundle_dir(&first.environment),
+        strip_bundle_dir(&second.environment)
+    );
+    let first_lifecycle = first
+        .environment
+        .iter()
+        .find(|(k, _)| k == "BRAIN_LIFECYCLE_DIR")
+        .map(|(_, v)| v.as_str());
+    let second_lifecycle = second
+        .environment
+        .iter()
+        .find(|(k, _)| k == "BRAIN_LIFECYCLE_DIR")
+        .map(|(_, v)| v.as_str());
+    assert!(first_lifecycle.is_some());
+    assert_ne!(first_lifecycle, second_lifecycle);
     assert!(
         first
             .command

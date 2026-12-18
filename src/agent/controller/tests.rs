@@ -78,6 +78,97 @@ fn live_transport_input_methods_do_not_rerun_availability_probes() {
 }
 
 #[test]
+fn non_launch_methods_never_probe_and_different_root_same_uuid_fails_context_mismatch() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let touch_log = temporary.path().join("spy-runs.log");
+    let version_file = temporary.path().join("version.txt");
+    std::fs::write(&version_file, "2.1.345 (Claude Code)\n").expect("write version");
+    let cfg = format!(
+        "TOUCH_ON_ANY={}\nVERSION_FILE={}\n",
+        touch_log.display(),
+        version_file.display()
+    );
+    let binary =
+        crate::agent::compiled_fixture::install_fixture(temporary.path(), "spy-claude-2", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
+    let home = temporary.path().join("home");
+    let root_a = temporary.path().join("root-a");
+    let root_b = temporary.path().join("root-b");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let shared_id = WorkspaceId::new();
+    let ws_a = Arc::new(
+        WorkspaceContext::new(
+            &home,
+            shared_id,
+            WorkspaceName::parse("alpha").unwrap(),
+            &root_a,
+            "pablo",
+            &home,
+        )
+        .unwrap(),
+    );
+    let ws_b = Arc::new(
+        WorkspaceContext::new(
+            &home,
+            shared_id,
+            WorkspaceName::parse("alpha").unwrap(),
+            &root_b,
+            "pablo",
+            &home,
+        )
+        .unwrap(),
+    );
+    let actor = crate::actor::test_actor("pablo");
+    let recording = Recording::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws_a),
+        AgentKind::Claude,
+        command,
+        actor.clone(),
+        Box::new(RecordingTransport {
+            recording,
+            pending_text: None,
+        }),
+    );
+
+    // Same UUID with a different workspace root must return ContextMismatch with zero probes.
+    let mismatch_req = LaunchRequest::new(
+        ws_b,
+        actor,
+        SessionPlan::Fresh(AgentSession::new("ses-1").unwrap()),
+        None,
+        AccessPolicy::default(),
+    );
+    assert!(matches!(
+        controller.launch(&mismatch_req),
+        Err(AgentError::ContextMismatch)
+    ));
+    assert!(
+        !touch_log.exists(),
+        "ContextMismatch must not invoke any frontend probe"
+    );
+
+    // Non-launch methods must NEVER invoke external availability probes.
+    let session = AgentSession::new("ses-1").unwrap();
+    let _ = controller.snapshot();
+    let _ = controller.is_alive();
+    let _ = controller.terminal_screen();
+    let _ = controller.resize(24, 80);
+    let _ = controller.scroll_up(1);
+    let _ = controller.scroll_down(1);
+    let _ = controller.scroll_to_bottom();
+    let _ = controller.terminal_rows();
+    let _ = controller.completion_strategy();
+    let _ = controller.response_id(&session);
+    let _ = controller.shutdown();
+    assert!(
+        !touch_log.exists(),
+        "non-launch controller methods must execute zero external frontend probes"
+    );
+}
+
+#[test]
 fn semantic_operations_deliver_follow_up_without_timer_ticks() {
     let (mut controller, recording, _, _) = controller();
 
@@ -433,15 +524,11 @@ fn shutdown_stops_the_transport_even_when_frontend_availability_fails() {
         command: "recording-agent".to_owned(),
     });
 
-    let error = controller
+    controller
         .shutdown()
-        .expect_err("report unavailable frontend after shutdown");
+        .expect("shutdown succeeds without probing unavailable frontend");
 
     assert_eq!(recording.events(), vec![Event::Shutdown]);
-    assert_eq!(
-        error,
-        AgentError::Frontend("compatibility probe failed".to_owned())
-    );
 }
 
 #[test]

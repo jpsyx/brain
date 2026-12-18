@@ -295,9 +295,8 @@ impl AgentFrontend for ClaudeFrontend {
         .with_capabilities(report))
     }
 
-    fn rollback_launch(&self, request: &LaunchRequest) -> Result<(), AgentError> {
-        crate::access::cleanup_workspace_capabilities(request.workspace())
-            .map_err(|error| AgentError::Frontend(error.to_string()))
+    fn rollback_launch(&self, _request: &LaunchRequest) -> Result<(), AgentError> {
+        Ok(())
     }
 
     fn input_for(

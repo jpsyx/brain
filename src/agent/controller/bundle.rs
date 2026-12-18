@@ -26,7 +26,6 @@ const RECOGNIZED_FILES: [&str; 3] = [OWNER_LOCK_FILE, OWNER_RECORD_FILE, OWNER_R
 pub(crate) struct LaunchBundle {
     root: PathBuf,
     lifecycle_dir: PathBuf,
-    launch_nonce: String,
     record: OwnerRecord,
     _owner_lock: File,
 }
@@ -74,7 +73,7 @@ impl LaunchBundle {
 
         let record = OwnerRecord {
             schema_version: OWNER_SCHEMA_VERSION,
-            launch_nonce: launch_nonce.clone(),
+            launch_nonce,
             owner_pid: std::process::id(),
             owner_start_secs: None,
             spawn: SpawnState::Preparing,
@@ -94,12 +93,12 @@ impl LaunchBundle {
         Ok(Self {
             root,
             lifecycle_dir,
-            launch_nonce,
             record,
             _owner_lock: owner_lock,
         })
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn root(&self) -> &Path {
         &self.root
@@ -110,9 +109,10 @@ impl LaunchBundle {
         &self.lifecycle_dir
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn launch_nonce(&self) -> &str {
-        &self.launch_nonce
+        &self.record.launch_nonce
     }
 
     /// Record entry into the uncertain spawn window before calling `transport.spawn`.
