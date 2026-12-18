@@ -16,7 +16,7 @@ fn rollback_preserves_the_controller_shutdown_diagnostic_after_cleanup_and_durab
         }
         fn shutdown(&mut self) -> Result<(), AgentError> {
             *self.0.lock().expect("shutdown lock") += 1;
-            Err(AgentError::Transport(
+            Err(AgentError::Frontend(
                 "receiver shutdown probe failed".to_owned(),
             ))
         }

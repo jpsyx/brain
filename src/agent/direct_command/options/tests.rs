@@ -64,10 +64,7 @@ fn normalizes_singletons_preserves_repeatables_and_handles_split_and_attached_va
             "second.ts",
         ]
     );
-    assert_eq!(
-        flatten_options(&pi, true),
-        ["--no-approve", "--model=--approve"]
-    );
+    assert_eq!(flatten_options(&pi, true), ["--model=--approve"]);
 
     let codex = parse_options(
         AgentKind::Codex,
