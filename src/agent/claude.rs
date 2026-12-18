@@ -15,6 +15,8 @@ use crate::agent::{
 };
 
 mod session_registry;
+#[cfg(test)]
+pub(crate) mod settings;
 mod transcript;
 
 #[cfg(test)]

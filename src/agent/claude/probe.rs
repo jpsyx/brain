@@ -10,6 +10,10 @@ use crate::agent::{
 
 const MINIMUM_VERSION: (u64, u64, u64) = (2, 1, 196);
 const MINIMUM_VERSION_LABEL: &str = "2.1.196";
+#[cfg(test)]
+const PRIVATE_PROFILE_VERSION: (u64, u64, u64) = (2, 1, 345);
+#[cfg(test)]
+const PRIVATE_PROFILE_VERSION_LABEL: &str = "2.1.345";
 pub(super) const UNAVAILABLE: &str = "Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 const MALFORMED: &str = "Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 
@@ -99,6 +103,9 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
 }
 
 fn parse_version(output: &str) -> Option<(String, (u64, u64, u64))> {
+    if output.trim().contains('\n') {
+        return None;
+    }
     let candidate = output.trim().strip_suffix(" (Claude Code)")?;
     let mut components = candidate.split('.');
     let major = components.next()?.parse::<u64>().ok()?;
@@ -108,4 +115,20 @@ fn parse_version(output: &str) -> Option<(String, (u64, u64, u64))> {
         return None;
     }
     Some((candidate.to_owned(), (major, minor, patch)))
+}
+
+/// Exact build gate for Claude's private per-launch `CLAUDE_CONFIG_DIR` profile contract.
+#[cfg(test)]
+pub(super) fn verify_private_profile_build(version_output: &str) -> Result<String, AgentError> {
+    let Some((label, version)) = parse_version(version_output) else {
+        return Err(AgentError::Frontend(format!(
+            "Claude private-profile isolation requires exact build {PRIVATE_PROFILE_VERSION_LABEL} (Claude Code); unrecognized version output."
+        )));
+    };
+    if version != PRIVATE_PROFILE_VERSION {
+        return Err(AgentError::Frontend(format!(
+            "Claude private-profile isolation requires exact build {PRIVATE_PROFILE_VERSION_LABEL} (Claude Code), found {label}; install the supported build or configure `claude_cmd`."
+        )));
+    }
+    Ok(label)
 }
