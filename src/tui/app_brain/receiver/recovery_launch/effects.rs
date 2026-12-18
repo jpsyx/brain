@@ -1,6 +1,6 @@
 //! Post-registration recovery spawn and durable launch effects.
 
-use crate::agent::{AgentController, LaunchRequest};
+use crate::agent::{AgentController, PreparedLaunch};
 use crate::state::{ReceiverRecoveryFailure, ReceiverRunClaim};
 use crate::tui::receiver::{
     ClaimedReceiverRun, ReceiverCleanupAuthority, ReceiverSessionRegistration, SpawnedRecoveryRun,
@@ -10,16 +10,16 @@ use crate::tui::receiver::{
 mod activation;
 mod cleanup;
 
-pub(super) fn spawn_claimed_receiver_recovery(
+pub(super) fn spawn_prepared_claimed_receiver_recovery(
     services: &crate::tui::state::AppServices,
     claimed: ClaimedReceiverRun,
     registration: ReceiverSessionRegistration<'_, crate::tui::state::AppServices>,
     mut controller: AgentController,
-    request: &LaunchRequest,
+    prepared: PreparedLaunch,
     pid: i32,
     after_spawn: impl FnOnce(),
 ) -> Option<SpawnedRecoveryRun> {
-    let launch = controller.launch(request);
+    let launch = controller.spawn_prepared(prepared);
     after_spawn();
     if launch.is_err() {
         crate::logging::log("receiver recovery failed boundary=process-spawn");

@@ -293,6 +293,14 @@ impl ReceiverRuntime {
         std::mem::replace(&mut self.durable_run, DurableReceiverRun::Idle)
     }
 
+    #[cfg(test)]
+    pub(crate) const fn durable_run_kind_is_preparing(&self) -> bool {
+        matches!(
+            self.durable_run,
+            DurableReceiverRun::Preparing(_) | DurableReceiverRun::RecoveryPreparing(_)
+        )
+    }
+
     pub(crate) fn store_durable_run(&mut self, run: DurableReceiverRun) {
         self.durable_run = run;
     }
@@ -330,7 +338,9 @@ impl ReceiverRuntime {
             DurableReceiverRun::Active(active) => Some(active),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Preparing(_)
             | DurableReceiverRun::RecoveryClaimed(_)
+            | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Exited(_)
@@ -345,6 +355,8 @@ impl ReceiverRuntime {
             DurableReceiverRun::RecoveryClaimed(claimed) => Some(claimed),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Preparing(_)
+            | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Active(_)
@@ -360,7 +372,9 @@ impl ReceiverRuntime {
             DurableReceiverRun::RecoverySpawned(spawned) => Some(spawned),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Preparing(_)
             | DurableReceiverRun::RecoveryClaimed(_)
+            | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::Active(_)
             | DurableReceiverRun::Exited(_)

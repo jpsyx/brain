@@ -13,7 +13,9 @@ mod pending_skills;
 mod receiver;
 mod sessions;
 
-pub(crate) use pending::PendingLaunchTarget;
+pub(crate) use pending::{
+    PendingLaunchOutcome, PendingLaunchTarget, SettledManualLaunch, SettledSkillLaunch,
+};
 
 use sessions::SessionTabs;
 pub(crate) use sessions::{
@@ -106,7 +108,7 @@ impl BrainPanelState {
     pub(crate) fn schedule_pending_launch(
         &mut self,
         target: pending::PendingLaunchTarget,
-        task: impl FnOnce(crate::agent::CancelToken) -> Result<(), crate::agent::AgentError>
+        task: impl FnOnce(crate::agent::CancelToken) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
         + Send
         + 'static,
     ) -> u64 {
@@ -116,6 +118,17 @@ impl BrainPanelState {
     #[must_use]
     pub(crate) fn has_pending_launches(&self) -> bool {
         self.pending_launches.has_pending()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn deterministic_pending_drain(&self) -> bool {
+        self.pending_launches.deterministic_drain()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn use_real_async_workers_for_test(&mut self) {
+        self.pending_launches.set_async_workers_for_test();
     }
 
     pub(crate) fn poll_pending_launches(&mut self) -> Vec<pending::SettledPendingLaunch> {

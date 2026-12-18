@@ -23,7 +23,8 @@ pub(crate) use failure::cleanup_receiver_launch;
 pub(crate) use failure::rollback_receiver_launch;
 pub(crate) use run::{
     ActiveReceiverRun, ClaimedReceiverRun, CleanupPendingReceiverRun, DurableReceiverRun,
-    PreSpawnRecoveryCleanup, PreSpawnRecoveryOutcome, ReceiverAnswerControllerCleanup,
+    PreSpawnRecoveryCleanup, PreSpawnRecoveryOutcome, PreparedReceiverController,
+    PreparingReceiverRun, PreparingRecoveryRun, ReceiverAnswerControllerCleanup,
     ReceiverCleanupAuthority, ReceiverEffectOutcome, SpawnedRecoveryRun, SpawnedRecoveryStage,
 };
 pub(crate) use runtime::{

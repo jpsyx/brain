@@ -159,9 +159,48 @@ impl App {
             ),
         ]));
         let transport = session_transport(self);
-        let mut controller =
+        let controller =
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
-        match controller.launch(&request) {
+        let budget = crate::agent::Budget::default_now();
+        let pending_target = crate::tui::state::PendingLaunchTarget::Skill(token.clone());
+        let spec_owned = spec.clone();
+        let _ = self
+            .brain
+            .schedule_pending_launch(pending_target, move |cancel| {
+                let controlled_request = request.with_preparation_controls(budget, cancel);
+                match controller.prepare_launch(&controlled_request) {
+                    Ok(prepared) => Ok(crate::tui::state::PendingLaunchOutcome::Skill(Box::new(
+                        crate::tui::state::SettledSkillLaunch {
+                            spec: spec_owned,
+                            token,
+                            controller,
+                            prepared,
+                        },
+                    ))),
+                    Err(error) => Ok(crate::tui::state::PendingLaunchOutcome::SkillFailed {
+                        spec: spec_owned,
+                        token,
+                        error,
+                    }),
+                }
+            });
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_pending_launches_for_test();
+        }
+    }
+
+    pub(in crate::tui) fn finish_prepared_skill_launch(
+        &mut self,
+        settled: crate::tui::state::SettledSkillLaunch,
+    ) {
+        let crate::tui::state::SettledSkillLaunch {
+            spec,
+            token,
+            mut controller,
+            prepared,
+        } = settled;
+        match controller.spawn_prepared(prepared) {
             Ok(()) => {
                 let id = match self.brain.add_skill_session(
                     spec.key,
@@ -192,23 +231,34 @@ impl App {
                     self.context.agent_kind().label()
                 ));
             }
-            Err(crate::agent::AgentError::WorkspaceSyncBusy) => {
+            Err(error) => self.handle_failed_skill_launch(&spec, &token, error),
+        }
+    }
+
+    pub(in crate::tui) fn handle_failed_skill_launch(
+        &mut self,
+        spec: &crate::skill_session::SkillSessionSpec,
+        token: &str,
+        error: crate::agent::AgentError,
+    ) {
+        match error {
+            crate::agent::AgentError::WorkspaceSyncBusy => {
                 crate::logging::log(format!(
                     "skill session {} deferred: workspace sync busy",
                     spec.title
                 ));
-                crate::skill_session::signal::clear(self.context.workspace(), &token);
+                crate::skill_session::signal::clear(self.context.workspace(), token);
                 self.brain.defer_skill_start(spec);
                 self.status.set_flash(FlashKind::Info(format!(
                     "{} is waiting for workspace sync; it will start automatically",
                     spec.title
                 )));
             }
-            Err(error) => {
+            error => {
                 // The tab was never added, so whatever is showing stays showing;
                 // only the flash reports the failure.
                 crate::logging::log(format!("skill session start failed: {error}"));
-                crate::skill_session::signal::clear(self.context.workspace(), &token);
+                crate::skill_session::signal::clear(self.context.workspace(), token);
                 self.status.set_flash(FlashKind::Error(format!(
                     "{} could not start: {error}",
                     spec.title

@@ -22,6 +22,7 @@ use crate::agent::{
 pub(super) fn synthesize_scoped_trust(
     command: &str,
     workspace_root: &Path,
+    home: &Path,
     environment: &[(String, String)],
     budget: Budget,
     cancel: &CancelToken,
@@ -47,7 +48,7 @@ pub(super) fn synthesize_scoped_trust(
         AgentError::Frontend(format!("canonicalize Codex workspace root: {error}"))
     })?;
 
-    let user_config = load_user_codex_config(environment)?;
+    let user_config = load_user_codex_config(home, environment)?;
     let existing_projects = user_config
         .as_ref()
         .and_then(|doc| doc.get("projects"))
@@ -103,20 +104,13 @@ pub(super) fn synthesize_scoped_trust(
 }
 
 fn load_user_codex_config(
+    home: &Path,
     environment: &[(String, String)],
 ) -> Result<Option<DocumentMut>, AgentError> {
     let codex_home = env_lookup(environment, "CODEX_HOME")
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            env_lookup(environment, "HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-                .map(|home| home.join(".codex"))
-        });
-    let Some(config_path) = codex_home.map(|dir| dir.join("config.toml")) else {
-        return Ok(None);
-    };
+        .map_or_else(|| home.join(".codex"), PathBuf::from);
+    let config_path = codex_home.join("config.toml");
     match fs::read_to_string(&config_path) {
         Ok(text) => text
             .parse::<DocumentMut>()

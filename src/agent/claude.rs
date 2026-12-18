@@ -244,6 +244,7 @@ impl AgentFrontend for ClaudeFrontend {
                 &self.command,
                 bundle_root,
                 request.workspace().root(),
+                request.workspace().paths().home(),
                 &mut environment,
                 budget,
                 &cancel,

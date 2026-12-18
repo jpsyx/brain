@@ -56,6 +56,15 @@ impl TestWorkspaceFixture {
             .to_string(),
         )
         .expect("write test agent command");
+        std::fs::write(
+            canonical_home.join(".claude.json"),
+            serde_json::json!({
+                "hasCompletedOnboarding": true,
+                "projects": {},
+            })
+            .to_string(),
+        )
+        .expect("write test claude native profile");
         let workspace = WorkspaceContext::new(
             &canonical_home,
             WorkspaceId::parse(WORKSPACE_ID).expect("valid workspace id"),

@@ -149,6 +149,7 @@ impl AgentFrontend for CodexFrontend {
             overrides.extend(launch_trust::synthesize_scoped_trust(
                 &self.command,
                 request.workspace().root(),
+                request.workspace().paths().home(),
                 &environment,
                 budget,
                 &cancel,

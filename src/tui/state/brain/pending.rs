@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::agent::{
-    AgentError, CancelToken, PendingLaunch, ReadinessState, ReadinessTracker,
+    AgentController, AgentError, CancelToken, LaunchRequest, PendingLaunch, PreparedLaunch,
+    ReadinessState, ReadinessTracker,
 };
+use crate::skill_session::SkillSessionSpec;
+use crate::tui::app_manual_session::ManualLaunchTarget;
 
 /// Logical target for an in-flight background preparation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -16,11 +19,45 @@ pub(crate) enum PendingLaunchTarget {
     Skill(String),
 }
 
+/// Prepared manual-session payload handed back from the worker thread to the
+/// owning TUI thread for final SQLite claim/registration and fast spawn.
+pub(crate) struct SettledManualLaunch {
+    pub(crate) target: ManualLaunchTarget,
+    pub(crate) request: LaunchRequest,
+    pub(crate) controller: AgentController,
+    pub(crate) prepared: PreparedLaunch,
+    pub(crate) response_id: String,
+    pub(crate) resumed_session_id: Option<String>,
+    pub(crate) select_on_ready: bool,
+}
+
+/// Prepared skill-session payload handed back from the worker thread to the
+/// owning TUI thread for fast spawn and tab attachment.
+pub(crate) struct SettledSkillLaunch {
+    pub(crate) spec: SkillSessionSpec,
+    pub(crate) token: String,
+    pub(crate) controller: AgentController,
+    pub(crate) prepared: PreparedLaunch,
+}
+
+/// Settled result from one background `Preparation::begin` worker.
+pub(crate) enum PendingLaunchOutcome {
+    Manual(Box<SettledManualLaunch>),
+    Skill(Box<SettledSkillLaunch>),
+    SkillFailed {
+        spec: SkillSessionSpec,
+        token: String,
+        error: AgentError,
+    },
+    #[cfg(test)]
+    Unit,
+}
+
 /// Completed preparation popped from the nonblocking poll loop.
 pub(crate) struct SettledPendingLaunch {
     pub(crate) target: PendingLaunchTarget,
     pub(crate) generation: u64,
-    pub(crate) outcome: Result<(), AgentError>,
+    pub(crate) outcome: Result<PendingLaunchOutcome, AgentError>,
 }
 
 /// Holds at most one active `PendingLaunch` per target, cancelling superseded
@@ -28,15 +65,26 @@ pub(crate) struct SettledPendingLaunch {
 #[derive(Default)]
 pub(crate) struct PendingLaunchTable {
     next_generation: u64,
-    entries: BTreeMap<PendingLaunchTarget, PendingLaunch<()>>,
+    entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
     readiness: BTreeMap<PendingLaunchTarget, ReadinessTracker>,
+    #[cfg(test)]
+    async_workers_for_test: bool,
 }
 
 impl PendingLaunchTable {
+    #[cfg(test)]
+    pub(crate) const fn deterministic_drain(&self) -> bool {
+        !self.async_workers_for_test
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn set_async_workers_for_test(&mut self) {
+        self.async_workers_for_test = true;
+    }
     pub(crate) fn schedule(
         &mut self,
         target: PendingLaunchTarget,
-        task: impl FnOnce(CancelToken) -> Result<(), AgentError> + Send + 'static,
+        task: impl FnOnce(CancelToken) -> Result<PendingLaunchOutcome, AgentError> + Send + 'static,
     ) -> u64 {
         self.next_generation = self.next_generation.saturating_add(1);
         let generation = self.next_generation;
@@ -105,11 +153,11 @@ impl PendingLaunchTable {
                 .get_mut(&key)
                 .and_then(PendingLaunch::try_poll);
             if let Some(outcome) = outcome
-                && let Some(pending) = self.entries.remove(&key)
+                && let Some(entry) = self.entries.remove(&key)
             {
                 ready.push(SettledPendingLaunch {
                     target: key,
-                    generation: pending.generation(),
+                    generation: entry.generation(),
                     outcome,
                 });
             }
@@ -120,39 +168,46 @@ impl PendingLaunchTable {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Barrier};
-    use std::time::{Duration, Instant};
-
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     #[test]
-    fn table_schedules_supersedes_cancels_and_polls_without_blocking() {
+    fn table_polls_without_blocking_and_cancels_superseded_or_closed_targets() {
         let mut table = PendingLaunchTable::default();
-        assert!(!table.has_pending());
-
-        let gate = Arc::new(Barrier::new(2));
-        let worker_gate = Arc::clone(&gate);
+        let (tx, rx) = mpsc::channel::<()>();
         let gen1 = table.schedule(PendingLaunchTarget::Main, move |_cancel| {
-            worker_gate.wait();
-            Ok(())
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+            Ok(PendingLaunchOutcome::Unit)
         });
+        assert_eq!(gen1, 1);
         assert!(table.has_pending());
         assert!(table.poll_ready().is_empty());
 
-        let gen2 = table.schedule(PendingLaunchTarget::Additional("a1".to_owned()), |_| Ok(()));
-        assert!(gen2 > gen1);
-        let _gen3 = table.schedule(PendingLaunchTarget::Skill("triage".to_owned()), |_| Ok(()));
+        let gen2 = table.schedule(PendingLaunchTarget::Additional("a1".to_owned()), |_| {
+            Ok(PendingLaunchOutcome::Unit)
+        });
+        assert_eq!(gen2, 2);
+        let _gen3 = table.schedule(PendingLaunchTarget::Skill("triage".to_owned()), |_| {
+            Ok(PendingLaunchOutcome::Unit)
+        });
         table.cancel_target(&PendingLaunchTarget::Skill("triage".to_owned()));
 
-        gate.wait();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let _ = tx.send(());
         let mut settled = Vec::new();
-        while Instant::now() < deadline && settled.len() < 2 {
+        for _ in 0..100 {
             settled.extend(table.poll_ready());
+            if !table.has_pending() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(settled.len(), 2);
         assert!(!table.has_pending());
-        table.cancel_all();
+        assert_eq!(settled.len(), 2);
+        assert!(
+            settled
+                .iter()
+                .all(|s| !matches!(s.target, PendingLaunchTarget::Skill(_)))
+        );
     }
 }

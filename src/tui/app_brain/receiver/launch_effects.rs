@@ -1,6 +1,6 @@
 //! Process spawn and background receiver-tab allocation effects.
 
-use crate::agent::{AgentController, LaunchRequest};
+use crate::agent::{AgentController, PreparedLaunch};
 use crate::state::ReceiverLaunchFailure;
 use crate::tui::receiver::attachments::PreparedReceiverAttachments;
 use crate::tui::receiver::{
@@ -28,20 +28,20 @@ impl<'app> ReceiverLaunchEffects<'app> {
         }
     }
 
-    pub(super) fn spawn(
+    pub(super) fn spawn_prepared(
         self,
         claimed: ClaimedReceiverRun,
         staged_attachments: PreparedReceiverAttachments,
         registration: ReceiverSessionRegistration<'_, AppServices>,
         mut controller: AgentController,
-        request: &LaunchRequest,
+        prepared: PreparedLaunch,
     ) {
         let Self {
             brain,
             receiver,
             services,
         } = self;
-        let launch = controller.launch(request);
+        let launch = controller.spawn_prepared(prepared);
         #[cfg(test)]
         receiver.run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Spawn);
         if let Err(error) = launch {

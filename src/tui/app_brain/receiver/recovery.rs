@@ -55,6 +55,16 @@ impl App {
                         .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 }
             }
+            DurableReceiverRun::Preparing(prep)
+                if effect_matches_claimed(effect, &prep.claimed) =>
+            {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                self.services
+                    .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
+            }
             DurableReceiverRun::RecoveryClaimed(claimed)
                 if effect_matches_claimed(effect, &claimed) =>
             {
@@ -67,6 +77,16 @@ impl App {
                     self.receiver
                         .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
                 }
+            }
+            DurableReceiverRun::RecoveryPreparing(prep)
+                if effect_matches_claimed(effect, &prep.claimed) =>
+            {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                self.services
+                    .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
             }
             DurableReceiverRun::RecoveryPreSpawnCleanup(mut cleanup)
                 if effect_matches_pre_spawn(effect, &cleanup) =>

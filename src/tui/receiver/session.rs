@@ -135,6 +135,17 @@ impl<'store, Store: ReceiverSessionStore> ReceiverSessionRegistration<'store, St
         &self.attribution
     }
 
+    pub(crate) const fn from_committed(
+        store: &'store Store,
+        attribution: ReceiverSessionAttribution,
+    ) -> Self {
+        Self {
+            store,
+            attribution,
+            armed: true,
+        }
+    }
+
     pub(crate) fn register_fresh(
         store: &'store Store,
         conversation_id: ReceiverConversationId,

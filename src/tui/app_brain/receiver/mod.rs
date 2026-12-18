@@ -12,7 +12,7 @@ mod dispatch;
 mod launch;
 mod launch_effects;
 mod ownership;
-mod preparation;
+pub(in crate::tui) mod preparation;
 mod recovery;
 mod recovery_launch;
 mod resume;

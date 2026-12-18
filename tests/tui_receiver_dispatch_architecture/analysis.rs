@@ -150,6 +150,8 @@ fn classify_single_operation(owner: &TypeFact, method: &str) -> Option<&'static 
             | "ensure_available"
             | "kind"
             | "launch"
+            | "prepare_launch"
+            | "spawn_prepared"
             | "new"
             | "resume_candidate_exists"
             | "shutdown" => None,

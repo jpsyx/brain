@@ -21,6 +21,8 @@ enum RecoveryOwnerDecision {
 
 impl App {
     pub(super) fn launch_claimed_receiver_recovery(&mut self, claimed: ClaimedReceiverRun) {
+        let preparation_authority =
+            super::preparation::PreparationAuthority::begin(1, std::time::Instant::now());
         let Some(binding) = claimed.claim.conversation().binding() else {
             super::diag::note("recovery-launch", "no-binding");
             self.fail_receiver_recovery_resume(&claimed.claim);
@@ -343,21 +345,119 @@ impl App {
             if let Some(capability_plan) = capability_plan {
                 request = request.with_capability_plan(capability_plan);
             }
+            let now = std::time::Instant::now();
+            let Some(budget) = crate::agent::Budget::for_duration(
+                now,
+                preparation_authority.remaining(now),
+            ) else {
+                let attribution = registration.commit();
+                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
+                    &mut self.receiver,
+                    &self.services,
+                    claimed,
+                    controller,
+                    Some(attribution),
+                    PreSpawnRecoveryOutcome::Lost,
+                );
+                return;
+            };
             request = request.with_hook_metadata(hooks);
-            effects::spawn_claimed_receiver_recovery(
-                &self.services,
-                claimed,
-                registration,
-                controller,
-                &request,
-                pid,
-                || {
-                    #[cfg(test)]
-                    self.receiver.run_launch_boundary_hook(
-                        crate::tui::receiver::ReceiverLaunchBoundary::Spawn,
-                    );
+            let attribution = registration.commit();
+            let pending = crate::agent::PendingLaunch::spawn(
+                1,
+                crate::agent::CancelToken::new(),
+                move |cancel| {
+                    let bounded_request = request.with_preparation_controls(budget, cancel);
+                    let prepared = controller.prepare_launch(&bounded_request)?;
+                    Ok(crate::tui::receiver::PreparedReceiverController {
+                        controller,
+                        prepared,
+                    })
                 },
-            )
+            );
+            self.receiver
+                .store_durable_run(DurableReceiverRun::RecoveryPreparing(
+                    crate::tui::receiver::PreparingRecoveryRun {
+                        claimed,
+                        attribution,
+                        pid,
+                        authority: preparation_authority,
+                        pending,
+                    },
+                ));
+            None
+        };
+        if let Some(spawned) = spawned {
+            self.continue_spawned_receiver_recovery(spawned);
+        }
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_preparing_receiver_for_test();
+        }
+    }
+
+    pub(super) fn poll_preparing_recovery_run(
+        &mut self,
+        mut prep: crate::tui::receiver::PreparingRecoveryRun,
+        receiver_enabled: bool,
+    ) {
+        let gate = prep
+            .authority
+            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        if gate != super::preparation::PreparationGate::Authorized {
+            prep.pending.cancel();
+            let _ = self.services.release_receiver_session(&prep.attribution);
+            return;
+        }
+        match self.recovery_owner_decision(&prep.claimed) {
+            RecoveryOwnerDecision::Current(_) => {}
+            RecoveryOwnerDecision::Lost => {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                return;
+            }
+            RecoveryOwnerDecision::StoreUnavailable => {
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::RecoveryPreparing(prep));
+                return;
+            }
+        }
+        let Some(outcome) = prep.pending.try_poll() else {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::RecoveryPreparing(prep));
+            return;
+        };
+        let spawned = {
+            let registration =
+                ReceiverSessionRegistration::from_committed(&self.services, prep.attribution);
+            if let Ok(crate::tui::receiver::PreparedReceiverController {
+                controller,
+                prepared,
+            }) = outcome
+            {
+                effects::spawn_prepared_claimed_receiver_recovery(
+                    &self.services,
+                    prep.claimed,
+                    registration,
+                    controller,
+                    prepared,
+                    prep.pid,
+                    || {
+                        #[cfg(test)]
+                        self.receiver.run_launch_boundary_hook(
+                            crate::tui::receiver::ReceiverLaunchBoundary::Spawn,
+                        );
+                    },
+                )
+            } else {
+                crate::logging::log("receiver recovery failed boundary=async-preparation");
+                let _ = registration.cleanup();
+                self.fail_receiver_recovery_attempt(
+                    &prep.claimed.claim,
+                    ReceiverRecoveryFailure::Spawn,
+                );
+                None
+            }
         };
         if let Some(spawned) = spawned {
             self.continue_spawned_receiver_recovery(spawned);

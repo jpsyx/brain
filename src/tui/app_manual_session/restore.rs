@@ -21,7 +21,7 @@ impl App {
             .is_some_and(|controller| controller.is_alive().unwrap_or(false))
         {
             match self.launch_manual_session(ManualLaunchTarget::Main, None) {
-                Ok(_) => restored += 1,
+                Ok(()) => restored += 1,
                 Err(error) => {
                     failed += 1;
                     self.report_manual_launch_error(&error);
@@ -46,7 +46,7 @@ impl App {
                 },
                 None,
             ) {
-                Ok(_) => restored += 1,
+                Ok(()) => restored += 1,
                 Err(error) => {
                     failed += 1;
                     self.report_manual_launch_error(&error);

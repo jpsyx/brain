@@ -1,13 +1,9 @@
-//! Single-use launch preparation, context validation, private bundle lifecycle,
-//! and scoped capability rollback owned by `AgentController`.
+//! Single-use launch preparation, context validation, descriptor-confined
+//! lifecycle verification, and private bundle ownership owned by `AgentController`.
 
 use std::{
-    collections::BTreeSet,
-    ffi::OsString,
-    fs::{self, OpenOptions},
-    io::Read as _,
-    os::unix::fs::OpenOptionsExt as _,
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -16,6 +12,7 @@ use crate::{
     agent::{
         AgentError, AgentFrontend, AgentTransport, LaunchRequest, LaunchSpec,
         controller::bundle::LaunchBundle,
+        preflight::files::{VerifiedInputs, verify_workspace_files},
     },
     workspace::WorkspaceContext,
 };
@@ -46,12 +43,15 @@ const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 5] = [
 ];
 
 /// Validated, single-use launch state ready to hand to `AgentTransport::spawn`.
+///
+/// Owns ONLY its own UUID-scoped `LaunchBundle` (never sweeping shared
+/// capability directories that concurrent launches may own). Dropping an
+/// unspawned `PreparedLaunch` cleans up its private bundle safely.
 pub(crate) struct PreparedLaunch {
     pub(crate) spec: LaunchSpec,
     prepared_request: LaunchRequest,
     bundle: Option<LaunchBundle>,
-    workspace: Arc<WorkspaceContext>,
-    preexisting_capabilities: Option<BTreeSet<OsString>>,
+    verified_inputs: Option<VerifiedInputs>,
     budget: crate::agent::command_probe::Budget,
     cancel: crate::agent::command_probe::CancelToken,
 }
@@ -60,8 +60,9 @@ pub(crate) struct PreparedLaunch {
 pub(crate) struct Preparation;
 
 impl Preparation {
-    /// Validate context, prepare instructions and capabilities, strip reserved
-    /// ambient env, and verify the 96 KiB transport budget.
+    /// Validate context, prepare instructions and capabilities, verify managed
+    /// lifecycle scripts through descriptor-confined `O_NONBLOCK`/`O_NOFOLLOW`
+    /// checks, strip reserved ambient env, and verify the 96 KiB transport budget.
     pub(crate) fn begin(
         controller_workspace: &Arc<WorkspaceContext>,
         controller_actor: &ActorContext,
@@ -75,30 +76,20 @@ impl Preparation {
         let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         ensure_preparation_active(budget, &cancel)?;
 
-        let preexisting_capabilities = snapshot_capability_entries(request.workspace());
         let prepared = request.prepare_instructions()?;
         ensure_preparation_active(budget, &cancel)?;
         frontend.ensure_available()?;
         ensure_preparation_active(budget, &cancel)?;
 
-        // Verify managed workspace lifecycle bytes with O_NOFOLLOW before copying
-        // them into this launch's private 0700/0600 bundle. Fail closed on error.
-        let lifecycle_files = match verified_lifecycle_bytes(request.workspace().root()) {
-            Ok(files) => files,
-            Err(error) => {
-                rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
-                return Err(error);
-            }
-        };
+        // Verify managed workspace lifecycle bytes via descriptor-confined
+        // openat + O_NOFOLLOW + O_NONBLOCK + bounded read before copying into
+        // this launch's private 0700/0600 bundle. Fail closed on error.
+        let (lifecycle_files, verified_inputs) =
+            verify_managed_lifecycle_inputs(request.workspace())?;
+
         let launches_dir = controller_workspace.paths().launches_dir();
         let _ = crate::agent::controller::bundle::reap_stale_bundles(&launches_dir);
-        let bundle = match LaunchBundle::create(&launches_dir, &lifecycle_files) {
-            Ok(bundle) => bundle,
-            Err(error) => {
-                rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
-                return Err(error);
-            }
-        };
+        let bundle = LaunchBundle::create(&launches_dir, &lifecycle_files)?;
         let prepared = prepared
             .with_launch_bundle_paths(
                 bundle.root().to_path_buf(),
@@ -107,7 +98,6 @@ impl Preparation {
             .with_preparation_controls(budget, cancel.clone());
 
         if let Err(error) = ensure_preparation_active(budget, &cancel) {
-            rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
             let _ = bundle.cleanup_before_spawn();
             return Err(error);
         }
@@ -115,7 +105,6 @@ impl Preparation {
         let mut spec = match frontend.launch_spec(&prepared) {
             Ok(spec) => spec,
             Err(error) => {
-                rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
                 let _ = bundle.cleanup_before_spawn();
                 return Err(error);
             }
@@ -145,7 +134,6 @@ impl Preparation {
             let error = AgentError::Frontend(
                 "agent launch command exceeds the 96 KiB shell argument safety limit".to_owned(),
             );
-            rollback_scoped_capabilities(request.workspace(), preexisting_capabilities.as_ref());
             let rollback = frontend.rollback_launch(&prepared);
             let _ = bundle.cleanup_before_spawn();
             return Err(match rollback {
@@ -160,39 +148,55 @@ impl Preparation {
             spec,
             prepared_request: prepared,
             bundle: Some(bundle),
-            workspace: Arc::clone(controller_workspace),
-            preexisting_capabilities,
+            verified_inputs,
             budget,
             cancel,
         })
     }
 
-    /// Execute the spawn barrier, updating bundle ownership before and after
-    /// `transport.spawn`, and rolling back ONLY newly created artifacts on error.
+    /// Execute the spawn barrier, re-verifying workspace/file identities,
+    /// recording bundle ownership before and after `transport.spawn`, and
+    /// cleaning up ONLY this launch's own private bundle on pre-spawn error.
     pub(crate) fn spawn(
         mut prepared: PreparedLaunch,
         frontend: &dyn AgentFrontend,
         transport: &mut dyn AgentTransport,
     ) -> Result<Option<LaunchBundle>, AgentError> {
         if let Err(error) = ensure_preparation_active(prepared.budget, &prepared.cancel) {
-            rollback_scoped_capabilities(
-                &prepared.workspace,
-                prepared.preexisting_capabilities.as_ref(),
-            );
             let _ = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
                 let _ = bundle.cleanup_before_spawn();
             }
             return Err(error);
         }
-        if let Some(bundle) = prepared.bundle.as_mut() {
-            let _ = bundle.mark_spawning();
+        if let Some(inputs) = prepared.verified_inputs.as_ref()
+            && let Err(verify_err) = inputs.recheck()
+        {
+            let cat = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::Integrity,
+            );
+            crate::logging::log(format!(
+                "pre-spawn workspace input recheck failed category={} detail={verify_err:?}",
+                cat.code()
+            ));
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(AgentError::Frontend(format!(
+                "managed lifecycle inputs changed before spawn: {verify_err:?}"
+            )));
+        }
+        if let Some(bundle) = prepared.bundle.as_mut()
+            && let Err(mark_err) = bundle.mark_spawning()
+        {
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(mark_err);
         }
         if let Err(spawn_error) = transport.spawn(&prepared.spec) {
-            rollback_scoped_capabilities(
-                &prepared.workspace,
-                prepared.preexisting_capabilities.as_ref(),
-            );
             let rollback = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
                 let _ = bundle.cleanup_before_spawn();
@@ -204,10 +208,25 @@ impl Preparation {
                 )),
             });
         }
-        if let Some(bundle) = prepared.bundle.as_mut() {
-            let _ = bundle.mark_spawned(transport.child_pid());
+        if let Some(bundle) = prepared.bundle.as_mut()
+            && let Err(mark_err) = bundle.mark_spawned(transport.child_pid())
+        {
+            // Keep the live bundle and its exclusive kernel lock so an uncertain
+            // owner can never be reaped while the child may still be running.
+            crate::logging::log(format!(
+                "launch bundle mark_spawned failed (retaining owner lock): {mark_err}"
+            ));
         }
-        Ok(prepared.bundle)
+        let bundle = prepared.bundle.take();
+        Ok(bundle)
+    }
+}
+
+impl Drop for PreparedLaunch {
+    fn drop(&mut self) {
+        if let Some(bundle) = self.bundle.take() {
+            let _ = bundle.cleanup_before_spawn();
+        }
     }
 }
 
@@ -243,53 +262,6 @@ fn roots_match(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Snapshot existing top-level entry names inside `capabilities_dir()` before launch.
-/// Returns `None` if `capabilities_dir()` did not exist before this launch.
-fn snapshot_capability_entries(workspace: &WorkspaceContext) -> Option<BTreeSet<OsString>> {
-    let dir = workspace.paths().capabilities_dir();
-    let meta = fs::symlink_metadata(&dir).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return None;
-    }
-    let mut names = BTreeSet::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            names.insert(entry.file_name());
-        }
-    }
-    Some(names)
-}
-
-/// Remove ONLY capability artifacts newly created during this failed launch,
-/// preserving any pre-existing live launch's MCP/skill files.
-pub(crate) fn rollback_scoped_capabilities(
-    workspace: &WorkspaceContext,
-    preexisting: Option<&BTreeSet<OsString>>,
-) {
-    let dir = workspace.paths().capabilities_dir();
-    let Ok(meta) = fs::symlink_metadata(&dir) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return;
-    }
-    match preexisting {
-        None => {
-            // Directory did not exist before this launch: safe to clean up completely.
-            let _ = crate::access::cleanup_workspace_capabilities(workspace);
-        }
-        Some(existing) => {
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    if !existing.contains(&entry.file_name()) {
-                        let _ = crate::access::remove_capability_path(workspace, &entry.path());
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn ensure_preparation_active(
     budget: crate::agent::command_probe::Budget,
     cancel: &crate::agent::command_probe::CancelToken,
@@ -307,9 +279,19 @@ fn ensure_preparation_active(
     Ok(())
 }
 
-fn verified_lifecycle_bytes(workspace_root: &Path) -> Result<Vec<(&'static str, &'static [u8])>, AgentError> {
+/// Verify any present managed lifecycle scripts under `.brain/hooks/` using the
+/// descriptor-confined `O_NOFOLLOW | O_NONBLOCK` bounded verifier (and workspace
+/// manifest UUID when `.config/workspace.json` is present), returning the
+/// canonical embedded bytes for the private launch bundle plus the `VerifiedInputs`
+/// snapshot for pre-spawn recheck.
+type VerifiedLifecycleBundle = (Vec<(&'static str, &'static [u8])>, Option<VerifiedInputs>);
+
+fn verify_managed_lifecycle_inputs(
+    workspace: &WorkspaceContext,
+) -> Result<VerifiedLifecycleBundle, AgentError> {
+    let root = workspace.root();
     for rel_dir in [".brain", ".brain/hooks"] {
-        let dir_path = workspace_root.join(rel_dir);
+        let dir_path = root.join(rel_dir);
         match fs::symlink_metadata(&dir_path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(AgentError::Frontend(format!(
@@ -331,62 +313,56 @@ fn verified_lifecycle_bytes(workspace_root: &Path) -> Result<Vec<(&'static str, 
         }
     }
 
-    let hooks_dir = workspace_root.join(".brain/hooks");
-    let mut verified = Vec::with_capacity(MANAGED_LIFECYCLE_ASSETS.len());
+    let mut present_rel_paths: Vec<(PathBuf, &'static [u8])> = Vec::new();
+    let mut verified_files = Vec::with_capacity(MANAGED_LIFECYCLE_ASSETS.len());
     for &(name, expected) in &MANAGED_LIFECYCLE_ASSETS {
-        let path = hooks_dir.join(name);
-        match OpenOptions::new()
-            .read(true)
-            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let meta = file.metadata().map_err(|error| {
-                    AgentError::Frontend(format!(
-                        "stat managed lifecycle script `.brain/hooks/{name}`: {error}"
-                    ))
-                })?;
-                if !meta.is_file() {
-                    return Err(AgentError::Frontend(format!(
-                        "managed lifecycle script `.brain/hooks/{name}` is not a regular file"
-                    )));
-                }
-                let mut actual = Vec::new();
-                file.read_to_end(&mut actual).map_err(|error| {
-                    AgentError::Frontend(format!(
-                        "read managed lifecycle script `.brain/hooks/{name}`: {error}"
-                    ))
-                })?;
-                if actual != expected {
-                    let cat = crate::agent::classify_stage_failure(
-                        crate::agent::LaunchFailureStage::Integrity,
-                    );
-                    crate::logging::log(format!(
-                        "lifecycle script integrity failed category={}",
-                        cat.code()
-                    ));
-                    return Err(AgentError::Frontend(format!(
-                        "modified managed lifecycle script `.brain/hooks/{name}` does not match expected Brain bytes"
-                    )));
-                }
-                verified.push((name, expected));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                verified.push((name, expected));
-            }
-            Err(error) if error.raw_os_error() == Some(nix::libc::ELOOP) => {
-                return Err(AgentError::Frontend(format!(
-                    "refusing symlinked managed lifecycle script `.brain/hooks/{name}`"
-                )));
-            }
+        let rel = PathBuf::from(".brain/hooks").join(name);
+        let full = root.join(&rel);
+        // Use symlink_metadata (nonblocking, never opens FIFOs or follows symlinks)
+        // to decide whether a workspace copy exists; if it exists (including a
+        // FIFO or symlink), pass it to `verify_workspace_files` which opens via
+        // descriptor-confined `openat(O_NOFOLLOW | O_NONBLOCK)` and fails closed.
+        match fs::symlink_metadata(&full) {
+            Ok(_) => present_rel_paths.push((rel, expected)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(AgentError::Frontend(format!(
-                    "open managed lifecycle script `.brain/hooks/{name}`: {error}"
+                    "inspect managed lifecycle script `.brain/hooks/{name}`: {error}"
                 )));
             }
         }
+        verified_files.push((name, expected));
     }
-    Ok(verified)
+
+    let expected_workspace_id = root
+        .join(".config/workspace.json")
+        .exists()
+        .then_some(workspace.id());
+    let verified_inputs = if !present_rel_paths.is_empty() || expected_workspace_id.is_some() {
+        let specs: Vec<(&Path, &[u8])> = present_rel_paths
+            .iter()
+            .map(|(path, bytes)| (path.as_path(), *bytes))
+            .collect();
+        match verify_workspace_files(root, expected_workspace_id, &specs) {
+            Ok(inputs) => Some(inputs),
+            Err(error) => {
+                let cat = crate::agent::classify_stage_failure(
+                    crate::agent::LaunchFailureStage::Integrity,
+                );
+                crate::logging::log(format!(
+                    "managed lifecycle verification failed category={} detail={error:?}",
+                    cat.code()
+                ));
+                return Err(AgentError::Frontend(format!(
+                    "modified managed lifecycle script verification failed: {error:?}"
+                )));
+            }
+        }
+    } else {
+        None
+    };
+
+    Ok((verified_files, verified_inputs))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write as _,
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde_json::Value;
@@ -27,13 +27,13 @@ pub(super) fn apply_private_trust(
     command: &str,
     bundle_root: &Path,
     workspace_root: &Path,
+    home: &Path,
     environment: &mut Vec<(String, String)>,
     budget: Budget,
     cancel: &CancelToken,
 ) -> Result<(), AgentError> {
     ensure_budget_and_cancel(budget, cancel)?;
     let parsed = parse_launch(AgentKind::Claude, command)?;
-    let home = resolve_home(environment)?;
     let path_env = env_lookup(environment, "PATH").map(str::to_owned);
     let resolved = resolve_executable(
         AgentKind::Claude,
@@ -68,7 +68,7 @@ pub(super) fn apply_private_trust(
     let prepared = profile::prepare_private_profile(
         &bundle_root.join("claude"),
         workspace_root,
-        &home,
+        home,
         environment,
     )
     .inspect_err(|_| {
@@ -224,13 +224,6 @@ fn read_optional_json(path: &Path) -> Result<Option<Value>, AgentError> {
             "read Claude user settings.json: {error}"
         ))),
     }
-}
-
-fn resolve_home(environment: &[(String, String)]) -> Result<PathBuf, AgentError> {
-    env_lookup(environment, "HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .ok_or_else(|| AgentError::Frontend("HOME directory is not set".to_owned()))
 }
 
 fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {

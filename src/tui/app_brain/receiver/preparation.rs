@@ -5,11 +5,11 @@
 use std::time::{Duration, Instant};
 
 /// Fixed 120-second preparation budget matching `recovery_policy`.
-pub(super) const RECEIVER_PREPARATION_BUDGET: Duration = Duration::from_secs(120);
+pub(in crate::tui) const RECEIVER_PREPARATION_BUDGET: Duration = Duration::from_secs(120);
 
 /// Stage-level authority check result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PreparationGate {
+pub(in crate::tui) enum PreparationGate {
     Authorized,
     IntentDisabled,
     GenerationChanged,
@@ -19,7 +19,7 @@ pub(super) enum PreparationGate {
 
 /// Pure immutable authority snapshot for one claimed receiver preparation.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct PreparationAuthority {
+pub(crate) struct PreparationAuthority {
     expected_generation: u64,
     started_at: Instant,
     deadline: Instant,
@@ -27,7 +27,7 @@ pub(super) struct PreparationAuthority {
 
 impl PreparationAuthority {
     #[must_use]
-    pub(super) fn begin(generation: u64, now: Instant) -> Self {
+    pub(in crate::tui) fn begin(generation: u64, now: Instant) -> Self {
         Self {
             expected_generation: generation,
             started_at: now,
@@ -36,12 +36,12 @@ impl PreparationAuthority {
     }
 
     #[must_use]
-    pub(super) fn remaining(&self, now: Instant) -> Duration {
+    pub(in crate::tui) fn remaining(&self, now: Instant) -> Duration {
         self.deadline.saturating_duration_since(now)
     }
 
     #[must_use]
-    pub(super) fn check(
+    pub(in crate::tui) fn check(
         &self,
         now: Instant,
         intent_enabled: bool,

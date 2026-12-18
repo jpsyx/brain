@@ -8,8 +8,8 @@ use super::{FileVerifyError, verify_static_file_contents, verify_workspace_files
 use crate::workspace::{WorkspaceId, WorkspaceManifest};
 
 fn write_manifest(root: &Path, id: WorkspaceId) {
-    let dir = root.join(".brain");
-    std::fs::create_dir_all(&dir).expect("mkdir .brain");
+    let dir = root.join(".config");
+    std::fs::create_dir_all(&dir).expect("mkdir .config");
     let manifest = WorkspaceManifest::new(id);
     std::fs::write(
         dir.join("workspace.json"),

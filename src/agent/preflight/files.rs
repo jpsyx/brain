@@ -10,7 +10,7 @@ use crate::workspace::WorkspaceId;
 /// Maximum bytes read from one confined lifecycle file (1 MiB).
 pub(crate) const MAX_LIFECYCLE_FILE_BYTES: usize = 1_024 * 1_024;
 const MAX_MANIFEST_BYTES: usize = 64 * 1_024;
-const WORKSPACE_MANIFEST_REL: &str = ".brain/workspace.json";
+const WORKSPACE_MANIFEST_REL: &str = ".config/workspace.json";
 
 /// Failure while verifying a confined workspace file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +77,6 @@ impl VerifiedInputs {
 
     /// Re-verify workspace anchor identity, optional manifest UUID, and every
     /// recorded file descriptor identity without following symlinks.
-    #[cfg(test)]
     pub(crate) fn recheck(&self) -> Result<(), FileVerifyError> {
         recheck_unix(self)
     }
@@ -111,7 +110,7 @@ fn verify_workspace_files_unix(
     Err(FileVerifyError::UnsupportedPlatform)
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(not(unix))]
 fn recheck_unix(_inputs: &VerifiedInputs) -> Result<(), FileVerifyError> {
     Err(FileVerifyError::UnsupportedPlatform)
 }
@@ -390,7 +389,6 @@ mod unix_impl {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn recheck_unix(inputs: &VerifiedInputs) -> Result<(), FileVerifyError> {
         let (canonical, anchor, dev, ino, expected_uid) =
             open_canonical_anchor(&inputs.canonical_root)?;
@@ -420,10 +418,8 @@ mod unix_impl {
     }
 }
 
-#[cfg(all(test, unix))]
-use unix_impl::recheck_unix;
 #[cfg(unix)]
-use unix_impl::verify_workspace_files_unix;
+use unix_impl::{recheck_unix, verify_workspace_files_unix};
 
 #[cfg(test)]
 mod tests;

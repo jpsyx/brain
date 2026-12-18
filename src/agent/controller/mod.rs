@@ -153,6 +153,25 @@ impl AgentController {
         result
     }
 
+    /// Run bounded, cancellable launch preparation without touching the transport.
+    pub(crate) fn prepare_launch(
+        &self,
+        request: &LaunchRequest,
+    ) -> Result<preparation::PreparedLaunch, AgentError> {
+        preparation::Preparation::begin(&self.workspace, &self.actor, &*self.frontend, request)
+    }
+
+    /// Execute the fast spawn barrier for a previously prepared launch.
+    pub(crate) fn spawn_prepared(
+        &mut self,
+        prepared: preparation::PreparedLaunch,
+    ) -> Result<(), AgentError> {
+        let bundle =
+            preparation::Preparation::spawn(prepared, &*self.frontend, &mut *self.transport)?;
+        self.active_bundle = bundle;
+        Ok(())
+    }
+
     /// Build a frontend launch spec and start it through the transport.
     ///
     /// # Errors
@@ -170,19 +189,8 @@ impl AgentController {
             "agent launch start frontend={frontend} plan={plan}"
         ));
         let result = (|| -> Result<(), AgentError> {
-            let prepared = preparation::Preparation::begin(
-                &self.workspace,
-                &self.actor,
-                &*self.frontend,
-                request,
-            )?;
-            let bundle = preparation::Preparation::spawn(
-                prepared,
-                &*self.frontend,
-                &mut *self.transport,
-            )?;
-            self.active_bundle = bundle;
-            Ok(())
+            let prepared = self.prepare_launch(request)?;
+            self.spawn_prepared(prepared)
         })();
         let elapsed_ms = started.elapsed().as_millis();
         match &result {

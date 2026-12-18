@@ -47,6 +47,18 @@ impl App {
         claimed: ClaimedReceiverRun,
         staged_attachments: PreparedReceiverAttachments,
     ) {
+        self.schedule_claimed_receiver_run_with_attachments(claimed, staged_attachments);
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_preparing_receiver_for_test();
+        }
+    }
+
+    fn schedule_claimed_receiver_run_with_attachments(
+        &mut self,
+        claimed: ClaimedReceiverRun,
+        staged_attachments: PreparedReceiverAttachments,
+    ) {
         let preparation_authority = super::preparation::PreparationAuthority::begin(
             1,
             std::time::Instant::now(),
@@ -398,26 +410,139 @@ impl App {
             cleanup_unregistered(&mut controller);
             return;
         };
-        request = request.with_preparation_controls(budget, crate::agent::CancelToken::new());
         request = request.with_hook_metadata(hooks);
         crate::logging::log(format!(
-            "receiver launch start job={} prompt_bytes={} attachments={}",
+            "receiver launch prepare scheduled job={} prompt_bytes={} attachments={}",
             claimed.claim.job().id(),
             plan.initial_prompt().len(),
             local_attachment_paths.len()
         ));
-        super::launch_effects::ReceiverLaunchEffects::new(
-            &mut self.brain,
-            &mut self.receiver,
-            &self.services,
-        )
-        .spawn(
-            claimed,
-            staged_attachments,
-            registration,
-            controller,
-            &request,
+        let attribution = registration.commit();
+        let pending = crate::agent::PendingLaunch::spawn(
+            1,
+            crate::agent::CancelToken::new(),
+            move |cancel| {
+                let bounded_request = request.with_preparation_controls(budget, cancel);
+                let prepared = controller.prepare_launch(&bounded_request)?;
+                Ok(crate::tui::receiver::PreparedReceiverController {
+                    controller,
+                    prepared,
+                })
+            },
         );
+        self.receiver
+            .store_durable_run(DurableReceiverRun::Preparing(
+                crate::tui::receiver::PreparingReceiverRun {
+                    claimed,
+                    staged_attachments,
+                    attribution,
+                    authority: preparation_authority,
+                    pending,
+                },
+            ));
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_preparing_receiver_for_test(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let run = self.receiver.take_durable_run();
+            match run {
+                DurableReceiverRun::Preparing(prep) => {
+                    let enabled = self.receiver.is_enabled();
+                    self.poll_preparing_receiver_run(prep, enabled);
+                    if !self.receiver.durable_run_kind_is_preparing() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                DurableReceiverRun::RecoveryPreparing(prep) => {
+                    let enabled = self.receiver.is_enabled();
+                    self.poll_preparing_recovery_run(prep, enabled);
+                    if !self.receiver.durable_run_kind_is_preparing() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                other => {
+                    self.receiver.store_durable_run(other);
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(super) fn poll_preparing_receiver_run(
+        &mut self,
+        mut prep: crate::tui::receiver::PreparingReceiverRun,
+        receiver_enabled: bool,
+    ) {
+        let gate = prep
+            .authority
+            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        if gate != super::preparation::PreparationGate::Authorized {
+            let cat = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::AuthorityLost,
+            );
+            crate::logging::log(format!(
+                "receiver async preparation aborted category={} gate={gate:?}",
+                cat.code()
+            ));
+            prep.pending.cancel();
+            let _ = self.services.release_receiver_session(&prep.attribution);
+            return;
+        }
+        match self.authorize_receiver_owner_now(&prep.claimed.claim) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                return;
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "receiver preparing claim validation failed: {error:#}"
+                ));
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::Preparing(prep));
+                return;
+            }
+        }
+        let Some(outcome) = prep.pending.try_poll() else {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::Preparing(prep));
+            return;
+        };
+        let registration =
+            ReceiverSessionRegistration::from_committed(&self.services, prep.attribution);
+        match outcome {
+            Ok(crate::tui::receiver::PreparedReceiverController {
+                controller,
+                prepared,
+            }) => {
+                super::launch_effects::ReceiverLaunchEffects::new(
+                    &mut self.brain,
+                    &mut self.receiver,
+                    &self.services,
+                )
+                .spawn_prepared(
+                    prep.claimed,
+                    prep.staged_attachments,
+                    registration,
+                    controller,
+                    prepared,
+                );
+            }
+            Err(error) => {
+                crate::logging::log(format!("receiver async preparation failed: {error}"));
+                let _ = registration.cleanup();
+                if let Err(error) =
+                    self.retry_receiver_owner_now(&prep.claimed.claim, ReceiverLaunchFailure::Spawn)
+                {
+                    super::diag::failed("launch-retry", error.as_ref());
+                }
+            }
+        }
     }
 
     pub(super) fn receiver_hook_metadata(

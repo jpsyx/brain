@@ -20,9 +20,21 @@ impl App {
         match self.receiver.take_durable_run() {
             DurableReceiverRun::Idle => self.services.shutdown_receiver_attachments(),
             DurableReceiverRun::Claimed(claimed) => self.shutdown_claimed_receiver_run(&claimed),
+            DurableReceiverRun::Preparing(prep) => {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                self.shutdown_claimed_receiver_run(&prep.claimed);
+            }
             DurableReceiverRun::RecoveryClaimed(claimed) => {
                 self.services
                     .cancel_receiver_attachment_stage(claimed.claim.job().id());
+                self.services.shutdown_receiver_attachments();
+            }
+            DurableReceiverRun::RecoveryPreparing(prep) => {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                self.services
+                    .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
                 self.services.shutdown_receiver_attachments();
             }
             DurableReceiverRun::RecoveryPreSpawnCleanup(mut cleanup) => {

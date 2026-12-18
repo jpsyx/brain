@@ -10,7 +10,7 @@ use crate::manual_session::{ManualSessionId, ManualSessionName, ManualSessionRec
 use crate::tui::App;
 use crate::tui::model::{BrainTab, SessionTabId};
 
-pub(in crate::tui) enum ManualLaunchTarget {
+pub(crate) enum ManualLaunchTarget {
     Main,
     Additional {
         record: ManualSessionRecord,
@@ -69,19 +69,17 @@ impl App {
 
     pub(crate) fn start_manual_session(&mut self, name: ManualSessionName) {
         let result = self.new_manual_session_record(name).and_then(|record| {
-            self.launch_manual_session(
+            self.schedule_manual_launch(
                 ManualLaunchTarget::Additional {
                     record,
                     tab_id: None,
                 },
                 None,
+                true,
             )
         });
-        match result {
-            Ok(tab) => {
-                self.select_brain_tab(tab);
-            }
-            Err(error) => self.report_manual_launch_error(&error),
+        if let Err(error) = result {
+            self.report_manual_launch_error(&error);
         }
     }
 
@@ -137,9 +135,51 @@ impl App {
         &mut self,
         target: ManualLaunchTarget,
         prompt: Option<&str>,
-    ) -> Result<BrainTab> {
+    ) -> Result<()> {
+        self.schedule_manual_launch(target, prompt, false)
+    }
+
+    pub(in crate::tui) fn schedule_manual_launch(
+        &mut self,
+        target: ManualLaunchTarget,
+        prompt: Option<&str>,
+        select_on_ready: bool,
+    ) -> Result<()> {
+        let budget = crate::agent::Budget::default_now();
         let prepared = self.prepare_manual_launch(target, prompt)?;
-        self.spawn_manual_launch(prepared)
+        let pending_target = match &prepared.target {
+            ManualLaunchTarget::Main => crate::tui::state::PendingLaunchTarget::Main,
+            ManualLaunchTarget::Additional { record, .. } => {
+                crate::tui::state::PendingLaunchTarget::Additional(record.id.as_str().to_owned())
+            }
+        };
+        let PreparedManualLaunch {
+            target,
+            request,
+            controller,
+            response_id,
+            resumed_session_id,
+        } = prepared;
+        let _ = self.brain.schedule_pending_launch(pending_target, move |cancel| {
+            let controlled_request = request.clone().with_preparation_controls(budget, cancel);
+            let prepared_launch = controller.prepare_launch(&controlled_request)?;
+            Ok(crate::tui::state::PendingLaunchOutcome::Manual(Box::new(
+                crate::tui::state::SettledManualLaunch {
+                    target,
+                    request: controlled_request,
+                    controller,
+                    prepared: prepared_launch,
+                    response_id,
+                    resumed_session_id,
+                    select_on_ready,
+                },
+            )))
+        });
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_pending_launches_for_test();
+        }
+        Ok(())
     }
 
     fn prepare_manual_launch(
@@ -153,7 +193,6 @@ impl App {
         let actor = crate::actor::ActorContext::follow_up(self.brain.interactive_actor());
         let transport = transport(self, &target);
         let controller = self.controller_for_transport(actor.clone(), transport);
-        controller.ensure_available()?;
         let scope = self.manual_session_scope();
         let records = self.services.manual_sessions(&scope)?;
         let id = match &target {
@@ -255,14 +294,19 @@ impl App {
         })
     }
 
-    fn spawn_manual_launch(&mut self, prepared: PreparedManualLaunch) -> Result<BrainTab> {
-        let PreparedManualLaunch {
+    pub(in crate::tui) fn finish_prepared_manual_launch(
+        &mut self,
+        settled: crate::tui::state::SettledManualLaunch,
+    ) -> Result<BrainTab> {
+        let crate::tui::state::SettledManualLaunch {
             target,
             request,
             mut controller,
+            prepared,
             response_id,
             resumed_session_id,
-        } = prepared;
+            select_on_ready,
+        } = settled;
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).context("process id is out of range")?;
         let record = match &target {
@@ -308,7 +352,7 @@ impl App {
             self.services
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
-        if let Err(error) = controller.launch(&request) {
+        if let Err(error) = controller.spawn_prepared(prepared) {
             if let Err(shutdown_error) = controller.shutdown() {
                 crate::logging::log(format!(
                     "manual session failed-launch shutdown failed error={shutdown_error}"
@@ -344,6 +388,10 @@ impl App {
                 {
                     self.mark_brain_turn_started();
                 }
+                if select_on_ready {
+                    let open = self.brain.session_tab_ids();
+                    self.shell.select_brain_tab(BrainTab::Main, &open, true);
+                }
                 Ok(BrainTab::Main)
             }
             ManualLaunchTarget::Additional { tab_id, .. } => {
@@ -362,7 +410,11 @@ impl App {
                         crate::logging::log("manual session launch ok target=additional");
                         self.brain
                             .arm_manual_startup(id, self.services.monotonic_now());
-                        Ok(BrainTab::Session(id))
+                        let tab = BrainTab::Session(id);
+                        if select_on_ready {
+                            self.select_brain_tab(tab);
+                        }
+                        Ok(tab)
                     }
                     Err(error) => {
                         crate::logging::log(format!(

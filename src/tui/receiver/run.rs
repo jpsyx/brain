@@ -1,7 +1,8 @@
 //! Transient local effects for the durably authorized receiver run between ticks.
 
-use crate::agent::AgentController;
+use crate::agent::{AgentController, PendingLaunch, PreparedLaunch};
 use crate::state::{ReceiverReconciliationEffect, ReceiverRunClaim, ReceiverSessionAttribution};
+use crate::tui::app_brain::receiver::preparation::PreparationAuthority;
 use crate::tui::model::SessionTabId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,13 +14,36 @@ pub(crate) enum ReceiverEffectOutcome {
 pub(crate) enum DurableReceiverRun {
     Idle,
     Claimed(ClaimedReceiverRun),
+    Preparing(PreparingReceiverRun),
     RecoveryClaimed(ClaimedReceiverRun),
+    RecoveryPreparing(PreparingRecoveryRun),
     RecoveryPreSpawnCleanup(PreSpawnRecoveryCleanup),
     RecoverySpawned(SpawnedRecoveryRun),
     Active(ActiveReceiverRun),
     Exited(ActiveReceiverRun),
     AnswerCleanupPending(ActiveReceiverRun),
     CleanupPending(CleanupPendingReceiverRun),
+}
+
+pub(crate) struct PreparedReceiverController {
+    pub(crate) controller: AgentController,
+    pub(crate) prepared: PreparedLaunch,
+}
+
+pub(crate) struct PreparingReceiverRun {
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) pending: PendingLaunch<PreparedReceiverController>,
+}
+
+pub(crate) struct PreparingRecoveryRun {
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) pid: i32,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) pending: PendingLaunch<PreparedReceiverController>,
 }
 
 pub(crate) struct ClaimedReceiverRun {

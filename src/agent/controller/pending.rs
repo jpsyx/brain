@@ -79,7 +79,9 @@ impl<T: Send + 'static> PendingLaunch<T> {
 
 impl<T> Drop for PendingLaunch<T> {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        if !self.settled {
+            self.cancel.cancel();
+        }
     }
 }
 

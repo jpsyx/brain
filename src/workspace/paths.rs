@@ -7,6 +7,7 @@ use super::WorkspaceId;
 /// Workspace-scoped machine-local runtime paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspacePaths {
+    home: PathBuf,
     cache_dir: PathBuf,
 }
 
@@ -15,12 +16,19 @@ impl WorkspacePaths {
     #[must_use]
     pub fn new(home: &Path, id: WorkspaceId) -> Self {
         Self {
+            home: home.to_path_buf(),
             cache_dir: home
                 .join(".cache")
                 .join("brain")
                 .join("workspaces")
                 .join(id.to_string()),
         }
+    }
+
+    /// The machine-local home directory that owns this workspace's runtime paths.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     /// The workspace's machine-local runtime cache directory.
