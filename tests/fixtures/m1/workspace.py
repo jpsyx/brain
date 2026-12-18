@@ -57,7 +57,11 @@ def create_disposable_workspace(
     *,
     workspace_name: str = "m1-fixture",
     alias: str = "m1-alias",
-    extra_env: dict[str, str] | None = None,
+    extra_env: dict[str, object] | None = None,
+    machine_env: dict[str, str] | None = None,
+    receiver_enabled: bool = False,
+    member_phones: list[str] | None = None,
+    member_emails: list[str] | None = None,
 ) -> tuple[pathlib.Path, pathlib.Path, str]:
     """Create a disposable HOME and schema-4 Brain workspace without touching host HOME."""
     home = root_dir / "home"
@@ -87,9 +91,15 @@ def create_disposable_workspace(
                     {
                         "id": "member",
                         "name": "Fixture Member",
-                        "phones": [],
-                        "emails": [],
-                        "response_email": None,
+                        "phones": [
+                            {"value": p, "inbound_allowed": True}
+                            for p in (member_phones or [])
+                        ],
+                        "emails": [
+                            {"value": e, "inbound_allowed": True}
+                            for e in (member_emails or [])
+                        ],
+                        "response_email": member_emails[0] if member_emails else None,
                     }
                 ],
             },
@@ -117,7 +127,7 @@ def create_disposable_workspace(
         + "\n",
         encoding="utf-8",
     )
-    ws_env: dict[str, str] = {}
+    ws_env: dict[str, object] = {}
     if extra_env:
         ws_env.update(extra_env)
     registry = {
@@ -129,11 +139,11 @@ def create_disposable_workspace(
                 "root": str(ws),
                 "aliases": [alias],
                 "local_user_id": "member",
-                "receiver_enabled": False,
+                "receiver_enabled": receiver_enabled,
                 "env": ws_env,
             }
         },
-        "env": {},
+        "env": dict(machine_env) if machine_env else {},
     }
     (home / ".config" / "brain" / "env.json").write_text(
         json.dumps(registry, indent=2) + "\n",

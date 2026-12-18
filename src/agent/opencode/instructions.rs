@@ -15,6 +15,42 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
+struct ProbeScratchDir {
+    root: std::path::PathBuf,
+}
+
+impl ProbeScratchDir {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "brain-opencode-cfg-probe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&root)?;
+        let scratch = Self { root };
+        std::fs::create_dir_all(scratch.state_dir())?;
+        std::fs::create_dir_all(scratch.cache_dir())?;
+        Ok(scratch)
+    }
+
+    fn state_dir(&self) -> std::path::PathBuf {
+        self.root.join("state")
+    }
+
+    fn cache_dir(&self) -> std::path::PathBuf {
+        self.root.join("cache")
+    }
+}
+
+impl Drop for ProbeScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 pub(super) fn validate_prefix(command: &str) -> Result<(), AgentError> {
     let words = crate::agent::direct_command::parse(command).ok_or_else(error)?;
     if words
@@ -104,6 +140,21 @@ fn resolve_inner(
             "1".to_owned(),
         );
     }
+    // Keep read-only `debug config --pure` probes out of the caller's live
+    // OpenCode state/cache dirs so short-lived probes never leave stale
+    // `~/.local/state/opencode/locks/*` directories that stall the real
+    // OpenCode session launched milliseconds later.
+    let probe_scratch = ProbeScratchDir::create().map_err(|_| error())?;
+    set_env(
+        &mut probe.environment,
+        "XDG_STATE_HOME".to_owned(),
+        probe_scratch.state_dir().display().to_string(),
+    );
+    set_env(
+        &mut probe.environment,
+        "XDG_CACHE_HOME".to_owned(),
+        probe_scratch.cache_dir().display().to_string(),
+    );
     let mut argv = probe.args;
     argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
     let output = ShellProbeRunner::for_stage(ProbeStage::OpenCodeConfig)

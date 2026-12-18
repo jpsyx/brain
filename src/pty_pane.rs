@@ -38,7 +38,69 @@ use crate::agent::{AgentError, AgentTransport, InputSequence, InputWrite, Launch
 /// brain run and costs little memory at the panel's width.
 const SCROLLBACK_LEN: usize = 10_000;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+const QUERY_TAIL_MAX_BYTES: usize = 16;
 type ExitState = (Mutex<Option<ExitStatus>>, Condvar);
+
+/// Match safe VT/ANSI terminal capability queries from a PTY byte stream and
+/// return the protocol-only replies (`vt100::Parser` is a passive screen
+/// buffer and does not synthesize responses). Never emits Enter/newlines.
+fn terminal_query_responses(
+    pending: &mut Vec<u8>,
+    chunk: &[u8],
+    cursor_row: u16,
+    cursor_col: u16,
+) -> Vec<u8> {
+    pending.extend_from_slice(chunk);
+    let mut responses = Vec::new();
+    let mut index = 0;
+    let mut last_consumed = 0;
+    while index < pending.len() {
+        if pending[index] != 0x1b {
+            index += 1;
+            continue;
+        }
+        let rest = &pending[index..];
+        let matched = if rest.starts_with(b"\x1b[6n") {
+            let reply = format!("\x1b[{cursor_row};{cursor_col}R");
+            responses.extend_from_slice(reply.as_bytes());
+            Some(4)
+        } else if rest.starts_with(b"\x1b[0c") {
+            responses.extend_from_slice(b"\x1b[?62;c");
+            Some(4)
+        } else if rest.starts_with(b"\x1b[c") {
+            responses.extend_from_slice(b"\x1b[?62;c");
+            Some(3)
+        } else if rest.starts_with(b"\x1b]10;?\x07") {
+            responses.extend_from_slice(b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\");
+            Some(7)
+        } else if rest.starts_with(b"\x1b]10;?\x1b\\") {
+            responses.extend_from_slice(b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\");
+            Some(8)
+        } else if rest.starts_with(b"\x1b]11;?\x07") {
+            responses.extend_from_slice(b"\x1b]11;rgb:0000/0000/0000\x1b\\");
+            Some(7)
+        } else if rest.starts_with(b"\x1b]11;?\x1b\\") {
+            responses.extend_from_slice(b"\x1b]11;rgb:0000/0000/0000\x1b\\");
+            Some(8)
+        } else {
+            None
+        };
+        if let Some(len) = matched {
+            index += len;
+            last_consumed = index;
+        } else {
+            index += 1;
+        }
+    }
+    if last_consumed > 0 {
+        pending.drain(..last_consumed);
+    }
+    if pending.len() > QUERY_TAIL_MAX_BYTES {
+        let drop_len = pending.len() - QUERY_TAIL_MAX_BYTES;
+        pending.drain(..drop_len);
+    }
+    responses
+}
 
 pub struct PtyPane {
     pub parser: Arc<RwLock<vt100::Parser>>,
@@ -156,15 +218,19 @@ impl PtyPane {
         )));
         let exit_status: Arc<ExitState> = Arc::new((Mutex::new(None), Condvar::new()));
 
-        // Reader: PTY master → vt100 parser.
+        let (writer_tx, writer_rx) = mpsc::channel::<InputWrite>();
+
+        // Reader: PTY master → vt100 parser (plus safe VT capability query replies).
         let mut reader = pair
             .master
             .try_clone_reader()
             .context("try_clone_reader failed")?;
         {
             let parser = Arc::clone(&parser);
+            let query_tx = writer_tx.clone();
             thread::spawn(move || {
                 let mut buf = [0u8; 8192];
+                let mut query_tail = Vec::with_capacity(QUERY_TAIL_MAX_BYTES * 2);
                 let mut total_bytes: u64 = 0;
                 loop {
                     match reader.read(&mut buf) {
@@ -177,8 +243,22 @@ impl PtyPane {
                         }
                         Ok(n) => {
                             total_bytes = total_bytes.saturating_add(u64::try_from(n).unwrap_or(0));
-                            if let Ok(mut p) = parser.write() {
+                            let (cursor_row, cursor_col) = parser.write().map_or((1, 1), |mut p| {
                                 p.process(&buf[..n]);
+                                let (row, col) = p.screen().cursor_position();
+                                (row.saturating_add(1), col.saturating_add(1))
+                            });
+                            let reply = terminal_query_responses(
+                                &mut query_tail,
+                                &buf[..n],
+                                cursor_row,
+                                cursor_col,
+                            );
+                            if !reply.is_empty() {
+                                let _ = query_tx.send(InputWrite {
+                                    settle: Duration::ZERO,
+                                    bytes: reply,
+                                });
                             }
                         }
                     }
@@ -189,7 +269,6 @@ impl PtyPane {
         // Writer: mpsc channel → PTY master. A write may ask to be held back
         // until the child has had time to act on the one before it, so the
         // wait happens here rather than on the UI thread that queued it.
-        let (writer_tx, writer_rx) = mpsc::channel::<InputWrite>();
         {
             let mut writer = pair.master.take_writer().context("take_writer failed")?;
             thread::spawn(move || {

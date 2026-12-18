@@ -272,7 +272,7 @@ class LoopbackModelServer:
 
 
 def _is_auxiliary_request(payload: dict[str, Any]) -> bool:
-    """Reject background helper prompts (e.g. title generation) as unrelated."""
+    """Reject background helper prompts (e.g. title/session-summary generation) as unrelated."""
     markers = ("you are a title generator", "generate a brief title")
     for field in ("input", "messages"):
         items = payload.get(field)
@@ -281,9 +281,11 @@ def _is_auxiliary_request(payload: dict[str, Any]) -> bool:
         for item in items:
             if not isinstance(item, dict):
                 continue
+            content = str(item.get("content", "")).lower()
+            if "<tools-used-before-summary>" in content:
+                return True
             if item.get("role") not in ("system", "developer"):
                 continue
-            content = str(item.get("content", "")).lower()
             if any(m in content for m in markers):
                 return True
     instructions = str(payload.get("instructions", "")).lower()

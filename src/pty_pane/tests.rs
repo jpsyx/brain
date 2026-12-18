@@ -337,3 +337,33 @@ fn scroll_up_is_clamped_to_available_scrollback() {
     pty.scroll_up(1_000_000);
     assert_eq!(pty.scrollback_offset(), max);
 }
+
+#[test]
+fn pty_answers_safe_vt_capability_queries_without_emitting_newlines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out_file = dir.path().join("reply.txt");
+    let cmd = format!(
+        "stty -echo raw; printf '\\033[6n\\033]11;?\\007'; \
+         python3 -c 'import os,select,sys; \
+         fd=sys.stdin.fileno(); buf=bytearray(); \
+         [buf.extend(os.read(fd,256)) for _ in range(20) if select.select([fd],[],[],0.05)[0]]; \
+         open({:?}, \"wb\").write(buf)'",
+        out_file.display().to_string()
+    );
+    let pty = run_and_settle(&cmd, 24, 80);
+    assert!(!pty.is_alive());
+    let reply = std::fs::read(&out_file).expect("read captured terminal replies");
+    let text = String::from_utf8_lossy(&reply);
+    assert!(
+        text.contains("\x1b[1;1R"),
+        "expected DSR cursor position reply, got {text:?}"
+    );
+    assert!(
+        text.contains("\x1b]11;rgb:0000/0000/0000\x1b\\"),
+        "expected OSC 11 background reply, got {text:?}"
+    );
+    assert!(
+        !reply.contains(&b'\n') && !reply.contains(&b'\r'),
+        "terminal query replies must never emit Enter/newlines: {text:?}"
+    );
+}

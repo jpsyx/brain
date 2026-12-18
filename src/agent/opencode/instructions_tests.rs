@@ -156,3 +156,55 @@ fn malformed_unavailable_and_oversized_native_prompts_fail_closed() {
         OpenCodeFrontend::for_workspace(shell_quote(&script.display().to_string()), temp.path());
     assert!(frontend.launch_spec(&request).is_err());
 }
+
+#[test]
+fn instructions_probe_isolates_xdg_state_and_cache_home_to_avoid_stale_locks() {
+    let temp = tempfile::tempdir().unwrap();
+    let caller_state = temp.path().join("caller-state");
+    let caller_cache = temp.path().join("caller-cache");
+    std::fs::create_dir_all(&caller_state).unwrap();
+    std::fs::create_dir_all(&caller_cache).unwrap();
+    let script = temp.path().join("opencode");
+    executable(
+        &script,
+        &format!(
+            "import json, os, pathlib, sys\n\
+             state = os.environ.get('XDG_STATE_HOME', '')\n\
+             cache = os.environ.get('XDG_CACHE_HOME', '')\n\
+             if not state or state == {caller_state:?} or not cache or cache == {caller_cache:?}:\n    \
+                 sys.exit(65)\n\
+             (pathlib.Path(state) / 'opencode' / 'locks').mkdir(parents=True, exist_ok=True)\n\
+             print(json.dumps({{'agent': {{'brain': {{'prompt': 'isolated-ok'}}}}}}))",
+            caller_state = caller_state.display().to_string(),
+            caller_cache = caller_cache.display().to_string(),
+        ),
+    );
+    let env = vec![
+        (
+            "PATH".to_owned(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        ),
+        ("HOME".to_owned(), temp.path().display().to_string()),
+        (
+            "XDG_STATE_HOME".to_owned(),
+            caller_state.display().to_string(),
+        ),
+        (
+            "XDG_CACHE_HOME".to_owned(),
+            caller_cache.display().to_string(),
+        ),
+    ];
+    let resolved = super::instructions::resolve_with(
+        &shell_quote(&script.display().to_string()),
+        temp.path(),
+        &env,
+        crate::agent::command_probe::Budget::default_now(),
+        &crate::agent::command_probe::CancelToken::new(),
+    )
+    .expect("instructions probe should isolate XDG_STATE_HOME and XDG_CACHE_HOME");
+    assert_eq!(resolved.as_deref(), Some("isolated-ok"));
+    assert!(
+        !caller_state.join("opencode").exists(),
+        "read-only instructions probe must never leave locks in caller XDG_STATE_HOME"
+    );
+}

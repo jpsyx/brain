@@ -548,6 +548,159 @@ class EvidenceValidationTests(unittest.TestCase):
             self.assertEqual(metrics.duplicate_deliveries_blocked, 1)
             self.assertEqual(metrics.unauthorized_requests, 1)
 
+    def test_curl_shim_routes_allowlisted_providers_blocks_others_and_keeps_negative_control_zero(
+        self,
+    ) -> None:
+        from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
+
+        import pathlib
+        import subprocess
+
+        shim = pathlib.Path(__file__).resolve().parent / "curl_shim.py"
+        with LoopbackProviderServer(
+            api_key="resend-send-key",
+            twilio_account_sid="AC_SHIM_1",
+            twilio_auth_token="tw-secret-token",
+            resend_full_access_key="resend-full-key",
+        ) as srv:
+            # Negative control: with no Brain dispatch, delivery count stays 0.
+            self.assertEqual(srv.metrics().total_deliveries, 0)
+
+            env = dict(os.environ)
+            env["M1_PROVIDER_BASE_URL"] = srv.base_url
+
+            # 1. Twilio SMS POST via curl --config - (matching src/server/delivery/provider_attempt.rs)
+            twilio_cfg = (
+                "silent\n"
+                "show-error\n"
+                'user = "AC_SHIM_1:tw-secret-token"\n'
+                'request = "POST"\n'
+                'url = "https://api.twilio.com/2010-04-01/Accounts/AC_SHIM_1/Messages.json"\n'
+                'data-urlencode = "To=+15550100002"\n'
+                'data-urlencode = "From=+15550100001"\n'
+                'data-urlencode = "Body=m1-answer-sms"\n'
+                'write-out = "\\n__brain_http_status__:%{http_code}"\n'
+            )
+            proc = subprocess.run(
+                [sys.executable, "-B", str(shim), "--config", "-"],
+                input=twilio_cfg,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5.0,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("__brain_http_status__:201", proc.stdout)
+            self.assertIn("SM00000000000000000000000000000001", proc.stdout)
+
+            # 2. Resend email POST + duplicate Idempotency-Key + inbound GET
+            srv.register_inbound_email(
+                "em_test_1",
+                {
+                    "id": "em_test_1",
+                    "from": "sender@example.test",
+                    "to": ["brain@example.test"],
+                    "subject": "M1 Test",
+                    "text": "Hello Brain",
+                    "attachments": [],
+                },
+            )
+            recv_cfg = (
+                "silent\n"
+                "fail\n"
+                'header = "Authorization: Bearer resend-full-key"\n'
+                'url = "https://api.resend.com/emails/receiving/em_test_1"\n'
+            )
+            proc_get = subprocess.run(
+                [sys.executable, "-B", str(shim), "--config", "-"],
+                input=recv_cfg,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5.0,
+                check=False,
+            )
+            self.assertEqual(proc_get.returncode, 0, proc_get.stderr)
+            self.assertEqual(json.loads(proc_get.stdout)["text"], "Hello Brain")
+
+            email_cfg = (
+                "silent\n"
+                'request = "POST"\n'
+                'url = "https://api.resend.com/emails"\n'
+                'header = "Authorization: Bearer resend-send-key"\n'
+                'header = "Content-Type: application/json"\n'
+                'header = "Idempotency-Key: deliv-1"\n'
+                'data = "{\\"from\\":\\"brain@example.test\\",\\"to\\":[\\"sender@example.test\\"],\\"subject\\":\\"Re: M1\\",\\"text\\":\\"m1-answer-email\\"}"\n'
+                'write-out = "\\n__brain_http_status__:%{http_code}"\n'
+            )
+            proc_em1 = subprocess.run(
+                [sys.executable, "-B", str(shim), "--config", "-"],
+                input=email_cfg,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5.0,
+                check=False,
+            )
+            self.assertEqual(proc_em1.returncode, 0, proc_em1.stderr)
+            self.assertIn("__brain_http_status__:200", proc_em1.stdout)
+
+            proc_em2 = subprocess.run(
+                [sys.executable, "-B", str(shim), "--config", "-"],
+                input=email_cfg,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5.0,
+                check=False,
+            )
+            self.assertEqual(proc_em2.returncode, 0, proc_em2.stderr)
+            self.assertIn("__brain_http_status__:409", proc_em2.stdout)
+
+            # 3. Unexpected host/URL is blocked without leaking secrets
+            bad_cfg = (
+                'request = "POST"\n'
+                'url = "https://example.com/steal"\n'
+                'header = "Authorization: Bearer super-secret"\n'
+            )
+            proc_bad = subprocess.run(
+                [sys.executable, "-B", str(shim), "--config", "-"],
+                input=bad_cfg,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5.0,
+                check=False,
+            )
+            self.assertEqual(proc_bad.returncode, 22)
+            self.assertNotIn("super-secret", proc_bad.stderr)
+            self.assertNotIn("example.com", proc_bad.stderr)
+
+            # 4. Verify recorded deliveries and pure webhook signatures
+            deliveries = srv.deliveries()
+            self.assertEqual(len(deliveries), 2)
+            self.assertEqual(deliveries[0]["channel"], "sms")
+            self.assertEqual(deliveries[0]["body"], "m1-answer-sms")
+            self.assertEqual(deliveries[1]["channel"], "email")
+            self.assertEqual(deliveries[1]["text"], "m1-answer-email")
+            self.assertEqual(srv.metrics().duplicate_deliveries_blocked, 1)
+            self.assertEqual(srv.metrics().inbound_email_fetches, 1)
+
+            tw_sig = sign_twilio_webhook(
+                "tw-secret-token",
+                "https://receiver.example.test/sms",
+                {"Body": "hi", "From": "+15550100002", "To": "+15550100001"},
+            )
+            self.assertTrue(len(tw_sig) > 10)
+            rs_sig = sign_resend_webhook(
+                "whsec_dGVzdC1zZWNyZXQtMTIzNA==",
+                "msg_1",
+                "1700000000",
+                b'{"type":"email.received"}',
+            )
+            self.assertTrue(rs_sig.startswith("v1,"))
+
 
 if __name__ == "__main__":
     unittest.main()

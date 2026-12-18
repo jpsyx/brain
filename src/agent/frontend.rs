@@ -441,7 +441,7 @@ pub(super) fn launch_environment(
     request: &LaunchRequest,
     kind: AgentKind,
 ) -> Vec<(String, String)> {
-    const FRONTEND_NECESSITIES: [&str; 10] = [
+    const FRONTEND_NECESSITIES: [&str; 14] = [
         "HOME",
         "PATH",
         "SHELL",
@@ -452,6 +452,10 @@ pub(super) fn launch_environment(
         "LC_CTYPE",
         "TMPDIR",
         "SSH_AUTH_SOCK",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
     ];
     let mut environment = FRONTEND_NECESSITIES
         .into_iter()
@@ -481,7 +485,11 @@ fn ambient_frontend_environment(
     match kind {
         AgentKind::OpenCode => ambient
             .into_iter()
-            .filter(|(name, _)| name.starts_with("OPENCODE_"))
+            .filter(|(name, _)| {
+                name.starts_with("OPENCODE_")
+                    || name == "NPM_CONFIG_REGISTRY"
+                    || name == "npm_config_registry"
+            })
             .collect(),
         AgentKind::Claude => ambient
             .into_iter()
@@ -561,5 +569,42 @@ mod tests {
             ]
         );
         assert_eq!(claude.len(), 0);
+    }
+
+    #[test]
+    fn opencode_preserves_npm_registry_override_for_cold_plugin_startup_only() {
+        let ambient = vec![
+            (
+                "NPM_CONFIG_REGISTRY".to_owned(),
+                "http://127.0.0.1:4873".to_owned(),
+            ),
+            (
+                "npm_config_registry".to_owned(),
+                "http://127.0.0.1:4873".to_owned(),
+            ),
+            ("UNRELATED_SECRET".to_owned(), "do-not-copy".to_owned()),
+        ];
+
+        let opencode = ambient_frontend_environment(AgentKind::OpenCode, ambient.clone());
+        let claude = ambient_frontend_environment(AgentKind::Claude, ambient.clone());
+        let codex = ambient_frontend_environment(AgentKind::Codex, ambient.clone());
+        let pi = ambient_frontend_environment(AgentKind::Pi, ambient);
+
+        assert_eq!(
+            opencode,
+            vec![
+                (
+                    "NPM_CONFIG_REGISTRY".to_owned(),
+                    "http://127.0.0.1:4873".to_owned(),
+                ),
+                (
+                    "npm_config_registry".to_owned(),
+                    "http://127.0.0.1:4873".to_owned(),
+                ),
+            ]
+        );
+        assert!(claude.is_empty());
+        assert!(codex.is_empty());
+        assert!(pi.is_empty());
     }
 }

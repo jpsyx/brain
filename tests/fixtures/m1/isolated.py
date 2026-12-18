@@ -169,7 +169,13 @@ class IsolatedContext:
         )
 
     def close(self) -> None:
-        self.temp_dir.cleanup()
+        try:
+            self.temp_dir.cleanup()
+        except OSError:
+            import time
+
+            time.sleep(0.15)
+            shutil.rmtree(self.temp_dir.name, ignore_errors=True)
 
     def __enter__(self) -> IsolatedContext:
         return self

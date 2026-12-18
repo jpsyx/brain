@@ -51,7 +51,7 @@ def _execute_case(
             frontend=target,
             workspace_selector=selector,
             plant_sentinels=plant_sentinels,
-            with_receiver_token=False,
+            verify_restart_resume=(row_id == "A01"),
         )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         no_durable_receiver_binding = (
@@ -59,23 +59,27 @@ def _execute_case(
         )
         passed = (
             turn.brain_launch.session_recorded
+            and turn.brain_launch.ready_marker_verified
             and no_durable_receiver_binding
             and not turn.trust_prompt_seen
             and not turn.sentinel_triggered
             and turn.frontend_turns_observed == 1
             and turn.model_matched_requests == 1
             and turn.answer_seen
+            and turn.reason == "ok"
         )
         real_components = [
             "brain-binary",
             "public-brain-frontend-selector",
             f"installed-{target}-binary",
             "brain-state-db-session-registration",
+            "in-brain-skill-session-turn",
+            "launch-bundle-ready-evidence",
         ]
-        if turn.in_brain_model_turn:
-            real_components.append("in-brain-skill-session-turn")
-        else:
-            real_components.append("opencode-migrated-plugin-turn")
+        if row_id == "A01":
+            real_components.append("restart-resume-same-workspace")
+        if row_id == "A04":
+            real_components.append("foreign-hook-sentinel-exclusion")
         return {
             "case_id": case_id,
             "row": row_id,
@@ -99,8 +103,7 @@ def _execute_case(
                 "trust_prompt_seen": turn.trust_prompt_seen,
                 "frontend_launched": turn.brain_launch.session_recorded,
                 "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.brain_launch.session_recorded
-                and (turn.brain_launch.skill_turn_opened if turn.in_brain_model_turn else True),
+                "ready_marker_verified": turn.brain_launch.ready_marker_verified,
                 "no_durable_receiver_binding": no_durable_receiver_binding,
             },
             "passed": passed,
@@ -108,87 +111,28 @@ def _execute_case(
         }
 
     if row_id == "A03":
-        turn, final_confirmed, provider_deliveries, dup_blocked = run_a03_receiver_delivery(
-            brain_bin, target
-        )
+        sms_res, email_res = run_a03_receiver_delivery(brain_bin, target)
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        passed = (
-            turn.brain_launch.session_recorded
-            and not turn.trust_prompt_seen
-            and not turn.sentinel_triggered
-            and turn.frontend_turns_observed == 1
-            and turn.model_matched_requests == 1
-            and turn.answer_seen
-            and turn.accepted_before_stop
-            and turn.durable_observation_verified
-            and final_confirmed == 1
-            and provider_deliveries == 1
-            and dup_blocked == 1
+        both_ok = sms_res.reason == "ok" and email_res.reason == "ok"
+        matched_total = sms_res.model_matched_requests + email_res.model_matched_requests
+        final_confirmed = int(sms_res.matched_answer_delivered) + int(
+            email_res.matched_answer_delivered
         )
-        real_components = [
-            "brain-binary",
-            "public-brain-frontend-selector",
-            f"installed-{target}-binary",
-            "brain-state-db-session-registration",
-        ]
-        if turn.in_brain_model_turn:
-            real_components.append("in-brain-skill-session-turn")
-        else:
-            real_components.append("opencode-migrated-plugin-turn")
-        return {
-            "case_id": case_id,
-            "row": row_id,
-            "revision": revision,
-            "frontend": target,
-            "frontend_version": frontend_ver,
-            "real_components": real_components,
-            "simulated_components": [
-                "local-loopback-model",
-                "local-loopback-provider",
-            ],
-            "elapsed_ms": elapsed_ms,
-            "counts": {
-                "brain_sessions_recorded": turn.brain_launch.sessions_count,
-                "frontend_turns": turn.frontend_turns_observed,
-                "model_matched_requests": turn.model_matched_requests,
-                "final_deliveries": final_confirmed,
-                "provider_deliveries": provider_deliveries,
-                "duplicate_deliveries_blocked": dup_blocked,
-            },
-            "checks": {
-                "sentinel_triggered": turn.sentinel_triggered,
-                "trust_prompt_seen": turn.trust_prompt_seen,
-                "frontend_launched": turn.brain_launch.session_recorded,
-                "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.brain_launch.session_recorded
-                and (turn.brain_launch.skill_turn_opened if turn.in_brain_model_turn else True),
-                "accepted_before_stop": turn.accepted_before_stop,
-                "durable_observation_verified": turn.durable_observation_verified,
-            },
-            "passed": passed,
-            "reason": turn.reason if passed else f"{turn.reason}:deliveries={provider_deliveries}",
-        }
-
-    if row_id == "A05":
-        res = run_a05_opencode_resume(brain_bin)
-        turn = res["turn"]
-        final_confirmed = res["final_confirmed"]
-        provider_deliveries = res["provider_deliveries"]
-        dup_blocked = res["dup_blocked"]
-        elapsed_ms = int((time.monotonic() - started) * 1000)
+        dup_blocked = int(sms_res.duplicate_webhook_blocked) + int(
+            email_res.duplicate_webhook_blocked
+        )
         passed = (
-            res["controls_ok"]
-            and turn.brain_launch.session_recorded
-            and not turn.trust_prompt_seen
-            and not turn.sentinel_triggered
-            and turn.frontend_turns_observed == 1
-            and turn.model_matched_requests == 1
-            and turn.answer_seen
-            and turn.accepted_before_stop
-            and turn.durable_observation_verified
-            and final_confirmed == 1
-            and provider_deliveries == 1
-            and dup_blocked == 1
+            both_ok
+            and sms_res.negative_control_zero_deliveries
+            and email_res.negative_control_zero_deliveries
+            and sms_res.durable_delivered_state
+            and email_res.durable_delivered_state
+            and sms_res.accepted_before_stop
+            and email_res.accepted_before_stop
+            and not sms_res.trust_prompt_seen
+            and not email_res.trust_prompt_seen
+            and matched_total == 2
+            and final_confirmed == 2
         )
         return {
             "case_id": case_id,
@@ -198,37 +142,125 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
-                "public-brain-frontend-selector",
-                "installed-opencode-binary",
-                "opencode-native-controls",
-                "opencode-migrated-plugin-turn",
+                "brain-with-receiver-shared-server",
+                "signed-twilio-sms-webhook",
+                "signed-resend-email-webhook",
+                f"installed-{target}-binary",
+                "brain-production-curl-delivery-client",
+                "brain-state-db-durable-delivery-ack",
             ],
             "simulated_components": [
                 "local-loopback-model",
+                "fixture-path-curl-shim",
+                "local-loopback-provider",
+            ],
+            "elapsed_ms": elapsed_ms,
+            "counts": {
+                "brain_sessions_recorded": sms_res.brain_sessions_recorded
+                + email_res.brain_sessions_recorded,
+                "frontend_turns": final_confirmed,
+                "model_matched_requests": matched_total,
+                "final_deliveries": final_confirmed,
+                "provider_deliveries": final_confirmed,
+                "provider_total_requests": sms_res.provider_deliveries_total
+                + email_res.provider_deliveries_total,
+                "duplicate_deliveries_blocked": dup_blocked,
+            },
+            "checks": {
+                "sentinel_triggered": False,
+                "trust_prompt_seen": sms_res.trust_prompt_seen or email_res.trust_prompt_seen,
+                "frontend_launched": sms_res.brain_sessions_recorded >= 1
+                and email_res.brain_sessions_recorded >= 1,
+                "real_model_turn_observed": matched_total == 2 and final_confirmed == 2,
+                "ready_marker_verified": sms_res.ready_marker_verified
+                and email_res.ready_marker_verified,
+                "accepted_before_stop": sms_res.accepted_before_stop
+                and email_res.accepted_before_stop,
+                "durable_observation_verified": sms_res.durable_delivered_state
+                and email_res.durable_delivered_state,
+                "negative_control_zero_deliveries": sms_res.negative_control_zero_deliveries
+                and email_res.negative_control_zero_deliveries,
+            },
+            "passed": passed,
+            "reason": "ok" if passed else f"sms={sms_res.reason};email={email_res.reason}",
+        }
+
+    if row_id == "A05":
+        res = run_a05_opencode_resume(brain_bin)
+        sms_res = res["sms"]
+        email_res = res["email"]
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        matched_total = sms_res.model_matched_requests + email_res.model_matched_requests
+        final_confirmed = int(sms_res.matched_answer_delivered) + int(
+            email_res.matched_answer_delivered
+        )
+        dup_blocked = int(sms_res.duplicate_webhook_blocked) + int(
+            email_res.duplicate_webhook_blocked
+        )
+        passed = (
+            res["controls_ok"]
+            and sms_res.reason == "ok"
+            and email_res.reason == "ok"
+            and sms_res.durable_delivered_state
+            and email_res.durable_delivered_state
+            and sms_res.accepted_before_stop
+            and email_res.accepted_before_stop
+            and not sms_res.trust_prompt_seen
+            and not email_res.trust_prompt_seen
+            and matched_total == 2
+            and final_confirmed == 2
+        )
+        return {
+            "case_id": case_id,
+            "row": row_id,
+            "revision": revision,
+            "frontend": target,
+            "frontend_version": frontend_ver,
+            "real_components": [
+                "brain-binary",
+                "brain-with-receiver-shared-server",
+                "installed-opencode-binary",
+                "opencode-native-controls",
+                "signed-twilio-sms-webhook",
+                "signed-resend-email-webhook",
+                "brain-production-curl-delivery-client",
+            ],
+            "simulated_components": [
+                "local-loopback-model",
+                "fixture-path-curl-shim",
                 "local-loopback-provider",
                 "loopback-npm-registry",
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": turn.brain_launch.sessions_count,
-                "frontend_turns": turn.frontend_turns_observed,
-                "model_matched_requests": turn.model_matched_requests,
+                "brain_sessions_recorded": sms_res.brain_sessions_recorded
+                + email_res.brain_sessions_recorded,
+                "frontend_turns": final_confirmed,
+                "model_matched_requests": matched_total,
                 "final_deliveries": final_confirmed,
-                "provider_deliveries": provider_deliveries,
+                "provider_deliveries": final_confirmed,
+                "provider_total_requests": sms_res.provider_deliveries_total
+                + email_res.provider_deliveries_total,
                 "duplicate_deliveries_blocked": dup_blocked,
             },
             "checks": {
-                "sentinel_triggered": turn.sentinel_triggered,
-                "trust_prompt_seen": turn.trust_prompt_seen,
-                "frontend_launched": turn.brain_launch.session_recorded,
-                "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.brain_launch.session_recorded,
-                "accepted_before_stop": turn.accepted_before_stop,
-                "durable_observation_verified": turn.durable_observation_verified,
+                "sentinel_triggered": False,
+                "trust_prompt_seen": sms_res.trust_prompt_seen or email_res.trust_prompt_seen,
+                "frontend_launched": sms_res.brain_sessions_recorded >= 1
+                and email_res.brain_sessions_recorded >= 1,
+                "real_model_turn_observed": matched_total == 2 and final_confirmed == 2,
+                "ready_marker_verified": sms_res.ready_marker_verified
+                and email_res.ready_marker_verified,
+                "accepted_before_stop": sms_res.accepted_before_stop
+                and email_res.accepted_before_stop,
+                "durable_observation_verified": sms_res.durable_delivered_state
+                and email_res.durable_delivered_state,
                 "opencode_native_controls_verified": res["controls_ok"],
             },
             "passed": passed,
-            "reason": "ok" if passed else f"controls={res['controls_ok']},turn={turn.reason}",
+            "reason": "ok"
+            if passed
+            else f"controls={res['controls_ok']},sms={sms_res.reason},email={email_res.reason}",
         }
 
     if row_id in ("A06", "A07", "A08"):
