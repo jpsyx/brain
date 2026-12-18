@@ -7,7 +7,7 @@
 //! prompt.
 
 use std::io::{Read as _, Write as _};
-#[path = "../common/compiled_fixture.rs"]
+#[path = "../support/compiled_fixture_core.rs"]
 mod compiled_fixture;
 
 use std::path::PathBuf;

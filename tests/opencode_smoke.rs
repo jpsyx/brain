@@ -287,7 +287,7 @@ fn actor() -> ActorContext {
     .expect("actor")
 }
 
-#[path = "common/compiled_fixture.rs"]
+#[path = "support/compiled_fixture_wrap.rs"]
 mod compiled_fixture;
 
 fn fake_command(log: &Path) -> String {

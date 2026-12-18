@@ -103,8 +103,10 @@ fn request_with_prompt(plan: SessionPlan, mode: AccessMode, prompt: &str) -> Tes
     }
 }
 
-#[path = "common/compiled_fixture.rs"]
-mod compiled_fixture;
+#[path = "support/compiled_fixture_wrap.rs"]
+mod compiled_fixture_wrap;
+#[path = "support/compiled_fixture_repo.rs"]
+mod compiled_fixture_repo;
 
 #[cfg(unix)]
 fn fake_executable(directory: &Path) -> (PathBuf, PathBuf) {
@@ -123,7 +125,7 @@ fn fake_executable(directory: &Path) -> (PathBuf, PathBuf) {
     .expect("write fake agent executable");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("make fake agent executable runnable");
-    let executable = compiled_fixture::wrap_script(directory, "capture-agent-argv", &script, &[]);
+    let executable = compiled_fixture_wrap::wrap_script(directory, "capture-agent-argv", &script, &[]);
     (executable, captured)
 }
 
@@ -153,12 +155,12 @@ fn launch_spec(kind: AgentKind, command: &str, request: &LaunchRequest) -> Launc
     let captured = Arc::new(Mutex::new(None));
     let command = match (kind, command) {
         (AgentKind::Claude, "claude") => {
-            compiled_fixture::repo_fake_bin("claude/claude", "fake-claude")
+            compiled_fixture_repo::repo_fake_bin("claude/claude", "fake-claude")
                 .display()
                 .to_string()
         }
         (AgentKind::Codex, "codex") => {
-            compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex")
+            compiled_fixture_repo::repo_fake_bin("codex/fake_codex.sh", "fake-codex")
                 .display()
                 .to_string()
         }

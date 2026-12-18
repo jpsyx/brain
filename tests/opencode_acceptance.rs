@@ -1,4 +1,4 @@
-#[path = "common/compiled_fixture.rs"]
+#[path = "support/compiled_fixture_wrap.rs"]
 mod compiled_fixture;
 
 use std::{

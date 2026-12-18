@@ -94,7 +94,7 @@ pub(crate) fn launch_with_spawn_failure(
     controller.launch(request)
 }
 
-#[path = "../common/compiled_fixture.rs"]
+#[path = "../support/compiled_fixture_repo.rs"]
 pub(crate) mod compiled_fixture;
 
 fn hermetic_frontend_command(kind: AgentKind, command: &str) -> String {

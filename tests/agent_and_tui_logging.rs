@@ -98,7 +98,7 @@ impl AgentTransport for RecordingTransport {
     }
 }
 
-#[path = "common/compiled_fixture.rs"]
+#[path = "support/compiled_fixture_core.rs"]
 mod compiled_fixture;
 
 /// A fake Claude that passes the version probe. Its file name carries the

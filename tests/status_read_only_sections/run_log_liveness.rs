@@ -22,7 +22,7 @@ fn pid_log_observer_detects_same_size_reused_pid_log_mutation() {
     let _ = std::fs::remove_file(&log_path);
 }
 
-#[path = "../common/compiled_fixture.rs"]
+#[path = "../support/compiled_fixture_repo.rs"]
 mod compiled_fixture;
 
 fn seed_ready_workspace(home: &Path) {

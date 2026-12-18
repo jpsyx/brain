@@ -99,6 +99,14 @@ def _prepare_session_run(
     )
 
 
+def _sanitize_turn_summary(entry: dict[str, Any]) -> dict[str, Any]:
+    sanitized = dict(entry)
+    sanitized.pop("raw_output", None)
+    recorded = sanitized.pop("recorded_session_id", None)
+    sanitized["session_id_recorded"] = bool(recorded)
+    return sanitized
+
+
 def _run_opencode_turn(
     run: _SessionRun,
     *,
@@ -403,7 +411,9 @@ def run_opencode_native_controls() -> dict[str, Any]:
                     timeout_seconds=20.0,
                 )
                 if not (fresh["new_requests"] == 1 and fresh["accepted_before_stop"]):
-                    raise RuntimeError(f"OpenCode fresh positive control failed: {fresh!r}")
+                    raise RuntimeError(
+                        f"OpenCode fresh positive control failed: {_sanitize_turn_summary(fresh)!r}"
+                    )
 
             # 2. Separate seeded session for full-mode prompted resume.
             with IsolatedContext.create(
@@ -471,9 +481,9 @@ def run_opencode_native_controls() -> dict[str, Any]:
 
     cold_warm = run_cold_warm_control(binary)
 
-    for entry in (fresh, full, mini):
-        entry.pop("raw_output", None)
-        entry["session_id_recorded"] = bool(entry.pop("recorded_session_id", None))
+    fresh = _sanitize_turn_summary(fresh)
+    full = _sanitize_turn_summary(full)
+    mini = _sanitize_turn_summary(mini)
 
     return {
         "opencode_version": version,

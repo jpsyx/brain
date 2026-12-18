@@ -57,7 +57,7 @@ t.join(1.0)
 
 outbound_denied = False
 try:
-    with socket.create_connection(("1.1.1.1", 443), timeout=1.0):
+    with socket.create_connection(("192.0.2.1", 443), timeout=1.0):
         outbound_denied = False
 except OSError as exc:
     outbound_denied = exc.errno in (errno.EPERM, errno.EACCES)
@@ -358,6 +358,22 @@ class M1FixtureTest(unittest.TestCase):
                 urllib.request.urlopen(req2, timeout=2.0)
             self.assertEqual(ctx_err.exception.code, 409)
             ctx_err.exception.close()
+
+    def test_opencode_turn_summary_sanitizes_raw_output_and_session_id(self) -> None:
+        from opencode_native import _sanitize_turn_summary
+
+        raw = {
+            "new_requests": 0,
+            "accepted_before_stop": False,
+            "raw_output": b"secret-pty-bytes",
+            "recorded_session_id": "ses_12345",
+        }
+        sanitized = _sanitize_turn_summary(raw)
+        self.assertNotIn("raw_output", sanitized)
+        self.assertNotIn("recorded_session_id", sanitized)
+        self.assertTrue(sanitized["session_id_recorded"])
+        # Original dict is not mutated unexpectedly if caller still inspects it.
+        self.assertIn("raw_output", raw)
 
 
 if __name__ == "__main__":

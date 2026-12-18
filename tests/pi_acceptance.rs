@@ -1,7 +1,7 @@
 //! The facade driving a real fake `pi` process: the argv pi actually receives,
 //! the bytes its terminal actually gets, and the environment it runs in.
 
-#[path = "common/compiled_fixture.rs"]
+#[path = "support/compiled_fixture_wrap.rs"]
 mod compiled_fixture;
 
 use std::{

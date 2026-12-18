@@ -1,7 +1,7 @@
 //! `brain tasks doctor` validates the DB + hook installation. Integration
 //! tests exercise the real public API.
 
-#[path = "common/compiled_fixture.rs"]
+#[path = "support/compiled_fixture_core.rs"]
 mod compiled_fixture;
 
 use std::path::PathBuf;
