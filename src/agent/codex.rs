@@ -15,7 +15,11 @@ use crate::agent::{
 mod instructions;
 #[cfg(test)]
 pub(super) mod instructions;
+pub(crate) mod inventory;
+pub(crate) mod probe;
 mod sessions;
+
+pub(crate) use probe::compatibility as compatibility_version;
 
 pub(crate) const DEFAULT_COMMAND: &str = "codex";
 const HOOK_TRUST_FLAG: &str = "--dangerously-bypass-hook-trust";

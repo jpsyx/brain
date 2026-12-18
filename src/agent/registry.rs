@@ -215,7 +215,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         lifecycle: &CODEX_LIFECYCLE,
         health_checks: &CODEX_HEALTH,
         capability_evidence: advisory_evidence,
-        compatibility_probe: None,
+        compatibility_probe: Some(super::codex_compatibility_version),
         command_grammar: &CODEX_GRAMMAR,
     },
     FrontendRegistration {
@@ -325,18 +325,22 @@ mod tests {
     }
 
     #[test]
-    fn registry_probes_claude_and_opencode_compatibility_but_leaves_codex_unchanged() {
+    fn registry_probes_compatibility_for_all_four_frontends() {
         assert!(
             registration(AgentKind::Claude).requires_compatibility_probe(),
             "Claude receiver hooks require the prompt_id compatibility floor"
         );
         assert!(
-            !registration(AgentKind::Codex).requires_compatibility_probe(),
-            "Codex compatibility remains artifact-declared"
+            registration(AgentKind::Codex).requires_compatibility_probe(),
+            "Codex requires exact codex-cli 0.178.0 compatibility probing"
         );
         assert!(
             registration(AgentKind::OpenCode).requires_compatibility_probe(),
             "OpenCode retains its existing capability probe"
+        );
+        assert!(
+            registration(AgentKind::Pi).requires_compatibility_probe(),
+            "pi retains its compatibility probe"
         );
     }
 

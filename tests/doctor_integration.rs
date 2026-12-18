@@ -13,9 +13,10 @@ fn make_db(path: &std::path::Path) {
     brain::state::Db::open_path(path).expect("open");
 }
 
-fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 3] {
+fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 4] {
     [
         (AgentKind::Claude, Ok(Some("2.1.196".to_owned()))),
+        (AgentKind::Codex, Ok(Some("0.178.0".to_owned()))),
         (AgentKind::OpenCode, Ok(Some("1.18.14".to_owned()))),
         (AgentKind::Pi, Ok(Some("0.85.1".to_owned()))),
     ]
@@ -422,7 +423,7 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
         .unwrap();
     let context = brain::workspace::CommandContext::new(workspace, store).unwrap();
     let results = brain::tasks::doctor::probe_frontend_compatibility(&context, &home);
-    assert_eq!(results.len(), 3);
+    assert_eq!(results.len(), 4);
     assert!(
         !sentinel.exists(),
         "doctor triggered a sentinel: {:?}",

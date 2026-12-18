@@ -19,6 +19,8 @@ mod process_tests;
 mod tests;
 
 pub(crate) use budget::{Budget, CancelToken, ProbeStage};
+#[cfg(test)]
+pub(in crate::agent) use io::PipedRpcChild;
 
 const FALLBACK_PATH: &str = "/usr/bin:/bin";
 const ISOLATED_INHERITED_VARS: &[&str] = &["LANG", "LC_ALL", "LC_CTYPE", "TERM", "NO_COLOR", "TZ"];

@@ -7,8 +7,7 @@ use super::{
     json::is_known_brain_opencode_plugin,
     option_values, resolve_cli_path,
     rules::{
-        CodexScanCtx, JsonLayerFlavor, inspect_codex_assignment, inspect_codex_toml,
-        is_balanced_toml_value, normalize_toml_path, split_toml_key_value, strip_toml_comment,
+        CodexScanCtx, JsonLayerFlavor, inspect_codex_cli_config, inspect_codex_toml,
     },
     scan::{Collector, JsonScanCtx, MAX_LAYER_FILE_BYTES, inspect_json_file},
 };
@@ -129,21 +128,6 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
     for entry in option_values(args, "--config") {
         inspect_codex_cli_config(collector, &cli_scan, entry);
     }
-}
-
-fn inspect_codex_cli_config(collector: &mut Collector, scan: &CodexScanCtx<'_>, entry: &str) {
-    let trimmed = strip_toml_comment(entry).trim();
-    let Some((raw_key, raw_value)) = split_toml_key_value(trimmed) else {
-        collector.deny(LayerScope::Cli, "malformed Codex `--config` override");
-        return;
-    };
-    let key = normalize_toml_path(raw_key.trim());
-    let value = raw_value.trim();
-    if key.is_empty() || !is_balanced_toml_value(value) {
-        collector.deny(LayerScope::Cli, "malformed Codex `--config` override");
-        return;
-    }
-    inspect_codex_assignment(collector, scan, "", &key, value);
 }
 
 fn inspect_codex_dir(

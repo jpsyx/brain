@@ -3035,6 +3035,10 @@ sibling so the two projects share a stack:
   election mutex and lifecycle log, avoiding unsafe platform calls while
   serializing exact owner reaping, parent-to-child adoption, and complete log
   line appends.
+- `toml_edit` (`parse`, `display`): parses Codex TOML configuration layers and
+  `-c` / `--config` overrides losslessly and serializes merged inline tables
+  for scoped project and hook trust without hand-parsing quoted keys, unicode
+  escapes, or mixed standard/inline profile tables.
 - `nix` (`dir`, `fs`, `poll`, `signal`, `socket`): provides safe descriptor
   iteration, filesystem operations, nonblocking Unix-socket setup, readiness
   polling, and socket-error inspection. Cleanup recovery duplicates and

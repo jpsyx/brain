@@ -376,8 +376,9 @@ pub(super) fn run_direct(
 ///
 /// Counts cumulative stdout and stderr bytes (including notifications) and kills
 /// the owned process group on drop or any error.
+/// Bounded newline-delimited stdio JSON-RPC child owned in its own process group.
 #[cfg(test)]
-pub(super) struct PipedRpcChild {
+pub(in crate::agent) struct PipedRpcChild {
     guard: ChildGroupGuard,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
@@ -391,7 +392,7 @@ pub(super) struct PipedRpcChild {
 
 #[cfg(test)]
 impl PipedRpcChild {
-    pub(super) fn spawn(
+    pub(in crate::agent) fn spawn(
         executable: &Path,
         args: &[String],
         cwd: &Path,
@@ -420,7 +421,7 @@ impl PipedRpcChild {
         })
     }
 
-    pub(super) fn write_frame(
+    pub(in crate::agent) fn write_frame(
         &mut self,
         payload: &str,
         deadline: Instant,
@@ -479,7 +480,7 @@ impl PipedRpcChild {
         Ok(())
     }
 
-    pub(super) fn read_frame(
+    pub(in crate::agent) fn read_frame(
         &mut self,
         deadline: Instant,
         cancel: &CancelToken,
