@@ -29,6 +29,12 @@ impl WorkspacePaths {
         &self.cache_dir
     }
 
+    /// Private per-launch snapshot directories outside the synced workspace root.
+    #[must_use]
+    pub fn launches_dir(&self) -> PathBuf {
+        self.cache_dir.join("launches")
+    }
+
     /// The workspace-scoped persistent state database.
     #[must_use]
     pub fn state_db(&self) -> PathBuf {

@@ -45,6 +45,7 @@ pub struct PtyPane {
     writer_tx: Option<mpsc::Sender<InputWrite>>,
     master: Option<Box<dyn MasterPty + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    child_pid: Option<u32>,
     exit_status: Option<Arc<ExitState>>,
     pub rows: u16,
     pub cols: u16,
@@ -59,6 +60,7 @@ impl PtyPane {
             writer_tx: None,
             master: None,
             killer: None,
+            child_pid: None,
             exit_status: None,
             rows,
             cols,
@@ -137,11 +139,10 @@ impl PtyPane {
             .slave
             .spawn_command(cmd)
             .map_err(|e| anyhow::anyhow!("spawn_command failed: {e}"))?;
+        let spawned_pid = child.process_id();
         crate::logging::log(format!(
             "pty child spawned pid={}",
-            child
-                .process_id()
-                .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
+            spawned_pid.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
         ));
         // Keep `slave` alive only long enough to spawn; dropping it lets the
         // child see EOF on its controlling tty when it exits.
@@ -239,6 +240,7 @@ impl PtyPane {
         self.writer_tx = Some(writer_tx);
         self.master = Some(pair.master);
         self.killer = Some(killer);
+        self.child_pid = spawned_pid;
         self.exit_status = Some(exit_status);
         Ok(())
     }
@@ -451,6 +453,10 @@ impl AgentTransport for PtyPane {
 
     fn terminal_rows(&self) -> u16 {
         self.rows
+    }
+
+    fn child_pid(&self) -> Option<u32> {
+        self.child_pid
     }
 }
 

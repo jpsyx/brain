@@ -1,5 +1,8 @@
 //! The semantic facade shared by TUI and receiver agent callers.
 
+#[cfg(test)]
+pub(crate) mod bundle;
+
 use std::sync::{Arc, RwLock};
 
 use crate::{
@@ -49,6 +52,11 @@ pub trait AgentTransport: Send {
     /// Current interactive terminal row count.
     fn terminal_rows(&self) -> u16 {
         0
+    }
+
+    /// OS process ID of the active frontend child, when known.
+    fn child_pid(&self) -> Option<u32> {
+        None
     }
 }
 
