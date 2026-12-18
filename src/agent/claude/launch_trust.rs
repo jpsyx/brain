@@ -45,6 +45,7 @@ pub(super) fn apply_private_trust(
     .map_err(|_| AgentError::Frontend(probe::UNAVAILABLE.to_owned()))?;
     let executable = resolved.resolved_executable;
 
+    let probe_env = build_probe_env(home, environment);
     ensure_budget_and_cancel(budget, cancel)?;
     let version_out = run_claude_subcommand(
         budget,
@@ -52,7 +53,7 @@ pub(super) fn apply_private_trust(
         &executable,
         &["--version".to_owned()],
         workspace_root,
-        environment,
+        &probe_env,
         ProbeStage::VersionHelp,
     )?;
     if !version_out.success {
@@ -90,14 +91,19 @@ pub(super) fn apply_private_trust(
         mirror_skip_dangerous_prompt(&prepared.profile_json_path, budget, cancel)?;
     }
 
-    let mut prepared_env = environment.clone();
-    bind_private_env(&mut prepared_env, &prepared);
+    let mut prepared_probe_env = probe_env.clone();
+    bind_private_env(&mut prepared_probe_env, &prepared);
 
     ensure_budget_and_cancel(budget, cancel)?;
-    let native_auth = query_auth_status(budget, cancel, &executable, workspace_root, environment)?;
+    let native_auth = query_auth_status(budget, cancel, &executable, workspace_root, &probe_env)?;
     ensure_budget_and_cancel(budget, cancel)?;
-    let prepared_auth =
-        query_auth_status(budget, cancel, &executable, workspace_root, &prepared_env)?;
+    let prepared_auth = query_auth_status(
+        budget,
+        cancel,
+        &executable,
+        workspace_root,
+        &prepared_probe_env,
+    )?;
     auth::verify_auth_status_parity(&native_auth, &prepared_auth, None).inspect_err(|_| {
         let cat = crate::agent::classify_stage_failure(crate::agent::LaunchFailureStage::Auth);
         crate::logging::log(format!("claude auth parity failed category={}", cat.code()));
@@ -240,6 +246,22 @@ fn read_optional_json(
             "read Claude user settings.json: {error}"
         ))),
     }
+}
+
+fn build_probe_env(home: &Path, launch_env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| k != "HOME" && k != "PATH" && !k.starts_with("BRAIN_"))
+        .collect();
+    env.push(("HOME".to_owned(), home.display().to_string()));
+    env.push((
+        "PATH".to_owned(),
+        crate::agent::command_probe::sanitized_path_env(),
+    ));
+    for (k, v) in launch_env {
+        env.retain(|(existing, _)| existing != k);
+        env.push((k.clone(), v.clone()));
+    }
+    env
 }
 
 fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {

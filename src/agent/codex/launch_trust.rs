@@ -60,22 +60,39 @@ pub(super) fn synthesize_scoped_trust(
         .and_then(|hooks| hooks.get("state"))
         .and_then(Item::as_table);
 
-    ensure_budget_and_cancel(budget, cancel)?;
-    let before = inventory::query_hook_inventory(
-        &executable,
-        &base_args,
-        &canonical_root,
-        environment,
-        budget,
-        cancel,
-    )?;
-
+    let probe_env = build_probe_env(home, environment);
     let mut overrides = Vec::new();
+    let hooks_disabled_by_user = user_config
+        .as_ref()
+        .and_then(|doc| doc.get("features"))
+        .and_then(Item::as_table_like)
+        .and_then(|features| features.get("codex_hooks"))
+        .and_then(Item::as_bool)
+        == Some(false);
+    if !hooks_disabled_by_user {
+        overrides.push("features.codex_hooks=true".to_owned());
+    }
     if let Some(projects_override) =
         trust::build_projects_trust_override(existing_projects, &canonical_root)?
     {
         overrides.push(projects_override);
     }
+
+    ensure_budget_and_cancel(budget, cancel)?;
+    let mut before_args = base_args.clone();
+    for entry in &overrides {
+        before_args.push("-c".to_owned());
+        before_args.push(entry.clone());
+    }
+    let before = inventory::query_hook_inventory(
+        &executable,
+        &before_args,
+        &canonical_root,
+        &probe_env,
+        budget,
+        cancel,
+    )?;
+
     if let Some(hooks_override) =
         trust::plan_scoped_hook_trust(&before, &canonical_root, existing_hooks_state)?
     {
@@ -93,7 +110,7 @@ pub(super) fn synthesize_scoped_trust(
             &executable,
             &post_args,
             &canonical_root,
-            environment,
+            &probe_env,
             budget,
             cancel,
         )?;
@@ -101,6 +118,22 @@ pub(super) fn synthesize_scoped_trust(
     }
 
     Ok(overrides)
+}
+
+fn build_probe_env(home: &Path, launch_env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| k != "HOME" && k != "PATH" && !k.starts_with("BRAIN_"))
+        .collect();
+    env.push(("HOME".to_owned(), home.display().to_string()));
+    env.push((
+        "PATH".to_owned(),
+        crate::agent::command_probe::sanitized_path_env(),
+    ));
+    for (k, v) in launch_env {
+        env.retain(|(existing, _)| existing != k);
+        env.push((k.clone(), v.clone()));
+    }
+    env
 }
 
 fn load_user_codex_config(

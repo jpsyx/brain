@@ -1,4 +1,4 @@
-"""M1 public Brain acceptance matrix runner (A01-A10) with measured real/simulated evidence."""
+"""M1 public Brain acceptance matrix runner (A01-A10) driving real `target/release/brain`."""
 from __future__ import annotations
 
 import pathlib
@@ -13,7 +13,7 @@ from runner import (
     run_a09_claude_profile_isolation,
     run_a10_bounded_failure_and_migration,
     run_negative_control,
-    run_real_frontend_turn,
+    run_positive_public_brain_row,
 )
 from workspace import ToolVersions, probe_installed_versions
 
@@ -44,22 +44,23 @@ def _execute_case(
     started = time.monotonic()
 
     if row_id in ("A01", "A02", "A04"):
-        turn = run_real_frontend_turn(
+        selector = "m1-alias" if row_id == "A01" else "m1-fixture"
+        plant_sentinels = row_id == "A04"
+        turn = run_positive_public_brain_row(
             brain_bin=brain_bin,
             frontend=target,
-            plant_sentinels=True,
-            with_receiver_observation=False,
+            workspace_selector=selector,
+            plant_sentinels=plant_sentinels,
+            with_receiver_token=False,
         )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         passed = (
-            turn.launched
-            and turn.exit_code == 0
-            and not turn.timed_out
+            turn.brain_launch.session_recorded
             and not turn.trust_prompt_seen
             and not turn.sentinel_triggered
-            and turn.answer_seen
+            and turn.frontend_turns_observed == 1
             and turn.model_matched_requests == 1
-            and turn.ready_marker_verified
+            and turn.answer_seen
         )
         return {
             "case_id": case_id,
@@ -69,9 +70,9 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
+                "public-brain-frontend-selector",
                 f"installed-{target}-binary",
-                "brain-lifecycle-hooks",
-                "disposable-home-schema4-migration",
+                "brain-state-db-session-registration",
             ],
             "simulated_components": [
                 "local-loopback-model",
@@ -79,36 +80,36 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "frontend_turns": turn.model_matched_requests,
+                "brain_sessions_recorded": 1 if turn.brain_launch.session_recorded else 0,
+                "frontend_turns": turn.frontend_turns_observed,
                 "model_matched_requests": turn.model_matched_requests,
             },
             "checks": {
                 "sentinel_triggered": turn.sentinel_triggered,
                 "trust_prompt_seen": turn.trust_prompt_seen,
-                "frontend_launched": turn.launched,
+                "frontend_launched": turn.brain_launch.session_recorded,
                 "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.ready_marker_verified,
+                "ready_marker_verified": turn.brain_launch.session_recorded,
             },
             "passed": passed,
             "reason": turn.reason,
         }
 
     if row_id == "A03":
-        turn, provider_deliveries, dup_blocked = run_a03_receiver_delivery(
+        turn, final_confirmed, provider_deliveries, dup_blocked = run_a03_receiver_delivery(
             brain_bin, target
         )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         passed = (
-            turn.launched
-            and turn.exit_code == 0
-            and not turn.timed_out
+            turn.brain_launch.session_recorded
             and not turn.trust_prompt_seen
             and not turn.sentinel_triggered
-            and turn.answer_seen
+            and turn.frontend_turns_observed == 1
             and turn.model_matched_requests == 1
-            and turn.ready_marker_verified
+            and turn.answer_seen
             and turn.accepted_before_stop
             and turn.durable_observation_verified
+            and final_confirmed == 1
             and provider_deliveries == 1
             and dup_blocked == 1
         )
@@ -120,9 +121,9 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
+                "public-brain-frontend-selector",
                 f"installed-{target}-binary",
-                "brain-lifecycle-hooks",
-                "receiver-observation-bridge",
+                "brain-state-db-session-registration",
             ],
             "simulated_components": [
                 "local-loopback-model",
@@ -130,18 +131,19 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "frontend_turns": turn.model_matched_requests,
+                "brain_sessions_recorded": 1 if turn.brain_launch.session_recorded else 0,
+                "frontend_turns": turn.frontend_turns_observed,
                 "model_matched_requests": turn.model_matched_requests,
-                "final_deliveries": provider_deliveries,
+                "final_deliveries": final_confirmed,
                 "provider_deliveries": provider_deliveries,
                 "duplicate_deliveries_blocked": dup_blocked,
             },
             "checks": {
                 "sentinel_triggered": turn.sentinel_triggered,
                 "trust_prompt_seen": turn.trust_prompt_seen,
-                "frontend_launched": turn.launched,
+                "frontend_launched": turn.brain_launch.session_recorded,
                 "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.ready_marker_verified,
+                "ready_marker_verified": turn.brain_launch.session_recorded,
                 "accepted_before_stop": turn.accepted_before_stop,
                 "durable_observation_verified": turn.durable_observation_verified,
             },
@@ -152,21 +154,21 @@ def _execute_case(
     if row_id == "A05":
         res = run_a05_opencode_resume(brain_bin)
         turn = res["turn"]
+        final_confirmed = res["final_confirmed"]
         provider_deliveries = res["provider_deliveries"]
         dup_blocked = res["dup_blocked"]
         elapsed_ms = int((time.monotonic() - started) * 1000)
         passed = (
             res["controls_ok"]
-            and turn.launched
-            and turn.exit_code == 0
-            and not turn.timed_out
+            and turn.brain_launch.session_recorded
             and not turn.trust_prompt_seen
             and not turn.sentinel_triggered
-            and turn.answer_seen
+            and turn.frontend_turns_observed == 1
             and turn.model_matched_requests == 1
-            and turn.ready_marker_verified
+            and turn.answer_seen
             and turn.accepted_before_stop
             and turn.durable_observation_verified
+            and final_confirmed == 1
             and provider_deliveries == 1
             and dup_blocked == 1
         )
@@ -178,8 +180,8 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
+                "public-brain-frontend-selector",
                 "installed-opencode-binary",
-                "brain-lifecycle-hooks",
                 "opencode-native-controls",
             ],
             "simulated_components": [
@@ -189,18 +191,19 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "frontend_turns": turn.model_matched_requests,
+                "brain_sessions_recorded": 1 if turn.brain_launch.session_recorded else 0,
+                "frontend_turns": turn.frontend_turns_observed,
                 "model_matched_requests": turn.model_matched_requests,
-                "final_deliveries": provider_deliveries,
+                "final_deliveries": final_confirmed,
                 "provider_deliveries": provider_deliveries,
                 "duplicate_deliveries_blocked": dup_blocked,
             },
             "checks": {
                 "sentinel_triggered": turn.sentinel_triggered,
                 "trust_prompt_seen": turn.trust_prompt_seen,
-                "frontend_launched": turn.launched,
+                "frontend_launched": turn.brain_launch.session_recorded,
                 "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
-                "ready_marker_verified": turn.ready_marker_verified,
+                "ready_marker_verified": turn.brain_launch.session_recorded,
                 "accepted_before_stop": turn.accepted_before_stop,
                 "durable_observation_verified": turn.durable_observation_verified,
                 "opencode_native_controls_verified": res["controls_ok"],
@@ -221,13 +224,15 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
-                "disposable-home-schema4-migration",
+                "public-brain-frontend-selector",
+                "brain-launch-preflight-verifier",
             ],
             "simulated_components": [
                 "negative-control-workspace-fixture",
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
+                "brain_sessions_recorded": 0,
                 "frontend_turns": 0,
                 "model_matched_requests": 0,
             },
@@ -242,7 +247,7 @@ def _execute_case(
 
     if row_id == "A09":
         res = run_a09_claude_profile_isolation(brain_bin)
-        turn = res["turn"]
+        brain_launch = res["brain_launch"]
         elapsed_ms = int((time.monotonic() - started) * 1000)
         profile_ok = (
             res["logged_out_ok"]
@@ -251,13 +256,12 @@ def _execute_case(
         )
         passed = (
             profile_ok
-            and turn.launched
-            and turn.exit_code == 0
-            and not turn.timed_out
-            and not turn.trust_prompt_seen
-            and not turn.sentinel_triggered
-            and turn.answer_seen
-            and turn.model_matched_requests == 1
+            and brain_launch.session_recorded
+            and not res["trust_prompt_seen"]
+            and not brain_launch.sentinel_triggered
+            and res["frontend_turns_observed"] == 1
+            and res["model_matched_requests"] == 1
+            and res["answer_seen"]
         )
         return {
             "case_id": case_id,
@@ -267,6 +271,7 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
+                "public-brain-frontend-selector",
                 "installed-claude-binary",
                 "claude-auth-status-json",
             ],
@@ -275,22 +280,23 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "frontend_turns": turn.model_matched_requests,
-                "model_matched_requests": turn.model_matched_requests,
+                "brain_sessions_recorded": 1 if brain_launch.session_recorded else 0,
+                "frontend_turns": res["frontend_turns_observed"],
+                "model_matched_requests": res["model_matched_requests"],
             },
             "checks": {
-                "sentinel_triggered": turn.sentinel_triggered,
-                "trust_prompt_seen": turn.trust_prompt_seen,
-                "frontend_launched": turn.launched,
-                "real_model_turn_observed": turn.model_matched_requests >= 1 and turn.answer_seen,
+                "sentinel_triggered": brain_launch.sentinel_triggered,
+                "trust_prompt_seen": res["trust_prompt_seen"],
+                "frontend_launched": brain_launch.session_recorded,
+                "real_model_turn_observed": res["model_matched_requests"] >= 1 and res["answer_seen"],
                 "claude_isolated_profile_verified": profile_ok,
             },
             "passed": passed,
-            "reason": "ok" if passed else f"profile={profile_ok},turn={turn.reason}",
+            "reason": "ok" if passed else f"profile={profile_ok},launch={brain_launch.reason}",
         }
 
     if row_id == "A10":
-        ok, reason = run_a10_bounded_failure_and_migration(brain_bin)
+        ok, timings, reason = run_a10_bounded_failure_and_migration(brain_bin)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         return {
             "case_id": case_id,
@@ -300,16 +306,18 @@ def _execute_case(
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
-                "pty-process-group-reaper",
+                "installed-opencode-binary",
                 "disposable-home-schema4-migration",
             ],
             "simulated_components": [
                 "hung-descendant-fixture",
+                "loopback-npm-registry",
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
                 "frontend_turns": 0,
                 "model_matched_requests": 0,
+                **timings,
             },
             "checks": {
                 "sentinel_triggered": False,

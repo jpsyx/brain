@@ -98,6 +98,25 @@ def create_disposable_workspace(
         + "\n",
         encoding="utf-8",
     )
+    (ws / ".config" / "personalization.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "personas": {
+                    "member": {
+                        "name": "Fixture Member",
+                        "role": "engineer",
+                        "works_for": "myself",
+                        "namespaces": [],
+                        "tag_styles": {},
+                    }
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     ws_env: dict[str, str] = {}
     if extra_env:
         ws_env.update(extra_env)
