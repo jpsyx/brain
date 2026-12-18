@@ -232,6 +232,23 @@ frontend exits with
 | OpenCode | `opencode_cmd` in brain env, default `opencode` | `<opencode_cmd> --agent brain [--session <validated-id>] [--prompt <initial-prompt>]`; lifecycle uses the workspace Brain plugin. |
 | pi | `pi_cmd` in brain env, default `pi` | `<pi_cmd> --no-approve [--no-skills] [--skill <dir>] [--append-system-prompt <policy>] --extension <root>/.brain/hooks/pi_brain_extension.ts --session-id <id> [-- <initial-prompt>]`. One flag serves both plans: `--session-id` opens an existing project session and creates a missing one. |
 
+**Direct-command grammar, bounded probes, and static preflight.** Before any
+frontend probe or launch runs, `agent::direct_command` parses the configured
+command against a typed per-frontend option grammar, allows only non-authority
+prefix environment assignments, resolves the executable once from an opened
+descriptor (accepting verified native Mach-O/ELF binaries, verified npm package
+Node entrypoints with pinned `node` runtime identity, and single-`exec` shell
+forwarders targeting the pinned native frontend binary), and refuses shell
+metacharacters, relative paths, and conflicting/owned/forbidden flags.
+`agent::preflight` then statically scans managed, user, ancestor, project,
+local, and CLI configuration layers under nonblocking `O_NOFOLLOW` descriptor
+checks, classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before
+running any subprocess. All probes run directly without a shell via
+`agent::command_probe` in their own process group under monotonic stage budgets,
+strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
+version/help checks, and successful executable capability reports are coalesced
+in a single-flight, identity-keyed cache.
+
 The crate-private `agent::ClaudeFrontend`, `agent::CodexFrontend`,
 `agent::OpenCodeFrontend`, and `agent::PiFrontend` adapters own these command
 shapes and splice the

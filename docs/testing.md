@@ -1829,6 +1829,20 @@ cargo test --release --test entry_collect
 # persistent receiver intent, exact-record isolation, and shared transition
 cargo test --release --test receiver_enablement
 
+# isolated M1 PTY / loopback-model / OpenCode compatibility fixtures (Python)
+python3 -B -m unittest discover -s tests/fixtures/m1
+scripts/check_opencode_compatibility.sh
+scripts/check_m1_trust.py --matrix all
+```
+
+Process-level agent probe and integration tests use a shared, content-hashed
+compiled native fixture (`tests/support/fixture_bin.rs`, wired via
+`src/agent/compiled_fixture.rs` and `tests/support/compiled_fixture_{core,wrap,repo}.rs`)
+so test executables satisfy native Mach-O/ELF preflight screening without
+spawning slow interpreter wrappers.
+
+```sh
+
 # selected-record provider setup, users, URLs, and ingress stability
 cargo test --release --test receiver_setup_workspace
 

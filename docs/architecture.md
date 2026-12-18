@@ -2495,13 +2495,16 @@ as compatibility helpers for pure callers and tests. Live TUI panels build
 complete `LaunchRequest` values: the adapter supplies common workspace identity
 and `BRAIN_AGENT_KIND`; the main panel's `HookMetadata` adds instance, PID,
 state DB, and response attribution, while a skill-session panel adds only
-`BRAIN_SESSION_DONE_URL` and `BRAIN_SESSION_TOKEN`. `claude_cmd`, `codex_cmd`,
-`opencode_cmd`, and `default_agent_frontend` (which frontend this machine opens
-with no selector flag; resolved in `agent::default_frontend` right after
-bootstrap, since env needs a workspace) are machine-local brain env values. The three functional
-configured commands are spliced in
-verbatim so they may carry their own flags, and brain never depends on a shell
-alias.
+`BRAIN_SESSION_DONE_URL` and `BRAIN_SESSION_TOKEN`. `claude_cmd`, `codex_cmd`, `opencode_cmd`, `pi_cmd`, and `default_agent_frontend`
+(which frontend this machine opens with no selector flag; resolved in
+`agent::default_frontend` right after bootstrap, since env needs a workspace)
+are machine-local brain env values. Each configured command is parsed through
+`agent::direct_command` (per-frontend option grammars, allowlisted prefix
+assignments, native/verified-package/single-`exec`-forwarder resolution) and
+screened by `agent::preflight` (static configuration-layer inspection, bounded
+direct-exec probes under `agent::command_probe`, and single-flight
+identity-keyed capability caching) before Brain invokes any frontend probe or
+launch, and Brain never depends on a shell alias.
 
 ### `workspace/selector.rs`
 The selector every suggested command echoes back, plus strict-selector
