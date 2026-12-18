@@ -73,6 +73,8 @@ class LoopbackModelServer:
         self._duplicate = 0
         self._tool_frames = 0
         self._text_frames = 0
+        self._held_gates: dict[str, tuple[threading.Event, bool]] = {}
+        self._held_seen: set[str] = set()
 
         outer = self
 
@@ -115,6 +117,17 @@ class LoopbackModelServer:
                     outer._record_rejected()
                     self._send_json(404, {"error": {"message": "unsupported endpoint"}})
                     return
+
+                held = outer._consume_hold_gate(payload)
+                if held is not None:
+                    gate, abort_held = held
+                    gate.wait(timeout=30.0)
+                    if abort_held:
+                        try:
+                            self._send_json(503, {"error": {"message": "interrupted"}})
+                        except OSError:
+                            pass
+                        return
 
                 decision, turn, emit_tool = outer._match_turn(payload)
                 if decision == "rejected":
@@ -201,6 +214,35 @@ class LoopbackModelServer:
         """Register an additional expected turn without restarting the server."""
         with self._lock:
             self._turns.append(turn)
+
+    def hold_first_request(
+        self,
+        nonce: str,
+        gate: threading.Event,
+        *,
+        abort_held: bool = True,
+    ) -> None:
+        """Block the first request matching `nonce` on `gate` until released."""
+        with self._lock:
+            self._held_gates[nonce] = (gate, abort_held)
+
+    def held_request_seen(self, nonce: str) -> bool:
+        """Return whether the held first request for `nonce` has arrived."""
+        with self._lock:
+            return nonce in self._held_seen
+
+    def _consume_hold_gate(
+        self, payload: dict[str, Any]
+    ) -> tuple[threading.Event, bool] | None:
+        if _is_auxiliary_request(payload):
+            return None
+        serialized = json.dumps(payload, sort_keys=True)
+        with self._lock:
+            for nonce in list(self._held_gates.keys()):
+                if nonce in serialized:
+                    self._held_seen.add(nonce)
+                    return self._held_gates.pop(nonce)
+        return None
 
     def metrics(self) -> ModelMetrics:
         with self._lock:

@@ -1,18 +1,25 @@
 """M1 public Brain acceptance matrix runner (A01-A10) driving real `target/release/brain`."""
 from __future__ import annotations
 
+import concurrent.futures
 import pathlib
 import subprocess
 import time
 from typing import Any
 
 from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
+from manual import run_a01_manual_variant, run_a01_restart_palette
+from receiver_e2e import run_public_receiver_channel
+from receiver_recovery import (
+    run_a03_forced_terminal_failure,
+    run_a03_fresh_followup_dup_unrelated,
+    run_a03_interrupted_accepted_recovery,
+    run_a03_pre_acceptance_retry,
+)
 from runner import (
-    run_a01_interactive_lifecycle,
+    _configure_isolated_frontend_home,
     run_a02_skill_session_lifecycle,
-    run_a03_receiver_delivery,
     run_a04_private_integration_isolation,
-    run_a05_opencode_resume,
     run_a09_claude_profile_isolation,
     run_a10_bounded_failure_and_migration,
     run_negative_control,
@@ -37,7 +44,9 @@ def _execute_case(
     versions: ToolVersions,
     case_id: str,
 ) -> dict[str, Any]:
-    row_id, target = case_id.split(":", 1)
+    parts = case_id.split(":")
+    row_id = parts[0]
+    target = parts[1]
     frontend_ver = (
         versions.for_frontend(target)
         if target in FRONTENDS
@@ -45,10 +54,73 @@ def _execute_case(
     )
     started = time.monotonic()
 
-    if row_id in ("A01", "A02", "A04"):
-        if row_id == "A01":
-            turn = run_a01_interactive_lifecycle(brain_bin, target)
-        elif row_id == "A02":
+    if row_id == "A01":
+        variant = parts[2]
+        if variant == "restart-palette":
+            res = run_a01_restart_palette(brain_bin=brain_bin, frontend=target)
+        elif variant == "fresh-canonical-default":
+            res = run_a01_manual_variant(
+                brain_bin=brain_bin,
+                frontend=target,
+                trusted_root=False,
+                workspace_selector="m1-fixture",
+                custom_command=False,
+            )
+        elif variant == "trusted-alias-custom":
+            res = run_a01_manual_variant(
+                brain_bin=brain_bin,
+                frontend=target,
+                trusted_root=True,
+                workspace_selector="m1-alias",
+                custom_command=True,
+            )
+        else:
+            raise ValueError(f"unknown A01 variant: {variant}")
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "case_id": case_id,
+            "row": row_id,
+            "revision": revision,
+            "frontend": target,
+            "frontend_version": frontend_ver,
+            "real_components": [
+                "brain-binary",
+                "public-brain-frontend-selector",
+                f"installed-{target}-binary",
+                "brain-state-db-manual-sessions",
+                "verified-lifecycle-ready-marker",
+                f"a01-manual-{variant}",
+            ],
+            "simulated_components": [
+                "local-loopback-model",
+                "loopback-npm-registry",
+            ],
+            "elapsed_ms": elapsed_ms,
+            "counts": {
+                "brain_sessions_recorded": res.sessions_recorded,
+                "frontend_turns": res.model_matched_requests,
+                "model_matched_requests": res.model_matched_requests,
+            },
+            "checks": {
+                "sentinel_triggered": False,
+                "trust_prompt_seen": res.trust_prompt_seen,
+                "frontend_launched": res.sessions_recorded >= 1,
+                "real_model_turn_observed": res.model_matched_requests >= 1,
+                "ready_marker_verified": res.ready_marker_verified,
+                "main_turn_ok": res.main_turn_ok,
+                "additional_turn_ok": res.additional_turn_ok,
+                "rotation_ok": res.rotation_ok,
+                "relaunch_or_restart_ok": res.relaunch_or_restart_ok,
+                "native_id_preserved": res.native_id_preserved,
+                "mapping_verified": res.mapping_verified,
+                "source_trust_unchanged": res.source_trust_unchanged,
+            },
+            "passed": res.passed,
+            "reason": res.reason,
+        }
+
+    if row_id in ("A02", "A04"):
+        if row_id == "A02":
             turn = run_a02_skill_session_lifecycle(brain_bin, target)
         else:
             turn = run_a04_private_integration_isolation(brain_bin, target)
@@ -59,16 +131,23 @@ def _execute_case(
         invalid_signal_ok = (
             turn.brain_launch.invalid_signal_rejected if row_id == "A02" else True
         )
-        expected_turns = 2 if row_id == "A01" else 1
+        valid_signal_ok = (
+            turn.brain_launch.valid_signal_closed_once if row_id == "A02" else True
+        )
+        replay_signal_ok = (
+            turn.brain_launch.replay_signal_ignored if row_id == "A02" else True
+        )
         passed = (
             turn.brain_launch.session_recorded
             and turn.brain_launch.ready_marker_verified
             and no_durable_receiver_binding
             and invalid_signal_ok
+            and valid_signal_ok
+            and replay_signal_ok
             and not turn.trust_prompt_seen
             and not turn.sentinel_triggered
-            and turn.frontend_turns_observed == expected_turns
-            and turn.model_matched_requests == expected_turns
+            and turn.frontend_turns_observed == 1
+            and turn.model_matched_requests == 1
             and turn.answer_seen
             and turn.reason == "ok"
         )
@@ -80,10 +159,14 @@ def _execute_case(
             "in-brain-skill-session-turn",
             "verified-lifecycle-ready-marker",
         ]
-        if row_id == "A01":
-            real_components.append("new-bundle-restart-resume-same-alias")
-        elif row_id == "A02":
-            real_components.append("invalid-skill-signal-rejected")
+        if row_id == "A02":
+            real_components.extend(
+                [
+                    "invalid-skill-signal-rejected",
+                    "valid-onetime-skill-signal-closed-once",
+                    "replay-skill-signal-ignored",
+                ]
+            )
         elif row_id == "A04":
             real_components.append("foreign-hook-sentinel-exclusion")
         return {
@@ -112,48 +195,32 @@ def _execute_case(
                 "ready_marker_verified": turn.brain_launch.ready_marker_verified,
                 "no_durable_receiver_binding": no_durable_receiver_binding,
                 "invalid_signal_rejected": invalid_signal_ok,
+                "valid_signal_closed_once": valid_signal_ok,
+                "replay_signal_ignored": replay_signal_ok,
             },
             "passed": passed,
             "reason": turn.reason,
         }
 
     if row_id == "A03":
-        sms_res, email_res = run_a03_receiver_delivery(brain_bin, target)
+        channel = parts[2]
+        scenario = parts[3]
+        fn_map = {
+            "fresh-followup-dup-unrelated": run_a03_fresh_followup_dup_unrelated,
+            "pre-accept-retry": run_a03_pre_acceptance_retry,
+            "interrupted-recovery": run_a03_interrupted_accepted_recovery,
+            "forced-failure": run_a03_forced_terminal_failure,
+        }
+        if scenario not in fn_map:
+            raise ValueError(f"unknown A03 scenario: {scenario}")
+        res = fn_map[scenario](
+            brain_bin=brain_bin,
+            frontend=target,
+            channel=channel,
+            configure_home_fn=_configure_isolated_frontend_home,
+        )
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        both_ok = sms_res.reason == "ok" and email_res.reason == "ok"
-        matched_total = sms_res.model_matched_requests + email_res.model_matched_requests
-        durable_finals = (
-            sms_res.durable_final_answers_count + email_res.durable_final_answers_count
-        )
-        provider_finals = (
-            sms_res.provider_matched_final_deliveries
-            + email_res.provider_matched_final_deliveries
-        )
-        provider_total_reqs = (
-            sms_res.provider_deliveries_total + email_res.provider_deliveries_total
-        )
-        dup_blocked = int(sms_res.duplicate_webhook_blocked) + int(
-            email_res.duplicate_webhook_blocked
-        )
-        passed = (
-            both_ok
-            and sms_res.registration_rows_count >= 1
-            and email_res.registration_rows_count >= 1
-            and sms_res.negative_control_zero_deliveries
-            and email_res.negative_control_zero_deliveries
-            and sms_res.duplicate_webhook_blocked
-            and email_res.duplicate_webhook_blocked
-            and sms_res.durable_delivered_state
-            and email_res.durable_delivered_state
-            and sms_res.accepted_before_stop
-            and email_res.accepted_before_stop
-            and not sms_res.trust_prompt_seen
-            and not email_res.trust_prompt_seen
-            and matched_total == 4
-            and durable_finals == 4
-            and provider_finals == 4
-            and provider_total_reqs >= provider_finals
-        )
+        is_forced = scenario == "forced-failure"
         return {
             "case_id": case_id,
             "row": row_id,
@@ -163,13 +230,11 @@ def _execute_case(
             "real_components": [
                 "brain-binary",
                 "brain-with-receiver-shared-server",
-                "signed-twilio-sms-webhook",
-                "signed-resend-email-webhook",
-                "duplicate-webhook-idempotency",
-                "followup-receiver-job",
+                f"signed-{channel}-webhook",
                 f"installed-{target}-binary",
                 "brain-production-curl-delivery-client",
                 "brain-state-db-durable-delivery-ack",
+                f"a03-scenario-{scenario}",
             ],
             "simulated_components": [
                 "local-loopback-model",
@@ -178,84 +243,76 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": sms_res.brain_sessions_recorded
-                + email_res.brain_sessions_recorded,
-                "receiver_registrations": sms_res.registration_rows_count
-                + email_res.registration_rows_count,
-                "frontend_turns": durable_finals,
-                "model_matched_requests": matched_total,
-                "final_deliveries": durable_finals,
-                "provider_deliveries": provider_finals,
-                "provider_total_requests": provider_total_reqs,
-                "duplicate_deliveries_blocked": dup_blocked,
+                "brain_sessions_recorded": res.brain_sessions_recorded,
+                "receiver_registrations": res.registration_rows_count,
+                "frontend_turns": res.model_matched_requests,
+                "model_matched_requests": res.model_matched_requests,
+                "final_deliveries": res.durable_final_answers_count,
+                "provider_deliveries": res.provider_final_deliveries_count,
+                "provider_failure_notices": res.provider_failure_notices_count,
+                "provider_total_requests": res.provider_total_requests,
+                "duplicate_deliveries_blocked": res.duplicate_deliveries_blocked,
             },
             "checks": {
                 "sentinel_triggered": False,
-                "trust_prompt_seen": sms_res.trust_prompt_seen or email_res.trust_prompt_seen,
-                "frontend_launched": sms_res.brain_sessions_recorded >= 1
-                and email_res.brain_sessions_recorded >= 1,
-                "real_model_turn_observed": matched_total == 4 and provider_finals == 4,
-                "ready_marker_verified": sms_res.ready_marker_verified
-                and email_res.ready_marker_verified,
-                "accepted_before_stop": sms_res.accepted_before_stop
-                and email_res.accepted_before_stop,
-                "durable_observation_verified": sms_res.durable_delivered_state
-                and email_res.durable_delivered_state,
-                "negative_control_zero_deliveries": sms_res.negative_control_zero_deliveries
-                and email_res.negative_control_zero_deliveries,
+                "trust_prompt_seen": res.trust_prompt_seen,
+                "frontend_launched": res.brain_sessions_recorded >= 1,
+                "real_model_turn_observed": (
+                    res.model_matched_requests >= 1 and res.provider_final_deliveries_count >= 1
+                )
+                if not is_forced
+                else False,
+                "ready_marker_verified": res.ready_marker_verified,
+                "accepted_before_stop": res.passed if not is_forced else True,
+                "durable_observation_verified": res.passed if not is_forced else True,
+                "per_answer_exact_once": res.per_answer_exact_once,
+                "same_conversation_verified": res.same_conversation_verified,
+                "same_native_session_verified": res.same_native_session_verified,
+                "new_attempt_instance_verified": res.new_attempt_instance_verified,
+                "unrelated_job_verified": res.unrelated_job_verified,
+                "forced_failure_notice_verified": (
+                    res.passed and res.provider_failure_notices_count == 1
+                )
+                if is_forced
+                else False,
             },
-            "passed": passed,
-            "reason": "ok" if passed else f"sms={sms_res.reason};email={email_res.reason}",
+            "passed": res.passed,
+            "reason": res.reason,
         }
 
     if row_id == "A05":
-        res = run_a05_opencode_resume(brain_bin)
-        sms_res = res["sms"]
-        email_res = res["email"]
+        channel = parts[2]
+        res = run_public_receiver_channel(
+            brain_bin=brain_bin,
+            frontend="opencode",
+            channel=channel,
+            configure_home_fn=_configure_isolated_frontend_home,
+            send_followup=True,
+            timeout_seconds=120.0,
+        )
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        matched_total = sms_res.model_matched_requests + email_res.model_matched_requests
-        durable_finals = (
-            sms_res.durable_final_answers_count + email_res.durable_final_answers_count
-        )
-        provider_finals = (
-            sms_res.provider_matched_final_deliveries
-            + email_res.provider_matched_final_deliveries
-        )
-        provider_total_reqs = (
-            sms_res.provider_deliveries_total + email_res.provider_deliveries_total
-        )
-        dup_blocked = int(sms_res.duplicate_webhook_blocked) + int(
-            email_res.duplicate_webhook_blocked
-        )
         passed = (
-            sms_res.reason == "ok"
-            and email_res.reason == "ok"
-            and sms_res.registration_rows_count >= 1
-            and email_res.registration_rows_count >= 1
-            and sms_res.durable_delivered_state
-            and email_res.durable_delivered_state
-            and sms_res.accepted_before_stop
-            and email_res.accepted_before_stop
-            and not sms_res.trust_prompt_seen
-            and not email_res.trust_prompt_seen
-            and matched_total == 4
-            and durable_finals == 4
-            and provider_finals == 4
-            and provider_total_reqs >= provider_finals
+            res.reason == "ok"
+            and res.registration_rows_count >= 1
+            and res.durable_delivered_state
+            and res.accepted_before_stop
+            and not res.trust_prompt_seen
+            and res.model_matched_requests == 2
+            and res.durable_final_answers_count == 2
+            and res.provider_matched_final_deliveries == 2
         )
         return {
             "case_id": case_id,
             "row": row_id,
             "revision": revision,
-            "frontend": target,
+            "frontend": "opencode",
             "frontend_version": frontend_ver,
             "real_components": [
                 "brain-binary",
                 "brain-with-receiver-shared-server",
                 "installed-opencode-binary",
                 "brain-opencode-fresh-and-resumed-receiver-turns",
-                "signed-twilio-sms-webhook",
-                "signed-resend-email-webhook",
+                f"signed-{channel}-webhook",
                 "brain-production-curl-delivery-client",
             ],
             "simulated_components": [
@@ -266,32 +323,27 @@ def _execute_case(
             ],
             "elapsed_ms": elapsed_ms,
             "counts": {
-                "brain_sessions_recorded": sms_res.brain_sessions_recorded
-                + email_res.brain_sessions_recorded,
-                "receiver_registrations": sms_res.registration_rows_count
-                + email_res.registration_rows_count,
-                "frontend_turns": durable_finals,
-                "model_matched_requests": matched_total,
-                "final_deliveries": durable_finals,
-                "provider_deliveries": provider_finals,
-                "provider_total_requests": provider_total_reqs,
-                "duplicate_deliveries_blocked": dup_blocked,
+                "brain_sessions_recorded": res.brain_sessions_recorded,
+                "receiver_registrations": res.registration_rows_count,
+                "frontend_turns": res.durable_final_answers_count,
+                "model_matched_requests": res.model_matched_requests,
+                "final_deliveries": res.durable_final_answers_count,
+                "provider_deliveries": res.provider_matched_final_deliveries,
+                "provider_total_requests": res.provider_deliveries_total,
+                "duplicate_deliveries_blocked": int(res.duplicate_webhook_blocked),
             },
             "checks": {
                 "sentinel_triggered": False,
-                "trust_prompt_seen": sms_res.trust_prompt_seen or email_res.trust_prompt_seen,
-                "frontend_launched": sms_res.brain_sessions_recorded >= 1
-                and email_res.brain_sessions_recorded >= 1,
-                "real_model_turn_observed": matched_total == 4 and provider_finals == 4,
-                "ready_marker_verified": sms_res.ready_marker_verified
-                and email_res.ready_marker_verified,
-                "accepted_before_stop": sms_res.accepted_before_stop
-                and email_res.accepted_before_stop,
-                "durable_observation_verified": sms_res.durable_delivered_state
-                and email_res.durable_delivered_state,
+                "trust_prompt_seen": res.trust_prompt_seen,
+                "frontend_launched": res.brain_sessions_recorded >= 1,
+                "real_model_turn_observed": res.model_matched_requests == 2
+                and res.provider_matched_final_deliveries == 2,
+                "ready_marker_verified": res.ready_marker_verified,
+                "accepted_before_stop": res.accepted_before_stop,
+                "durable_observation_verified": res.durable_delivered_state,
             },
             "passed": passed,
-            "reason": "ok" if passed else f"sms={sms_res.reason};email={email_res.reason}",
+            "reason": res.reason,
         }
 
     if row_id in ("A06", "A07", "A08"):
@@ -431,8 +483,29 @@ def run_matrix(
         raise RuntimeError(f"Brain binary not found: {resolved_brain}")
     revision = _git_head(repo_root)
     versions: ToolVersions = probe_installed_versions()
-    rows: list[dict[str, Any]] = []
+    case_ids = expected_case_keys(requested_rows)
+    slow_a03 = [
+        cid
+        for cid in case_ids
+        if cid.startswith("A03:")
+        and cid.rsplit(":", 1)[-1]
+        in ("pre-accept-retry", "interrupted-recovery", "forced-failure")
+    ]
+    fast_cases = [cid for cid in case_ids if cid not in set(slow_a03)]
+    results_by_id: dict[str, dict[str, Any]] = {}
 
-    for case_id in expected_case_keys(requested_rows):
-        rows.append(_execute_case(resolved_brain, revision, versions, case_id))
-    return rows
+    for case_id in fast_cases:
+        results_by_id[case_id] = _execute_case(resolved_brain, revision, versions, case_id)
+
+    if slow_a03:
+        # Each slow wall-clock A03 case runs in its own isolated temp HOME/workspace/ports.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            futures = {
+                executor.submit(_execute_case, resolved_brain, revision, versions, cid): cid
+                for cid in slow_a03
+            }
+            for fut in concurrent.futures.as_completed(futures):
+                cid = futures[fut]
+                results_by_id[cid] = fut.result()
+
+    return [results_by_id[cid] for cid in case_ids]

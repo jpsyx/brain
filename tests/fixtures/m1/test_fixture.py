@@ -769,6 +769,125 @@ class EvidenceValidationTests(unittest.TestCase):
 
             self.assertEqual(find_verified_ready_launch_ids(home, ws_id, "claude"), {"b5"})
 
+    def test_per_case_expected_keys_and_strict_a01_a02_forced_failure_guards(self) -> None:
+        from evidence import expected_case_keys, validate_row
+
+        keys = expected_case_keys()
+        self.assertEqual(len(keys), 68)
+        self.assertEqual(len(set(keys)), 68)
+        self.assertIn("A01:claude:fresh-canonical-default", keys)
+        self.assertIn("A01:pi:trusted-alias-custom", keys)
+        self.assertIn("A01:codex:restart-palette", keys)
+        self.assertIn("A03:opencode:sms:pre-accept-retry", keys)
+        self.assertIn("A03:claude:email:interrupted-recovery", keys)
+        self.assertIn("A03:pi:email:forced-failure", keys)
+        self.assertIn("A05:opencode:sms", keys)
+        self.assertIn("A05:opencode:email", keys)
+
+        # A01 requires native_id_preserved, source_trust_unchanged, mapping_verified.
+        a01_bad = dict(
+            self._valid_a03_row(),
+            case_id="A01:claude:fresh-canonical-default",
+            row="A01",
+        )
+        self.assertTrue(validate_row(a01_bad))
+
+        # A02 requires valid_signal_closed_once and replay_signal_ignored.
+        a02_bad = dict(
+            self._valid_a03_row(),
+            case_id="A02:claude",
+            row="A02",
+            checks={
+                **self._valid_a03_row()["checks"],
+                "invalid_signal_rejected": True,
+                "valid_signal_closed_once": False,
+                "replay_signal_ignored": True,
+            },
+        )
+        self.assertTrue(validate_row(a02_bad))
+
+        # A03 forced-failure requires 0 final deliveries and exact 1 failure notice.
+        forced_ok = {
+            "case_id": "A03:claude:sms:forced-failure",
+            "row": "A03",
+            "revision": "deadbeef",
+            "frontend": "claude",
+            "frontend_version": "1.0",
+            "real_components": ["brain-binary"],
+            "simulated_components": ["local-loopback-provider"],
+            "elapsed_ms": 1000,
+            "counts": {
+                "final_deliveries": 0,
+                "provider_deliveries": 0,
+                "provider_failure_notices": 1,
+                "model_matched_requests": 0,
+                "frontend_turns": 0,
+            },
+            "checks": {
+                "sentinel_triggered": False,
+                "trust_prompt_seen": False,
+                "frontend_launched": True,
+                "forced_failure_notice_verified": True,
+            },
+            "passed": True,
+            "reason": "ok",
+        }
+        self.assertEqual(validate_row(forced_ok), [])
+        forced_bad = dict(
+            forced_ok,
+            counts={**forced_ok["counts"], "provider_failure_notices": 0},
+        )
+        self.assertTrue(validate_row(forced_bad))
+
+    def test_loopback_model_hold_first_request_aborts_held_and_serves_retry(self) -> None:
+        import threading
+        import time
+
+        gate = threading.Event()
+        turn = TurnSpec(nonce="nonce-hold-1", answer_text="held-recovered-answer")
+        with LoopbackModelServer([turn], api_key="k-hold") as srv:
+            srv.hold_first_request("nonce-hold-1", gate, abort_held=True)
+            results: list[int] = []
+
+            def _call_first() -> None:
+                req = urllib.request.Request(
+                    f"{srv.base_url}/v1/messages",
+                    data=json.dumps(
+                        {"model": "test", "stream": True, "messages": [{"role": "user", "content": "nonce-hold-1"}]}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "x-api-key": "k-hold"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=5.0) as resp:
+                        results.append(resp.status)
+                except urllib.error.HTTPError as err:
+                    results.append(err.code)
+                    err.close()
+
+            t = threading.Thread(target=_call_first)
+            t.start()
+            deadline = time.monotonic() + 3.0
+            while not srv.held_request_seen("nonce-hold-1") and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(srv.held_request_seen("nonce-hold-1"))
+            gate.set()
+            t.join(timeout=3.0)
+            self.assertEqual(results, [503])
+
+            # Retry request succeeds with the exact answer.
+            req2 = urllib.request.Request(
+                f"{srv.base_url}/v1/messages",
+                data=json.dumps(
+                    {"model": "test", "stream": True, "messages": [{"role": "user", "content": "nonce-hold-1"}]}
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-api-key": "k-hold"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req2, timeout=3.0) as resp2:
+                self.assertEqual(resp2.status, 200)
+                self.assertIn("held-recovered-answer", resp2.read().decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

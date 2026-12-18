@@ -59,6 +59,8 @@ class BrainLaunchResult:
     sentinel_triggered: bool
     skill_turn_opened: bool
     invalid_signal_rejected: bool
+    valid_signal_closed_once: bool
+    replay_signal_ignored: bool
     receiver_bindings_count: int
     elapsed_ms: int
     reason: str
@@ -297,8 +299,8 @@ def _has_fault_specific_refusal(
     return True
 
 
-def _discover_live_session_done_url(ingress_id: str) -> str | None:
-    """Discover the running skill session's live `BRAIN_SESSION_DONE_URL` scoped to `ingress_id`."""
+def _discover_live_skill_callback(ingress_id: str) -> tuple[str, str] | None:
+    """Discover the running skill session's live `(BRAIN_SESSION_DONE_URL, BRAIN_SESSION_TOKEN)`."""
     try:
         out = subprocess.check_output(
             ["ps", "axeww", "-o", "command="],
@@ -309,32 +311,42 @@ def _discover_live_session_done_url(ingress_id: str) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    pattern = re.compile(
+    url_pat = re.compile(
         rf"BRAIN_SESSION_DONE_URL=(http://127\.0\.0\.1:\d+/local/[0-9a-fA-F-]+/w/{re.escape(ingress_id)}/session/done)"
     )
-    match = pattern.search(out)
-    return match.group(1) if match else None
+    tok_pat = re.compile(r"BRAIN_SESSION_TOKEN=([0-9a-fA-F-]+)")
+    for line in out.splitlines():
+        m_url = url_pat.search(line)
+        if m_url:
+            m_tok = tok_pat.search(line)
+            if m_tok:
+                return m_url.group(1), m_tok.group(1)
+    return None
 
 
-def _probe_invalid_skill_signal(session_done_url: str) -> bool:
-    """Verify Brain's live `/local/<lease>/w/<ingress>/session/done` handler returns 400 missing token."""
+def _post_skill_signal(session_done_url: str, payload: bytes) -> tuple[int, str]:
     req = urllib.request.Request(
         session_done_url,
-        data=b"{}",
+        data=payload,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=3.0) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            return int(resp.status) == 400 and "missing token" in body
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as err:
         code = int(err.code)
         body = err.read().decode("utf-8", errors="replace")
         err.close()
-        return code == 400 and "missing token" in body
+        return code, body
     except OSError:
-        return False
+        return 0, ""
+
+
+def _probe_invalid_skill_signal(session_done_url: str) -> bool:
+    """Verify Brain's live `/local/<lease>/w/<ingress>/session/done` handler returns 400 missing token."""
+    code, body = _post_skill_signal(session_done_url, b"{}")
+    return code == 400 and "missing token" in body
 
 
 def launch_via_public_brain(
@@ -371,6 +383,12 @@ def launch_via_public_brain(
         "verified_ids": set(),
         "invalid_signal_checked": False,
         "invalid_signal_rejected": False,
+        "skill_done_url": None,
+        "skill_done_token": None,
+        "valid_signal_sent": False,
+        "valid_signal_closed_once": False,
+        "replay_signal_sent_at": None,
+        "replay_signal_ignored": False,
         "last_ps_at": 0.0,
     }
 
@@ -439,14 +457,58 @@ def launch_via_public_brain(
             now_ps = time.monotonic()
             if state["step"] >= 4 and (now_ps - state["last_ps_at"]) >= 0.02 and _count_brain_sessions(state_db, frontend) > 0:
                 state["last_ps_at"] = now_ps
-                done_url = _discover_live_session_done_url(ws_ingress_id)
-                if done_url is not None and _probe_invalid_skill_signal(done_url):
-                    state["invalid_signal_checked"] = True
-                    state["invalid_signal_rejected"] = True
+                discovered = _discover_live_skill_callback(ws_ingress_id)
+                if discovered is not None:
+                    done_url, done_token = discovered
+                    state["skill_done_url"] = done_url
+                    state["skill_done_token"] = done_token
+                    if _probe_invalid_skill_signal(done_url):
+                        # Also send a wrong non-empty token and verify it does NOT close the tab.
+                        _post_skill_signal(
+                            done_url,
+                            json.dumps({"token": "wrong-m1-token", "require": []}).encode("utf-8"),
+                        )
+                        state["invalid_signal_checked"] = True
+                        state["invalid_signal_rejected"] = True
         if drive_skill_turn and model_srv is not None:
             expected_matched = 2 if (min_launch_ok_count > 0) else 1
             if model_srv.metrics().matched_requests >= expected_matched and state["verified_ids"]:
-                if probe_invalid_skill_signal and not state["invalid_signal_checked"]:
+                if probe_invalid_skill_signal:
+                    if not state["invalid_signal_checked"]:
+                        return False
+                    done_url = state["skill_done_url"]
+                    done_token = state["skill_done_token"]
+                    close_marker = "skill session M1 Accept: completion signal received; closing"
+                    logs_now = _read_brain_logs(home)
+                    if not state["valid_signal_sent"] and done_url and done_token:
+                        # Confirm wrong token did NOT close the tab before sending the valid one.
+                        if close_marker in logs_now:
+                            state["invalid_signal_rejected"] = False
+                            return True
+                        code, body = _post_skill_signal(
+                            done_url,
+                            json.dumps({"token": done_token, "require": []}).encode("utf-8"),
+                        )
+                        if code == 200 and '"ok":true' in body.replace(" ", ""):
+                            state["valid_signal_sent"] = True
+                        return False
+                    if state["valid_signal_sent"] and not state["valid_signal_closed_once"]:
+                        if logs_now.count(close_marker) == 1:
+                            state["valid_signal_closed_once"] = True
+                            # Immediately replay the exact same token and confirm no duplicate close.
+                            _post_skill_signal(
+                                done_url,
+                                json.dumps({"token": done_token, "require": []}).encode("utf-8"),
+                            )
+                            state["replay_signal_sent_at"] = time.monotonic()
+                        return False
+                    if state["valid_signal_closed_once"] and state["replay_signal_sent_at"] is not None:
+                        if (time.monotonic() - state["replay_signal_sent_at"]) >= 0.6:
+                            state["replay_signal_ignored"] = (
+                                _read_brain_logs(home).count(close_marker) == 1
+                            )
+                            return True
+                        return False
                     return False
                 if state["matched_at"] is None:
                     state["matched_at"] = time.monotonic()
@@ -518,6 +580,8 @@ def launch_via_public_brain(
         sentinel_triggered=sentinel_hit,
         skill_turn_opened=skill_opened,
         invalid_signal_rejected=bool(state["invalid_signal_rejected"]),
+        valid_signal_closed_once=bool(state["valid_signal_closed_once"]),
+        replay_signal_ignored=bool(state["replay_signal_ignored"]),
         receiver_bindings_count=receiver_bindings,
         elapsed_ms=elapsed_ms,
         reason=reason,
@@ -662,7 +726,11 @@ def run_positive_public_brain_row(
                 )
                 restart_trust = relaunch.trust_prompt_seen
 
-            signal_ok = (not probe_invalid_skill_signal) or brain_launch.invalid_signal_rejected
+            signal_ok = (not probe_invalid_skill_signal) or (
+                brain_launch.invalid_signal_rejected
+                and brain_launch.valid_signal_closed_once
+                and brain_launch.replay_signal_ignored
+            )
             metrics = model_srv.metrics()
             matched = metrics.matched_requests
             turns_observed = (

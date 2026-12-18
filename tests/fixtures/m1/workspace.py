@@ -62,6 +62,7 @@ def create_disposable_workspace(
     receiver_enabled: bool = False,
     member_phones: list[str] | None = None,
     member_emails: list[str] | None = None,
+    extra_users: list[dict[str, object]] | None = None,
 ) -> tuple[pathlib.Path, pathlib.Path, str]:
     """Create a disposable HOME and schema-4 Brain workspace without touching host HOME."""
     home = root_dir / "home"
@@ -83,25 +84,28 @@ def create_disposable_workspace(
         + "\n",
         encoding="utf-8",
     )
+    users_list: list[dict[str, object]] = [
+        {
+            "id": "member",
+            "name": "Fixture Member",
+            "phones": [
+                {"value": p, "inbound_allowed": True}
+                for p in (member_phones or [])
+            ],
+            "emails": [
+                {"value": e, "inbound_allowed": True}
+                for e in (member_emails or [])
+            ],
+            "response_email": member_emails[0] if member_emails else None,
+        }
+    ]
+    if extra_users:
+        users_list.extend(extra_users)
     (ws / ".config" / "users.json").write_text(
         json.dumps(
             {
                 "schema_version": 1,
-                "users": [
-                    {
-                        "id": "member",
-                        "name": "Fixture Member",
-                        "phones": [
-                            {"value": p, "inbound_allowed": True}
-                            for p in (member_phones or [])
-                        ],
-                        "emails": [
-                            {"value": e, "inbound_allowed": True}
-                            for e in (member_emails or [])
-                        ],
-                        "response_email": member_emails[0] if member_emails else None,
-                    }
-                ],
+                "users": users_list,
             },
             indent=2,
         )

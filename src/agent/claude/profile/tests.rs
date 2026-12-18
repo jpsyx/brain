@@ -135,3 +135,42 @@ fn auth_status_parity_enforces_login_method_provider_identity_and_required_org()
     let no_org = json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"});
     assert!(verify_auth_status_parity(&no_org, &no_org, Some("org-123")).is_err());
 }
+
+#[test]
+fn private_profile_creates_and_links_missing_native_projects_and_sessions_dirs() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let ws = temp.path().join("ws");
+    let bundle = temp.path().join("bundle/claude-config");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .unwrap();
+
+    // Neither `~/.claude/projects` nor `~/.claude/sessions` exists yet.
+    assert!(!home.join(".claude/projects").exists());
+    assert!(!home.join(".claude/sessions").exists());
+
+    let prepared = prepare_private_profile(&bundle, &ws, &home, &[])
+        .expect("prepare private profile on clean home");
+
+    for dir in ["projects", "sessions"] {
+        let native_dir = home.join(".claude").join(dir);
+        let linked = prepared.config_dir.join(dir);
+        assert!(native_dir.is_dir(), "native `{dir}` dir must be created");
+        assert!(
+            std::fs::symlink_metadata(&linked)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "private `{dir}` must symlink to native store for resume continuity"
+        );
+        assert_eq!(
+            std::fs::canonicalize(&linked).unwrap(),
+            std::fs::canonicalize(&native_dir).unwrap()
+        );
+    }
+}

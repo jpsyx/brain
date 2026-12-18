@@ -9,6 +9,19 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11))
 FRONTENDS: tuple[str, ...] = ("claude", "codex", "opencode", "pi")
+A01_VARIANTS: tuple[str, ...] = (
+    "fresh-canonical-default",
+    "trusted-alias-custom",
+    "restart-palette",
+)
+A03_CHANNELS: tuple[str, ...] = ("sms", "email")
+A03_SCENARIOS: tuple[str, ...] = (
+    "fresh-followup-dup-unrelated",
+    "pre-accept-retry",
+    "interrupted-recovery",
+    "forced-failure",
+)
+A05_CHANNELS: tuple[str, ...] = ("sms", "email")
 
 POSITIVE_TURN_ROWS: frozenset[str] = frozenset({"A01", "A02", "A03", "A04", "A05"})
 RECEIVER_DELIVERY_ROWS: frozenset[str] = frozenset({"A03", "A05"})
@@ -33,14 +46,24 @@ REQUIRED_ROW_FIELDS: frozenset[str] = frozenset(
 
 
 def expected_case_keys(rows: tuple[str, ...] = ALL_ROWS) -> list[str]:
-    """Single source of truth for expected acceptance case IDs."""
+    """Single source of truth for expected per-case acceptance IDs."""
     keys: list[str] = []
     for row in rows:
-        if row in ("A01", "A02", "A03", "A04", "A06", "A07", "A08"):
+        if row == "A01":
+            for frontend in FRONTENDS:
+                for variant in A01_VARIANTS:
+                    keys.append(f"A01:{frontend}:{variant}")
+        elif row == "A03":
+            for frontend in FRONTENDS:
+                for channel in A03_CHANNELS:
+                    for scenario in A03_SCENARIOS:
+                        keys.append(f"A03:{frontend}:{channel}:{scenario}")
+        elif row in ("A02", "A04", "A06", "A07", "A08"):
             for frontend in FRONTENDS:
                 keys.append(f"{row}:{frontend}")
         elif row == "A05":
-            keys.append("A05:opencode")
+            for channel in A05_CHANNELS:
+                keys.append(f"A05:opencode:{channel}")
         elif row == "A09":
             keys.append("A09:claude")
         elif row == "A10":
@@ -79,7 +102,23 @@ def validate_row(row: dict[str, Any]) -> list[str]:
             errors.append("passed row cannot have trust_prompt_seen=True")
 
         row_id = row["row"]
-        if row_id in POSITIVE_TURN_ROWS:
+        case_id = str(row.get("case_id", ""))
+        is_forced_failure = row_id == "A03" and case_id.endswith(":forced-failure")
+
+        if is_forced_failure:
+            if not checks.get("frontend_launched", False):
+                errors.append("forced-failure row requires checks.frontend_launched == True")
+            if counts.get("final_deliveries", -1) != 0:
+                errors.append("forced-failure row requires counts.final_deliveries == 0")
+            if counts.get("provider_failure_notices", 0) != 1:
+                errors.append("forced-failure row requires counts.provider_failure_notices == 1")
+            if not checks.get("forced_failure_notice_verified", False):
+                errors.append(
+                    "forced-failure row requires checks.forced_failure_notice_verified == True"
+                )
+            if "brain-binary" not in row["real_components"]:
+                errors.append("forced-failure row must declare brain-binary in real_components")
+        elif row_id in POSITIVE_TURN_ROWS:
             if not checks.get("frontend_launched", False):
                 errors.append("positive row requires checks.frontend_launched == True")
             if not checks.get("real_model_turn_observed", False):
@@ -103,7 +142,23 @@ def validate_row(row: dict[str, Any]) -> list[str]:
             if "brain-binary" not in row["real_components"]:
                 errors.append("positive row must declare brain-binary in real_components")
 
-        if row_id in RECEIVER_DELIVERY_ROWS:
+        if row_id == "A01":
+            if not checks.get("native_id_preserved", False):
+                errors.append("A01 requires checks.native_id_preserved == True")
+            if not checks.get("source_trust_unchanged", False):
+                errors.append("A01 requires checks.source_trust_unchanged == True")
+            if not checks.get("mapping_verified", False):
+                errors.append("A01 requires checks.mapping_verified == True")
+
+        if row_id == "A02":
+            if not checks.get("invalid_signal_rejected", False):
+                errors.append("A02 requires checks.invalid_signal_rejected == True")
+            if not checks.get("valid_signal_closed_once", False):
+                errors.append("A02 requires checks.valid_signal_closed_once == True")
+            if not checks.get("replay_signal_ignored", False):
+                errors.append("A02 requires checks.replay_signal_ignored == True")
+
+        if row_id in RECEIVER_DELIVERY_ROWS and not is_forced_failure:
             provider_deliveries = counts.get("provider_deliveries", 0)
             final_deliveries = counts.get("final_deliveries", 0)
             if not isinstance(provider_deliveries, int) or provider_deliveries < 1:

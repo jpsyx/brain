@@ -109,3 +109,29 @@ fn a_legacy_workspace_still_gets_sync_busy() {
     );
     assert!(still_receiving(&workspace));
 }
+
+#[test]
+fn concurrent_in_process_prepare_launch_on_legacy_workspace_does_not_hit_sync_busy() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = std::sync::Arc::new(workspace(home.path()));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let ws = std::sync::Arc::clone(&workspace);
+            let bar = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                bar.wait();
+                for _ in 0..3 {
+                    request(&ws)
+                        .prepare_instructions()
+                        .expect("concurrent in-process launch preparation must not race on sync.lock");
+                }
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        handle.join().expect("worker thread panicked");
+    }
+}
