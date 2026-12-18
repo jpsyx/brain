@@ -346,17 +346,24 @@ impl Collector {
         ctx: JsonScanCtx<'_>,
         object: &Map<String, Value>,
     ) {
-        self.scan_root_substitutions(ctx.scope, object);
+        self.scan_root_substitutions(ctx.scope, ctx.flavor, object);
         inspect_json_object_rules(self, ctx, object);
         self.scan_includes(ctx, object);
     }
 
-    fn scan_root_substitutions(&mut self, scope: LayerScope, object: &Map<String, Value>) {
+    fn scan_root_substitutions(
+        &mut self,
+        scope: LayerScope,
+        flavor: JsonLayerFlavor,
+        object: &Map<String, Value>,
+    ) {
         if matches!(scope, LayerScope::User | LayerScope::Managed) {
             return;
         }
+        let allow_brain_hooks = matches!(flavor, JsonLayerFlavor::Claude | JsonLayerFlavor::CodexHooks);
         for (key, value) in object {
-            if key == "hooks"
+            if allow_brain_hooks
+                && key == "hooks"
                 && let Value::Object(events) = value
             {
                 self.scan_hooks_substitutions(scope, events);

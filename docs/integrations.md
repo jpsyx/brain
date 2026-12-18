@@ -271,9 +271,9 @@ as `major.minor.patch (Claude Code)` is recognized. Versions below 2.1.196,
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,
-accepts an exact configured wrapper plus its existing flags, caches only
-successful evidence for that exact command, and never exposes the configured
-command in a diagnostic.
+accepts a validated command or single-`exec` forwarder, caches only
+successful evidence by executable identity and normalized probe inputs, and
+never exposes the configured command in a diagnostic.
 
 OpenCode compatibility is a supported-feature policy, not a promise about
 every future release. Before launch, and during doctor, Brain checks the
@@ -285,8 +285,9 @@ Those contracts are anchored to OpenCode's official [CLI](https://opencode.ai/do
 [agent](https://opencode.ai/docs/agents/), and
 [plugin](https://opencode.ai/docs/plugins/) references.
 These probes run with disposable HOME and XDG roots, a null standard input,
-and bounded output/time; they do not alter the user's OpenCode state. Successful reports are cached by
-configured command for that Brain process. A future OpenCode version remains
+and bounded output/time; they do not alter the user's OpenCode state. Successful
+reports are cached by executable identity and normalized probe inputs for that
+Brain process. A future OpenCode version remains
 supported when those tested surfaces remain compatible; otherwise Brain fails
 with the missing capability and an `opencode_cmd` remediation.
 pi compatibility is one probe answering three questions before any launch and
@@ -490,16 +491,21 @@ quotes, escaped characters, and equals-value forms.
 Ambiguous append forms fail instead of replacing user instructions. pi's repeated
 append flags are additive and retain configured instructions.
 
-Instruction probes use the launch workspace and environment; relative Claude
-append files resolve from that workspace. Configured prefixes must be literal
+Claude's `--help` capability check runs in an isolated temporary directory and
+HOME/XDG environment (forwarding only allowlisted command prefix assignments),
+while context-sensitive instruction probes use the launch workspace and
+sanitized environment; relative Claude append files resolve from that workspace.
+Configured prefixes must be literal
 argument lists: dynamic substitutions, globs, braces, unquoted tilde, and shell
 line continuations are refused. Quote literal characters that need preservation.
 
 Codex preservation uses its native offline configuration resolution, including
 profiles, project layers, and explicit command overrides. With the launch's exact
-working directory and environment, Brain first runs `mcp list --json`, then
-`debug prompt-input` with every inventoried MCP disabled and apps, plugins, hooks,
-and shell snapshots disabled for that probe only. The checked prompt metadata
+working directory and sanitized environment (forwarding only validated
+non-authority flags), Brain first runs `mcp list --json` with apps, plugins,
+hooks, and shell snapshots disabled, then `debug prompt-input` with every
+inventoried MCP disabled and apps, plugins, hooks, and shell snapshots disabled
+for that probe only. The checked prompt metadata
 identifies configured developer instructions; built-in and additional-requirement
 messages remain frontend-owned. These probes have a five-second timeout and a
 1 MiB output bound. Unsupported commands, opaque compound shell prefixes,

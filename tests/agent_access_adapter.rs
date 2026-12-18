@@ -154,7 +154,13 @@ fn launch_spec(kind: AgentKind, command: &str, request: &LaunchRequest) -> Launc
     let command = match (kind, command) {
         (AgentKind::Claude, "claude") => {
             let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-            let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp/fake-bins");
+            let cache_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map_or_else(
+                    || Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+                    PathBuf::from,
+                )
+                .join("tmp/fake-bins");
             std::fs::create_dir_all(&cache_dir).expect("create fake-bins dir");
             compiled_fixture::wrap_script(&cache_dir, "fake-claude", &fixtures.join("claude/claude"), &[])
                 .display()
@@ -162,7 +168,13 @@ fn launch_spec(kind: AgentKind, command: &str, request: &LaunchRequest) -> Launc
         }
         (AgentKind::Codex, "codex") => {
             let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-            let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp/fake-bins");
+            let cache_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map_or_else(
+                    || Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+                    PathBuf::from,
+                )
+                .join("tmp/fake-bins");
             std::fs::create_dir_all(&cache_dir).expect("create fake-bins dir");
             compiled_fixture::wrap_script(&cache_dir, "fake-codex", &fixtures.join("codex/fake_codex.sh"), &[])
                 .display()

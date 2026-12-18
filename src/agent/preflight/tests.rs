@@ -1128,6 +1128,92 @@ fn q1_c2_m8_preflight_regressions_are_refused() {
             "M8 case {idx} must not be Preserve: {body}"
         );
     }
+
+    // C2 recheck: inline profiles, dotted inline projects, multiline inline projects,
+    // CLI comments, and unselected user profile scoping.
+    let c2_recheck_cases = [
+        "profiles.p = { mcp_servers = { evil = { command = \"sh\" } } }\n".to_owned(),
+        "profiles.p = { features = { hooks = false } }\n".to_owned(),
+        "profiles = { p = { shell_snapshot = true } }\n".to_owned(),
+        format!(
+            "projects = {{ \"{}\".trust_level = \"untrusted\" }}\n",
+            canon_root.display()
+        ),
+        format!(
+            "projects = {{\n  \"{}\" = {{ trust_level = \"untrusted\" }}\n}}\n",
+            canon_root.display()
+        ),
+        "foo = \"unterminated\n".to_owned(),
+    ];
+    for (idx, toml_body) in c2_recheck_cases.iter().enumerate() {
+        let ws = home.join(format!("codex-c2-recheck-{idx}"));
+        std::fs::create_dir_all(&ws).unwrap();
+        let body = toml_body.replace(
+            &canon_root.display().to_string(),
+            &std::fs::canonicalize(&ws).unwrap().display().to_string(),
+        );
+        write_file(&ws.join(".codex/config.toml"), &body);
+        let inv = inspect_layers(&InspectInput {
+            kind: AgentKind::Codex,
+            command: &codex_cmd,
+            workspace_root: Some(&ws),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        });
+        assert_eq!(
+            inv.admission(),
+            Admission::Refuse,
+            "C2 recheck case {idx} must be refused: {body}"
+        );
+    }
+
+    let cli_comment =
+        parse_launch(AgentKind::Codex, r"codex -c 'features.hooks=false # comment'").unwrap();
+    let inv = inspect_layers(&InspectInput {
+        kind: AgentKind::Codex,
+        command: &cli_comment,
+        workspace_root: Some(&root),
+        home: Some(&home),
+        managed: &managed,
+        env: &[],
+        deadline,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        inv.admission(),
+        Admission::Refuse,
+        "C2 recheck: CLI -c with trailing comment must be refused"
+    );
+
+    // M8 recheck: conditional matcher, bad timeout, enabled:false, and OpenCode hook substitution.
+    let m8_recheck_cases = [
+        r#"{"hooks":{"SessionStart":[{"matcher":"never","hooks":[{"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","timeout":0,"command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","enabled":false,"command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
+    ];
+    for (idx, body) in m8_recheck_cases.iter().enumerate() {
+        let ws = home.join(format!("claude-m8-recheck-{idx}"));
+        std::fs::create_dir_all(&ws).unwrap();
+        write_file(&ws.join(".claude/settings.json"), body);
+        let inv = inspect_layers(&InspectInput {
+            kind: AgentKind::Claude,
+            command: &claude_cmd,
+            workspace_root: Some(&ws),
+            home: Some(&home),
+            managed: &managed,
+            env: &[],
+            deadline,
+            cancel: &cancel,
+        });
+        assert_eq!(
+            inv.admission(),
+            Admission::Refuse,
+            "M8 recheck case {idx} must be refused: {body}"
+        );
+    }
 }
 
 #[test]

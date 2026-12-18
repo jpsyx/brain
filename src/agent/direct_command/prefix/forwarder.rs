@@ -71,18 +71,18 @@ pub(in crate::agent) fn resolve_executable(
             .map_err(|_| {
                 ResolveError::Rejected(invalid_command(kind, "executable cannot be read"))
             })?;
-        let shebang = classify_shebang(kind, &head, &current)
+        let shebang = classify_shebang(kind, &head, &current, deadline, cancel)
             .map_err(|reason| ResolveError::Rejected(invalid_command(kind, reason)))?;
-        let identity = hash_open_file_identity(&mut file, &current, deadline, cancel)
-            .map_err(|error| map_resolve_identity_error(kind, error))?;
-        if shebang != ShebangKind::ShellForwarder {
-            break (shebang, identity);
-        }
-        if head.len() > MAX_FORWARDER_BYTES {
+        if shebang == ShebangKind::ShellForwarder && head.len() > MAX_FORWARDER_BYTES {
             return Err(ResolveError::Rejected(invalid_command(
                 kind,
                 "shell wrapper exceeds the maximum inspected size",
             )));
+        }
+        let identity = hash_open_file_identity(&mut file, &current, deadline, cancel)
+            .map_err(|error| map_resolve_identity_error(kind, error))?;
+        if shebang != ShebangKind::ShellForwarder {
+            break (shebang, identity);
         }
         if forwarder_chain.len() >= MAX_FORWARDER_DEPTH {
             return Err(ResolveError::Rejected(invalid_command(
@@ -114,7 +114,12 @@ pub(in crate::agent) fn resolve_executable(
         )));
     }
 
-    if let ShebangKind::NodeEntrypoint(node_runtime) = final_shebang {
+    if let ShebangKind::NodeEntrypoint {
+        node_runtime,
+        package_json,
+    } = final_shebang
+    {
+        forwarder_chain.push(package_json);
         let (node_path, node_identity) =
             resolve_node_runtime(kind, &node_runtime, path_env, deadline, cancel)?;
         forwarder_chain.push((node_path, node_identity));
@@ -290,24 +295,66 @@ fn verify_executable_path(
 enum ShebangKind {
     Native,
     ShellForwarder,
-    NodeEntrypoint(PathBuf),
+    NodeEntrypoint {
+        node_runtime: PathBuf,
+        package_json: (PathBuf, FileIdentity),
+    },
 }
 
+const MAX_PACKAGE_JSON_BYTES: u64 = 256 * 1_024;
+
+#[cfg(target_os = "macos")]
 fn has_native_executable_magic(head: &[u8]) -> bool {
-    if head.len() < 4 {
+    if head.len() < 28 {
         return false;
     }
-    matches!(
-        &head[..4],
-        // ELF
-        [0x7F, b'E', b'L', b'F']
-            // Mach-O 32-bit / 64-bit (big & little endian)
-            | [0xFE, 0xED, 0xFA, 0xCE | 0xCF]
-            | [0xCE | 0xCF, 0xFA, 0xED, 0xFE]
-            // Mach-O Universal / Fat (32-bit & 64-bit)
-            | [0xCA, 0xFE, 0xBA, 0xBE | 0xBF]
-            | [0xBE | 0xBF, 0xBA, 0xFE, 0xCA]
-    )
+    let magic = [head[0], head[1], head[2], head[3]];
+    match magic {
+        // Mach-O 64-bit big-endian (MH_EXECUTE == 2)
+        [0xFE, 0xED, 0xFA, 0xCF] => {
+            head.len() >= 32 && u32::from_be_bytes([head[12], head[13], head[14], head[15]]) == 2
+        }
+        // Mach-O 64-bit little-endian (MH_EXECUTE == 2)
+        [0xCF, 0xFA, 0xED, 0xFE] => {
+            head.len() >= 32 && u32::from_le_bytes([head[12], head[13], head[14], head[15]]) == 2
+        }
+        // Mach-O 32-bit big-endian (MH_EXECUTE == 2)
+        [0xFE, 0xED, 0xFA, 0xCE] => {
+            u32::from_be_bytes([head[12], head[13], head[14], head[15]]) == 2
+        }
+        // Mach-O 32-bit little-endian (MH_EXECUTE == 2)
+        [0xCE, 0xFA, 0xED, 0xFE] => {
+            u32::from_le_bytes([head[12], head[13], head[14], head[15]]) == 2
+        }
+        // Mach-O Universal / Fat (32-bit & 64-bit, big-endian nfat_arch)
+        [0xCA, 0xFE, 0xBA, 0xBE | 0xBF] => {
+            let nfat = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+            (1..=16).contains(&nfat)
+        }
+        [0xBE | 0xBF, 0xBA, 0xFE, 0xCA] => {
+            let nfat = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+            (1..=16).contains(&nfat)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_native_executable_magic(head: &[u8]) -> bool {
+    if head.len() < 52 || &head[..4] != b"\x7FELF" {
+        return false;
+    }
+    let class = head[4];
+    let data = head[5];
+    if !matches!(class, 1 | 2) || !matches!(data, 1 | 2) {
+        return false;
+    }
+    let e_type = if data == 1 {
+        u16::from_le_bytes([head[16], head[17]])
+    } else {
+        u16::from_be_bytes([head[16], head[17]])
+    };
+    matches!(e_type, 2 | 3)
 }
 
 fn allowed_node_packages(kind: AgentKind) -> &'static [&'static str] {
@@ -322,49 +369,87 @@ fn allowed_node_packages(kind: AgentKind) -> &'static [&'static str] {
     }
 }
 
-fn is_allowed_node_entrypoint(kind: AgentKind, canonical_path: &Path) -> bool {
+fn verify_node_package_entrypoint(
+    kind: AgentKind,
+    canonical_path: &Path,
+    deadline: Instant,
+    cancel: &CancelToken,
+) -> Option<(PathBuf, FileIdentity)> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
     let packages = allowed_node_packages(kind);
     if packages.is_empty() {
-        return false;
+        return None;
     }
+    let grammar_exec = crate::agent::registration(kind).command_grammar().executable;
     let mut dir = canonical_path.parent();
     for _ in 0..4 {
+        if cancel.is_cancelled() || Instant::now() >= deadline {
+            return None;
+        }
         let Some(pkg_dir) = dir else {
             break;
         };
         let pkg_json = pkg_dir.join("package.json");
-        if let Ok(bytes) = std::fs::read(&pkg_json)
-            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && let Some(name) = value.get("name").and_then(serde_json::Value::as_str)
-            && packages.contains(&name)
-            && package_bin_matches(&value, pkg_dir, canonical_path)
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((nix::fcntl::OFlag::O_NONBLOCK | nix::fcntl::OFlag::O_NOFOLLOW).bits())
+            .open(&pkg_json)
+            && let Ok(meta) = file.metadata()
+            && meta.is_file()
+            && meta.len() <= MAX_PACKAGE_JSON_BYTES
         {
-            return true;
+            let mut bytes = Vec::new();
+            if file
+                .by_ref()
+                .take(MAX_PACKAGE_JSON_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= MAX_PACKAGE_JSON_BYTES
+                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(name) = value.get("name").and_then(serde_json::Value::as_str)
+                && packages.contains(&name)
+                && package_bin_matches(&value, pkg_dir, canonical_path, grammar_exec)
+                && let Ok(identity) = hash_open_file_identity(&mut file, &pkg_json, deadline, cancel)
+            {
+                return Some((pkg_json, identity));
+            }
         }
         dir = pkg_dir.parent();
     }
-    false
+    None
 }
 
 fn package_bin_matches(
     pkg: &serde_json::Value,
     pkg_dir: &Path,
     canonical_entrypoint: &Path,
+    expected_bin_key: &str,
 ) -> bool {
     let Some(bin) = pkg.get("bin") else {
         return false;
     };
     let check_rel = |rel: &str| {
-        std::fs::canonicalize(pkg_dir.join(rel))
+        let rel_path = Path::new(rel);
+        if rel.is_empty()
+            || rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        std::fs::canonicalize(pkg_dir.join(rel_path))
             .ok()
             .is_some_and(|resolved| resolved == canonical_entrypoint)
     };
     match bin {
         serde_json::Value::String(rel) => check_rel(rel),
         serde_json::Value::Object(map) => map
-            .values()
-            .filter_map(serde_json::Value::as_str)
-            .any(check_rel),
+            .get(expected_bin_key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(check_rel),
         _ => false,
     }
 }
@@ -380,11 +465,22 @@ fn resolve_node_runtime(
 
     let resolved = locate_runtime_binary(kind, node_cmd, path_env)?;
     let mut file = open_nonblocking_regular(kind, &resolved)?;
-    let mut magic = [0_u8; 4];
-    file.read_exact(&mut magic).map_err(|_| {
-        ResolveError::Rejected(invalid_command(kind, "node runtime cannot be read"))
-    })?;
-    if !has_native_executable_magic(&magic) {
+    let mut header = [0_u8; 64];
+    let mut filled = 0;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                return Err(ResolveError::Rejected(invalid_command(
+                    kind,
+                    "node runtime cannot be read",
+                )));
+            }
+        }
+    }
+    if !has_native_executable_magic(&header[..filled]) {
         return Err(ResolveError::Rejected(invalid_command(
             kind,
             "node runtime is not a native binary",
@@ -407,7 +503,12 @@ fn locate_runtime_binary(
         if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
             return None;
         }
-        std::fs::canonicalize(candidate).ok()
+        let canonical = std::fs::canonicalize(candidate).ok()?;
+        let name = canonical.file_name()?.to_str()?;
+        if name != "node" {
+            return None;
+        }
+        Some(canonical)
     };
     if binary.is_absolute() {
         return check(binary).ok_or_else(|| {
@@ -434,10 +535,26 @@ fn locate_runtime_binary(
     )))
 }
 
+fn is_standard_shell_shebang(path: &str) -> bool {
+    matches!(
+        path,
+        "/bin/sh"
+            | "/usr/bin/sh"
+            | "/bin/bash"
+            | "/usr/bin/bash"
+            | "/bin/dash"
+            | "/usr/bin/dash"
+            | "/bin/zsh"
+            | "/usr/bin/zsh"
+    )
+}
+
 fn classify_shebang(
     kind: AgentKind,
     head: &[u8],
     path: &Path,
+    deadline: Instant,
+    cancel: &CancelToken,
 ) -> Result<ShebangKind, &'static str> {
     let first_line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
     let Some(rest) = first_line.strip_prefix(b"#!") else {
@@ -451,39 +568,50 @@ fn classify_shebang(
         .trim_matches([' ', '\t', '\r'])
         .split_ascii_whitespace()
         .collect::<Vec<_>>();
-    let Some(first) = tokens.first() else {
+    let Some(&first) = tokens.first() else {
         return Err("executable has an empty shebang");
     };
-    let Some(name) = Path::new(first).file_name().and_then(OsStr::to_str) else {
-        return Err("executable has an invalid shebang interpreter");
-    };
-    if is_shell_name(name) {
+    if is_standard_shell_shebang(first) {
         if tokens.len() > 1 {
             return Err("shell wrapper shebang must not pass flags");
         }
         return Ok(ShebangKind::ShellForwarder);
     }
-    if name.eq_ignore_ascii_case("env") {
+    if matches!(first, "/usr/bin/env" | "/bin/env") {
         if tokens.len() != 2 {
             return Err("shebang must not pass env flags, assignments, or extra arguments");
         }
         let target = tokens[1];
-        if target.starts_with('-') || target.contains('=') {
-            return Err("shebang must not pass env flags or assignments");
+        if target.starts_with('-') || target.contains('=') || target.contains('/') {
+            return Err("shebang must not pass env flags, assignments, or unpinned paths");
         }
-        let Some(target_name) = Path::new(target).file_name().and_then(OsStr::to_str) else {
-            return Err("executable has an invalid env shebang target");
-        };
-        if is_shell_name(target_name) {
+        if is_shell_name(target) {
             return Ok(ShebangKind::ShellForwarder);
         }
-        if target_name == "node" && is_allowed_node_entrypoint(kind, path) {
-            return Ok(ShebangKind::NodeEntrypoint(PathBuf::from(target)));
+        if target == "node"
+            && let Some(package_json) =
+                verify_node_package_entrypoint(kind, path, deadline, cancel)
+        {
+            return Ok(ShebangKind::NodeEntrypoint {
+                node_runtime: PathBuf::from(target),
+                package_json,
+            });
         }
         return Err("arbitrary interpreter scripts are not allowed");
     }
-    if name == "node" && tokens.len() == 1 && is_allowed_node_entrypoint(kind, path) {
-        return Ok(ShebangKind::NodeEntrypoint(PathBuf::from(first)));
+    let is_direct_node = Path::new(first).is_absolute()
+        && Path::new(first)
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name == "node");
+    if is_direct_node
+        && tokens.len() == 1
+        && let Some(package_json) = verify_node_package_entrypoint(kind, path, deadline, cancel)
+    {
+        return Ok(ShebangKind::NodeEntrypoint {
+            node_runtime: PathBuf::from(first),
+            package_json,
+        });
     }
     Err("arbitrary interpreter scripts are not allowed")
 }

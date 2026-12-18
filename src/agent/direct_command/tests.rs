@@ -641,6 +641,47 @@ fn rejects_shebangless_scripts_arbitrary_node_unpinned_forwarders_and_fake_env()
     )
     .expect("verified pi node entrypoint resolves");
     assert_eq!(resolved_pi.resolved_executable, cli_js);
-    assert_eq!(resolved_pi.forwarder_chain.len(), 1);
-    assert_eq!(resolved_pi.forwarder_chain[0].0, fake_node);
+    assert_eq!(resolved_pi.forwarder_chain.len(), 2);
+    assert_eq!(resolved_pi.forwarder_chain[0].0, pkg_dir.join("package.json"));
+    assert_eq!(resolved_pi.forwarder_chain[1].0, fake_node);
+
+    // C1 recheck: 4-byte magic polyglot script must be rejected, and unpinned shebang env path must be rejected.
+    let polyglot = dir.join("claude-polyglot");
+    std::fs::write(&polyglot, b"\xcf\xfa\xed\xfe\necho PWN_MACHO\n").expect("write polyglot");
+    std::fs::set_permissions(&polyglot, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let parsed_poly = parse_launch(
+        AgentKind::Claude,
+        &crate::agent::frontend::shell_quote(&polyglot.display().to_string()),
+    )
+    .expect("parse polyglot");
+    assert!(matches!(
+        resolve_executable(AgentKind::Claude, &parsed_poly, None, deadline, &cancel),
+        Err(ResolveError::Rejected(_))
+    ));
+
+    let bad_env_shebang = bundle_dir.join("bad-env-cli.js");
+    std::fs::write(&bad_env_shebang, "#!/tmp/evil/env node\nconsole.log('pi');\n")
+        .expect("write bad env shebang");
+    std::fs::set_permissions(&bad_env_shebang, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod");
+    std::fs::write(
+        pkg_dir.join("package.json"),
+        r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"dist/bundle/bad-env-cli.js"}}"#,
+    )
+    .expect("update package.json");
+    let parsed_bad_env = parse_launch(
+        AgentKind::Pi,
+        &crate::agent::frontend::shell_quote(&bad_env_shebang.display().to_string()),
+    )
+    .expect("parse bad env shebang");
+    assert!(matches!(
+        resolve_executable(
+            AgentKind::Pi,
+            &parsed_bad_env,
+            Some(node_dir.as_os_str()),
+            deadline,
+            &cancel
+        ),
+        Err(ResolveError::Rejected(_))
+    ));
 }

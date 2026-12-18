@@ -153,11 +153,8 @@ fn inspect_hooks_field(
                 collector.deny(ctx.scope, "malformed hook group object");
                 return;
             };
-            let allowed_group_keys = group_obj.iter().all(|(key, val)| match key.as_str() {
-                "hooks" => val.is_array(),
-                "matcher" => val.is_string(),
-                _ => false,
-            });
+            let allowed_group_keys = group_obj.len() == 1
+                && group_obj.get("hooks").is_some_and(Value::is_array);
             if !allowed_group_keys {
                 collector.grant_code(
                     ctx.scope,
@@ -210,6 +207,12 @@ fn is_valid_brain_hook_handler(event: &str, handler: &Value) -> bool {
         return false;
     }
     if obj.get("enabled").is_some_and(|val| val != &Value::Bool(true)) {
+        return false;
+    }
+    if obj
+        .get("timeout")
+        .is_some_and(|val| val.as_u64().is_none_or(|n| n == 0))
+    {
         return false;
     }
     obj.keys()
@@ -394,7 +397,7 @@ pub(super) fn inspect_codex_toml(
             continue;
         }
         let delta = delimiter_delta(value);
-        if delta < 0 {
+        if delta < 0 || (delta == 0 && !is_balanced_toml_value(value)) {
             collector.deny(scope, "malformed Codex TOML configuration");
             continue;
         }
@@ -434,7 +437,13 @@ pub(super) fn inspect_codex_assignment(
         || in_profile
         || codex_section_matches_root(section, raw_root, workspace_root);
 
-    let effective_leaf = strip_profile_prefix(full_key, profile_prefix.as_deref());
+    let effective_leaf = active_codex_leaf(
+        section,
+        full_key,
+        profile_prefix.as_deref(),
+        raw_root,
+        workspace_root,
+    );
 
     if (in_active_section || effective_leaf != full_key)
         && matches!(effective_leaf, "sandbox_mode" | "approval_policy")
@@ -442,9 +451,47 @@ pub(super) fn inspect_codex_assignment(
         collector.record_restriction(scope, format!("codex:{effective_leaf}:{value}"));
     }
 
-    // Explicit distrust checks.
+    // Fail closed on inline `profiles` tables (unsupported by lightweight pre-Task-12 scanner).
+    if (full_key == "profiles" || full_key.starts_with("profiles.")) && value.starts_with('{') {
+        collector.deny(
+            scope,
+            "inline Codex profiles table requires Task 12 parser validation",
+        );
+        return;
+    }
+
+    // Reject multiline strings or unicode escapes in projects / trust_level forms.
+    let touches_trust = full_key == "projects"
+        || full_key.starts_with("projects.")
+        || full_key == "trust_level"
+        || full_key.ends_with(".trust_level");
+    if touches_trust
+        && (value.contains("\"\"\"")
+            || value.contains("'''")
+            || value.contains("\\u")
+            || value.contains("\\U")
+            || full_key.contains("\\u")
+            || full_key.contains("\\U"))
+    {
+        collector.deny(
+            scope,
+            "unsupported escape or multiline string in Codex trust configuration",
+        );
+        return;
+    }
+
+    // Explicit distrust checks (including multiline inline `projects` fail-closed).
     if full_key == "projects" {
-        if inline_projects_distrusts_root(value, raw_root, workspace_root) {
+        if (value.starts_with('{') && !value.ends_with('}'))
+            || inline_projects_distrusts_root(value, raw_root, workspace_root)
+        {
+            collector.deny(
+                scope,
+                "workspace is marked untrusted in Codex configuration",
+            );
+        }
+    } else if full_key == "trust_level" {
+        if matches!(value, "\"untrusted\"" | "'untrusted'") && in_active_section {
             collector.deny(
                 scope,
                 "workspace is marked untrusted in Codex configuration",
@@ -467,7 +514,7 @@ pub(super) fn inspect_codex_assignment(
     } else if full_key.starts_with("projects.")
         && codex_section_matches_root(full_key, raw_root, workspace_root)
         && value.starts_with('{')
-        && value.contains("untrusted")
+        && (!value.ends_with('}') || value.contains("untrusted"))
     {
         collector.deny(
             scope,
@@ -475,13 +522,13 @@ pub(super) fn inspect_codex_assignment(
         );
     }
 
-    // Disabled hooks checks (including inline features table and profile overrides).
-    if effective_leaf == "hooks" || effective_leaf == "features.hooks" {
+    // Disabled hooks checks (including inline features table and active profile/project overrides).
+    if in_active_section && (effective_leaf == "hooks" || effective_leaf == "features.hooks") {
         if value == "false" {
             collector.deny(scope, "Codex hooks are disabled by configuration");
         }
     } else if effective_leaf == "features" && value.starts_with('{') {
-        if inline_table_disables_hooks(value) {
+        if in_active_section && inline_table_disables_hooks(value) {
             collector.deny(scope, "Codex hooks are disabled by configuration");
         }
         if !is_trusted_scope && inline_features_activates_code(value) {
@@ -493,9 +540,10 @@ pub(super) fn inspect_codex_assignment(
         }
     }
 
-    // Active untrusted code sources (including features.* and profiles.<p>.*).
+    // Active untrusted code sources (including features.* and any profiles.<p>.* in untrusted scopes).
+    let untrusted_leaf = strip_any_profile_prefix(full_key);
     if !is_trusted_scope
-        && is_codex_code_key(effective_leaf)
+        && (is_codex_code_key(effective_leaf) || is_codex_code_key(untrusted_leaf))
         && !matches!(value, "{}" | "[]" | "false")
     {
         collector.grant_code(
@@ -506,7 +554,13 @@ pub(super) fn inspect_codex_assignment(
     }
 }
 
-fn strip_profile_prefix<'a>(full_key: &'a str, profile_prefix: Option<&str>) -> &'a str {
+fn active_codex_leaf<'a>(
+    section: &str,
+    full_key: &'a str,
+    profile_prefix: Option<&str>,
+    raw_root: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> &'a str {
     if let Some(prefix) = profile_prefix
         && let Some(rest) = full_key
             .strip_prefix(prefix)
@@ -514,6 +568,17 @@ fn strip_profile_prefix<'a>(full_key: &'a str, profile_prefix: Option<&str>) -> 
     {
         return rest;
     }
+    if codex_section_matches_root(section, raw_root, workspace_root)
+        && let Some(rest) = full_key
+            .strip_prefix(section)
+            .and_then(|s| s.strip_prefix('.'))
+    {
+        return rest;
+    }
+    full_key
+}
+
+fn strip_any_profile_prefix(full_key: &str) -> &str {
     if let Some(rest) = full_key.strip_prefix("profiles.")
         && let Some((_, tail)) = rest.split_once('.')
     {
@@ -557,8 +622,12 @@ fn inline_table_disables_hooks(value: &str) -> bool {
         return true;
     };
     for part in split_top_level_commas(inner) {
-        let Some((k, v)) = split_toml_key_value(part.trim()) else {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
             continue;
+        }
+        let Some((k, v)) = split_toml_key_value(trimmed) else {
+            return true;
         };
         if normalize_toml_path(k.trim()) == "hooks" && v.trim() == "false" {
             return true;
@@ -606,7 +675,10 @@ fn inline_projects_distrusts_root(
         let Some((k, v)) = split_toml_key_value(trimmed) else {
             return true;
         };
-        let candidate = normalize_toml_path(k.trim());
+        let candidate_raw = normalize_toml_path(k.trim());
+        let candidate = candidate_raw
+            .strip_suffix(".trust_level")
+            .unwrap_or(&candidate_raw);
         let project_key = format!("projects.{candidate}");
         if codex_section_matches_root(&project_key, raw_root, workspace_root)
             && v.contains("untrusted")
@@ -727,7 +799,7 @@ fn delimiter_delta(text: &str) -> i32 {
     delta
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub(super) fn strip_toml_comment(line: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
