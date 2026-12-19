@@ -69,6 +69,8 @@ fn close_picker_lists_closeable_sessions_before_disabled_sessions() {
             receiver_controller,
         )
         .unwrap();
+    let (main_controller, _) = recording_controller(&app, true, "main");
+    app.brain.install_main(main_controller);
 
     app.execute_global_action(GlobalAction::CloseSession);
 
@@ -90,6 +92,8 @@ fn noncloseable_titles_are_struck_out_and_their_annotation_is_yellow() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let (main_controller, _) = recording_controller(&app, true, "main");
+    app.brain.install_main(main_controller);
     app.execute_global_action(GlobalAction::CloseSession);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal

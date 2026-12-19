@@ -26,13 +26,12 @@ impl CompletionSignalLaunchProbe {
         Box::new(self.clone())
     }
 
-    fn token(&self) -> String {
+    fn token_opt(&self) -> Option<String> {
         self.observation
             .lock()
             .expect("exhausted launch observation")
             .token
             .clone()
-            .expect("skill-session completion token")
     }
 
     fn shutdowns(&self) -> usize {
@@ -128,7 +127,7 @@ fn open_triage_tab_launches_the_selected_ephemeral_untracked_controller() {
             .expect("skill session controller");
         assert_eq!(controller.kind(), kind);
         assert!(app.brain.has_skill_session(SkillSessionKey::DailyTriage));
-        assert!(matches!(app.effective_brain_tab(), BrainTab::Session(_)));
+        assert!(matches!(app.effective_brain_tab(), Some(BrainTab::Session(_))));
         assert_eq!(app.shell.focus(), Panel::Brain);
         let spec = {
             let specs = recording.0.lock().expect("launch recording");
@@ -202,8 +201,9 @@ fn opencode_triage_completion_cleans_up_the_ephemeral_transport_and_signal_once(
     app.tick_skill_sessions();
 
     assert!(!app.brain.has_skill_session(SkillSessionKey::DailyTriage));
-    assert_eq!(app.effective_brain_tab(), BrainTab::Main);
-    assert_eq!(app.shell.focus(), Panel::Brain);
+    assert_eq!(app.effective_brain_tab(), None);
+    assert_eq!(app.shell.focus(), Panel::Tasks);
+    assert!(!app.brain.any_panel_visible());
     assert_eq!(recording.shutdowns(), 1);
     assert!(crate::skill_session::signal::read_signal(app.context.workspace(), &token).is_none());
 }
@@ -229,18 +229,17 @@ fn exhausted_skill_tab_ids_leave_the_current_tab_and_clean_up_the_rejected_launc
 
     app.open_triage_tab();
 
-    let token = launch.token();
     assert_eq!(app.brain.skill_session_tab_ids(), tabs_before);
     assert!(!app.brain.has_skill_session(SkillSessionKey::DailyTriage));
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(watched));
-    assert_eq!(launch.shutdowns(), 1);
-    assert!(crate::skill_session::signal::read_signal(app.context.workspace(), &token).is_none());
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(watched)));
+    assert_eq!(launch.shutdowns(), 0);
+    assert!(launch.token_opt().is_none(), "exhausted admission must not spawn");
     let Some(crate::tui::modal_state::FlashKind::Error(message)) = app.status.flash() else {
         panic!("tab allocation exhaustion must be reported as an error flash");
     };
-    assert_eq!(
-        message,
-        "Daily triage could not open: skill-session tab identity exhausted"
+    assert!(
+        message.contains("Daily triage could not start") && message.contains("TabIdExhausted"),
+        "unexpected error flash: {message}"
     );
 }
 

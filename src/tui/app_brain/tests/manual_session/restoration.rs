@@ -60,7 +60,7 @@ fn additional_restoration_async_startup_failure_preserves_its_saved_record() {
         );
         assert_eq!(app.brain.session_tab_ids(), tabs);
         assert_eq!(app.brain.tab_titles(), ["Brain", "Atlas"]);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
         assert_eq!(app.shell.focus(), Panel::Tasks);
         assert_eq!(failed.shutdowns(), 1);
         assert_eq!(
@@ -129,7 +129,7 @@ fn startup_restores_main_first_then_additional_position_order_for_every_frontend
             );
         }
         assert_eq!(restored.shell.focus(), Panel::Tasks);
-        assert_eq!(restored.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(restored.effective_brain_tab(), Some(BrainTab::Main));
 
         restored.restore_manual_sessions();
         assert_eq!(
@@ -172,7 +172,7 @@ fn an_additional_restore_failure_keeps_its_durable_record_and_current_focus() {
         assert_eq!(records[1].position, 1);
         assert_eq!(restored.brain.session_tab_ids().len(), 0);
         assert_eq!(restored.shell.focus(), Panel::Tasks);
-        assert_eq!(restored.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(restored.effective_brain_tab(), Some(BrainTab::Main));
         assert_eq!(
             restored
                 .services

@@ -4,39 +4,19 @@ use crate::tui::app_brain::launch::arrival::{ExitedPanel, SessionStartup};
 use crate::tui::model::SessionTabId;
 
 use super::{
-    ManualSessionObservation, ManualSessionTabIdExhausted, ManualTabMetadata, RemovedManualSession,
-    SessionPaletteEntry, SessionTabIdExhausted, SessionTabKind, SessionTabs,
+    ManualSessionObservation, ManualTabMetadata, RemovedManualSession, SessionTabKind, SessionTabs,
 };
 
 impl SessionTabs {
-    pub(in crate::tui::state::brain) fn user_session_rows(&self) -> Vec<SessionPaletteEntry> {
-        self.tabs
-            .iter()
-            .filter(|tab| {
-                matches!(
-                    tab.metadata,
-                    SessionTabKind::Manual(_) | SessionTabKind::Skill(_)
-                )
-            })
-            .map(|tab| SessionPaletteEntry::new(tab.id, &tab.title))
-            .collect()
-    }
-
-    pub(in crate::tui::state::brain) fn manual_session_rows(&self) -> Vec<SessionPaletteEntry> {
-        self.tabs
-            .iter()
-            .filter(|tab| matches!(tab.metadata, SessionTabKind::Manual(_)))
-            .map(|tab| SessionPaletteEntry::new(tab.id, &tab.title))
-            .collect()
-    }
-
-    pub(in crate::tui::state::brain) fn add_manual_session(
+    pub(in crate::tui::state::brain) fn attach_manual_session(
         &mut self,
+        id: SessionTabId,
         record: ManualSessionRecord,
         controller: AgentController,
         resumed_session_id: Option<String>,
-    ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
-        self.add(
+    ) {
+        self.attach_with_id(
+            id,
             record.name.as_str().to_owned(),
             SessionTabKind::Manual(ManualTabMetadata {
                 id: record.id,
@@ -44,8 +24,7 @@ impl SessionTabs {
                 startup: SessionStartup::default(),
             }),
             controller,
-        )
-        .map_err(|SessionTabIdExhausted| ManualSessionTabIdExhausted)
+        );
     }
 
     pub(in crate::tui::state::brain) fn remove_manual_session(

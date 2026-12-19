@@ -13,11 +13,13 @@ use tui_term::widget::PseudoTerminal;
 
 use crate::agent::AgentController;
 use crate::tui::model::{BrainTab, SessionCloseKind};
+use crate::tui::state::AdmissionPhase;
 
 pub(crate) struct BrainPanelContext<'a> {
     pub(super) focused: bool,
     pub(super) tab_titles: Vec<String>,
     pub(super) active_tab: BrainTab,
+    pub(super) active_phase: AdmissionPhase,
     pub(super) active_close_kind: Option<SessionCloseKind>,
     pub(super) active_index: usize,
     pub(super) workspace_name: String,
@@ -37,6 +39,8 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
         .controller
         .as_ref()
         .is_some_and(|controller| controller.is_alive().unwrap_or(false));
+    let starting = context.active_phase == AdmissionPhase::Starting && context.controller.is_none();
+    let closing = context.active_phase == AdmissionPhase::Closing;
 
     let border_color = if focused {
         Color::Rgb(125, 207, 255) // cyan accent — matches the rest of the palette
@@ -48,7 +52,7 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
         &context.workspace_name,
         context.session_title.as_deref(),
         agent,
-        alive,
+        alive || starting,
     );
     let title = Line::from(vec![
         Span::raw(" "),
@@ -120,13 +124,25 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
 
             // Place the real terminal cursor over the inner cursor when the
             // brain panel is focused; otherwise leave it on the tasks side.
-            if focused && alive && !screen.hide_cursor() {
+            if focused && alive && !closing && !screen.hide_cursor() {
                 let (row, col) = screen.cursor_position();
                 let cx = term_area.x.saturating_add(col);
                 let cy = term_area.y.saturating_add(row);
                 f.set_cursor_position((cx, cy));
             }
         }
+    } else if starting && term_area.height > 0 && term_area.width > 0 {
+        let label = context.session_title.as_deref().map_or_else(
+            || format!(" Starting… ({agent})"),
+            |title| format!(" Starting… ({agent} · {title})"),
+        );
+        f.render_widget(
+            Paragraph::new(vec![Line::from(Span::styled(
+                label,
+                Style::default().fg(Color::Rgb(122, 134, 173)),
+            ))]),
+            term_area,
+        );
     }
 
     // Footer: a startup alert (resume failed → fresh chat) takes the row in
@@ -142,6 +158,8 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
                 .fg(Color::Rgb(255, 199, 119))
                 .add_modifier(Modifier::BOLD),
         )),
+        None if closing => Line::from(Span::styled(" Closing…", dim)),
+        None if starting => Line::from(Span::styled(" Starting…", dim)),
         None if alive => footer_hint(active_tab, has_tabs, context.active_close_kind, key, dim),
         None => Line::from(Span::styled(
             format!(" {agent} unavailable"),

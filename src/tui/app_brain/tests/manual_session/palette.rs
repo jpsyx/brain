@@ -152,7 +152,7 @@ fn both_palette_start_rows_launch_a_workspace_named_session_without_a_modal() {
         app.start_manual_session(name("Atlas"));
         open_palette(&mut app, view);
         choose(&mut app, "Message brain");
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
         assert!(app.overlay.is_none());
         open_palette(&mut app, view);
         app.brain
@@ -184,12 +184,12 @@ fn stable_palette_show_actions_survive_a_neighbor_closing() {
     );
     app.close_user_session(atlas);
     app.execute_global_action(GlobalAction::ShowSessionTab(skill));
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(skill));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(skill)));
     assert_eq!(app.active_brain_tab_title(), Some("Daily triage"));
     app.execute_global_action(GlobalAction::CloseSession);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(recording.events(), [ControllerEvent::Shutdown]);
-    assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+    assert_eq!(app.effective_brain_tab(), None);
     app.close_user_session(atlas);
     assert_eq!(app.brain.user_session_rows().len(), 0);
 }

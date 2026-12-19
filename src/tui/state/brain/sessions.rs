@@ -128,9 +128,6 @@ pub(crate) struct ReceiverRunPoll {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct SessionTabIdExhausted;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SkillSessionTabIdExhausted;
 
 impl std::fmt::Display for SkillSessionTabIdExhausted {
@@ -148,8 +145,7 @@ pub(crate) enum ReceiverRunTabError {
 }
 
 pub(crate) struct ReceiverRunReservation {
-    id: SessionTabId,
-    next_id: u32,
+    pub(super) id: SessionTabId,
 }
 
 impl std::fmt::Display for ReceiverRunTabError {
@@ -166,63 +162,26 @@ impl std::error::Error for ReceiverRunTabError {}
 #[derive(Default)]
 pub(super) struct SessionTabs {
     tabs: Vec<SessionTab>,
-    next_id: u32,
 }
 
 impl SessionTabs {
-    #[must_use]
-    pub(super) const fn can_allocate(&self) -> bool {
-        self.next_id.checked_add(1).is_some()
-    }
-
-    pub(super) fn ids(&self) -> Vec<SessionTabId> {
-        self.tabs.iter().map(|tab| tab.id).collect()
-    }
-
-    pub(super) fn rename_session_rows(&self) -> Vec<SessionRenameEntry> {
-        self.tabs
-            .iter()
-            .map(|tab| SessionRenameEntry {
-                id: Some(tab.id),
-                title: tab.title.clone(),
-                renameable: matches!(tab.metadata, SessionTabKind::Manual(_)),
-            })
-            .collect()
-    }
-
-    pub(super) fn close_session_rows(&self) -> Vec<SessionCloseEntry> {
-        self.tabs
-            .iter()
-            .map(|tab| SessionCloseEntry {
-                id: Some(tab.id),
-                title: tab.title.clone(),
-                closeable: matches!(
-                    tab.metadata,
-                    SessionTabKind::Manual(_) | SessionTabKind::Skill(_)
-                ),
-            })
-            .collect()
-    }
-
-    fn add(
+    fn attach_with_id(
         &mut self,
+        id: SessionTabId,
         title: String,
         metadata: SessionTabKind,
-        mut controller: AgentController,
-    ) -> Result<SessionTabId, SessionTabIdExhausted> {
-        let Some(next_id) = self.next_id.checked_add(1) else {
-            let _ = controller.shutdown();
-            return Err(SessionTabIdExhausted);
-        };
-        let id = SessionTabId(self.next_id);
+        controller: AgentController,
+    ) {
+        debug_assert!(
+            !self.tabs.iter().any(|tab| tab.id == id),
+            "controller attached twice for the same SessionTabId"
+        );
         self.tabs.push(SessionTab {
             id,
             title,
             metadata,
             controller,
         });
-        self.next_id = next_id;
-        Ok(id)
     }
 
     pub(super) fn controller(&self, id: SessionTabId) -> Option<&AgentController> {
@@ -239,31 +198,10 @@ impl SessionTabs {
             .map(|tab| &mut tab.controller)
     }
 
-    pub(super) fn title(&self, id: SessionTabId) -> Option<&str> {
-        self.tabs
-            .iter()
-            .find(|tab| tab.id == id)
-            .map(|tab| tab.title.as_str())
-    }
-
-    pub(super) fn titles(&self) -> impl Iterator<Item = &str> {
-        self.tabs.iter().map(|tab| tab.title.as_str())
-    }
-
     pub(super) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
         self.tabs
             .iter_mut()
             .filter_map(|tab| tab.controller.shutdown().err())
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(super) const fn set_next_id(&mut self, next_id: u32) {
-        self.next_id = next_id;
-    }
-
-    #[cfg(test)]
-    pub(super) const fn next_id(&self) -> u32 {
-        self.next_id
     }
 }

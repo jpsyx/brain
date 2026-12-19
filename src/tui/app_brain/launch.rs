@@ -59,7 +59,7 @@ impl App {
                 }
             },
         );
-        if started && active_tab == BrainTab::Main {
+        if started && active_tab == Some(BrainTab::Main) {
             self.mark_brain_turn_started();
         }
     }

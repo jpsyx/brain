@@ -1,7 +1,5 @@
 //! Pure tab projection over owned admissions (Main first only when admitted;
 //! non-Main tabs ordered strictly by admission generation).
-// Wired into live shell projection in Task 10.
-#![allow(dead_code)]
 
 use crate::tui::model::SessionHandle;
 
@@ -56,16 +54,4 @@ pub(crate) fn project_handles(registry: &AdmissionRegistry) -> Vec<SessionHandle
         .into_iter()
         .map(|tab| tab.handle)
         .collect()
-}
-
-/// Optional 0-based index of `handle` in `projected`.
-#[must_use]
-pub(crate) fn tab_index(projected: &[SessionHandle], handle: SessionHandle) -> Option<usize> {
-    projected.iter().position(|item| *item == handle)
-}
-
-/// Optional handle at 0-based `slot` in `projected`.
-#[must_use]
-pub(crate) fn tab_for_slot(projected: &[SessionHandle], slot: usize) -> Option<SessionHandle> {
-    projected.get(slot).copied()
 }

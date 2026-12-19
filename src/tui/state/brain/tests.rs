@@ -203,10 +203,10 @@ fn skill_and_receiver_tabs_share_monotonic_ids_and_one_stable_strip_order() {
         )
         .expect("second skill tab");
 
-    assert_eq!(receiver, SessionTabId(1));
-    assert_eq!(second_skill, SessionTabId(2));
+    assert_eq!(receiver, SessionTabId(2));
+    assert_eq!(second_skill, SessionTabId(3));
     assert_eq!(brain.session_tab_ids(), [receiver, second_skill]);
-    assert_eq!(brain.tab_titles(), ["Brain", "Receiver · SMS", "Inbox"]);
+    assert_eq!(brain.tab_titles(), ["Receiver · SMS", "Inbox"]);
     assert_eq!(brain.skill_session_tab_ids(), [second_skill]);
     let observations = brain.receiver_run_observations();
     assert_eq!(observations.len(), 1);

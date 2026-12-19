@@ -1,6 +1,4 @@
 //! Ordered, generation-pinned session admissions separated from controller storage.
-// Wired into live pending launch and shell projection in Tasks 7 and 10.
-#![allow(dead_code)]
 
 use crate::manual_session::ManualSessionId;
 use crate::skill_session::SkillSessionKey;
@@ -73,6 +71,7 @@ impl AdmissionRegistry {
         &self.entries
     }
 
+    #[allow(dead_code)] // Consumed by Tasks 12/14/17 close & cleanup transitions.
     #[must_use]
     pub(crate) fn detached_cleanup(&self) -> &[SessionHandle] {
         &self.detached_cleanup
@@ -97,6 +96,33 @@ impl AdmissionRegistry {
     #[must_use]
     pub(crate) const fn next_tab_id(&self) -> u32 {
         self.next_tab_id
+    }
+
+    #[must_use]
+    pub(crate) const fn can_allocate_tab_id(&self) -> bool {
+        self.next_tab_id.checked_add(1).is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn find_by_tab(&self, tab: BrainTab) -> Option<&AdmissionRecord> {
+        self.entries.iter().find(|entry| entry.handle.tab == tab)
+    }
+
+    #[must_use]
+    pub(crate) fn find_by_kind(&self, kind: &AdmissionKind) -> Option<&AdmissionRecord> {
+        self.entries.iter().find(|entry| entry.kind == *kind)
+    }
+
+    #[must_use]
+    pub(crate) fn handle_for_tab(&self, tab: BrainTab) -> Option<SessionHandle> {
+        self.find_by_tab(tab).map(|entry| entry.handle)
+    }
+
+    #[must_use]
+    pub(crate) fn has_receiver(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry.kind, AdmissionKind::Receiver(_)))
     }
 
     #[cfg(test)]
@@ -181,6 +207,7 @@ impl AdmissionRegistry {
         Ok(())
     }
 
+    #[allow(dead_code)] // Consumed by Tasks 12/14/17 close transitions.
     pub(crate) fn mark_closing(&mut self, handle: SessionHandle) -> Result<(), AdmissionError> {
         let entry = self
             .entries
@@ -219,6 +246,7 @@ impl AdmissionRegistry {
     }
 
     /// Complete background cleanup for a detached handle.
+    #[allow(dead_code)] // Consumed by Tasks 12/14/17 detached cleanup completion.
     pub(crate) fn finish_detached_cleanup(&mut self, handle: SessionHandle) -> bool {
         if let Some(pos) = self.detached_cleanup.iter().position(|item| *item == handle) {
             self.detached_cleanup.remove(pos);

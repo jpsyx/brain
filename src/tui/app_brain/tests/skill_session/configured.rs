@@ -24,10 +24,7 @@ fn a_configured_skill_session_launches_its_own_prompt_under_its_own_title() {
         app.run_skill_session(SkillSessionKey::Custom(0));
 
         assert!(app.brain.has_skill_session(SkillSessionKey::Custom(0)));
-        assert_eq!(
-            app.brain.tab_titles(),
-            vec!["Brain".to_owned(), "Email triage".to_owned()]
-        );
+        assert_eq!(app.brain.tab_titles(), vec!["Email triage".to_owned()]);
         let specs = recording.launch_specs();
         assert_eq!(specs.len(), 1);
         assert_shared_launch_instructions(&specs[0], kind, "interactive");
@@ -72,11 +69,7 @@ fn two_skill_sessions_run_as_separate_tabs_and_complete_independently() {
     // Both run at once, each with its own tab in open order.
     assert_eq!(
         app.brain.tab_titles(),
-        vec![
-            "Brain".to_owned(),
-            "Daily triage".to_owned(),
-            "Email triage".to_owned()
-        ]
+        vec!["Daily triage".to_owned(), "Email triage".to_owned()]
     );
     let runnable = app.runnable_skill_session_rows();
     assert!(
@@ -186,6 +179,8 @@ fn closing_one_session_leaves_another_tab_selected_rather_than_jumping_to_main()
         {"title": "Email triage", "prompt": "/email-triage"},
     ]));
 
+    let (main, _) = recording_controller(&app, true, "main");
+    app.brain.install_main(main);
     let triage_recording = TransportRecording::default();
     inject_skill_session_transport(&mut app, triage_recording.transport());
     app.open_triage_tab();
@@ -252,15 +247,15 @@ fn an_unoccupied_tab_slot_selects_nothing_so_its_keystroke_stays_ordinary_input(
     inject_skill_session_transport(&mut app, recording.transport());
     app.open_triage_tab();
 
-    assert!(app.select_brain_tab_slot(1), "the open session tab selects");
-    assert!(!app.select_brain_tab_slot(2), "no third tab is open");
+    assert!(app.select_brain_tab_slot(0), "the open session tab selects");
+    assert!(!app.select_brain_tab_slot(1), "no second tab is open");
     assert!(!app.select_brain_tab_slot(8));
     // The selection did not move off the tab that is open.
-    assert_eq!(app.active_brain_tab_index(), 1);
+    assert_eq!(app.active_brain_tab_index(), Some(0));
 }
 
 #[test]
-fn option_one_selects_permanent_main_even_without_its_controller() {
+fn option_one_does_not_select_unadmitted_main_when_no_sessions_exist() {
     let cli = Cli::parse_from(["tasks"]);
     let temporary = tempfile::tempdir().expect("temporary directory");
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
@@ -274,9 +269,12 @@ fn option_one_selects_permanent_main_even_without_its_controller() {
 
     assert_eq!(option_one.index, 0);
     assert!(!option_one.from_chord);
-    assert!(consumed, "Main always owns the first tab slot");
-    assert_eq!(app.effective_brain_tab(), BrainTab::Main);
-    assert_eq!(app.shell.focus(), Panel::Brain);
+    assert!(
+        !consumed,
+        "Option+1 must fall through when no sessions are admitted"
+    );
+    assert_eq!(app.effective_brain_tab(), None);
+    assert_eq!(app.shell.focus(), Panel::Tasks);
 }
 
 #[test]

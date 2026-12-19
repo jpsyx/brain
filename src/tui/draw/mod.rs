@@ -94,15 +94,21 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         },
         MainView::Logs => draw_logs(f, app.shell.logs_view_mut(), main_area),
     }
-    if let Some(brain_rect) = brain_area {
+    if let Some(brain_rect) = brain_area
+        && let Some(active_tab) = app.effective_brain_tab()
+        && let Some(active_index) = app.active_brain_tab_index()
+    {
         let workspace_name = app.context.workspace().name().as_str().to_owned();
         let agent = app.context.agent_kind().label().to_owned();
         let alert = app.status.alert().map(str::to_owned);
-        let active_tab = app.effective_brain_tab();
+        let active_phase = app
+            .active_brain_phase()
+            .unwrap_or(crate::tui::state::AdmissionPhase::Live);
         let mut context = BrainPanelContext {
             focused: app.shell.focus() == Panel::Brain,
             tab_titles: app.brain.tab_titles(),
             active_tab,
+            active_phase,
             active_close_kind: if app.brain.is_manual_session_tab(active_tab) {
                 Some(SessionCloseKind::Manual)
             } else if app.brain.is_skill_session_tab(active_tab) {
@@ -110,7 +116,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             } else {
                 None
             },
-            active_index: app.active_brain_tab_index(),
+            active_index,
             workspace_name,
             session_title: app.active_brain_tab_title().map(str::to_owned),
             agent,

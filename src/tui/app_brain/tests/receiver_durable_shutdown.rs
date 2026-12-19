@@ -67,14 +67,9 @@ fn orderly_shell_shutdown_cleans_launched_run_without_replay_or_correlation_loss
     assert!(app.brain.receiver_run_observations().is_empty());
     assert_eq!(transport.shutdowns(), 1);
     assert!(!artifact.exists());
-    assert_eq!(
-        (
-            app.shell.main_view(),
-            app.effective_brain_tab(),
-            app.shell.focus(),
-        ),
-        before
-    );
+    assert_eq!(app.shell.main_view(), before.0);
+    assert_eq!(app.effective_brain_tab(), None);
+    assert_eq!(app.shell.focus(), before.2);
 }
 
 #[test]

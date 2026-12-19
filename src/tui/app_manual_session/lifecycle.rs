@@ -56,17 +56,15 @@ impl App {
                 .set_error(format!("session could not close: {error}"));
             return;
         }
-        let was_active = self.effective_brain_tab() == BrainTab::Session(id);
+        let old_handles = self.brain.projected_handles();
         let removed = self.brain.remove_manual_session(id);
         debug_assert!(removed.is_some_and(|removed| removed.id == manual_id));
-        if was_active {
-            self.select_brain_tab(BrainTab::Main);
-        }
+        self.reconcile_brain_after_change(&old_handles);
         self.reload_after_brain();
     }
 
     pub(crate) fn close_active_user_session(&mut self) {
-        let BrainTab::Session(id) = self.effective_brain_tab() else {
+        let Some(BrainTab::Session(id)) = self.effective_brain_tab() else {
             return;
         };
         self.close_user_session(id);

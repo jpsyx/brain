@@ -3,8 +3,8 @@ use crate::skill_session::SkillSessionKey;
 use crate::tui::model::SessionTabId;
 
 use super::{
-    RemovedSkillSession, SessionTabIdExhausted, SessionTabKind, SessionTabs, SkillSessionMetadata,
-    SkillSessionObservation, SkillSessionTabIdExhausted,
+    RemovedSkillSession, SessionTabKind, SessionTabs, SkillSessionMetadata,
+    SkillSessionObservation,
 };
 
 impl SessionTabs {
@@ -61,12 +61,6 @@ impl SessionTabs {
             .map(|tab| tab.id)
     }
 
-    pub(in crate::tui::state::brain) fn is_skill_session(&self, id: SessionTabId) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| tab.id == id && matches!(&tab.metadata, SessionTabKind::Skill(_)))
-    }
-
     #[cfg(test)]
     pub(in crate::tui::state::brain) fn skill_session_token(
         &self,
@@ -80,19 +74,20 @@ impl SessionTabs {
         })
     }
 
-    pub(in crate::tui::state::brain) fn add_skill_session(
+    pub(in crate::tui::state::brain) fn attach_skill_session(
         &mut self,
+        id: SessionTabId,
         key: SkillSessionKey,
         title: String,
         token: String,
         controller: AgentController,
-    ) -> Result<SessionTabId, SkillSessionTabIdExhausted> {
-        self.add(
+    ) {
+        self.attach_with_id(
+            id,
             title,
             SessionTabKind::Skill(SkillSessionMetadata { key, token }),
             controller,
-        )
-        .map_err(|SessionTabIdExhausted| SkillSessionTabIdExhausted)
+        );
     }
 
     pub(in crate::tui::state::brain) fn remove_skill_session(

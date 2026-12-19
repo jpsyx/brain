@@ -109,7 +109,11 @@ pub(crate) fn update_application_exit(app: &mut App, event: &Event) -> Option<Tu
 
     // The palette's "Quit brain" and "Restart brain" rows leave through the
     // same task-settlement gate as `Ctrl+Q`.
+    let had_overlay = app.overlay.is_some();
     let requested_quit = dispatch_key(app, &k);
+    if !had_overlay && app.overlay.is_some() {
+        app.shell.bump_navigation_revision();
+    }
     let palette_quit = app.shell.take_quit_request();
     let palette_restart = app.shell.take_restart_request();
     let disposition = if palette_restart {
@@ -241,8 +245,12 @@ fn dispatch_key(app: &mut App, k: &KeyEvent) -> bool {
         // session gets a plain forwarder; the main session keeps the
         // receiver/turn-aware handler.
         Panel::Brain => match app.effective_brain_tab() {
-            BrainTab::Session(_) => handle_session_tab_key(app, k, ctrl),
-            BrainTab::Main => handle_brain_key(app, k, ctrl),
+            Some(BrainTab::Session(_)) => handle_session_tab_key(app, k, ctrl),
+            Some(BrainTab::Main) => handle_brain_key(app, k, ctrl),
+            None => {
+                app.shell.focus_tasks();
+                false
+            }
         },
         // The main panel routes to whichever main view is showing. The
         // tasks view has its own normal/search modes; the brain-directory

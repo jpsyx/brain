@@ -163,13 +163,28 @@ impl App {
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
         let budget = crate::agent::Budget::default_now();
         let pending_target = crate::tui::state::PendingLaunchTarget::Skill(spec.key);
-        let launch_generation = self.brain.next_pending_generation();
+        if let Err(error) = self.brain.preflight_pending_launch(&pending_target) {
+            self.handle_failed_skill_launch(spec, &token, error);
+            return;
+        }
+        let (_handle, launch_generation) = match self.admit_skill_launch(spec.key, &spec.title) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                self.handle_failed_skill_launch(
+                    spec,
+                    &token,
+                    crate::agent::AgentError::Frontend(error.to_string()),
+                );
+                return;
+            }
+        };
         let request = request.with_launch_generation(launch_generation);
         let token_for_err = token.clone();
         let spec_owned = spec.clone();
-        if let Err(error) = self
-            .brain
-            .schedule_pending_launch(pending_target, move |cancel| {
+        if let Err(error) = self.brain.schedule_admitted_pending_launch(
+            pending_target.clone(),
+            launch_generation,
+            move |cancel| {
                 let controlled_request = request.with_preparation_controls(budget, cancel);
                 match controller.prepare_launch(&controlled_request) {
                     Ok(prepared) => Ok(crate::tui::state::PendingLaunchOutcome::Skill(Box::new(
@@ -186,8 +201,9 @@ impl App {
                         error,
                     }),
                 }
-            })
-        {
+            },
+        ) {
+            self.rollback_failed_launch_admission(&pending_target);
             self.handle_failed_skill_launch(spec, &token_for_err, error);
             #[cfg(test)]
             return;
@@ -210,28 +226,25 @@ impl App {
         } = settled;
         match controller.spawn_prepared(prepared) {
             Ok(()) => {
-                let id = match self.brain.add_skill_session(
+                if let Err(error) = self.attach_skill_controller(
                     spec.key,
                     spec.title.clone(),
                     token.clone(),
                     controller,
                 ) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        crate::logging::log(format!(
-                            "skill session tab allocation failed: {error}"
-                        ));
-                        crate::skill_session::signal::clear(self.context.workspace(), &token);
-                        self.status.set_flash(FlashKind::Error(format!(
-                            "{} could not open: {error}",
-                            spec.title
-                        )));
-                        return;
-                    }
-                };
-                let open = self.brain.session_tab_ids();
-                self.shell
-                    .select_brain_tab(BrainTab::Session(id), &open, true);
+                    crate::logging::log(format!(
+                        "skill session tab allocation failed: {error}"
+                    ));
+                    self.rollback_failed_launch_admission(
+                        &crate::tui::state::PendingLaunchTarget::Skill(spec.key),
+                    );
+                    crate::skill_session::signal::clear(self.context.workspace(), &token);
+                    self.status.set_flash(FlashKind::Error(format!(
+                        "{} could not open: {error}",
+                        spec.title
+                    )));
+                    return;
+                }
                 self.status.clear_alert();
                 crate::logging::log(format!(
                     "skill session opened title={} agent={}",
@@ -253,6 +266,9 @@ impl App {
                         },
                     );
                 }
+                self.rollback_failed_launch_admission(
+                    &crate::tui::state::PendingLaunchTarget::Skill(spec.key),
+                );
                 self.handle_failed_skill_launch(&spec, &token, error);
             }
         }
@@ -298,18 +314,14 @@ impl App {
     /// active tab falls back to permanent Main, while a background session finishing leaves the current
     /// tab and focus exactly where they were.
     pub(crate) fn close_skill_session(&mut self, id: SessionTabId) {
-        let was_showing = self.effective_brain_tab() == BrainTab::Session(id);
+        let old_handles = self.brain.projected_handles();
         let Some(removed) = self.brain.remove_skill_session(id) else {
             return;
         };
         forget_unmet_require(&removed.token);
         crate::logging::log("skill session tab closed");
         crate::skill_session::signal::clear(self.context.workspace(), &removed.token);
-        if was_showing {
-            let open = self.brain.session_tab_ids();
-            self.shell
-                .select_brain_tab(BrainTab::Main, &open, self.brain.any_panel_visible());
-        }
+        self.reconcile_brain_after_change(&old_handles);
         self.reload_after_brain();
     }
 
@@ -326,9 +338,8 @@ impl App {
             .brain
             .add_skill_session(key, title.to_owned(), token.to_owned(), controller)
             .expect("test skill-session tab identity");
-        let open = self.brain.session_tab_ids();
-        self.shell
-            .select_brain_tab(BrainTab::Session(id), &open, true);
+        let handles = self.brain.projected_handles();
+        self.shell.select_brain_tab(BrainTab::Session(id), &handles);
         id
     }
 

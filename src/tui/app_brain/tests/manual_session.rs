@@ -33,7 +33,7 @@ fn name(value: &str) -> ManualSessionName {
 }
 
 fn active_additional(app: &App) -> SessionTabId {
-    let BrainTab::Session(id) = app.effective_brain_tab() else {
+    let Some(BrainTab::Session(id)) = app.effective_brain_tab() else {
         panic!("expected an additional tab")
     };
     id
@@ -59,7 +59,7 @@ fn a_named_manual_session_launches_fresh_in_a_selected_additional_tab_for_every_
 
         assert_eq!(app.active_brain_tab_title(), Some("Atlas"));
         assert_eq!(recording.launch_specs().len(), 1);
-        assert!(app.brain.is_manual_session_tab(app.effective_brain_tab()));
+        assert!(app.effective_brain_tab().is_some_and(|tab| app.brain.is_manual_session_tab(tab)));
         assert_eq!(app.shell.focus(), Panel::Brain);
         let records = app
             .services
@@ -93,7 +93,9 @@ fn main_has_no_close_path_and_stays_visible_without_a_controller() {
         let temporary = tempfile::tempdir().unwrap();
         let cli = Cli::parse_from(["tasks"]);
         let mut app = test_app(&temporary, &cli, kind);
-        assert!(app.brain.any_panel_visible());
+        assert!(!app.brain.any_panel_visible());
+        assert!(app.active_brain_controller().is_none());
+        assert!(app.active_brain_tab_title().is_none());
         let recording = TransportRecording::default();
         app.brain.replace_brain_transport(recording.transport());
         assert!(app.open_or_focus_brain(None));
@@ -107,7 +109,7 @@ fn main_has_no_close_path_and_stays_visible_without_a_controller() {
 
         assert!(app.brain.main_controller().unwrap().is_alive().unwrap());
         assert_eq!(recording.shutdowns(), 0);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
         assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))
@@ -136,7 +138,7 @@ fn closing_a_manual_neighbor_preserves_the_other_stable_tab_and_mapping() {
 
         app.close_manual_session(atlas_id);
 
-        assert_eq!(app.effective_brain_tab(), BrainTab::Session(beacon_id));
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(beacon_id)));
         assert_eq!(app.shell.focus(), Panel::Tasks);
         assert_eq!(app.active_brain_tab_title(), Some("Beacon"));
         assert_eq!(atlas.shutdowns(), 1);
@@ -152,7 +154,7 @@ fn closing_a_manual_neighbor_preserves_the_other_stable_tab_and_mapping() {
         ctrl_x(&mut app);
 
         assert_eq!(beacon.shutdowns(), 1);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), None);
         assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))
@@ -160,7 +162,7 @@ fn closing_a_manual_neighbor_preserves_the_other_stable_tab_and_mapping() {
                 .len(),
             0
         );
-        assert!(app.brain.any_panel_visible());
+        assert!(!app.brain.any_panel_visible());
     }
 }
 
@@ -178,13 +180,13 @@ fn ctrl_x_closes_skill_metadata_but_manual_close_rejects_it() {
     );
 
     app.close_manual_session(id);
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(id));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(id)));
     assert_eq!(recording.events().len(), 0);
     ctrl_x(&mut app);
 
     assert_eq!(recording.events(), [ControllerEvent::Shutdown]);
-    assert_eq!(app.effective_brain_tab(), BrainTab::Main);
-    assert!(app.brain.any_panel_visible());
+    assert_eq!(app.effective_brain_tab(), None);
+    assert!(!app.brain.any_panel_visible());
 }
 
 #[test]
@@ -218,7 +220,7 @@ fn fresh_additional_spawn_failure_rolls_back_both_rows_without_moving_focus() {
             .unwrap();
         assert_eq!(rows, 1);
         assert_eq!(app.shell.focus(), Panel::Tasks);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
         assert_eq!(main.shutdowns(), 0);
     }
 }
@@ -235,16 +237,12 @@ fn additional_tab_allocation_failure_releases_the_exact_lock_and_retains_the_map
 
         app.start_manual_session(name("Atlas"));
 
-        assert_eq!(recording.shutdowns(), 1);
+        // Admission fails before spawning a child or mutating durable state.
+        assert_eq!(recording.shutdowns(), 0);
         let scope = interactive_scope(&app);
         let records = app.services.manual_sessions(&scope).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(
-            app.services
-                .locked_session_for_instance(records[0].id.as_str(), &scope),
-            None
-        );
+        assert!(records.is_empty());
         assert_eq!(app.shell.focus(), Panel::Tasks);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), None);
     }
 }

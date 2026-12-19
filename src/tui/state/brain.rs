@@ -4,7 +4,7 @@ use crate::agent::AgentTransport;
 use crate::agent::{AgentController, AgentError};
 use crate::manual_session::{ManualSessionId, ManualSessionRecord};
 use crate::skill_session::SkillSessionKey;
-use crate::tui::model::{BrainTab, SessionTabId};
+use crate::tui::model::{BrainTab, Panel, SessionHandle, SessionTabId};
 
 pub(crate) mod admission;
 #[cfg(test)]
@@ -13,7 +13,16 @@ mod pending;
 mod pending_skills;
 pub(crate) mod projection;
 mod receiver;
+#[cfg(test)]
+mod selection_tests;
 mod sessions;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredFocus {
+    pub(crate) prev_selection: Option<SessionHandle>,
+    pub(crate) prev_focus: Panel,
+    pub(crate) nav_revision: u64,
+}
 
 pub(crate) use pending::{
     DeferredManualCleanup, ManualCleanupKind, PendingLaunchOutcome, PendingLaunchTarget,
@@ -40,6 +49,7 @@ pub(crate) struct BrainPanelState {
     brain_turn_active: bool,
     admissions: admission::AdmissionRegistry,
     session_tabs: SessionTabs,
+    deferred_focus: std::collections::BTreeMap<pending::PendingLaunchTarget, DeferredFocus>,
     configured_skill_sessions: Option<serde_json::Value>,
     pending_skills: Vec<crate::skill_session::SkillSessionSpec>,
     pending_launches: pending::PendingLaunchTable,
@@ -77,6 +87,7 @@ impl BrainPanelState {
             brain_turn_active: false,
             admissions: admission::AdmissionRegistry::new(),
             session_tabs: SessionTabs::default(),
+            deferred_focus: std::collections::BTreeMap::new(),
             configured_skill_sessions: init.configured_skill_sessions,
             pending_skills: Vec::new(),
             pending_launches: pending::PendingLaunchTable::default(),
@@ -110,23 +121,32 @@ impl BrainPanelState {
         self.main.as_mut()
     }
 
-    #[allow(dead_code)] // Wired into live projection in Tasks 7 and 10.
     #[must_use]
     pub(crate) const fn admissions(&self) -> &admission::AdmissionRegistry {
         &self.admissions
     }
 
-    #[allow(dead_code)] // Wired into live projection in Tasks 7 and 10.
     #[must_use]
     pub(crate) const fn admissions_mut(&mut self) -> &mut admission::AdmissionRegistry {
         &mut self.admissions
     }
 
-    #[must_use]
-    pub(crate) const fn next_pending_generation(&self) -> u64 {
-        self.pending_launches.next_generation()
+    pub(crate) fn record_deferred_focus(
+        &mut self,
+        target: pending::PendingLaunchTarget,
+        deferred: DeferredFocus,
+    ) {
+        self.deferred_focus.insert(target, deferred);
     }
 
+    pub(crate) fn take_deferred_focus(
+        &mut self,
+        target: &pending::PendingLaunchTarget,
+    ) -> Option<DeferredFocus> {
+        self.deferred_focus.remove(target)
+    }
+
+    #[cfg(test)]
     pub(crate) fn schedule_pending_launch(
         &mut self,
         target: pending::PendingLaunchTarget,
@@ -134,7 +154,39 @@ impl BrainPanelState {
         + Send
         + 'static,
     ) -> Result<u64, AgentError> {
-        self.pending_launches.schedule(target, task)
+        if let Some(existing) = self.pending_launches.preflight_schedule(&target)? {
+            return Ok(existing);
+        }
+        let generation = self
+            .admissions
+            .allocate_generation()
+            .map_err(|_| AgentError::Frontend("launch generation exhausted".to_owned()))?;
+        self.pending_launches
+            .schedule_with_generation(target, generation, task);
+        Ok(generation)
+    }
+
+    pub(crate) fn schedule_admitted_pending_launch(
+        &mut self,
+        target: pending::PendingLaunchTarget,
+        generation: u64,
+        task: impl FnOnce(crate::agent::CancelToken) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
+        + Send
+        + 'static,
+    ) -> Result<u64, AgentError> {
+        if let Some(existing) = self.pending_launches.preflight_schedule(&target)? {
+            return Ok(existing);
+        }
+        self.pending_launches
+            .schedule_with_generation(target, generation, task);
+        Ok(generation)
+    }
+
+    pub(crate) fn preflight_pending_launch(
+        &mut self,
+        target: &pending::PendingLaunchTarget,
+    ) -> Result<Option<u64>, AgentError> {
+        self.pending_launches.preflight_schedule(target)
     }
 
     #[must_use]
@@ -175,7 +227,7 @@ impl BrainPanelState {
 
     #[cfg(test)]
     pub(crate) const fn set_next_pending_generation_for_test(&mut self, next: u64) {
-        self.pending_launches.set_next_generation_for_test(next);
+        self.admissions.set_next_generation_for_test(next);
     }
 
     #[cfg(test)]
@@ -231,6 +283,14 @@ impl BrainPanelState {
     }
 
     pub(crate) fn install_main(&mut self, controller: AgentController) {
+        let handle = if let Some(existing) = self.admissions.find_by_kind(&admission::AdmissionKind::Main) {
+            existing.handle
+        } else {
+            self.admissions
+                .admit_main("Brain")
+                .expect("main admission must succeed when installing controller")
+        };
+        let _ = self.admissions.mark_live(handle);
         if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
             let tracker = crate::agent::ReadinessTracker::new(
                 std::time::Instant::now(),
@@ -248,6 +308,9 @@ impl BrainPanelState {
     pub(crate) fn take_main(&mut self) -> Option<AgentController> {
         self.pending_launches
             .cancel_target(&pending::PendingLaunchTarget::Main);
+        if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Main) {
+            self.admissions.remove(handle);
+        }
         self.session_actor = None;
         self.brain_turn_active = false;
         self.main.take()
@@ -378,42 +441,102 @@ impl BrainPanelState {
 
     #[must_use]
     pub(crate) fn any_panel_visible(&self) -> bool {
-        !self.main_manual_session_id.as_str().is_empty()
+        !self.admissions.entries().is_empty()
     }
 
     #[must_use]
+    pub(crate) fn projected_tabs(&self) -> Vec<projection::ProjectedTab> {
+        projection::project_tabs(&self.admissions)
+    }
+
+    #[must_use]
+    pub(crate) fn projected_handles(&self) -> Vec<SessionHandle> {
+        projection::project_handles(&self.admissions)
+    }
+
+    #[must_use]
+    pub(crate) fn active_phase(&self, tab: BrainTab) -> Option<admission::AdmissionPhase> {
+        self.admissions.find_by_tab(tab).map(|entry| entry.phase)
+    }
+
+    #[cfg(test)]
+    #[must_use]
     pub(crate) fn session_tab_ids(&self) -> Vec<SessionTabId> {
-        self.session_tabs.ids()
+        self.projected_tabs()
+            .into_iter()
+            .filter_map(|tab| match tab.handle.tab {
+                BrainTab::Session(id) => Some(id),
+                BrainTab::Main => None,
+            })
+            .collect()
     }
 
     pub(crate) fn user_session_rows(&self) -> Vec<SessionPaletteEntry> {
-        self.session_tabs.user_session_rows()
+        self.projected_tabs()
+            .into_iter()
+            .filter_map(|tab| match (&tab.kind, tab.handle.tab) {
+                (
+                    admission::AdmissionKind::Manual(_) | admission::AdmissionKind::Skill(_),
+                    BrainTab::Session(id),
+                ) => Some(SessionPaletteEntry::new(id, &tab.title)),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(crate) fn manual_session_rows(&self) -> Vec<SessionPaletteEntry> {
-        self.session_tabs.manual_session_rows()
+        self.projected_tabs()
+            .into_iter()
+            .filter_map(|tab| match (&tab.kind, tab.handle.tab) {
+                (admission::AdmissionKind::Manual(_), BrainTab::Session(id)) => {
+                    Some(SessionPaletteEntry::new(id, &tab.title))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub(crate) fn rename_session_rows(&self) -> Vec<SessionRenameEntry> {
-        let mut rows: Vec<_> = std::iter::once(SessionRenameEntry {
-            id: None,
-            title: crate::manual_session::MAIN_SESSION_TITLE.to_owned(),
-            renameable: false,
-        })
-        .chain(self.session_tabs.rename_session_rows())
-        .collect();
+        let mut rows: Vec<_> = self
+            .projected_tabs()
+            .into_iter()
+            .map(|tab| match tab.handle.tab {
+                BrainTab::Main => SessionRenameEntry {
+                    id: None,
+                    title: crate::manual_session::MAIN_SESSION_TITLE.to_owned(),
+                    renameable: false,
+                },
+                BrainTab::Session(id) => SessionRenameEntry {
+                    id: Some(id),
+                    title: tab.title,
+                    renameable: matches!(tab.kind, admission::AdmissionKind::Manual(_)),
+                },
+            })
+            .collect();
         rows.sort_by_key(|row| !row.renameable);
         rows
     }
 
     pub(crate) fn close_session_rows(&self) -> Vec<SessionCloseEntry> {
-        let mut rows: Vec<_> = std::iter::once(SessionCloseEntry {
-            id: None,
-            title: crate::manual_session::MAIN_SESSION_TITLE.to_owned(),
-            closeable: false,
-        })
-        .chain(self.session_tabs.close_session_rows())
-        .collect();
+        let mut rows: Vec<_> = self
+            .projected_tabs()
+            .into_iter()
+            .map(|tab| match tab.handle.tab {
+                BrainTab::Main => SessionCloseEntry {
+                    id: None,
+                    title: crate::manual_session::MAIN_SESSION_TITLE.to_owned(),
+                    closeable: false,
+                },
+                BrainTab::Session(id) => SessionCloseEntry {
+                    id: Some(id),
+                    title: tab.title,
+                    closeable: matches!(
+                        tab.kind,
+                        admission::AdmissionKind::Manual(_) | admission::AdmissionKind::Skill(_)
+                    ),
+                },
+            })
+            .collect();
         rows.sort_by_key(|row| !row.closeable);
         rows
     }
@@ -425,18 +548,43 @@ impl BrainPanelState {
         resumed_session_id: Option<String>,
     ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
         let target_key = record.id.as_str().to_owned();
-        if !self.session_tabs.can_allocate() {
-            let shutdown_failed = controller.shutdown().is_err();
-            if shutdown_failed || controller.has_pending_cleanup() {
-                self.pending_launches
-                    .retain_failed(RetainedFailedController {
-                        target: pending::PendingLaunchTarget::Additional(target_key),
-                        controller,
-                        manual_cleanup: None,
-                    });
-            }
-            return Err(ManualSessionTabIdExhausted);
-        }
+        let kind = admission::AdmissionKind::Manual(record.id.clone());
+        let handle = if let Some(existing) = self.admissions.find_by_kind(&kind) {
+            existing.handle
+        } else {
+            let Ok(handle) = self
+                .admissions
+                .admit_session(kind, record.name.as_str().to_owned())
+            else {
+                let shutdown_failed = controller.shutdown().is_err();
+                if shutdown_failed || controller.has_pending_cleanup() {
+                    self.pending_launches
+                        .retain_failed(RetainedFailedController {
+                            target: pending::PendingLaunchTarget::Additional(target_key),
+                            controller,
+                            manual_cleanup: None,
+                        });
+                }
+                return Err(ManualSessionTabIdExhausted);
+            };
+            handle
+        };
+        let BrainTab::Session(id) = handle.tab else {
+            unreachable!("manual session admission always reserves a SessionTabId");
+        };
+        self.attach_manual_session(id, handle, record, controller, resumed_session_id);
+        Ok(id)
+    }
+
+    pub(crate) fn attach_manual_session(
+        &mut self,
+        id: SessionTabId,
+        handle: SessionHandle,
+        record: ManualSessionRecord,
+        controller: AgentController,
+        resumed_session_id: Option<String>,
+    ) {
+        let target_key = record.id.as_str().to_owned();
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
             crate::agent::ReadinessTracker::new(
                 std::time::Instant::now(),
@@ -444,28 +592,30 @@ impl BrainPanelState {
                 lifecycle_dir.to_path_buf(),
             )
         });
-        let id = self
-            .session_tabs
-            .add_manual_session(record, controller, resumed_session_id)?;
+        self.session_tabs
+            .attach_manual_session(id, record, controller, resumed_session_id);
+        let _ = self.admissions.mark_live(handle);
         if let Some(tracker) = readiness {
             self.pending_launches.track_readiness(
                 pending::PendingLaunchTarget::Additional(target_key),
                 tracker,
             );
         }
-        Ok(id)
     }
 
     pub(crate) fn remove_manual_session(
         &mut self,
         id: SessionTabId,
     ) -> Option<RemovedManualSession> {
-        if let Some(manual_id) = self.session_tabs.manual_session_id(id) {
-            let key = manual_id.as_str().to_owned();
-            self.pending_launches
-                .cancel_target(&pending::PendingLaunchTarget::Additional(key));
+        let removed = self.session_tabs.remove_manual_session(id)?;
+        self.pending_launches
+            .cancel_target(&pending::PendingLaunchTarget::Additional(
+                removed.id.as_str().to_owned(),
+            ));
+        if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
+            self.admissions.remove(handle);
         }
-        self.session_tabs.remove_manual_session(id)
+        Some(removed)
     }
 
     pub(crate) fn replace_manual_controller(
@@ -494,7 +644,14 @@ impl BrainPanelState {
     }
 
     pub(crate) fn manual_session_id(&self, id: SessionTabId) -> Option<&ManualSessionId> {
-        self.session_tabs.manual_session_id(id)
+        self.session_tabs.manual_session_id(id).or_else(|| {
+            self.admissions
+                .find_by_tab(BrainTab::Session(id))
+                .and_then(|entry| match &entry.kind {
+                    admission::AdmissionKind::Manual(manual_id) => Some(manual_id),
+                    _ => None,
+                })
+        })
     }
 
     pub(crate) fn rename_manual_session(
@@ -502,6 +659,9 @@ impl BrainPanelState {
         id: SessionTabId,
         record: &ManualSessionRecord,
     ) -> anyhow::Result<()> {
+        if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
+            let _ = self.admissions.rename(handle, record.name.as_str());
+        }
         self.session_tabs.rename_manual_session(id, record)
     }
 
@@ -526,11 +686,17 @@ impl BrainPanelState {
     }
 
     pub(crate) fn is_manual_session_tab(&self, tab: BrainTab) -> bool {
-        matches!(tab, BrainTab::Session(id) if self.manual_session_id(id).is_some())
+        matches!(
+            self.admissions.find_by_tab(tab),
+            Some(entry) if matches!(entry.kind, admission::AdmissionKind::Manual(_))
+        )
     }
 
     pub(crate) fn is_receiver_session_tab(&self, tab: BrainTab) -> bool {
-        matches!(tab, BrainTab::Session(id) if self.session_tabs.is_receiver_session(id))
+        matches!(
+            self.admissions.find_by_tab(tab),
+            Some(entry) if matches!(entry.kind, admission::AdmissionKind::Receiver(_))
+        )
     }
 
     #[must_use]
@@ -551,12 +717,22 @@ impl BrainPanelState {
 
     #[must_use]
     pub(crate) fn skill_session_id(&self, key: SkillSessionKey) -> Option<SessionTabId> {
-        self.session_tabs.skill_session_id(key)
+        self.session_tabs.skill_session_id(key).or_else(|| {
+            self.admissions
+                .find_by_kind(&admission::AdmissionKind::Skill(key))
+                .and_then(|entry| match entry.handle.tab {
+                    BrainTab::Session(id) => Some(id),
+                    BrainTab::Main => None,
+                })
+        })
     }
 
     #[must_use]
     pub(crate) fn is_skill_session_tab(&self, tab: BrainTab) -> bool {
-        matches!(tab, BrainTab::Session(id) if self.session_tabs.is_skill_session(id))
+        matches!(
+            self.admissions.find_by_tab(tab),
+            Some(entry) if matches!(entry.kind, admission::AdmissionKind::Skill(_))
+        )
     }
 
     #[must_use]
@@ -578,18 +754,40 @@ impl BrainPanelState {
         token: String,
         mut controller: AgentController,
     ) -> Result<SessionTabId, SkillSessionTabIdExhausted> {
-        if !self.session_tabs.can_allocate() {
-            let shutdown_failed = controller.shutdown().is_err();
-            if shutdown_failed || controller.has_pending_cleanup() {
-                self.pending_launches
-                    .retain_failed(RetainedFailedController {
-                        target: pending::PendingLaunchTarget::Skill(key),
-                        controller,
-                        manual_cleanup: None,
-                    });
-            }
-            return Err(SkillSessionTabIdExhausted);
-        }
+        let kind = admission::AdmissionKind::Skill(key);
+        let handle = if let Some(existing) = self.admissions.find_by_kind(&kind) {
+            existing.handle
+        } else {
+            let Ok(handle) = self.admissions.admit_session(kind, title.clone()) else {
+                let shutdown_failed = controller.shutdown().is_err();
+                if shutdown_failed || controller.has_pending_cleanup() {
+                    self.pending_launches
+                        .retain_failed(RetainedFailedController {
+                            target: pending::PendingLaunchTarget::Skill(key),
+                            controller,
+                            manual_cleanup: None,
+                        });
+                }
+                return Err(SkillSessionTabIdExhausted);
+            };
+            handle
+        };
+        let BrainTab::Session(id) = handle.tab else {
+            unreachable!("skill session admission always reserves a SessionTabId");
+        };
+        self.attach_skill_session(id, handle, key, title, token, controller);
+        Ok(id)
+    }
+
+    pub(crate) fn attach_skill_session(
+        &mut self,
+        id: SessionTabId,
+        handle: SessionHandle,
+        key: SkillSessionKey,
+        title: String,
+        token: String,
+        controller: AgentController,
+    ) {
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
             crate::agent::ReadinessTracker::new(
                 std::time::Instant::now(),
@@ -597,23 +795,23 @@ impl BrainPanelState {
                 lifecycle_dir.to_path_buf(),
             )
         });
-        let id = self
-            .session_tabs
-            .add_skill_session(key, title, token, controller)?;
+        self.session_tabs
+            .attach_skill_session(id, key, title, token, controller);
+        let _ = self.admissions.mark_live(handle);
         if let Some(tracker) = readiness {
             self.pending_launches
                 .track_readiness(pending::PendingLaunchTarget::Skill(key), tracker);
         }
-        Ok(id)
     }
 
     pub(crate) fn remove_skill_session(&mut self, id: SessionTabId) -> Option<RemovedSkillSession> {
-        let removed = self.session_tabs.remove_skill_session(id);
-        if let Some(ref session) = removed {
-            self.pending_launches
-                .cancel_target(&pending::PendingLaunchTarget::Skill(session.key));
+        let removed = self.session_tabs.remove_skill_session(id)?;
+        self.pending_launches
+            .cancel_target(&pending::PendingLaunchTarget::Skill(removed.key));
+        if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
+            self.admissions.remove(handle);
         }
-        removed
+        Some(removed)
     }
 
     #[must_use]
@@ -635,16 +833,20 @@ impl BrainPanelState {
     #[must_use]
     pub(crate) fn active_tab_title(&self, tab: BrainTab) -> Option<&str> {
         match tab {
-            BrainTab::Session(id) => self.session_tabs.title(id),
+            BrainTab::Session(id) => self
+                .admissions
+                .find_by_tab(BrainTab::Session(id))
+                .map(|entry| entry.title.as_str()),
             BrainTab::Main => None,
         }
     }
 
     #[must_use]
     pub(crate) fn tab_titles(&self) -> Vec<String> {
-        let mut titles = vec!["Brain".to_owned()];
-        titles.extend(self.session_tabs.titles().map(str::to_owned));
-        titles
+        self.projected_tabs()
+            .into_iter()
+            .map(|tab| tab.title)
+            .collect()
     }
 
     pub(crate) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
@@ -660,12 +862,12 @@ impl BrainPanelState {
 
     #[cfg(test)]
     pub(super) const fn set_next_session_tab_id(&mut self, next_id: u32) {
-        self.session_tabs.set_next_id(next_id);
+        self.admissions.set_next_tab_id_for_test(next_id);
     }
 
     #[cfg(test)]
     pub(super) const fn next_session_tab_id(&self) -> u32 {
-        self.session_tabs.next_id()
+        self.admissions.next_tab_id()
     }
 
     /// Queue a transport for the next panel launch. Successive calls line up in

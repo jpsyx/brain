@@ -7,7 +7,7 @@ use crate::entry::Entry;
 use crate::main_view::{Dir, MainView, StartupDestination};
 use crate::state::PanelSide;
 use crate::tui::logs_view::LogsView;
-use crate::tui::model::{BrainTab, Panel, SessionTabId};
+use crate::tui::model::{BrainTab, Panel, SessionHandle};
 
 pub(crate) mod selection;
 mod tree;
@@ -21,8 +21,8 @@ pub(crate) struct ShellState {
     brain_dir_view: BrainDirView,
     tree: crate::tree::TreeView,
     logs_view: Option<LogsView>,
-    active_brain_tab: BrainTab,
     brain_selection: selection::SelectionState,
+    navigation_revision: u64,
     /// Set by the palette's "Quit brain" row. The event loop reads and clears
     /// it after every keystroke, so a command leaves the shell through the same
     /// door as the `Ctrl+Q` chord.
@@ -69,23 +69,6 @@ pub(crate) enum BrainDirView {
     Tree,
 }
 
-fn resolve_active_tab(requested: BrainTab, open: &[SessionTabId]) -> BrainTab {
-    match requested {
-        BrainTab::Session(id) if open.contains(&id) => BrainTab::Session(id),
-        _ => BrainTab::Main,
-    }
-}
-
-fn tab_order(open: &[SessionTabId]) -> Vec<BrainTab> {
-    let mut tabs = vec![BrainTab::Main];
-    tabs.extend(open.iter().copied().map(BrainTab::Session));
-    tabs
-}
-
-fn tab_for_slot(slot: usize, open: &[SessionTabId]) -> Option<BrainTab> {
-    tab_order(open).get(slot).copied()
-}
-
 impl ShellState {
     pub(crate) fn new(
         search: crate::picker::App,
@@ -106,8 +89,8 @@ impl ShellState {
             brain_dir_view: BrainDirView::Search,
             tree,
             logs_view: None,
-            active_brain_tab: BrainTab::Main,
             brain_selection: selection::SelectionState::default(),
+            navigation_revision: 0,
             quit_requested: false,
             restart_requested: false,
         }
@@ -124,16 +107,13 @@ impl ShellState {
         requested
     }
 
-    #[allow(dead_code)] // Wired into live selection in Task 10.
     #[must_use]
-    pub(crate) const fn brain_selection(&self) -> &selection::SelectionState {
-        &self.brain_selection
+    pub(crate) const fn navigation_revision(&self) -> u64 {
+        self.navigation_revision
     }
 
-    #[allow(dead_code)] // Wired into live selection in Task 10.
-    #[must_use]
-    pub(crate) const fn brain_selection_mut(&mut self) -> &mut selection::SelectionState {
-        &mut self.brain_selection
+    pub(crate) const fn bump_navigation_revision(&mut self) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
     }
 
     /// Records a request to exit cleanly and re-exec Brain onto the installed binary.
@@ -158,6 +138,7 @@ impl ShellState {
 
     pub(crate) const fn focus_tasks(&mut self) {
         self.focus = Panel::Tasks;
+        self.bump_navigation_revision();
     }
 
     pub(crate) const fn apply_startup_destination(&mut self, destination: StartupDestination) {
@@ -309,14 +290,17 @@ impl ShellState {
 
     pub(crate) fn cycle_main_view(&mut self, direction: Dir) {
         self.main_view = self.main_view.step(direction);
+        self.bump_navigation_revision();
     }
 
     pub(crate) const fn show_main_view(&mut self, main_view: MainView) {
         self.main_view = main_view;
+        self.bump_navigation_revision();
     }
 
     pub(crate) const fn focus_brain(&mut self) {
         self.focus = Panel::Brain;
+        self.bump_navigation_revision();
     }
 
     pub(crate) fn toggle_panel_side(&mut self) {
@@ -350,60 +334,128 @@ impl ShellState {
         }
     }
 
-    pub(crate) fn active_brain_tab(&self, open: &[SessionTabId]) -> BrainTab {
-        resolve_active_tab(self.active_brain_tab, open)
+    #[must_use]
+    pub(crate) fn active_brain_handle(&self, visible: &[SessionHandle]) -> Option<SessionHandle> {
+        self.brain_selection.effective(visible)
     }
 
-    pub(crate) fn active_brain_tab_index(&self, open: &[SessionTabId]) -> usize {
-        tab_order(open)
-            .iter()
-            .position(|tab| *tab == self.active_brain_tab(open))
-            .unwrap_or(0)
+    #[must_use]
+    pub(crate) fn active_brain_tab(&self, visible: &[SessionHandle]) -> Option<BrainTab> {
+        self.active_brain_handle(visible).map(|handle| handle.tab)
+    }
+
+    #[must_use]
+    pub(crate) fn active_brain_tab_index(&self, visible: &[SessionHandle]) -> Option<usize> {
+        let active = self.active_brain_handle(visible)?;
+        visible.iter().position(|item| *item == active)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_brain_handle(
+        &mut self,
+        handle: SessionHandle,
+        visible: &[SessionHandle],
+    ) -> bool {
+        if !self.brain_selection.select(handle, visible) {
+            return false;
+        }
+        self.focus = Panel::Brain;
+        self.bump_navigation_revision();
+        true
+    }
+
+    /// Select and focus a newly admitted user-requested launch WITHOUT bumping
+    /// `navigation_revision` so rollback can still detect whether the user
+    /// navigated while the launch was in flight.
+    pub(crate) fn focus_explicit_launch(
+        &mut self,
+        handle: SessionHandle,
+        visible: &[SessionHandle],
+    ) -> bool {
+        if !self.brain_selection.select(handle, visible) {
+            return false;
+        }
+        self.focus = Panel::Brain;
+        true
     }
 
     pub(crate) fn select_brain_tab(
         &mut self,
         requested: BrainTab,
-        open: &[SessionTabId],
-        panel_visible: bool,
+        visible: &[SessionHandle],
     ) -> bool {
-        if !panel_visible {
+        if !self.brain_selection.select_tab(requested, visible) {
             return false;
         }
-        self.active_brain_tab = resolve_active_tab(requested, open);
         self.focus = Panel::Brain;
-        self.active_brain_tab == requested
+        self.bump_navigation_revision();
+        true
     }
 
     pub(crate) fn select_brain_tab_slot(
         &mut self,
         slot: usize,
-        open: &[SessionTabId],
-        panel_visible: bool,
+        visible: &[SessionHandle],
     ) -> bool {
-        tab_for_slot(slot, open).is_some_and(|tab| self.select_brain_tab(tab, open, panel_visible))
-    }
-
-    pub(crate) fn cycle_brain_tab(
-        &mut self,
-        open: &[SessionTabId],
-        forward: bool,
-        panel_visible: bool,
-    ) -> bool {
-        if !panel_visible {
+        if self.brain_selection.select_slot(visible, slot).is_none() {
             return false;
         }
-        let tabs = tab_order(open);
-        let current = self.active_brain_tab(open);
-        let index = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
-        let next = if forward {
-            (index + 1) % tabs.len()
-        } else {
-            (index + tabs.len() - 1) % tabs.len()
-        };
-        self.active_brain_tab = tabs[next];
         self.focus = Panel::Brain;
+        self.bump_navigation_revision();
         true
+    }
+
+    pub(crate) fn cycle_brain_tab(&mut self, visible: &[SessionHandle], forward: bool) -> bool {
+        if self.brain_selection.cycle(visible, forward).is_none() {
+            return false;
+        }
+        self.focus = Panel::Brain;
+        self.bump_navigation_revision();
+        true
+    }
+
+    /// Single-transition reconciliation after any admission insertion or removal.
+    /// Clears focus, selection, and brain hit rect on final removal even under a modal.
+    pub(crate) fn reconcile_brain_tabs(&mut self, old: &[SessionHandle], new: &[SessionHandle]) {
+        self.brain_selection.reconcile(old, new);
+        if new.is_empty() {
+            self.brain_selection.clear();
+            self.focus = Panel::Tasks;
+            self.brain_rect = None;
+        }
+    }
+
+    /// Restore saved selection & focus after a failed explicit launch if the
+    /// user did not navigate while the launch was in flight; otherwise repair.
+    pub(crate) fn restore_after_failed_launch(
+        &mut self,
+        old: &[SessionHandle],
+        new: &[SessionHandle],
+        prev_selection: Option<SessionHandle>,
+        prev_focus: Panel,
+        saved_revision: u64,
+    ) {
+        if new.is_empty() {
+            self.brain_selection.clear();
+            self.focus = Panel::Tasks;
+            self.brain_rect = None;
+            return;
+        }
+        if self.navigation_revision == saved_revision {
+            if let Some(prev) = prev_selection
+                && new.contains(&prev)
+            {
+                let _ = self.brain_selection.select(prev, new);
+                self.focus = prev_focus;
+                return;
+            }
+            if prev_selection.is_none() {
+                self.brain_selection.reconcile(old, new);
+                self.focus = prev_focus;
+                return;
+            }
+        }
+        self.brain_selection.reconcile(old, new);
     }
 }
 
@@ -414,16 +466,26 @@ mod tests {
     use crossterm::event::KeyCode;
     use ratatui::layout::Rect;
 
-    use super::{
-        BrainDirEffect, BrainDirView, ShellState, resolve_active_tab, tab_for_slot, tab_order,
-    };
+    use super::{BrainDirEffect, BrainDirView, ShellState};
     use crate::main_view::{Dir, MainView, StartupDestination};
     use crate::state::PanelSide;
     use crate::tui::logs_view::{LogKind, LogsView};
-    use crate::tui::model::{BrainTab, Panel, SessionTabId};
+    use crate::tui::model::{BrainTab, Panel, SessionHandle, SessionTabId};
 
+    const MAIN: SessionHandle = SessionHandle {
+        tab: BrainTab::Main,
+        generation: 1,
+    };
     const SESSION: SessionTabId = SessionTabId(7);
+    const SESSION_HANDLE: SessionHandle = SessionHandle {
+        tab: BrainTab::Session(SESSION),
+        generation: 2,
+    };
     const SECOND_SESSION: SessionTabId = SessionTabId(8);
+    const SECOND_HANDLE: SessionHandle = SessionHandle {
+        tab: BrainTab::Session(SECOND_SESSION),
+        generation: 3,
+    };
 
     #[test]
     fn construction_owns_main_view_focus_layout_search_and_logs() {
@@ -438,7 +500,7 @@ mod tests {
         assert_eq!(state.focus(), Panel::Tasks);
         assert_eq!(state.panel_side(), PanelSide::Right);
         assert_eq!(state.brain_rect(), None);
-        assert_eq!(state.active_brain_tab(&[]), BrainTab::Main);
+        assert_eq!(state.active_brain_tab(&[]), None);
 
         state.cycle_main_view(Dir::Right);
         state.focus_brain();
@@ -499,39 +561,42 @@ mod tests {
             false,
         );
 
-        assert!(!state.select_brain_tab(BrainTab::Session(SESSION), &[SESSION], false));
-        assert!(state.select_brain_tab(BrainTab::Session(SESSION), &[SESSION], true));
+        assert!(!state.select_brain_tab(BrainTab::Session(SESSION), &[]));
+        assert!(state.select_brain_tab(BrainTab::Session(SESSION), &[MAIN, SESSION_HANDLE]));
         assert_eq!(
-            state.active_brain_tab(&[SESSION]),
-            BrainTab::Session(SESSION)
+            state.active_brain_tab(&[MAIN, SESSION_HANDLE]),
+            Some(BrainTab::Session(SESSION))
         );
         assert_eq!(state.focus(), Panel::Brain);
 
-        state.select_brain_tab(BrainTab::Session(SessionTabId(8)), &[SESSION], true);
-        assert_eq!(state.active_brain_tab(&[SESSION]), BrainTab::Main);
+        assert!(!state.select_brain_tab(BrainTab::Session(SECOND_SESSION), &[MAIN, SESSION_HANDLE]));
+        assert_eq!(
+            state.active_brain_tab(&[MAIN, SESSION_HANDLE]),
+            Some(BrainTab::Session(SESSION))
+        );
     }
 
     #[test]
     fn tab_order_and_slots_stay_inside_shell_navigation() {
-        assert_eq!(tab_order(&[]), vec![BrainTab::Main]);
-        assert_eq!(
-            tab_order(&[SESSION, SECOND_SESSION]),
-            vec![
-                BrainTab::Main,
-                BrainTab::Session(SESSION),
-                BrainTab::Session(SECOND_SESSION)
-            ]
+        let mut state = ShellState::new(
+            crate::picker::App::new(&[], ""),
+            PanelSide::Right,
+            Path::new("/brain"),
+            false,
         );
-        assert_eq!(tab_for_slot(0, &[SESSION]), Some(BrainTab::Main));
+        assert_eq!(state.active_brain_tab(&[]), None);
+        assert_eq!(state.active_brain_tab_index(&[]), None);
+        assert!(!state.select_brain_tab_slot(0, &[]));
+
+        let visible = [MAIN, SESSION_HANDLE, SECOND_HANDLE];
+        assert!(state.select_brain_tab_slot(0, &visible));
+        assert_eq!(state.active_brain_tab(&visible), Some(BrainTab::Main));
+        assert!(state.select_brain_tab_slot(1, &visible));
         assert_eq!(
-            tab_for_slot(1, &[SESSION]),
+            state.active_brain_tab(&visible),
             Some(BrainTab::Session(SESSION))
         );
-        assert_eq!(tab_for_slot(2, &[SESSION]), None);
-        assert_eq!(
-            resolve_active_tab(BrainTab::Session(SECOND_SESSION), &[SESSION]),
-            BrainTab::Main
-        );
+        assert!(!state.select_brain_tab_slot(3, &visible));
     }
 
     #[test]

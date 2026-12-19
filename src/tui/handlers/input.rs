@@ -64,9 +64,26 @@ pub(crate) fn handle_mouse(app: &mut App, me: crossterm::event::MouseEvent) {
 }
 
 /// Forward a keystroke into the PTY's stdin. Alt+H / Alt+L are handled
-/// upstream in `event_loop` and never reach here. Main remains visible when
-/// its child has exited; input waits for its lifecycle relaunch.
+/// upstream in `event_loop` and never reach here. Premature input while
+/// `Starting` (no live transport yet) reports "Session is starting" without
+/// sending bytes; `Closing` input is blocked; once `Live`, input forwards
+/// immediately so Codex never deadlocks on its own ready event.
 pub(crate) fn handle_brain_key(app: &mut App, k: &crossterm::event::KeyEvent, _ctrl: bool) -> bool {
+    match app.active_brain_phase() {
+        Some(crate::tui::state::AdmissionPhase::Closing) | None => {
+            return false;
+        }
+        Some(crate::tui::state::AdmissionPhase::Starting)
+            if app.active_brain_controller().is_none() =>
+        {
+            app.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "Session is starting".to_owned(),
+                ));
+            return false;
+        }
+        _ => {}
+    }
     let mut alive = app
         .brain
         .main_controller()
@@ -111,6 +128,21 @@ pub(crate) fn handle_session_tab_key(
     k: &crossterm::event::KeyEvent,
     ctrl: bool,
 ) -> bool {
+    match app.active_brain_phase() {
+        Some(crate::tui::state::AdmissionPhase::Closing) | None => {
+            return false;
+        }
+        Some(crate::tui::state::AdmissionPhase::Starting)
+            if app.active_brain_controller().is_none() =>
+        {
+            app.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "Session is starting".to_owned(),
+                ));
+            return false;
+        }
+        _ => {}
+    }
     let alive = app
         .active_brain_controller()
         .is_some_and(|controller| controller.is_alive().unwrap_or(false));
@@ -133,7 +165,7 @@ pub(crate) fn handle_session_tab_key(
             if let Err(error) = result {
                 crate::logging::log(format!("session input failed: {error}"));
             } else if brain_key_starts_turn(k.code)
-                && let crate::tui::model::BrainTab::Session(id) = app.effective_brain_tab()
+                && let Some(crate::tui::model::BrainTab::Session(id)) = app.effective_brain_tab()
             {
                 app.mark_manual_session_turn_started(id);
             }

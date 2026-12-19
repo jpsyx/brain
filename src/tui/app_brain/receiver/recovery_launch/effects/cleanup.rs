@@ -41,6 +41,7 @@ impl App {
         }
 
         if let SpawnedRecoveryStage::CleanupTabbed(tab_id) = run.stage {
+            let old_handles = self.brain.projected_handles();
             if self
                 .brain
                 .remove_shutdown_receiver_run(
@@ -53,6 +54,7 @@ impl App {
                 self.defer_spawned_recovery(run);
                 return;
             }
+            self.reconcile_brain_after_change(&old_handles);
             run.stage = SpawnedRecoveryStage::PostAllocationOwner(tab_id);
         }
 

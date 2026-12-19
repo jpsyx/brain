@@ -143,7 +143,7 @@ fn search_close_persistence_failure_is_rendered_after_the_next_key() {
         "session could not close",
         "injected close persistence failure",
     );
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
     assert_eq!(app.brain.user_session_rows().len(), 1);
     assert_eq!(
         app.services
@@ -176,7 +176,7 @@ fn search_close_shutdown_failure_is_rendered_and_keeps_the_session() {
         "session could not close",
         "injected shutdown failure",
     );
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
     assert!(
         app.active_brain_controller_mut()
             .unwrap()

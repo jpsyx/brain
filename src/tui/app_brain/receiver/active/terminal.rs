@@ -236,7 +236,9 @@ impl App {
     }
 
     fn remove_exact_receiver_tab(&mut self, active: &ActiveReceiverRun) {
+        let old_handles = self.brain.projected_handles();
         let removed = self.brain.remove_receiver_run(active.tab_id);
+        self.reconcile_brain_after_change(&old_handles);
         if removed.as_ref().is_some_and(|removed| {
             removed.job_id != active.claim.job().id()
                 || removed.instance != active.attribution.instance()

@@ -166,7 +166,9 @@ impl App {
             _attachments: attachments,
         } = active;
         self.services.shutdown_receiver_attachments();
+        let old_handles = self.brain.projected_handles();
         let removed = self.brain.remove_receiver_run(tab_id);
+        self.reconcile_brain_after_change(&old_handles);
         if removed.as_ref().is_some_and(|removed| {
             removed.job_id != claim.job().id() || removed.instance != attribution.instance()
         }) {

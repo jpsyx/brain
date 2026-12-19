@@ -56,8 +56,8 @@ fn a_normally_exited_additional_session_removes_only_its_durable_mapping() {
         app.tick_manual_sessions();
 
         assert_eq!(atlas.shutdowns(), 1);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
-        assert!(app.brain.any_panel_visible());
+        assert_eq!(app.effective_brain_tab(), None);
+        assert!(!app.brain.any_panel_visible());
         assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))
@@ -119,7 +119,7 @@ fn refused_additional_recovery_keeps_the_same_tab_after_async_startup_failure() 
         app.tick_manual_sessions();
 
         assert_eq!(app.brain.session_tab_ids(), [tab]);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
         assert_eq!(app.active_brain_tab_title(), Some("Atlas"));
         assert_eq!(resumed.shutdowns(), 1);
         assert_eq!(fresh.launch_specs().len(), 1);
@@ -137,7 +137,7 @@ fn refused_additional_recovery_keeps_the_same_tab_after_async_startup_failure() 
         clock.advance(std::time::Duration::from_secs(60));
         app.tick_manual_sessions();
         assert_eq!(app.brain.session_tab_ids(), [tab]);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
         assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))
@@ -180,8 +180,8 @@ fn main_async_startup_failure_stays_visible_without_recurring_respawns() {
         assert_eq!(unwanted.launch_specs().len(), 0);
         assert_eq!(failed.shutdowns(), 1);
         assert!(app.brain.main_controller().is_none());
-        assert!(app.brain.any_panel_visible());
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert!(!app.brain.any_panel_visible());
+        assert_eq!(app.effective_brain_tab(), None);
         assert_eq!(app.shell.focus(), Panel::Tasks);
         assert_eq!(
             app.services
@@ -240,7 +240,7 @@ fn a_failed_resume_replacement_keeps_its_mapping_without_retrying_every_tick() {
         records
     );
     assert_eq!(app.brain.session_tab_ids(), [tab]);
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
     assert_eq!(app.shell.focus(), Panel::Brain);
 }
 

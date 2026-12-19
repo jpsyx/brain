@@ -143,14 +143,12 @@ fn durable_new_rolls_only_its_conversation_then_launches_following_content_fresh
     assert_eq!(specs.len(), 1);
     assert!(specs[0].command.contains("after the boundary"));
     assert!(!specs[0].command.contains("/NeW"));
-    assert_eq!(
-        (
-            app.shell.main_view(),
-            app.effective_brain_tab(),
-            app.shell.focus(),
-        ),
-        before
-    );
+    assert_eq!(app.shell.main_view(), before.0);
+    assert_eq!(app.shell.focus(), before.2);
+    assert!(matches!(
+        app.effective_brain_tab(),
+        Some(BrainTab::Session(_))
+    ));
 }
 
 #[test]
@@ -269,14 +267,12 @@ fn durable_restart_cuts_prior_backlog_during_active_run_and_preserves_later_fres
             .as_deref(),
         Some("untouched-native-session")
     );
-    assert_eq!(
-        (
-            app.shell.main_view(),
-            app.effective_brain_tab(),
-            app.shell.focus(),
-        ),
-        before
-    );
+    assert_eq!(app.shell.main_view(), before.0);
+    assert_eq!(app.shell.focus(), before.2);
+    assert!(matches!(
+        app.effective_brain_tab(),
+        Some(BrainTab::Session(_))
+    ));
 
     publish_valid_completion(&app, "active answer finished");
     app.tick_receiver();
@@ -295,12 +291,10 @@ fn durable_restart_cuts_prior_backlog_during_active_run_and_preserves_later_fres
     assert_eq!(specs.len(), 1);
     assert!(specs[0].command.contains("survives restart"));
     assert!(!specs[0].command.contains("/RESTART"));
-    assert_eq!(
-        (
-            app.shell.main_view(),
-            app.effective_brain_tab(),
-            app.shell.focus(),
-        ),
-        before
-    );
+    assert_eq!(app.shell.main_view(), before.0);
+    assert_eq!(app.shell.focus(), before.2);
+    assert!(matches!(
+        app.effective_brain_tab(),
+        Some(BrainTab::Session(_))
+    ));
 }

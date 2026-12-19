@@ -67,6 +67,7 @@ impl App {
                         self.brain.record_interactive_session_launch_failed();
                         self.brain.clear_session();
                     }
+                    self.rollback_failed_launch_admission(&settled.target);
                     self.report_manual_launch_error(&error);
                 }
             }
@@ -74,6 +75,7 @@ impl App {
                 self.finish_prepared_skill_launch(*skill);
             }
             Ok(PendingLaunchOutcome::SkillFailed { spec, token, error }) => {
+                self.rollback_failed_launch_admission(&settled.target);
                 self.handle_failed_skill_launch(&spec, &token, error);
             }
             #[cfg(test)]
@@ -87,6 +89,7 @@ impl App {
                     self.brain.record_interactive_session_launch_failed();
                     self.brain.clear_session();
                 }
+                self.rollback_failed_launch_admission(&settled.target);
                 self.report_manual_launch_error(&error.into());
             }
         }

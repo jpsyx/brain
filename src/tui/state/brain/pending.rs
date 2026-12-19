@@ -71,7 +71,6 @@ pub(crate) struct SettledPendingLaunch {
 /// shutdown controllers without blocking the UI thread.
 #[derive(Default)]
 pub(crate) struct PendingLaunchTable {
-    admissions: super::admission::AdmissionRegistry,
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
     authorized: BTreeMap<PendingLaunchTarget, u64>,
     readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
@@ -92,23 +91,16 @@ impl PendingLaunchTable {
         self.async_workers_for_test = true;
     }
 
-    #[cfg(test)]
-    pub(crate) const fn set_next_generation_for_test(&mut self, next: u64) {
-        self.admissions.set_next_generation_for_test(next);
-    }
-
-    #[must_use]
-    pub(crate) const fn next_generation(&self) -> u64 {
-        self.admissions.next_generation()
-    }
-
-    pub(crate) fn schedule(
+    /// Check whether `target` can be scheduled now. Returns `Ok(Some(gen))`
+    /// when an in-flight Main launch already exists and should be coalesced,
+    /// `Ok(None)` when a new generation can be allocated, or `Err` when
+    /// scheduling is currently refused.
+    pub(crate) fn preflight_schedule(
         &mut self,
-        target: PendingLaunchTarget,
-        task: impl FnOnce(CancelToken) -> Result<PendingLaunchOutcome, AgentError> + Send + 'static,
-    ) -> Result<u64, AgentError> {
+        target: &PendingLaunchTarget,
+    ) -> Result<Option<u64>, AgentError> {
         self.retired_workers.drain_finished();
-        if self.has_retained_failed(&target) {
+        if self.has_retained_failed(target) {
             return Err(AgentError::Frontend(
                 "previous child cleanup is still pending; shut down the active child before spawning again"
                     .to_owned(),
@@ -119,28 +111,29 @@ impl PendingLaunchTable {
                 "too many pending launch cleanups in flight; wait for them to finish".to_owned(),
             ));
         }
-        // Coalesce duplicate in-flight Main launch intent rather than silently
-        // superseding an already running preparation.
-        if target == PendingLaunchTarget::Main
+        if *target == PendingLaunchTarget::Main
             && let Some(existing) = self.entries.get(&PendingLaunchTarget::Main)
         {
-            return Ok(existing.generation());
+            return Ok(Some(existing.generation()));
         }
-        // Refuse duplicate in-flight launches for the same Additional or Skill
-        // target instead of silently superseding them.
-        if self.entries.contains_key(&target) {
+        if self.entries.contains_key(target) {
             return Err(AgentError::Frontend(
                 "a launch for this session is already in progress".to_owned(),
             ));
         }
-        let generation = self.admissions.allocate_generation().map_err(|_| {
-            AgentError::Frontend("launch generation exhausted".to_owned())
-        })?;
+        Ok(None)
+    }
+
+    pub(crate) fn schedule_with_generation(
+        &mut self,
+        target: PendingLaunchTarget,
+        generation: u64,
+        task: impl FnOnce(CancelToken) -> Result<PendingLaunchOutcome, AgentError> + Send + 'static,
+    ) {
         self.readiness.remove(&target);
         self.authorized.insert(target.clone(), generation);
         let pending = PendingLaunch::spawn(generation, CancelToken::new(), task);
         self.entries.insert(target, pending);
-        Ok(generation)
     }
 
     #[must_use]
@@ -212,11 +205,7 @@ impl PendingLaunchTable {
         target: PendingLaunchTarget,
         tracker: ReadinessTracker,
     ) {
-        let generation = self
-            .authorized
-            .get(&target)
-            .copied()
-            .unwrap_or_else(|| self.admissions.next_generation());
+        let generation = self.authorized.get(&target).copied().unwrap_or(0);
         self.readiness.insert(target, (generation, tracker));
     }
 
@@ -286,27 +275,21 @@ mod tests {
     fn table_polls_without_blocking_and_cancels_superseded_or_closed_targets() {
         let mut table = PendingLaunchTable::default();
         let (tx, rx) = mpsc::channel::<()>();
-        let gen1 = table
-            .schedule(PendingLaunchTarget::Main, move |_cancel| {
-                let _ = rx.recv_timeout(Duration::from_secs(2));
-                Ok(PendingLaunchOutcome::Unit)
-            })
-            .expect("schedule gen1");
-        assert_eq!(gen1, 1);
+        table.schedule_with_generation(PendingLaunchTarget::Main, 1, move |_cancel| {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+            Ok(PendingLaunchOutcome::Unit)
+        });
         assert!(table.has_pending());
         assert!(table.poll_ready().is_empty());
 
-        let gen2 = table
-            .schedule(PendingLaunchTarget::Additional("a1".to_owned()), |_| {
-                Ok(PendingLaunchOutcome::Unit)
-            })
-            .expect("schedule gen2");
-        assert_eq!(gen2, 2);
-        let _gen3 = table
-            .schedule(PendingLaunchTarget::Skill(SkillSessionKey::DailyTriage), |_| {
-                Ok(PendingLaunchOutcome::Unit)
-            })
-            .expect("schedule gen3");
+        table.schedule_with_generation(PendingLaunchTarget::Additional("a1".to_owned()), 2, |_| {
+            Ok(PendingLaunchOutcome::Unit)
+        });
+        table.schedule_with_generation(
+            PendingLaunchTarget::Skill(SkillSessionKey::DailyTriage),
+            3,
+            |_| Ok(PendingLaunchOutcome::Unit),
+        );
         table.cancel_target(&PendingLaunchTarget::Skill(SkillSessionKey::DailyTriage));
 
         let _ = tx.send(());

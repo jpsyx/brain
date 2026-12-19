@@ -99,6 +99,7 @@ impl App {
                 controller,
                 prepared,
             }) => {
+                let old_handles = self.brain.projected_handles();
                 super::super::launch_effects::ReceiverLaunchEffects::new(
                     &mut self.brain,
                     &mut self.receiver,
@@ -111,6 +112,7 @@ impl App {
                     controller,
                     prepared,
                 );
+                self.reconcile_brain_after_change(&old_handles);
             }
             Err(error) => {
                 crate::logging::log(format!("receiver async preparation failed: {error}"));

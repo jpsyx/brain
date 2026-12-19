@@ -67,7 +67,7 @@ fn manual_skill_and_receiver_tabs_share_order_but_keep_distinct_close_authority(
     );
     assert_eq!(
         brain.tab_titles(),
-        ["Brain", "Atlas", "Daily triage", "Receiver · SMS"]
+        ["Atlas", "Daily triage", "Receiver · SMS"]
     );
     assert_eq!(
         brain.manual_session_id(manual).unwrap().as_str(),
@@ -111,10 +111,7 @@ fn manual_skill_and_receiver_tabs_share_order_but_keep_distinct_close_authority(
     let removed = brain.remove_manual_session(manual).unwrap();
     assert_eq!(removed.id.as_str(), "manual-id");
     assert_eq!(brain.session_tab_ids(), [skill, receiver]);
-    assert_eq!(
-        brain.tab_titles(),
-        ["Brain", "Daily triage", "Receiver · SMS"]
-    );
+    assert_eq!(brain.tab_titles(), ["Daily triage", "Receiver · SMS"]);
     let next = brain
         .add_manual_session(
             additional_record("next", "next-native", "Orion", 2),
@@ -122,7 +119,7 @@ fn manual_skill_and_receiver_tabs_share_order_but_keep_distinct_close_authority(
             None,
         )
         .unwrap();
-    assert_eq!(next, SessionTabId(3));
+    assert_eq!(next, SessionTabId(4));
     assert_eq!(brain.session_tab_ids(), [skill, receiver, next]);
 }
 
@@ -160,9 +157,9 @@ fn manual_tab_exhaustion_shuts_down_rejected_controller_without_mutating_tabs() 
 }
 
 #[test]
-fn permanent_main_keeps_the_panel_visible_across_manual_tab_lifecycle() {
+fn panel_visibility_follows_admitted_sessions_across_manual_tab_lifecycle() {
     let mut brain = brain_state();
-    assert!(brain.any_panel_visible());
+    assert!(!brain.any_panel_visible());
     let manual = brain
         .add_manual_session(
             additional_record("manual", "native", "Atlas", 1),
@@ -172,7 +169,7 @@ fn permanent_main_keeps_the_panel_visible_across_manual_tab_lifecycle() {
         .unwrap();
     assert!(brain.any_panel_visible());
     brain.remove_manual_session(manual).unwrap();
-    assert!(brain.any_panel_visible());
+    assert!(!brain.any_panel_visible());
 }
 
 struct FallibleShutdownTransport {

@@ -1,8 +1,6 @@
 //! Pure selection repair and optional brain-tab selection state.
-// Wired into live shell selection in Task 10.
-#![allow(dead_code)]
 
-use crate::tui::model::SessionHandle;
+use crate::tui::model::{BrainTab, SessionHandle};
 
 /// Pure selection repair: keep `selected` if still present, else prefer the
 /// nearest surviving neighbor to the right in `old`, then to the left, then the
@@ -36,6 +34,7 @@ pub(crate) struct SelectionState {
 }
 
 impl SelectionState {
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn selected(&self) -> Option<SessionHandle> {
         self.selected
@@ -57,6 +56,24 @@ impl SelectionState {
         } else {
             false
         }
+    }
+
+    pub(crate) fn select_tab(&mut self, tab: BrainTab, visible: &[SessionHandle]) -> bool {
+        let Some(handle) = visible.iter().copied().find(|item| item.tab == tab) else {
+            return false;
+        };
+        self.selected = Some(handle);
+        true
+    }
+
+    #[must_use]
+    pub(crate) fn effective(&self, visible: &[SessionHandle]) -> Option<SessionHandle> {
+        if let Some(handle) = self.selected
+            && visible.contains(&handle)
+        {
+            return Some(handle);
+        }
+        visible.first().copied()
     }
 
     pub(crate) fn select_slot(

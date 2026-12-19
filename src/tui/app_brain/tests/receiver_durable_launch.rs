@@ -23,7 +23,7 @@ fn durable_receiver_launches_in_background_while_main_turn_is_busy() {
     );
     assert_eq!(
         before,
-        (MainView::BrainSearch, true, BrainTab::Main, Panel::Tasks)
+        (MainView::BrainSearch, true, Some(BrainTab::Main), Panel::Tasks)
     );
 
     let inbound = receiver_job(&app, sms_actor(), Channel::Sms, "Handle this remotely");

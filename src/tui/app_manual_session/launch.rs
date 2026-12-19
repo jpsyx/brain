@@ -198,9 +198,19 @@ impl App {
             .display()
             .to_string();
         let prompt_owned = prompt.map(str::to_owned);
-        let launch_generation = self.brain.next_pending_generation();
+        if let Some(_existing_gen) = self.brain.preflight_pending_launch(&pending_target)? {
+            if select_on_ready {
+                let _ = self.select_brain_tab(BrainTab::Main);
+            }
+            return Ok(());
+        }
+        let (_handle, launch_generation, _newly_admitted) =
+            self.admit_manual_launch(&target, select_on_ready)?;
 
-        let schedule_result = self.brain.schedule_pending_launch(pending_target, move |cancel| {
+        let schedule_result = self.brain.schedule_admitted_pending_launch(
+            pending_target.clone(),
+            launch_generation,
+            move |cancel| {
             let mut skipped_missing = initial_skipped_missing;
             let mut resumed_session_id = None;
             let mut response_id = None;
@@ -279,6 +289,7 @@ impl App {
             )))
         });
         if let Err(error) = schedule_result {
+            self.rollback_failed_launch_admission(&pending_target);
             return Err(error.into());
         }
         #[cfg(test)]
@@ -414,45 +425,29 @@ impl App {
                     "manual session launch ok target=main resumed={}",
                     resumed_session_id.is_some()
                 ));
-                self.brain.record_interactive_session_started(
+                let prompt_started_turn = request
+                    .initial_prompt()
+                    .is_some_and(|prompt| !prompt.trim().is_empty());
+                Ok(self.attach_main_controller(
+                    controller,
                     response_id,
                     record.agent_session.as_str().to_owned(),
-                );
-                self.brain.install_main(controller);
-                self.brain
-                    .arm_main_startup(resumed_session_id, self.services.monotonic_now());
-                if request
-                    .initial_prompt()
-                    .is_some_and(|prompt| !prompt.trim().is_empty())
-                {
-                    self.mark_brain_turn_started();
-                }
-                if select_on_ready {
-                    let open = self.brain.session_tab_ids();
-                    self.shell.select_brain_tab(BrainTab::Main, &open, true);
-                }
-                Ok(BrainTab::Main)
+                    resumed_session_id,
+                    prompt_started_turn,
+                    select_on_ready,
+                ))
             }
             ManualLaunchTarget::Additional { tab_id, .. } => {
                 let manual_id = record.id.clone();
-                let attached = if let Some(id) = tab_id {
-                    self.brain
-                        .replace_manual_controller(id, &record, controller, resumed_session_id)
-                        .map(|()| id)
-                } else {
-                    self.brain
-                        .add_manual_session(record, controller, resumed_session_id)
-                        .map_err(anyhow::Error::from)
-                };
-                match attached {
-                    Ok(id) => {
+                match self.attach_additional_manual_controller(
+                    tab_id,
+                    record,
+                    controller,
+                    resumed_session_id,
+                    select_on_ready,
+                ) {
+                    Ok(tab) => {
                         crate::logging::log("manual session launch ok target=additional");
-                        self.brain
-                            .arm_manual_startup(id, self.services.monotonic_now());
-                        let tab = BrainTab::Session(id);
-                        if select_on_ready {
-                            self.select_brain_tab(tab);
-                        }
                         Ok(tab)
                     }
                     Err(error) => {

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::main_view::MainView;
 use crate::server::receiver::{AttachmentRef, EmailReplyContext, InboundJob, StagedAttachment};
 use crate::state::{EmailLineage, ReceiverConversationIdentity, ReceiverJobState};
-use crate::tui::model::{BrainTab, Panel};
+use crate::tui::model::Panel;
 use crate::tui::receiver::attachments::{
     ReceiverAttachmentRequest, ReceiverAttachmentRuntime, ReceiverAttachmentWorkerResult,
 };
@@ -322,10 +322,7 @@ fn durable_dispatch_downloads_authenticated_media_before_agent_launch() {
         app.effective_brain_tab(),
         app.shell.focus(),
     );
-    assert_eq!(
-        before,
-        (MainView::BrainSearch, BrainTab::Main, Panel::Tasks)
-    );
+    assert_eq!(before, (MainView::BrainSearch, None, Panel::Tasks));
     let mut inbound = receiver_job(&app, email_actor(), Channel::Email, "inspect the media");
     inbound.attachments = vec![AttachmentRef {
         url: source_url.clone(),
@@ -377,14 +374,12 @@ fn durable_dispatch_downloads_authenticated_media_before_agent_launch() {
             == ReceiverJobState::Launched,
         "downloaded attachment recorded the wrong durable state"
     );
-    assert_eq!(
-        (
-            app.shell.main_view(),
-            app.effective_brain_tab(),
-            app.shell.focus(),
-        ),
-        before
-    );
+    assert_eq!(app.shell.main_view(), before.0);
+    assert_eq!(app.shell.focus(), before.2);
+    assert!(matches!(
+        app.effective_brain_tab(),
+        Some(BrainTab::Session(_))
+    ));
 }
 
 #[test]
@@ -473,14 +468,12 @@ fn receiver_freshness_finishes_before_attachment_refresh_and_background_launch()
             .command
             .contains(&local_path.display().to_string())
     );
-    assert_eq!(
-        (
-            app.shell.main_view(),
-            app.effective_brain_tab(),
-            app.shell.focus(),
-        ),
-        before
-    );
+    assert_eq!(app.shell.main_view(), before.0);
+    assert_eq!(app.shell.focus(), before.2);
+    assert!(matches!(
+        app.effective_brain_tab(),
+        Some(BrainTab::Session(_))
+    ));
 }
 
 fn inbound_job_proof(message: &InboundJob) -> (usize, [u8; 32], usize, [u8; 32]) {
