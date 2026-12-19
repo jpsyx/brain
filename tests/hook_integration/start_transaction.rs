@@ -796,8 +796,39 @@ fn m2_f11_provisional_replacement_preserves_prior_reservation_and_skill_works() 
         "M2-F11: provisional start must keep prior reservation locked"
     );
     assert_eq!(fx.locked_pid("provisional-1"), Some(i64::from(fx.pid)));
+    let prov_source: String = Connection::open(&fx.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT source FROM brain_sessions WHERE agent_session_id = 'provisional-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        prov_source, "provisional",
+        "D57-S2: provisional start must preserve source='provisional' for Db::commit_provisional_replacement"
+    );
     assert!(fx.lifecycle_dir.join("ready").is_file());
     assert_eq!(fx.read_receipt_session().as_deref(), Some("provisional-1"));
+
+    // Follow-up SessionStart before commit_provisional_replacement must still succeed.
+    fx.run_start_hook(
+        "interactive",
+        Some("manual-1"),
+        "nonce-provisional",
+        r#"{"session_id":"provisional-1","source":"compact"}"#,
+        Some(FK_ENFORCING_WRAPPER),
+    );
+    let prov_source_after: String = Connection::open(&fx.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT source FROM brain_sessions WHERE agent_session_id = 'provisional-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(prov_source_after, "provisional");
+    assert_eq!(fx.manual_mapping("manual-1"), "prior");
 
     // 2. Untracked skill path still publishes ready cleanly.
     let fx_skill = GrantFixture::new();
@@ -819,4 +850,279 @@ fn m2_f11_provisional_replacement_preserves_prior_reservation_and_skill_works() 
         None,
     );
     assert!(fx_skill.lifecycle_dir.join("ready").is_file());
+}
+
+#[test]
+fn m2_f10_receiver_stop_crash_reconciliation_publishes_completed_observation() {
+    let fx = GrantFixture::new();
+    let rx_instance = "22222222-2222-4222-8222-222222222222";
+    let obs_parent = fx.home.join("obs-root").join("obs-dir");
+    fs::create_dir_all(&obs_parent).unwrap();
+    fs::set_permissions(fx.home.join("obs-root"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&obs_parent, fs::Permissions::from_mode(0o700)).unwrap();
+    let obs_path = obs_parent.join("receiver-obs.json");
+    fx.insert_brain_session("prior-rx", rx_instance, Some(i64::from(fx.pid)), "startup", "sms");
+    {
+        let conn = Connection::open(&fx.db_path).expect("open db");
+        conn.execute(
+            "INSERT INTO receiver_conversations
+               (conversation_id, workspace_id, user_id, channel, conversation_key,
+                created_at_unix_ms, updated_at_unix_ms)
+             VALUES ('conv-rx', ?1, ?2, 'sms', 'sms:conv-rx', 1, 1)",
+            rusqlite::params![WORKSPACE_ID, ACTOR_ID],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO receiver_session_registrations
+               (workspace_id, conversation_id, agent_kind, actor_id, channel,
+                brain_instance_id, registered_session_id)
+             VALUES (?1, 'conv-rx', 'claude', ?2, 'sms', ?3, 'prior-rx')",
+            rusqlite::params![WORKSPACE_ID, ACTOR_ID, rx_instance],
+        )
+        .unwrap();
+    }
+    fx.write_grant(
+        "nonce-rx-crash",
+        1,
+        "receiver",
+        "sms",
+        Some(rx_instance),
+        Some(fx.pid),
+        Some("prior-rx"),
+        Some("resp-rx"),
+    );
+
+    // Crash immediately after Transaction 1 commits prior-rx -> s1-rx (before receipt write).
+    let crash_wrapper = r"import os, runpy, sqlite3, sys
+orig_connect = sqlite3.connect
+class CrashAfterFirstCommit(sqlite3.Connection):
+    def commit(self):
+        super().commit()
+        os._exit(0)
+def connect(*a, **kw):
+    kw['factory'] = CrashAfterFirstCommit
+    return orig_connect(*a, **kw)
+sqlite3.connect = connect
+runpy.run_path(sys.argv[1], run_name='__main__')
+";
+    let mut start_env = fx.base_env("sms", Some(rx_instance), "nonce-rx-crash", Some("resp-rx"));
+    start_env.push((
+        "BRAIN_RECEIVER_JOB_TOKEN".into(),
+        "33333333-3333-4333-8333-333333333333".into(),
+    ));
+    start_env.push((
+        "BRAIN_RECEIVER_OBSERVATION_PATH".into(),
+        obs_path.display().to_string(),
+    ));
+    let mut start_child = Command::new("python3")
+        .arg("-B")
+        .arg("-c")
+        .arg(crash_wrapper)
+        .arg(start_hook_script())
+        .current_dir(&fx.home)
+        .env_clear()
+        .envs(start_env.clone())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    start_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"session_id":"s1-rx","source":"startup"}"#)
+        .unwrap();
+    assert!(start_child.wait_with_output().unwrap().status.success());
+    assert!(!fx.lifecycle_dir.join("binding-receipt.json").exists());
+    assert!(fx.lifecycle_dir.join("binding-receipt.pending.json").is_file());
+
+    // Stop hook invokes receiver_observation_bridge.py --require-write --parent-holds-db-lock
+    // and MUST reconcile s1-rx and publish both observation.json and responses/resp-rx.json.
+    let mut stop_child = Command::new("python3")
+        .arg("-B")
+        .arg(stop_hook_script())
+        .current_dir(&fx.home)
+        .env_clear()
+        .envs(start_env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stop_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"session_id":"s1-rx","last_assistant_message":"rx reconciled"}"#)
+        .unwrap();
+    assert!(stop_child.wait_with_output().unwrap().status.success());
+    let hook_logs: String = fs::read_dir(fx.home.join(".cache/brain/logs"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| fs::read_to_string(e.ok()?.path()).ok())
+        .collect();
+    assert!(
+        fx.response_dir.join("resp-rx.json").is_file(),
+        "D57-S1: receiver Stop must reconcile pending receipt and publish response artifact; logs:\n{hook_logs}"
+    );
+    let obs: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&obs_path).expect("read receiver obs")).unwrap();
+    assert_eq!(obs["phase"], serde_json::json!("completed"));
+}
+
+#[test]
+fn m2_f10_tx2_gap_receipt_failure_rolls_back_and_guards_foreign_claim_and_gap_stop() {
+    // Subcase A: Directory injected at binding-receipt.json AFTER Transaction 1 commit
+    // triggers Transaction 2 compensating rollback cleanly.
+    let fx = GrantFixture::new();
+    fx.insert_brain_session("prior", "manual-1", Some(i64::from(fx.pid)), "startup", "interactive");
+    fx.insert_manual_mapping("manual-1", "prior");
+    fx.write_grant(
+        "nonce-tx2-gap",
+        1,
+        "manual",
+        "interactive",
+        Some("manual-1"),
+        Some(fx.pid),
+        Some("prior"),
+        Some("resp-1"),
+    );
+    let gap_dir_wrapper = r"import os, pathlib, runpy, sqlite3, sys
+life = pathlib.Path(os.environ['BRAIN_LIFECYCLE_DIR'])
+orig_connect = sqlite3.connect
+commits = [0]
+class GapDirConn(sqlite3.Connection):
+    def commit(self):
+        commits[0] += 1
+        super().commit()
+        if commits[0] == 1:
+            (life / 'binding-receipt.json').mkdir()
+def connect(*a, **kw):
+    kw['factory'] = GapDirConn
+    return orig_connect(*a, **kw)
+sqlite3.connect = connect
+runpy.run_path(sys.argv[1], run_name='__main__')
+";
+    fx.run_start_hook(
+        "interactive",
+        Some("manual-1"),
+        "nonce-tx2-gap",
+        r#"{"session_id":"next","source":"clear"}"#,
+        Some(gap_dir_wrapper),
+    );
+    assert_eq!(
+        fx.manual_mapping("manual-1"),
+        "prior",
+        "D57-S3: Tx 2 gap receipt failure must compensatingly roll back manual_sessions to prior"
+    );
+    assert_eq!(fx.locked_pid("prior"), Some(i64::from(fx.pid)));
+    assert_eq!(fx.locked_pid("next"), None);
+    assert!(!fx.lifecycle_dir.join("ready").exists());
+
+    // Subcase B: In the gap, another PID claims unlocked `prior`, AND receipt write fails.
+    // Transaction 2 must NOT revert manual_sessions to the foreign-claimed `prior`.
+    let fx_b = GrantFixture::new();
+    let foreign_pid = i64::from(fx_b.pid) + 77;
+    fx_b.insert_brain_session("prior", "manual-1", Some(i64::from(fx_b.pid)), "startup", "interactive");
+    fx_b.insert_manual_mapping("manual-1", "prior");
+    fx_b.write_grant(
+        "nonce-tx2-foreign",
+        1,
+        "manual",
+        "interactive",
+        Some("manual-1"),
+        Some(fx_b.pid),
+        Some("prior"),
+        Some("resp-1"),
+    );
+    let gap_foreign_wrapper = format!(
+        r"import os, pathlib, runpy, sqlite3, sys
+life = pathlib.Path(os.environ['BRAIN_LIFECYCLE_DIR'])
+db_path = os.environ['BRAIN_STATE_DB']
+orig_connect = sqlite3.connect
+commits = [0]
+class GapForeignConn(sqlite3.Connection):
+    def commit(self):
+        commits[0] += 1
+        super().commit()
+        if commits[0] == 1:
+            c2 = orig_connect(db_path)
+            c2.execute('UPDATE brain_sessions SET brain_instance_id=?, locked_pid=? WHERE agent_session_id=?', ('manual-2', {foreign_pid}, 'prior'))
+            c2.commit()
+            c2.close()
+            (life / 'binding-receipt.json').mkdir()
+def connect(*a, **kw):
+    kw['factory'] = GapForeignConn
+    return orig_connect(*a, **kw)
+sqlite3.connect = connect
+runpy.run_path(sys.argv[1], run_name='__main__')
+"
+    );
+    fx_b.run_start_hook(
+        "interactive",
+        Some("manual-1"),
+        "nonce-tx2-foreign",
+        r#"{"session_id":"next","source":"clear"}"#,
+        Some(&gap_foreign_wrapper),
+    );
+    assert_eq!(
+        fx_b.manual_mapping("manual-1"),
+        "next",
+        "D57-S3: Tx 2 must not revert manual_sessions to a prior row claimed by a foreign PID in the gap"
+    );
+    assert_eq!(fx_b.locked_pid("prior"), Some(foreign_pid));
+    assert_eq!(fx_b.locked_pid("next"), Some(i64::from(fx_b.pid)));
+    assert!(!fx_b.lifecycle_dir.join("ready").exists());
+
+    // Subcase C: In the gap, Stop marks `next` completed, AND receipt write fails.
+    // Transaction 2 must NOT delete/clobber the completed `next` row.
+    let fx_c = GrantFixture::new();
+    fx_c.insert_brain_session("prior", "manual-1", Some(i64::from(fx_c.pid)), "startup", "interactive");
+    fx_c.insert_manual_mapping("manual-1", "prior");
+    fx_c.write_grant(
+        "nonce-tx2-stop",
+        1,
+        "manual",
+        "interactive",
+        Some("manual-1"),
+        Some(fx_c.pid),
+        Some("prior"),
+        Some("resp-1"),
+    );
+    let gap_stop_wrapper = r"import os, pathlib, runpy, sqlite3, sys
+life = pathlib.Path(os.environ['BRAIN_LIFECYCLE_DIR'])
+db_path = os.environ['BRAIN_STATE_DB']
+orig_connect = sqlite3.connect
+commits = [0]
+class GapStopConn(sqlite3.Connection):
+    def commit(self):
+        commits[0] += 1
+        super().commit()
+        if commits[0] == 1:
+            c2 = orig_connect(db_path)
+            c2.execute('UPDATE brain_sessions SET completion_status=? WHERE agent_session_id=?', ('completed', 'next'))
+            c2.commit()
+            c2.close()
+            (life / 'binding-receipt.json').mkdir()
+def connect(*a, **kw):
+    kw['factory'] = GapStopConn
+    return orig_connect(*a, **kw)
+sqlite3.connect = connect
+runpy.run_path(sys.argv[1], run_name='__main__')
+";
+    fx_c.run_start_hook(
+        "interactive",
+        Some("manual-1"),
+        "nonce-tx2-stop",
+        r#"{"session_id":"next","source":"clear"}"#,
+        Some(gap_stop_wrapper),
+    );
+    assert_eq!(
+        fx_c.manual_mapping("manual-1"),
+        "next",
+        "HIGH-3: Tx 2 must not delete or revert a session already marked completed in the gap"
+    );
+    assert!(!fx_c.lifecycle_dir.join("ready").exists());
 }

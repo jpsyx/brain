@@ -1247,13 +1247,16 @@ mod.main()
         "owner_lock_id": skill_lock_id,
     });
     write_grant(&skill_lifecycle, &skill_grant);
+    let grant_lock_path = skill_lifecycle.join("grant.lock");
     let grant_lock_file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(skill_lifecycle.join("grant.lock"))
+        .open(&grant_lock_path)
         .expect("open skill grant.lock");
+    fs::set_permissions(&grant_lock_path, fs::Permissions::from_mode(0o600))
+        .expect("chmod skill grant.lock");
     grant_lock_file.lock_exclusive().expect("lock grant.lock");
 
     let skill_entered = temp.path().join("skill-entered.fifo");
