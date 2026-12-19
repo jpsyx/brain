@@ -34,42 +34,44 @@ pub(crate) struct CheckedCommand {
     expected_files: Vec<(PathBuf, FileIdentity)>,
 }
 
+/// Inputs collected from a validated `Preflight` to build a `CheckedCommand`.
+pub(super) struct CheckedCommandInput {
+    pub(super) kind: AgentKind,
+    pub(super) raw_command: String,
+    pub(super) path_env: String,
+    pub(super) resolved_executable: PathBuf,
+    pub(super) executable_identity: FileIdentity,
+    pub(super) forwarder_chain: Vec<(PathBuf, FileIdentity)>,
+    pub(super) pinned_assignments: Vec<(String, String)>,
+    pub(super) pinned_args: Vec<String>,
+}
+
 impl CheckedCommand {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(
-        kind: AgentKind,
-        raw_command: String,
-        path_env: String,
-        resolved_executable: PathBuf,
-        executable_identity: FileIdentity,
-        forwarder_chain: Vec<(PathBuf, FileIdentity)>,
-        pinned_assignments: Vec<(String, String)>,
-        pinned_args: Vec<String>,
-    ) -> Self {
-        let entry_executable_token = parse_launch(kind, &raw_command)
+    pub(super) fn new(input: CheckedCommandInput) -> Self {
+        let entry_executable_token = parse_launch(input.kind, &input.raw_command)
             .map(|parsed| parsed.executable.display().to_string())
             .unwrap_or_default();
         let pinned_executable =
-            fs::canonicalize(&resolved_executable).unwrap_or(resolved_executable);
+            fs::canonicalize(&input.resolved_executable).unwrap_or(input.resolved_executable);
         // If `forwarder_chain` begins with a shell wrapper (different from the
         // expanded `pinned_executable`), the initial entry lookup on `PATH`
         // resolves to that wrapper's canonical path; otherwise it resolves
         // directly to `pinned_executable`.
-        let entry_canonical = resolve_fast_target(&entry_executable_token, &path_env)
+        let entry_canonical = resolve_fast_target(&entry_executable_token, &input.path_env)
             .unwrap_or_else(|_| pinned_executable.clone());
 
-        let mut expected_files = Vec::with_capacity(1 + forwarder_chain.len());
-        expected_files.push((pinned_executable.clone(), executable_identity));
-        expected_files.extend(forwarder_chain);
+        let mut expected_files = Vec::with_capacity(1 + input.forwarder_chain.len());
+        expected_files.push((pinned_executable.clone(), input.executable_identity));
+        expected_files.extend(input.forwarder_chain);
 
         Self {
-            raw_command,
+            raw_command: input.raw_command,
             entry_executable_token,
             entry_canonical,
             pinned_executable,
-            pinned_assignments,
-            pinned_args,
-            path_env,
+            pinned_assignments: input.pinned_assignments,
+            pinned_args: input.pinned_args,
+            path_env: input.path_env,
             expected_files,
         }
     }

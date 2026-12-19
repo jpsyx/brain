@@ -535,3 +535,57 @@ fn doctor_rejects_spoofed_modified_duplicate_and_mismatched_hooks_while_preservi
         "exact Brain group plus independent separate group must be ready: {diag:?}"
     );
 }
+
+#[test]
+fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("state.db");
+    make_db(&db_path);
+    let settings_dir = tmp.path().join("brain/.claude");
+    let compat = [
+        (
+            AgentKind::Claude,
+            Err(brain::agent::AgentError::Frontend(
+                "Claude private-profile isolation requires exact build 2.1.345 (Claude Code), found 2.1.196".to_owned(),
+            )),
+        ),
+        (
+            AgentKind::Codex,
+            Err(brain::agent::AgentError::Frontend(
+                "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0.".to_owned(),
+            )),
+        ),
+        (
+            AgentKind::OpenCode,
+            Ok(Some(
+                "1.19.5 (interactive ok; prompted resume unavailable: use OpenCode 1.19.5 with `--mini` support for prompted resume)".to_owned(),
+            )),
+        ),
+        (AgentKind::Pi, Ok(Some("1.10.0".to_owned()))),
+    ];
+    let diag = run_doctor(&db_path, &settings_dir, false, &compat);
+    let claude = diag
+        .frontend_compatibility()
+        .iter()
+        .find(|row| row.kind() == AgentKind::Claude)
+        .expect("Claude compatibility row");
+    assert!(!claude.is_ready());
+    assert!(claude.detail().contains("2.1.345"));
+
+    let codex = diag
+        .frontend_compatibility()
+        .iter()
+        .find(|row| row.kind() == AgentKind::Codex)
+        .expect("Codex compatibility row");
+    assert!(!codex.is_ready());
+    assert!(codex.detail().contains("0.178.0"));
+
+    let opencode = diag
+        .frontend_compatibility()
+        .iter()
+        .find(|row| row.kind() == AgentKind::OpenCode)
+        .expect("OpenCode compatibility row");
+    assert!(opencode.is_ready());
+    assert!(opencode.detail().contains("interactive ok"));
+    assert!(opencode.detail().contains("prompted resume unavailable"));
+}

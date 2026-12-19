@@ -73,12 +73,20 @@ fn hash_native_vendor_binary(
     let canonical = std::fs::canonicalize(path).map_err(|_| ResolveError::NotFound)?;
     let mut file = open_nonblocking_regular(kind, &canonical)?;
     let mut header = [0_u8; 64];
-    let filled = file.read(&mut header).map_err(|_| {
-        ResolveError::Rejected(invalid_command(
-            kind,
-            "platform vendor executable cannot be read",
-        ))
-    })?;
+    let mut filled = 0_usize;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                return Err(ResolveError::Rejected(invalid_command(
+                    kind,
+                    "platform vendor executable cannot be read",
+                )));
+            }
+        }
+    }
     if !has_native_executable_magic(&header[..filled]) {
         return Err(ResolveError::Rejected(invalid_command(
             kind,

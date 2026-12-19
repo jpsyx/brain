@@ -439,6 +439,96 @@ def _run_same_tui_swap_retry(
         }
 
 
+def _run_reverse_swap(
+    *,
+    brain_bin: pathlib.Path,
+    supported_codex: str,
+    base_path: str,
+    supported_path: str,
+) -> dict[str, object]:
+    """Start Brain with symlink -> 0.178.0 (warm success), then swap -> 0.179.0
+    and open a new session in the SAME TUI, proving 0.179.0 is rejected."""
+    started = time.monotonic()
+    prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
+    prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
+    with tempfile.TemporaryDirectory(prefix="brain-d42-revswap-") as tmp:
+        root = pathlib.Path(tmp)
+        log_bad = root / "bad.log"
+        log_good = root / "good.log"
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        fwd_bad = _build_native_forwarder(bin_dir, "codex-bad", prov_bad.resolved_path, log_bad)
+        fwd_good = _build_native_forwarder(bin_dir, "codex-good", prov_good.resolved_path, log_good)
+        active_link = bin_dir / "codex-active"
+        active_link.symlink_to(fwd_good)
+
+        home, ws, _ws_id = create_disposable_workspace(
+            root,
+            workspace_name="d42-rev-ws",
+            alias="d42-rev-alias",
+            extra_env={"codex_cmd": str(active_link)},
+        )
+        pty_env = {
+            "PATH": supported_path,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_STATE_HOME": str(home / ".local" / "state"),
+            "TMPDIR": str(root),
+            "TERM": "xterm-256color",
+        }
+        phase = {"stage": 0, "t0": time.monotonic()}
+
+        def _step_send() -> bytes | None:
+            elapsed = time.monotonic() - phase["t0"]
+            if phase["stage"] == 0 and elapsed >= 4.0:
+                tmp_link = bin_dir / "codex-active.tmp"
+                tmp_link.symlink_to(fwd_bad)
+                tmp_link.replace(active_link)
+                phase["stage"] = 1
+                # Open palette -> Start new brain session (triggers fresh probe against swapped 0.179.0)
+                return b"\x10Start new brain session\r"
+            if phase["stage"] == 1 and elapsed >= 9.0:
+                phase["stage"] = 2
+                return b"\x11"  # Ctrl+Q
+            return None
+
+        pty_res = run_pty(
+            brain_bin,
+            ["--codex", "-w", "d42-rev-ws"],
+            cwd=ws,
+            env=pty_env,
+            timeout_seconds=16.0,
+            loopback_only=True,
+            step_send=_step_send,
+        )
+        good_counts = _parse_invocations(log_good)
+        bad_counts = _parse_invocations(log_bad)
+        passed = (
+            pty_res.exit_code not in (71, 127)
+            and good_counts["session_execs"] >= 1
+            and bad_counts["version_calls"] >= 1
+            and bad_counts["inventory_calls"] == 0
+            and bad_counts["session_execs"] == 0
+        )
+        return {
+            "case_id": "d42-codex-reverse-swap",
+            "revision": _git_head(),
+            "brain_bin": str(brain_bin.resolve()),
+            "good_counts": good_counts,
+            "bad_counts": bad_counts,
+            "pty_exit": pty_res.exit_code,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "passed": passed,
+            "failure": (
+                None
+                if passed
+                else f"reverse swap failed: good={good_counts} bad={bad_counts} pty_exit={pty_res.exit_code}"
+            ),
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="D42/M1-F18 launch compatibility probe")
     parser.add_argument("--brain", required=True, type=pathlib.Path)
@@ -472,6 +562,12 @@ def main(argv: list[str] | None = None) -> int:
             path_env=base_path,
         ),
         _run_same_tui_swap_retry(
+            brain_bin=brain_bin,
+            supported_codex=supported_codex,
+            base_path=base_path,
+            supported_path=supported_path,
+        ),
+        _run_reverse_swap(
             brain_bin=brain_bin,
             supported_codex=supported_codex,
             base_path=base_path,

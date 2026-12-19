@@ -434,3 +434,204 @@ fn prefix_env_assignment_pins_executable_and_preserves_env() {
     controller.spawn_prepared(prepared).expect("spawn ok");
     assert_eq!(transport.0.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn opencode_real_fixture_dual_mode_enforces_prompted_resume_before_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    // Real executable OpenCode fixture without `--mini` support.
+    let script = tmp.path().join("fake-opencode-no-mini.sh");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "1.19.5"
+  exit 0
+fi
+if [ "$1" = "--help" ]; then
+  echo "opencode --agent --prompt --session"
+  exit 0
+fi
+if [ "$1" = "session" ] && [ "$2" = "list" ] && [ "$3" = "--help" ]; then
+  echo "session list --format json --pure"
+  exit 0
+fi
+if [ "$1" = "debug" ] && [ "$2" = "config" ] && [ "$3" = "--help" ]; then
+  echo "debug config --pure"
+  exit 0
+fi
+if [ "$1" = "debug" ] && [ "$2" = "config" ]; then
+  echo "{}"
+  exit 0
+fi
+exit 0
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = compiled_fixture::wrap_script(tmp.path(), "fake-oc-nomini", &script, &[]);
+    let cmd = bin.display().to_string();
+
+    // 1. Doctor reports interactive ok + prompted resume unavailable.
+    let doctor_compat = crate::agent::registration(AgentKind::OpenCode)
+        .check_compatibility_decision(
+            &cmd,
+            Some(&ws),
+            Some(&home),
+            crate::agent::LaunchMode::Interactive,
+        )
+        .expect("OpenCode decision")
+        .expect("interactive compatibility succeeds");
+    assert!(
+        doctor_compat.detail().contains("interactive ok")
+            && doctor_compat.detail().contains("prompted resume unavailable"),
+        "expected dual-mode detail, got: {}",
+        doctor_compat.detail()
+    );
+
+    // 2. Controller mode-aware availability succeeds for Interactive, fails for PromptedResume.
+    let transport = RecordingTransport::default();
+    let controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::OpenCode,
+        cmd,
+        actor.clone(),
+        Box::new(transport),
+    );
+    let budget = crate::agent::command_probe::Budget::default_now();
+    let cancel = crate::agent::command_probe::CancelToken::new();
+    controller
+        .ensure_available_for_mode_with(crate::agent::LaunchMode::Interactive, budget, &cancel)
+        .expect("interactive mode succeeds");
+    assert!(
+        controller
+            .ensure_available_for_mode_with(
+                crate::agent::LaunchMode::PromptedResume,
+                budget,
+                &cancel
+            )
+            .is_err(),
+        "prompted resume without --mini must fail availability"
+    );
+
+    // 3. Prompted resume prepare_launch fails BEFORE creating any private LaunchBundle.
+    let resume_req = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor.clone(),
+        SessionPlan::resume(AgentSession::new("oc-res-1").unwrap()),
+        Some("follow up prompt".to_owned()),
+        AccessMode::Unrestricted,
+    );
+    assert!(
+        controller.prepare_launch(&resume_req).is_err(),
+        "prompted resume prepare_launch must fail"
+    );
+    let launches_dir = ws.paths().launches_dir();
+    assert!(
+        !launches_dir.exists()
+            || fs::read_dir(&launches_dir)
+                .unwrap()
+                .find_map(Result::ok)
+                .is_none(),
+        "prompted resume failure must happen before creating any LaunchBundle"
+    );
+
+    // 4. Fresh prompted launch succeeds even without `--mini`.
+    let fresh_req = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("oc-fresh-1").unwrap()),
+        Some("fresh prompt".to_owned()),
+        AccessMode::Unrestricted,
+    );
+    controller
+        .prepare_launch(&fresh_req)
+        .expect("fresh prompted OpenCode launch succeeds without --mini");
+}
+
+struct SwapDuringSpawnTransport {
+    link: std::path::PathBuf,
+    replacement: std::path::PathBuf,
+    shutdown_called: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AgentTransport for SwapDuringSpawnTransport {
+    fn spawn(&mut self, _spec: &LaunchSpec) -> Result<(), AgentError> {
+        let tmp_link = self.link.with_extension("swap-tmp");
+        symlink(&self.replacement, &tmp_link).unwrap();
+        fs::rename(&tmp_link, &self.link).unwrap();
+        Ok(())
+    }
+
+    fn send(&mut self, _input: InputSequence) -> Result<(), AgentError> {
+        Ok(())
+    }
+
+    fn snapshot(&self) -> String {
+        String::new()
+    }
+
+    fn is_alive(&self) -> bool {
+        !self
+            .shutdown_called
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn shutdown(&mut self) -> Result<(), AgentError> {
+        self.shutdown_called
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn post_spawn_recheck_mismatch_shuts_down_child_and_cleans_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    let good = compiled_fixture::fake_codex_bin();
+    let bad = write_fake_codex_0179(tmp.path(), "codex-bad-post");
+    let link = tmp.path().join("codex-post-swap");
+    symlink(good, &link).unwrap();
+
+    let shutdown_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        link.display().to_string(),
+        actor.clone(),
+        Box::new(SwapDuringSpawnTransport {
+            link,
+            replacement: bad,
+            shutdown_called: Arc::clone(&shutdown_called),
+        }),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("codex-post-1").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared = controller.prepare_launch(&request).expect("prepare ok");
+    let err = controller
+        .spawn_prepared(prepared)
+        .expect_err("post-spawn mismatch must fail closed");
+    assert!(
+        err.to_string().contains("changed before spawn"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        shutdown_called.load(std::sync::atomic::Ordering::SeqCst),
+        "post-spawn mismatch must shut down the spawned child"
+    );
+}

@@ -265,6 +265,11 @@ impl Preparation {
                 if let Some(bundle) = prepared.bundle.take() {
                     let _ = bundle.cleanup_before_spawn();
                 }
+            } else if let Some(mut bundle) = prepared.bundle.take() {
+                // Keep the live bundle on disk while the spawned child may still
+                // be running; taking it prevents `PreparedLaunch::drop` from
+                // deleting it prematurely.
+                let _ = bundle.mark_spawned(transport.child_pid());
             }
             return Err(recheck_err);
         }

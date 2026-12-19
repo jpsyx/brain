@@ -266,16 +266,16 @@ impl Preflight {
     /// Capture an immutable checked-command binding for pre-spawn revalidation.
     #[must_use]
     pub(crate) fn checked_command(&self) -> binding::CheckedCommand {
-        binding::CheckedCommand::new(
-            self.kind,
-            self.raw_command.clone(),
-            self.path_env.clone(),
-            self.resolved_executable.clone(),
-            self.executable_identity.clone(),
-            self.forwarder_chain.clone(),
-            self.command.assignments.clone(),
-            self.command.args.clone(),
-        )
+        binding::CheckedCommand::new(binding::CheckedCommandInput {
+            kind: self.kind,
+            raw_command: self.raw_command.clone(),
+            path_env: self.path_env.clone(),
+            resolved_executable: self.resolved_executable.clone(),
+            executable_identity: self.executable_identity.clone(),
+            forwarder_chain: self.forwarder_chain.clone(),
+            pinned_assignments: self.command.assignments.clone(),
+            pinned_args: self.command.args.clone(),
+        })
     }
 
     /// Normalized configured arguments safe to pass to an isolated probe.
