@@ -6,10 +6,12 @@ use crate::manual_session::{ManualSessionId, ManualSessionRecord};
 use crate::skill_session::SkillSessionKey;
 use crate::tui::model::{BrainTab, SessionTabId};
 
+pub(crate) mod admission;
 #[cfg(test)]
 pub(super) mod exhausted_tab_ids;
 mod pending;
 mod pending_skills;
+pub(crate) mod projection;
 mod receiver;
 mod sessions;
 
@@ -35,6 +37,7 @@ pub(crate) struct BrainPanelStateInit {
 pub(crate) struct BrainPanelState {
     main: Option<AgentController>,
     brain_turn_active: bool,
+    admissions: admission::AdmissionRegistry,
     session_tabs: SessionTabs,
     configured_skill_sessions: Option<serde_json::Value>,
     pending_skills: Vec<crate::skill_session::SkillSessionSpec>,
@@ -71,6 +74,7 @@ impl BrainPanelState {
         Self {
             main: None,
             brain_turn_active: false,
+            admissions: admission::AdmissionRegistry::new(),
             session_tabs: SessionTabs::default(),
             configured_skill_sessions: init.configured_skill_sessions,
             pending_skills: Vec::new(),
@@ -103,6 +107,18 @@ impl BrainPanelState {
     #[must_use]
     pub(crate) fn main_controller_mut(&mut self) -> Option<&mut AgentController> {
         self.main.as_mut()
+    }
+
+    #[allow(dead_code)] // Wired into live projection in Tasks 7 and 10.
+    #[must_use]
+    pub(crate) const fn admissions(&self) -> &admission::AdmissionRegistry {
+        &self.admissions
+    }
+
+    #[allow(dead_code)] // Wired into live projection in Tasks 7 and 10.
+    #[must_use]
+    pub(crate) const fn admissions_mut(&mut self) -> &mut admission::AdmissionRegistry {
+        &mut self.admissions
     }
 
     pub(crate) fn schedule_pending_launch(

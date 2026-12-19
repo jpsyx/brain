@@ -110,6 +110,7 @@ pub(crate) const SHELL_FIELDS: &[&str] = &[
     "tree",
     "logs_view",
     "active_brain_tab",
+    "brain_selection",
     "quit_requested",
     "restart_requested",
 ];
@@ -141,6 +142,7 @@ pub(crate) const CONTEXT_FIELDS: &[&str] = &[
 pub(crate) const BRAIN_FIELDS: &[&str] = &[
     "main",
     "brain_turn_active",
+    "admissions",
     "session_tabs",
     "configured_skill_sessions",
     "pending_skills",

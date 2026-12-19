@@ -9,6 +9,7 @@ use crate::state::PanelSide;
 use crate::tui::logs_view::LogsView;
 use crate::tui::model::{BrainTab, Panel, SessionTabId};
 
+pub(crate) mod selection;
 mod tree;
 
 pub(crate) struct ShellState {
@@ -21,6 +22,7 @@ pub(crate) struct ShellState {
     tree: crate::tree::TreeView,
     logs_view: Option<LogsView>,
     active_brain_tab: BrainTab,
+    brain_selection: selection::SelectionState,
     /// Set by the palette's "Quit brain" row. The event loop reads and clears
     /// it after every keystroke, so a command leaves the shell through the same
     /// door as the `Ctrl+Q` chord.
@@ -105,6 +107,7 @@ impl ShellState {
             tree,
             logs_view: None,
             active_brain_tab: BrainTab::Main,
+            brain_selection: selection::SelectionState::default(),
             quit_requested: false,
             restart_requested: false,
         }
@@ -119,6 +122,18 @@ impl ShellState {
         let requested = self.quit_requested;
         self.quit_requested = false;
         requested
+    }
+
+    #[allow(dead_code)] // Wired into live selection in Task 10.
+    #[must_use]
+    pub(crate) const fn brain_selection(&self) -> &selection::SelectionState {
+        &self.brain_selection
+    }
+
+    #[allow(dead_code)] // Wired into live selection in Task 10.
+    #[must_use]
+    pub(crate) const fn brain_selection_mut(&mut self) -> &mut selection::SelectionState {
+        &mut self.brain_selection
     }
 
     /// Records a request to exit cleanly and re-exec Brain onto the installed binary.
