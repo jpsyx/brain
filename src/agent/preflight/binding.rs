@@ -25,8 +25,6 @@ struct StatIdentity {
     len: u64,
     mtime: i64,
     mtime_nsec: i64,
-    ctime: i64,
-    ctime_nsec: i64,
     mode: u32,
 }
 
@@ -44,8 +42,6 @@ impl StatIdentity {
             len: meta.len(),
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
-            ctime: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
             mode: meta.mode(),
         })
     }
