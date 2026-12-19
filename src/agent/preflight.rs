@@ -273,6 +273,8 @@ impl Preflight {
             self.resolved_executable.clone(),
             self.executable_identity.clone(),
             self.forwarder_chain.clone(),
+            self.command.assignments.clone(),
+            self.command.args.clone(),
         )
     }
 

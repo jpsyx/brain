@@ -299,3 +299,138 @@ fn opencode_admission_isolate_fails_in_both_doctor_and_controller() {
         "controller must also reject OpenCode workspace with untrusted project plugin"
     );
 }
+
+#[test]
+fn valid_single_exec_shell_forwarder_succeeds_and_preserves_fixed_args_while_modified_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    let good = compiled_fixture::fake_codex_bin();
+    let native_codex = tmp.path().join("codex");
+    fs::copy(good, &native_codex).unwrap();
+    fs::copy(
+        format!("{}.cfg", good.display()),
+        format!("{}.cfg", native_codex.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&native_codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wrapper = tmp.path().join("codex-forwarder.sh");
+    let body_a = format!(
+        "#!/bin/sh\n# pad-a\nexec \"{}\" --model kept \"$@\"\n",
+        native_codex.display()
+    );
+    fs::write(&wrapper, &body_a).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Unmodified shell forwarder succeeds and preserves `--model kept` + pinned target.
+    let transport = RecordingTransport::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        wrapper.display().to_string(),
+        actor.clone(),
+        Box::new(transport.clone()),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor.clone(),
+        SessionPlan::fresh(AgentSession::new("codex-fwd-1").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared = controller
+        .prepare_launch(&request)
+        .expect("valid single-exec shell forwarder prepares cleanly");
+    assert!(
+        prepared.spec.command.contains("--model") && prepared.spec.command.contains("kept"),
+        "forwarder fixed args must be preserved: {}",
+        prepared.spec.command
+    );
+    controller
+        .spawn_prepared(prepared)
+        .expect("unmodified shell forwarder spawns cleanly");
+    assert_eq!(transport.0.lock().unwrap().len(), 1);
+
+    // 2. Modifying the forwarder script before spawn fails closed.
+    let transport2 = RecordingTransport::default();
+    let mut controller2 = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        wrapper.display().to_string(),
+        actor.clone(),
+        Box::new(transport2.clone()),
+    );
+    let request2 = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("codex-fwd-2").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared2 = controller2.prepare_launch(&request2).expect("prepare 2");
+    let body_b = format!(
+        "#!/bin/sh\n# pad-b\nexec \"{}\" --model kept \"$@\"\n",
+        native_codex.display()
+    );
+    fs::write(&wrapper, &body_b).unwrap();
+    assert!(
+        controller2.spawn_prepared(prepared2).is_err(),
+        "modified shell forwarder must fail closed before spawn"
+    );
+    assert!(transport2.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn prefix_env_assignment_pins_executable_and_preserves_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    let good = compiled_fixture::fake_codex_bin();
+    let cmd = format!("NO_COLOR=1 {}", good.display());
+    let transport = RecordingTransport::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        cmd,
+        actor.clone(),
+        Box::new(transport.clone()),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("codex-env-1").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared = controller
+        .prepare_launch(&request)
+        .expect("prefix-env command prepares cleanly");
+    let canonical_good = fs::canonicalize(good).unwrap();
+    assert!(
+        prepared
+            .spec
+            .command
+            .starts_with(&format!("'{}'", canonical_good.display())),
+        "prefix-env command must pin canonical executable: {}",
+        prepared.spec.command
+    );
+    assert!(
+        prepared
+            .spec
+            .environment
+            .iter()
+            .any(|(k, v)| k == "NO_COLOR" && v == "1"),
+        "prefix env assignment must be preserved in LaunchSpec.environment"
+    );
+    controller.spawn_prepared(prepared).expect("spawn ok");
+    assert_eq!(transport.0.lock().unwrap().len(), 1);
+}

@@ -260,6 +260,8 @@ impl AgentFrontend for ClaudeFrontend {
             launch_trust::apply_private_trust(
                 &launch_trust::PrivateTrustRequest {
                     command: &self.command,
+                    checked_command: request.checked_command(),
+                    version_already_verified: request.compatibility().is_some(),
                     bundle_root,
                     workspace_root: request.workspace().root(),
                     home: request.workspace().paths().home(),

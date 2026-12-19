@@ -178,6 +178,7 @@ impl AgentFrontend for CodexFrontend {
             let cancel = request.preparation_cancel().cloned().unwrap_or_default();
             overrides.extend(launch_trust::synthesize_scoped_trust(
                 &self.command,
+                request.checked_command(),
                 request.workspace().root(),
                 request.workspace().paths().home(),
                 &environment,

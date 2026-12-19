@@ -23,6 +23,8 @@ use crate::agent::{
 /// Inputs for materializing a private per-launch Claude trust profile.
 pub(super) struct PrivateTrustRequest<'a> {
     pub(super) command: &'a str,
+    pub(super) checked_command: Option<&'a crate::agent::preflight::binding::CheckedCommand>,
+    pub(super) version_already_verified: bool,
     pub(super) bundle_root: &'a Path,
     pub(super) workspace_root: &'a Path,
     pub(super) home: &'a Path,
@@ -44,38 +46,48 @@ pub(super) fn apply_private_trust(
     let budget = params.budget;
     let cancel = params.cancel;
     ensure_budget_and_cancel(budget, cancel)?;
-    let parsed = parse_launch(AgentKind::Claude, command)?;
-    let path_env = env_lookup(environment, "PATH").map(str::to_owned);
-    let resolved = resolve_executable(
-        AgentKind::Claude,
-        &parsed,
-        path_env.as_deref().map(std::ffi::OsStr::new),
-        budget.effective_end(),
-        cancel,
-    )
-    .map_err(|_| AgentError::Frontend(probe::UNAVAILABLE.to_owned()))?;
-    let executable = resolved.resolved_executable;
+    let (executable, base_args) = if let Some(checked) = params.checked_command {
+        checked.recheck_fast(budget.effective_end(), cancel)?;
+        (
+            checked.pinned_executable().to_path_buf(),
+            checked.pinned_args().to_vec(),
+        )
+    } else {
+        let parsed = parse_launch(AgentKind::Claude, command)?;
+        let path_env = env_lookup(environment, "PATH").map(str::to_owned);
+        let resolved = resolve_executable(
+            AgentKind::Claude,
+            &parsed,
+            path_env.as_deref().map(std::ffi::OsStr::new),
+            budget.effective_end(),
+            cancel,
+        )
+        .map_err(|_| AgentError::Frontend(probe::UNAVAILABLE.to_owned()))?;
+        (resolved.resolved_executable, parsed.args)
+    };
 
     let probe_env = build_probe_env(home, environment);
-    ensure_budget_and_cancel(budget, cancel)?;
-    let version_out = run_claude_subcommand(
-        budget,
-        cancel,
-        &executable,
-        &["--version".to_owned()],
-        workspace_root,
-        &probe_env,
-        ProbeStage::VersionHelp,
-    )?;
-    if !version_out.success {
-        return Err(AgentError::Frontend(probe::UNAVAILABLE.to_owned()));
+    if !params.version_already_verified {
+        ensure_budget_and_cancel(budget, cancel)?;
+        let version_out = run_claude_subcommand(
+            budget,
+            cancel,
+            &executable,
+            &["--version".to_owned()],
+            workspace_root,
+            &probe_env,
+            ProbeStage::VersionHelp,
+        )?;
+        if !version_out.success {
+            return Err(AgentError::Frontend(probe::UNAVAILABLE.to_owned()));
+        }
+        probe::verify_private_profile_build(&version_out.combined_output()).inspect_err(|_| {
+            let cat = crate::agent::classify_stage_failure(
+                crate::agent::LaunchFailureStage::Compatibility,
+            );
+            crate::logging::log(format!("claude version gate failed category={}", cat.code()));
+        })?;
     }
-    probe::verify_private_profile_build(&version_out.combined_output()).inspect_err(|_| {
-        let cat = crate::agent::classify_stage_failure(
-            crate::agent::LaunchFailureStage::Compatibility,
-        );
-        crate::logging::log(format!("claude version gate failed category={}", cat.code()));
-    })?;
 
     let prepared = profile::prepare_private_profile_bounded(
         &bundle_root.join("claude"),
@@ -92,7 +104,7 @@ pub(super) fn apply_private_trust(
 
     let user_settings = read_optional_json(&home.join(".claude/settings.json"), budget, cancel)?;
     let resolved_settings = settings::resolve_claude_settings_bounded(
-        &parsed.args,
+        &base_args,
         workspace_root,
         user_settings.as_ref(),
         None,

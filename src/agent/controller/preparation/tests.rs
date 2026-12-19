@@ -18,6 +18,10 @@ impl AgentFrontend for StubFrontend {
         AgentKind::Codex
     }
 
+    fn configured_command(&self) -> Option<&str> {
+        None
+    }
+
     fn ensure_available(&self) -> Result<(), AgentError> {
         Ok(())
     }

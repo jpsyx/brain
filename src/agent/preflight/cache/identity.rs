@@ -28,6 +28,21 @@ pub(in crate::agent) struct FileIdentity {
     pub(super) sha256: [u8; 32],
 }
 
+impl FileIdentity {
+    /// Fast stat-level equivalence check against an already-hashed `FileIdentity`.
+    #[must_use]
+    pub(in crate::agent::preflight) fn matches_metadata(&self, meta: &std::fs::Metadata) -> bool {
+        let actual_nanos = u32::try_from(meta.mtime_nsec()).unwrap_or(0);
+        meta.is_file()
+            && meta.dev() == self.device
+            && meta.ino() == self.inode
+            && meta.len() == self.len
+            && meta.mtime() == self.modified_secs
+            && actual_nanos == self.modified_nanos
+            && (meta.mode() & 0o7777) == (self.mode & 0o7777)
+    }
+}
+
 impl Debug for FileIdentity {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter

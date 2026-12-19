@@ -58,6 +58,7 @@ pub struct LaunchRequest {
     preparation_budget: Option<crate::agent::command_probe::Budget>,
     preparation_cancel: Option<crate::agent::command_probe::CancelToken>,
     compatibility: Option<crate::agent::registry::Compatibility>,
+    checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
 }
 
 impl std::fmt::Debug for LaunchRequest {
@@ -111,6 +112,7 @@ impl LaunchRequest {
             preparation_budget: None,
             preparation_cancel: None,
             compatibility: None,
+            checked_command: None,
         }
     }
 
@@ -187,6 +189,21 @@ impl LaunchRequest {
     #[must_use]
     pub(crate) const fn compatibility(&self) -> Option<&crate::agent::registry::Compatibility> {
         self.compatibility.as_ref()
+    }
+
+    pub(crate) fn with_checked_command(
+        mut self,
+        checked_command: crate::agent::preflight::binding::CheckedCommand,
+    ) -> Self {
+        self.checked_command = Some(checked_command);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn checked_command(
+        &self,
+    ) -> Option<&crate::agent::preflight::binding::CheckedCommand> {
+        self.checked_command.as_ref()
     }
 
     pub(crate) fn prepare_instructions(&self) -> Result<Self, AgentError> {
@@ -355,14 +372,10 @@ pub(crate) trait AgentFrontend: Send {
 
     /// Effective configured literal command for real frontends, or `None` for
     /// in-memory test doubles.
-    fn configured_command(&self) -> Option<&str> {
-        None
-    }
+    fn configured_command(&self) -> Option<&str>;
 
     /// Reject operations for a constructible but unavailable frontend.
-    fn ensure_available(&self) -> Result<(), AgentError> {
-        Ok(())
-    }
+    fn ensure_available(&self) -> Result<(), AgentError>;
 
     /// Reject operations for an unavailable frontend under a shared preparation
     /// `budget` and `cancel` token.

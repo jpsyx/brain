@@ -83,6 +83,10 @@ impl AgentFrontend for LaunchFrontend {
         AgentKind::Codex
     }
 
+    fn configured_command(&self) -> Option<&str> {
+        None
+    }
+
     fn ensure_available(&self) -> Result<(), AgentError> {
         self.shutdown_diagnostic.map_or(Ok(()), |message| {
             Err(AgentError::Frontend(message.to_owned()))

@@ -3,7 +3,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    os::unix::fs::MetadataExt as _,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -16,56 +16,26 @@ use crate::agent::{
     preflight::FileIdentity,
 };
 
-/// Fast OS-level metadata identity checked at the synchronous spawn barrier
-/// without streaming large binaries on the UI thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StatIdentity {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: i64,
-    mtime_nsec: i64,
-    mode: u32,
-}
-
-impl StatIdentity {
-    fn from_path(path: &Path) -> Result<Self, AgentError> {
-        let meta = fs::metadata(path).map_err(|_| {
-            AgentError::Frontend(
-                "configured agent executable disappeared or changed before spawn; retry to verify the current binary"
-                    .to_owned(),
-            )
-        })?;
-        Ok(Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-            mtime: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            mode: meta.mode(),
-        })
-    }
-}
-
 /// Verified executable identity and forwarding chain captured during preflight.
 ///
-/// Bound into `LaunchSpec` (sanitized `PATH` and pinned absolute executable)
-/// and fast-rechecked immediately before and after `AgentTransport::spawn`
+/// Bound into `LaunchSpec` (sanitized `PATH`, merged prefix/forwarder env
+/// assignments, and pinned canonical executable + forwarder args) and
+/// fast-rechecked immediately before trust/instructions/spawn and post-spawn
 /// without blocking the UI thread with full-file SHA-256 hashing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckedCommand {
-    kind: AgentKind,
     raw_command: String,
-    raw_executable_token: String,
+    entry_executable_token: String,
+    entry_canonical: PathBuf,
+    pinned_executable: PathBuf,
+    pinned_assignments: Vec<(String, String)>,
+    pinned_args: Vec<String>,
     path_env: String,
-    resolved_executable: PathBuf,
-    canonical_executable: PathBuf,
-    executable_identity: FileIdentity,
-    forwarder_chain: Vec<(PathBuf, FileIdentity)>,
-    stat_snapshots: Vec<(PathBuf, StatIdentity)>,
+    expected_files: Vec<(PathBuf, FileIdentity)>,
 }
 
 impl CheckedCommand {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         kind: AgentKind,
         raw_command: String,
@@ -73,61 +43,78 @@ impl CheckedCommand {
         resolved_executable: PathBuf,
         executable_identity: FileIdentity,
         forwarder_chain: Vec<(PathBuf, FileIdentity)>,
+        pinned_assignments: Vec<(String, String)>,
+        pinned_args: Vec<String>,
     ) -> Self {
-        let raw_executable_token = parse_launch(kind, &raw_command)
+        let entry_executable_token = parse_launch(kind, &raw_command)
             .map(|parsed| parsed.executable.display().to_string())
             .unwrap_or_default();
-        let canonical_executable =
-            fs::canonicalize(&resolved_executable).unwrap_or_else(|_| resolved_executable.clone());
-        let mut stat_snapshots = Vec::with_capacity(1 + forwarder_chain.len());
-        if let Ok(stat) = StatIdentity::from_path(&canonical_executable) {
-            stat_snapshots.push((canonical_executable.clone(), stat));
-        }
-        for (path, _) in &forwarder_chain {
-            if let Ok(stat) = StatIdentity::from_path(path) {
-                stat_snapshots.push((path.clone(), stat));
-            }
-        }
+        let pinned_executable =
+            fs::canonicalize(&resolved_executable).unwrap_or(resolved_executable);
+        // If `forwarder_chain` begins with a shell wrapper (different from the
+        // expanded `pinned_executable`), the initial entry lookup on `PATH`
+        // resolves to that wrapper's canonical path; otherwise it resolves
+        // directly to `pinned_executable`.
+        let entry_canonical = resolve_fast_target(&entry_executable_token, &path_env)
+            .unwrap_or_else(|_| pinned_executable.clone());
+
+        let mut expected_files = Vec::with_capacity(1 + forwarder_chain.len());
+        expected_files.push((pinned_executable.clone(), executable_identity));
+        expected_files.extend(forwarder_chain);
+
         Self {
-            kind,
             raw_command,
-            raw_executable_token,
+            entry_executable_token,
+            entry_canonical,
+            pinned_executable,
+            pinned_assignments,
+            pinned_args,
             path_env,
-            resolved_executable,
-            canonical_executable,
-            executable_identity,
-            forwarder_chain,
-            stat_snapshots,
+            expected_files,
         }
     }
 
-    /// Bind `spec` to the verified absolute executable and sanitized `PATH` so
-    /// `/bin/sh` never re-resolves a bare command name against ambient or
-    /// relative `PATH` entries (such as `.`).
+    /// Canonical path of the verified target executable.
+    #[must_use]
+    pub(crate) fn pinned_executable(&self) -> &Path {
+        &self.pinned_executable
+    }
+
+    /// Expanded forwarder and configured arguments captured during preflight.
+    #[must_use]
+    pub(crate) fn pinned_args(&self) -> &[String] {
+        &self.pinned_args
+    }
+
+    /// Bind `spec` to the verified canonical executable, expanded forwarder
+    /// arguments, merged prefix assignments, and sanitized `PATH` so `/bin/sh`
+    /// never re-resolves a bare command name against ambient or relative `PATH`
+    /// entries (such as `.`) and never drops prefix env or forwarder flags.
     pub(crate) fn bind_launch_spec(&self, spec: &mut LaunchSpec) {
         set_env(&mut spec.environment, "PATH".to_owned(), self.path_env.clone());
-        if self.raw_executable_token.is_empty() {
-            return;
+        for (name, value) in &self.pinned_assignments {
+            set_env(&mut spec.environment, name.clone(), value.clone());
         }
-        let pinned = shell_quote(&self.canonical_executable.display().to_string());
-        let trimmed = spec.command.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(&self.raw_executable_token)
+        let mut pinned_parts = Vec::with_capacity(1 + self.pinned_args.len());
+        pinned_parts.push(shell_quote(&self.pinned_executable.display().to_string()));
+        for arg in &self.pinned_args {
+            pinned_parts.push(shell_quote(arg));
+        }
+        let pinned_prefix = pinned_parts.join(" ");
+        let raw_trimmed = self.raw_command.trim();
+        let spec_trimmed = spec.command.trim_start();
+        if !raw_trimmed.is_empty()
+            && let Some(rest) = spec_trimmed.strip_prefix(raw_trimmed)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            spec.command = format!("{pinned}{rest}");
-        } else {
-            let quoted_raw = shell_quote(&self.raw_executable_token);
-            if let Some(rest) = trimmed.strip_prefix(&quoted_raw)
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-            {
-                spec.command = format!("{pinned}{rest}");
-            }
+            spec.command = format!("{pinned_prefix}{rest}");
         }
     }
 
     /// Fast synchronous pre/post-spawn recheck comparing current `PATH`
-    /// resolution, canonical symlink target, and `stat` identities across the
-    /// resolved executable and entire forwarder/vendor chain.
+    /// resolution (requiring executable bits), canonical entry target, and
+    /// `stat` metadata directly against every already-hashed `FileIdentity`
+    /// across the executable and entire forwarder/Node/vendor chain.
     pub(crate) fn recheck_fast(
         &self,
         deadline: Instant,
@@ -144,16 +131,21 @@ impl CheckedCommand {
             ));
         }
         let current_path = sanitized_path_env();
-        let current_resolved = resolve_fast_target(&self.raw_executable_token, &current_path)?;
-        if current_resolved != self.canonical_executable {
+        let current_entry = resolve_fast_target(&self.entry_executable_token, &current_path)?;
+        if current_entry != self.entry_canonical {
             return Err(AgentError::Frontend(
                 "configured agent executable changed before spawn; retry to verify the current binary"
                     .to_owned(),
             ));
         }
-        for (path, expected_stat) in &self.stat_snapshots {
-            let actual = StatIdentity::from_path(path)?;
-            if actual != *expected_stat {
+        for (path, expected) in &self.expected_files {
+            let meta = fs::metadata(path).map_err(|_| {
+                AgentError::Frontend(
+                    "configured agent executable disappeared or changed before spawn; retry to verify the current binary"
+                        .to_owned(),
+                )
+            })?;
+            if !expected.matches_metadata(&meta) {
                 return Err(AgentError::Frontend(
                     "configured agent executable changed before spawn; retry to verify the current binary"
                         .to_owned(),
@@ -167,6 +159,18 @@ impl CheckedCommand {
 fn resolve_fast_target(executable_token: &str, path_env: &str) -> Result<PathBuf, AgentError> {
     let candidate = Path::new(executable_token);
     if candidate.components().count() > 1 || candidate.is_absolute() {
+        let meta = fs::metadata(candidate).map_err(|_| {
+            AgentError::Frontend(
+                "configured agent executable disappeared or changed before spawn; retry to verify the current binary"
+                    .to_owned(),
+            )
+        })?;
+        if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+            return Err(AgentError::Frontend(
+                "configured agent executable disappeared or changed before spawn; retry to verify the current binary"
+                    .to_owned(),
+            ));
+        }
         return fs::canonicalize(candidate).map_err(|_| {
             AgentError::Frontend(
                 "configured agent executable disappeared or changed before spawn; retry to verify the current binary"
@@ -179,7 +183,9 @@ fn resolve_fast_target(executable_token: &str, path_env: &str) -> Result<PathBuf
             continue;
         }
         let probe = dir.join(executable_token);
-        if probe.is_file()
+        if let Ok(meta) = fs::metadata(&probe)
+            && meta.is_file()
+            && meta.permissions().mode() & 0o111 != 0
             && let Ok(canon) = fs::canonicalize(&probe)
         {
             return Ok(canon);

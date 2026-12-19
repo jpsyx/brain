@@ -21,6 +21,7 @@ use crate::agent::{
 /// closed on any mismatch.
 pub(super) fn synthesize_scoped_trust(
     command: &str,
+    checked_command: Option<&crate::agent::preflight::binding::CheckedCommand>,
     workspace_root: &Path,
     home: &Path,
     environment: &[(String, String)],
@@ -28,22 +29,29 @@ pub(super) fn synthesize_scoped_trust(
     cancel: &CancelToken,
 ) -> Result<Vec<String>, AgentError> {
     ensure_budget_and_cancel(budget, cancel)?;
-    let parsed = parse_launch(AgentKind::Codex, command)?;
-    let path_env = env_lookup(environment, "PATH").map(str::to_owned);
-    let resolved = resolve_executable(
-        AgentKind::Codex,
-        &parsed,
-        path_env.as_deref().map(std::ffi::OsStr::new),
-        budget.effective_end(),
-        cancel,
-    )
-    .map_err(|_| {
-        AgentError::Frontend(
-            "Codex is unavailable: configured command could not be resolved".to_owned(),
+    let (executable, base_args) = if let Some(checked) = checked_command {
+        checked.recheck_fast(budget.effective_end(), cancel)?;
+        (
+            checked.pinned_executable().to_path_buf(),
+            checked.pinned_args().to_vec(),
         )
-    })?;
-    let executable = resolved.resolved_executable;
-    let base_args = resolved.command.args;
+    } else {
+        let parsed = parse_launch(AgentKind::Codex, command)?;
+        let path_env = env_lookup(environment, "PATH").map(str::to_owned);
+        let resolved = resolve_executable(
+            AgentKind::Codex,
+            &parsed,
+            path_env.as_deref().map(std::ffi::OsStr::new),
+            budget.effective_end(),
+            cancel,
+        )
+        .map_err(|_| {
+            AgentError::Frontend(
+                "Codex is unavailable: configured command could not be resolved".to_owned(),
+            )
+        })?;
+        (resolved.resolved_executable, resolved.command.args)
+    };
     let canonical_root = fs::canonicalize(workspace_root).map_err(|error| {
         AgentError::Frontend(format!("canonicalize Codex workspace root: {error}"))
     })?;

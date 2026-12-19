@@ -96,9 +96,15 @@ impl Preparation {
             (None, None)
         };
         ensure_preparation_active(budget, &cancel)?;
+        if let Some(checked) = checked_command.as_ref() {
+            checked.recheck_fast(budget.effective_end(), &cancel)?;
+        }
         let mut prepared = request.prepare_instructions()?;
         if let Some(compat) = compatibility {
             prepared = prepared.with_compatibility(compat);
+        }
+        if let Some(checked) = checked_command.as_ref() {
+            prepared = prepared.with_checked_command(checked.clone());
         }
         ensure_preparation_active(budget, &cancel)?;
 
@@ -123,6 +129,12 @@ impl Preparation {
             return Err(error);
         }
 
+        if let Some(checked) = checked_command.as_ref()
+            && let Err(error) = checked.recheck_fast(budget.effective_end(), &cancel)
+        {
+            let _ = bundle.cleanup_before_spawn();
+            return Err(error);
+        }
         let mut spec = match frontend.launch_spec(&prepared) {
             Ok(spec) => spec,
             Err(error) => {
@@ -248,10 +260,11 @@ impl Preparation {
             && let Err(recheck_err) =
                 checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
         {
-            let _ = transport.shutdown();
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
+            if transport.shutdown().is_ok() {
+                let _ = frontend.rollback_launch(&prepared.prepared_request);
+                if let Some(bundle) = prepared.bundle.take() {
+                    let _ = bundle.cleanup_before_spawn();
+                }
             }
             return Err(recheck_err);
         }
