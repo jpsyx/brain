@@ -192,8 +192,7 @@ fn fifo_lifecycle_script_fails_closed_without_blocking_and_pre_spawn_recheck_cat
     let mut transport = NoopTransport { spawned: 0 };
     let mut active_bundle = None;
     let spawn_err = Preparation::spawn(prepared, &StubFrontend, &mut transport, &mut active_bundle)
-        .err()
-        .expect("mutated script must fail pre-spawn recheck");
+        .expect_err("mutated script must fail pre-spawn recheck");
     assert!(
         spawn_err.to_string().contains("changed before spawn"),
         "unexpected recheck error: {spawn_err}"
