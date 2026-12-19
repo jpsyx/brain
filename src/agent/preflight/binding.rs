@@ -88,11 +88,16 @@ impl CheckedCommand {
         &self.pinned_args
     }
 
-    /// Pinned canonical executable + expanded args rendered as a shell command
-    /// string for checked instruction/discovery subprocesses.
+    /// Pinned allowlisted env assignments + canonical executable + expanded args
+    /// rendered as a shell command string for checked instruction/discovery
+    /// subprocesses.
     #[must_use]
     pub(crate) fn pinned_command(&self) -> String {
-        let mut parts = Vec::with_capacity(1 + self.pinned_args.len());
+        let mut parts =
+            Vec::with_capacity(self.pinned_assignments.len() + 1 + self.pinned_args.len());
+        for (name, value) in &self.pinned_assignments {
+            parts.push(format!("{name}={}", shell_quote(value)));
+        }
         parts.push(shell_quote(&self.pinned_executable.display().to_string()));
         for arg in &self.pinned_args {
             parts.push(shell_quote(arg));

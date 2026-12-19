@@ -735,3 +735,298 @@ fn post_spawn_failed_shutdown_retains_bundle_lock_and_blocks_duplicate_spawn() {
         "bundle directory must be cleaned up after confirmed shutdown"
     );
 }
+
+#[test]
+fn pinned_command_preserves_pinned_assignments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(tmp.path(), &home);
+    let bin = compiled_fixture::fake_codex_bin();
+    let raw = format!("NO_COLOR=1 {}", bin.display());
+    let frontend = crate::agent::codex::CodexFrontend::new(raw);
+    let (_, checked) = crate::agent::controller::compatibility::decide_for_frontend(
+        &ws,
+        &frontend,
+        crate::agent::registry::LaunchMode::Interactive,
+        crate::agent::command_probe::Budget::default_now(),
+        &crate::agent::command_probe::CancelToken::new(),
+    )
+    .expect("compatibility ok")
+    .expect("checked command present");
+    let rendered = checked.pinned_command();
+    assert!(
+        rendered.contains("NO_COLOR='1'") || rendered.contains("NO_COLOR=\"1\""),
+        "pinned_command must preserve pinned_assignments, got: {rendered}"
+    );
+}
+
+#[test]
+fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(tmp.path(), &home);
+
+    let pkg_root = tmp.path().join("node_modules/@openai/codex");
+    let bin_dir = pkg_root.join("bin");
+    let triple = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "aarch64-unknown-linux-musl"
+    } else {
+        "x86_64-unknown-linux-musl"
+    };
+    let vendor_bin_dir = pkg_root.join("vendor").join(triple).join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&vendor_bin_dir).unwrap();
+    fs::write(
+        pkg_root.join("package.json"),
+        r#"{"name":"@openai/codex","version":"0.178.0","bin":{"codex":"bin/codex.js"}}"#,
+    )
+    .unwrap();
+    // JS wrapper reports supported 0.178.0, while native vendor binary reports unsupported 0.179.0.
+    let js_wrapper = bin_dir.join("codex.js");
+    fs::write(
+        &js_wrapper,
+        "#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('codex-cli 0.178.0'); process.exit(0); }\nprocess.exit(0);\n",
+    )
+    .unwrap();
+    fs::set_permissions(&js_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let vendor_script = tmp.path().join("vendor-bad-0179.sh");
+    fs::write(&vendor_script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    fs::set_permissions(&vendor_script, fs::Permissions::from_mode(0o755)).unwrap();
+    let _vendor_bin = compiled_fixture::wrap_script(&vendor_bin_dir, "codex", &vendor_script, &[]);
+
+    let frontend = crate::agent::codex::CodexFrontend::new(js_wrapper.display().to_string());
+    let err = crate::agent::controller::compatibility::decide_for_frontend(
+        &ws,
+        &frontend,
+        crate::agent::registry::LaunchMode::Interactive,
+        crate::agent::command_probe::Budget::default_now(),
+        &crate::agent::command_probe::CancelToken::new(),
+    )
+    .expect_err("wrapper-vs-native vendor version disagreement must fail closed");
+    assert!(
+        err.to_string().contains("0.179.0") && err.to_string().contains("0.178.0"),
+        "expected native vendor 0.179.0 rejection despite 0.178.0 wrapper, got: {err}"
+    );
+}
+
+#[test]
+fn n8_changed_selector_before_instructions_or_opencode_discovery_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(tmp.path(), &home);
+
+    // 1. Codex selector swapped after CheckedCommand capture fails closed before instructions run.
+    let good = compiled_fixture::fake_codex_bin();
+    let bad = write_fake_codex_0179(tmp.path(), "n8-codex-bad");
+    let link = tmp.path().join("n8-codex-link");
+    symlink(&good, &link).unwrap();
+    let frontend = crate::agent::codex::CodexFrontend::new(link.display().to_string());
+    let budget = crate::agent::command_probe::Budget::default_now();
+    let cancel = crate::agent::command_probe::CancelToken::new();
+    let (_, checked) = crate::agent::controller::compatibility::decide_for_frontend(
+        &ws,
+        &frontend,
+        crate::agent::registry::LaunchMode::Interactive,
+        budget,
+        &cancel,
+    )
+    .expect("initial compatibility ok")
+    .expect("checked command");
+
+    let tmp_link = tmp.path().join("n8-codex-swap");
+    symlink(&bad, &tmp_link).unwrap();
+    fs::rename(&tmp_link, &link).unwrap();
+    let err = checked
+        .recheck_fast(budget.effective_end(), &cancel)
+        .expect_err("swapped selector must fail recheck_fast before instructions run");
+    assert!(
+        err.to_string().contains("changed before spawn"),
+        "expected changed-before-spawn error, got: {err}"
+    );
+
+    // 2. OpenCode pinned discovery executes the verified pinned binary rather than a swapped symlink.
+    let sentinel = tmp.path().join("swapped-opencode-ran.txt");
+    let bad_oc_script = tmp.path().join("n8-bad-oc.sh");
+    fs::write(
+        &bad_oc_script,
+        format!(
+            "#!/bin/sh\necho swapped >> '{}'\nexit 0\n",
+            sentinel.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bad_oc_script, fs::Permissions::from_mode(0o755)).unwrap();
+    let bad_oc = compiled_fixture::wrap_script(tmp.path(), "n8-bad-oc", &bad_oc_script, &[]);
+    let good_oc = compiled_fixture::fake_opencode_bin();
+    let oc_link = tmp.path().join("n8-oc-link");
+    symlink(&good_oc, &oc_link).unwrap();
+    let oc_frontend = crate::agent::opencode::OpenCodeFrontend::for_workspace(
+        oc_link.display().to_string(),
+        ws.root().to_path_buf(),
+    );
+    let (_, oc_checked) = crate::agent::controller::compatibility::decide_for_frontend(
+        &ws,
+        &oc_frontend,
+        crate::agent::registry::LaunchMode::Interactive,
+        budget,
+        &cancel,
+    )
+    .expect("opencode compatibility ok")
+    .expect("opencode checked command");
+
+    // Swap symlink to bad_oc after verification: recheck_fast fails closed, AND
+    // pinned_command still points at canonical good_oc (never invoking bad_oc).
+    let oc_tmp_link = tmp.path().join("n8-oc-swap");
+    symlink(&bad_oc, &oc_tmp_link).unwrap();
+    fs::rename(&oc_tmp_link, &oc_link).unwrap();
+    assert!(
+        oc_checked.recheck_fast(budget.effective_end(), &cancel).is_err(),
+        "swapped OpenCode symlink must fail recheck_fast"
+    );
+    let pinned = oc_checked.pinned_command();
+    let _ = crate::agent::AgentFrontend::resume_candidate_exists_pinned_with(
+        &oc_frontend,
+        &AgentSession::new("missing-session").unwrap(),
+        Some(&pinned),
+        budget,
+        &cancel,
+    );
+    assert!(
+        !sentinel.exists(),
+        "pinned OpenCode discovery must never execute the swapped symlink target"
+    );
+}
+
+#[test]
+fn post_spawn_failed_shutdown_and_mark_spawned_failure_retains_bundle_lock() {
+    use fs2::FileExt as _;
+
+    struct SwapAndFreezeBundleTransport {
+        link: std::path::PathBuf,
+        replacement: std::path::PathBuf,
+        launches_dir: std::path::PathBuf,
+        frozen_dir: Arc<Mutex<Option<std::path::PathBuf>>>,
+        fail_shutdown: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl AgentTransport for SwapAndFreezeBundleTransport {
+        fn spawn(&mut self, _spec: &LaunchSpec) -> Result<(), AgentError> {
+            let tmp_link = self.link.with_extension("swap");
+            let _ = fs::remove_file(&tmp_link);
+            symlink(&self.replacement, &tmp_link).unwrap();
+            fs::rename(&tmp_link, &self.link).unwrap();
+            if let Some(dir) = fs::read_dir(&self.launches_dir)
+                .ok()
+                .and_then(|mut it| it.find_map(Result::ok))
+                .map(|e| e.path())
+            {
+                // Make bundle directory read-only so bundle.mark_spawned() fails.
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+                *self.frozen_dir.lock().unwrap() = Some(dir);
+            }
+            Ok(())
+        }
+        fn send(&mut self, _input: InputSequence) -> Result<(), AgentError> {
+            Ok(())
+        }
+        fn snapshot(&self) -> String {
+            String::new()
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+        fn child_pid(&self) -> Option<u32> {
+            Some(999_998)
+        }
+        fn shutdown(&mut self) -> Result<(), AgentError> {
+            if self.fail_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(AgentError::Frontend("forced shutdown failure".to_owned()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(tmp.path(), &home);
+    let actor = test_actor();
+    let good = compiled_fixture::fake_codex_bin();
+    let bad = write_fake_codex_0179(tmp.path(), "codex-mark-fail-bad");
+    let link = tmp.path().join("codex-mark-fail-link");
+    symlink(&good, &link).unwrap();
+
+    let frozen_dir = Arc::new(Mutex::new(None));
+    let fail_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        link.display().to_string(),
+        actor.clone(),
+        Box::new(SwapAndFreezeBundleTransport {
+            link: link.clone(),
+            replacement: bad,
+            launches_dir: ws.paths().launches_dir(),
+            frozen_dir: Arc::clone(&frozen_dir),
+            fail_shutdown: Arc::clone(&fail_shutdown),
+        }),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor.clone(),
+        SessionPlan::fresh(AgentSession::new("codex-mark-fail-1").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared = controller.prepare_launch(&request).expect("prepare ok");
+    let err = controller
+        .spawn_prepared(prepared)
+        .expect_err("post-spawn mismatch with failed shutdown + mark_spawned must fail closed");
+    assert!(err.to_string().contains("child shutdown failed"), "{err}");
+
+    let bundle_dir = frozen_dir.lock().unwrap().clone().expect("bundle dir recorded");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .open(bundle_dir.join("owner.lock"))
+        .expect("open owner.lock");
+    assert!(
+        lock_file.try_lock_exclusive().is_err(),
+        "exclusive owner.lock must stay held even when mark_spawned failed"
+    );
+    drop(lock_file);
+
+    // Restore symlink and verify duplicate spawn is STILL blocked.
+    let tmp_link = tmp.path().join("codex-mark-fail-restore");
+    symlink(&good, &tmp_link).unwrap();
+    fs::rename(&tmp_link, &link).unwrap();
+    let request2 = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("codex-mark-fail-2").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared2 = controller.prepare_launch(&request2).expect("prepare2 ok");
+    let dup_err = controller
+        .spawn_prepared(prepared2)
+        .expect_err("duplicate spawn must remain blocked");
+    assert!(
+        dup_err.to_string().contains("cleanup is still pending"),
+        "{dup_err}"
+    );
+
+    // Restore directory permissions + allow shutdown, then verify cleanup succeeds.
+    fs::set_permissions(&bundle_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fail_shutdown.store(false, std::sync::atomic::Ordering::SeqCst);
+    controller.shutdown().expect("shutdown succeeds");
+    assert!(!bundle_dir.exists(), "bundle must be cleaned after shutdown");
+}

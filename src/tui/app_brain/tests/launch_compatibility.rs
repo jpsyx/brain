@@ -88,28 +88,57 @@ fn d42_app_manual_launch_rejects_unsupported_codex_with_remedy_and_zero_spawn() 
     );
 }
 
+fn set_workspace_env_cmd(tmp_root: &std::path::Path, key: &str, value: &str) {
+    let path = tmp_root.join("env.json");
+    let raw = std::fs::read_to_string(&path).expect("read env.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&raw).expect("parse env.json");
+    doc["workspaces"]["family"]["env"][key] = serde_json::Value::String(value.to_owned());
+    std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).expect("write env.json");
+}
+
 #[test]
 fn d42_saved_mapping_additional_and_skill_refuse_unsupported_codex_without_mutating_state() {
     let tmp = tempfile::tempdir().unwrap();
+    let probe_log = tmp.path().join("manual-skill-probes.log");
     let script = tmp.path().join("bad-codex-saved.sh");
-    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\necho 'codex-cli 0.179.0'\n",
+            probe_log.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let bad_bin =
         crate::agent::compiled_fixture::wrap_script(tmp.path(), "bad-codex-saved", &script, &[]);
+    let bad_cmd = bad_bin.display().to_string();
 
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = fixtures::test_app_with_agent_command(
-        &tmp,
-        &cli,
-        AgentKind::Codex,
-        &bad_bin.display().to_string(),
-    );
+    let mut app = fixtures::test_app_with_agent_command(&tmp, &cli, AgentKind::Codex, &bad_cmd);
+    set_workspace_env_cmd(tmp.path(), "codex_cmd", &bad_cmd);
+
     let scope = SessionScope::new(
         AgentKind::Codex,
         app.context.workspace().id(),
         app.context.command().actor.clone(),
     );
-    let saved_native = AgentSession::new("codex-saved-mapping-preserved").unwrap();
+    let saved_uuid = uuid::Uuid::new_v4().to_string();
+    let saved_native = AgentSession::new(&saved_uuid).unwrap();
+    // Seed a genuine supported Codex rollout file on disk alongside the saved SQLite mapping.
+    let rollout_dir = tmp.path().join("codex-home/sessions/2026/12/19");
+    std::fs::create_dir_all(&rollout_dir).unwrap();
+    let rollout_path = rollout_dir.join(format!("rollout-2026-12-19T00-00-00-{saved_uuid}.jsonl"));
+    let rollout_bytes = serde_json::json!({
+        "type": "session_meta",
+        "payload": {
+            "id": saved_uuid,
+            "cwd": app.context.workspace().root().display().to_string(),
+        }
+    })
+    .to_string();
+    std::fs::write(&rollout_path, &rollout_bytes).unwrap();
+
     let saved_record = crate::manual_session::ManualSessionRecord::main(
         crate::manual_session::ManualSessionId::new(),
         saved_native.clone(),
@@ -121,12 +150,27 @@ fn d42_saved_mapping_additional_and_skill_refuse_unsupported_codex_without_mutat
         .release_manual_session(&saved_record.id, &scope)
         .expect("release saved Main mapping");
 
-    let recording = fixtures::TransportRecording::default();
-    app.brain.replace_brain_transport(recording.transport());
+    // Wire distinct transports for Main, Additional, and Skill + session_done_url for Skill.
+    let main_recording = fixtures::TransportRecording::default();
+    let manual_recording = fixtures::TransportRecording::default();
+    let skill_recording = fixtures::TransportRecording::default();
+    app.brain.replace_brain_transport(main_recording.transport());
+    app.brain
+        .replace_manual_transport(manual_recording.transport());
+    app.brain
+        .replace_session_transport(skill_recording.transport());
+    app.brain
+        .replace_session_done_url("http://127.0.0.1:4773/session/done".to_owned());
 
-    // 1. Saved Main resume refusal preserves the exact saved mapping and native ID.
+    // 1. Saved Main resume refusal preserves the exact saved mapping AND on-disk rollout bytes.
     assert!(!app.open_or_focus_brain(None));
-    assert!(recording.launch_specs().is_empty());
+    assert!(main_recording.launch_specs().is_empty());
+    assert!(
+        app.status
+            .error()
+            .is_some_and(|msg| msg.contains("0.178.0")),
+        "Main refusal must surface 0.178.0 remedy"
+    );
     let after = app
         .services
         .manual_sessions(&scope)
@@ -134,11 +178,27 @@ fn d42_saved_mapping_additional_and_skill_refuse_unsupported_codex_without_mutat
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, saved_record.id);
     assert_eq!(after[0].agent_session, saved_native);
+    assert_eq!(
+        std::fs::read_to_string(&rollout_path).unwrap(),
+        rollout_bytes,
+        "on-disk rollout file must remain untouched"
+    );
 
-    // 2. Additional manual launch refusal leaves zero new mappings and zero spawns.
+    // 2. Additional manual launch refusal clears banner first, leaves zero new mappings/tabs, zero spawns.
+    app.status.dismiss_error();
+    assert!(app.status.error().is_none());
     let extra_name = crate::manual_session::ManualSessionName::parse("Extra", &[]).unwrap();
     app.start_manual_session(extra_name);
-    assert!(recording.launch_specs().is_empty());
+    assert!(
+        manual_recording.launch_specs().is_empty(),
+        "Additional transport must never spawn"
+    );
+    assert!(
+        app.status
+            .error()
+            .is_some_and(|msg| msg.contains("0.178.0")),
+        "Additional refusal must populate its own fresh 0.178.0 banner"
+    );
     let after_add = app
         .services
         .manual_sessions(&scope)
@@ -146,13 +206,105 @@ fn d42_saved_mapping_additional_and_skill_refuse_unsupported_codex_without_mutat
     assert_eq!(after_add.len(), 1);
     assert_eq!(after_add[0].id, saved_record.id);
 
-    // 3. Skill session launch refusal leaves zero spawns and surfaces remedy.
-    app.run_skill_session(crate::skill_session::SkillSessionKey::DailyTriage);
+    // 3. Skill session launch refusal clears banner first, exercises real Skill tab path (not inline fallback),
+    //    leaves zero spawns on skill_recording and zero skill tabs.
+    app.status.dismiss_error();
+    assert!(app.status.error().is_none());
+    app.open_triage_tab();
+    app.drain_pending_launches_for_test();
+    assert!(
+        skill_recording.launch_specs().is_empty(),
+        "Skill transport must never spawn"
+    );
+    assert!(
+        main_recording.launch_specs().is_empty(),
+        "Skill refusal must not fall back to Main spawn"
+    );
+    assert!(
+        app.brain.skill_session_tab_ids().is_empty(),
+        "Skill refusal must not leave an open skill tab"
+    );
+    assert!(
+        matches!(
+            app.status.flash(),
+            Some(crate::tui::modal_state::FlashKind::Error(msg)) if msg.contains("0.178.0")
+        ),
+        "Skill refusal must populate its own fresh 0.178.0 flash error"
+    );
+    let probes = std::fs::read_to_string(&probe_log).unwrap_or_default();
+    assert!(
+        probes.lines().filter(|l| *l == "--version").count() >= 1,
+        "bad_bin must actually be probed"
+    );
+}
+
+#[test]
+fn d42_bare_default_codex_vs_custom_codex_cmd_both_refuse_unsupported_0179() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin_dir = tmp.path().join("path-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let script = tmp.path().join("bad-codex-default.sh");
+    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bad_bin = crate::agent::compiled_fixture::wrap_script(&bin_dir, "codex", &script, &[]);
+    let custom_bin =
+        crate::agent::compiled_fixture::wrap_script(tmp.path(), "custom-codex", &script, &[]);
+
+    let cli = Cli::parse_from(["tasks"]);
+    let app = fixtures::test_app(&tmp, &cli, AgentKind::Codex);
+    let home = tmp.path().join("isolated-home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    // 1. Custom codex_cmd fails closed with 0.178.0 remedy.
+    let custom_err = crate::agent::registration(AgentKind::Codex)
+        .check_compatibility_decision(
+            &custom_bin.display().to_string(),
+            Some(app.context.workspace()),
+            Some(&home),
+            crate::agent::LaunchMode::Interactive,
+        )
+        .expect("Codex decision")
+        .expect_err("custom codex_cmd 0.179.0 must fail closed");
+    assert!(custom_err.to_string().contains("0.178.0"), "{custom_err}");
+
+    // 2. Bare default "codex" resolved via isolated PATH also fails closed with 0.178.0 remedy.
+    let path_override = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tui::app_brain::tests::launch_compatibility::d42_bare_default_codex_child_helper",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("PATH", path_override)
+        .env("BRAIN_D42_EXPECTED_CODEX", &bad_bin)
+        .output()
+        .expect("run bare default codex child");
+    assert!(
+        output.status.success(),
+        "bare default codex check failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore]
+fn d42_bare_default_codex_child_helper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = fixtures::test_app_with_agent_command(&tmp, &cli, AgentKind::Codex, "codex");
+    set_workspace_env_cmd(tmp.path(), "codex_cmd", "codex");
+    let recording = fixtures::TransportRecording::default();
+    app.brain.replace_brain_transport(recording.transport());
+    assert!(!app.open_or_focus_brain(None));
     assert!(recording.launch_specs().is_empty());
     assert!(
         app.status
             .error()
-            .is_some_and(|msg| msg.contains("0.178.0"))
+            .is_some_and(|msg| msg.contains("0.178.0")),
+        "bare default codex must fail closed with 0.178.0 remedy, got: {:?}",
+        app.status.error()
     );
 }
 
@@ -309,36 +461,52 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
             "codex-email-recovery",
             Channel::Email,
             AgentKind::Codex,
-            "#!/bin/sh\necho 'codex-cli 0.179.0'\n",
+            "codex_cmd",
+            "echo 'codex-cli 0.179.0'",
         ),
         (
             "codex-sms-recovery",
             Channel::Sms,
             AgentKind::Codex,
-            "#!/bin/sh\necho 'codex-cli 0.179.0'\n",
+            "codex_cmd",
+            "echo 'codex-cli 0.179.0'",
         ),
         (
             "opencode-no-mini-email-recovery",
             Channel::Email,
             AgentKind::OpenCode,
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '1.19.5'; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: opencode [options]'; exit 0; fi\nexit 0\n",
+            "opencode_cmd",
+            "if [ \"$1\" = \"--version\" ]; then echo '1.19.5'; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: opencode --agent --prompt --session'; exit 0; fi\nif [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then echo 'session list --format json --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ] && [ \"$3\" = \"--help\" ]; then echo 'debug config --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ]; then echo '{}'; exit 0; fi",
+        ),
+        (
+            "opencode-no-mini-sms-recovery",
+            Channel::Sms,
+            AgentKind::OpenCode,
+            "opencode_cmd",
+            "if [ \"$1\" = \"--version\" ]; then echo '1.19.5'; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: opencode --agent --prompt --session'; exit 0; fi\nif [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then echo 'session list --format json --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ] && [ \"$3\" = \"--help\" ]; then echo 'debug config --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ]; then echo '{}'; exit 0; fi",
         ),
     ];
 
-    for (label, channel, kind, body) in cases {
+    for (label, channel, kind, env_key, body) in cases {
         let tmp = tempfile::tempdir().unwrap();
+        let probe_log = tmp.path().join(format!("{label}-probes.log"));
         let script = tmp.path().join(format!("{label}.sh"));
-        std::fs::write(&script, body).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{}'\n{body}\nexit 0\n",
+                probe_log.display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let bad_bin = crate::agent::compiled_fixture::wrap_script(tmp.path(), label, &script, &[]);
+        let bad_cmd = bad_bin.display().to_string();
 
         let cli = Cli::parse_from(["tasks"]);
-        let mut app = fixtures::test_app_with_agent_command(
-            &tmp,
-            &cli,
-            kind,
-            &bad_bin.display().to_string(),
-        );
+        let mut app = fixtures::test_app_with_agent_command(&tmp, &cli, kind, &bad_cmd);
+        // Recovery resolves the configured command from env.json, so write bad_cmd there!
+        set_workspace_env_cmd(tmp.path(), env_key, &bad_cmd);
         app.receiver.record_intent(true);
         let clock = ReceiverClock::new();
         app.services
@@ -394,6 +562,15 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
 
         settle_receiver_tick(&mut app);
 
+        let logged = std::fs::read_to_string(&probe_log).unwrap_or_default();
+        assert!(
+            logged.lines().any(|l| l == "--version"),
+            "{label}: recovery MUST actually invoke bad_bin compatibility probe (log={logged:?})"
+        );
+        assert!(
+            !logged.lines().any(|l| l == "app-server" || l == "--agent"),
+            "{label}: incompatible frontend must fail before app-server/spawn (log={logged:?})"
+        );
         assert!(
             recording.launch_specs().is_empty(),
             "{label}: incompatible frontend must never spawn recovery"
@@ -417,6 +594,19 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
             job.state(),
             ReceiverJobState::Launched,
             "{label}: refused recovery must never transition to Launched"
+        );
+        assert_ne!(
+            job.last_error(),
+            Some("resume-unavailable"),
+            "{label}: recovery must fail at compatibility planning, NOT resume-unavailable"
+        );
+        assert!(
+            matches!(
+                job.last_error(),
+                Some("recovery-planning-failed" | "recovery-launch-planning-failed" | "launch-planning" | "recovery-exhausted")
+            ),
+            "{label}: expected planning-refusal error, got {:?}",
+            job.last_error()
         );
     }
 }

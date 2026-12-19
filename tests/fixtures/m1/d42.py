@@ -228,17 +228,20 @@ def validate_result_row(row: dict[str, object]) -> tuple[bool, str | None]:
     """Strict fail-closed validator used by both live cases and `--self-test`."""
     if row.get("pty_timed_out"):
         return False, "pty timed out"
-    pty_exit = row.get("pty_exit")
-    if pty_exit is not None and pty_exit != 0:
-        return False, f"unexpected pty_exit={pty_exit}"
-    counts = row.get("counts") or {}
-    if isinstance(counts, dict) and counts.get("exec_failed", 0) > 0:
-        return False, "forwarder recorded EXEC_FAILED"
-    prov = row.get("provenance") or {}
-    if isinstance(prov, dict):
-        ver = prov.get("version")
-        if isinstance(ver, str) and "\n" in ver:
-            return False, "multiline version output"
+    if "pty_exit" in row:
+        pty_exit = row.get("pty_exit")
+        if pty_exit is None or pty_exit != 0:
+            return False, f"unexpected pty_exit={pty_exit}"
+    for key in ("counts", "bad_counts", "good_counts"):
+        counts = row.get(key)
+        if isinstance(counts, dict) and counts.get("exec_failed", 0) > 0:
+            return False, f"forwarder recorded EXEC_FAILED in {key}"
+    for key in ("provenance", "bad_provenance", "good_provenance"):
+        prov = row.get(key)
+        if isinstance(prov, dict):
+            ver = prov.get("version")
+            if isinstance(ver, str) and "\n" in ver:
+                return False, f"multiline version output in {key}"
     if row.get("require_model_turn"):
         matched = int(row.get("model_matched_turns", 0) or 0)
         if matched != 1:
@@ -679,6 +682,8 @@ def _run_reverse_swap(
             "case_id": "d42-codex-reverse-swap",
             "revision": _git_head(),
             "brain_version": brain_ver,
+            "good_provenance": prov_good.to_dict(),
+            "bad_provenance": prov_bad.to_dict(),
             "good_counts": good_counts,
             "bad_counts": bad_counts,
             "pty_exit": pty_res.exit_code,
@@ -705,7 +710,9 @@ def run_self_tests() -> int:
         ("failed_exec", {"pty_exit": 0, "pty_timed_out": False, "counts": {"exec_failed": 1}}),
         ("timeout", {"pty_exit": None, "pty_timed_out": True}),
         ("nonzero_exit", {"pty_exit": 1, "pty_timed_out": False}),
+        ("null_pty_exit", {"pty_exit": None, "pty_timed_out": False}),
         ("multiline_version", {"pty_exit": 0, "pty_timed_out": False, "provenance": {"version": "warn\ncodex-cli 0.178.0"}}),
+        ("swap_failed_exec", {"pty_exit": 0, "pty_timed_out": False, "good_counts": {"exec_failed": 1}}),
         ("absent_turn", {"pty_exit": 0, "pty_timed_out": False, "require_model_turn": True, "model_matched_turns": 0, "ready_marker_verified": True}),
         ("missing_ready", {"pty_exit": 0, "pty_timed_out": False, "require_model_turn": True, "model_matched_turns": 1, "ready_marker_verified": False}),
     ]
@@ -771,6 +778,7 @@ def main(argv: list[str] | None = None) -> int:
         for row in rows:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
             print(f"{row['case_id']}: passed={row['passed']} failure={row['failure']}")
+    os.chmod(args.results, 0o600)
 
     return 0 if all(r["passed"] for r in rows) else 1
 
