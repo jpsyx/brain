@@ -4,7 +4,8 @@ use std::os::unix::fs::PermissionsExt as _;
 #[test]
 fn d42_manual_launch_error_surfaces_supported_codex_remedy_in_banner() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut app = fixtures::test_app(&tmp, &Cli::parse_from(["tasks"]), AgentKind::Codex);
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = fixtures::test_app(&tmp, &cli, AgentKind::Codex);
     let err = anyhow::Error::new(AgentError::Frontend(
         "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0."
             .to_owned(),
@@ -24,7 +25,8 @@ fn d42_manual_launch_error_surfaces_supported_codex_remedy_in_banner() {
 #[test]
 fn d42_resume_candidate_exists_rejects_unsupported_codex_build() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = fixtures::test_app(&tmp, &Cli::parse_from(["tasks"]), AgentKind::Codex);
+    let cli = Cli::parse_from(["tasks"]);
+    let app = fixtures::test_app(&tmp, &cli, AgentKind::Codex);
     let script = tmp.path().join("bad-codex.sh");
     std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
