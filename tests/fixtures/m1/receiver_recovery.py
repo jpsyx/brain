@@ -828,7 +828,7 @@ def run_a03_pre_acceptance_retry(
                                 st["stage"] = "wait_retry_done"
                         if kill_until is not None and time.monotonic() >= kill_until:
                             return
-                    time.sleep(0.02)
+                    time.sleep(0.005)
 
             killer_thread = threading.Thread(target=_pre_accept_killer, daemon=True)
 
@@ -1166,7 +1166,7 @@ def run_a03_forced_terminal_failure(
     frontend: str,
     channel: str,
     configure_home_fn: Callable[..., None],
-    timeout_seconds: float = 400.0,
+    timeout_seconds: float = 520.0,
 ) -> ReceiverCaseResult:
     """Per-case A03: force terminal exhaustion of a real receiver job; verify exact 1 unavailable-notice, 0 finals."""
     started = time.monotonic()

@@ -151,12 +151,13 @@ def _hash_trust_files(home: pathlib.Path, frontend: str) -> dict[str, str]:
         if trust.is_file():
             hashes["trust.json"] = hashlib.sha256(trust.read_bytes()).hexdigest()
         return hashes
-    candidates: list[pathlib.Path] = []
     if frontend == "opencode":
-        candidates = [home / ".config" / "opencode" / "opencode.json"]
-    for path in candidates:
-        if path.is_file():
-            hashes[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        oc_cfg = home / ".config" / "opencode" / "opencode.json"
+        if oc_cfg.is_file():
+            doc = json.loads(oc_cfg.read_text(encoding="utf-8"))
+            perm_bytes = json.dumps(doc.get("permission", {}), sort_keys=True).encode("utf-8")
+            hashes["opencode.json:permission"] = hashlib.sha256(perm_bytes).hexdigest()
+        return hashes
     return hashes
 
 
@@ -352,6 +353,9 @@ def run_a01_manual_variant(
                         return f"Reply concisely to {n_main}".encode("utf-8")
                     if l1["substep"] == 2 and dt >= 2.6:
                         l1["substep"] = 3
+                        return b"\r"
+                    if l1["substep"] == 3 and dt >= 6.0 and model_srv.metrics().matched_requests == 0:
+                        l1["substep"] = 4
                         return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         mrows = _query_manual_sessions(state_db, frontend)

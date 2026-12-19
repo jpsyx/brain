@@ -494,11 +494,11 @@ def run_matrix(
     for case_id in fast_cases:
         results_by_id[case_id] = _execute_case(resolved_brain, revision, versions, case_id)
 
-    for batch in (a01_cases, slow_a03):
+    for batch, workers in ((a01_cases, 2), (slow_a03, 4)):
         if not batch:
             continue
         # Each case runs in its own isolated temp HOME/workspace/ports.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {
                 executor.submit(_execute_case, resolved_brain, revision, versions, cid): cid
                 for cid in batch

@@ -455,7 +455,7 @@ def launch_via_public_brain(
             return _has_logged_brain_refusal(_read_brain_logs(home))
         if probe_invalid_skill_signal and not state["invalid_signal_checked"] and ws_ingress_id:
             now_ps = time.monotonic()
-            if state["step"] >= 4 and (now_ps - state["last_ps_at"]) >= 0.02 and _count_brain_sessions(state_db, frontend) > 0:
+            if state["step"] >= 3 and (now_ps - state["last_ps_at"]) >= 0.01 and _count_brain_sessions(state_db, frontend) > 0:
                 state["last_ps_at"] = now_ps
                 discovered = _discover_live_skill_callback(ws_ingress_id)
                 if discovered is not None:
