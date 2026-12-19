@@ -69,26 +69,47 @@ static int coordinate(const char *line, char *reply, size_t reply_cap) {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    (void)argc;
-    const char *recv_tok = getenv("BRAIN_RECEIVER_JOB_TOKEN");
-    const char *sess_tok = getenv("BRAIN_SESSION_TOKEN");
-    if (recv_tok && recv_tok[0] != '\0') {
-        const char *inst = getenv("BRAIN_INSTANCE_ID");
-        if (!inst) inst = "";
-        char buf[1024];
-        snprintf(buf, sizeof(buf), "RECEIVER\t%s\t%s\n", recv_tok, inst);
-        char reply[64];
-        if (coordinate(buf, reply, sizeof(reply)) == 0 && strncmp(reply, "FAIL", 4) == 0) {
-            _exit(1);
+static int is_probe_invocation(int argc, char **argv) {
+    /* All Brain preparation probes (--version, auth status, app-server, --help,
+       session list, --list-models) run on pipes (non-TTY) and/or probe subcommands.
+       Real receiver and skill children always run inside a Brain PtyPane (TTY). */
+    if (!isatty(STDIN_FILENO)) {
+        return 1;
+    }
+    if (argc >= 2) {
+        const char *a1 = argv[1];
+        if (strcmp(a1, "--version") == 0 || strcmp(a1, "-V") == 0 ||
+            strcmp(a1, "--help") == 0 || strcmp(a1, "-h") == 0 ||
+            strcmp(a1, "auth") == 0 || strcmp(a1, "app-server") == 0 ||
+            strcmp(a1, "session") == 0 || strcmp(a1, "debug") == 0 ||
+            strcmp(a1, "--list-models") == 0) {
+            return 1;
         }
-    } else if (sess_tok && sess_tok[0] != '\0') {
-        const char *done_url = getenv("BRAIN_SESSION_DONE_URL");
-        if (!done_url) done_url = "";
-        char buf[2048];
-        snprintf(buf, sizeof(buf), "SKILL\t%s\t%s\n", done_url, sess_tok);
-        char reply[64];
-        (void)coordinate(buf, reply, sizeof(reply));
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (!is_probe_invocation(argc, argv)) {
+        const char *recv_tok = getenv("BRAIN_RECEIVER_JOB_TOKEN");
+        const char *sess_tok = getenv("BRAIN_SESSION_TOKEN");
+        if (recv_tok && recv_tok[0] != '\0') {
+            const char *inst = getenv("BRAIN_INSTANCE_ID");
+            if (!inst) inst = "";
+            char buf[1024];
+            snprintf(buf, sizeof(buf), "RECEIVER\t%s\t%s\n", recv_tok, inst);
+            char reply[64];
+            if (coordinate(buf, reply, sizeof(reply)) == 0 && strncmp(reply, "FAIL", 4) == 0) {
+                _exit(1);
+            }
+        } else if (sess_tok && sess_tok[0] != '\0') {
+            const char *done_url = getenv("BRAIN_SESSION_DONE_URL");
+            if (!done_url) done_url = "";
+            char buf[2048];
+            snprintf(buf, sizeof(buf), "SKILL\t%s\t%s\n", done_url, sess_tok);
+            char reply[64];
+            (void)coordinate(buf, reply, sizeof(reply));
+        }
     }
     execv(REAL_BIN, argv);
     _exit(127);

@@ -87,12 +87,7 @@ def _execute_case(
             "simulated_components": [
                 "local-loopback-model",
                 "loopback-npm-registry",
-            ]
-            + (
-                ["disposable-compiled-skill-handshake-launcher"]
-                if row_id == "A02"
-                else []
-            ),
+            ],
             "elapsed_ms": elapsed_ms,
             "counts": {
                 "brain_sessions_recorded": res.sessions_recorded,
