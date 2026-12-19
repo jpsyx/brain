@@ -289,7 +289,7 @@ fn d42_bare_default_codex_vs_custom_codex_cmd_both_refuse_unsupported_0179() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "invoked in isolated child process with overridden PATH"]
 fn d42_bare_default_codex_child_helper() {
     let tmp = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);

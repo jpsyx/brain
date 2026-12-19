@@ -827,7 +827,7 @@ fn n8_changed_selector_before_instructions_or_opencode_discovery_fails_closed() 
     let good = compiled_fixture::fake_codex_bin();
     let bad = write_fake_codex_0179(tmp.path(), "n8-codex-bad");
     let link = tmp.path().join("n8-codex-link");
-    symlink(&good, &link).unwrap();
+    symlink(good, &link).unwrap();
     let frontend = crate::agent::codex::CodexFrontend::new(link.display().to_string());
     let budget = crate::agent::command_probe::Budget::default_now();
     let cancel = crate::agent::command_probe::CancelToken::new();
@@ -867,7 +867,7 @@ fn n8_changed_selector_before_instructions_or_opencode_discovery_fails_closed() 
     let bad_oc = compiled_fixture::wrap_script(tmp.path(), "n8-bad-oc", &bad_oc_script, &[]);
     let good_oc = compiled_fixture::fake_opencode_bin();
     let oc_link = tmp.path().join("n8-oc-link");
-    symlink(&good_oc, &oc_link).unwrap();
+    symlink(good_oc, &oc_link).unwrap();
     let oc_frontend = crate::agent::opencode::OpenCodeFrontend::for_workspace(
         oc_link.display().to_string(),
         ws.root().to_path_buf(),
@@ -963,7 +963,7 @@ fn post_spawn_failed_shutdown_and_mark_spawned_failure_retains_bundle_lock() {
     let good = compiled_fixture::fake_codex_bin();
     let bad = write_fake_codex_0179(tmp.path(), "codex-mark-fail-bad");
     let link = tmp.path().join("codex-mark-fail-link");
-    symlink(&good, &link).unwrap();
+    symlink(good, &link).unwrap();
 
     let frozen_dir = Arc::new(Mutex::new(None));
     let fail_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1006,7 +1006,7 @@ fn post_spawn_failed_shutdown_and_mark_spawned_failure_retains_bundle_lock() {
 
     // Restore symlink and verify duplicate spawn is STILL blocked.
     let tmp_link = tmp.path().join("codex-mark-fail-restore");
-    symlink(&good, &tmp_link).unwrap();
+    symlink(good, &tmp_link).unwrap();
     fs::rename(&tmp_link, &link).unwrap();
     let request2 = LaunchRequest::from_trusted_context(
         Arc::clone(&ws),
