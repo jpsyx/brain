@@ -19,6 +19,7 @@ use crate::{
     workspace::WorkspaceId,
 };
 
+pub(crate) mod binding;
 mod cache;
 mod context;
 pub(crate) mod files;
@@ -55,6 +56,8 @@ pub(crate) enum PreflightError {
 /// Validated, pre-execution context shared across compatibility probes and launch checks.
 pub(crate) struct Preflight {
     kind: AgentKind,
+    raw_command: String,
+    path_env: String,
     command: LiteralCommand,
     resolved_executable: PathBuf,
     executable_identity: FileIdentity,
@@ -146,8 +149,13 @@ impl Preflight {
         let workspace_root = input
             .workspace_root
             .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+        let path_env = input.path_env.map_or_else(sanitized_path_env, |value| {
+            value.to_string_lossy().into_owned()
+        });
         Ok(Self {
             kind: input.kind,
+            raw_command: input.raw_command.to_owned(),
+            path_env,
             command: resolved.command,
             resolved_executable: resolved.resolved_executable,
             executable_identity,
@@ -247,6 +255,19 @@ impl Preflight {
             expected_version: expected_version
                 .or_else(|| self.build_facts.as_ref().and_then(|f| f.version.clone())),
         }
+    }
+
+    /// Capture an immutable checked-command binding for pre-spawn revalidation.
+    #[must_use]
+    pub(crate) fn checked_command(&self) -> binding::CheckedCommand {
+        binding::CheckedCommand::new(
+            self.kind,
+            self.raw_command.clone(),
+            self.path_env.clone(),
+            self.resolved_executable.clone(),
+            self.executable_identity.clone(),
+            self.forwarder_chain.clone(),
+        )
     }
 
     /// Normalized configured arguments safe to pass to an isolated probe.

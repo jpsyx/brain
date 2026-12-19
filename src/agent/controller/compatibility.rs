@@ -6,7 +6,7 @@ use crate::{
     agent::{
         AgentError, AgentFrontend, Preflight,
         command_probe::{Budget, CancelToken},
-        preflight::{PreflightError, unavailable_error},
+        preflight::{PreflightError, binding::CheckedCommand, unavailable_error},
         registry::{Compatibility, LaunchMode, registration},
     },
     workspace::WorkspaceContext,
@@ -16,15 +16,15 @@ use crate::{
 ///
 /// Test doubles that do not expose a configured literal command return `Ok(None)`
 /// so explicit in-memory controller tests do not shell out. Every real frontend
-/// adapter returns `Some(command)` and is gated through the exact same
-/// `FrontendRegistration::decide` path as `brain tasks doctor`.
+/// adapter returns `Some((Compatibility, CheckedCommand))` and is gated through
+/// the exact same `FrontendRegistration::decide` path as `brain tasks doctor`.
 pub(crate) fn decide_for_frontend(
     workspace: &WorkspaceContext,
     frontend: &dyn AgentFrontend,
     mode: LaunchMode,
     budget: Budget,
     cancel: &CancelToken,
-) -> Result<Option<Compatibility>, AgentError> {
+) -> Result<Option<(Compatibility, CheckedCommand)>, AgentError> {
     let Some(command) = frontend.configured_command() else {
         return Ok(None);
     };
@@ -43,5 +43,7 @@ pub(crate) fn decide_for_frontend(
         PreflightError::NotFound => unavailable_error(kind),
         PreflightError::Rejected(err) => err,
     })?;
-    registration(kind).decide(&preflight, mode).map(Some)
+    let compatibility = registration(kind).decide(&preflight, mode)?;
+    let checked = preflight.checked_command();
+    Ok(Some((compatibility, checked)))
 }

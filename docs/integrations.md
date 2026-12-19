@@ -283,7 +283,10 @@ Codex compatibility requires the characterized **codex-cli 0.178.0** build.
 Both `brain tasks doctor` and every `AgentController` availability and launch
 preparation path enforce the same registry-backed `0.178.0` decision before
 hook inventory, scoped trust synthesis, or transport spawn. Unsupported builds
-(such as `0.179.0`) fail closed with an actionable remediation.
+(such as `0.179.0`) fail closed with an actionable remediation. Preparation
+binds a `CheckedCommand` snapshot of the resolved executable, content hash, and
+forwarder chain and re-checks it at the pre-spawn barrier so symlink swaps or
+binary replacements between prepare and spawn fail closed before child start.
 
 OpenCode compatibility is a supported-feature policy, not a promise about
 every future release. Before launch, and during doctor, Brain checks the

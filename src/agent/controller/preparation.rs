@@ -52,6 +52,7 @@ pub(crate) struct PreparedLaunch {
     prepared_request: LaunchRequest,
     bundle: Option<LaunchBundle>,
     verified_inputs: Option<VerifiedInputs>,
+    checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
     budget: crate::agent::command_probe::Budget,
     cancel: crate::agent::command_probe::CancelToken,
 }
@@ -80,13 +81,14 @@ impl Preparation {
             request.session_plan(),
             request.initial_prompt(),
         );
-        crate::agent::controller::compatibility::decide_for_frontend(
+        let checked_command = crate::agent::controller::compatibility::decide_for_frontend(
             controller_workspace,
             frontend,
             mode,
             budget,
             &cancel,
-        )?;
+        )?
+        .map(|(_, checked)| checked);
         ensure_preparation_active(budget, &cancel)?;
         frontend.ensure_available_with(budget, &cancel)?;
         ensure_preparation_active(budget, &cancel)?;
@@ -161,6 +163,7 @@ impl Preparation {
             prepared_request: prepared,
             bundle: Some(bundle),
             verified_inputs,
+            checked_command,
             budget,
             cancel,
         })
@@ -180,6 +183,15 @@ impl Preparation {
                 let _ = bundle.cleanup_before_spawn();
             }
             return Err(error);
+        }
+        if let Some(checked) = prepared.checked_command.as_ref()
+            && let Err(recheck_err) = checked.recheck(prepared.budget.effective_end(), &prepared.cancel)
+        {
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(recheck_err);
         }
         if let Some(inputs) = prepared.verified_inputs.as_ref()
             && let Err(verify_err) = inputs.recheck()
@@ -377,5 +389,7 @@ fn verify_managed_lifecycle_inputs(
     Ok((verified_files, verified_inputs))
 }
 
+#[cfg(test)]
+mod binding_tests;
 #[cfg(test)]
 mod tests;
