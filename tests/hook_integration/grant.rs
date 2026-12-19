@@ -515,6 +515,13 @@ mod.main()
                 .success()
         );
     }
+    // Restore manual_sessions to the live locked `sess-old` row before Order B.
+    writer
+        .execute(
+            "UPDATE manual_sessions SET agent_session_id = 'sess-old' WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+        )
+        .unwrap();
     write_grant(&lifecycle_dir, &old_grant);
     let order_b_wrapper = r#"
 import importlib.util, os

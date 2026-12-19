@@ -24,6 +24,8 @@ mod grant;
 mod installer;
 #[path = "hook_integration/receiver_lifecycle.rs"]
 mod receiver_lifecycle;
+#[path = "hook_integration/start_transaction.rs"]
+mod start_transaction;
 
 /// Locate the hook script relative to the Cargo manifest.
 fn hook_script() -> PathBuf {

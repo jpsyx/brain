@@ -1211,16 +1211,23 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    generation, `role <-> channel` pairing (`manual`/`skill` on `interactive`,
    `receiver` on non-interactive), workspace/actor/channel/frontend scope,
    `BRAIN_INSTANCE_ID`, `BRAIN_PID`, `BRAIN_RESPONSE_ID`, `expected_native_id`
-   (chained through `0600` `binding-receipt.json`), and live `owner.lock`
+   (chained through `0600` `binding-receipt.json` with `binding-receipt.pending.json`
+   crash reconciliation), and live `owner.lock`
    kernel lock contention all match inside SQLite `BEGIN IMMEDIATE` (using the
    global lock order `state.db BEGIN IMMEDIATE` -> `<observation_path>.lock`
    `flock` to prevent AB-BA deadlocks); delegated JS/TS bridges
    (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter with
-   `grantIsCurrent` before dispatching to the Python bridges. Start, stop,
-   observation, and readiness publication (`ready` and `0600`
-   `binding-receipt.json`) serialize inside SQLite `BEGIN IMMEDIATE` (or
-   `grant.lock` for untracked skills) against `revoke_grant_serialized`, so an
-   orphaned or retiring child can never publish after retirement. The shared
+   `grantIsCurrent` before dispatching to the Python bridges. `agent_session_start_hook.py`
+   requires exact expected-native, PID-locked, and current-mapping (or staged
+   provisional) authority, rejects any occupied target (including same-instance
+   different-PID rows), releases only the exact prior owned row, preflights
+   `binding-receipt.json`/`ready` and stages `binding-receipt.pending.json`
+   before SQLite `COMMIT`, and then re-acquires `BEGIN IMMEDIATE` to renew
+   grant and DB authority before atomically publishing `binding-receipt.json`
+   and `ready` (with compensating rollback on gap receipt failure). Start, stop,
+   observation, and readiness publication serialize inside SQLite `BEGIN IMMEDIATE`
+   (or `grant.lock` for untracked skills) against `revoke_grant_serialized`, so an
+   orphaned or retiring child can never publish before commit or after retirement. The shared
    HTTP server control socket advances to `CONTROL_PROTOCOL_VERSION = 3` with a
    typed versioned wire envelope (`ControlWireRequest`) that keeps read-only
    `Snapshot` (including `background_leases` so active `brain habits` servers

@@ -117,45 +117,58 @@ def valid_directory(value: os.stat_result, owner_only: bool) -> bool:
     )
 
 
-def _read_binding_receipt(lifecycle_dir: str, expected_nonce: str) -> str | None:
-    receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
+def _read_private_json(path: str, max_bytes: int) -> dict | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(receipt_path, flags)
+        fd = os.open(path, flags)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_nlink != 1
+            or (stat.S_IMODE(st.st_mode) & 0o777) != 0o600
+            or st.st_uid != os.getuid()
+        ):
             return None
-        if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
-            return None
-        if st.st_uid != os.getuid():
-            return None
-        raw = os.read(fd, 8192)
+        raw = os.read(fd, max_bytes)
     except OSError:
         return None
     finally:
         os.close(fd)
     try:
-        receipt = json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"))
     except Exception:
         return None
-    if (
-        not isinstance(receipt, dict)
-        or receipt.get("launch_nonce") != expected_nonce
-        or not isinstance(receipt.get("session_id"), str)
-        or not receipt["session_id"]
-    ):
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _read_binding_receipt(lifecycle_dir: str, expected_nonce: str) -> str | None:
+    receipt = _read_private_json(os.path.join(lifecycle_dir, "binding-receipt.json"), 8192)
+    if receipt and receipt.get("launch_nonce") == expected_nonce:
+        sid = receipt.get("session_id")
+        if isinstance(sid, str) and sid:
+            return sid
+    return None
+
+
+def _read_pending_receipt(lifecycle_dir: str, expected_nonce: str) -> tuple[str, str] | None:
+    pending = _read_private_json(os.path.join(lifecycle_dir, "binding-receipt.pending.json"), 8192)
+    if not pending or pending.get("launch_nonce") != expected_nonce:
         return None
-    return receipt["session_id"]
+    src, dst = pending.get("from_session_id"), pending.get("to_session_id")
+    if isinstance(src, str) and src and isinstance(dst, str) and dst:
+        return src, dst
+    return None
 
 
-def _grant_is_current(agent_kind: str, instance_id: str, session_id: str | None = None) -> bool:
+def _grant_is_current(
+    agent_kind: str,
+    instance_id: str,
+    session_id: str | None = None,
+    db_conn: sqlite3.Connection | None = None,
+) -> bool:
     """Verify the private 0600 per-launch grant when BRAIN_LIFECYCLE_DIR or BRAIN_LAUNCH_NONCE is set."""
     lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
     nonce = os.environ.get("BRAIN_LAUNCH_NONCE")
@@ -163,34 +176,12 @@ def _grant_is_current(agent_kind: str, instance_id: str, session_id: str | None 
         return False
     try:
         dir_st = os.lstat(lifecycle_dir)
-        if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode):
+        if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode) or dir_st.st_uid != os.getuid():
             return False
-        if dir_st.st_uid != os.getuid():
-            return False
-        grant_path = os.path.join(lifecycle_dir, "grant.json")
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-        )
-        fd = os.open(grant_path, flags)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-                return False
-            if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
-                return False
-            if st.st_uid != os.getuid():
-                return False
-            raw = os.read(fd, 16384)
-        finally:
-            os.close(fd)
-        grant = json.loads(raw.decode("utf-8"))
-    except Exception:
+    except OSError:
         return False
-    if not isinstance(grant, dict) or grant.get("schema_version") != 1:
-        return False
-    if grant.get("launch_nonce") != nonce:
+    grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
+    if not grant or grant.get("schema_version") != 1 or grant.get("launch_nonce") != nonce:
         return False
     generation = grant.get("generation")
     if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
@@ -247,8 +238,20 @@ def _grant_is_current(agent_kind: str, instance_id: str, session_id: str | None 
         return False
     expected_native = grant.get("expected_native_id")
     if isinstance(expected_native, str) and expected_native and session_id:
-        receipt_session = _read_binding_receipt(lifecycle_dir, nonce)
-        active_expected = receipt_session or expected_native
+        active_expected = _read_binding_receipt(lifecycle_dir, nonce) or expected_native
+        if db_conn is not None:
+            pending = _read_pending_receipt(lifecycle_dir, nonce)
+            if pending is not None and pending[0] == active_expected:
+                if db_conn.execute(
+                    "SELECT 1 FROM brain_sessions AS s WHERE s.agent_kind = ? AND s.workspace_id = ? "
+                    "AND s.actor_id = ? AND s.channel = ? AND s.brain_instance_id = ? AND s.locked_pid = ? "
+                    "AND s.agent_session_id = ? AND EXISTS (SELECT 1 FROM receiver_session_registrations AS r "
+                    "WHERE r.workspace_id = s.workspace_id AND r.agent_kind = s.agent_kind "
+                    "AND r.actor_id = s.actor_id AND r.channel = s.channel "
+                    "AND r.brain_instance_id = s.brain_instance_id) LIMIT 1",
+                    (agent_kind, workspace_id, actor_id, channel, instance_id, pid, pending[1]),
+                ).fetchone():
+                    active_expected = pending[1]
         if session_id != active_expected:
             return False
     return True
@@ -859,7 +862,7 @@ def main() -> bool:
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         try:
-            if not _grant_is_current(agent_kind, instance_id, session_id):
+            if not _grant_is_current(agent_kind, instance_id, session_id, db_conn=db_conn):
                 _hook_log("observation", "grant-revoked")
                 if db_conn is not None:
                     db_conn.rollback()
