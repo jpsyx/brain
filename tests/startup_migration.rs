@@ -9,6 +9,8 @@ const BRAIN: &str = env!("CARGO_BIN_EXE_brain");
 mod legacy_state;
 #[path = "startup_migration/receipt.rs"]
 mod receipt;
+#[path = "startup_migration/session_clients.rs"]
+mod session_clients;
 
 fn workspace_record(root: &Path, workspace_id: &str) -> Value {
     json!({
