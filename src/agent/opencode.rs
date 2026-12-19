@@ -34,6 +34,13 @@ pub(crate) const DEFAULT_COMMAND: &str = "opencode";
 pub(crate) fn compatibility_decision(
     preflight: &super::Preflight,
 ) -> Result<super::registry::Compatibility, AgentError> {
+    instructions::validate_prefix(preflight.raw_command())?;
+    if preflight.admission() == crate::agent::preflight::Admission::Isolate {
+        return Err(AgentError::Frontend(
+            "OpenCode preflight refused: untrusted project configuration or plugins require explicit plugin isolation before launch."
+                .to_owned(),
+        ));
+    }
     let report = probe::compatibility(preflight)?;
     let prompted_resume = if report.version() == Some("1.19.5") && report.supports_mini() {
         Ok(())
@@ -302,24 +309,39 @@ impl AgentFrontend for OpenCodeFrontend {
         let capabilities = capability_plan.map_or_else(Default::default, |plan| {
             plan.enforcement_report(crate::access::EnforcementEvidence::advisory_only())
         });
-        let cached_report = self
-            .compatibility_report
-            .lock()
-            .map_err(|_| AgentError::Frontend("OpenCode compatibility cache lock poisoned".to_owned()))?
-            .clone();
-        let use_mini = match cached_report {
-            Some(report) => Self::should_use_mini(
-                report.version(),
-                report.supports_mini(),
-                request.session_plan(),
-                request.initial_prompt(),
-            )?,
-            None => Self::should_use_mini(
-                None,
-                false,
-                request.session_plan(),
-                request.initial_prompt(),
-            )?,
+        let use_mini = if let Some(compat) = request.compatibility() {
+            let is_prompted_resume = matches!(request.session_plan(), SessionPlan::Resume(_))
+                && request
+                    .initial_prompt()
+                    .is_some_and(|text| !text.trim().is_empty());
+            if is_prompted_resume {
+                compat.prompted_resume().map_err(Clone::clone)?;
+                true
+            } else {
+                false
+            }
+        } else {
+            let cached_report = self
+                .compatibility_report
+                .lock()
+                .map_err(|_| {
+                    AgentError::Frontend("OpenCode compatibility cache lock poisoned".to_owned())
+                })?
+                .clone();
+            match cached_report {
+                Some(report) => Self::should_use_mini(
+                    report.version(),
+                    report.supports_mini(),
+                    request.session_plan(),
+                    request.initial_prompt(),
+                )?,
+                None => Self::should_use_mini(
+                    None,
+                    false,
+                    request.session_plan(),
+                    request.initial_prompt(),
+                )?,
+            }
         };
         Ok(LaunchSpec::new(
             Self::command_for_with_mode(

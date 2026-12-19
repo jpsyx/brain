@@ -1,5 +1,7 @@
 //! Trusted executable resolution and static single-`exec` shell-forwarder expansion.
 
+mod platform;
+
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -119,10 +121,18 @@ pub(in crate::agent) fn resolve_executable(
         package_json,
     } = final_shebang
     {
+        let package_json_path = package_json.0.clone();
         forwarder_chain.push(package_json);
         let (node_path, node_identity) =
             resolve_node_runtime(kind, &node_runtime, path_env, deadline, cancel)?;
         forwarder_chain.push((node_path, node_identity));
+        let vendor_chain = platform::resolve_codex_node_vendor_chain(
+            kind,
+            &package_json_path,
+            deadline,
+            cancel,
+        )?;
+        forwarder_chain.extend(vendor_chain);
     }
 
     let final_assignments = merge_assignments(kind, &merged_assignments, &command.assignments)

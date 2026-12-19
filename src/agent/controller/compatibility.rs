@@ -1,7 +1,5 @@
 //! Controller-side entry point into the registry's shared compatibility decision.
 
-use std::path::PathBuf;
-
 use crate::{
     agent::{
         AgentError, AgentFrontend, Preflight,
@@ -17,7 +15,8 @@ use crate::{
 /// Test doubles that do not expose a configured literal command return `Ok(None)`
 /// so explicit in-memory controller tests do not shell out. Every real frontend
 /// adapter returns `Some((Compatibility, CheckedCommand))` and is gated through
-/// the exact same `FrontendRegistration::decide` path as `brain tasks doctor`.
+/// the exact same `FrontendRegistration::decide` path as `brain tasks doctor`,
+/// bound to `workspace.paths().home()`.
 pub(crate) fn decide_for_frontend(
     workspace: &WorkspaceContext,
     frontend: &dyn AgentFrontend,
@@ -29,13 +28,12 @@ pub(crate) fn decide_for_frontend(
         return Ok(None);
     };
     let kind = frontend.kind();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let preflight = Preflight::for_command(
         kind,
         command,
         Some(workspace.root()),
         Some(workspace.id()),
-        home.as_deref(),
+        Some(workspace.paths().home()),
         budget,
         cancel.clone(),
     )

@@ -57,6 +57,7 @@ pub struct LaunchRequest {
     launch_lifecycle_dir: Option<PathBuf>,
     preparation_budget: Option<crate::agent::command_probe::Budget>,
     preparation_cancel: Option<crate::agent::command_probe::CancelToken>,
+    compatibility: Option<crate::agent::registry::Compatibility>,
 }
 
 impl std::fmt::Debug for LaunchRequest {
@@ -109,6 +110,7 @@ impl LaunchRequest {
             launch_lifecycle_dir: None,
             preparation_budget: None,
             preparation_cancel: None,
+            compatibility: None,
         }
     }
 
@@ -172,6 +174,19 @@ impl LaunchRequest {
         &self,
     ) -> Option<&crate::agent::command_probe::CancelToken> {
         self.preparation_cancel.as_ref()
+    }
+
+    pub(crate) fn with_compatibility(
+        mut self,
+        compatibility: crate::agent::registry::Compatibility,
+    ) -> Self {
+        self.compatibility = Some(compatibility);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn compatibility(&self) -> Option<&crate::agent::registry::Compatibility> {
+        self.compatibility.as_ref()
     }
 
     pub(crate) fn prepare_instructions(&self) -> Result<Self, AgentError> {

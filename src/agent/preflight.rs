@@ -257,6 +257,12 @@ impl Preflight {
         }
     }
 
+    /// Raw configured command string captured during preflight.
+    #[must_use]
+    pub(crate) fn raw_command(&self) -> &str {
+        &self.raw_command
+    }
+
     /// Capture an immutable checked-command binding for pre-spawn revalidation.
     #[must_use]
     pub(crate) fn checked_command(&self) -> binding::CheckedCommand {

@@ -156,14 +156,32 @@ impl AgentController {
         budget: crate::agent::command_probe::Budget,
         cancel: &crate::agent::command_probe::CancelToken,
     ) -> Result<(), AgentError> {
-        let result = compatibility::decide_for_frontend(
-            &self.workspace,
-            &*self.frontend,
+        self.ensure_available_for_mode_with(
             crate::agent::registry::LaunchMode::Interactive,
             budget,
             cancel,
         )
-        .and_then(|_| self.frontend.ensure_available_with(budget, cancel));
+    }
+
+    /// Check frontend availability for an explicit `LaunchMode` under a shared
+    /// `budget` and `cancel` token without redundant double-probing.
+    pub(crate) fn ensure_available_for_mode_with(
+        &self,
+        mode: crate::agent::registry::LaunchMode,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        let result = match compatibility::decide_for_frontend(
+            &self.workspace,
+            &*self.frontend,
+            mode,
+            budget,
+            cancel,
+        ) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => self.frontend.ensure_available_with(budget, cancel),
+            Err(error) => Err(error),
+        };
         if let Err(error) = &result {
             crate::logging::log(format!(
                 "agent ensure_available failed frontend={} error={error}",
@@ -406,20 +424,11 @@ impl AgentController {
 
     /// Whether a known frontend session can be resumed.
     pub fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        let frontend = self.frontend.kind().as_str();
-        let result = (|| {
-            self.frontend.ensure_available()?;
-            self.frontend.resume_candidate_exists(session)
-        })();
-        match &result {
-            Ok(exists) => crate::logging::log(format!(
-                "agent resume_candidate_exists frontend={frontend} exists={exists}"
-            )),
-            Err(error) => crate::logging::log(format!(
-                "agent resume_candidate_exists failed frontend={frontend} error={error}"
-            )),
-        }
-        result
+        self.resume_candidate_exists_with(
+            session,
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
     }
 
     /// Same as `resume_candidate_exists`, sharing an existing preparation `budget` and `cancel`.
@@ -431,7 +440,7 @@ impl AgentController {
     ) -> Result<bool, AgentError> {
         let frontend = self.frontend.kind().as_str();
         let result = (|| {
-            self.frontend.ensure_available_with(budget, cancel)?;
+            self.ensure_available_with(budget, cancel)?;
             self.frontend
                 .resume_candidate_exists_with(session, budget, cancel)
         })();
@@ -453,6 +462,7 @@ impl AgentController {
 
     /// Whether the selected frontend can resume a completed receiver session.
     pub fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError> {
+        self.ensure_available()?;
         self.frontend.can_resume_response_session(session)
     }
 

@@ -280,19 +280,27 @@ successful evidence by executable identity and normalized probe inputs, and
 never exposes the configured command in a diagnostic.
 
 Codex compatibility requires the characterized **codex-cli 0.178.0** build.
-Both `brain tasks doctor` and every `AgentController` availability and launch
-preparation path enforce the same registry-backed `0.178.0` decision before
-hook inventory, scoped trust synthesis, or transport spawn. Unsupported builds
-(such as `0.179.0`) fail closed with an actionable remediation. Preparation
-binds a `CheckedCommand` snapshot of the resolved executable, content hash, and
-forwarder chain and re-checks it at the pre-spawn barrier so symlink swaps or
-binary replacements between prepare and spawn fail closed before child start.
+Both `brain tasks doctor` and every `AgentController` availability, resume
+lookup, and launch preparation path enforce the same registry-backed `0.178.0`
+decision before hook inventory, scoped trust synthesis, or transport spawn.
+Unsupported builds (such as `0.179.0`) fail closed with an actionable
+remediation. Preparation binds a `CheckedCommand` snapshot of the resolved
+executable, sanitized `PATH`, content identity, and forwarder/Node platform
+vendor chain into `LaunchSpec` and fast-rechecks it immediately before and
+after spawn so symlink swaps, `PATH` drift, or binary replacements fail closed
+before child start.
 
 OpenCode compatibility is a supported-feature policy, not a promise about
-every future release. Before launch, and during doctor, Brain checks the
-configured command for a runnable version, `--agent`, `--prompt`, and
-`--session`, JSON `session list --format`, `debug config --pure`, Brain's
-generated capability schema, and loading of the bundled lifecycle plugin.
+every future release. Before launch, and during doctor, Brain evaluates the
+configured command through `FrontendRegistration::decide` for a runnable
+version, `--agent`, `--prompt`, and `--session`, JSON `session list --format`,
+`debug config --pure`, Brain's generated capability schema, and explicit plugin
+isolation (`Admission::Isolate` fails closed in both doctor and launch).
+Interactive compatibility and prompted-resume compatibility (which requires
+OpenCode `1.19.5` with `--mini`) are tracked separately: interactive launches
+and doctor succeed on interactive-capable builds while noting any
+prompted-resume limitation, whereas prompted-resume launches fail closed before
+private preparation or receiver session registration.
 Those contracts are anchored to OpenCode's official [CLI](https://opencode.ai/docs/cli/),
 [configuration](https://opencode.ai/docs/config/),
 [agent](https://opencode.ai/docs/agents/), and

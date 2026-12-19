@@ -75,12 +75,23 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
             "Codex is unavailable: install codex-cli {SUPPORTED_VERSION_LABEL} or set `brain env set codex_cmd <command>`."
         )));
     }
-    let version_text = if output.stdout.trim().is_empty() {
-        output.stderr.as_str()
-    } else {
-        output.stdout.as_str()
-    };
-    verify_codex_build(version_text)
+    verify_codex_probe_streams(&output.stdout, &output.stderr)
+}
+
+const KNOWN_TEMP_CODEX_HOME_WARNING_PREFIX: &str = "WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to ";
+
+/// Verify `codex --version` strictly from `stdout`, rejecting any unexpected
+/// `stderr` noise while allowing only Codex's known non-fatal temp-dir
+/// `CODEX_HOME` warning emitted during isolated probes.
+pub(crate) fn verify_codex_probe_streams(stdout: &str, stderr: &str) -> Result<String, AgentError> {
+    for line in stderr.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !line.starts_with(KNOWN_TEMP_CODEX_HOME_WARNING_PREFIX) {
+            return Err(AgentError::Frontend(format!(
+                "Codex is incompatible: unexpected stderr output during version probe; expected codex-cli {SUPPORTED_VERSION_LABEL}."
+            )));
+        }
+    }
+    verify_codex_build(stdout)
 }
 
 /// Verify single-line `codex-cli 0.178.0` output.
@@ -117,4 +128,28 @@ pub(crate) fn verify_codex_build(output: &str) -> Result<String, AgentError> {
         )));
     }
     Ok(rest.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_streams_accept_clean_stdout_and_known_temp_codex_home_warning() {
+        assert_eq!(
+            verify_codex_probe_streams("codex-cli 0.178.0\n", ""),
+            Ok("0.178.0".to_owned())
+        );
+        let warning = "WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to \"/tmp/brain-probe/.codex\" under the system temporary directory \"/tmp\".\n";
+        assert_eq!(
+            verify_codex_probe_streams("codex-cli 0.178.0\n", warning),
+            Ok("0.178.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn probe_streams_reject_arbitrary_stderr_and_stderr_only_versions() {
+        assert!(verify_codex_probe_streams("codex-cli 0.178.0\n", "spoofed banner\n").is_err());
+        assert!(verify_codex_probe_streams("", "codex-cli 0.178.0\n").is_err());
+    }
 }

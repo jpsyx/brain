@@ -81,18 +81,25 @@ impl Preparation {
             request.session_plan(),
             request.initial_prompt(),
         );
-        let checked_command = crate::agent::controller::compatibility::decide_for_frontend(
+        let decision = crate::agent::controller::compatibility::decide_for_frontend(
             controller_workspace,
             frontend,
             mode,
             budget,
             &cancel,
-        )?
-        .map(|(_, checked)| checked);
+        )?;
         ensure_preparation_active(budget, &cancel)?;
-        frontend.ensure_available_with(budget, &cancel)?;
+        let (compatibility, checked_command) = if let Some((compat, checked)) = decision {
+            (Some(compat), Some(checked))
+        } else {
+            frontend.ensure_available_with(budget, &cancel)?;
+            (None, None)
+        };
         ensure_preparation_active(budget, &cancel)?;
-        let prepared = request.prepare_instructions()?;
+        let mut prepared = request.prepare_instructions()?;
+        if let Some(compat) = compatibility {
+            prepared = prepared.with_compatibility(compat);
+        }
         ensure_preparation_active(budget, &cancel)?;
 
         // Verify managed workspace lifecycle bytes via descriptor-confined
@@ -123,6 +130,10 @@ impl Preparation {
                 return Err(error);
             }
         };
+
+        if let Some(checked) = checked_command.as_ref() {
+            checked.bind_launch_spec(&mut spec);
+        }
 
         // Strip reserved lifecycle/resume bindings from ambient or unowned env entries.
         spec.environment
@@ -185,7 +196,8 @@ impl Preparation {
             return Err(error);
         }
         if let Some(checked) = prepared.checked_command.as_ref()
-            && let Err(recheck_err) = checked.recheck(prepared.budget.effective_end(), &prepared.cancel)
+            && let Err(recheck_err) =
+                checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
         {
             let _ = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
@@ -231,6 +243,17 @@ impl Preparation {
                     "{spawn_error}; launch rollback failed: {rollback_error}"
                 )),
             });
+        }
+        if let Some(checked) = prepared.checked_command.as_ref()
+            && let Err(recheck_err) =
+                checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
+        {
+            let _ = transport.shutdown();
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(recheck_err);
         }
         if let Some(bundle) = prepared.bundle.as_mut()
             && let Err(mark_err) = bundle.mark_spawned(transport.child_pid())

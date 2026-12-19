@@ -75,7 +75,11 @@ impl App {
             1,
             cancel.clone(),
             move |worker_cancel| {
-                let availability = controller.ensure_available_with(budget, &worker_cancel);
+                let availability = controller.ensure_available_for_mode_with(
+                    crate::agent::LaunchMode::PromptedResume,
+                    budget,
+                    &worker_cancel,
+                );
                 let resume_exists = if availability.is_ok() {
                     Some(controller.resume_candidate_exists_with(
                         &probe_session,

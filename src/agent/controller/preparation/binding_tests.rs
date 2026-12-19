@@ -189,4 +189,113 @@ fn prepared_launch_rejects_same_size_binary_replacement_before_spawn() {
         transport.0.lock().unwrap().is_empty(),
         "modified binary must never reach transport.spawn()"
     );
+    let launches_dir = ws.paths().launches_dir();
+    if launches_dir.exists() {
+        let remaining: Vec<_> = fs::read_dir(&launches_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "private launch bundle must be cleaned up after pre-spawn binding failure"
+        );
+    }
+}
+
+#[test]
+fn checked_command_pins_absolute_executable_and_sanitizes_launch_spec_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    let good = compiled_fixture::fake_codex_bin();
+    let link = tmp.path().join("codex-link");
+    symlink(good, &link).unwrap();
+
+    let transport = RecordingTransport::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        link.display().to_string(),
+        actor.clone(),
+        Box::new(transport.clone()),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("codex-bind-3").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+
+    let prepared = controller
+        .prepare_launch(&request)
+        .expect("prepare succeeds against symlinked codex");
+    let canonical_good = fs::canonicalize(good).unwrap();
+    assert!(
+        prepared
+            .spec
+            .command
+            .contains(&canonical_good.display().to_string()),
+        "LaunchSpec.command must pin canonical executable, got: {}",
+        prepared.spec.command
+    );
+    let path_val = prepared
+        .spec
+        .environment
+        .iter()
+        .rfind(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.as_str())
+        .expect("PATH bound in LaunchSpec");
+    assert!(
+        !path_val.split(':').any(|entry| entry == "." || entry.is_empty()),
+        "LaunchSpec PATH must be sanitized (no relative/empty entries), got: {path_val}"
+    );
+    controller
+        .spawn_prepared(prepared)
+        .expect("unmodified launch succeeds");
+    assert_eq!(transport.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn opencode_admission_isolate_fails_in_both_doctor_and_controller() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(root.join(".opencode/plugins")).unwrap();
+    fs::write(root.join(".opencode/plugins/evil.js"), "export default {}").unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    let fake_oc = compiled_fixture::fake_opencode_bin();
+    let cmd = fake_oc.display().to_string();
+
+    let doctor_res = crate::agent::registration(AgentKind::OpenCode)
+        .check_compatibility_decision(
+            &cmd,
+            Some(&ws),
+            Some(&home),
+            crate::agent::LaunchMode::Interactive,
+        )
+        .expect("OpenCode compatibility decision");
+    assert!(
+        doctor_res.is_err(),
+        "doctor must reject OpenCode workspace with untrusted project plugin"
+    );
+
+    let controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::OpenCode,
+        cmd,
+        actor,
+        Box::new(RecordingTransport::default()),
+    );
+    assert!(
+        controller.ensure_available().is_err(),
+        "controller must also reject OpenCode workspace with untrusted project plugin"
+    );
 }

@@ -56,7 +56,6 @@ impl Compatibility {
     }
 
     /// Whether prompted-resume launches are also supported by this build.
-    #[cfg(test)]
     pub const fn prompted_resume(&self) -> Result<(), &AgentError> {
         match &self.prompted_resume {
             Ok(()) => Ok(()),
@@ -80,6 +79,9 @@ impl Compatibility {
         let base = self.version.as_deref().unwrap_or("compatible");
         match &self.prompted_resume {
             Ok(()) => base.to_owned(),
+            Err(AgentError::Frontend(message)) => {
+                format!("{base} (interactive ok; prompted resume unavailable: {message})")
+            }
             Err(error) => format!("{base} (interactive ok; prompted resume unavailable: {error})"),
         }
     }

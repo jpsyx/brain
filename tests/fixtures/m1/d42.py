@@ -1,9 +1,10 @@
 """D42 / M1-F18 public Brain PTY + doctor compatibility reproducer and verifier.
 
 Exercises the same isolated workspace under `brain tasks doctor` and `brain --codex`
-with an unsupported functional Codex binary (ambient 0.179.0) vs supported 0.178.0.
-Records per-spawn executable provenance and stage counts via a compiled native
-recording forwarder delegating directly via `execv()` to the absolute real Codex.
+with an unsupported functional Codex binary (ambient 0.179.0) vs supported 0.178.0,
+plus missing-executable calibration and same-TUI symlink swap retry.
+Records per-spawn executable provenance and accurate stage counts via a compiled
+native recording forwarder delegating directly via `execv()` to the real Codex.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ if str(_THIS_DIR) not in sys.path:
 
 from provenance import probe_executable  # noqa: E402
 from terminal import run_pty  # noqa: E402
-from workspace import create_disposable_workspace, run_brain_cli  # noqa: E402
+from workspace import create_disposable_workspace  # noqa: E402
 
 _RECORDING_FORWARDER_C = r"""
 #include <fcntl.h>
@@ -91,23 +92,52 @@ def _build_native_forwarder(
 
 
 def _parse_invocations(log_path: pathlib.Path) -> dict[str, int]:
-    """Classify recorded Codex subprocess invocations into version/inventory/session stages."""
+    """Classify recorded Codex subprocess invocations into exact stages."""
     counts = {
         "version_calls": 0,
         "inventory_calls": 0,
+        "instruction_probes": 0,
+        "trust_flag_calls": 0,
         "session_execs": 0,
     }
     if not log_path.exists():
         return counts
     for raw in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
+        if not line:
+            continue
         if line == "--version":
             counts["version_calls"] += 1
         elif "app-server" in line:
             counts["inventory_calls"] += 1
+            if "projects=" in line or "hooks.state=" in line:
+                counts["trust_flag_calls"] += 1
+        elif line.startswith("mcp list ") or line.startswith("debug prompt-input "):
+            counts["instruction_probes"] += 1
         else:
             counts["session_execs"] += 1
+            if "projects=" in line or "hooks.state=" in line:
+                counts["trust_flag_calls"] += 1
     return counts
+
+
+def _count_codex_bindings(state_db: pathlib.Path) -> int:
+    """Count rows in `brain_sessions` for `agent_kind = 'codex'` (never swallowing schema errors)."""
+    if not state_db.exists():
+        return 0
+    with sqlite3.connect(str(state_db)) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "brain_sessions" not in tables:
+            return 0
+        row = conn.execute(
+            "SELECT COUNT(*) FROM brain_sessions WHERE agent_kind = 'codex'"
+        ).fetchone()
+        return int(row[0]) if row else 0
 
 
 def _git_head() -> str:
@@ -165,10 +195,10 @@ def _run_case(
             check=False,
         )
         doctor_output = (doctor_proc.stdout or "") + "\n" + (doctor_proc.stderr or "")
-        doctor_rejected_codex = (
-            "Codex is incompatible" in doctor_output
-            or "not supported; expected codex-cli 0.178.0" in doctor_output
+        doctor_rejected_version = (
+            "version 0.179.0 is not supported; expected codex-cli 0.178.0" in doctor_output
         )
+        doctor_codex_ready = "Codex compatibility: ready (0.178.0)" in doctor_output
 
         # Reset wrapper log after doctor so launch counts measure ONLY the TUI launch.
         if log_path.exists():
@@ -204,58 +234,44 @@ def _run_case(
             step_send=_step_send,
         )
         counts = _parse_invocations(log_path)
-        trust_writes = 0
-        launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
-        if launches_dir.exists():
-            trust_writes = len(list(launches_dir.iterdir()))
-
-        new_bindings = 0
-        state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
-        if state_db.exists():
-            with sqlite3.connect(str(state_db)) as conn:
-                try:
-                    row = conn.execute(
-                        "SELECT COUNT(*) FROM brain_sessions WHERE frontend = 'codex'"
-                    ).fetchone()
-                    new_bindings = int(row[0]) if row else 0
-                except sqlite3.Error:
-                    new_bindings = 0
-
+        new_bindings = _count_codex_bindings(
+            home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+        )
         forbidden_tuple = (
             counts["inventory_calls"],
-            trust_writes,
+            counts["instruction_probes"],
+            counts["trust_flag_calls"],
             counts["session_execs"],
             new_bindings,
-            0,
-            0,
         )
         if expect_supported:
             passed = (
                 prov.version == "codex-cli 0.178.0"
-                and not doctor_rejected_codex
+                and doctor_codex_ready
                 and pty_res.exit_code not in (71, 127)
                 and counts["version_calls"] >= 1
-                and (counts["inventory_calls"] > 0 or counts["session_execs"] > 0)
+                and counts["inventory_calls"] >= 1
+                and counts["session_execs"] >= 1
             )
             failure = (
                 None
                 if passed
-                else f"supported launch did not proceed: pty_exit={pty_res.exit_code} counts={counts}"
+                else f"supported launch did not proceed: doctor_ready={doctor_codex_ready} pty_exit={pty_res.exit_code} counts={counts}"
             )
         else:
             passed = (
                 prov.version == "codex-cli 0.179.0"
-                and doctor_rejected_codex
+                and doctor_rejected_version
                 and pty_res.exit_code not in (71, 127)
                 and counts["version_calls"] >= 1
-                and forbidden_tuple == (0, 0, 0, 0, 0, 0)
+                and forbidden_tuple == (0, 0, 0, 0, 0)
             )
             failure = (
                 None
                 if passed
                 else (
                     f"unsupported codex failed gate: "
-                    f"version={prov.version} doctor_rejected={doctor_rejected_codex} "
+                    f"version={prov.version} doctor_rejected_version={doctor_rejected_version} "
                     f"pty_exit={pty_res.exit_code} counts={counts} forbidden={forbidden_tuple}"
                 )
             )
@@ -267,15 +283,159 @@ def _run_case(
             "expect_supported": expect_supported,
             "provenance": prov.to_dict(),
             "doctor_exit": doctor_proc.returncode,
-            "doctor_rejected_codex": doctor_rejected_codex,
+            "doctor_rejected_version": doctor_rejected_version,
+            "doctor_codex_ready": doctor_codex_ready,
             "counts": counts,
-            "trust_writes": trust_writes,
             "new_bindings": new_bindings,
             "pty_exit": pty_res.exit_code,
             "pty_timed_out": pty_res.timed_out,
             "elapsed_seconds": round(time.monotonic() - started, 3),
             "passed": passed,
             "failure": failure,
+        }
+
+
+def _run_missing_executable_calibration(
+    *,
+    brain_bin: pathlib.Path,
+    path_env: str,
+) -> dict[str, object]:
+    started = time.monotonic()
+    missing_cmd = "/nonexistent/brain-d42-missing-codex-binary"
+    with tempfile.TemporaryDirectory(prefix="brain-d42-missing-") as tmp:
+        root = pathlib.Path(tmp)
+        home, _ws, _ws_id = create_disposable_workspace(
+            root,
+            workspace_name="d42-missing-ws",
+            alias="d42-missing-alias",
+            extra_env={"codex_cmd": missing_cmd},
+        )
+        doctor_env = {
+            "PATH": path_env,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_STATE_HOME": str(home / ".local" / "state"),
+            "TMPDIR": str(root),
+        }
+        proc = subprocess.run(
+            [str(brain_bin.resolve()), "tasks", "doctor", "-w", "d42-missing-ws"],
+            cwd=str(home),
+            env=doctor_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20.0,
+            check=False,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        passed = "Codex is unavailable" in out and "0.178.0" in out
+        return {
+            "case_id": "d42-codex-missing-calibration",
+            "revision": _git_head(),
+            "brain_bin": str(brain_bin.resolve()),
+            "expect_supported": False,
+            "provenance": probe_executable(missing_cmd, path_env=path_env).to_dict(),
+            "doctor_exit": proc.returncode,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "passed": passed,
+            "failure": None if passed else "missing executable did not report Codex unavailable with 0.178.0 remedy",
+        }
+
+
+def _run_same_tui_swap_retry(
+    *,
+    brain_bin: pathlib.Path,
+    supported_codex: str,
+    base_path: str,
+    supported_path: str,
+) -> dict[str, object]:
+    """Start Brain with symlink -> 0.179.0, confirm refusal, swap symlink -> 0.178.0,
+    send Ctrl+M in the SAME TUI, and verify real 0.178.0 launch succeeds."""
+    started = time.monotonic()
+    prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
+    prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
+    with tempfile.TemporaryDirectory(prefix="brain-d42-swap-") as tmp:
+        root = pathlib.Path(tmp)
+        log_bad = root / "bad.log"
+        log_good = root / "good.log"
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        fwd_bad = _build_native_forwarder(bin_dir, "codex-bad", prov_bad.resolved_path, log_bad)
+        fwd_good = _build_native_forwarder(bin_dir, "codex-good", prov_good.resolved_path, log_good)
+        active_link = bin_dir / "codex-active"
+        active_link.symlink_to(fwd_bad)
+
+        home, ws, _ws_id = create_disposable_workspace(
+            root,
+            workspace_name="d42-swap-ws",
+            alias="d42-swap-alias",
+            extra_env={"codex_cmd": str(active_link)},
+        )
+        pty_env = {
+            "PATH": supported_path,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_STATE_HOME": str(home / ".local" / "state"),
+            "TMPDIR": str(root),
+            "TERM": "xterm-256color",
+        }
+        phase = {"stage": 0, "t0": time.monotonic()}
+
+        def _step_send() -> bytes | None:
+            elapsed = time.monotonic() - phase["t0"]
+            if phase["stage"] == 0 and elapsed >= 3.0:
+                # Atomically swap symlink to supported 0.178.0 and trigger Message brain (Ctrl+M via kitty or palette)
+                tmp_link = bin_dir / "codex-active.tmp"
+                tmp_link.symlink_to(fwd_good)
+                tmp_link.replace(active_link)
+                phase["stage"] = 1
+                # Open command palette (Ctrl+P), type "Message brain", press Enter
+                return b"\x10Message brain\r"
+            if phase["stage"] == 1 and elapsed >= 9.0:
+                phase["stage"] = 2
+                return b"\x11"  # Ctrl+Q
+            return None
+
+        pty_res = run_pty(
+            brain_bin,
+            ["--codex", "-w", "d42-swap-ws"],
+            cwd=ws,
+            env=pty_env,
+            timeout_seconds=16.0,
+            loopback_only=True,
+            step_send=_step_send,
+        )
+        bad_counts = _parse_invocations(log_bad)
+        good_counts = _parse_invocations(log_good)
+        passed = (
+            pty_res.exit_code not in (71, 127)
+            and bad_counts["version_calls"] >= 1
+            and bad_counts["inventory_calls"] == 0
+            and bad_counts["session_execs"] == 0
+            and good_counts["version_calls"] >= 1
+            and good_counts["inventory_calls"] >= 1
+            and good_counts["session_execs"] >= 1
+        )
+        return {
+            "case_id": "d42-codex-same-tui-swap-retry",
+            "revision": _git_head(),
+            "brain_bin": str(brain_bin.resolve()),
+            "bad_provenance": prov_bad.to_dict(),
+            "good_provenance": prov_good.to_dict(),
+            "bad_counts": bad_counts,
+            "good_counts": good_counts,
+            "pty_exit": pty_res.exit_code,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "passed": passed,
+            "failure": (
+                None
+                if passed
+                else f"same-TUI swap retry failed: bad={bad_counts} good={good_counts} pty_exit={pty_res.exit_code}"
+            ),
         }
 
 
@@ -307,18 +467,23 @@ def main(argv: list[str] | None = None) -> int:
             expect_supported=True,
             path_env=supported_path,
         ),
+        _run_missing_executable_calibration(
+            brain_bin=brain_bin,
+            path_env=base_path,
+        ),
+        _run_same_tui_swap_retry(
+            brain_bin=brain_bin,
+            supported_codex=supported_codex,
+            base_path=base_path,
+            supported_path=supported_path,
+        ),
     ]
 
     args.results.parent.mkdir(parents=True, exist_ok=True)
     with open(args.results, "w", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
-            print(
-                f"{row['case_id']}: passed={row['passed']} "
-                f"version={row['provenance']['version']} "
-                f"doctor_rejected={row['doctor_rejected_codex']} "
-                f"counts={row['counts']} failure={row['failure']}"
-            )
+            print(f"{row['case_id']}: passed={row['passed']} failure={row['failure']}")
 
     return 0 if all(r["passed"] for r in rows) else 1
 
