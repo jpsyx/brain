@@ -204,10 +204,12 @@ impl AgentController {
         &mut self,
         prepared: preparation::PreparedLaunch,
     ) -> Result<(), AgentError> {
-        let bundle =
-            preparation::Preparation::spawn(prepared, &*self.frontend, &mut *self.transport)?;
-        self.active_bundle = bundle;
-        Ok(())
+        preparation::Preparation::spawn(
+            prepared,
+            &*self.frontend,
+            &mut *self.transport,
+            &mut self.active_bundle,
+        )
     }
 
     /// Build a frontend launch spec and start it through the transport.
@@ -440,9 +442,26 @@ impl AgentController {
     ) -> Result<bool, AgentError> {
         let frontend = self.frontend.kind().as_str();
         let result = (|| {
-            self.ensure_available_with(budget, cancel)?;
-            self.frontend
-                .resume_candidate_exists_with(session, budget, cancel)
+            let checked = compatibility::decide_for_frontend(
+                &self.workspace,
+                &*self.frontend,
+                crate::agent::registry::LaunchMode::Interactive,
+                budget,
+                cancel,
+            )?;
+            let pinned = if let Some((_, checked_cmd)) = checked {
+                checked_cmd.recheck_fast(budget.effective_end(), cancel)?;
+                Some(checked_cmd.pinned_command())
+            } else {
+                self.frontend.ensure_available_with(budget, cancel)?;
+                None
+            };
+            self.frontend.resume_candidate_exists_pinned_with(
+                session,
+                pinned.as_deref(),
+                budget,
+                cancel,
+            )
         })();
         match &result {
             Ok(exists) => crate::logging::log(format!(
@@ -462,8 +481,24 @@ impl AgentController {
 
     /// Whether the selected frontend can resume a completed receiver session.
     pub fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        self.ensure_available()?;
-        self.frontend.can_resume_response_session(session)
+        let budget = crate::agent::command_probe::Budget::default_now();
+        let cancel = crate::agent::command_probe::CancelToken::new();
+        let checked = compatibility::decide_for_frontend(
+            &self.workspace,
+            &*self.frontend,
+            crate::agent::registry::LaunchMode::Interactive,
+            budget,
+            &cancel,
+        )?;
+        let pinned = if let Some((_, checked_cmd)) = checked {
+            checked_cmd.recheck_fast(budget.effective_end(), &cancel)?;
+            Some(checked_cmd.pinned_command())
+        } else {
+            self.frontend.ensure_available_with(budget, &cancel)?;
+            None
+        };
+        self.frontend
+            .can_resume_response_session_pinned(session, pinned.as_deref())
     }
 
     /// Terminal screen for rendering an interactive transport.

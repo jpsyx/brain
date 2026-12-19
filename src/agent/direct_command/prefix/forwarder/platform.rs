@@ -178,8 +178,12 @@ pub(super) fn resolve_codex_node_vendor_chain(
             deadline,
             cancel,
         )?);
+        return Ok(out);
     }
-    Ok(out)
+    Err(ResolveError::Rejected(invalid_command(
+        kind,
+        "Codex Node package is missing its native platform vendor binary",
+    )))
 }
 
 #[cfg(test)]
@@ -253,5 +257,13 @@ mod tests {
             resolve_codex_node_vendor_chain(AgentKind::Codex, &pkg_json, deadline, &cancel)
                 .expect("fallback vendor resolves");
         assert_eq!(chain_fallback.len(), 1);
+
+        // 6. Missing vendor binary in a recognized @openai/codex package MUST fail closed.
+        fs::remove_dir_all(pkg_root.join("vendor")).unwrap();
+        assert!(
+            resolve_codex_node_vendor_chain(AgentKind::Codex, &pkg_json, deadline, &cancel)
+                .is_err(),
+            "recognized @openai/codex package with no vendor binary must fail closed"
+        );
     }
 }

@@ -190,7 +190,8 @@ fn fifo_lifecycle_script_fails_closed_without_blocking_and_pre_spawn_recheck_cat
     let prepared = Preparation::begin(&ws, &actor, &StubFrontend, &req).expect("begin valid");
     std::fs::write(&fifo_path, b"#!/usr/bin/env python3\nprint('tampered')\n").unwrap();
     let mut transport = NoopTransport { spawned: 0 };
-    let spawn_err = Preparation::spawn(prepared, &StubFrontend, &mut transport)
+    let mut active_bundle = None;
+    let spawn_err = Preparation::spawn(prepared, &StubFrontend, &mut transport, &mut active_bundle)
         .err()
         .expect("mutated script must fail pre-spawn recheck");
     assert!(

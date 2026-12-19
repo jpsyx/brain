@@ -7542,3 +7542,40 @@ forgotten background server never wedges updates. Downgrades keep full
 quiescence (checking both `startup.lock` and legacy `invocations.lock`, plus
 refusing unsettled `pending.json`) because reverse migrations are intentionally
 rare and destructive.
+
+## Shared registry launch-compatibility gate and `CheckedCommand` binding
+
+**Why `doctor` and every live launch path share one registry compatibility gate.**
+Previously, `FrontendRegistration::check_compatibility` was only consulted by
+`brain tasks doctor`, while `AgentFrontend::ensure_available` defaulted to
+`Ok(())` and `CodexFrontend` did not override it — allowing an unsupported
+`codex-cli 0.179.0` build to pass `doctor` warnings and launch in the TUI.
+Routing `doctor`, `ensure_available*`, `resume_candidate_exists*`,
+`can_resume_response_session`, and `Preparation::begin` through
+`registry::compatibility` and `controller::compatibility` (parameterized by
+`LaunchMode::Interactive` vs `LaunchMode::PromptedResume`) eliminates drift
+between health checks, manual/skill launches, and ordinary/recovery receiver
+launches, and aligns Claude's probe floor with its `2.1.345` narrow-trust
+requirement.
+
+**Why `CheckedCommand` binds the resolved executable, forwarder chain, and Codex
+native vendor binary across probes, instructions, discovery, and spawn.**
+Validating a command string once and later spawning or probing the raw string
+leaves a TOCTOU window for `PATH` mutation, symlink retargeting, or npm
+`@openai/codex` vendor binary swaps. `CheckedCommand` captures the canonical
+executable, sanitized `PATH`, metadata identity, shell-forwarder chain, and
+native vendor binaries (failing closed if a recognized Codex Node package lacks
+a resolvable vendor binary), re-verifying them via `recheck_fast` before
+instruction probes, OpenCode session discovery, and spawn, and once more
+immediately after spawn. `FileIdentity::matches_metadata` intentionally compares
+`(dev, ino, len, mtime, mtime_nsec, mode)` without `ctime` because parallel
+Cargo tests hard-link shared test binaries and bump `ctime` on unchanged files.
+
+**Why failed post-spawn shutdown retains `active_bundle` and `owner.lock`.**
+If a post-spawn `recheck_fast` mismatch triggers `transport.shutdown()` and
+shutdown itself fails, the spawned child's liveness is uncertain. Dropping the
+bundle would release `owner.lock` and let cleanup or a retry race a live child.
+`Preparation::spawn` therefore marks the bundle spawned with the child PID,
+stores it in `AgentController.active_bundle`, blocks any duplicate spawn while
+populated, and returns a distinct uncertain-child error until an explicit
+controller shutdown succeeds.

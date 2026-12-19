@@ -273,8 +273,14 @@ impl AgentFrontend for ClaudeFrontend {
         }
         let instruction_text = request.instruction_text();
         let prepared = if request.instructions().is_some() {
+            let effective_cmd = if let Some(checked) = request.checked_command() {
+                checked.recheck_fast(budget.effective_end(), &cancel)?;
+                checked.pinned_command()
+            } else {
+                self.command.clone()
+            };
             Some(instructions::prepare_with(
-                &self.command,
+                &effective_cmd,
                 request.workspace().root(),
                 &environment,
                 instruction_text.as_deref().expect("prepared instructions"),

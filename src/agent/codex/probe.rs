@@ -75,7 +75,29 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
             "Codex is unavailable: install codex-cli {SUPPORTED_VERSION_LABEL} or set `brain env set codex_cmd <command>`."
         )));
     }
-    verify_codex_probe_streams(&output.stdout, &output.stderr)
+    let version = verify_codex_probe_streams(&output.stdout, &output.stderr)?;
+    if let Some(vendor_bin) = preflight.codex_vendor_binary() {
+        let vendor_output = preflight
+            .run_isolated_binary_stage(vendor_bin, ProbeStage::VersionHelp, &["--version"])
+            .map_err(|_| {
+                AgentError::Frontend(format!(
+                    "Codex is unavailable: native platform binary failed version probe; install codex-cli {SUPPORTED_VERSION_LABEL}."
+                ))
+            })?;
+        if !vendor_output.success {
+            return Err(AgentError::Frontend(format!(
+                "Codex is unavailable: native platform binary exited non-zero; install codex-cli {SUPPORTED_VERSION_LABEL}."
+            )));
+        }
+        let vendor_version =
+            verify_codex_probe_streams(&vendor_output.stdout, &vendor_output.stderr)?;
+        if vendor_version != version {
+            return Err(AgentError::Frontend(format!(
+                "Codex is incompatible: wrapper version {version} disagrees with native platform binary {vendor_version}; expected codex-cli {SUPPORTED_VERSION_LABEL}."
+            )));
+        }
+    }
+    Ok(version)
 }
 
 const KNOWN_TEMP_CODEX_HOME_WARNING_PREFIX: &str = "WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to ";

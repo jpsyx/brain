@@ -414,11 +414,31 @@ pub(crate) trait AgentFrontend: Send {
         self.resume_candidate_exists(session)
     }
 
+    /// Same as `resume_candidate_exists_with`, optionally pinning the verified command.
+    fn resume_candidate_exists_pinned_with(
+        &self,
+        session: &AgentSession,
+        _pinned_command: Option<&str>,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
+        self.resume_candidate_exists_with(session, budget, cancel)
+    }
+
     /// Stable response artifact identity for a launched session.
     fn response_id(&self, session: &AgentSession) -> Result<String, AgentError>;
 
     /// Whether a completed receiver frontend session can restore interactive work.
     fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError>;
+
+    /// Same as `can_resume_response_session`, optionally pinning the verified command.
+    fn can_resume_response_session_pinned(
+        &self,
+        session: &AgentSession,
+        _pinned_command: Option<&str>,
+    ) -> Result<bool, AgentError> {
+        self.can_resume_response_session(session)
+    }
 
     /// Read one bounded normalized lifecycle snapshot.
     fn observe(

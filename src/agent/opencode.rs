@@ -102,6 +102,7 @@ impl OpenCodeFrontend {
 
     fn discover_once_with(
         &self,
+        command: &str,
         budget: crate::agent::command_probe::Budget,
         cancel: &crate::agent::command_probe::CancelToken,
     ) -> Result<session::SessionSnapshot, AgentError> {
@@ -110,7 +111,7 @@ impl OpenCodeFrontend {
         })?;
         snapshot
             .get_or_insert_with(|| {
-                session::discover_with(&self.command, &self.workspace_root, budget, cancel)
+                session::discover_with(command, &self.workspace_root, budget, cancel)
             })
             .clone()
     }
@@ -230,8 +231,14 @@ impl AgentFrontend for OpenCodeFrontend {
             .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
         let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         if request.instructions().is_some() {
+            let effective_cmd = if let Some(checked) = request.checked_command() {
+                checked.recheck_fast(budget.effective_end(), &cancel)?;
+                checked.pinned_command()
+            } else {
+                self.command.clone()
+            };
             let prior = instructions::resolve_with(
-                &self.command,
+                &effective_cmd,
                 request.workspace().root(),
                 &environment,
                 budget,
@@ -393,8 +400,19 @@ impl AgentFrontend for OpenCodeFrontend {
         budget: crate::agent::command_probe::Budget,
         cancel: &crate::agent::command_probe::CancelToken,
     ) -> Result<bool, AgentError> {
+        self.resume_candidate_exists_pinned_with(session, None, budget, cancel)
+    }
+
+    fn resume_candidate_exists_pinned_with(
+        &self,
+        session: &AgentSession,
+        pinned_command: Option<&str>,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
+        let command = pinned_command.unwrap_or(&self.command);
         let exists = self
-            .discover_once_with(budget, cancel)
+            .discover_once_with(command, budget, cancel)
             .map(|snapshot| snapshot.contains(session))?;
         if !exists {
             crate::logging::log(
@@ -410,7 +428,16 @@ impl AgentFrontend for OpenCodeFrontend {
     }
 
     fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        let exists = session::discover(&self.command, Path::new(&self.workspace_root))
+        self.can_resume_response_session_pinned(session, None)
+    }
+
+    fn can_resume_response_session_pinned(
+        &self,
+        session: &AgentSession,
+        pinned_command: Option<&str>,
+    ) -> Result<bool, AgentError> {
+        let command = pinned_command.unwrap_or(&self.command);
+        let exists = session::discover(command, Path::new(&self.workspace_root))
             .map(|snapshot| snapshot.contains(session))?;
         if !exists {
             crate::logging::log(

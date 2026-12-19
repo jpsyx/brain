@@ -982,16 +982,22 @@ the crate-level `session.rs` re-exports it and keeps adapter-backed command/env
 wrappers for compatibility callers and pure tests. `claude`, `codex`,
 `opencode`, and `pi` own launch syntax, input sequences, completion, transcript
 or session-discovery, and lifecycle rules. `direct_command` (split into `options.rs` for per-frontend option grammars, arity,
-ownership, and conflict checks and `prefix.rs` for allowlisted non-authority prefix
+ownership, and conflict checks and `prefix.rs` — with `prefix/forwarder/platform.rs`
+resolving Codex Node package native vendor binaries and failing closed when a
+recognized package has no resolvable vendor binary — for allowlisted non-authority prefix
 assignments, wrapper screening, and static single-`exec` shell-forwarder resolution)
 is the single parser behind `parse_launch`, the compatibility builder
 `session::build_llm_command`, and every "is this configured command a plain invocation
 of the frontend's own executable, with none of the flags Brain appends" question, so
-Claude's MCP evidence and pi's skill evidence cannot drift apart. `registry` is the
+Claude's MCP evidence and pi's skill evidence cannot drift apart. `registry` (including
+`registry/compatibility.rs` for shared `LaunchMode`-aware readiness) is the
 exhaustive table of frontend constructors, command metadata, command grammars, lifecycle
 installations, exact health
 checks, capability evidence, and compatibility probes. Shared command, doctor,
-and setup code consume that table instead of switching on concrete frontends.
+setup, and `controller/compatibility.rs` code consume that table instead of switching on
+concrete frontends, so `doctor`, `ensure_available*`, `resume_candidate_exists*`,
+`can_resume_response_session`, and `Preparation::begin` enforce the same effective
+readiness.
 `PtyPane` implements `AgentTransport`. The main panel stores an
 `Option<AgentController>` because its controller may be unavailable; every live
 additional tab owns one `AgentController` directly. Keyboard, receiver,
@@ -1003,9 +1009,9 @@ feature and schema probes, discovers resumable sessions for the exact selected
 root, and translates semantic controller actions to OpenCode's native input.
 Its compatibility probe runs version, TUI-option, session-list, generated-config,
 and plugin-load checks in disposable HOME/XDG roots. Claude's compatibility
-probe uses that same isolated runner to require the `prompt_id` hook capability
-represented by Claude Code 2.1.196 or later, recognizing only one exact
-`major.minor.patch (Claude Code)` output record. `pi` builds its launch from a
+probe uses that same isolated runner to require Claude Code 2.1.345 or later
+(the floor required for narrow-trust launch and `prompt_id` hook parity),
+recognizing only one exact `major.minor.patch (Claude Code)` output record. `pi` builds its launch from a
 caller-chosen session id, declines project-local trust, points pi at exactly the
 skills Brain selected, and loads its own lifecycle extension; its probe checks
 the version floor and the appended flags in a disposable root, then reads this
@@ -1019,13 +1025,21 @@ validation, and process-group teardown) runs resolved argv directly with
 shell interpolation; overflow past the per-stream cap or invalid UTF-8 on either
 stream is rejected rather than truncated, and descendants holding pipes after
 leader exit are terminated with the owned process group. Each frontend's `probe.rs` retains only compatibility policy. `agent/preflight.rs`
-(with `preflight/context.rs` for allowlisted context-probe environment
-sanitization, `preflight/layers/` for static configuration-layer inspection
+(with `preflight/binding.rs` for `CheckedCommand` binding the verified executable,
+sanitized `PATH`, forwarder chain, and Codex native vendor binary through pre-spawn
+and post-spawn `recheck_fast`, instruction probes, and OpenCode session discovery;
+`preflight/context.rs` for allowlisted context-probe environment
+sanitization; `preflight/layers/` for static configuration-layer inspection
 across managed, user, profile, ancestor/repo-worktree, project, local, env, and
 CLI scopes using a recursive duplicate-key-rejecting serde visitor in
-`json.rs`, and `preflight/cache/` for streaming SHA-256 executable identity and
+`json.rs`; and `preflight/cache/` for streaming SHA-256 executable identity and
 per-key single-flight `CapabilityCache`) parses, resolves, hashes, and
-validates commands and static layers before any subprocess spawns. Registry
+validates commands and static layers before any subprocess spawns. On a post-spawn
+`recheck_fast` mismatch in `Preparation::spawn`, Brain terminates the child and
+cleans up its bundle; if `transport.shutdown()` itself fails, Brain records the
+spawned PID, retains `active_bundle` (and its exclusive `owner.lock`) on
+`AgentController`, blocks duplicate spawns, and returns a distinct uncertain-child
+error until explicit controller shutdown succeeds. Registry
 compatibility callbacks receive `&Preflight`; isolated version/help checks run
 in fresh `0o700` empty working and `HOME`/`XDG` directories with only
 `probe_safe` options forwarded, while context-sensitive probes strip launch

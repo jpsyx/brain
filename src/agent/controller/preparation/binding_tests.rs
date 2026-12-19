@@ -558,6 +558,7 @@ struct SwapDuringSpawnTransport {
     link: std::path::PathBuf,
     replacement: std::path::PathBuf,
     shutdown_called: Arc<std::sync::atomic::AtomicBool>,
+    fail_shutdown: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AgentTransport for SwapDuringSpawnTransport {
@@ -580,11 +581,15 @@ impl AgentTransport for SwapDuringSpawnTransport {
         !self
             .shutdown_called
             .load(std::sync::atomic::Ordering::SeqCst)
+            || self.fail_shutdown.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn shutdown(&mut self) -> Result<(), AgentError> {
         self.shutdown_called
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AgentError::Transport("forced shutdown failure".to_owned()));
+        }
         Ok(())
     }
 }
@@ -613,6 +618,7 @@ fn post_spawn_recheck_mismatch_shuts_down_child_and_cleans_bundle() {
             link,
             replacement: bad,
             shutdown_called: Arc::clone(&shutdown_called),
+            fail_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }),
     );
     let request = LaunchRequest::from_trusted_context(
@@ -633,5 +639,99 @@ fn post_spawn_recheck_mismatch_shuts_down_child_and_cleans_bundle() {
     assert!(
         shutdown_called.load(std::sync::atomic::Ordering::SeqCst),
         "post-spawn mismatch must shut down the spawned child"
+    );
+}
+
+#[test]
+fn post_spawn_failed_shutdown_retains_bundle_lock_and_blocks_duplicate_spawn() {
+    use fs2::FileExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    let ws = make_workspace(&root, &home);
+    let actor = test_actor();
+
+    let good = compiled_fixture::fake_codex_bin();
+    let bad = write_fake_codex_0179(tmp.path(), "codex-bad-post-lock");
+    let link = tmp.path().join("codex-post-lock-swap");
+    symlink(good, &link).unwrap();
+
+    let shutdown_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws),
+        AgentKind::Codex,
+        link.display().to_string(),
+        actor.clone(),
+        Box::new(SwapDuringSpawnTransport {
+            link: link.clone(),
+            replacement: bad,
+            shutdown_called: Arc::clone(&shutdown_called),
+            fail_shutdown: Arc::clone(&fail_shutdown),
+        }),
+    );
+    let request = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor.clone(),
+        SessionPlan::fresh(AgentSession::new("codex-post-lock-1").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared = controller.prepare_launch(&request).expect("prepare ok");
+    let err = controller
+        .spawn_prepared(prepared)
+        .expect_err("post-spawn mismatch with failed shutdown must fail closed");
+    assert!(
+        err.to_string().contains("child shutdown failed"),
+        "error must distinguish uncertain spawned child from pre-spawn failure, got: {err}"
+    );
+
+    // Kernel owner lock MUST still be held by AgentController (try_lock_exclusive fails).
+    let launches_dir = ws.paths().launches_dir();
+    let bundle_dir = fs::read_dir(&launches_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .next()
+        .expect("live bundle directory must remain on disk");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(bundle_dir.join("owner.lock"))
+        .expect("open owner.lock");
+    assert!(
+        lock_file.try_lock_exclusive().is_err(),
+        "AgentController must still hold the exclusive kernel lock on owner.lock"
+    );
+    drop(lock_file);
+
+    // Restore symlink to good and verify duplicate spawn is refused while active bundle is retained.
+    let tmp_link = tmp.path().join("codex-post-lock-restore");
+    symlink(good, &tmp_link).unwrap();
+    fs::rename(&tmp_link, &link).unwrap();
+    let request2 = LaunchRequest::from_trusted_context(
+        Arc::clone(&ws),
+        actor,
+        SessionPlan::fresh(AgentSession::new("codex-post-lock-2").unwrap()),
+        None,
+        AccessMode::Unrestricted,
+    );
+    let prepared2 = controller.prepare_launch(&request2).expect("prepare2 ok");
+    let dup_err = controller
+        .spawn_prepared(prepared2)
+        .expect_err("duplicate spawn must be refused while unstopped child bundle is held");
+    assert!(
+        dup_err.to_string().contains("cleanup is still pending"),
+        "expected pending-cleanup error, got: {dup_err}"
+    );
+
+    // Once shutdown succeeds, bundle and lock are cleaned up.
+    fail_shutdown.store(false, std::sync::atomic::Ordering::SeqCst);
+    controller.shutdown().expect("shutdown succeeds");
+    assert!(
+        !bundle_dir.exists(),
+        "bundle directory must be cleaned up after confirmed shutdown"
     );
 }

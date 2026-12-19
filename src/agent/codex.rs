@@ -142,14 +142,22 @@ impl AgentFrontend for CodexFrontend {
         let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         let mut environment = launch_environment(request, self.kind());
         let instruction_text = match request.instruction_text() {
-            Some(payload) if request.instructions().is_some() => Some(instructions::compose_with(
-                &self.command,
-                request.workspace().root(),
-                &environment,
-                &payload,
-                budget,
-                &cancel,
-            )?),
+            Some(payload) if request.instructions().is_some() => {
+                let effective_cmd = if let Some(checked) = request.checked_command() {
+                    checked.recheck_fast(budget.effective_end(), &cancel)?;
+                    checked.pinned_command()
+                } else {
+                    self.command.clone()
+                };
+                Some(instructions::compose_with(
+                    &effective_cmd,
+                    request.workspace().root(),
+                    &environment,
+                    &payload,
+                    budget,
+                    &cancel,
+                )?)
+            }
             other => other,
         };
         let capability_plan = request.access_policy().capability_plan();

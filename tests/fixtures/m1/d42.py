@@ -1,10 +1,13 @@
-"""D42 / M1-F18 public Brain PTY + doctor compatibility reproducer and verifier.
+"""D42 / M1-F18 public Brain PTY + doctor compatibility verifier (hardened per D46).
 
-Exercises the same isolated workspace under `brain tasks doctor` and `brain --codex`
-with an unsupported functional Codex binary (ambient 0.179.0) vs supported 0.178.0,
-plus missing-executable calibration and same-TUI symlink swap retry.
-Records per-spawn executable provenance and accurate stage counts via a compiled
-native recording forwarder delegating directly via `execv()` to the real Codex.
+Exercises isolated workspaces under loopback-only sandboxing for BOTH `brain tasks doctor`
+and `brain --codex`, with:
+- Structured stage-only C forwarder (NEVER persists raw argv, prompts, or tokens).
+- Isolated `LoopbackModelServer` verifying real nonce-correlated model turns and `0600` ready markers.
+- Both instrumented forwarder and unwrapped real `codex` binary controls.
+- Event-driven PTY steps failing closed on timeout, crash, missing evidence, or unexpected exit.
+- Built-in `--self-test` negative controls proving the validator rejects failed exec, timeout,
+  multiline/stale version text, and absent model turns.
 """
 from __future__ import annotations
 
@@ -17,38 +20,61 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 _THIS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+from isolated import wrap_loopback_only  # noqa: E402
+from model import LoopbackModelServer, TurnSpec  # noqa: E402
 from provenance import probe_executable  # noqa: E402
+from receiver_e2e import find_verified_ready_launch_ids  # noqa: E402
+from runner import M1_API_KEY, _configure_isolated_frontend_home  # noqa: E402
+from registry import LoopbackNpmRegistry  # noqa: E402
 from terminal import run_pty  # noqa: E402
 from workspace import create_disposable_workspace  # noqa: E402
 
-_RECORDING_FORWARDER_C = r"""
+# Safe structured-stage-only C forwarder: NEVER writes raw argv, prompts, or tokens.
+_STAGE_FORWARDER_C = r"""
 #include <fcntl.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 static const char *REAL_BIN = __REAL_BIN__;
 static const char *LOG_PATH = __LOG_PATH__;
 
-int main(int argc, char **argv) {
+static void log_stage(const char *stage) {
     int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd >= 0) {
-        for (int i = 1; i < argc; i++) {
-            if (i > 1) {
-                (void)write(fd, " ", 1);
-            }
-            (void)write(fd, argv[i], strlen(argv[i]));
-        }
+        (void)write(fd, stage, strlen(stage));
         (void)write(fd, "\n", 1);
         close(fd);
     }
+}
+
+int main(int argc, char **argv) {
+    int has_version = 0, has_app_server = 0, has_mcp_list = 0, has_prompt_input = 0, has_trust = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0) has_version = 1;
+        if (strcmp(argv[i], "app-server") == 0) has_app_server = 1;
+        if (strcmp(argv[i], "mcp") == 0 && i + 1 < argc && strcmp(argv[i + 1], "list") == 0) has_mcp_list = 1;
+        if (strcmp(argv[i], "prompt-input") == 0) has_prompt_input = 1;
+        if (strstr(argv[i], "projects=") != NULL || strstr(argv[i], "hooks.state=") != NULL) has_trust = 1;
+    }
+    if (has_version && argc == 2) {
+        log_stage("VERSION");
+    } else if (has_app_server) {
+        log_stage(has_trust ? "INVENTORY_TRUST" : "INVENTORY");
+    } else if (has_mcp_list) {
+        log_stage("MCP_LIST");
+    } else if (has_prompt_input) {
+        log_stage("PROMPT_INPUT");
+    } else {
+        log_stage(has_trust ? "SESSION_TRUST" : "SESSION_PLAIN");
+    }
     execv(REAL_BIN, argv);
+    log_stage("EXEC_FAILED");
     _exit(127);
 }
 """
@@ -64,17 +90,17 @@ def _c_literal(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _build_native_forwarder(
+def _build_stage_forwarder(
     directory: pathlib.Path,
     name: str,
     target_exe: str,
     log_path: pathlib.Path,
 ) -> pathlib.Path:
-    """Compile a native Mach-O/ELF forwarder that logs argv and execv()s target_exe."""
+    """Compile a native forwarder that records ONLY safe stage tokens and execv()s target_exe."""
     src = directory / f"{name}.c"
     out = directory / name
     code = (
-        _RECORDING_FORWARDER_C.replace("__REAL_BIN__", _c_literal(target_exe))
+        _STAGE_FORWARDER_C.replace("__REAL_BIN__", _c_literal(target_exe))
         .replace("__LOG_PATH__", _c_literal(str(log_path)))
     )
     src.write_text(code, encoding="utf-8")
@@ -86,43 +112,44 @@ def _build_native_forwarder(
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"failed to compile native forwarder: {proc.stderr}")
+        raise RuntimeError(f"failed to compile stage forwarder: {proc.stderr}")
     src.unlink(missing_ok=True)
     return out
 
 
-def _parse_invocations(log_path: pathlib.Path) -> dict[str, int]:
-    """Classify recorded Codex subprocess invocations into exact stages."""
+def _parse_stages(log_path: pathlib.Path) -> dict[str, int]:
     counts = {
         "version_calls": 0,
         "inventory_calls": 0,
         "instruction_probes": 0,
         "trust_flag_calls": 0,
         "session_execs": 0,
+        "exec_failed": 0,
     }
     if not log_path.exists():
         return counts
     for raw in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line == "--version":
+        token = raw.strip()
+        if token == "VERSION":
             counts["version_calls"] += 1
-        elif "app-server" in line:
+        elif token == "INVENTORY":
             counts["inventory_calls"] += 1
-            if "projects=" in line or "hooks.state=" in line:
-                counts["trust_flag_calls"] += 1
-        elif line.startswith("mcp list ") or line.startswith("debug prompt-input "):
+        elif token == "INVENTORY_TRUST":
+            counts["inventory_calls"] += 1
+            counts["trust_flag_calls"] += 1
+        elif token in ("MCP_LIST", "PROMPT_INPUT"):
             counts["instruction_probes"] += 1
-        else:
+        elif token == "SESSION_TRUST":
             counts["session_execs"] += 1
-            if "projects=" in line or "hooks.state=" in line:
-                counts["trust_flag_calls"] += 1
+            counts["trust_flag_calls"] += 1
+        elif token == "SESSION_PLAIN":
+            counts["session_execs"] += 1
+        elif token == "EXEC_FAILED":
+            counts["exec_failed"] += 1
     return counts
 
 
 def _count_codex_bindings(state_db: pathlib.Path) -> int:
-    """Count rows in `brain_sessions` for `agent_kind = 'codex'` (never swallowing schema errors)."""
     if not state_db.exists():
         return 0
     with sqlite3.connect(str(state_db)) as conn:
@@ -140,67 +167,104 @@ def _count_codex_bindings(state_db: pathlib.Path) -> int:
         return int(row[0]) if row else 0
 
 
+def _brain_logs_contain(home: pathlib.Path, needle: str) -> bool:
+    logs_dir = home / ".cache" / "brain" / "logs"
+    if not logs_dir.exists():
+        return False
+    for path in logs_dir.glob("*.log"):
+        try:
+            if needle in path.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _git_head() -> str:
     try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=5).strip()
+    except Exception:
+        return "unknown"
+
+
+def _brain_version(brain_bin: pathlib.Path) -> str:
+    try:
         return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            text=True,
-            timeout=5,
+            [str(brain_bin.resolve()), "--version"], text=True, timeout=5
         ).strip()
     except Exception:
         return "unknown"
 
 
-def _run_case(
-    *,
-    brain_bin: pathlib.Path,
-    case_id: str,
-    codex_exe: str,
-    expect_supported: bool,
-    path_env: str,
+def _run_doctor_isolated(
+    brain_bin: pathlib.Path, home: pathlib.Path, workspace_name: str, path_env: str, tmp_root: pathlib.Path
+) -> subprocess.CompletedProcess[str]:
+    """Run `brain tasks doctor` under loopback-only sandboxing (no external network)."""
+    exec_path, exec_args = wrap_loopback_only(
+        brain_bin.resolve(), ["tasks", "doctor", "-w", workspace_name]
+    )
+    env = {
+        "PATH": path_env,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "TMPDIR": str(tmp_root),
+    }
+    return subprocess.run(
+        [str(exec_path), *exec_args],
+        cwd=str(home),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=20.0,
+        check=False,
+    )
+
+
+def validate_result_row(row: dict[str, object]) -> tuple[bool, str | None]:
+    """Strict fail-closed validator used by both live cases and `--self-test`."""
+    if row.get("pty_timed_out"):
+        return False, "pty timed out"
+    pty_exit = row.get("pty_exit")
+    if pty_exit is not None and pty_exit != 0:
+        return False, f"unexpected pty_exit={pty_exit}"
+    counts = row.get("counts") or {}
+    if isinstance(counts, dict) and counts.get("exec_failed", 0) > 0:
+        return False, "forwarder recorded EXEC_FAILED"
+    prov = row.get("provenance") or {}
+    if isinstance(prov, dict):
+        ver = prov.get("version")
+        if isinstance(ver, str) and "\n" in ver:
+            return False, "multiline version output"
+    if row.get("require_model_turn"):
+        matched = int(row.get("model_matched_turns", 0) or 0)
+        if matched != 1:
+            return False, f"expected exactly 1 nonce-correlated model turn, observed {matched}"
+        if not row.get("ready_marker_verified"):
+            return False, "missing verified 0600 ready marker"
+    return True, None
+
+
+def _run_unsupported_case(
+    *, brain_bin: pathlib.Path, brain_ver: str, path_env: str
 ) -> dict[str, object]:
     started = time.monotonic()
-    prov = probe_executable(codex_exe, path_env=path_env, timeout=2.0)
-    with tempfile.TemporaryDirectory(prefix=f"brain-d42-{case_id}-") as tmp:
+    prov = probe_executable("codex", path_env=path_env, timeout=2.0)
+    with tempfile.TemporaryDirectory(prefix="brain-d42-unsupported-") as tmp:
         root = pathlib.Path(tmp)
-        log_path = root / "codex-calls.log"
-        wrapper_dir = root / "bin"
-        wrapper_dir.mkdir(mode=0o700)
-        wrapper = _build_native_forwarder(
-            wrapper_dir, "codex", prov.resolved_path or codex_exe, log_path
-        )
+        log_path = root / "stages.log"
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        wrapper = _build_stage_forwarder(bin_dir, "codex", prov.resolved_path, log_path)
         home, ws, ws_id = create_disposable_workspace(
-            root,
-            workspace_name="d42-ws",
-            alias="d42-alias",
-            extra_env={"codex_cmd": str(wrapper)},
+            root, workspace_name="d42-unsup", alias="d42-unsup-a", extra_env={"codex_cmd": str(wrapper)}
         )
-        doctor_env = {
-            "PATH": path_env,
-            "HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / ".config"),
-            "XDG_CACHE_HOME": str(home / ".cache"),
-            "XDG_DATA_HOME": str(home / ".local" / "share"),
-            "XDG_STATE_HOME": str(home / ".local" / "state"),
-            "TMPDIR": str(root),
-        }
-        doctor_proc = subprocess.run(
-            [str(brain_bin.resolve()), "tasks", "doctor", "-w", "d42-ws"],
-            cwd=str(home),
-            env=doctor_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=20.0,
-            check=False,
-        )
-        doctor_output = (doctor_proc.stdout or "") + "\n" + (doctor_proc.stderr or "")
-        doctor_rejected_version = (
-            "version 0.179.0 is not supported; expected codex-cli 0.178.0" in doctor_output
-        )
-        doctor_codex_ready = "Codex compatibility: ready (0.178.0)" in doctor_output
-
-        # Reset wrapper log after doctor so launch counts measure ONLY the TUI launch.
+        doc = _run_doctor_isolated(brain_bin, home, "d42-unsup", path_env, root)
+        doc_out = (doc.stdout or "") + "\n" + (doc.stderr or "")
+        doctor_rejected = "version 0.179.0 is not supported; expected codex-cli 0.178.0" in doc_out
         if log_path.exists():
             log_path.unlink()
 
@@ -215,127 +279,271 @@ def _run_case(
             "TERM": "xterm-256color",
         }
         sent_quit = False
-        launch_start = time.monotonic()
 
-        def _step_send() -> bytes | None:
+        def _step() -> bytes | None:
             nonlocal sent_quit
-            if not sent_quit and (time.monotonic() - launch_start) >= 5.0:
+            if not sent_quit and _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
                 sent_quit = True
-                return b"\x11"  # Ctrl+Q
+                return b"\x11"
             return None
 
         pty_res = run_pty(
             brain_bin,
-            ["--codex", "-w", "d42-ws"],
+            ["--codex", "-w", "d42-unsup"],
             cwd=ws,
             env=pty_env,
-            timeout_seconds=14.0,
+            timeout_seconds=15.0,
             loopback_only=True,
-            step_send=_step_send,
+            step_send=_step,
         )
-        counts = _parse_invocations(log_path)
+        counts = _parse_stages(log_path)
         new_bindings = _count_codex_bindings(
             home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
         )
-        forbidden_tuple = (
+        row: dict[str, object] = {
+            "case_id": "d42-codex-unsupported-0.179.0",
+            "revision": _git_head(),
+            "brain_version": brain_ver,
+            "provenance": prov.to_dict(),
+            "doctor_rejected_version": doctor_rejected,
+            "counts": counts,
+            "new_bindings": new_bindings,
+            "pty_exit": pty_res.exit_code,
+            "pty_timed_out": pty_res.timed_out,
+            "require_model_turn": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        ok, err = validate_result_row(row)
+        forbidden = (
             counts["inventory_calls"],
             counts["instruction_probes"],
             counts["trust_flag_calls"],
             counts["session_execs"],
             new_bindings,
         )
-        if expect_supported:
-            passed = (
-                prov.version == "codex-cli 0.178.0"
-                and doctor_codex_ready
-                and pty_res.exit_code not in (71, 127)
-                and counts["version_calls"] >= 1
-                and counts["inventory_calls"] >= 1
-                and counts["session_execs"] >= 1
-            )
-            failure = (
-                None
-                if passed
-                else f"supported launch did not proceed: doctor_ready={doctor_codex_ready} pty_exit={pty_res.exit_code} counts={counts}"
-            )
-        else:
-            passed = (
-                prov.version == "codex-cli 0.179.0"
-                and doctor_rejected_version
-                and pty_res.exit_code not in (71, 127)
-                and counts["version_calls"] >= 1
-                and forbidden_tuple == (0, 0, 0, 0, 0)
-            )
-            failure = (
-                None
-                if passed
-                else (
-                    f"unsupported codex failed gate: "
-                    f"version={prov.version} doctor_rejected_version={doctor_rejected_version} "
-                    f"pty_exit={pty_res.exit_code} counts={counts} forbidden={forbidden_tuple}"
-                )
-            )
-
-        return {
-            "case_id": case_id,
-            "revision": _git_head(),
-            "brain_bin": str(brain_bin.resolve()),
-            "expect_supported": expect_supported,
-            "provenance": prov.to_dict(),
-            "doctor_exit": doctor_proc.returncode,
-            "doctor_rejected_version": doctor_rejected_version,
-            "doctor_codex_ready": doctor_codex_ready,
-            "counts": counts,
-            "new_bindings": new_bindings,
-            "pty_exit": pty_res.exit_code,
-            "pty_timed_out": pty_res.timed_out,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "passed": passed,
-            "failure": failure,
-        }
-
-
-def _run_missing_executable_calibration(
-    *,
-    brain_bin: pathlib.Path,
-    path_env: str,
-) -> dict[str, object]:
-    started = time.monotonic()
-    missing_cmd = "/nonexistent/brain-d42-missing-codex-binary"
-    with tempfile.TemporaryDirectory(prefix="brain-d42-missing-") as tmp:
-        root = pathlib.Path(tmp)
-        home, _ws, _ws_id = create_disposable_workspace(
-            root,
-            workspace_name="d42-missing-ws",
-            alias="d42-missing-alias",
-            extra_env={"codex_cmd": missing_cmd},
+        passed = (
+            ok
+            and prov.version == "codex-cli 0.179.0"
+            and doctor_rejected
+            and counts["version_calls"] >= 1
+            and forbidden == (0, 0, 0, 0, 0)
         )
-        doctor_env = {
-            "PATH": path_env,
+        row["passed"] = passed
+        row["failure"] = None if passed else (err or f"forbidden={forbidden} counts={counts}")
+        return row
+
+
+def _run_unwrapped_supported_turn(
+    *, brain_bin: pathlib.Path, brain_ver: str, supported_codex: str, supported_path: str
+) -> dict[str, object]:
+    """Exercise the UNWRAPPED real Codex 0.178.0 binary with loopback model and real nonce turn."""
+    started = time.monotonic()
+    prov = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
+    nonce = f"D42-UNWRAPPED-{uuid.uuid4().hex[:10]}"
+    with tempfile.TemporaryDirectory(prefix="brain-d42-unwrapped-") as tmp:
+        root = pathlib.Path(tmp)
+        home, ws, ws_id = create_disposable_workspace(
+            root,
+            workspace_name="d42-unwrap",
+            alias="d42-unwrap-a",
+            extra_env={"codex_cmd": supported_codex},
+        )
+        doc = _run_doctor_isolated(brain_bin, home, "d42-unwrap", supported_path, root)
+        doc_out = (doc.stdout or "") + "\n" + (doc.stderr or "")
+        doctor_ready = "Codex compatibility: ready (0.178.0)" in doc_out
+
+        pty_env = {
+            "PATH": supported_path,
             "HOME": str(home),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_CACHE_HOME": str(home / ".cache"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_STATE_HOME": str(home / ".local" / "state"),
             "TMPDIR": str(root),
+            "TERM": "xterm-256color",
         }
-        proc = subprocess.run(
-            [str(brain_bin.resolve()), "tasks", "doctor", "-w", "d42-missing-ws"],
-            cwd=str(home),
-            env=doctor_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=20.0,
-            check=False,
+        with LoopbackModelServer(
+            [TurnSpec(nonce=nonce, answer_text=f"ACK {nonce}")]
+        ) as model_srv, LoopbackNpmRegistry() as npm_reg:
+            _configure_isolated_frontend_home(
+                frontend="codex", home=home, model_srv=model_srv, npm_reg=npm_reg, env=pty_env
+            )
+            state = {"stage": 0, "sent_at": 0.0}
+            launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
+
+            def _step() -> bytes | None:
+                if state["stage"] == 0:
+                    if find_verified_ready_launch_ids(launches_dir):
+                        state["stage"] = 1
+                        state["sent_at"] = time.monotonic()
+                        # Focus brain panel (Alt+L) and submit fresh nonce directly to Codex
+                        return f"\x1bl{nonce}\r".encode("utf-8")
+                elif state["stage"] == 1:
+                    if model_srv.metrics().matched_requests >= 1:
+                        state["stage"] = 2
+                        return b"\x11"  # Ctrl+Q
+                return None
+
+            pty_res = run_pty(
+                brain_bin,
+                ["--codex", "-w", "d42-unwrap"],
+                cwd=ws,
+                env=pty_env,
+                timeout_seconds=35.0,
+                loopback_only=True,
+                step_send=_step,
+            )
+            matched = model_srv.metrics().matched_requests
+            ready_verified = state["stage"] >= 1
+            new_bindings = _count_codex_bindings(
+                home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+            )
+        row: dict[str, object] = {
+            "case_id": "d42-codex-unwrapped-supported-0.178.0",
+            "revision": _git_head(),
+            "brain_version": brain_ver,
+            "provenance": prov.to_dict(),
+            "doctor_codex_ready": doctor_ready,
+            "ready_marker_verified": ready_verified,
+            "model_matched_turns": matched,
+            "new_bindings": new_bindings,
+            "pty_exit": pty_res.exit_code,
+            "pty_timed_out": pty_res.timed_out,
+            "require_model_turn": True,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        ok, err = validate_result_row(row)
+        passed = ok and prov.version == "codex-cli 0.178.0" and doctor_ready and new_bindings >= 1
+        row["passed"] = passed
+        row["failure"] = None if passed else (err or f"doctor_ready={doctor_ready} bindings={new_bindings}")
+        return row
+
+
+def _run_same_tui_swap_retry_with_turn(
+    *,
+    brain_bin: pathlib.Path,
+    brain_ver: str,
+    supported_codex: str,
+    base_path: str,
+    supported_path: str,
+) -> dict[str, object]:
+    """Start Brain with symlink -> 0.179.0, confirm refusal event, swap -> 0.178.0,
+    reopen via Message brain in the SAME TUI, verify ready marker + 1 nonce-correlated turn."""
+    started = time.monotonic()
+    prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
+    prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
+    nonce = f"D42-RETRY-{uuid.uuid4().hex[:10]}"
+    with tempfile.TemporaryDirectory(prefix="brain-d42-swap-") as tmp:
+        root = pathlib.Path(tmp)
+        log_bad = root / "bad-stages.log"
+        log_good = root / "good-stages.log"
+        bin_dir = root / "bin"
+        bin_dir.mkdir(mode=0o700)
+        fwd_bad = _build_stage_forwarder(bin_dir, "codex-bad", prov_bad.resolved_path, log_bad)
+        fwd_good = _build_stage_forwarder(bin_dir, "codex-good", prov_good.resolved_path, log_good)
+        active_link = bin_dir / "codex-active"
+        active_link.symlink_to(fwd_bad)
+
+        home, ws, ws_id = create_disposable_workspace(
+            root, workspace_name="d42-swap", alias="d42-swap-a", extra_env={"codex_cmd": str(active_link)}
         )
+        pty_env = {
+            "PATH": supported_path,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_STATE_HOME": str(home / ".local" / "state"),
+            "TMPDIR": str(root),
+            "TERM": "xterm-256color",
+        }
+        with LoopbackModelServer(
+            [TurnSpec(nonce=nonce, answer_text=f"ACK {nonce}")]
+        ) as model_srv, LoopbackNpmRegistry() as npm_reg:
+            _configure_isolated_frontend_home(
+                frontend="codex", home=home, model_srv=model_srv, npm_reg=npm_reg, env=pty_env
+            )
+            state = {"stage": 0}
+            launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
+
+            def _step() -> bytes | None:
+                if state["stage"] == 0:
+                    if _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
+                        tmp_link = bin_dir / "codex-active.tmp"
+                        tmp_link.symlink_to(fwd_good)
+                        tmp_link.replace(active_link)
+                        state["stage"] = 1
+                        return b"\x10Message brain\r"
+                elif state["stage"] == 1:
+                    if find_verified_ready_launch_ids(launches_dir):
+                        state["stage"] = 2
+                        return f"{nonce}\r".encode("utf-8")
+                elif state["stage"] == 2:
+                    if model_srv.metrics().matched_requests >= 1:
+                        state["stage"] = 3
+                        return b"\x11"  # Ctrl+Q
+                return None
+
+            pty_res = run_pty(
+                brain_bin,
+                ["--codex", "-w", "d42-swap"],
+                cwd=ws,
+                env=pty_env,
+                timeout_seconds=40.0,
+                loopback_only=True,
+                step_send=_step,
+            )
+            matched = model_srv.metrics().matched_requests
+            ready_verified = state["stage"] >= 2
+        bad_counts = _parse_stages(log_bad)
+        good_counts = _parse_stages(log_good)
+        row: dict[str, object] = {
+            "case_id": "d42-codex-same-tui-swap-retry",
+            "revision": _git_head(),
+            "brain_version": brain_ver,
+            "bad_provenance": prov_bad.to_dict(),
+            "good_provenance": prov_good.to_dict(),
+            "bad_counts": bad_counts,
+            "good_counts": good_counts,
+            "ready_marker_verified": ready_verified,
+            "model_matched_turns": matched,
+            "pty_exit": pty_res.exit_code,
+            "pty_timed_out": pty_res.timed_out,
+            "require_model_turn": True,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        ok, err = validate_result_row(row)
+        passed = (
+            ok
+            and bad_counts["version_calls"] >= 1
+            and bad_counts["inventory_calls"] == 0
+            and bad_counts["session_execs"] == 0
+            and good_counts["version_calls"] >= 1
+            and good_counts["inventory_calls"] >= 1
+            and good_counts["session_execs"] >= 1
+        )
+        row["passed"] = passed
+        row["failure"] = None if passed else (err or f"bad={bad_counts} good={good_counts}")
+        return row
+
+
+def _run_missing_calibration(
+    *, brain_bin: pathlib.Path, brain_ver: str, path_env: str
+) -> dict[str, object]:
+    started = time.monotonic()
+    missing_cmd = "/nonexistent/brain-d42-missing-codex-binary"
+    with tempfile.TemporaryDirectory(prefix="brain-d42-missing-") as tmp:
+        root = pathlib.Path(tmp)
+        home, _ws, _ws_id = create_disposable_workspace(
+            root, workspace_name="d42-miss", alias="d42-miss-a", extra_env={"codex_cmd": missing_cmd}
+        )
+        proc = _run_doctor_isolated(brain_bin, home, "d42-miss", path_env, root)
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
         passed = "Codex is unavailable" in out and "0.178.0" in out
         return {
             "case_id": "d42-codex-missing-calibration",
             "revision": _git_head(),
-            "brain_bin": str(brain_bin.resolve()),
-            "expect_supported": False,
+            "brain_version": brain_ver,
             "provenance": probe_executable(missing_cmd, path_env=path_env).to_dict(),
             "doctor_exit": proc.returncode,
             "elapsed_seconds": round(time.monotonic() - started, 3),
@@ -344,129 +552,30 @@ def _run_missing_executable_calibration(
         }
 
 
-def _run_same_tui_swap_retry(
-    *,
-    brain_bin: pathlib.Path,
-    supported_codex: str,
-    base_path: str,
-    supported_path: str,
-) -> dict[str, object]:
-    """Start Brain with symlink -> 0.179.0, confirm refusal, swap symlink -> 0.178.0,
-    send Ctrl+M in the SAME TUI, and verify real 0.178.0 launch succeeds."""
-    started = time.monotonic()
-    prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
-    prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
-    with tempfile.TemporaryDirectory(prefix="brain-d42-swap-") as tmp:
-        root = pathlib.Path(tmp)
-        log_bad = root / "bad.log"
-        log_good = root / "good.log"
-        bin_dir = root / "bin"
-        bin_dir.mkdir(mode=0o700)
-        fwd_bad = _build_native_forwarder(bin_dir, "codex-bad", prov_bad.resolved_path, log_bad)
-        fwd_good = _build_native_forwarder(bin_dir, "codex-good", prov_good.resolved_path, log_good)
-        active_link = bin_dir / "codex-active"
-        active_link.symlink_to(fwd_bad)
-
-        home, ws, _ws_id = create_disposable_workspace(
-            root,
-            workspace_name="d42-swap-ws",
-            alias="d42-swap-alias",
-            extra_env={"codex_cmd": str(active_link)},
-        )
-        pty_env = {
-            "PATH": supported_path,
-            "HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / ".config"),
-            "XDG_CACHE_HOME": str(home / ".cache"),
-            "XDG_DATA_HOME": str(home / ".local" / "share"),
-            "XDG_STATE_HOME": str(home / ".local" / "state"),
-            "TMPDIR": str(root),
-            "TERM": "xterm-256color",
-        }
-        phase = {"stage": 0, "t0": time.monotonic()}
-
-        def _step_send() -> bytes | None:
-            elapsed = time.monotonic() - phase["t0"]
-            if phase["stage"] == 0 and elapsed >= 3.0:
-                # Atomically swap symlink to supported 0.178.0 and trigger Message brain (Ctrl+M via kitty or palette)
-                tmp_link = bin_dir / "codex-active.tmp"
-                tmp_link.symlink_to(fwd_good)
-                tmp_link.replace(active_link)
-                phase["stage"] = 1
-                # Open command palette (Ctrl+P), type "Message brain", press Enter
-                return b"\x10Message brain\r"
-            if phase["stage"] == 1 and elapsed >= 9.0:
-                phase["stage"] = 2
-                return b"\x11"  # Ctrl+Q
-            return None
-
-        pty_res = run_pty(
-            brain_bin,
-            ["--codex", "-w", "d42-swap-ws"],
-            cwd=ws,
-            env=pty_env,
-            timeout_seconds=16.0,
-            loopback_only=True,
-            step_send=_step_send,
-        )
-        bad_counts = _parse_invocations(log_bad)
-        good_counts = _parse_invocations(log_good)
-        passed = (
-            pty_res.exit_code not in (71, 127)
-            and bad_counts["version_calls"] >= 1
-            and bad_counts["inventory_calls"] == 0
-            and bad_counts["session_execs"] == 0
-            and good_counts["version_calls"] >= 1
-            and good_counts["inventory_calls"] >= 1
-            and good_counts["session_execs"] >= 1
-        )
-        return {
-            "case_id": "d42-codex-same-tui-swap-retry",
-            "revision": _git_head(),
-            "brain_bin": str(brain_bin.resolve()),
-            "bad_provenance": prov_bad.to_dict(),
-            "good_provenance": prov_good.to_dict(),
-            "bad_counts": bad_counts,
-            "good_counts": good_counts,
-            "pty_exit": pty_res.exit_code,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "passed": passed,
-            "failure": (
-                None
-                if passed
-                else f"same-TUI swap retry failed: bad={bad_counts} good={good_counts} pty_exit={pty_res.exit_code}"
-            ),
-        }
-
-
 def _run_reverse_swap(
     *,
     brain_bin: pathlib.Path,
+    brain_ver: str,
     supported_codex: str,
     base_path: str,
     supported_path: str,
 ) -> dict[str, object]:
-    """Start Brain with symlink -> 0.178.0 (warm success), then swap -> 0.179.0
-    and open a new session in the SAME TUI, proving 0.179.0 is rejected."""
     started = time.monotonic()
     prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
     prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
     with tempfile.TemporaryDirectory(prefix="brain-d42-revswap-") as tmp:
         root = pathlib.Path(tmp)
-        log_bad = root / "bad.log"
-        log_good = root / "good.log"
+        log_bad = root / "bad-stages.log"
+        log_good = root / "good-stages.log"
         bin_dir = root / "bin"
         bin_dir.mkdir(mode=0o700)
-        fwd_bad = _build_native_forwarder(bin_dir, "codex-bad", prov_bad.resolved_path, log_bad)
-        fwd_good = _build_native_forwarder(bin_dir, "codex-good", prov_good.resolved_path, log_good)
+        fwd_bad = _build_stage_forwarder(bin_dir, "codex-bad", prov_bad.resolved_path, log_bad)
+        fwd_good = _build_stage_forwarder(bin_dir, "codex-good", prov_good.resolved_path, log_good)
         active_link = bin_dir / "codex-active"
         active_link.symlink_to(fwd_good)
 
-        home, ws, _ws_id = create_disposable_workspace(
-            root,
-            workspace_name="d42-rev-ws",
-            alias="d42-rev-alias",
-            extra_env={"codex_cmd": str(active_link)},
+        home, ws, ws_id = create_disposable_workspace(
+            root, workspace_name="d42-rev", alias="d42-rev-a", extra_env={"codex_cmd": str(active_link)}
         )
         pty_env = {
             "PATH": supported_path,
@@ -478,97 +587,123 @@ def _run_reverse_swap(
             "TMPDIR": str(root),
             "TERM": "xterm-256color",
         }
-        phase = {"stage": 0, "t0": time.monotonic()}
+        with LoopbackModelServer([]) as model_srv, LoopbackNpmRegistry() as npm_reg:
+            _configure_isolated_frontend_home(
+                frontend="codex", home=home, model_srv=model_srv, npm_reg=npm_reg, env=pty_env
+            )
+            state = {"stage": 0}
+            launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
 
-        def _step_send() -> bytes | None:
-            elapsed = time.monotonic() - phase["t0"]
-            if phase["stage"] == 0 and elapsed >= 4.0:
-                tmp_link = bin_dir / "codex-active.tmp"
-                tmp_link.symlink_to(fwd_bad)
-                tmp_link.replace(active_link)
-                phase["stage"] = 1
-                # Open palette -> Start new brain session (triggers fresh probe against swapped 0.179.0)
-                return b"\x10Start new brain session\r"
-            if phase["stage"] == 1 and elapsed >= 9.0:
-                phase["stage"] = 2
-                return b"\x11"  # Ctrl+Q
-            return None
+            def _step() -> bytes | None:
+                if state["stage"] == 0:
+                    if find_verified_ready_launch_ids(launches_dir):
+                        tmp_link = bin_dir / "codex-active.tmp"
+                        tmp_link.symlink_to(fwd_bad)
+                        tmp_link.replace(active_link)
+                        state["stage"] = 1
+                        return b"\x10Start new brain session\r"
+                elif state["stage"] == 1:
+                    if _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
+                        state["stage"] = 2
+                        return b"\x11"  # Ctrl+Q
+                return None
 
-        pty_res = run_pty(
-            brain_bin,
-            ["--codex", "-w", "d42-rev-ws"],
-            cwd=ws,
-            env=pty_env,
-            timeout_seconds=16.0,
-            loopback_only=True,
-            step_send=_step_send,
-        )
-        good_counts = _parse_invocations(log_good)
-        bad_counts = _parse_invocations(log_bad)
+            pty_res = run_pty(
+                brain_bin,
+                ["--codex", "-w", "d42-rev"],
+                cwd=ws,
+                env=pty_env,
+                timeout_seconds=30.0,
+                loopback_only=True,
+                step_send=_step,
+            )
+        good_counts = _parse_stages(log_good)
+        bad_counts = _parse_stages(log_bad)
+        row: dict[str, object] = {
+            "case_id": "d42-codex-reverse-swap",
+            "revision": _git_head(),
+            "brain_version": brain_ver,
+            "good_counts": good_counts,
+            "bad_counts": bad_counts,
+            "pty_exit": pty_res.exit_code,
+            "pty_timed_out": pty_res.timed_out,
+            "require_model_turn": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        ok, err = validate_result_row(row)
         passed = (
-            pty_res.exit_code not in (71, 127)
+            ok
             and good_counts["session_execs"] >= 1
             and bad_counts["version_calls"] >= 1
             and bad_counts["inventory_calls"] == 0
             and bad_counts["session_execs"] == 0
         )
-        return {
-            "case_id": "d42-codex-reverse-swap",
-            "revision": _git_head(),
-            "brain_bin": str(brain_bin.resolve()),
-            "good_counts": good_counts,
-            "bad_counts": bad_counts,
-            "pty_exit": pty_res.exit_code,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "passed": passed,
-            "failure": (
-                None
-                if passed
-                else f"reverse swap failed: good={good_counts} bad={bad_counts} pty_exit={pty_res.exit_code}"
-            ),
-        }
+        row["passed"] = passed
+        row["failure"] = None if passed else (err or f"good={good_counts} bad={bad_counts}")
+        return row
+
+
+def run_self_tests() -> int:
+    """Negative controls proving validate_result_row fails closed on bad evidence."""
+    controls = [
+        ("failed_exec", {"pty_exit": 0, "pty_timed_out": False, "counts": {"exec_failed": 1}}),
+        ("timeout", {"pty_exit": None, "pty_timed_out": True}),
+        ("nonzero_exit", {"pty_exit": 1, "pty_timed_out": False}),
+        ("multiline_version", {"pty_exit": 0, "pty_timed_out": False, "provenance": {"version": "warn\ncodex-cli 0.178.0"}}),
+        ("absent_turn", {"pty_exit": 0, "pty_timed_out": False, "require_model_turn": True, "model_matched_turns": 0, "ready_marker_verified": True}),
+        ("missing_ready", {"pty_exit": 0, "pty_timed_out": False, "require_model_turn": True, "model_matched_turns": 1, "ready_marker_verified": False}),
+    ]
+    for name, payload in controls:
+        ok, _ = validate_result_row(payload)
+        if ok:
+            print(f"SELF-TEST FAILED: {name} was unexpectedly accepted")
+            return 1
+    print(f"d42 self-tests passed ({len(controls)} negative controls rejected)")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="D42/M1-F18 launch compatibility probe")
-    parser.add_argument("--brain", required=True, type=pathlib.Path)
-    parser.add_argument("--supported-dir", required=True, type=pathlib.Path)
-    parser.add_argument("--results", required=True, type=pathlib.Path)
+    parser = argparse.ArgumentParser(description="D42/M1-F18 hardened launch compatibility verifier")
+    parser.add_argument("--self-test", action="store_true", help="Run validator negative controls only")
+    parser.add_argument("--brain", type=pathlib.Path)
+    parser.add_argument("--supported-dir", type=pathlib.Path)
+    parser.add_argument("--results", type=pathlib.Path)
     args = parser.parse_args(argv)
 
+    if args.self_test:
+        return run_self_tests()
+    if not (args.brain and args.supported_dir and args.results):
+        parser.error("--brain, --supported-dir, and --results are required unless --self-test is set")
+
+    if run_self_tests() != 0:
+        return 1
+
     brain_bin = args.brain.resolve()
+    brain_ver = _brain_version(brain_bin)
     supported_dir = args.supported_dir.resolve()
     base_path = os.environ.get("PATH", "/usr/bin:/bin")
     supported_codex = str(supported_dir / "codex")
     supported_path = f"{supported_dir}:{base_path}"
 
     rows = [
-        _run_case(
+        _run_unsupported_case(brain_bin=brain_bin, brain_ver=brain_ver, path_env=base_path),
+        _run_unwrapped_supported_turn(
             brain_bin=brain_bin,
-            case_id="d42-codex-unsupported-0.179.0",
-            codex_exe="codex",
-            expect_supported=False,
-            path_env=base_path,
+            brain_ver=brain_ver,
+            supported_codex=supported_codex,
+            supported_path=supported_path,
         ),
-        _run_case(
+        _run_missing_calibration(brain_bin=brain_bin, brain_ver=brain_ver, path_env=base_path),
+        _run_same_tui_swap_retry_with_turn(
             brain_bin=brain_bin,
-            case_id="d42-codex-supported-0.178.0",
-            codex_exe=supported_codex,
-            expect_supported=True,
-            path_env=supported_path,
-        ),
-        _run_missing_executable_calibration(
-            brain_bin=brain_bin,
-            path_env=base_path,
-        ),
-        _run_same_tui_swap_retry(
-            brain_bin=brain_bin,
+            brain_ver=brain_ver,
             supported_codex=supported_codex,
             base_path=base_path,
             supported_path=supported_path,
         ),
         _run_reverse_swap(
             brain_bin=brain_bin,
+            brain_ver=brain_ver,
             supported_codex=supported_codex,
             base_path=base_path,
             supported_path=supported_path,

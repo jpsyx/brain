@@ -199,7 +199,18 @@ impl Preparation {
         mut prepared: PreparedLaunch,
         frontend: &dyn AgentFrontend,
         transport: &mut dyn AgentTransport,
-    ) -> Result<Option<LaunchBundle>, AgentError> {
+        active_bundle: &mut Option<LaunchBundle>,
+    ) -> Result<(), AgentError> {
+        if active_bundle.is_some() {
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(AgentError::Frontend(
+                "previous child cleanup is still pending; shut down the active child before spawning again"
+                    .to_owned(),
+            ));
+        }
         if let Err(error) = ensure_preparation_active(prepared.budget, &prepared.cancel) {
             let _ = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
@@ -265,13 +276,18 @@ impl Preparation {
                 if let Some(bundle) = prepared.bundle.take() {
                     let _ = bundle.cleanup_before_spawn();
                 }
-            } else if let Some(mut bundle) = prepared.bundle.take() {
-                // Keep the live bundle on disk while the spawned child may still
-                // be running; taking it prevents `PreparedLaunch::drop` from
-                // deleting it prematurely.
-                let _ = bundle.mark_spawned(transport.child_pid());
+                return Err(recheck_err);
             }
-            return Err(recheck_err);
+            if let Some(mut bundle) = prepared.bundle.take() {
+                // Retain the exact bundle AND its exclusive kernel lock on
+                // `AgentController` until `shutdown()` confirms child exit.
+                let _ = bundle.mark_spawned(transport.child_pid());
+                *active_bundle = Some(bundle);
+            }
+            return Err(AgentError::Frontend(
+                "configured agent executable changed after spawn and child shutdown failed; child may still be running; retry cleanup before reusing this session"
+                    .to_owned(),
+            ));
         }
         if let Some(bundle) = prepared.bundle.as_mut()
             && let Err(mark_err) = bundle.mark_spawned(transport.child_pid())
@@ -282,8 +298,8 @@ impl Preparation {
                 "launch bundle mark_spawned failed (retaining owner lock): {mark_err}"
             ));
         }
-        let bundle = prepared.bundle.take();
-        Ok(bundle)
+        *active_bundle = prepared.bundle.take();
+        Ok(())
     }
 }
 

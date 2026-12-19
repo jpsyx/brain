@@ -283,6 +283,36 @@ impl Preflight {
         self.command.isolated_probe_args(self.kind)
     }
 
+    /// Run one isolated stage against a specific verified native binary path
+    /// (such as a Codex Node platform vendor binary) under this preflight's
+    /// budget and cancellation token.
+    pub(super) fn run_isolated_binary_stage(
+        &self,
+        binary: &Path,
+        stage: ProbeStage,
+        extra_args: &[&str],
+    ) -> Result<ProbeOutput, ProbeRunError> {
+        let directory = create_private_probe_dir("brain-agent-probe")?;
+        let environment = isolated_environment(&directory);
+        let argv: Vec<String> = extra_args.iter().map(|arg| (*arg).to_owned()).collect();
+        let result = ShellProbeRunner::for_stage(stage)
+            .with_budget(self.budget, self.cancel.clone())
+            .run_direct(binary, &argv, &directory, &environment, None);
+        let _ = std::fs::remove_dir_all(directory);
+        result
+    }
+
+    /// Return the resolved Codex native vendor binary if this preflight
+    /// traversed a Node `@openai/codex` package.
+    #[must_use]
+    pub(super) fn codex_vendor_binary(&self) -> Option<&Path> {
+        self.forwarder_chain.iter().rev().find_map(|(path, _)| {
+            let s = path.to_string_lossy();
+            (s.contains("/vendor/") && path.file_name().and_then(|n| n.to_str()) == Some("codex"))
+                .then_some(path.as_path())
+        })
+    }
+
     /// Execute one bounded probe stage in a fresh `0o700` empty `cwd` and `HOME`/`XDG`.
     pub(super) fn run_isolated_stage(
         &self,

@@ -286,9 +286,12 @@ decision before hook inventory, scoped trust synthesis, or transport spawn.
 Unsupported builds (such as `0.179.0`) fail closed with an actionable
 remediation. Preparation binds a `CheckedCommand` snapshot of the resolved
 executable, sanitized `PATH`, content identity, and forwarder/Node platform
-vendor chain into `LaunchSpec` and fast-rechecks it immediately before and
-after spawn so symlink swaps, `PATH` drift, or binary replacements fail closed
-before child start.
+vendor chain (failing closed if a recognized Codex Node package has no
+resolvable vendor binary) into `LaunchSpec`, instruction probes, and OpenCode
+session discovery, and fast-rechecks it immediately before and after spawn so
+symlink swaps, `PATH` drift, or binary replacements fail closed. If a
+post-spawn mismatch cannot be shut down cleanly, `AgentController` retains the
+bundle and `owner.lock` and blocks duplicate spawns until shutdown succeeds.
 
 OpenCode compatibility is a supported-feature policy, not a promise about
 every future release. Before launch, and during doctor, Brain evaluates the
