@@ -149,6 +149,7 @@ fn classify_single_operation(owner: &TypeFact, method: &str) -> Option<&'static 
             "configured_with_command"
             | "ensure_available"
             | "ensure_available_with"
+            | "ensure_available_for_mode_with"
             | "kind"
             | "launch"
             | "prepare_launch"
