@@ -7625,9 +7625,20 @@ When a user closes a tab or cancels a launch while a spawned agent process is
 still starting, late `session_start` or `session_stop` hooks could otherwise
 re-lock `brain_sessions`, rotate manual mappings, or write a `ready` marker
 after Brain has already revoked ownership. `Preparation::begin` writes a `0600` `grant.json` inside `<bundle>/lifecycle/`
-(bound to `workspace_id`, `actor_id`, `frontend`, `channel`, and optional
-`instance_id`/`pid`/`response_id`) and sets `BRAIN_REQUIRE_GRANT=1` (stripped
-from ambient env). Controller revocation atomically unlinks `grant.json` before
-bundle cleanup, and both Python hooks re-verify the non-symlink grant file
-inside `BEGIN IMMEDIATE` and immediately before writing `ready`, failing closed
-on missing, unlinked, symlinked, or mismatched grants.
+(bound to `launch_nonce`, `generation`, `role`, `owner_lock_id`, `workspace_id`,
+`actor_id`, `frontend`, `channel`, and optional `instance_id`/`pid`/`expected_native_id`/`response_id`)
+inside SQLite `BEGIN IMMEDIATE` and exposes controller-owned `BRAIN_LIFECYCLE_DIR`
+and `BRAIN_LAUNCH_NONCE` (stripped from ambient env, with no ambient bypass flag).
+Controller revocation acquires SQLite `BEGIN IMMEDIATE`, atomically unlinks
+`grant.json`, and retains `active_bundle` + `owner.lock` on any revocation or
+cleanup failure. All Python and delegated JS/TS bridges open `grant.json` with
+`O_NOFOLLOW | O_NONBLOCK`, re-verify the grant and `owner.lock` inside
+`BEGIN IMMEDIATE` (rejecting unlocked starts and omitted PIDs on managed
+launches), and publish `ready` inside `BEGIN IMMEDIATE` before commit.
+
+Ordinary CLI invocations crossing a breaking compatibility epoch (or an older
+registry schema) acquire exclusive `startup.lock`, re-check live compatibility
+inside the exclusive lock (deferring with `minimum_settler_epoch: 3` and exit
+`75` when incompatible TUIs or servers including active habits servers are
+running), and publish schema v5 FIRST (preserving the v2/v3/v4 hoist chain and
+single active XDG registry path) before mutating the first workspace hook.

@@ -6,7 +6,9 @@ mod model;
 mod select;
 mod store;
 mod upgrade;
-pub(crate) use upgrade::downgrade_to_v4 as downgrade_registry_to_v4;
+pub(crate) use upgrade::{
+    downgrade_to_v4 as downgrade_registry_to_v4, upgrade_to_current as upgrade_registry_to_current,
+};
 mod validate;
 
 pub use migrate::{MigrationOutcome, migrate_legacy};

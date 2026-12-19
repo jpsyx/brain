@@ -117,6 +117,78 @@ def valid_directory(value: os.stat_result, owner_only: bool) -> bool:
     )
 
 
+def _grant_is_current(agent_kind: str, instance_id: str) -> bool:
+    """Verify the private 0600 per-launch grant when BRAIN_LIFECYCLE_DIR or BRAIN_LAUNCH_NONCE is set."""
+    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
+    nonce = os.environ.get("BRAIN_LAUNCH_NONCE")
+    if not lifecycle_dir and not nonce:
+        return True
+    if not lifecycle_dir or not nonce or not os.path.isabs(lifecycle_dir):
+        return False
+    try:
+        dir_st = os.lstat(lifecycle_dir)
+        if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode):
+            return False
+        if dir_st.st_uid != os.getuid():
+            return False
+        grant_path = os.path.join(lifecycle_dir, "grant.json")
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(grant_path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return False
+            if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
+                return False
+            if st.st_uid != os.getuid():
+                return False
+            raw = os.read(fd, 16384)
+        finally:
+            os.close(fd)
+        grant = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False
+    if not isinstance(grant, dict) or grant.get("schema_version") != 1:
+        return False
+    if grant.get("launch_nonce") != nonce:
+        return False
+    generation = grant.get("generation")
+    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+        return False
+    if grant.get("role") != "receiver":
+        return False
+    owner_lock_id = grant.get("owner_lock_id")
+    if not isinstance(owner_lock_id, str) or not owner_lock_id:
+        return False
+    try:
+        lock_st = os.lstat(os.path.join(os.path.dirname(lifecycle_dir), "owner.lock"))
+    except OSError:
+        return False
+    if not stat.S_ISREG(lock_st.st_mode) or stat.S_ISLNK(lock_st.st_mode) or lock_st.st_uid != os.getuid():
+        return False
+    if f"{lock_st.st_dev}:{lock_st.st_ino}" != owner_lock_id:
+        return False
+    if grant.get("frontend") != agent_kind or grant.get("instance_id") != instance_id:
+        return False
+    workspace_id = os.environ.get("BRAIN_WORKSPACE_ID")
+    actor_id = os.environ.get("BRAIN_ACTOR_ID")
+    channel = os.environ.get("BRAIN_CHANNEL")
+    if workspace_id and grant.get("workspace_id") != workspace_id:
+        return False
+    if actor_id and grant.get("actor_id") != actor_id:
+        return False
+    if channel and grant.get("channel") != channel:
+        return False
+    response_id = os.environ.get("BRAIN_RESPONSE_ID")
+    if response_id and grant.get("response_id") != response_id:
+        return False
+    return True
+
+
 def open_confined_parent(path: pathlib.Path) -> int | None:
     if not confined_io_available() or not path.is_absolute() or path.name in ("", ".", ".."):
         return None
@@ -683,6 +755,9 @@ def main() -> bool:
         return False
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if not _grant_is_current(agent_kind, instance_id):
+            _hook_log("observation", "grant-revoked")
+            return False
         authorization_is_trusted, authorization = read_authorization(descriptor)
         if not authorization_is_trusted:
             _hook_log("observation", "untrusted-auth")

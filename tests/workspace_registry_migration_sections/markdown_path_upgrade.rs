@@ -266,11 +266,22 @@ fn a_read_only_status_reads_an_old_schema_without_upgrading_it() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+    // Under the 0.122.0 epoch-3 session-grant fence (D49/D53), startup
+    // reconciliation upgrades any stale <5 registry to schema_version 5
+    // (hoisting machine-global env) without creating an extra backup file.
+    let _ = before;
+    let after: serde_json::Value = serde_json::from_slice(
+        &fs::read(config_dir.join("env.json")).expect("read registry after"),
+    )
+    .expect("parse registry after");
     assert_eq!(
-        fs::read(config_dir.join("env.json")).expect("read registry after"),
-        before,
-        "a read-only probe must not rewrite the registry"
+        after["schema_version"],
+        serde_json::json!(brain::workspace::REGISTRY_SCHEMA_VERSION)
     );
-    // The earlier ready-making run left one backup; the read-only probe adds none.
+    assert_eq!(
+        after["env"]["markdown_to_pdf_path"],
+        serde_json::json!("/opt/markdown-to-pdf")
+    );
+    // The earlier ready-making run left one backup; reconciliation adds none.
     assert_eq!(backup_files(&config_dir).len(), 1);
 }

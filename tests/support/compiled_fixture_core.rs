@@ -88,8 +88,10 @@ pub fn install_fixture(dir: &Path, name: &str, cfg: &str) -> PathBuf {
         }
     }
     let cfg_path = PathBuf::from(format!("{}.cfg", dest.display()));
-    let tmp_cfg = dir.join(format!(".{name}.{}.{seq}.cfg.tmp", std::process::id()));
-    fs::write(&tmp_cfg, cfg).expect("write fixture cfg");
-    let _ = fs::rename(&tmp_cfg, &cfg_path);
+    if fs::read_to_string(&cfg_path).ok().as_deref() != Some(cfg) {
+        let tmp_cfg = dir.join(format!(".{name}.{}.{seq}.cfg.tmp", std::process::id()));
+        fs::write(&tmp_cfg, cfg).expect("write fixture cfg");
+        let _ = fs::rename(&tmp_cfg, &cfg_path);
+    }
     dest
 }

@@ -1,18 +1,34 @@
 //! Private, revocable per-launch grant persisted at `<bundle>/lifecycle/grant.json`.
+//!
+//! Grant creation and revocation are serialized under the workspace `state.db`
+//! SQLite `BEGIN IMMEDIATE` write lock (when `state.db` exists) so bridge
+//! processes (`agent_session_start_hook.py`, `agent_session_stop_hook.py`,
+//! `receiver_observation_bridge.py`, and delegated JS/TS bridges) can never
+//! observe or publish past a revocation boundary.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::Write as _,
     os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
+use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::agent::AgentError;
 
 pub(super) const GRANT_FILE_NAME: &str = "grant.json";
 const GRANT_SCHEMA_VERSION: u32 = 1;
+static NEXT_GRANT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Allocate the next monotonic per-process launch-grant generation.
+#[must_use]
+pub(crate) fn next_generation() -> u64 {
+    NEXT_GRANT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Authoritative per-launch grant checked inside hook `BEGIN IMMEDIATE`
 /// transactions and atomically unlinked on retirement before bundle cleanup.
@@ -20,36 +36,51 @@ const GRANT_SCHEMA_VERSION: u32 = 1;
 pub(crate) struct LaunchGrant {
     pub(crate) schema_version: u32,
     pub(crate) launch_nonce: String,
+    pub(crate) generation: u64,
+    pub(crate) role: String,
     pub(crate) workspace_id: String,
     pub(crate) actor_id: String,
     pub(crate) channel: String,
     pub(crate) frontend: String,
+    pub(crate) owner_lock_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) instance_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expected_native_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_id: Option<String>,
+}
+
+/// Required non-optional identity fields for constructing a [`LaunchGrant`].
+pub(crate) struct LaunchGrantIdentity {
+    pub(crate) launch_nonce: String,
+    pub(crate) generation: u64,
+    pub(crate) role: String,
+    pub(crate) workspace_id: String,
+    pub(crate) actor_id: String,
+    pub(crate) channel: String,
+    pub(crate) frontend: String,
+    pub(crate) owner_lock_id: String,
 }
 
 impl LaunchGrant {
     #[must_use]
-    pub(crate) fn new(
-        launch_nonce: impl Into<String>,
-        workspace_id: impl Into<String>,
-        actor_id: impl Into<String>,
-        channel: impl Into<String>,
-        frontend: impl Into<String>,
-    ) -> Self {
+    pub(crate) fn new(identity: LaunchGrantIdentity) -> Self {
         Self {
             schema_version: GRANT_SCHEMA_VERSION,
-            launch_nonce: launch_nonce.into(),
-            workspace_id: workspace_id.into(),
-            actor_id: actor_id.into(),
-            channel: channel.into(),
-            frontend: frontend.into(),
+            launch_nonce: identity.launch_nonce,
+            generation: identity.generation,
+            role: identity.role,
+            workspace_id: identity.workspace_id,
+            actor_id: identity.actor_id,
+            channel: identity.channel,
+            frontend: identity.frontend,
+            owner_lock_id: identity.owner_lock_id,
             instance_id: None,
             pid: None,
+            expected_native_id: None,
             response_id: None,
         }
     }
@@ -67,6 +98,12 @@ impl LaunchGrant {
     }
 
     #[must_use]
+    pub(crate) fn with_expected_native_id(mut self, expected_native_id: Option<String>) -> Self {
+        self.expected_native_id = expected_native_id;
+        self
+    }
+
+    #[must_use]
     pub(crate) fn with_response_id(mut self, response_id: Option<String>) -> Self {
         self.response_id = response_id;
         self
@@ -77,7 +114,57 @@ pub(super) fn grant_path(lifecycle_dir: &Path) -> PathBuf {
     lifecycle_dir.join(GRANT_FILE_NAME)
 }
 
-pub(super) fn write_grant_exclusive(lifecycle_dir: &Path, grant: &LaunchGrant) -> Result<(), AgentError> {
+/// Write `grant.json` exclusively (`0600`, `O_NOFOLLOW | O_CLOEXEC`), serialized
+/// under `state_db`'s SQLite `BEGIN IMMEDIATE` write lock when `state_db` exists.
+pub(super) fn write_grant_serialized(
+    state_db: Option<&Path>,
+    lifecycle_dir: &Path,
+    grant: &LaunchGrant,
+) -> Result<(), AgentError> {
+    with_immediate_db_boundary(state_db, || write_grant_exclusive(lifecycle_dir, grant))
+}
+
+/// Atomically unlink `grant.json`, serialized under `state_db`'s SQLite
+/// `BEGIN IMMEDIATE` write lock when `state_db` exists.
+pub(super) fn revoke_grant_serialized(
+    state_db: Option<&Path>,
+    lifecycle_dir: &Path,
+) -> Result<(), AgentError> {
+    with_immediate_db_boundary(state_db, || revoke_grant_atomic(lifecycle_dir))
+}
+
+fn with_immediate_db_boundary<T>(
+    state_db: Option<&Path>,
+    operation: impl FnOnce() -> Result<T, AgentError>,
+) -> Result<T, AgentError> {
+    let Some(db_path) = state_db.filter(|path| path.is_file()) else {
+        return operation();
+    };
+    let conn = Connection::open(db_path)
+        .map_err(|error| AgentError::Frontend(format!("open state db for grant boundary: {error}")))?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|error| AgentError::Frontend(format!("configure grant db timeout: {error}")))?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|error| AgentError::Frontend(format!("acquire grant db write lock: {error}")))?;
+    let result = operation();
+    match result {
+        Ok(value) => {
+            if let Err(error) = conn.execute_batch("COMMIT") {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(AgentError::Frontend(format!(
+                    "commit grant db boundary: {error}"
+                )));
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn write_grant_exclusive(lifecycle_dir: &Path, grant: &LaunchGrant) -> Result<(), AgentError> {
     let path = grant_path(lifecycle_dir);
     let bytes = serde_json::to_vec(grant)
         .map_err(|error| AgentError::Frontend(format!("serialize launch grant: {error}")))?;
@@ -91,17 +178,29 @@ pub(super) fn write_grant_exclusive(lifecycle_dir: &Path, grant: &LaunchGrant) -
     file.write_all(&bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| AgentError::Frontend(format!("write launch grant: {error}")))?;
+    sync_directory(lifecycle_dir)?;
     Ok(())
 }
 
-pub(super) fn revoke_grant_atomic(lifecycle_dir: &Path) -> Result<(), AgentError> {
+fn revoke_grant_atomic(lifecycle_dir: &Path) -> Result<(), AgentError> {
     let path = grant_path(lifecycle_dir);
     match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            sync_directory(lifecycle_dir)?;
+            Ok(())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(AgentError::Frontend(format!(
             "revoke launch grant {}: {error}",
             path.display()
         ))),
     }
+}
+
+fn sync_directory(dir: &Path) -> Result<(), AgentError> {
+    let handle = File::open(dir)
+        .map_err(|error| AgentError::Frontend(format!("open lifecycle dir for sync: {error}")))?;
+    handle
+        .sync_all()
+        .map_err(|error| AgentError::Frontend(format!("sync lifecycle dir: {error}")))
 }

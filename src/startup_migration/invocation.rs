@@ -21,11 +21,24 @@ pub(crate) const DEFAULT_EXCLUSIVE_WAIT: Duration = Duration::from_secs(5);
 /// Shared ownership held across startup migrations, bootstrap, and short CLI
 /// commands; long-lived TUIs and shared servers hand off to [`super::live::LiveGuard`].
 pub struct Guard {
-    _file: File,
+    file: File,
+    exclusive: bool,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
 }
 pub(super) struct ExclusiveGuard {
-    _startup: Guard,
+    startup: Guard,
     _legacy: Option<Guard>,
+}
+
+impl ExclusiveGuard {
+    pub(super) fn into_startup_guard(self) -> Guard {
+        self.startup
+    }
 }
 
 impl Guard {
@@ -53,7 +66,7 @@ impl Guard {
             match Self::acquire_named(home, STARTUP_LOCK_NAME, true) {
                 Ok(startup) => {
                     return Ok(ExclusiveGuard {
-                        _startup: startup,
+                        startup,
                         _legacy: None,
                     });
                 }
@@ -84,9 +97,19 @@ impl Guard {
             "Close Brain TUIs and wait for active commands to finish, then retry installation",
         )?;
         Ok(ExclusiveGuard {
-            _startup: startup,
+            startup,
             _legacy: Some(legacy),
         })
+    }
+
+    /// Release an exclusive startup lock held across an ordinary breaking
+    /// migration and re-acquire shared `startup.lock` for normal dispatch.
+    pub fn downgrade_to_shared(self) -> Result<Self> {
+        if !self.exclusive {
+            return Ok(self);
+        }
+        drop(self);
+        Self::acquire_shared_at(&super::home_dir()?)
     }
 
     pub(super) fn acquire_shared_at(home: &Path) -> Result<Self> {
@@ -101,7 +124,7 @@ impl Guard {
     #[cfg(test)]
     pub(super) fn exclusive_for_test(home: &Path) -> Result<ExclusiveGuard> {
         Ok(ExclusiveGuard {
-            _startup: Self::acquire(home, true)?,
+            startup: Self::acquire(home, true)?,
             _legacy: None,
         })
     }
@@ -134,7 +157,7 @@ impl Guard {
             entry.is_file() && entry.dev() == held.dev() && entry.ino() == held.ino(),
             "Brain invocation lock changed; retry"
         );
-        Ok(Self { _file: file })
+        Ok(Self { file, exclusive })
     }
 }
 

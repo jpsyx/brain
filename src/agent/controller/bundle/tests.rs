@@ -80,7 +80,9 @@ fn two_bundles_have_distinct_private_bytes_modes_and_isolated_cleanup_without_fo
         b2.lifecycle_dir().join("hook.py").exists(),
         "b2 must remain live after b1 cleanup"
     );
-    b2.confirm_exit_and_cleanup().expect("cleanup b2");
+    b2.confirm_exit_and_cleanup()
+        .map_err(|boxed| boxed.1)
+        .expect("cleanup b2");
 }
 
 #[test]
@@ -164,4 +166,54 @@ fn reap_stale_bundles_handles_locked_malformed_spawning_dead_child_and_live_chil
     assert!(live_child.exists(), "dead-parent live-child bundle stays pending");
 
     live.cleanup_before_spawn().expect("cleanup live");
+}
+
+#[test]
+fn failed_grant_revocation_retains_bundle_and_owner_lock_until_writable_retry() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    std::fs::create_dir_all(&launches).expect("mkdir launches");
+
+    let mut bundle = LaunchBundle::create(&launches, &[("hook.py", b"v2")]).expect("bundle");
+    let grant = super::grant::LaunchGrant::new(super::grant::LaunchGrantIdentity {
+        launch_nonce: bundle.launch_nonce().to_owned(),
+        generation: 1,
+        role: "manual".to_owned(),
+        workspace_id: "11111111-2222-4333-8444-555555555555".to_owned(),
+        actor_id: "pablo".to_owned(),
+        channel: "interactive".to_owned(),
+        frontend: "claude".to_owned(),
+        owner_lock_id: bundle.owner_lock_id().to_owned(),
+    })
+    .with_instance_id(Some("m1".to_owned()))
+    .with_pid(Some(1234));
+    bundle.write_grant(None, &grant).expect("write grant");
+    let lifecycle_dir = bundle.lifecycle_dir().to_path_buf();
+    let bundle_root = bundle.root().to_path_buf();
+
+    // Make lifecycle_dir read-only so unlinking grant.json fails.
+    std::fs::set_permissions(&lifecycle_dir, std::fs::Permissions::from_mode(0o500))
+        .expect("chmod 0500");
+
+    let (retained, err) = *bundle
+        .confirm_exit_and_cleanup()
+        .expect_err("revocation failure must fail closed and return retained bundle");
+    assert!(
+        err.to_string().contains("revoke launch grant"),
+        "unexpected error: {err}"
+    );
+    assert!(bundle_root.exists(), "bundle must remain until revocation succeeds");
+    // While retained, reaper MUST NOT steal the locked bundle.
+    assert_eq!(reap_stale_bundles(&launches), 0);
+
+    // Restore permissions and retry cleanup: succeeds and removes bundle.
+    std::fs::set_permissions(&lifecycle_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod 0700");
+    retained
+        .confirm_exit_and_cleanup()
+        .map_err(|boxed| boxed.1)
+        .expect("retry cleanup succeeds");
+    assert!(!bundle_root.exists());
 }

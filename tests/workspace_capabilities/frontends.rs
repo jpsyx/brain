@@ -131,7 +131,7 @@ fn codex_workspace_server_keys_are_stable_and_collision_free_for_punctuation() {
     assert_eq!(first.command, second.command);
     let strip_bundle_dir = |env: &[(String, String)]| {
         env.iter()
-            .filter(|(k, _)| k != "BRAIN_LIFECYCLE_DIR")
+            .filter(|(k, _)| k != "BRAIN_LIFECYCLE_DIR" && k != "BRAIN_LAUNCH_NONCE")
             .cloned()
             .collect::<Vec<_>>()
     };

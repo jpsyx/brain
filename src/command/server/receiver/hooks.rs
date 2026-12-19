@@ -285,7 +285,7 @@ fn install_for_home_with_policy(
                         for event in crate::agent::ManagedEvent::ALL {
                             let command = crate::agent::render_hook_command(
                                 style,
-                                crate::agent::HookLayout::Legacy,
+                                crate::agent::HookLayout::Private,
                                 event,
                             );
                             replace_managed_event(settings, style, event, &command);

@@ -17,8 +17,9 @@ use crate::{
     workspace::WorkspaceContext,
 };
 
-const RESERVED_LAUNCH_ENV: [&str; 3] = [
+const RESERVED_LAUNCH_ENV: [&str; 4] = [
     "BRAIN_LIFECYCLE_DIR",
+    "BRAIN_LAUNCH_NONCE",
     "BRAIN_OPENCODE_RESUME_ID",
     "BRAIN_REQUIRE_GRANT",
 ];
@@ -120,7 +121,7 @@ impl Preparation {
 
         let launches_dir = controller_workspace.paths().launches_dir();
         let _ = crate::agent::controller::bundle::reap_stale_bundles(&launches_dir);
-        let bundle = LaunchBundle::create(&launches_dir, &lifecycle_files)?;
+        let mut bundle = LaunchBundle::create(&launches_dir, &lifecycle_files)?;
         let prepared = prepared
             .with_launch_bundle_paths(
                 bundle.root().to_path_buf(),
@@ -185,29 +186,55 @@ impl Preparation {
             .rev()
             .find(|(k, _)| k == "BRAIN_RESPONSE_ID")
             .map(|(_, v)| v.clone());
+        let state_db = spec
+            .environment
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "BRAIN_STATE_DB")
+            .map(|(_, v)| PathBuf::from(v));
+        let expected_native_id = match prepared.session_plan() {
+            crate::agent::SessionPlan::Resume(session) => Some(session.as_str().to_owned()),
+            crate::agent::SessionPlan::Fresh(_) => None,
+        };
+        let role = if response_id.is_some() || prepared.actor().channel().as_str() != "interactive" {
+            "receiver"
+        } else if instance_id.is_none() {
+            "skill"
+        } else {
+            "manual"
+        };
         let launch_grant = super::bundle::grant::LaunchGrant::new(
-            bundle.launch_nonce(),
-            prepared.workspace().id().to_string(),
-            prepared.actor().user_id().as_str(),
-            prepared.actor().channel().as_str(),
-            frontend.kind().as_str(),
+            super::bundle::grant::LaunchGrantIdentity {
+                launch_nonce: bundle.launch_nonce().to_owned(),
+                generation: super::bundle::grant::next_generation(),
+                role: role.to_owned(),
+                workspace_id: prepared.workspace().id().to_string(),
+                actor_id: prepared.actor().user_id().as_str().to_owned(),
+                channel: prepared.actor().channel().as_str().to_owned(),
+                frontend: frontend.kind().as_str().to_owned(),
+                owner_lock_id: bundle.owner_lock_id().to_owned(),
+            },
         )
         .with_instance_id(instance_id)
         .with_pid(pid)
+        .with_expected_native_id(expected_native_id)
         .with_response_id(response_id);
-        if let Err(error) = bundle.write_grant(&launch_grant) {
+        if let Err(error) = bundle.write_grant(state_db.as_deref(), &launch_grant) {
             let _ = frontend.rollback_launch(&prepared);
             let _ = bundle.cleanup_before_spawn();
             return Err(error);
         }
 
-        // Expose BRAIN_LIFECYCLE_DIR only after the bundle contains all verified 0600 scripts + grant.
+        // Expose controller-owned BRAIN_LIFECYCLE_DIR + BRAIN_LAUNCH_NONCE only
+        // after the bundle contains all verified 0600 scripts + serialized grant.
         spec.environment.push((
             "BRAIN_LIFECYCLE_DIR".to_owned(),
             bundle.lifecycle_dir().display().to_string(),
         ));
-        spec.environment
-            .push(("BRAIN_REQUIRE_GRANT".to_owned(), "1".to_owned()));
+        spec.environment.push((
+            "BRAIN_LAUNCH_NONCE".to_owned(),
+            bundle.launch_nonce().to_owned(),
+        ));
 
         if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
             let error = AgentError::Frontend(

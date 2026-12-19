@@ -34,7 +34,7 @@ use crate::env::MACHINE_GLOBAL_VARS as HOISTED_KEYS;
 /// machine, so any of them is as good as another, and picking deterministically
 /// means every machine and every retry agrees.
 #[must_use]
-pub(super) fn upgrade_to_current(value: &Value) -> Option<Value> {
+pub(crate) fn upgrade_to_current(value: &Value) -> Option<Value> {
     let object = value.as_object()?;
     let found = object.get("schema_version").and_then(Value::as_u64)?;
     if !UPGRADABLE_SCHEMA_VERSIONS.contains(&found) {

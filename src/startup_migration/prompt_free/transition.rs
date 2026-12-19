@@ -4,7 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
@@ -305,6 +305,14 @@ fn replace_managed_event_commands(
 }
 
 fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+    let mode = if executable { 0o755 } else { 0o644 };
+    if let Ok(existing_meta) = fs::symlink_metadata(path)
+        && existing_meta.file_type().is_file()
+        && (existing_meta.mode() & 0o777) == mode
+        && fs::read(path).ok().as_deref() == Some(bytes)
+    {
+        return Ok(());
+    }
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("missing parent directory for {}", path.display()))?;
@@ -314,7 +322,6 @@ fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("invalid file name for {}", path.display()))?;
     let tmp_name = format!(".{file_name}.brain-tmp-{}", uuid::Uuid::new_v4());
     let tmp_path = parent.join(tmp_name);
-    let mode = if executable { 0o755 } else { 0o644 };
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

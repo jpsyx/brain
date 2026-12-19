@@ -6,7 +6,7 @@ pub(crate) mod owner;
 use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -28,6 +28,8 @@ pub(crate) struct LaunchBundle {
     root: PathBuf,
     lifecycle_dir: PathBuf,
     record: OwnerRecord,
+    owner_lock_id: String,
+    state_db: Option<PathBuf>,
     _owner_lock: File,
     cleanup_pending: bool,
 }
@@ -72,6 +74,16 @@ impl LaunchBundle {
                 "lock launch bundle: {error}"
             )));
         }
+        let owner_lock_meta = match owner_lock.metadata() {
+            Ok(meta) => meta,
+            Err(error) => {
+                let _ = remove_bundle_safely(&root);
+                return Err(AgentError::Frontend(format!(
+                    "inspect launch owner lock: {error}"
+                )));
+            }
+        };
+        let owner_lock_id = format!("{}:{}", owner_lock_meta.dev(), owner_lock_meta.ino());
 
         let record = OwnerRecord {
             schema_version: OWNER_SCHEMA_VERSION,
@@ -96,9 +108,16 @@ impl LaunchBundle {
             root,
             lifecycle_dir,
             record,
+            owner_lock_id,
+            state_db: None,
             _owner_lock: owner_lock,
             cleanup_pending: false,
         })
+    }
+
+    #[must_use]
+    pub(crate) fn owner_lock_id(&self) -> &str {
+        &self.owner_lock_id
     }
 
     #[must_use]
@@ -124,14 +143,21 @@ impl LaunchBundle {
         &self.record.launch_nonce
     }
 
-    /// Write the private `0600` per-launch grant inside `lifecycle/grant.json`.
-    pub(crate) fn write_grant(&self, grant: &grant::LaunchGrant) -> Result<(), AgentError> {
-        grant::write_grant_exclusive(&self.lifecycle_dir, grant)
+    /// Write the private `0600` per-launch grant inside `lifecycle/grant.json`,
+    /// serialized under `state_db`'s SQLite `BEGIN IMMEDIATE` write lock when present.
+    pub(crate) fn write_grant(
+        &mut self,
+        state_db: Option<&Path>,
+        grant: &grant::LaunchGrant,
+    ) -> Result<(), AgentError> {
+        self.state_db = state_db.map(Path::to_path_buf);
+        grant::write_grant_serialized(state_db, &self.lifecycle_dir, grant)
     }
 
-    /// Atomically unlink `lifecycle/grant.json` before bundle cleanup or reuse.
+    /// Atomically unlink `lifecycle/grant.json` inside `state_db`'s SQLite
+    /// `BEGIN IMMEDIATE` boundary before bundle cleanup or reuse.
     pub(crate) fn revoke_grant(&self) -> Result<(), AgentError> {
-        grant::revoke_grant_atomic(&self.lifecycle_dir)
+        grant::revoke_grant_serialized(self.state_db.as_deref(), &self.lifecycle_dir)
     }
 
     /// Record entry into the uncertain spawn window before calling `transport.spawn`.
@@ -149,12 +175,21 @@ impl LaunchBundle {
         write_owner_record_atomic(&self.root, &self.record)
     }
 
-    /// Mark the child as confirmed exited and remove the bundle safely.
-    pub(crate) fn confirm_exit_and_cleanup(mut self) -> Result<(), AgentError> {
-        self.revoke_grant()?;
+    /// Revoke the grant, mark the child as confirmed exited, and remove the
+    /// bundle safely. On any failure, returns `Err((self, error))` so the caller
+    /// retains `owner.lock` and cleanup ownership.
+    pub(crate) fn confirm_exit_and_cleanup(mut self) -> Result<(), Box<(Self, AgentError)>> {
+        if let Err(error) = self.revoke_grant() {
+            return Err(Box::new((self, error)));
+        }
         self.record.spawn = SpawnState::Exited;
-        write_owner_record_atomic(&self.root, &self.record)?;
-        remove_bundle_safely(&self.root)
+        if let Err(error) = write_owner_record_atomic(&self.root, &self.record) {
+            return Err(Box::new((self, error)));
+        }
+        if let Err(error) = remove_bundle_safely(&self.root) {
+            return Err(Box::new((self, error)));
+        }
+        Ok(())
     }
 
     /// Clean up a bundle that never entered spawn (e.g., pre-spawn failure/cancel).

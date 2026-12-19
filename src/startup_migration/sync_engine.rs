@@ -36,7 +36,7 @@ use crate::workspace::{
 const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 pub(super) fn up(home: &Path) -> Result<()> {
-    let store = RegistryStore::real();
+    let store = super::active_registry_store(home);
     // Read without the lock first: every invocation runs this, and a bound
     // machine has nothing to write.
     let Some(mut preview) = registry(&store) else {
@@ -69,7 +69,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 }
 
 pub(super) fn down(home: &Path) -> Result<()> {
-    let store = RegistryStore::real();
+    let store = super::active_registry_store(home);
     let Some(registry) = registry(&store) else {
         return Ok(());
     };
@@ -198,7 +198,7 @@ fn unbind(store: &RegistryStore, name: &WorkspaceName) -> Result<()> {
 /// Stops the runner of every registered workspace that has engine state,
 /// for the installer before its exclusive guard (C9).
 pub(super) fn stop_runners(home: &Path) -> Result<()> {
-    let Some(registry) = registry(&RegistryStore::real()) else {
+    let Some(registry) = registry(&super::active_registry_store(home)) else {
         return Ok(());
     };
     let theme = Theme::active();
@@ -256,6 +256,13 @@ fn load_for_sync_mutation(path: &Path) -> Option<(MachineRegistry, u32)> {
 }
 
 fn load_for_sync_mutation_strict(path: &Path) -> Result<(MachineRegistry, u32)> {
+    let meta = std::fs::symlink_metadata(path)
+        .with_context(|| format!("inspect {}", path.display()))?;
+    anyhow::ensure!(
+        meta.file_type().is_file(),
+        "refusing unsafe non-regular registry {}",
+        path.display()
+    );
     let raw_bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let raw_doc: Value = serde_json::from_slice(&raw_bytes)
         .with_context(|| format!("parse {}", path.display()))?;
@@ -263,7 +270,11 @@ fn load_for_sync_mutation_strict(path: &Path) -> Result<(MachineRegistry, u32)> 
         .get("schema_version")
         .and_then(Value::as_u64)
         .and_then(|version| u32::try_from(version).ok())
-        .unwrap_or(crate::workspace::REGISTRY_SCHEMA_VERSION);
+        .ok_or_else(|| anyhow!("missing or invalid registry schema_version"))?;
+    anyhow::ensure!(
+        (2..=crate::workspace::REGISTRY_SCHEMA_VERSION).contains(&on_disk_schema),
+        "unsupported registry schema_version {on_disk_schema}"
+    );
     let registry = RegistryStore::load_readable(path)?;
     Ok((registry, on_disk_schema))
 }
@@ -277,17 +288,8 @@ fn write_preserving_schema(
     if let Some(object) = doc.as_object_mut() {
         object.insert("schema_version".to_owned(), Value::from(on_disk_schema));
     }
-    let mut rendered = serde_json::to_vec_pretty(&doc)?;
-    rendered.push(b'\n');
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = parent.join(format!(
-        ".env.json.sync-engine.tmp.{}.{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::write(&tmp, rendered)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    RegistryStore::save_raw_value_atomic(path, &doc)
+        .with_context(|| format!("persist registry {}", path.display()))
 }
 
 /// Applies [`binding::bind_ready`] to every record, with the store a

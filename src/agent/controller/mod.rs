@@ -420,6 +420,9 @@ impl AgentController {
         if self.shutdown {
             return Ok(());
         }
+        if let Some(bundle) = self.active_bundle.as_ref() {
+            bundle.revoke_grant()?;
+        }
         let frontend = self.frontend.kind().as_str();
         let started = std::time::Instant::now();
         let transport_result = self.transport.shutdown();
@@ -433,10 +436,14 @@ impl AgentController {
             )),
         }
         transport_result?;
-        self.shutdown = true;
-        if let Some(bundle) = self.active_bundle.take() {
-            let _ = bundle.confirm_exit_and_cleanup();
+        if let Some(bundle) = self.active_bundle.take()
+            && let Err(boxed) = bundle.confirm_exit_and_cleanup()
+        {
+            let (retained, error) = *boxed;
+            self.active_bundle = Some(retained);
+            return Err(error);
         }
+        self.shutdown = true;
         Ok(())
     }
 

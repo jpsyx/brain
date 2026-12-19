@@ -215,7 +215,7 @@ pub(crate) fn install_missing_workspace_hooks(root: &Path) -> Result<()> {
 pub(super) fn ready_workspace_roots(home: &Path) -> Vec<PathBuf> {
     ready_workspace_roots_from(
         home,
-        &crate::workspace::RegistryStore::real(),
+        &super::active_registry_store(home),
         crate::sync::v2::contact::awaiting_record,
     )
 }

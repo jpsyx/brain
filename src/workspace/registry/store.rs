@@ -136,6 +136,48 @@ impl RegistryStore {
         Self::save_atomic_to_with_temporary(path, registry, &temporary)
     }
 
+    /// Atomically persist an already-validated raw registry JSON object with
+    /// private `0600` permissions, refusal of symlink destinations, fsync, and
+    /// atomic rename. Intended for locked schema-preserving or lossless
+    /// `4 <-> 5` transitions inside a [`RegistryStore::transaction`].
+    pub(crate) fn save_raw_value_atomic(
+        path: &Path,
+        value: &serde_json::Value,
+    ) -> Result<(), RegistryError> {
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && !meta.file_type().is_file()
+        {
+            return Err(io_error(
+                RegistryOperation::ReplaceRegistry,
+                path,
+                None,
+                &std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "workspace registry path is not a regular file",
+                ),
+            ));
+        }
+        let mut bytes = serde_json::to_vec_pretty(value)
+            .map_err(|error| json_error(RegistryOperation::SerializeRegistry, path, &error))?;
+        bytes.push(b'\n');
+
+        let parent = parent_or_current_dir(path);
+        fs::create_dir_all(parent).map_err(|error| {
+            io_error(
+                RegistryOperation::CreateDirectory,
+                parent,
+                Some(path),
+                &error,
+            )
+        })?;
+        let temporary = unique_temporary_path(path);
+        let result = write_and_replace(&temporary, path, &bytes);
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
     fn save_atomic_to_with_temporary(
         path: &Path,
         registry: &MachineRegistry,

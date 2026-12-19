@@ -176,3 +176,79 @@ fn control_protocol_v3_wire_fence_rejects_unversioned_v2_register_and_allows_sna
         other => panic!("expected Snapshot response, got: {other:?}"),
     }
 }
+
+#[test]
+fn d53_xdg_precedence_schema3_hoist_unknown_fields_and_malformed_refusal() {
+    let fixture = Fixture::new();
+
+    // 1. Conflicting HOME vs distinct XDG_CONFIG_HOME registries: XDG_CONFIG_HOME
+    //    is active; HOME/.config/brain/env.json MUST remain untouched while XDG
+    //    upgrades to v5 and hoists schema-3 per-workspace brain_receiver_public_url!
+    let alt_xdg = fixture.home.join("alt-xdg");
+    let xdg_env = alt_xdg.join("brain/env.json");
+    let home_env = fixture.home.join(".config/brain/env.json");
+    std::fs::create_dir_all(xdg_env.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(home_env.parent().unwrap()).unwrap();
+
+    let mut xdg_doc: Value = serde_json::from_slice(&std::fs::read(&home_env).unwrap()).unwrap();
+    xdg_doc["schema_version"] = json!(3);
+    xdg_doc["workspaces"]["family"]["env"]["brain_receiver_public_url"] =
+        json!("https://receiver.example.test");
+    xdg_doc["workspaces"]["family"]["env"]["future_compat_flag"] = json!(true);
+    std::fs::write(&xdg_env, serde_json::to_vec_pretty(&xdg_doc).unwrap()).unwrap();
+
+    let mut home_doc = xdg_doc.clone();
+    home_doc["schema_version"] = json!(4);
+    let home_before = serde_json::to_vec_pretty(&home_doc).unwrap();
+    std::fs::write(&home_env, &home_before).unwrap();
+
+    let stamp_path = alt_xdg.join("brain/migrations/version");
+    std::fs::create_dir_all(stamp_path.parent().unwrap()).unwrap();
+    std::fs::write(&stamp_path, "0.121.29\n").unwrap();
+
+    let run_with_alt_xdg = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_brain"))
+            .args(args)
+            .env("HOME", &fixture.home)
+            .env("XDG_CONFIG_HOME", &alt_xdg)
+            .env("NO_COLOR", "1")
+            .env_remove("BRAIN_WORKSPACE_ID")
+            .env_remove("BRAIN_WORKSPACE")
+            .env_remove("BRAIN_REQUIRE_WORKSPACE")
+            .output()
+            .expect("run brain with alt XDG_CONFIG_HOME")
+    };
+
+    let up = run_with_alt_xdg(&["workspace", "list"]);
+    assert!(
+        up.status.success(),
+        "schema-3 XDG upgrade failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let xdg_after: Value = serde_json::from_slice(&std::fs::read(&xdg_env).unwrap()).unwrap();
+    assert_eq!(xdg_after["schema_version"], json!(REGISTRY_SCHEMA_VERSION));
+    assert_eq!(
+        xdg_after["env"]["brain_receiver_public_url"],
+        json!("https://receiver.example.test"),
+        "schema-3 per-workspace brain_receiver_public_url must hoist to top-level env"
+    );
+    assert_eq!(
+        xdg_after["workspaces"]["family"]["env"]["future_compat_flag"],
+        json!(true),
+        "compatible unknown env fields must survive upgrade"
+    );
+    assert_eq!(
+        std::fs::read(&home_env).unwrap(),
+        home_before,
+        "inactive HOME registry must remain byte-for-byte untouched when XDG_CONFIG_HOME is active"
+    );
+
+    // 2. Malformed active registry fails closed before mutating hooks or stamp.
+    let malformed = b"{not valid json\n";
+    std::fs::write(&xdg_env, malformed).unwrap();
+    std::fs::write(&stamp_path, "0.121.29\n").unwrap();
+    let bad = run_with_alt_xdg(&["workspace", "list"]);
+    assert!(!bad.status.success(), "malformed registry must fail closed");
+    assert_eq!(std::fs::read(&xdg_env).unwrap(), malformed);
+    assert_eq!(std::fs::read_to_string(&stamp_path).unwrap().trim(), "0.121.29");
+}

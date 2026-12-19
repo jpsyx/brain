@@ -108,7 +108,7 @@ fn merge_replaces_exact_managed_hooks_but_preserves_user_same_basename_commands(
             "python3 /opt/user/agent_session_start_hook.py",
             "python3 /opt/user/claude_session_start_hook.py",
             "python3 /keep/unrelated.py",
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py""#,
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_start_hook.py""#,
         ]
     );
     let stop_commands = settings["hooks"]["Stop"]
@@ -122,7 +122,7 @@ fn merge_replaces_exact_managed_hooks_but_preserves_user_same_basename_commands(
         stop_commands,
         vec![
             "python3 /opt/user/claude_stop_hook.py",
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py""#,
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_stop_hook.py""#,
         ]
     );
 }
@@ -262,7 +262,7 @@ fn install_preserves_custom_formatting_and_hook_order_when_hooks_already_match()
     let settings_path = root.join(".claude/settings.json");
     std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
     // Four-space indentation, non-sorted top-level keys, and a user hook after Brain's.
-    let custom = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\\\"\"}]},\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"python3 /opt/user/custom.py\"}]}\n        ],\n        \"Stop\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\\\"\"}]}\n        ],\n        \"UserPromptSubmit\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}\n        ],\n        \"PostToolUse\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}\n        ]\n    }\n}\n";
+    let custom = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_start_hook.py\\\"\"}]},\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"python3 /opt/user/custom.py\"}]}\n        ],\n        \"Stop\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_stop_hook.py\\\"\"}]}\n        ],\n        \"UserPromptSubmit\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py\\\"\"}]}\n        ],\n        \"PostToolUse\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py\\\"\"}]}\n        ]\n    }\n}\n";
     std::fs::write(&settings_path, custom).unwrap();
 
     install_for_home(&root, &home).unwrap();
@@ -283,7 +283,7 @@ fn install_missing_keeps_existing_files_and_regenerates_only_missing() {
     let plugin_path = root.join(".brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
-    let custom_settings = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\\\"\"}]}],\n        \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\\\"\"}]}],\n        \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}],\n        \"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\\\"\"}]}]\n    }\n}\n";
+    let custom_settings = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_start_hook.py\\\"\"}]}],\n        \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_stop_hook.py\\\"\"}]}],\n        \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py\\\"\"}]}],\n        \"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py\\\"\"}]}]\n    }\n}\n";
     let custom_plugin = "// customized plugin from the store\n";
     std::fs::write(&settings_path, custom_settings).unwrap();
     std::fs::write(&plugin_path, custom_plugin).unwrap();

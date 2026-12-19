@@ -383,6 +383,7 @@ fn launch_environment_contains_only_selected_context_and_frontend_necessities() 
         "BRAIN_CHANNEL",
         "BRAIN_AGENT_KIND",
         "BRAIN_LIFECYCLE_DIR",
+        "BRAIN_LAUNCH_NONCE",
         "CLAUDE_CONFIG_DIR",
     ];
 

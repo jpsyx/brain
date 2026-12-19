@@ -1,162 +1,227 @@
 //! Reversible 0.122.0 M2 session-grant bridge and registry v4 <-> v5 migration
-//! (Task 9 + D49).
+//! (Task 9 + D49 + D52 + D53).
 //!
 //! Ordering invariants:
-//! - `up`: validate all targeted workspace roots FIRST, install M2 grant-aware
-//!   bridges in every root, THEN atomically upgrade `env.json` to schema v5.
-//! - `down`: validate all targeted workspace roots FIRST (refusing unavailable
-//!   affected roots), restore exact M1 (`assets/m2/*`) bridges in every root
-//!   FIRST while schema v5 still blocks stray old binaries, THEN atomically
-//!   downgrade `env.json` from schema v5 back to schema v4 LAST.
+//! - `up`: validate the active registry (refusing symlinks, malformed records,
+//!   and future schemas) and ALL targeted workspace roots FIRST (zero writes on
+//!   error). Next, publish the old-refused transition barrier by upgrading
+//!   `env.json` to schema v5 (including hoisting any v2/v3 machine-global env
+//!   values and preserving compatible unknown fields) inside a locked private
+//!   `RegistryStore` transaction BEFORE mutating the first workspace hook.
+//!   Finally, install M2 grant-aware bridges in every validated root.
+//! - `down`: validate the active registry and ALL targeted workspace roots FIRST
+//!   (refusing unavailable affected roots), restore exact M1 (`assets/m2/*`)
+//!   bridges in every root FIRST while schema v5 still blocks stray old clients,
+//!   THEN atomically downgrade `env.json` from schema v5 back to schema v4
+//!   (preserving compatible unknown fields) inside a locked private
+//!   `RegistryStore` transaction LAST.
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
+
+use crate::workspace::{MachineRegistry, RegistryError, RegistryStore};
 
 use super::prompt_free::transition;
 
 /// Upgrade all ready registered workspaces under `home` to the M2 grant-aware
-/// bridges and publish registry schema v5.
+/// bridges and publish registry schema v5 before mutating the first hook.
 pub(super) fn up(home: &Path) -> Result<()> {
-    let env_path = registry_path_for(home);
-    let Some((doc, roots)) = load_registry_and_roots(&env_path, home, true)? else {
+    let store = super::active_registry_store(home);
+    let Some(roots) = validate_registry_and_roots(&store, home, true)? else {
         return Ok(());
     };
     for root in &roots {
+        verify_safe_workspace_root(root, home)?;
         transition::verify_workspace(root)?;
     }
+    // D52 durable old-refused barrier FIRST: once schema v5 is committed,
+    // any interrupted prefix before all hooks finish is fenced from M1 clients.
+    upgrade_registry_in_transaction(&store)?;
     for root in &roots {
         transition::apply_up(root)?;
-    }
-    if let Some(upgraded) = upgrade_json_to_v5(&doc) {
-        atomic_write_json(&env_path, &upgraded)?;
     }
     Ok(())
 }
 
 /// Downgrade all affected registered workspaces under `home` back to exact M1
-/// bridges FIRST, then downgrade `env.json` from schema v5 to schema v4 LAST.
+/// bridges FIRST (while schema v5 still fences stray old clients), then
+/// downgrade `env.json` from schema v5 to schema v4 LAST.
 pub(super) fn down(home: &Path) -> Result<()> {
-    let env_path = registry_path_for(home);
-    let Some((doc, roots)) = load_registry_and_roots(&env_path, home, false)? else {
+    let store = super::active_registry_store(home);
+    let Some(roots) = validate_registry_and_roots(&store, home, false)? else {
         return Ok(());
     };
     for root in &roots {
+        verify_safe_workspace_root(root, home)?;
         transition::verify_workspace(root)?;
     }
     for root in &roots {
         transition::apply_down_to_m1(root)?;
     }
-    if let Some(downgraded) = crate::workspace::registry::downgrade_registry_to_v4(&doc) {
-        atomic_write_json(&env_path, &downgraded)?;
-    }
+    downgrade_registry_in_transaction(&store)?;
     Ok(())
 }
 
-fn registry_path_for(home: &Path) -> PathBuf {
-    let home_default = home.join(".config/brain/env.json");
-    if home_default.exists() {
-        return home_default;
-    }
-    let real = crate::workspace::RegistryStore::real().path().to_path_buf();
-    if real.exists() {
-        return real;
-    }
-    home_default
-}
-
-fn load_registry_and_roots(
-    env_path: &Path,
+fn validate_registry_and_roots(
+    store: &RegistryStore,
     home: &Path,
     skip_awaiting_first_contact: bool,
-) -> Result<Option<(Value, Vec<PathBuf>)>> {
-    let bytes = match fs::read(env_path) {
-        Ok(bytes) => bytes,
+) -> Result<Option<Vec<PathBuf>>> {
+    let path = store.path();
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                meta.file_type().is_file(),
+                "refusing unsafe non-regular workspace registry {}",
+                path.display()
+            );
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(error).with_context(|| format!("read registry {}", env_path.display()));
+            return Err(error).with_context(|| format!("inspect registry {}", path.display()));
+        }
+    }
+    // Defer cleanly for pre-v2 flat legacy env.json until workspace bootstrap
+    // upgrades it; fail closed on malformed JSON or invalid versioned registries.
+    let raw_bytes = fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+    let raw_doc: Value = serde_json::from_slice(&raw_bytes)
+        .with_context(|| format!("parse registry {}", path.display()))?;
+    if raw_doc
+        .as_object()
+        .is_some_and(|obj| !obj.contains_key("schema_version") && !obj.contains_key("workspaces"))
+    {
+        return Ok(None);
+    }
+    // Strict full-registry validation (schema <= 5, valid UUIDs, valid roots, no malformed entries).
+    let registry = match RegistryStore::load_readable(path) {
+        Ok(registry) => registry,
+        Err(RegistryError::Io {
+            kind: std::io::ErrorKind::NotFound,
+            ..
+        }) => return Ok(None),
+        Err(error) => {
+            return Err(anyhow::anyhow!(
+                "invalid workspace registry {}: {error}",
+                path.display()
+            ));
         }
     };
-    let doc: Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("parse registry {}", env_path.display()))?;
-    if let Some(version) = doc.get("schema_version").and_then(Value::as_u64)
-        && version > u64::from(crate::workspace::REGISTRY_SCHEMA_VERSION)
-    {
-        anyhow::bail!(
-            "unsupported workspace registry schema {version}; expected at most {}",
-            crate::workspace::REGISTRY_SCHEMA_VERSION
-        );
-    }
     let mut roots = BTreeSet::new();
-    if let Some(workspaces) = doc.get("workspaces").and_then(Value::as_object) {
-        for entry in workspaces.values() {
-            let Some(root_str) = entry.get("root").and_then(Value::as_str) else {
-                continue;
-            };
-            let root = PathBuf::from(root_str);
-            if skip_awaiting_first_contact && !root.exists() {
-                continue;
-            }
-            // Respect awaiting-first-contact records on forward upgrade.
-            if skip_awaiting_first_contact
-                && let Ok(record) = serde_json::from_value::<crate::workspace::WorkspaceRecord>(
-                    entry.clone(),
-                )
-                && crate::sync::v2::contact::awaiting_record(&record, home)
-            {
-                continue;
-            }
-            roots.insert(root);
+    for record in registry.workspaces.values() {
+        let sync_state =
+            crate::workspace::WorkspacePaths::new(home, record.workspace_id).sync_v2_dir();
+        if skip_awaiting_first_contact
+            && crate::sync::v2::contact::awaiting_record(record, &sync_state)
+        {
+            continue;
         }
+        if !record.root.exists() {
+            if skip_awaiting_first_contact {
+                continue;
+            }
+            anyhow::bail!(
+                "cannot safely downgrade unavailable workspace root {}",
+                record.root.display()
+            );
+        }
+        roots.insert(record.root.clone());
     }
-    Ok(Some((doc, roots.into_iter().collect())))
+    Ok(Some(roots.into_iter().collect()))
 }
 
-fn upgrade_json_to_v5(doc: &Value) -> Option<Value> {
-    let object = doc.as_object()?;
-    let version = object.get("schema_version").and_then(Value::as_u64)?;
-    if version >= u64::from(crate::workspace::REGISTRY_SCHEMA_VERSION) {
-        return None;
-    }
-    if !matches!(version, 2..=4) {
-        return None;
-    }
-    let mut upgraded = object.clone();
-    upgraded.insert(
-        "schema_version".to_owned(),
-        Value::from(crate::workspace::REGISTRY_SCHEMA_VERSION),
+fn verify_safe_workspace_root(root: &Path, home: &Path) -> Result<()> {
+    let meta = fs::metadata(root)
+        .with_context(|| format!("inspect workspace root {}", root.display()))?;
+    ensure!(
+        meta.is_dir(),
+        "refusing unsafe workspace root (not a directory): {}",
+        root.display()
     );
-    Some(Value::Object(upgraded))
+    let expected_uid = fs::metadata(home)
+        .with_context(|| format!("inspect home directory {}", home.display()))?
+        .uid();
+    ensure!(
+        meta.uid() == expected_uid,
+        "refusing workspace root not owned by current user: {}",
+        root.display()
+    );
+    Ok(())
 }
 
-fn atomic_write_json(path: &Path, value: &Value) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut rendered = serde_json::to_vec_pretty(value)?;
-    rendered.push(b'\n');
-    let tmp = parent.join(format!(
-        ".env.json.tmp-{}",
-        uuid::Uuid::new_v4()
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
-        .open(&tmp)
-        .with_context(|| format!("create temporary registry {}", tmp.display()))?;
-    let write_res = file.write_all(&rendered).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(error).with_context(|| format!("write temporary registry {}", tmp.display()));
+fn upgrade_registry_in_transaction(store: &RegistryStore) -> Result<()> {
+    let path = store.path();
+    let preview_bytes =
+        fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+    let preview_doc: Value = serde_json::from_slice(&preview_bytes)
+        .with_context(|| format!("parse registry {}", path.display()))?;
+    if crate::workspace::registry::upgrade_registry_to_current(&preview_doc).is_none() {
+        return Ok(());
     }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("replace registry {} from {}", path.display(), tmp.display()))?;
-    Ok(())
+    store.transaction(|_| -> Result<()> {
+        let path = store.path();
+        let meta = fs::symlink_metadata(path)
+            .with_context(|| format!("inspect registry {}", path.display()))?;
+        ensure!(
+            meta.file_type().is_file(),
+            "refusing unsafe non-regular workspace registry {}",
+            path.display()
+        );
+        // Re-validate strictly under lock before transforming raw JSON.
+        let _validated = RegistryStore::load_readable(path)
+            .with_context(|| format!("validate registry {}", path.display()))?;
+        let bytes =
+            fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+        let doc: Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse registry {}", path.display()))?;
+        if let Some(upgraded) = crate::workspace::registry::upgrade_registry_to_current(&doc) {
+            // Confirm upgraded JSON is a valid v5 MachineRegistry before persisting.
+            let _checked: MachineRegistry = serde_json::from_value(upgraded.clone())
+                .context("upgraded v5 registry failed schema validation")?;
+            RegistryStore::save_raw_value_atomic(path, &upgraded)
+                .with_context(|| format!("persist upgraded registry {}", path.display()))?;
+        }
+        Ok(())
+    })
+}
+
+fn downgrade_registry_in_transaction(store: &RegistryStore) -> Result<()> {
+    let path = store.path();
+    let preview_bytes =
+        fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+    let preview_doc: Value = serde_json::from_slice(&preview_bytes)
+        .with_context(|| format!("parse registry {}", path.display()))?;
+    if crate::workspace::registry::downgrade_registry_to_v4(&preview_doc).is_none() {
+        return Ok(());
+    }
+    store.transaction(|_| -> Result<()> {
+        let path = store.path();
+        let meta = fs::symlink_metadata(path)
+            .with_context(|| format!("inspect registry {}", path.display()))?;
+        ensure!(
+            meta.file_type().is_file(),
+            "refusing unsafe non-regular workspace registry {}",
+            path.display()
+        );
+        let _validated = RegistryStore::load_readable(path)
+            .with_context(|| format!("validate registry {}", path.display()))?;
+        let bytes =
+            fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+        let doc: Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("parse registry {}", path.display()))?;
+        if let Some(downgraded) = crate::workspace::registry::downgrade_registry_to_v4(&doc) {
+            // Confirm downgraded JSON still round-trips cleanly back to current schema.
+            let round_trip = crate::workspace::registry::upgrade_registry_to_current(&downgraded)
+                .context("downgraded v4 registry failed round-trip check")?;
+            let _checked: MachineRegistry = serde_json::from_value(round_trip)
+                .context("downgraded v4 registry failed schema validation")?;
+            RegistryStore::save_raw_value_atomic(path, &downgraded)
+                .with_context(|| format!("persist downgraded registry {}", path.display()))?;
+        }
+        Ok(())
+    })
 }

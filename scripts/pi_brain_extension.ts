@@ -54,6 +54,7 @@ const BRAIN_ENVIRONMENT = [
   "BRAIN_RECEIVER_JOB_TOKEN",
   "BRAIN_RECEIVER_OBSERVATION_PATH",
   "BRAIN_LIFECYCLE_DIR",
+  "BRAIN_LAUNCH_NONCE",
 ];
 
 const hookEnvironment = () =>
@@ -224,8 +225,44 @@ export default function (pi) {
     });
   });
 
+  const grantIsCurrent = (dir) => {
+    const nonce = process.env.BRAIN_LAUNCH_NONCE;
+    if (!dir || !nonce || !path.isAbsolute(dir)) return false;
+    try {
+      const dirSt = fs.lstatSync(dir);
+      if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return false;
+      const grantPath = path.join(dir, "grant.json");
+      const openFlags =
+        fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW ?? 0) |
+        (fs.constants.O_NONBLOCK ?? 0);
+      const fd = fs.openSync(grantPath, openFlags);
+      let raw;
+      try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o777) !== 0o600) return false;
+        raw = fs.readFileSync(fd, "utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+      const grant = JSON.parse(raw);
+      if (!grant || grant.schema_version !== 1 || grant.launch_nonce !== nonce) return false;
+      if (typeof grant.generation !== "number" || grant.generation < 1) return false;
+      const lockSt = fs.lstatSync(path.join(path.dirname(dir), "owner.lock"));
+      if (!lockSt.isFile() || lockSt.isSymbolicLink()) return false;
+      if (`${lockSt.dev}:${lockSt.ino}` !== grant.owner_lock_id) return false;
+      if (grant.workspace_id !== process.env.BRAIN_WORKSPACE_ID) return false;
+      if (grant.actor_id !== process.env.BRAIN_ACTOR_ID) return false;
+      if (grant.channel !== process.env.BRAIN_CHANNEL) return false;
+      if (grant.frontend !== process.env.BRAIN_AGENT_KIND) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
-  if (lifecycleDir && path.isAbsolute(lifecycleDir)) {
+  if (lifecycleDir && path.isAbsolute(lifecycleDir) && grantIsCurrent(lifecycleDir)) {
     try {
       fs.writeFileSync(path.join(lifecycleDir, "ready"), "pi\n", {
         flag: "wx",

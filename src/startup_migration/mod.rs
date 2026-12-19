@@ -210,6 +210,59 @@ const MIGRATIONS: [Migration; 21] = [
     },
 ];
 
+/// Resolve the single active machine config directory for `home`.
+///
+/// When `home` matches the process's `HOME` environment variable (every real
+/// invocation and subprocess test), honors `XDG_CONFIG_HOME` via
+/// [`crate::paths::machine_config_dir_from`] with no fallback to `$HOME/.config`
+/// if the XDG directory is absent. When `home` is a different injected directory
+/// (in-process unit tests), stays strictly inside `home/.config/brain` so tests
+/// never touch ambient personal state.
+pub(super) fn machine_config_dir_for(home: &Path) -> std::path::PathBuf {
+    let matches_ambient_home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .is_some_and(|ambient| ambient == home);
+    let xdg = matches_ambient_home
+        .then(|| {
+            std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .flatten();
+    crate::paths::machine_config_dir_from(xdg.as_deref(), home)
+}
+
+/// Resolve the single active workspace registry store for `home`.
+pub(super) fn active_registry_store(home: &Path) -> crate::workspace::RegistryStore {
+    crate::workspace::RegistryStore::from_path(machine_config_dir_for(home).join("env.json"))
+}
+
+/// Highest compatibility epoch already applied at `recorded`.
+#[must_use]
+fn recorded_compat_epoch(recorded: Version) -> u32 {
+    MIGRATIONS
+        .iter()
+        .filter(|migration| migration.introduced <= recorded)
+        .map(|migration| migration.compat_epoch)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Highest compatibility epoch required to migrate from `from` to `to`.
+#[must_use]
+fn required_compat_epoch(from: Version, to: Version) -> u32 {
+    if from >= to {
+        return 0;
+    }
+    MIGRATIONS
+        .iter()
+        .filter(|migration| migration.introduced > from && migration.introduced <= to)
+        .map(|migration| migration.compat_epoch)
+        .max()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
