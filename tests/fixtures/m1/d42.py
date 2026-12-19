@@ -368,19 +368,33 @@ def _run_unwrapped_supported_turn(
             _configure_isolated_frontend_home(
                 frontend="codex", home=home, model_srv=model_srv, npm_reg=npm_reg, env=pty_env
             )
-            state = {"stage": 0, "sent_at": 0.0}
-            launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
+            state = {"stage": "wait_launch", "t": time.monotonic(), "sub": 0, "ready_verified": False}
 
             def _step() -> bytes | None:
-                if state["stage"] == 0:
-                    if find_verified_ready_launch_ids(launches_dir):
-                        state["stage"] = 1
-                        state["sent_at"] = time.monotonic()
-                        # Focus brain panel (Alt+L) and submit fresh nonce directly to Codex
-                        return f"\x1bl{nonce}\r".encode("utf-8")
-                elif state["stage"] == 1:
-                    if model_srv.metrics().matched_requests >= 1:
-                        state["stage"] = 2
+                now = time.monotonic()
+                dt = now - state["t"]
+                if find_verified_ready_launch_ids(home, ws_id, "codex"):
+                    state["ready_verified"] = True
+                if state["stage"] == "wait_launch":
+                    if _brain_logs_contain(home, "manual session launch ok"):
+                        state["stage"] = "send_turn"
+                        state["t"] = now
+                        state["sub"] = 0
+                elif state["stage"] == "send_turn":
+                    if state["sub"] == 0 and dt >= 1.2:
+                        state["sub"] = 1
+                        return b"\x1bl"  # Alt+L focus brain panel
+                    if state["sub"] == 1 and dt >= 2.0:
+                        state["sub"] = 2
+                        return f"Reply concisely to {nonce}".encode("utf-8")
+                    if state["sub"] == 2 and dt >= 2.6:
+                        state["sub"] = 3
+                        return b"\r"
+                    if state["sub"] == 3 and dt >= 6.0 and model_srv.metrics().matched_requests == 0:
+                        state["sub"] = 4
+                        return b"\r"
+                    if model_srv.metrics().matched_requests >= 1 and state["ready_verified"]:
+                        state["stage"] = "quit"
                         return b"\x11"  # Ctrl+Q
                 return None
 
@@ -394,7 +408,7 @@ def _run_unwrapped_supported_turn(
                 step_send=_step,
             )
             matched = model_srv.metrics().matched_requests
-            ready_verified = state["stage"] >= 1
+            ready_verified = bool(state["ready_verified"])
             new_bindings = _count_codex_bindings(
                 home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
             )
@@ -463,24 +477,50 @@ def _run_same_tui_swap_retry_with_turn(
             _configure_isolated_frontend_home(
                 frontend="codex", home=home, model_srv=model_srv, npm_reg=npm_reg, env=pty_env
             )
-            state = {"stage": 0}
-            launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
+            state = {"stage": "wait_refusal", "t": time.monotonic(), "sub": 0, "ready_verified": False}
 
             def _step() -> bytes | None:
-                if state["stage"] == 0:
+                now = time.monotonic()
+                dt = now - state["t"]
+                if find_verified_ready_launch_ids(home, ws_id, "codex"):
+                    state["ready_verified"] = True
+                if state["stage"] == "wait_refusal":
                     if _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
                         tmp_link = bin_dir / "codex-active.tmp"
                         tmp_link.symlink_to(fwd_good)
                         tmp_link.replace(active_link)
-                        state["stage"] = 1
-                        return b"\x10Message brain\r"
-                elif state["stage"] == 1:
-                    if find_verified_ready_launch_ids(launches_dir):
-                        state["stage"] = 2
-                        return f"{nonce}\r".encode("utf-8")
-                elif state["stage"] == 2:
-                    if model_srv.metrics().matched_requests >= 1:
-                        state["stage"] = 3
+                        state["stage"] = "reopen_palette"
+                        state["t"] = now
+                        state["sub"] = 0
+                elif state["stage"] == "reopen_palette":
+                    if state["sub"] == 0 and dt >= 0.3:
+                        state["sub"] = 1
+                        return b"\x10"  # Ctrl+P
+                    if state["sub"] == 1 and dt >= 0.7:
+                        state["sub"] = 2
+                        return b"Message brain"
+                    if state["sub"] == 2 and dt >= 1.1:
+                        state["sub"] = 3
+                        return b"\r"
+                    if state["sub"] == 3 and _brain_logs_contain(home, "manual session launch ok"):
+                        state["stage"] = "send_turn"
+                        state["t"] = now
+                        state["sub"] = 0
+                elif state["stage"] == "send_turn":
+                    if state["sub"] == 0 and dt >= 1.2:
+                        state["sub"] = 1
+                        return b"\x1bl"  # Alt+L focus brain panel
+                    if state["sub"] == 1 and dt >= 2.0:
+                        state["sub"] = 2
+                        return f"Reply concisely to {nonce}".encode("utf-8")
+                    if state["sub"] == 2 and dt >= 2.6:
+                        state["sub"] = 3
+                        return b"\r"
+                    if state["sub"] == 3 and dt >= 6.0 and model_srv.metrics().matched_requests == 0:
+                        state["sub"] = 4
+                        return b"\r"
+                    if model_srv.metrics().matched_requests >= 1 and state["ready_verified"]:
+                        state["stage"] = "quit"
                         return b"\x11"  # Ctrl+Q
                 return None
 
@@ -494,7 +534,7 @@ def _run_same_tui_swap_retry_with_turn(
                 step_send=_step,
             )
             matched = model_srv.metrics().matched_requests
-            ready_verified = state["stage"] >= 2
+            ready_verified = bool(state["ready_verified"])
         bad_counts = _parse_stages(log_bad)
         good_counts = _parse_stages(log_good)
         row: dict[str, object] = {
@@ -591,20 +631,36 @@ def _run_reverse_swap(
             _configure_isolated_frontend_home(
                 frontend="codex", home=home, model_srv=model_srv, npm_reg=npm_reg, env=pty_env
             )
-            state = {"stage": 0}
-            launches_dir = home / ".cache" / "brain" / "workspaces" / ws_id / "launches"
+            state = {"stage": "wait_launch", "t": time.monotonic(), "sub": 0}
 
             def _step() -> bytes | None:
-                if state["stage"] == 0:
-                    if find_verified_ready_launch_ids(launches_dir):
+                now = time.monotonic()
+                dt = now - state["t"]
+                if state["stage"] == "wait_launch":
+                    if _brain_logs_contain(home, "manual session launch ok"):
                         tmp_link = bin_dir / "codex-active.tmp"
                         tmp_link.symlink_to(fwd_bad)
                         tmp_link.replace(active_link)
-                        state["stage"] = 1
-                        return b"\x10Start new brain session\r"
-                elif state["stage"] == 1:
-                    if _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
-                        state["stage"] = 2
+                        state["stage"] = "open_additional"
+                        state["t"] = now
+                        state["sub"] = 0
+                elif state["stage"] == "open_additional":
+                    if state["sub"] == 0 and dt >= 0.4:
+                        state["sub"] = 1
+                        return b"\x1bh"  # Alt+H focus tasks view
+                    if state["sub"] == 1 and dt >= 0.8:
+                        state["sub"] = 2
+                        return b"\x10"  # Ctrl+P
+                    if state["sub"] == 2 and dt >= 1.2:
+                        state["sub"] = 3
+                        return b"Start new brain session"
+                    if state["sub"] == 3 and dt >= 1.6:
+                        state["sub"] = 4
+                        return b"\r"
+                    if state["sub"] == 4 and _brain_logs_contain(
+                        home, "not supported; expected codex-cli 0.178.0"
+                    ):
+                        state["stage"] = "quit"
                         return b"\x11"  # Ctrl+Q
                 return None
 
