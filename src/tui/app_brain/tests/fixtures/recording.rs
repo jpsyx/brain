@@ -121,6 +121,14 @@ impl AgentTransport for RecordingTransport {
         self.alive
     }
 
+    fn exit_observation(&self) -> crate::agent::ChildExitObservation {
+        if self.alive {
+            crate::agent::ChildExitObservation::Running
+        } else {
+            crate::agent::ChildExitObservation::Exited { success: false }
+        }
+    }
+
     fn shutdown(&mut self) -> Result<(), AgentError> {
         self.recording.record(ControllerEvent::Shutdown);
         self.alive = false;
@@ -219,6 +227,14 @@ impl AgentTransport for ObservedTransport {
         self.recording.0.lock().expect("transport recording").alive
     }
 
+    fn exit_observation(&self) -> crate::agent::ChildExitObservation {
+        if self.is_alive() {
+            crate::agent::ChildExitObservation::Running
+        } else {
+            crate::agent::ChildExitObservation::Exited { success: false }
+        }
+    }
+
     fn shutdown(&mut self) -> Result<(), AgentError> {
         let mut state = self.recording.0.lock().expect("transport recording");
         state.shutdowns += 1;
@@ -249,6 +265,14 @@ impl AgentTransport for LaunchRecordingTransport {
 
     fn is_alive(&self) -> bool {
         self.alive
+    }
+
+    fn exit_observation(&self) -> crate::agent::ChildExitObservation {
+        if self.alive {
+            crate::agent::ChildExitObservation::Running
+        } else {
+            crate::agent::ChildExitObservation::Exited { success: false }
+        }
     }
 
     fn shutdown(&mut self) -> Result<(), AgentError> {

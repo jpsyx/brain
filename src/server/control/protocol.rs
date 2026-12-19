@@ -125,6 +125,9 @@ pub struct ServerSnapshot {
     pub generation: ServerGeneration,
     /// Number of unexpired live TUI leases.
     pub live_leases: usize,
+    /// Number of unexpired background (e.g. `brain habits`) leases.
+    #[serde(default)]
+    pub background_leases: usize,
 }
 
 /// One newline-delimited control response.

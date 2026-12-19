@@ -121,8 +121,6 @@ def _grant_is_current(agent_kind: str, instance_id: str) -> bool:
     """Verify the private 0600 per-launch grant when BRAIN_LIFECYCLE_DIR or BRAIN_LAUNCH_NONCE is set."""
     lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
     nonce = os.environ.get("BRAIN_LAUNCH_NONCE")
-    if not lifecycle_dir and not nonce:
-        return True
     if not lifecycle_dir or not nonce or not os.path.isabs(lifecycle_dir):
         return False
     try:
@@ -164,27 +162,50 @@ def _grant_is_current(agent_kind: str, instance_id: str) -> bool:
     owner_lock_id = grant.get("owner_lock_id")
     if not isinstance(owner_lock_id, str) or not owner_lock_id:
         return False
+    owner_lock_path = os.path.join(os.path.dirname(lifecycle_dir), "owner.lock")
+    lock_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        lock_st = os.lstat(os.path.join(os.path.dirname(lifecycle_dir), "owner.lock"))
+        lock_fd = os.open(owner_lock_path, lock_flags)
     except OSError:
         return False
-    if not stat.S_ISREG(lock_st.st_mode) or stat.S_ISLNK(lock_st.st_mode) or lock_st.st_uid != os.getuid():
-        return False
-    if f"{lock_st.st_dev}:{lock_st.st_ino}" != owner_lock_id:
-        return False
+    try:
+        lock_st = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_st.st_mode) or lock_st.st_uid != os.getuid():
+            return False
+        if f"{lock_st.st_dev}:{lock_st.st_ino}" != owner_lock_id:
+            return False
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        except OSError:
+            return False
+        else:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            return False
+    finally:
+        os.close(lock_fd)
     if grant.get("frontend") != agent_kind or grant.get("instance_id") != instance_id:
         return False
     workspace_id = os.environ.get("BRAIN_WORKSPACE_ID")
     actor_id = os.environ.get("BRAIN_ACTOR_ID")
     channel = os.environ.get("BRAIN_CHANNEL")
-    if workspace_id and grant.get("workspace_id") != workspace_id:
-        return False
-    if actor_id and grant.get("actor_id") != actor_id:
-        return False
-    if channel and grant.get("channel") != channel:
-        return False
     response_id = os.environ.get("BRAIN_RESPONSE_ID")
-    if response_id and grant.get("response_id") != response_id:
+    pid_raw = os.environ.get("BRAIN_PID", "")
+    pid = int(pid_raw) if pid_raw.isdigit() else None
+    if not workspace_id or grant.get("workspace_id") != workspace_id:
+        return False
+    if not actor_id or grant.get("actor_id") != actor_id:
+        return False
+    if not channel or channel == "interactive" or grant.get("channel") != channel:
+        return False
+    if not response_id or grant.get("response_id") != response_id:
+        return False
+    grant_pid = grant.get("pid")
+    if not isinstance(grant_pid, int) or isinstance(grant_pid, bool) or grant_pid <= 0 or pid != grant_pid:
         return False
     return True
 
@@ -755,73 +776,122 @@ def main() -> bool:
         return False
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        if not _grant_is_current(agent_kind, instance_id):
-            _hook_log("observation", "grant-revoked")
-            return False
-        authorization_is_trusted, authorization = read_authorization(descriptor)
-        if not authorization_is_trusted:
-            _hook_log("observation", "untrusted-auth")
-            return False
-        if phase == "revoked":
-            if authorization is not None and same_authorization_scope(
-                authorization,
-                token,
-                instance_id,
-                session_id,
-            ):
-                write_authorization(descriptor, None)
-            _hook_log("observation", "revoked")
-            return False
-        if phase == "progressing" and (
-            authorization is None
-            or not same_authorization_scope(
-                authorization,
-                token,
-                instance_id,
-                session_id,
-            )
-            or authorization.get("accepted_turn_id") != turn_id
-        ):
-            _hook_log("observation", "progress-unauthorized")
-            return False
-        now = time.time_ns() // 1_000_000
-        prior_is_trusted, current = read_snapshot(directory, target.name)
-        if not prior_is_trusted:
-            _hook_log("observation", "untrusted-snapshot")
-            return False
-        outcome, updated = next_snapshot(
-            current,
-            phase,
-            token,
-            instance_id,
-            session_id,
-            payload.get("tool_use_id") if phase == "progressing" else turn_id,
-            now,
+        db_conn = None
+        db_path = os.environ.get("BRAIN_STATE_DB")
+        parent_holds_lock = (
+            phase == "completed" and "--parent-holds-db-lock" in sys.argv[1:]
         )
-        if outcome is TransitionOutcome.WRITE:
-            if updated is None or not valid_snapshot(updated):
-                _hook_log("observation", "invalid-update")
+        if db_path and not parent_holds_lock:
+            import sqlite3
+            try:
+                db_conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
+                db_conn.execute("PRAGMA busy_timeout = 5000;")
+                db_conn.execute("BEGIN IMMEDIATE")
+            except Exception as error:
+                _hook_log("observation", f"db-lock-{type(error).__name__}")
+                if db_conn is not None:
+                    try:
+                        db_conn.close()
+                    except Exception:
+                        pass
                 return False
-            if not write_snapshot(directory, target.name, updated):
-                _hook_log("observation", "write-failed")
+        try:
+            if not _grant_is_current(agent_kind, instance_id):
+                _hook_log("observation", "grant-revoked")
+                if db_conn is not None:
+                    db_conn.rollback()
                 return False
-            _hook_log("observation", phase)
-            if phase == "accepted":
-                return write_authorization(
-                    descriptor,
-                    authorization_for(
-                        token,
-                        instance_id,
-                        session_id,
-                        turn_id,
-                    ),
+            authorization_is_trusted, authorization = read_authorization(descriptor)
+            if not authorization_is_trusted:
+                _hook_log("observation", "untrusted-auth")
+                if db_conn is not None:
+                    db_conn.rollback()
+                return False
+            if phase == "revoked":
+                if authorization is not None and same_authorization_scope(
+                    authorization,
+                    token,
+                    instance_id,
+                    session_id,
+                ):
+                    write_authorization(descriptor, None)
+                _hook_log("observation", "revoked")
+                if db_conn is not None:
+                    db_conn.commit()
+                return False
+            if phase == "progressing" and (
+                authorization is None
+                or not same_authorization_scope(
+                    authorization,
+                    token,
+                    instance_id,
+                    session_id,
                 )
-            return True
-        if outcome is TransitionOutcome.EXACT_TERMINAL_NO_MUTATION:
-            _hook_log("observation", "exact-terminal")
-            return True
-        _hook_log("observation", "rejected-transition")
-        return False
+                or authorization.get("accepted_turn_id") != turn_id
+            ):
+                _hook_log("observation", "progress-unauthorized")
+                if db_conn is not None:
+                    db_conn.rollback()
+                return False
+            now = time.time_ns() // 1_000_000
+            prior_is_trusted, current = read_snapshot(directory, target.name)
+            if not prior_is_trusted:
+                _hook_log("observation", "untrusted-snapshot")
+                if db_conn is not None:
+                    db_conn.rollback()
+                return False
+            outcome, updated = next_snapshot(
+                current,
+                phase,
+                token,
+                instance_id,
+                session_id,
+                payload.get("tool_use_id") if phase == "progressing" else turn_id,
+                now,
+            )
+            if outcome is TransitionOutcome.WRITE:
+                if updated is None or not valid_snapshot(updated):
+                    _hook_log("observation", "invalid-update")
+                    if db_conn is not None:
+                        db_conn.rollback()
+                    return False
+                if not write_snapshot(directory, target.name, updated):
+                    _hook_log("observation", "write-failed")
+                    if db_conn is not None:
+                        db_conn.rollback()
+                    return False
+                _hook_log("observation", phase)
+                if phase == "accepted":
+                    wrote_auth = write_authorization(
+                        descriptor,
+                        authorization_for(
+                            token,
+                            instance_id,
+                            session_id,
+                            turn_id,
+                        ),
+                    )
+                    if db_conn is not None:
+                        db_conn.commit()
+                    return wrote_auth
+                if db_conn is not None:
+                    db_conn.commit()
+                return True
+            if outcome is TransitionOutcome.EXACT_TERMINAL_NO_MUTATION:
+                _hook_log("observation", "exact-terminal")
+                if db_conn is not None:
+                    db_conn.commit()
+                return True
+            _hook_log("observation", "rejected-transition")
+            if db_conn is not None:
+                db_conn.rollback()
+            return False
+        finally:
+            if db_conn is not None:
+                try:
+                    db_conn.close()
+                except Exception:
+                    pass
     finally:
         os.close(descriptor)
         os.close(directory)

@@ -7,7 +7,8 @@ use crate::tui::app_brain::launch::arrival::ExitedPanel;
 
 impl App {
     pub(in crate::tui) fn stop_main_controller(&mut self) -> bool {
-        self.cancel_pending_launches();
+        self.brain
+            .cancel_pending_target(&crate::tui::state::PendingLaunchTarget::Main);
         if let Some(controller) = self.brain.main_controller_mut()
             && let Err(error) = controller.shutdown()
         {
@@ -36,16 +37,16 @@ impl App {
 
     /// Relaunch an exited Main controller without changing tab selection or focus.
     pub(crate) fn close_exited_brain_panel(&mut self) -> bool {
-        let Some(alive) = self
+        let Some(observation) = self
             .brain
             .main_controller()
-            .and_then(|controller| controller.is_alive().ok())
+            .map(crate::agent::AgentController::exit_observation)
         else {
             return false;
         };
         let Some(outcome) = self
             .brain
-            .main_exit_decision(alive, self.services.monotonic_now())
+            .main_exit_decision(observation, self.services.monotonic_now())
         else {
             return false;
         };
@@ -88,6 +89,7 @@ impl App {
 
     /// End every live agent child before the owning shell drops its transports.
     pub(crate) fn shutdown_agent_controllers(&mut self) -> Vec<crate::agent::AgentError> {
+        self.cancel_pending_launches();
         self.brain.shutdown_controllers()
     }
 

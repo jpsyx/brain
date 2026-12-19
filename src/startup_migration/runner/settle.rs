@@ -20,15 +20,19 @@ use super::{home_dir, read_state, run_explicit};
 /// servers (including an active habits server) are still running.
 pub fn settle_pending_if_needed(guard: invocation::Guard) -> Result<invocation::Guard> {
     let home = home_dir()?;
-    settle_pending_at(&home, guard, |from_version| {
-        run_explicit(from_version, env!("CARGO_PKG_VERSION"))
-    })
+    settle_pending_at(
+        &home,
+        guard,
+        |from_version| run_explicit(from_version, env!("CARGO_PKG_VERSION")),
+        true,
+    )
 }
 
 fn settle_pending_at(
     home: &Path,
     guard: invocation::Guard,
     apply_migrations: impl FnOnce(&str) -> Result<()>,
+    verify_running_exe: bool,
 ) -> Result<invocation::Guard> {
     let state_path = machine_config_dir_for(home).join("migrations/version");
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
@@ -40,18 +44,22 @@ fn settle_pending_at(
     drop(guard);
     let exclusive =
         invocation::Guard::exclusive_startup_at(home, invocation::DEFAULT_EXCLUSIVE_WAIT)?;
+    if verify_running_exe {
+        invocation::verify_executable(&std::env::current_exe()?, env!("CARGO_PKG_VERSION"))?;
+    }
 
     // Re-read authoritative state inside the exclusive lock to avoid lock-upgrade races.
     let current_str = env!("CARGO_PKG_VERSION");
+    let existing_pending = pending::read_pending_migration(home)?;
     let (from_version_str, from_epoch, required_epoch, to_version_str, from_pending_marker) =
-        if let Some(pending_record) = pending::read_pending_migration(home)? {
+        if let Some(pending_record) = existing_pending.as_ref() {
             let required_settler_epoch = pending_record
                 .minimum_settler_epoch
                 .unwrap_or(0)
                 .max(pending_record.required_epoch);
             if compat::RUNTIME_COMPAT_EPOCH < required_settler_epoch {
                 return Err(anyhow::Error::new(pending::PendingMigrationBlockedError {
-                    to_version: pending_record.to_version,
+                    to_version: pending_record.to_version.clone(),
                     blocking_labels: vec![format!(
                         "current Brain runtime epoch {} is older than required settler epoch {}",
                         compat::RUNTIME_COMPAT_EPOCH,
@@ -59,11 +67,23 @@ fn settle_pending_at(
                     )],
                 }));
             }
+            // B9: Also factor in breaking epochs crossed from `pending.from_version` to `current`
+            // (and any stale <5 registry), so a stale epoch-2 pending.json never bypasses epoch-3 checks.
+            let from_ver = Version::parse(&pending_record.from_version)
+                .unwrap_or(PRE_MIGRATION_VERSION);
+            let effective_required = pending_record
+                .required_epoch
+                .max(required_compat_epoch(from_ver, current))
+                .max(if active_registry_schema_below_current(home) {
+                    compat::RUNTIME_COMPAT_EPOCH
+                } else {
+                    0
+                });
             (
-                pending_record.from_version,
+                pending_record.from_version.clone(),
                 pending_record.from_epoch,
-                pending_record.required_epoch,
-                pending_record.to_version,
+                effective_required,
+                current_str.to_owned(),
                 true,
             )
         } else if let Some(transition) =
@@ -78,7 +98,14 @@ fn settle_pending_at(
             )
         } else {
             drop(exclusive);
-            return invocation::Guard::acquire_shared_at(home);
+            let shared = invocation::Guard::acquire_shared_at(home)?;
+            if verify_running_exe {
+                invocation::verify_executable(
+                    &std::env::current_exe()?,
+                    env!("CARGO_PKG_VERSION"),
+                )?;
+            }
+            return Ok(shared);
         };
 
     wait_for_exiting_old_server(home, required_epoch, Duration::from_secs(3))?;
@@ -87,9 +114,15 @@ fn settle_pending_at(
         .map(|instance| instance.label())
         .collect();
     if !blocking.is_empty() {
-        if !from_pending_marker {
+        // Write or upgrade-chain pending.json whenever absent or when required_epoch/target grew.
+        let needs_record_update = existing_pending.as_ref().is_none_or(|prev| {
+            prev.required_epoch < required_epoch
+                || (required_epoch >= 3 && prev.minimum_settler_epoch.is_none())
+                || prev.to_version != to_version_str
+        });
+        if needs_record_update {
             let record = pending::build_pending_record(
-                None,
+                existing_pending.as_ref(),
                 &from_version_str,
                 &to_version_str,
                 from_epoch,
@@ -116,7 +149,11 @@ fn settle_pending_at(
         apply_migrations(&from_version_str)?;
         pending::remove_pending_migration(home)?;
         drop(exclusive);
-        return invocation::Guard::acquire_shared_at(home);
+        let shared = invocation::Guard::acquire_shared_at(home)?;
+        if verify_running_exe {
+            invocation::verify_executable(&std::env::current_exe()?, env!("CARGO_PKG_VERSION"))?;
+        }
+        return Ok(shared);
     }
     // Ordinary breaking transition with no pending.json: keep exclusive
     // `startup.lock` held so `main.rs` runs repair/setup/recovery/`run_current`
@@ -306,10 +343,15 @@ mod tests {
         .unwrap();
         let shared = invocation::Guard::shared_for_test(home).unwrap();
         let mut applied = false;
-        let error = settle_pending_at(home, shared, |_| {
-            applied = true;
-            Ok(())
-        })
+        let error = settle_pending_at(
+            home,
+            shared,
+            |_| {
+                applied = true;
+                Ok(())
+            },
+            false,
+        )
         .err()
         .expect("should block while incompatible TUI is alive");
         assert!(!applied);
@@ -336,10 +378,15 @@ mod tests {
         .unwrap();
         let shared = invocation::Guard::shared_for_test(home).unwrap();
         let mut applied_from = None;
-        let _settled_guard = settle_pending_at(home, shared, |from| {
-            applied_from = Some(from.to_owned());
-            Ok(())
-        })
+        let _settled_guard = settle_pending_at(
+            home,
+            shared,
+            |from| {
+                applied_from = Some(from.to_owned());
+                Ok(())
+            },
+            false,
+        )
         .unwrap();
         assert_eq!(applied_from.as_deref(), Some("0.114.0"));
         assert_eq!(read_pending_migration(home).unwrap(), None);
@@ -367,10 +414,15 @@ mod tests {
         .unwrap();
         let shared = invocation::Guard::shared_for_test(home).unwrap();
         let mut applied = false;
-        let error = settle_pending_at(home, shared, |_| {
-            applied = true;
-            Ok(())
-        })
+        let error = settle_pending_at(
+            home,
+            shared,
+            |_| {
+                applied = true;
+                Ok(())
+            },
+            false,
+        )
         .err()
         .expect("ordinary breaking upgrade must defer while epoch-2 TUI is live");
         assert!(!applied);

@@ -117,8 +117,30 @@ pub(super) fn release_native_session(
     session: &AgentSession,
     scope: &SessionScope,
     workspace_id: &str,
+    expected_pid: Option<i32>,
     now: i64,
 ) -> Result<usize> {
+    if let Some(pid) = expected_pid {
+        if pid <= 0 {
+            return Ok(0);
+        }
+        return Ok(transaction.execute(
+            "UPDATE brain_sessions SET locked_pid = NULL, last_active_at = ?7
+             WHERE agent_kind = ?1 AND agent_session_id = ?2
+               AND brain_instance_id = ?3 AND workspace_id = ?4
+               AND actor_id = ?5 AND channel = ?6 AND locked_pid = ?8",
+            rusqlite::params![
+                scope.agent_kind().as_str(),
+                session.as_str(),
+                id.as_str(),
+                workspace_id,
+                scope.actor().user_id().as_str(),
+                scope.actor().channel().as_str(),
+                now,
+                pid,
+            ],
+        )?);
+    }
     Ok(transaction.execute(
         "UPDATE brain_sessions SET locked_pid = NULL, last_active_at = ?7
          WHERE agent_kind = ?1 AND agent_session_id = ?2

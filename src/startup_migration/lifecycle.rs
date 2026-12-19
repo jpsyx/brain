@@ -250,6 +250,22 @@ fn ready_workspace_roots_from(
             return Vec::new();
         }
         Err(error) => {
+            // Only fall back to the legacy root when env.json is a pre-v2 flat
+            // legacy file (neither `schema_version` nor `workspaces`); fail closed
+            // without touching `$HOME/brain` on malformed or invalid registries.
+            let is_legacy_flat = std::fs::read(store.path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|doc| doc.as_object().cloned())
+                .is_some_and(|obj| {
+                    !obj.contains_key("schema_version") && !obj.contains_key("workspaces")
+                });
+            if !is_legacy_flat {
+                crate::logging::log(format!(
+                    "startup migration: skipping lifecycle hook reconciliation for invalid registry: {error}"
+                ));
+                return Vec::new();
+            }
             crate::logging::log(format!(
                 "startup migration: reading the registry for lifecycle hooks failed: {error}; falling back to the legacy root"
             ));

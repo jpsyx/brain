@@ -48,7 +48,7 @@ hook.main()
     first_cmd.env("BRAIN_TEST_HOOK", hook_script());
     first_cmd.env("BRAIN_TEST_READY", &ready);
     first_cmd.env("BRAIN_TEST_GO", &go);
-    let first = spawn_hook_command(first_cmd, &start_input("target"));
+    let (first, _first_guard) = spawn_hook_command(first_cmd, &start_input("target"));
 
     let ready_deadline = Instant::now() + Duration::from_secs(5);
     while !ready.exists() && Instant::now() < ready_deadline {
@@ -61,7 +61,7 @@ hook.main()
 
     let mut second_cmd = attributed_hook_command(&db, "claude", "pablo", "inst-2", 20);
     second_cmd.arg(hook_script());
-    let second = spawn_hook_command(second_cmd, &start_input("target"));
+    let (second, _second_guard) = spawn_hook_command(second_cmd, &start_input("target"));
 
     let claim_deadline = Instant::now() + Duration::from_secs(1);
     let mut second_claimed_before_release = false;
@@ -101,7 +101,7 @@ hook.main()
 #[test]
 fn codex_thread_rotation_frees_only_its_prior_session() {
     let (_temporary, db) = fresh_db();
-    register_session(&db, "codex", "partner", "codex-old", "codex-instance", 42);
+    register_session(&db, "codex", "partner", "codex-old", "codex-instance", 4242);
 
     let output = run_scoped_hook(
         &db,
@@ -142,7 +142,7 @@ fn failed_rotation_rolls_back_and_can_be_retried() {
         )
         .expect("install failure trigger");
 
-    let failed = run_hook(&db, Some(("inst-1", 10)), &start_input("target"));
+    let failed = run_hook(&db, Some(("inst-1", 4242)), &start_input("target"));
 
     assert!(
         failed.status.success(),
@@ -163,7 +163,7 @@ fn failed_rotation_rolls_back_and_can_be_retried() {
     connection
         .execute("DROP TRIGGER abort_source_release", [])
         .expect("remove failure trigger");
-    let retried = run_hook(&db, Some(("inst-1", 10)), &start_input("target"));
+    let retried = run_hook(&db, Some(("inst-1", 4242)), &start_input("target"));
 
     assert!(retried.status.success(), "retry failed: {retried:?}");
     assert_eq!(read_session(&db, "source").unwrap().1, None);
@@ -173,6 +173,6 @@ fn failed_rotation_rolls_back_and_can_be_retried() {
     );
     assert_eq!(
         read_session(&db, "target").map(|row| (row.0, row.1)),
-        Some(("inst-1".to_owned(), Some(10)))
+        Some(("inst-1".to_owned(), Some(4242)))
     );
 }

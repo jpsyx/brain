@@ -621,7 +621,7 @@ published address (`confirm_destination`), which closes the remaining gap for
 workspaces that share one provider account — and therefore one signing
 credential — and for a registry that changed under a live route.
 
-### Machine registry schema v4 (`workspace/registry/`)
+### Machine registry schema v5 (`workspace/registry/`)
 
 The sole machine-global workspace registry is
 `$XDG_CONFIG_HOME/brain/env.json`, or `~/.config/brain/env.json` when XDG config
@@ -660,15 +660,21 @@ each email request. Invalid configured types or domain patterns are configuratio
 failures, not permission to accept all domains. Webhook rejection envelopes carry
 `ok: false`, `queued: false`, a stable `error_code`, and a readable `error`.
 
-**Schema 1 → 2 → 3 → 4.** v2 introduced the record map; v3 added the
+**Schema 1 → 2 → 3 → 4 ↔ 5.** v2 introduced the record map; v3 added the
 machine-global `env` and hoisted `markdown_to_pdf_path` into it; v4 hoists
 `brain_receiver_public_url` the same way, once one machine-wide webhook URL
-replaced the per-workspace ingress path. An older file fails the exact-version
-check, which is what routes it into
-`workspace::registry::upgrade` on the next ordinary command: a pure JSON rewrite
-that moves every `MACHINE_GLOBAL_VARS` key out of the records (first canonical
-workspace name wins, blanks skipped) and stamps the new version, wrapped by the
-transaction, an exact-bytes backup, and a strict re-validation before saving.
+replaced the per-workspace ingress path; v5 is a minimal reversible
+compatibility fence introduced with M2 (`0.122.0`, `RUNTIME_COMPAT_EPOCH = 3`)
+so older M1 binaries cannot silently rewrite or overwrite an upgraded registry
+or M2 grant-enforcing hooks, and `brain` downgrading below `0.122.0` cleanly
+reverses `5 -> 4` alongside restoring frozen M1 assets under
+`src/startup_migration/assets/m2/`. An older file fails the exact-version
+check, which routes it into `workspace::registry::upgrade` during exclusive
+startup migration (`session_grant::preflight_and_publish_v5_barrier` /
+`session_grant::up`): a pure JSON rewrite that moves every `MACHINE_GLOBAL_VARS`
+key out of the records (first canonical workspace name wins, blanks skipped)
+and stamps the new version, wrapped by the active-store transaction, an
+exact-bytes backup, and strict re-validation before saving.
 `RegistryStore::load_readable` applies the same pure upgrade **in memory** for
 read-only probes, which must not write.
 

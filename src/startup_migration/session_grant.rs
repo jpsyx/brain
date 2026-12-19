@@ -28,6 +28,21 @@ use crate::workspace::{MachineRegistry, RegistryError, RegistryStore};
 
 use super::prompt_free::transition;
 
+/// Validate the active registry and ALL targeted roots, then publish schema v5
+/// as a durable old-refused transition barrier BEFORE any earlier migration or
+/// reconciliation step writes a single M2 hook.
+pub(super) fn preflight_and_publish_v5_barrier(home: &Path) -> Result<()> {
+    let store = super::active_registry_store(home);
+    let Some(roots) = validate_registry_and_roots(&store, home, true)? else {
+        return Ok(());
+    };
+    for root in &roots {
+        verify_safe_workspace_root(root, home)?;
+        transition::verify_workspace(root)?;
+    }
+    upgrade_registry_in_transaction(&store)
+}
+
 /// Upgrade all ready registered workspaces under `home` to the M2 grant-aware
 /// bridges and publish registry schema v5 before mutating the first hook.
 pub(super) fn up(home: &Path) -> Result<()> {
@@ -182,11 +197,50 @@ fn upgrade_registry_in_transaction(store: &RegistryStore) -> Result<()> {
             // Confirm upgraded JSON is a valid v5 MachineRegistry before persisting.
             let _checked: MachineRegistry = serde_json::from_value(upgraded.clone())
                 .context("upgraded v5 registry failed schema validation")?;
+            backup_registry_bytes(path, &bytes)
+                .with_context(|| format!("back up registry {}", path.display()))?;
             RegistryStore::save_raw_value_atomic(path, &upgraded)
                 .with_context(|| format!("persist upgraded registry {}", path.display()))?;
         }
         Ok(())
     })
+}
+
+fn backup_registry_bytes(env_path: &Path, body: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let base = format!(
+        "{}.legacy-backup",
+        env_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("env.json")
+    );
+    for suffix in 0_u64.. {
+        let name = if suffix == 0 {
+            base.clone()
+        } else {
+            format!("{base}.{suffix}")
+        };
+        let backup_path = env_path.with_file_name(name);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&backup_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
+            let _ = fs::remove_file(&backup_path);
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+    unreachable!("u64 backup suffixes cannot be exhausted")
 }
 
 fn downgrade_registry_in_transaction(store: &RegistryStore) -> Result<()> {

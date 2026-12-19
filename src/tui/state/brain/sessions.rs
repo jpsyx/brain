@@ -69,7 +69,7 @@ pub(crate) struct ManualSessionObservation {
     pub(crate) id: SessionTabId,
     pub(crate) manual_session_id: ManualSessionId,
     pub(crate) resumed_session_id: Option<String>,
-    pub(crate) alive: Option<bool>,
+    pub(crate) exit_observation: crate::agent::ChildExitObservation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,11 +91,13 @@ struct SessionTab {
 }
 
 pub(crate) struct RemovedSkillSession {
+    pub(crate) key: crate::skill_session::SkillSessionKey,
     pub(crate) token: String,
 }
 
 pub(crate) struct SkillSessionObservation {
     pub(crate) id: SessionTabId,
+    pub(crate) key: crate::skill_session::SkillSessionKey,
     pub(crate) title: String,
     pub(crate) token: String,
     pub(crate) exited: bool,

@@ -162,7 +162,7 @@ impl App {
         let controller =
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
         let budget = crate::agent::Budget::default_now();
-        let pending_target = crate::tui::state::PendingLaunchTarget::Skill(token.clone());
+        let pending_target = crate::tui::state::PendingLaunchTarget::Skill(spec.key);
         let token_for_err = token.clone();
         let spec_owned = spec.clone();
         if let Err(error) = self
@@ -238,12 +238,14 @@ impl App {
                 ));
             }
             Err(error) => {
-                if controller.has_pending_cleanup() || controller.shutdown().is_err() {
+                let shutdown_failed = controller.shutdown().is_err();
+                if shutdown_failed || controller.has_pending_cleanup() {
                     // D48 M2-F4: retain unstopped skill controller + owner.lock
-                    // bundle until a later shutdown confirms child exit.
+                    // bundle keyed by SkillSessionKey so duplicate launches for
+                    // the same skill are blocked until shutdown confirms exit.
                     self.brain.retain_failed_controller(
                         crate::tui::state::RetainedFailedController {
-                            target: crate::tui::state::PendingLaunchTarget::Skill(token.clone()),
+                            target: crate::tui::state::PendingLaunchTarget::Skill(spec.key),
                             controller,
                             manual_cleanup: None,
                         },

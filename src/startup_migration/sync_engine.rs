@@ -284,9 +284,33 @@ fn write_preserving_schema(
     registry: &MachineRegistry,
     on_disk_schema: u32,
 ) -> Result<()> {
-    let mut doc = serde_json::to_value(registry)?;
+    // Preserve raw on-disk structure (including non-hoisted v2/v3 layout) and
+    // update only `workspaces.<name>.env.sync` so we never write a hoisted v5
+    // top-level `env` map under an older schema tag.
+    let raw_bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let mut doc: Value = serde_json::from_slice(&raw_bytes)
+        .with_context(|| format!("parse {}", path.display()))?;
     if let Some(object) = doc.as_object_mut() {
         object.insert("schema_version".to_owned(), Value::from(on_disk_schema));
+        if let Some(ws_map) = object.get_mut("workspaces").and_then(Value::as_object_mut) {
+            for (name, record) in &registry.workspaces {
+                if let Some(entry) = ws_map.get_mut(name.as_str()).and_then(Value::as_object_mut) {
+                    let env_obj = entry
+                        .entry("env".to_owned())
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Some(env_map) = env_obj.as_object_mut() {
+                        match record.env.get("sync") {
+                            Some(sync_val) => {
+                                env_map.insert("sync".to_owned(), sync_val.clone());
+                            }
+                            None => {
+                                env_map.remove("sync");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     RegistryStore::save_raw_value_atomic(path, &doc)
         .with_context(|| format!("persist registry {}", path.display()))

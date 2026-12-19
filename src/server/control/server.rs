@@ -195,10 +195,12 @@ impl ControlServer {
             }
             ControlRequest::Snapshot => {
                 let live_leases = self.leases.live_tui_count_at(now);
+                let background_leases = self.leases.live_background_count_at(now);
                 ControlOutcome::Snapshot(ServerSnapshot {
                     protocol_version: super::CONTROL_PROTOCOL_VERSION,
                     generation: self.generation,
                     live_leases,
+                    background_leases,
                 })
             }
         };

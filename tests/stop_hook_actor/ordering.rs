@@ -75,7 +75,7 @@ hook.main()
             "33333333-3333-4333-8333-333333333333",
         )
         .env("BRAIN_RECEIVER_OBSERVATION_PATH", &observation);
-    let child = spawn_hook(
+    let (child, _grant_guard) = spawn_hook(
         command,
         &serde_json::json!({
             "session_id": "receiver-stop-session",

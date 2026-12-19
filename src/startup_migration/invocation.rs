@@ -103,13 +103,14 @@ impl Guard {
     }
 
     /// Release an exclusive startup lock held across an ordinary breaking
-    /// migration and re-acquire shared `startup.lock` for normal dispatch.
+    /// migration and re-acquire shared `startup.lock` for normal dispatch,
+    /// re-verifying the running executable after reacquisition.
     pub fn downgrade_to_shared(self) -> Result<Self> {
         if !self.exclusive {
             return Ok(self);
         }
         drop(self);
-        Self::acquire_shared_at(&super::home_dir()?)
+        Self::ordinary()
     }
 
     pub(super) fn acquire_shared_at(home: &Path) -> Result<Self> {

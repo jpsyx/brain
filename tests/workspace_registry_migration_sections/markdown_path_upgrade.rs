@@ -231,7 +231,7 @@ fn downgrade_to_v2(config_dir: &Path) {
 }
 
 #[test]
-fn a_read_only_status_reads_an_old_schema_without_upgrading_it() {
+fn workspace_list_upgrades_an_old_schema_during_startup_migration() {
     let (home, config_home, config_dir) = fixture_dirs();
     let brain_root = home.path().join("brain");
     fs::create_dir_all(&brain_root).expect("brain root");
@@ -282,6 +282,7 @@ fn a_read_only_status_reads_an_old_schema_without_upgrading_it() {
         after["env"]["markdown_to_pdf_path"],
         serde_json::json!("/opt/markdown-to-pdf")
     );
-    // The earlier ready-making run left one backup; reconciliation adds none.
-    assert_eq!(backup_files(&config_dir).len(), 1);
+    // Both the initial migration and the re-upgrade after manual downgrade to v2
+    // preserve exact pre-upgrade bytes as .legacy-backup files.
+    assert_eq!(backup_files(&config_dir).len(), 2);
 }

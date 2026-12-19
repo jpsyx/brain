@@ -2,8 +2,8 @@
 //! layout (`HookLayout::Legacy` + `.opencode/plugins/brain.js`) and the target
 //! prompt-free layout (`HookLayout::Private` + `.brain/hooks/opencode_brain_plugin.js`).
 
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
@@ -82,17 +82,23 @@ pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> 
         OPENCODE_M2_PREDECESSOR,
         OPENCODE_CURRENT,
     )?;
-    for rel_json in [".claude/settings.json", ".codex/hooks.json"] {
+    for (rel_json, style) in [
+        (".claude/settings.json", HookCommandStyle::ClaudeProjectDir),
+        (".codex/hooks.json", HookCommandStyle::PortableBrainRoot),
+    ] {
         let path = root.join(rel_json);
         reject_symlink(&path)?;
         if path.exists() {
-            let bytes = fs::read(&path)
-                .with_context(|| format!("read managed hook settings {}", path.display()))?;
-            let parsed: Value = serde_json::from_slice(&bytes)
+            let bytes = read_regular_confined_file(&path)?;
+            let mut parsed: Value = serde_json::from_slice(&bytes)
                 .with_context(|| format!("parse managed hook settings {}", path.display()))?;
             if !parsed.is_object() {
                 bail!("managed hook settings must be a JSON object: {}", path.display());
             }
+            // Dry-run the hook JSON update so malformed `hooks` structures fail
+            // BEFORE any registry barrier or file mutation occurs.
+            replace_managed_event_commands(&mut parsed, style, HookLayout::Private)
+                .with_context(|| format!("validate managed hook settings {}", path.display()))?;
         }
     }
     Ok(())
@@ -220,6 +226,30 @@ fn reject_symlink(path: &Path) -> Result<()> {
     }
 }
 
+fn read_regular_confined_file(path: &Path) -> Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK | nix::libc::O_CLOEXEC)
+        .open(path)
+        .with_context(|| format!("open managed file {}", path.display()))?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        bail!("refusing non-regular managed file {}", path.display());
+    }
+    if meta.nlink() != 1 {
+        bail!("refusing hardlinked managed file {}", path.display());
+    }
+    if let Some(parent) = path.parent()
+        && let Ok(parent_meta) = fs::metadata(parent)
+        && meta.uid() != parent_meta.uid()
+    {
+        bail!("refusing managed file not owned by workspace owner {}", path.display());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn verify_recognized_file(
     path: &Path,
     m1_baseline: &[u8],
@@ -227,14 +257,19 @@ fn verify_recognized_file(
     current: &[u8],
 ) -> Result<()> {
     reject_symlink(path)?;
-    match fs::read(path) {
-        Ok(bytes) if bytes == m1_baseline || bytes == m2_predecessor || bytes == current => Ok(()),
-        Ok(_) => bail!(
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+        Ok(_) => {}
+    }
+    let bytes = read_regular_confined_file(path)?;
+    if bytes == m1_baseline || bytes == m2_predecessor || bytes == current {
+        Ok(())
+    } else {
+        bail!(
             "refusing to overwrite modified managed file {}; back it up or run `brain tasks doctor -w <workspace>` for repair guidance",
             path.display()
-        ),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
+        )
     }
 }
 
@@ -334,6 +369,9 @@ fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err.into());
+    }
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }

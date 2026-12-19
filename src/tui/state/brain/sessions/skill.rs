@@ -36,6 +36,7 @@ impl SessionTabs {
             .filter_map(|tab| match &tab.metadata {
                 SessionTabKind::Skill(session) => Some(SkillSessionObservation {
                     id: tab.id,
+                    key: session.key,
                     title: tab.title.clone(),
                     token: session.token.clone(),
                     exited: tab.controller.is_alive().is_ok_and(|alive| !alive),
@@ -112,6 +113,7 @@ impl SessionTabs {
             unreachable!("the located tab was a skill session")
         };
         Some(RemovedSkillSession {
+            key: session.key,
             token: session.token,
         })
     }

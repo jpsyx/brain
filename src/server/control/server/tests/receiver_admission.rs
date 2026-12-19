@@ -101,6 +101,7 @@ fn process_snapshot_does_not_reap_or_latch_an_expired_final_lease() {
             protocol_version: crate::server::control::CONTROL_PROTOCOL_VERSION,
             generation,
             live_leases: 0,
+            background_leases: 0,
         })
     );
     assert_eq!(format!("{:#?}", server.leases), before);

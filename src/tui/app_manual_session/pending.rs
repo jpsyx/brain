@@ -108,21 +108,28 @@ impl App {
                 self.brain.retain_failed_controller(item);
                 continue;
             }
-            if let Some(cleanup) = item.manual_cleanup {
-                let result = if !cleanup.saved && cleanup.is_additional {
-                    self.services.rollback_fresh_manual_session(
+            if let Some(ref cleanup) = item.manual_cleanup {
+                let result = if cleanup.saved {
+                    self.services
+                        .release_manual_session(&cleanup.record.id, &cleanup.scope)
+                } else if cleanup.record.role == crate::manual_session::ManualSessionRole::Main {
+                    self.services.rollback_fresh_main_session(
                         &cleanup.record,
                         cleanup.pid,
                         &cleanup.scope,
                     )
                 } else {
-                    self.services
-                        .release_manual_session(&cleanup.record.id, &cleanup.scope)
+                    self.services.rollback_fresh_manual_session(
+                        &cleanup.record,
+                        cleanup.pid,
+                        &cleanup.scope,
+                    )
                 };
                 if let Err(error) = result {
                     crate::logging::log(format!(
-                        "deferred manual session cleanup failed after shutdown: {error:#}"
+                        "deferred manual session cleanup failed after shutdown (retaining for retry): {error:#}"
                     ));
+                    self.brain.retain_failed_controller(item);
                 }
             }
         }

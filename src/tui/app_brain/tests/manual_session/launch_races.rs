@@ -282,17 +282,23 @@ fn d48_m2_f4_app_manual_and_skill_retain_unstopped_controller_lock_and_mapping_u
         !bundle_dir.exists(),
         "bundle directory must be removed after confirmed shutdown"
     );
-    let locked_after: Option<i64> = conn
-        .query_row("SELECT locked_pid FROM brain_sessions LIMIT 1", [], |r| {
-            r.get(0)
-        })
-        .expect("locked_pid after cleanup");
-    assert!(
-        locked_after.is_none(),
-        "DB lock must be released once shutdown succeeds, got: {locked_after:?}"
+    let remaining_sessions: i64 = conn
+        .query_row("SELECT COUNT(*) FROM brain_sessions", [], |r| r.get(0))
+        .expect("count brain_sessions after fresh main rollback");
+    assert_eq!(
+        remaining_sessions, 0,
+        "first fresh Main post-spawn failure must roll back its never-started brain_sessions row once shutdown succeeds"
+    );
+    let remaining_manual: i64 = conn
+        .query_row("SELECT COUNT(*) FROM manual_sessions", [], |r| r.get(0))
+        .expect("count manual_sessions after fresh main rollback");
+    assert_eq!(
+        remaining_manual, 0,
+        "first fresh Main post-spawn failure must roll back its never-started manual_sessions row once shutdown succeeds"
     );
 
-    // 4. Skill session post-spawn failed shutdown also retains controller + owner.lock until shutdown succeeds.
+    // 4. Skill session post-spawn failed shutdown also retains controller + owner.lock
+    //    keyed by SkillSessionKey so duplicate skill launches are blocked until shutdown succeeds.
     let skill_fail = Arc::new(AtomicBool::new(true));
     app.brain
         .replace_session_done_url("http://127.0.0.1:4773/session/done".to_owned());
@@ -306,6 +312,13 @@ fn d48_m2_f4_app_manual_and_skill_retain_unstopped_controller_lock_and_mapping_u
     assert!(
         app.brain.has_retained_cleanups(),
         "Skill post-spawn failed shutdown must retain unstopped controller"
+    );
+    app.open_triage_tab();
+    assert!(
+        app.brain
+            .skill_session_id(crate::skill_session::SkillSessionKey::DailyTriage)
+            .is_none(),
+        "duplicate skill launch for the same SkillSessionKey must be blocked while cleanup is pending"
     );
     let skill_bundle = std::fs::read_dir(&launches_dir)
         .unwrap()

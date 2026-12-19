@@ -29,7 +29,7 @@ pub(super) fn down(home: &Path) -> Result<()> {
 }
 
 pub(super) fn workspace_states(home: &Path) -> Vec<WorkspaceState> {
-    let store = crate::workspace::RegistryStore::real();
+    let store = super::active_registry_store(home);
     if !store.path().exists() {
         return Vec::new();
     }

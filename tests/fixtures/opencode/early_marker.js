@@ -23,6 +23,14 @@ module.exports = async function earlyMarkerScenario(BrainPlugin, helpers) {
     path.join(path.dirname(pluginPath), "receiver_observation_bridge.py"),
     path.join(root, ".brain", "hooks", "receiver_observation_bridge.py"),
   );
+  if (process.env.BRAIN_LIFECYCLE_DIR) {
+    for (const name of ["agent_session_start_hook.py", "agent_session_stop_hook.py"]) {
+      fs.copyFileSync(
+        path.join(root, ".brain", "hooks", name),
+        path.join(process.env.BRAIN_LIFECYCLE_DIR, name),
+      );
+    }
+  }
   Object.assign(process.env, {
     BRAIN_RECEIVER_JOB_TOKEN: token,
     BRAIN_RECEIVER_OBSERVATION_PATH: observationPath,

@@ -104,7 +104,10 @@ fn manual_skill_and_receiver_tabs_share_order_but_keep_distinct_close_authority(
         observations[0].resumed_session_id.as_deref(),
         Some("native")
     );
-    assert_eq!(observations[0].alive, Some(true));
+    assert_eq!(
+        observations[0].exit_observation,
+        crate::agent::ChildExitObservation::Running
+    );
     let removed = brain.remove_manual_session(manual).unwrap();
     assert_eq!(removed.id.as_str(), "manual-id");
     assert_eq!(brain.session_tab_ids(), [skill, receiver]);

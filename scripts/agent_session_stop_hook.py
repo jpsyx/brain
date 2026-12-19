@@ -200,6 +200,7 @@ def publish_completed_observation(session_id: str, turn_id: object) -> bool:
                 "python3",
                 pathlib.Path(__file__).with_name("receiver_observation_bridge.py"),
                 "--require-write",
+                "--parent-holds-db-lock",
             ],
             input=json.dumps(payload),
             text=True,
@@ -222,13 +223,32 @@ def _verify_owner_lock(lifecycle_dir: str, expected_lock_id: object) -> bool:
     if not isinstance(expected_lock_id, str) or not expected_lock_id:
         return False
     owner_lock_path = os.path.join(os.path.dirname(lifecycle_dir), "owner.lock")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        st = os.lstat(owner_lock_path)
+        fd = os.open(owner_lock_path, flags)
     except OSError:
         return False
-    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
-        return False
-    return f"{st.st_dev}:{st.st_ino}" == expected_lock_id
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        if f"{st.st_dev}:{st.st_ino}" != expected_lock_id:
+            return False
+        import fcntl
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        else:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            return False
+    finally:
+        os.close(fd)
 
 
 def _grant_is_current(
@@ -239,8 +259,6 @@ def _grant_is_current(
     """Verify the private 0600 per-launch grant inside BRAIN_LIFECYCLE_DIR."""
     lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
     nonce = os.environ.get("BRAIN_LAUNCH_NONCE")
-    if not lifecycle_dir and not nonce:
-        return True
     if not lifecycle_dir or not nonce or not os.path.isabs(lifecycle_dir):
         return False
     try:
@@ -279,6 +297,11 @@ def _grant_is_current(
         return False
     role = grant.get("role")
     if role not in ("manual", "receiver"):
+        return False
+    channel = launch.get("BRAIN_CHANNEL")
+    if role == "manual" and channel != "interactive":
+        return False
+    if role == "receiver" and channel == "interactive":
         return False
     if not _verify_owner_lock(lifecycle_dir, grant.get("owner_lock_id")):
         return False

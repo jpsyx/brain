@@ -364,7 +364,6 @@ impl App {
                         )
                     }
                 };
-                let is_additional = matches!(target, ManualLaunchTarget::Additional { .. });
                 self.brain.retain_failed_controller(
                     crate::tui::state::RetainedFailedController {
                         target: pending_target,
@@ -374,17 +373,19 @@ impl App {
                             pid,
                             scope,
                             saved,
-                            is_additional,
                         }),
                     },
                 );
                 return Err(error.into());
             }
-            let cleanup = if !saved && matches!(target, ManualLaunchTarget::Additional { .. }) {
+            let cleanup = if saved {
+                self.services.release_manual_session(&record.id, &scope)
+            } else if matches!(target, ManualLaunchTarget::Main) {
+                self.services
+                    .rollback_fresh_main_session(&record, pid, &scope)
+            } else {
                 self.services
                     .rollback_fresh_manual_session(&record, pid, &scope)
-            } else {
-                self.services.release_manual_session(&record.id, &scope)
             };
             if let Err(cleanup) = cleanup {
                 crate::logging::log(format!("manual session launch cleanup failed: {cleanup:#}"));

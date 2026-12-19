@@ -22,7 +22,7 @@ pub(super) const fn down(_home: &Path) -> Result<()> {
 }
 
 fn legacy_socket_paths(home: &Path) -> Vec<PathBuf> {
-    let store = crate::workspace::RegistryStore::real();
+    let store = super::active_registry_store(home);
     let Ok(registry) = crate::workspace::RegistryStore::load_readable(store.path()) else {
         return Vec::new();
     };

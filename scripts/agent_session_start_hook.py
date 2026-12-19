@@ -87,34 +87,52 @@ def _verify_owner_lock(lifecycle_dir: str, expected_lock_id: object) -> bool:
     if not isinstance(expected_lock_id, str) or not expected_lock_id:
         return False
     owner_lock_path = os.path.join(os.path.dirname(lifecycle_dir), "owner.lock")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        st = os.lstat(owner_lock_path)
+        fd = os.open(owner_lock_path, flags)
     except OSError:
         return False
-    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
-        return False
-    return f"{st.st_dev}:{st.st_ino}" == expected_lock_id
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        if f"{st.st_dev}:{st.st_ino}" != expected_lock_id:
+            return False
+        # Verify the owning Brain process still holds the exclusive kernel lock.
+        import fcntl
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        else:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            return False
+    finally:
+        os.close(fd)
 
 
-def _grant_is_current(
+def _load_verified_grant(
     launch: dict[str, str | None],
     instance: str | None,
     pid: int | None,
     expect_skill: bool = False,
-) -> bool:
+) -> tuple[bool, dict | None]:
     """Verify the private 0600 per-launch grant inside BRAIN_LIFECYCLE_DIR."""
     lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
     nonce = os.environ.get("BRAIN_LAUNCH_NONCE")
-    if not lifecycle_dir and not nonce:
-        return True
     if not lifecycle_dir or not nonce or not os.path.isabs(lifecycle_dir):
-        return False
+        return False, None
     try:
         dir_st = os.lstat(lifecycle_dir)
         if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode):
-            return False
+            return False, None
         if dir_st.st_uid != os.getuid():
-            return False
+            return False, None
         grant_path = os.path.join(lifecycle_dir, "grant.json")
         flags = (
             os.O_RDONLY
@@ -125,43 +143,50 @@ def _grant_is_current(
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-                return False
+                return False, None
             if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
-                return False
+                return False, None
             if st.st_uid != os.getuid():
-                return False
+                return False, None
             raw = os.read(fd, 16384)
         finally:
             os.close(fd)
         grant = json.loads(raw.decode("utf-8"))
     except Exception:
-        return False
+        return False, None
     if not isinstance(grant, dict) or grant.get("schema_version") != 1:
-        return False
+        return False, None
     if grant.get("launch_nonce") != nonce:
-        return False
+        return False, None
     generation = grant.get("generation")
     if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
-        return False
+        return False, None
     role = grant.get("role")
     if role not in ("manual", "skill", "receiver"):
-        return False
+        return False, None
+    channel = launch.get("BRAIN_CHANNEL")
+    if role in ("manual", "skill") and channel != "interactive":
+        return False, None
+    if role == "receiver" and channel == "interactive":
+        return False, None
     if not _verify_owner_lock(lifecycle_dir, grant.get("owner_lock_id")):
-        return False
+        return False, None
     if grant.get("workspace_id") != launch.get("BRAIN_WORKSPACE_ID"):
-        return False
+        return False, None
     if grant.get("actor_id") != launch.get("BRAIN_ACTOR_ID"):
-        return False
-    if grant.get("channel") != launch.get("BRAIN_CHANNEL"):
-        return False
+        return False, None
+    if grant.get("channel") != channel:
+        return False, None
     if grant.get("frontend") != launch.get("BRAIN_AGENT_KIND"):
-        return False
+        return False, None
     if expect_skill:
-        return role == "skill" and grant.get("instance_id") is None
+        if role == "skill" and grant.get("instance_id") is None:
+            return True, grant
+        return False, None
     if role == "skill":
-        return False
+        return False, None
     if not isinstance(instance, str) or not instance or grant.get("instance_id") != instance:
-        return False
+        return False, None
     grant_pid = grant.get("pid")
     if (
         not isinstance(grant_pid, int)
@@ -169,8 +194,30 @@ def _grant_is_current(
         or grant_pid <= 0
         or pid != grant_pid
     ):
-        return False
-    return True
+        return False, None
+    return True, grant
+
+
+def _write_binding_receipt(session_id: str, launch_nonce: str) -> None:
+    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
+    if not lifecycle_dir or not os.path.isabs(lifecycle_dir):
+        return
+    receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
+    tmp_path = os.path.join(lifecycle_dir, f".binding-receipt.{os.getpid()}.tmp")
+    body = json.dumps({"session_id": session_id, "launch_nonce": launch_nonce}).encode("utf-8")
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.write(fd, body)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, receipt_path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
 
 def _write_ready_marker(kind: str) -> None:
@@ -238,7 +285,8 @@ def main() -> None:
 
     if not db_path or not instance:
         # Untracked skill sessions still require a live skill grant before writing ready.
-        if _grant_is_current(launch, None, pid, expect_skill=True):
+        ok, _skill_grant = _load_verified_grant(launch, None, pid, expect_skill=True)
+        if ok:
             _write_ready_marker(launch["BRAIN_AGENT_KIND"])
         else:
             _hook_log("session-start", "grant-revoked")
@@ -258,7 +306,8 @@ def main() -> None:
     try:
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("BEGIN IMMEDIATE")
-        if not _grant_is_current(launch, instance, pid, expect_skill=False):
+        grant_ok, grant = _load_verified_grant(launch, instance, pid, expect_skill=False)
+        if not grant_ok:
             _hook_log("session-start", "grant-revoked")
             conn.rollback()
             return
@@ -268,77 +317,58 @@ def main() -> None:
             launch["BRAIN_ACTOR_ID"],
             launch["BRAIN_CHANNEL"],
         )
-        if managed_grant:
-            # Under a live launch grant, require an exact live lock matching pid
-            # on BOTH interactive and receiver channels (reject unlocked exact starts).
-            exact = conn.execute(
+        expected_native = grant.get("expected_native_id") if isinstance(grant, dict) else None
+        if isinstance(expected_native, str) and expected_native:
+            # Verify the expected native lineage is still locked by this exact instance+pid
+            # (or already rotated to session_id by this exact instance+pid).
+            expected_row = conn.execute(
                 """
-                SELECT 1 FROM brain_sessions AS session
-                WHERE session.agent_kind = ? AND session.agent_session_id = ?
-                  AND session.workspace_id = ? AND session.actor_id = ?
-                  AND session.channel = ? AND session.brain_instance_id = ?
-                  AND session.locked_pid = ?
-                  AND (
-                    session.channel = 'interactive'
-                    OR EXISTS (
-                      SELECT 1 FROM receiver_session_registrations AS registration
-                      WHERE registration.workspace_id = session.workspace_id
-                        AND registration.agent_kind = session.agent_kind
-                        AND registration.actor_id = session.actor_id
-                        AND registration.channel = session.channel
-                        AND registration.brain_instance_id = session.brain_instance_id
-                    )
-                  )
+                SELECT 1 FROM brain_sessions
+                WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
+                  AND channel = ? AND brain_instance_id = ? AND locked_pid = ?
+                  AND agent_session_id IN (?, ?)
+                LIMIT 1
                 """,
-                (scope[0], session_id, scope[1], scope[2], scope[3], instance, pid),
+                (*scope, instance, pid, expected_native, session_id),
             ).fetchone()
-        else:
-            exact = conn.execute(
-                """
-                SELECT 1 FROM brain_sessions AS session
-                WHERE session.agent_kind = ? AND session.agent_session_id = ?
-                  AND session.workspace_id = ? AND session.actor_id = ?
-                  AND session.channel = ? AND session.brain_instance_id = ?
-                  AND (
-                    session.channel = 'interactive'
-                    OR (
-                      session.locked_pid IS NOT NULL
-                      AND EXISTS (
-                        SELECT 1 FROM receiver_session_registrations AS registration
-                        WHERE registration.workspace_id = session.workspace_id
-                          AND registration.agent_kind = session.agent_kind
-                          AND registration.actor_id = session.actor_id
-                          AND registration.channel = session.channel
-                          AND registration.brain_instance_id = session.brain_instance_id
-                      )
-                    )
-                  )
-                """,
-                (scope[0], session_id, scope[1], scope[2], scope[3], instance),
-            ).fetchone()
+            if not expected_row:
+                _hook_log("session-start", "expected-lineage-mismatch")
+                conn.rollback()
+                return
+        # Require an exact live lock matching pid on BOTH interactive and
+        # receiver channels (never allow unlocked interactive starts).
+        exact = conn.execute(
+            """
+            SELECT 1 FROM brain_sessions AS session
+            WHERE session.agent_kind = ? AND session.agent_session_id = ?
+              AND session.workspace_id = ? AND session.actor_id = ?
+              AND session.channel = ? AND session.brain_instance_id = ?
+              AND session.locked_pid = ?
+              AND (
+                session.channel = 'interactive'
+                OR EXISTS (
+                  SELECT 1 FROM receiver_session_registrations AS registration
+                  WHERE registration.workspace_id = session.workspace_id
+                    AND registration.agent_kind = session.agent_kind
+                    AND registration.actor_id = session.actor_id
+                    AND registration.channel = session.channel
+                    AND registration.brain_instance_id = session.brain_instance_id
+                )
+              )
+            """,
+            (scope[0], session_id, scope[1], scope[2], scope[3], instance, pid),
+        ).fetchone()
         if not exact:
-            if managed_grant:
-                lineage = conn.execute(
-                    """
-                    SELECT 1 FROM brain_sessions
-                    WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
-                      AND channel = ? AND brain_instance_id = ?
-                      AND locked_pid = ?
-                    LIMIT 1
-                    """,
-                    (*scope, instance, pid),
-                ).fetchone()
-            else:
-                lineage = conn.execute(
-                    """
-                    SELECT 1 FROM brain_sessions
-                    WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
-                      AND channel = ? AND brain_instance_id = ?
-                      AND locked_pid IS NOT NULL
-                    LIMIT 1
-                    """,
-                    (*scope, instance),
-                ).fetchone()
+            lineage = conn.execute(
+                """
+                SELECT 1 FROM brain_sessions
+                WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
+                  AND channel = ? AND brain_instance_id = ?
+                  AND locked_pid = ?
+                LIMIT 1
+                """,
+                (*scope, instance, pid),
+            ).fetchone()
             if not lineage:
                 _hook_log("session-start", "no-lineage")
                 conn.rollback()
@@ -420,8 +450,10 @@ def main() -> None:
                 session_id,
             ),
         )
-        # Publish ready marker INSIDE the BEGIN IMMEDIATE boundary before commit
-        # so retirement can never observe a ready marker published after revocation.
+        # Publish binding receipt and ready marker INSIDE the BEGIN IMMEDIATE
+        # boundary before commit so retirement can never observe publications after revocation.
+        if isinstance(grant, dict) and isinstance(grant.get("launch_nonce"), str):
+            _write_binding_receipt(session_id, grant["launch_nonce"])
         _write_ready_marker(launch["BRAIN_AGENT_KIND"])
         conn.commit()
         _hook_log("session-start", "recorded")

@@ -167,7 +167,7 @@ impl Preparation {
         }
 
         // Write the private 0600 launch grant inside the verified bundle before
-        // exposing BRAIN_LIFECYCLE_DIR and BRAIN_REQUIRE_GRANT=1.
+        // exposing controller-owned BRAIN_LIFECYCLE_DIR and BRAIN_LAUNCH_NONCE.
         let instance_id = spec
             .environment
             .iter()
@@ -193,10 +193,10 @@ impl Preparation {
             .find(|(k, _)| k == "BRAIN_STATE_DB")
             .map(|(_, v)| PathBuf::from(v));
         let expected_native_id = match prepared.session_plan() {
-            crate::agent::SessionPlan::Resume(session) => Some(session.as_str().to_owned()),
-            crate::agent::SessionPlan::Fresh(_) => None,
+            crate::agent::SessionPlan::Resume(session)
+            | crate::agent::SessionPlan::Fresh(session) => Some(session.as_str().to_owned()),
         };
-        let role = if response_id.is_some() || prepared.actor().channel().as_str() != "interactive" {
+        let role = if prepared.actor().channel().as_str() != "interactive" {
             "receiver"
         } else if instance_id.is_none() {
             "skill"
@@ -351,8 +351,10 @@ impl Preparation {
                 return Err(recheck_err);
             }
             if let Some(mut bundle) = prepared.bundle.take() {
-                // Retain the exact bundle AND its exclusive kernel lock on
+                // Revoke grant.json immediately so the rogue child cannot publish,
+                // while retaining the bundle AND its exclusive kernel lock on
                 // `AgentController` until `shutdown()` confirms child exit.
+                let _ = bundle.revoke_grant();
                 let _ = bundle.mark_spawned(transport.child_pid());
                 bundle.mark_cleanup_pending();
                 *active_bundle = Some(bundle);

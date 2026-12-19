@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use fs2::FileExt as _;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -82,15 +83,22 @@ fn setup_db(db_path: &Path, session_id: &str, locked_pid: Option<u32>, channel: 
     .expect("seed manual_sessions");
 }
 
-fn create_bundle_with_owner_lock(root: &Path) -> (PathBuf, String) {
+fn create_bundle_with_owner_lock(root: &Path) -> (PathBuf, String, fs::File) {
     let lifecycle_dir = root.join("lifecycle");
     fs::create_dir_all(&lifecycle_dir).expect("mkdir lifecycle");
     let owner_lock = root.join("owner.lock");
-    fs::write(&owner_lock, b"").expect("write owner.lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&owner_lock)
+        .expect("open owner.lock");
     fs::set_permissions(&owner_lock, fs::Permissions::from_mode(0o600)).expect("chmod owner.lock");
-    let meta = fs::metadata(&owner_lock).expect("stat owner.lock");
+    lock_file.try_lock_exclusive().expect("lock owner.lock");
+    let meta = lock_file.metadata().expect("stat owner.lock");
     let owner_lock_id = format!("{}:{}", meta.dev(), meta.ino());
-    (lifecycle_dir, owner_lock_id)
+    (lifecycle_dir, owner_lock_id, lock_file)
 }
 
 fn write_grant(lifecycle_dir: &Path, grant: &serde_json::Value) {
@@ -130,7 +138,8 @@ fn valid_live_grant_allows_start_and_stop_while_revoked_symlink_fifo_unlocked_an
     let db_path = temp.path().join("state.db");
     let resp_dir = temp.path().join("responses");
     fs::create_dir_all(&resp_dir).expect("mkdir responses");
-    let (lifecycle_dir, owner_lock_id) = create_bundle_with_owner_lock(&temp.path().join("bundle"));
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("bundle"));
 
     let pid = 4242_u32;
     let pid_str = pid.to_string();
@@ -322,7 +331,8 @@ fn paused_start_and_stop_bridges_serialize_against_retirement_and_same_pid_reope
     let db_path = temp.path().join("state.db");
     let resp_dir = temp.path().join("responses");
     fs::create_dir_all(&resp_dir).expect("mkdir responses");
-    let (lifecycle_dir, owner_lock_id) = create_bundle_with_owner_lock(&temp.path().join("bundle"));
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("bundle"));
 
     let pid = 7777_u32;
     let pid_str = pid.to_string();
@@ -344,17 +354,36 @@ fn paused_start_and_stop_bridges_serialize_against_retirement_and_same_pid_reope
     });
     write_grant(&lifecycle_dir, &old_grant);
 
-    // Order A: Hold SQLite BEGIN IMMEDIATE so the spawned Start bridge pauses
-    // immediately before acquiring BEGIN IMMEDIATE; revoke old grant + reopen
-    // with same PID on sess-reopened, then commit and release the paused bridge.
+    // Order A: Hold SQLite BEGIN IMMEDIATE so the spawned Start bridge reaches
+    // a deterministic FIFO barrier right before acquiring BEGIN IMMEDIATE;
+    // revoke old grant + reopen with same PID on sess-reopened, then commit.
     let writer = Connection::open(&db_path).expect("open writer");
     writer.execute_batch("BEGIN IMMEDIATE").expect("lock db");
 
+    let start_entered = temp.path().join("start-entered.fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&start_entered)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let enter_wrapper = r#"
+import importlib.util, os
+spec = importlib.util.spec_from_file_location("hook", os.environ["BRAIN_TEST_HOOK"])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with open(os.environ["BRAIN_TEST_ENTERED"], "w") as f:
+    f.write("entered")
+mod.main()
+"#;
     let mut paused_start = Command::new("python3")
-        .arg(start_hook_path())
+        .args(["-c", enter_wrapper])
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("BRAIN_TEST_HOOK", start_hook_path())
+        .env("BRAIN_TEST_ENTERED", &start_entered)
         .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
         .env("BRAIN_WORKSPACE", "personal")
         .env("BRAIN_ROOT", temp.path())
@@ -377,8 +406,7 @@ fn paused_start_and_stop_bridges_serialize_against_retirement_and_same_pid_reope
         .unwrap()
         .write_all(br#"{"session_id":"sess-stale-late","source":"clear"}"#)
         .unwrap();
-    // Give the bridge process time to reach BEGIN IMMEDIATE and block on the writer lock.
-    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fs::read_to_string(&start_entered).unwrap(), "entered");
 
     // Retire old grant and reopen the same PID on a new session while holding BEGIN IMMEDIATE.
     fs::remove_file(lifecycle_dir.join("grant.json")).unwrap();
@@ -408,14 +436,24 @@ fn paused_start_and_stop_bridges_serialize_against_retirement_and_same_pid_reope
         "paused old Start must not overwrite reopened same-PID manual mapping"
     );
 
-    // Order B: Same paused-bridge race for Stop hook.
+    // Order A (Stop): deterministic FIFO barrier before BEGIN IMMEDIATE.
     write_grant(&lifecycle_dir, &old_grant);
     writer.execute_batch("BEGIN IMMEDIATE").expect("lock db");
+    let stop_entered = temp.path().join("stop-entered.fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&stop_entered)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
     let mut paused_stop = Command::new("python3")
-        .arg(stop_hook_path())
+        .args(["-c", enter_wrapper])
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("BRAIN_TEST_HOOK", stop_hook_path())
+        .env("BRAIN_TEST_ENTERED", &stop_entered)
         .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
         .env("BRAIN_WORKSPACE", "personal")
         .env("BRAIN_ROOT", temp.path())
@@ -440,7 +478,7 @@ fn paused_start_and_stop_bridges_serialize_against_retirement_and_same_pid_reope
         .unwrap()
         .write_all(br#"{"session_id":"sess-old","last_assistant_message":"stale reply"}"#)
         .unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fs::read_to_string(&stop_entered).unwrap(), "entered");
 
     fs::remove_file(lifecycle_dir.join("grant.json")).unwrap();
     writer.execute_batch("COMMIT").expect("release writer lock");
@@ -462,12 +500,153 @@ fn paused_start_and_stop_bridges_serialize_against_retirement_and_same_pid_reope
         completion, "active",
         "paused old Stop must not mark retired session completed"
     );
+
+    // Order B: Start bridge wins BEGIN IMMEDIATE FIRST and pauses inside its
+    // transaction at `_write_ready_marker`; retirement tries BEGIN IMMEDIATE on
+    // a background thread and MUST wait until the bridge finishes and commits.
+    let order_b_ready = temp.path().join("order-b-ready.fifo");
+    let order_b_go = temp.path().join("order-b-go.fifo");
+    for fifo in [&order_b_ready, &order_b_go] {
+        assert!(
+            Command::new("mkfifo")
+                .arg(fifo)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+    }
+    write_grant(&lifecycle_dir, &old_grant);
+    let order_b_wrapper = r#"
+import importlib.util, os
+spec = importlib.util.spec_from_file_location("hook", os.environ["BRAIN_TEST_HOOK"])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+orig_write_ready = mod._write_ready_marker
+def paused_write_ready(agent_kind):
+    with open(os.environ["BRAIN_TEST_READY"], "w") as f:
+        f.write("in-tx")
+    with open(os.environ["BRAIN_TEST_GO"], "r") as f:
+        f.read()
+    return orig_write_ready(agent_kind)
+mod._write_ready_marker = paused_write_ready
+mod.main()
+"#;
+    let mut order_b_child = Command::new("python3")
+        .args(["-c", order_b_wrapper])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("BRAIN_TEST_HOOK", start_hook_path())
+        .env("BRAIN_TEST_READY", &order_b_ready)
+        .env("BRAIN_TEST_GO", &order_b_go)
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "personal")
+        .env("BRAIN_ROOT", temp.path())
+        .env("BRAIN_ACTOR_ID", ACTOR_ID)
+        .env("BRAIN_CHANNEL", "interactive")
+        .env("BRAIN_AGENT_KIND", "claude")
+        .env("BRAIN_INSTANCE_ID", INSTANCE_ID)
+        .env("BRAIN_PID", &pid_str)
+        .env("BRAIN_STATE_DB", &db_path)
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle_dir)
+        .env("BRAIN_LAUNCH_NONCE", "nonce-old")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn order-b start");
+    order_b_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"sess-order-b-winner","source":"clear"}"#)
+        .unwrap();
+    // Wait until the bridge is inside BEGIN IMMEDIATE right before ready publication.
+    assert_eq!(fs::read_to_string(&order_b_ready).unwrap(), "in-tx");
+
+    // Start retirement on a second thread: it must serialize behind the bridge's BEGIN IMMEDIATE.
+    let retire_db = db_path.clone();
+    let retire_lifecycle = lifecycle_dir.clone();
+    let retire_handle = std::thread::spawn(move || {
+        let conn = Connection::open(&retire_db).expect("open retire conn");
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").expect("retire lock");
+        let observed_mapping: String = conn
+            .query_row(
+                "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+                [INSTANCE_ID],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let _ = fs::remove_file(retire_lifecycle.join("grant.json"));
+        conn.execute_batch("COMMIT").expect("retire commit");
+        observed_mapping
+    });
+    // Release the bridge so it finishes writing ready and commits.
+    fs::write(&order_b_go, "go").unwrap();
+    assert!(order_b_child.wait().unwrap().success());
+    let observed_after_wait = retire_handle.join().unwrap();
+    assert_eq!(
+        observed_after_wait, "sess-order-b-winner",
+        "Order B retirement must wait for the in-flight bridge transaction and observe its committed state"
+    );
+    assert!(
+        lifecycle_dir.join("ready").is_file(),
+        "Order B bridge winner must have published ready before retirement committed"
+    );
+    assert!(
+        !lifecycle_dir.join("grant.json").exists(),
+        "Order B retirement must revoke grant.json after observing the committed winner"
+    );
+
+    // B3: Stripping both BRAIN_LIFECYCLE_DIR and BRAIN_LAUNCH_NONCE must fail closed
+    // (never fall back to unlocked or grantless interactive start/stop).
+    let status_no_grant = Command::new("python3")
+        .arg(start_hook_path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "personal")
+        .env("BRAIN_ROOT", temp.path())
+        .env("BRAIN_ACTOR_ID", ACTOR_ID)
+        .env("BRAIN_CHANNEL", "interactive")
+        .env("BRAIN_AGENT_KIND", "claude")
+        .env("BRAIN_INSTANCE_ID", INSTANCE_ID)
+        .env("BRAIN_PID", &pid_str)
+        .env("BRAIN_STATE_DB", &db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .and_then(|mut child| {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(br#"{"session_id":"sess-bypass-attempt","source":"clear"}"#)?;
+            child.wait()
+        })
+        .expect("run no-grant start");
+    assert!(status_no_grant.success());
+    let mapping_after_bypass: String = writer
+        .query_row(
+            "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mapping_after_bypass, "sess-order-b-winner",
+        "stripping both BRAIN_LIFECYCLE_DIR and BRAIN_LAUNCH_NONCE must fail closed"
+    );
 }
 
 #[test]
 fn untracked_skill_grant_writes_ready_without_db_and_fails_closed_when_revoked() {
     let temp = TempDir::new().expect("tempdir");
-    let (lifecycle_dir, owner_lock_id) = create_bundle_with_owner_lock(&temp.path().join("bundle"));
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("bundle"));
 
     let skill_grant = serde_json::json!({
         "schema_version": 1,
@@ -512,7 +691,8 @@ fn untracked_skill_grant_writes_ready_without_db_and_fails_closed_when_revoked()
 #[test]
 fn receiver_observation_bridge_rejects_revoked_and_mismatched_grant() {
     let temp = TempDir::new().expect("tempdir");
-    let (lifecycle_dir, owner_lock_id) = create_bundle_with_owner_lock(&temp.path().join("bundle"));
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("bundle"));
     let obs_parent = temp.path().canonicalize().unwrap().join("private");
     let obs_dir = obs_parent.join("obs");
     fs::create_dir_all(&obs_dir).expect("mkdir obs");
@@ -547,6 +727,7 @@ fn receiver_observation_bridge_rejects_revoked_and_mismatched_grant() {
         ("BRAIN_CHANNEL", "sms"),
         ("BRAIN_AGENT_KIND", "claude"),
         ("BRAIN_INSTANCE_ID", rx_instance),
+        ("BRAIN_PID", "8888"),
         ("BRAIN_RESPONSE_ID", "resp-rx-1"),
         ("BRAIN_RECEIVER_JOB_TOKEN", token),
         ("BRAIN_RECEIVER_OBSERVATION_PATH", obs_path.to_str().unwrap()),

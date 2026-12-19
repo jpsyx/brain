@@ -164,7 +164,7 @@ impl SessionTabs {
             return None;
         };
         manual.startup.observe(
-            observation.alive?,
+            observation.exit_observation,
             observation.resumed_session_id.as_deref(),
             now,
         )
@@ -180,7 +180,7 @@ impl SessionTabs {
                     id: tab.id,
                     manual_session_id: manual.id.clone(),
                     resumed_session_id: manual.resumed_session_id.clone(),
-                    alive: tab.controller.is_alive().ok(),
+                    exit_observation: tab.controller.exit_observation(),
                 }),
                 SessionTabKind::Skill(_) | SessionTabKind::Receiver(_) => None,
             })

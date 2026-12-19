@@ -10,6 +10,11 @@ pub(super) fn run_bridge(path: &Path, kind: &str, payload: &serde_json::Value) -
     run_json_process(
         Command::new("python3")
             .arg(repository_root().join("scripts/receiver_observation_bridge.py"))
+            .env("BRAIN_WORKSPACE_ID", WORKSPACE)
+            .env("BRAIN_ACTOR_ID", "privacy-actor")
+            .env("BRAIN_CHANNEL", "email")
+            .env("BRAIN_PID", "42")
+            .env("BRAIN_RESPONSE_ID", INSTANCE)
             .env("BRAIN_AGENT_KIND", kind)
             .env("BRAIN_RECEIVER_JOB_TOKEN", TOKEN)
             .env("BRAIN_RECEIVER_OBSERVATION_PATH", path)
@@ -46,6 +51,7 @@ pub(super) fn run_stop_hook(
             .env("BRAIN_CHANNEL", "email")
             .env("BRAIN_AGENT_KIND", kind)
             .env("BRAIN_INSTANCE_ID", INSTANCE)
+            .env("BRAIN_PID", "42")
             .env("BRAIN_STATE_DB", state_db)
             .env("BRAIN_RESPONSE_DIR", responses)
             .env("BRAIN_RESPONSE_ID", INSTANCE)
@@ -56,6 +62,56 @@ pub(super) fn run_stop_hook(
 }
 
 fn run_json_process(command: &mut Command, payload: &serde_json::Value) -> Output {
+    #[cfg(unix)]
+    let _grant = {
+        use fs2::FileExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let mut env_map = std::collections::HashMap::<String, String>::new();
+        for (k, v) in command.get_envs() {
+            if let (Some(k), Some(v)) = (k.to_str(), v.and_then(|v| v.to_str())) {
+                env_map.insert(k.to_owned(), v.to_owned());
+            }
+        }
+        let dir = tempfile::TempDir::new().expect("grant tempdir");
+        let bundle = dir.path().join("bundle");
+        let lifecycle = bundle.join("lifecycle");
+        std::fs::create_dir_all(&lifecycle).unwrap();
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock_path = bundle.join("owner.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock_exclusive().unwrap();
+        let meta = std::fs::metadata(&lock_path).unwrap();
+        let lock_id = format!("{}:{}", meta.dev(), meta.ino());
+        let nonce = "test-privacy-nonce";
+        let grant = serde_json::json!({
+            "schema_version": 1,
+            "launch_nonce": nonce,
+            "generation": 1,
+            "role": "receiver",
+            "owner_lock_id": lock_id,
+            "workspace_id": WORKSPACE,
+            "actor_id": "privacy-actor",
+            "channel": "email",
+            "frontend": env_map.get("BRAIN_AGENT_KIND").map_or("claude", String::as_str),
+            "instance_id": INSTANCE,
+            "pid": 42,
+            "response_id": INSTANCE,
+        });
+        let grant_path = lifecycle.join("grant.json");
+        std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        command
+            .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+            .env("BRAIN_LAUNCH_NONCE", nonce);
+        (dir, lock)
+    };
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

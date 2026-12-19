@@ -9,7 +9,7 @@ use crate::agent::{AgentSession, SessionScope};
 use crate::manual_session::ManualSessionId;
 use crate::state::Db;
 
-use super::ownership::MainReservation;
+use super::ownership::{MainReservation, verify_reserved_main_in_tx};
 use super::sql::{immediate_transaction, load_mapping, release_native_session};
 
 /// Generation-local undo receipt recording the exact provisional replacement
@@ -35,10 +35,10 @@ impl Db {
         replacement_session: &AgentSession,
         generation: u64,
     ) -> Result<Option<ManualUndoReceipt>> {
-        if !self.reuse_reserved_main(reservation)? {
+        let transaction = immediate_transaction(&self.conn)?;
+        if !verify_reserved_main_in_tx(&transaction, &self.workspace_id, reservation)? {
             return Ok(None);
         }
-        let transaction = immediate_transaction(&self.conn)?;
         transaction.execute(
             "INSERT INTO brain_sessions
                (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
@@ -123,6 +123,7 @@ impl Db {
             &receipt.prior_native,
             &receipt.scope,
             &self.workspace_id,
+            Some(receipt.pid),
             self.now(),
         )?;
         if released != 1 {

@@ -58,7 +58,6 @@ pub(crate) struct DeferredManualCleanup {
     pub(crate) pid: i32,
     pub(crate) scope: SessionScope,
     pub(crate) saved: bool,
-    pub(crate) is_additional: bool,
 }
 
 /// One unstopped controller retained on `BrainPanelState` so its exclusive

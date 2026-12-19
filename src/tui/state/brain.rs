@@ -206,12 +206,13 @@ impl BrainPanelState {
         let skill_obs = self.session_tabs.skill_session_observations();
         self.pending_launches.poll_readiness(now, |target| match target {
             pending::PendingLaunchTarget::Main => main_alive,
-            pending::PendingLaunchTarget::Additional(id) => manual_obs
+            pending::PendingLaunchTarget::Additional(id) => manual_obs.iter().any(|obs| {
+                obs.manual_session_id.as_str() == id
+                    && obs.exit_observation == crate::agent::ChildExitObservation::Running
+            }),
+            pending::PendingLaunchTarget::Skill(key) => skill_obs
                 .iter()
-                .any(|obs| obs.manual_session_id.as_str() == id && obs.alive == Some(true)),
-            pending::PendingLaunchTarget::Skill(token) => skill_obs
-                .iter()
-                .any(|obs| obs.token == *token && !obs.exited),
+                .any(|obs| obs.key == *key && !obs.exited),
         })
     }
 
@@ -303,10 +304,10 @@ impl BrainPanelState {
 
     pub(crate) fn main_exit_decision(
         &mut self,
-        alive: bool,
+        observation: crate::agent::ChildExitObservation,
         now: std::time::Instant,
     ) -> Option<crate::tui::app_brain::launch::arrival::ExitedPanel> {
-        self.resume_refusals.observe(alive, now)
+        self.resume_refusals.observe(observation, now)
     }
 
     pub(crate) fn disarm_resume_arrival(&mut self) {
@@ -544,7 +545,7 @@ impl BrainPanelState {
                 lifecycle_dir.to_path_buf(),
             );
             self.pending_launches.track_readiness(
-                pending::PendingLaunchTarget::Skill(token.clone()),
+                pending::PendingLaunchTarget::Skill(key),
                 tracker,
             );
         }
@@ -556,7 +557,7 @@ impl BrainPanelState {
         let removed = self.session_tabs.remove_skill_session(id);
         if let Some(ref session) = removed {
             self.pending_launches
-                .cancel_target(&pending::PendingLaunchTarget::Skill(session.token.clone()));
+                .cancel_target(&pending::PendingLaunchTarget::Skill(session.key));
         }
         removed
     }

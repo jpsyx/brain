@@ -164,7 +164,91 @@ fn scoped_hook_command(
     cmd
 }
 
-fn spawn_hook_command(mut cmd: Command, input: &str) -> Child {
+struct TestGrantGuard {
+    _dir: tempfile::TempDir,
+    _lock: std::fs::File,
+}
+
+#[cfg(unix)]
+fn attach_live_test_grant(cmd: &mut Command) -> Option<TestGrantGuard> {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let mut env_map = std::collections::HashMap::<String, String>::new();
+    for (k, v) in cmd.get_envs() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.and_then(|v| v.to_str())) {
+            env_map.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    if env_map.contains_key("BRAIN_LIFECYCLE_DIR") || env_map.contains_key("BRAIN_LAUNCH_NONCE") {
+        return None;
+    }
+    let workspace_id = env_map.get("BRAIN_WORKSPACE_ID")?.clone();
+    let actor_id = env_map.get("BRAIN_ACTOR_ID")?.clone();
+    let channel = env_map.get("BRAIN_CHANNEL")?.clone();
+    let frontend = env_map.get("BRAIN_AGENT_KIND")?.clone();
+    let instance_id = env_map.get("BRAIN_INSTANCE_ID").cloned();
+    let pid = env_map
+        .get("BRAIN_PID")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(4242);
+    let response_id = env_map.get("BRAIN_RESPONSE_ID").cloned();
+    let role = if channel != "interactive" {
+        "receiver"
+    } else if instance_id.is_none() {
+        "skill"
+    } else {
+        "manual"
+    };
+
+    let dir = tempfile::TempDir::new().expect("grant tempdir");
+    let bundle = dir.path().join("bundle");
+    let lifecycle = bundle.join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).expect("lifecycle dir");
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_path = bundle.join("owner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("owner lock");
+    lock.lock_exclusive().expect("lock owner.lock");
+    let lock_meta = std::fs::metadata(&lock_path).expect("lock meta");
+    let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
+    let nonce = "test-hook-integration-nonce";
+    let grant_path = lifecycle.join("grant.json");
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": nonce,
+        "generation": 1,
+        "role": role,
+        "owner_lock_id": lock_id,
+        "workspace_id": workspace_id,
+        "actor_id": actor_id,
+        "channel": channel,
+        "frontend": frontend,
+        "instance_id": instance_id,
+        "pid": pid,
+        "response_id": response_id,
+    });
+    std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+    std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle);
+    cmd.env("BRAIN_LAUNCH_NONCE", nonce);
+    Some(TestGrantGuard {
+        _dir: dir,
+        _lock: lock,
+    })
+}
+
+fn spawn_hook_command(mut cmd: Command, input: &str) -> (Child, Option<TestGrantGuard>) {
+    #[cfg(unix)]
+    let guard = attach_live_test_grant(&mut cmd);
+    #[cfg(not(unix))]
+    let guard = None;
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -176,13 +260,12 @@ fn spawn_hook_command(mut cmd: Command, input: &str) -> Child {
         .write_all(input.as_bytes())
         .unwrap();
     drop(child.stdin.take());
-    child
+    (child, guard)
 }
 
 fn run_hook_command(cmd: Command, input: &str) -> std::process::Output {
-    spawn_hook_command(cmd, input)
-        .wait_with_output()
-        .expect("wait hook")
+    let (child, _guard) = spawn_hook_command(cmd, input);
+    child.wait_with_output().expect("wait hook")
 }
 
 fn attributed_hook_command(

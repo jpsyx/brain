@@ -10,7 +10,7 @@ use crate::agent::{
     AgentController, AgentError, CancelToken, LaunchRequest, PendingLaunch, PreparedLaunch,
     ReadinessState, ReadinessTracker,
 };
-use crate::skill_session::SkillSessionSpec;
+use crate::skill_session::{SkillSessionKey, SkillSessionSpec};
 use crate::tui::app_manual_session::ManualLaunchTarget;
 pub(crate) use retired::{DeferredManualCleanup, RetainedFailedController, RetiredWorkers};
 
@@ -19,7 +19,7 @@ pub(crate) use retired::{DeferredManualCleanup, RetainedFailedController, Retire
 pub(crate) enum PendingLaunchTarget {
     Main,
     Additional(String),
-    Skill(String),
+    Skill(SkillSessionKey),
 }
 
 /// Prepared manual-session payload handed back from the worker thread to the
@@ -72,7 +72,7 @@ pub(crate) struct PendingLaunchTable {
     next_generation: u64,
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
     authorized: BTreeMap<PendingLaunchTarget, u64>,
-    readiness: BTreeMap<PendingLaunchTarget, ReadinessTracker>,
+    readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
     retired_workers: RetiredWorkers,
     retained_failed: Vec<RetainedFailedController>,
     #[cfg(test)]
@@ -111,6 +111,13 @@ impl PendingLaunchTable {
             return Err(AgentError::Frontend(
                 "too many pending launch cleanups in flight; wait for them to finish".to_owned(),
             ));
+        }
+        // Coalesce duplicate in-flight Main launch intent rather than silently
+        // superseding an already running preparation.
+        if target == PendingLaunchTarget::Main
+            && let Some(existing) = self.entries.get(&PendingLaunchTarget::Main)
+        {
+            return Ok(existing.generation());
         }
         let generation = self.next_generation.checked_add(1).ok_or_else(|| {
             AgentError::Frontend("launch generation exhausted".to_owned())
@@ -198,7 +205,12 @@ impl PendingLaunchTable {
         target: PendingLaunchTarget,
         tracker: ReadinessTracker,
     ) {
-        self.readiness.insert(target, tracker);
+        let generation = self
+            .authorized
+            .get(&target)
+            .copied()
+            .unwrap_or(self.next_generation);
+        self.readiness.insert(target, (generation, tracker));
     }
 
     pub(crate) fn poll_readiness(
@@ -209,8 +221,18 @@ impl PendingLaunchTable {
         let keys: Vec<PendingLaunchTarget> = self.readiness.keys().cloned().collect();
         let mut settled = Vec::new();
         for key in keys {
+            let expected_gen = self.readiness.get(&key).map(|(g, _)| *g);
+            let still_authorized = match (expected_gen, self.authorized.get(&key).copied()) {
+                (Some(g), Some(auth)) => g == auth,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if !still_authorized {
+                self.readiness.remove(&key);
+                continue;
+            }
             let alive = is_alive(&key);
-            if let Some(tracker) = self.readiness.get_mut(&key) {
+            if let Some((_, tracker)) = self.readiness.get_mut(&key) {
                 let state = tracker.poll(now, alive);
                 if state != ReadinessState::Pending {
                     self.readiness.remove(&key);
@@ -274,11 +296,11 @@ mod tests {
             .expect("schedule gen2");
         assert_eq!(gen2, 2);
         let _gen3 = table
-            .schedule(PendingLaunchTarget::Skill("triage".to_owned()), |_| {
+            .schedule(PendingLaunchTarget::Skill(SkillSessionKey::DailyTriage), |_| {
                 Ok(PendingLaunchOutcome::Unit)
             })
             .expect("schedule gen3");
-        table.cancel_target(&PendingLaunchTarget::Skill("triage".to_owned()));
+        table.cancel_target(&PendingLaunchTarget::Skill(SkillSessionKey::DailyTriage));
 
         let _ = tx.send(());
         let mut settled = Vec::new();

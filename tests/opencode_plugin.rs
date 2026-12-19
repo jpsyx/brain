@@ -19,13 +19,90 @@ fn available_runtimes() -> Vec<&'static str> {
         .collect()
 }
 
+#[cfg(unix)]
+fn write_live_test_grant(
+    instance_id: &str,
+) -> (tempfile::TempDir, std::fs::File, PathBuf, String) {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let dir = tempfile::TempDir::new().expect("grant tempdir");
+    let bundle = dir.path().join("bundle");
+    let lifecycle = bundle.join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).expect("lifecycle dir");
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_path = bundle.join("owner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("owner lock");
+    lock.lock_exclusive().expect("lock owner.lock");
+    let lock_meta = std::fs::metadata(&lock_path).expect("lock meta");
+    let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
+    let nonce = "test-opencode-plugin-nonce".to_owned();
+    let grant_path = lifecycle.join("grant.json");
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": nonce,
+        "generation": 1,
+        "role": "receiver",
+        "owner_lock_id": lock_id,
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": "member",
+        "channel": "sms",
+        "frontend": "opencode",
+        "instance_id": instance_id,
+        "pid": 42,
+        "response_id": "job-7",
+    });
+    std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+    std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for name in [
+        "agent_session_start_hook.py",
+        "agent_session_stop_hook.py",
+        "receiver_observation_bridge.py",
+    ] {
+        std::fs::copy(scripts_dir.join(name), lifecycle.join(name)).unwrap();
+    }
+    (dir, lock, lifecycle, nonce)
+}
+
 fn run_harness(runtime: &str, scenario: &str, env: &[(OsString, OsString)]) -> Output {
-    Command::new(runtime)
-        .arg(harness_path())
+    let instance_id = match scenario {
+        "observations" | "resumed_observations" | "early_marker" => {
+            "22222222-2222-4222-8222-222222222222"
+        }
+        _ => "shell-1",
+    };
+    let mut cmd = Command::new(runtime);
+    cmd.arg(harness_path())
         .arg(plugin_path())
         .arg(scenario)
-        .envs(env.iter().cloned())
-        .output()
+        .envs(env.iter().cloned());
+    #[cfg(unix)]
+    let _grant = if matches!(
+        scenario,
+        "observations" | "resumed_observations" | "early_marker" | "repeated_idle"
+    ) {
+        let (dir, lock, lifecycle, nonce) = write_live_test_grant(instance_id);
+        if scenario != "repeated_idle" {
+            // Let plugin_harness.js's captureHook intercept start/stop hooks
+            // from `<root>/.brain/hooks/` while keeping the real observation bridge.
+            let _ = std::fs::remove_file(lifecycle.join("agent_session_start_hook.py"));
+            let _ = std::fs::remove_file(lifecycle.join("agent_session_stop_hook.py"));
+        }
+        cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+            .env("BRAIN_LAUNCH_NONCE", &nonce);
+        Some((dir, lock))
+    } else {
+        None
+    };
+    cmd.output()
         .unwrap_or_else(|error| panic!("run {scenario} with {runtime}: {error}"))
 }
 

@@ -53,6 +53,8 @@ fn run_bridge_with_args(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let _grant = attach_live_receiver_grant(&mut command, "claude");
     let mut child = command.spawn().expect("spawn observation bridge");
     child
         .stdin
@@ -78,6 +80,65 @@ pub(super) fn run_required_bridge_with_setup(
     setup: &str,
 ) -> Output {
     run_bridge_with_setup_and_mode(snapshot, payload, setup, &[], true)
+}
+
+pub(super) struct TestGrantGuard {
+    _dir: tempfile::TempDir,
+    _lock: std::fs::File,
+}
+
+#[cfg(unix)]
+pub(super) fn attach_live_receiver_grant(command: &mut Command, kind: &str) -> TestGrantGuard {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let dir = tempfile::TempDir::new().expect("grant tempdir");
+    let bundle = dir.path().join("bundle");
+    let lifecycle = bundle.join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).expect("lifecycle dir");
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_path = bundle.join("owner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("owner lock");
+    lock.lock_exclusive().expect("lock owner.lock");
+    let lock_meta = std::fs::metadata(&lock_path).expect("lock meta");
+    let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
+    let nonce = "test-observation-bridge-nonce";
+    let grant_path = lifecycle.join("grant.json");
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": nonce,
+        "generation": 1,
+        "role": "receiver",
+        "owner_lock_id": lock_id,
+        "workspace_id": "11111111-1111-4111-8111-111111111111",
+        "actor_id": "member",
+        "channel": "sms",
+        "frontend": kind,
+        "instance_id": INSTANCE_ID,
+        "pid": 4242,
+        "response_id": JOB_TOKEN,
+    });
+    std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+    std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    command
+        .env("BRAIN_WORKSPACE_ID", "11111111-1111-4111-8111-111111111111")
+        .env("BRAIN_ACTOR_ID", "member")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_PID", "4242")
+        .env("BRAIN_RESPONSE_ID", JOB_TOKEN)
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+        .env("BRAIN_LAUNCH_NONCE", nonce);
+    TestGrantGuard {
+        _dir: dir,
+        _lock: lock,
+    }
 }
 
 fn run_bridge_with_setup_and_mode(
@@ -117,6 +178,8 @@ if {required}:
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let _grant = attach_live_receiver_grant(&mut command, "claude");
     for (name, value) in environment {
         command.env(name, value);
     }
@@ -154,6 +217,8 @@ pub(super) fn run_bridge_for_kind(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let _grant = attach_live_receiver_grant(&mut command, kind);
     let mut child = command.spawn().expect("spawn observation bridge");
     child
         .stdin
@@ -179,7 +244,10 @@ pub(super) fn progress_payload(session_id: &str, turn_id: &str) -> serde_json::V
     })
 }
 
-pub(super) fn spawn_bridge(snapshot: &Path, payload: &serde_json::Value) -> std::process::Child {
+pub(super) fn spawn_bridge(
+    snapshot: &Path,
+    payload: &serde_json::Value,
+) -> (std::process::Child, Option<TestGrantGuard>) {
     let mut command = Command::new("python3");
     command
         .arg(bridge_path())
@@ -190,6 +258,10 @@ pub(super) fn spawn_bridge(snapshot: &Path, payload: &serde_json::Value) -> std:
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let grant = Some(attach_live_receiver_grant(&mut command, "claude"));
+    #[cfg(not(unix))]
+    let grant = None;
     let mut child = command.spawn().expect("spawn concurrent bridge");
     child
         .stdin
@@ -197,5 +269,5 @@ pub(super) fn spawn_bridge(snapshot: &Path, payload: &serde_json::Value) -> std:
         .expect("concurrent bridge stdin")
         .write_all(payload.to_string().as_bytes())
         .expect("write concurrent bridge payload");
-    child
+    (child, grant)
 }

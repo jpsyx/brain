@@ -416,32 +416,87 @@ fn run_new_session_plugin_bridge(app: &App) {
         .brain
         .interactive_response_id()
         .expect("interactive response id");
-    let output = std::process::Command::new(runtime)
-        .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/plugin_harness.js"),
-        )
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/opencode_brain_plugin.js"))
-        .arg("new_session")
-        .env(
-            "BRAIN_WORKSPACE_ID",
-            app.context.workspace().id().to_string(),
-        )
-        .env("BRAIN_WORKSPACE", app.context.workspace().name().as_str())
-        .env("BRAIN_ROOT", app.context.workspace().root())
-        .env(
-            "BRAIN_ACTOR_ID",
-            app.brain.interactive_actor().user_id().as_str(),
-        )
-        .env("BRAIN_CHANNEL", "interactive")
-        .env("BRAIN_AGENT_KIND", "opencode")
-        .env("BRAIN_INSTANCE_ID", app.brain.instance())
-        .env("BRAIN_PID", std::process::id().to_string())
-        .env("BRAIN_STATE_DB", app.context.state_db_path())
-        .env(
-            "BRAIN_RESPONSE_DIR",
-            app.context.workspace().paths().responses_dir(),
-        )
-        .env("BRAIN_RESPONSE_ID", response_id)
+    let mut cmd = std::process::Command::new(runtime);
+    cmd.arg(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/plugin_harness.js"),
+    )
+    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/opencode_brain_plugin.js"))
+    .arg("new_session")
+    .env(
+        "BRAIN_WORKSPACE_ID",
+        app.context.workspace().id().to_string(),
+    )
+    .env("BRAIN_WORKSPACE", app.context.workspace().name().as_str())
+    .env("BRAIN_ROOT", app.context.workspace().root())
+    .env(
+        "BRAIN_ACTOR_ID",
+        app.brain.interactive_actor().user_id().as_str(),
+    )
+    .env("BRAIN_CHANNEL", "interactive")
+    .env("BRAIN_AGENT_KIND", "opencode")
+    .env("BRAIN_INSTANCE_ID", app.brain.instance())
+    .env("BRAIN_PID", std::process::id().to_string())
+    .env("BRAIN_STATE_DB", app.context.state_db_path())
+    .env(
+        "BRAIN_RESPONSE_DIR",
+        app.context.workspace().paths().responses_dir(),
+    )
+    .env("BRAIN_RESPONSE_ID", response_id);
+    #[cfg(unix)]
+    let _grant = {
+        use fs2::FileExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = tempfile::TempDir::new().unwrap();
+        let bundle = dir.path().join("bundle");
+        let lifecycle = bundle.join("lifecycle");
+        std::fs::create_dir_all(&lifecycle).unwrap();
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for name in [
+            "agent_session_start_hook.py",
+            "agent_session_stop_hook.py",
+            "receiver_observation_bridge.py",
+        ] {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts").join(name),
+                lifecycle.join(name),
+            )
+            .unwrap();
+        }
+        let lock_path = bundle.join("owner.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock_exclusive().unwrap();
+        let meta = std::fs::metadata(&lock_path).unwrap();
+        let lock_id = format!("{}:{}", meta.dev(), meta.ino());
+        let nonce = "test-opencode-new-session-nonce";
+        let grant = serde_json::json!({
+            "schema_version": 1,
+            "launch_nonce": nonce,
+            "generation": 1,
+            "role": "manual",
+            "owner_lock_id": lock_id,
+            "workspace_id": app.context.workspace().id().to_string(),
+            "actor_id": app.brain.interactive_actor().user_id().as_str(),
+            "channel": "interactive",
+            "frontend": "opencode",
+            "instance_id": app.brain.instance(),
+            "pid": std::process::id(),
+            "response_id": response_id,
+        });
+        let grant_path = lifecycle.join("grant.json");
+        std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+            .env("BRAIN_LAUNCH_NONCE", nonce);
+        (dir, lock)
+    };
+    let output = cmd
         .output()
         .expect("run OpenCode new-session plugin harness");
     assert!(

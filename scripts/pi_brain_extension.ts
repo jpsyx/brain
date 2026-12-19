@@ -229,8 +229,9 @@ export default function (pi) {
     const nonce = process.env.BRAIN_LAUNCH_NONCE;
     if (!dir || !nonce || !path.isAbsolute(dir)) return false;
     try {
+      const myUid = typeof process.getuid === "function" ? process.getuid() : null;
       const dirSt = fs.lstatSync(dir);
-      if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return false;
+      if (!dirSt.isDirectory() || dirSt.isSymbolicLink() || (myUid !== null && dirSt.uid !== myUid)) return false;
       const grantPath = path.join(dir, "grant.json");
       const openFlags =
         fs.constants.O_RDONLY |
@@ -240,7 +241,7 @@ export default function (pi) {
       let raw;
       try {
         const st = fs.fstatSync(fd);
-        if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o777) !== 0o600) return false;
+        if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o777) !== 0o600 || (myUid !== null && st.uid !== myUid)) return false;
         raw = fs.readFileSync(fd, "utf8");
       } finally {
         fs.closeSync(fd);
@@ -248,30 +249,31 @@ export default function (pi) {
       const grant = JSON.parse(raw);
       if (!grant || grant.schema_version !== 1 || grant.launch_nonce !== nonce) return false;
       if (typeof grant.generation !== "number" || grant.generation < 1) return false;
+      const role = grant.role;
+      const channel = process.env.BRAIN_CHANNEL;
+      if (!["manual", "skill", "receiver"].includes(role)) return false;
+      if ((role === "manual" || role === "skill") && channel !== "interactive") return false;
+      if (role === "receiver" && channel === "interactive") return false;
       const lockSt = fs.lstatSync(path.join(path.dirname(dir), "owner.lock"));
-      if (!lockSt.isFile() || lockSt.isSymbolicLink()) return false;
+      if (!lockSt.isFile() || lockSt.isSymbolicLink() || (myUid !== null && lockSt.uid !== myUid)) return false;
       if (`${lockSt.dev}:${lockSt.ino}` !== grant.owner_lock_id) return false;
       if (grant.workspace_id !== process.env.BRAIN_WORKSPACE_ID) return false;
       if (grant.actor_id !== process.env.BRAIN_ACTOR_ID) return false;
-      if (grant.channel !== process.env.BRAIN_CHANNEL) return false;
+      if (grant.channel !== channel) return false;
       if (grant.frontend !== process.env.BRAIN_AGENT_KIND) return false;
+      if (role !== "skill") {
+        if (!process.env.BRAIN_INSTANCE_ID || grant.instance_id !== process.env.BRAIN_INSTANCE_ID) return false;
+        const pid = Number(process.env.BRAIN_PID);
+        if (!Number.isInteger(pid) || pid <= 0 || grant.pid !== pid) return false;
+      }
+      if (role === "receiver" && (!process.env.BRAIN_RESPONSE_ID || grant.response_id !== process.env.BRAIN_RESPONSE_ID)) return false;
       return true;
     } catch {
       return false;
     }
   };
 
-  const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
-  if (lifecycleDir && path.isAbsolute(lifecycleDir) && grantIsCurrent(lifecycleDir)) {
-    try {
-      fs.writeFileSync(path.join(lifecycleDir, "ready"), "pi\n", {
-        flag: "wx",
-        mode: 0o600,
-      });
-    } catch (error) {
-      if (error?.code !== "EEXIST") {
-        hookLog("pi", "ready-marker-error");
-      }
-    }
-  }
+  // Readiness is published exclusively by agent_session_start_hook.py inside
+  // the SQLite BEGIN IMMEDIATE boundary after root session start validation.
+  void grantIsCurrent;
 }

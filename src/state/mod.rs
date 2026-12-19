@@ -42,6 +42,9 @@ pub use crate::agent::SessionScope;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
+#[allow(unused_imports)]
+pub(crate) use manual_session::store::{MainReservation, ManualUndoReceipt};
+
 /// Wall-clock provider (unix seconds). Production uses [`system_clock`];
 /// tests inject a deterministic value.
 pub type Clock = fn() -> i64;

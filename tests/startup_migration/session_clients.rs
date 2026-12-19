@@ -80,8 +80,14 @@ fn frozen_m1_assets_under_m2_match_pinned_sha256_and_preserve_older_m1_set() {
         );
     }
 
-    // After Task 9's grant cutover, start/stop scripts differ from frozen M1 assets/m2/*.
-    for grant_updated in ["agent_session_start_hook.py", "agent_session_stop_hook.py"] {
+    // After Task 9's grant cutover, all 5 M2 bridge scripts differ from frozen M1 assets/m2/*.
+    for grant_updated in [
+        "agent_session_start_hook.py",
+        "agent_session_stop_hook.py",
+        "receiver_observation_bridge.py",
+        "opencode_brain_plugin.js",
+        "pi_brain_extension.ts",
+    ] {
         assert_ne!(
             std::fs::read(m2_dir.join(grant_updated)).unwrap(),
             std::fs::read(scripts_dir.join(grant_updated)).unwrap(),

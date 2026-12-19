@@ -34,4 +34,13 @@ impl LeaseTable {
             .filter(|lease| lease.expires_at > now && lease.tui_pid != 0)
             .count()
     }
+
+    /// Count unexpired background leases (such as an active `brain habits` server).
+    #[must_use]
+    pub(crate) fn live_background_count_at(&self, now: Instant) -> usize {
+        self.live
+            .values()
+            .filter(|lease| lease.expires_at > now && lease.tui_pid == 0)
+            .count()
+    }
 }

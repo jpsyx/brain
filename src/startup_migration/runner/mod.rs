@@ -10,8 +10,9 @@ use anyhow::{Context as _, Result};
 
 use super::version::Version;
 use super::{
-    BRAIN_SKILLS_VERSION, MIGRATIONS, PRE_MIGRATION_VERSION, TASK_DELETION_SKILLS_VERSION,
-    invocation, receive, setup, sync_engine, task_deletion_skills,
+    BRAIN_SKILLS_VERSION, MIGRATIONS, PRE_MIGRATION_VERSION, SESSION_GRANT_VERSION,
+    TASK_DELETION_SKILLS_VERSION, active_registry_store, invocation, receive, session_grant,
+    setup, sync_engine, task_deletion_skills,
 };
 
 pub use settle::settle_pending_if_needed;
@@ -61,7 +62,7 @@ pub(super) fn run_current_prepared(
     ));
     let from = recorded.unwrap_or(PRE_MIGRATION_VERSION);
     if recorded.is_some_and(|version| version < BRAIN_SKILLS_VERSION) {
-        attempt.capture_legacy_roots(&home, &crate::workspace::RegistryStore::real())?;
+        attempt.capture_legacy_roots(&home, &active_registry_store(&home))?;
     }
     run_with_refresh(
         &home,
@@ -76,9 +77,11 @@ pub(super) fn run_current_prepared(
     {
         preparation.run()?;
     }
-    // A patch upgrade can omit the already-crossed managed migration entry.
-    // Reuse this invocation's retained attempt before stamping or dispatch,
-    // whether traversal reached that entry or setup required a preparation.
+    // A patch upgrade can omit the already-crossed managed migration entries.
+    // Reconcile both skills and session-grant bridges before stamping or dispatch.
+    if current >= SESSION_GRANT_VERSION {
+        session_grant::up(&home)?;
+    }
     task_deletion_skills::up_with_attempt(&home, Some(attempt))?;
     if recorded != Some(current) {
         // Reconciliation is idempotent, so an unwritable stamp only means the
@@ -165,10 +168,13 @@ pub(super) fn run(home: &Path, from: Version, to: Version, reconcile: bool) -> R
         crate::skills::reconcile::RefreshMode::Compatibility,
     );
     if from < BRAIN_SKILLS_VERSION {
-        attempt.capture_legacy_roots(home, &crate::workspace::RegistryStore::real())?;
+        attempt.capture_legacy_roots(home, &active_registry_store(home))?;
     }
     run_with_refresh(home, from, to, reconcile, Some(&mut attempt), None)?;
     if from <= to {
+        if to >= SESSION_GRANT_VERSION {
+            session_grant::up(home)?;
+        }
         task_deletion_skills::up_with_attempt(home, Some(&mut attempt))?;
     }
     Ok(())
@@ -214,6 +220,12 @@ pub(super) fn run_with_refresh(
     crate::logging::log(format!(
         "startup migration: from {from} to {to} reconcile={reconcile}"
     ));
+    // B7: Before any earlier forward/reconcile migration writes managed hooks,
+    // validate all roots and publish the schema-v5 barrier so no interrupted
+    // prefix can expose M2 hooks to an M1 binary or clobber modified files.
+    if from <= to && to >= SESSION_GRANT_VERSION {
+        session_grant::preflight_and_publish_v5_barrier(home)?;
+    }
     if from < to {
         for migration in MIGRATIONS
             .iter()

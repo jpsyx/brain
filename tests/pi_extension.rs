@@ -121,7 +121,7 @@ fn a_settled_turn_produces_one_response_artifact_through_the_real_bridges() {
         )
         .unwrap();
 
-    let env = vec![
+    let mut env = vec![
         env_pair("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
         env_pair("BRAIN_WORKSPACE", "family"),
         env_pair("BRAIN_ROOT", &root),
@@ -134,6 +134,56 @@ fn a_settled_turn_produces_one_response_artifact_through_the_real_bridges() {
         env_pair("BRAIN_RESPONSE_DIR", &response_dir),
         env_pair("BRAIN_RESPONSE_ID", "job-7"),
     ];
+    #[cfg(unix)]
+    let _grant_lock = {
+        use fs2::FileExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let bundle = temporary.path().join("grant-bundle");
+        let lifecycle = bundle.join("lifecycle");
+        std::fs::create_dir_all(&lifecycle).unwrap();
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock_path = bundle.join("owner.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock_exclusive().unwrap();
+        let meta = std::fs::metadata(&lock_path).unwrap();
+        let lock_id = format!("{}:{}", meta.dev(), meta.ino());
+        let nonce = "test-pi-extension-nonce";
+        let grant_path = lifecycle.join("grant.json");
+        let grant = serde_json::json!({
+            "schema_version": 1,
+            "launch_nonce": nonce,
+            "generation": 1,
+            "role": "receiver",
+            "owner_lock_id": lock_id,
+            "workspace_id": WORKSPACE_ID,
+            "actor_id": "member",
+            "channel": "sms",
+            "frontend": "pi",
+            "instance_id": "shell-1",
+            "pid": 42,
+            "response_id": "job-7",
+        });
+        std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+        for name in [
+            "agent_session_start_hook.py",
+            "agent_session_stop_hook.py",
+            "receiver_observation_bridge.py",
+        ] {
+            std::fs::copy(scripts_dir.join(name), lifecycle.join(name)).unwrap();
+        }
+        env.push(env_pair("BRAIN_LIFECYCLE_DIR", &lifecycle));
+        env.push(env_pair("BRAIN_LAUNCH_NONCE", nonce));
+        lock
+    };
     let runtimes = available_runtimes();
     assert!(
         !runtimes.is_empty(),

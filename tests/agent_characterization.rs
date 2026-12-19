@@ -52,6 +52,74 @@ fn hook_path(name: &str) -> PathBuf {
 }
 
 fn run_hook(mut command: Command, input: &serde_json::Value) -> std::process::Output {
+    #[cfg(unix)]
+    let _grant = {
+        use fs2::FileExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let mut env_map = std::collections::HashMap::<String, String>::new();
+        for (k, v) in command.get_envs() {
+            if let (Some(k), Some(v)) = (k.to_str(), v.and_then(|v| v.to_str())) {
+                env_map.insert(k.to_owned(), v.to_owned());
+            }
+        }
+        if let (Some(ws), Some(actor), Some(channel), Some(frontend)) = (
+            env_map.get("BRAIN_WORKSPACE_ID"),
+            env_map.get("BRAIN_ACTOR_ID"),
+            env_map.get("BRAIN_CHANNEL"),
+            env_map.get("BRAIN_AGENT_KIND"),
+        ) {
+            let dir = tempfile::TempDir::new().expect("grant tempdir");
+            let bundle = dir.path().join("bundle");
+            let lifecycle = bundle.join("lifecycle");
+            std::fs::create_dir_all(&lifecycle).unwrap();
+            std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let lock_path = bundle.join("owner.lock");
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            lock.lock_exclusive().unwrap();
+            let meta = std::fs::metadata(&lock_path).unwrap();
+            let lock_id = format!("{}:{}", meta.dev(), meta.ino());
+            let nonce = "test-characterization-nonce";
+            let role = if channel == "interactive" {
+                "manual"
+            } else {
+                "receiver"
+            };
+            let pid = env_map
+                .get("BRAIN_PID")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(4242);
+            let grant = serde_json::json!({
+                "schema_version": 1,
+                "launch_nonce": nonce,
+                "generation": 1,
+                "role": role,
+                "owner_lock_id": lock_id,
+                "workspace_id": ws,
+                "actor_id": actor,
+                "channel": channel,
+                "frontend": frontend,
+                "instance_id": env_map.get("BRAIN_INSTANCE_ID"),
+                "pid": pid,
+                "response_id": env_map.get("BRAIN_RESPONSE_ID"),
+            });
+            let grant_path = lifecycle.join("grant.json");
+            std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+            std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            command
+                .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+                .env("BRAIN_LAUNCH_NONCE", nonce);
+            Some((dir, lock))
+        } else {
+            None
+        }
+    };
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
@@ -193,6 +261,7 @@ fn completion_hook_keeps_job_identity_and_actor_context_for_each_frontend() {
         command.env("BRAIN_WORKSPACE_ID", "8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b");
         command.env("BRAIN_AGENT_KIND", frontend);
         command.env("BRAIN_INSTANCE_ID", "shell-1");
+        command.env("BRAIN_PID", "4242");
         command.env("BRAIN_ACTOR_ID", "pablo");
         command.env("BRAIN_CHANNEL", "interactive");
         let input = serde_json::json!({field: session_id, "last_assistant_message": "Done"});
