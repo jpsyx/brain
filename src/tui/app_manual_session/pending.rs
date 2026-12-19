@@ -11,39 +11,22 @@ impl App {
     /// Poll any completed background launch preparations and readiness markers
     /// without blocking.
     pub(in crate::tui) fn poll_pending_launches(&mut self) {
+        self.brain.drain_retired_pending_workers();
+        self.drain_retained_failed_controllers();
         if self.brain.has_pending_launches() {
             for settled in self.brain.poll_pending_launches() {
-                match settled.outcome {
-                    Ok(PendingLaunchOutcome::Manual(manual)) => {
-                        let is_main = matches!(settled.target, PendingLaunchTarget::Main);
-                        if let Err(error) = self.finish_prepared_manual_launch(*manual) {
-                            if is_main {
-                                self.brain.record_interactive_session_launch_failed();
-                                self.brain.clear_session();
-                            }
-                            self.report_manual_launch_error(&error);
-                        }
-                    }
-                    Ok(PendingLaunchOutcome::Skill(skill)) => {
-                        self.finish_prepared_skill_launch(*skill);
-                    }
-                    Ok(PendingLaunchOutcome::SkillFailed { spec, token, error }) => {
-                        self.handle_failed_skill_launch(&spec, &token, error);
-                    }
-                    #[cfg(test)]
-                    Ok(PendingLaunchOutcome::Unit) => {}
-                    Err(error) => {
-                        crate::logging::log(format!(
-                            "pending launch failed target={:?} generation={} error={error}",
-                            settled.target, settled.generation
-                        ));
-                        if matches!(settled.target, PendingLaunchTarget::Main) {
-                            self.brain.record_interactive_session_launch_failed();
-                            self.brain.clear_session();
-                        }
-                        self.report_manual_launch_error(&error.into());
-                    }
+                if !self
+                    .brain
+                    .is_pending_generation_authorized(&settled.target, settled.generation)
+                {
+                    crate::logging::log(format!(
+                        "pending launch fenced stale target={:?} generation={}",
+                        settled.target, settled.generation
+                    ));
+                    // Dropping `settled` disposes only its own PreparedLaunch bundle.
+                    continue;
                 }
+                self.dispatch_authorized_pending_launch(settled);
             }
         }
         for (target, state) in self.brain.poll_launch_readiness(Instant::now()) {
@@ -62,9 +45,93 @@ impl App {
         }
     }
 
+    pub(in crate::tui) fn dispatch_authorized_pending_launch(
+        &mut self,
+        settled: crate::tui::state::SettledPendingLaunch,
+    ) {
+        if !self
+            .brain
+            .is_pending_generation_authorized(&settled.target, settled.generation)
+        {
+            crate::logging::log(format!(
+                "pending launch dispatch fenced stale target={:?} generation={}",
+                settled.target, settled.generation
+            ));
+            return;
+        }
+        match settled.outcome {
+            Ok(PendingLaunchOutcome::Manual(manual)) => {
+                let is_main = matches!(settled.target, PendingLaunchTarget::Main);
+                if let Err(error) = self.finish_prepared_manual_launch(*manual) {
+                    if is_main {
+                        self.brain.record_interactive_session_launch_failed();
+                        self.brain.clear_session();
+                    }
+                    self.report_manual_launch_error(&error);
+                }
+            }
+            Ok(PendingLaunchOutcome::Skill(skill)) => {
+                self.finish_prepared_skill_launch(*skill);
+            }
+            Ok(PendingLaunchOutcome::SkillFailed { spec, token, error }) => {
+                self.handle_failed_skill_launch(&spec, &token, error);
+            }
+            #[cfg(test)]
+            Ok(PendingLaunchOutcome::Unit) => {}
+            Err(error) => {
+                crate::logging::log(format!(
+                    "pending launch failed target={:?} generation={} error={error}",
+                    settled.target, settled.generation
+                ));
+                if matches!(settled.target, PendingLaunchTarget::Main) {
+                    self.brain.record_interactive_session_launch_failed();
+                    self.brain.clear_session();
+                }
+                self.report_manual_launch_error(&error.into());
+            }
+        }
+    }
+
+    /// Retry shutdown for any unstopped post-spawn failed-shutdown controllers
+    /// (D48 M2-F4), running deferred DB cleanup exactly once when shutdown succeeds.
+    pub(in crate::tui) fn drain_retained_failed_controllers(&mut self) {
+        if !self.brain.has_retained_cleanups() {
+            return;
+        }
+        let retained = self.brain.take_retained_failed_controllers();
+        for mut item in retained {
+            if let Err(error) = item.controller.shutdown() {
+                crate::logging::log(format!(
+                    "retained failed-launch controller shutdown still failing target={:?} error={error}",
+                    item.target
+                ));
+                self.brain.retain_failed_controller(item);
+                continue;
+            }
+            if let Some(cleanup) = item.manual_cleanup {
+                let result = if !cleanup.saved && cleanup.is_additional {
+                    self.services.rollback_fresh_manual_session(
+                        &cleanup.record,
+                        cleanup.pid,
+                        &cleanup.scope,
+                    )
+                } else {
+                    self.services
+                        .release_manual_session(&cleanup.record.id, &cleanup.scope)
+                };
+                if let Err(error) = result {
+                    crate::logging::log(format!(
+                        "deferred manual session cleanup failed after shutdown: {error:#}"
+                    ));
+                }
+            }
+        }
+    }
+
     /// Cancel all in-flight launch preparations during orderly shutdown.
     pub(in crate::tui) fn cancel_pending_launches(&mut self) {
         self.brain.cancel_all_pending_launches();
+        self.drain_retained_failed_controllers();
     }
 
     #[cfg(test)]

@@ -2,9 +2,12 @@
 
 pub(crate) mod bundle;
 pub(crate) mod compatibility;
+pub(crate) mod exit;
 pub(crate) mod pending;
 pub(crate) mod preparation;
 pub(crate) mod readiness;
+
+pub use exit::ChildExitObservation;
 
 use std::sync::{Arc, RwLock};
 
@@ -31,6 +34,16 @@ pub trait AgentTransport: Send {
 
     /// Whether the frontend child is still running.
     fn is_alive(&self) -> bool;
+
+    /// Exact child exit observation when known; never infer refusal or clean
+    /// exit from `is_alive() == false` alone.
+    fn exit_observation(&self) -> ChildExitObservation {
+        if self.is_alive() {
+            ChildExitObservation::Running
+        } else {
+            ChildExitObservation::Unknown
+        }
+    }
 
     /// End the active frontend child and confirm that the exact child exited.
     fn shutdown(&mut self) -> Result<(), AgentError>;
@@ -385,6 +398,21 @@ impl AgentController {
     /// Whether the selected frontend child is still running.
     pub fn is_alive(&self) -> Result<bool, AgentError> {
         Ok(self.transport.is_alive())
+    }
+
+    /// Exact child exit observation from the underlying transport.
+    #[must_use]
+    pub fn exit_observation(&self) -> ChildExitObservation {
+        self.transport.exit_observation()
+    }
+
+    /// Whether this controller still holds an unstopped post-spawn failed-shutdown
+    /// bundle that blocks duplicate launches and DB release until `shutdown()` succeeds.
+    #[must_use]
+    pub(crate) fn has_pending_cleanup(&self) -> bool {
+        self.active_bundle
+            .as_ref()
+            .is_some_and(bundle::LaunchBundle::is_cleanup_pending)
     }
 
     /// Shut down the active child through its transport.

@@ -199,7 +199,7 @@ impl App {
             .to_string();
         let prompt_owned = prompt.map(str::to_owned);
 
-        let _ = self.brain.schedule_pending_launch(pending_target, move |cancel| {
+        let schedule_result = self.brain.schedule_pending_launch(pending_target, move |cancel| {
             let mut skipped_missing = initial_skipped_missing;
             let mut resumed_session_id = None;
             let mut response_id = None;
@@ -276,6 +276,9 @@ impl App {
                 },
             )))
         });
+        if let Err(error) = schedule_result {
+            return Err(error.into());
+        }
         #[cfg(test)]
         if self.brain.deterministic_pending_drain() {
             self.drain_pending_launches_for_test();
@@ -349,10 +352,33 @@ impl App {
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
         if let Err(error) = controller.spawn_prepared(prepared) {
-            if let Err(shutdown_error) = controller.shutdown() {
-                crate::logging::log(format!(
-                    "manual session failed-launch shutdown failed error={shutdown_error}"
-                ));
+            let shutdown_failed = controller.shutdown().is_err();
+            if shutdown_failed || controller.has_pending_cleanup() {
+                // D48 M2-F4: retain the actual controller, exclusive owner.lock
+                // bundle, and DB mapping/lock until a later shutdown confirms exit.
+                let pending_target = match &target {
+                    ManualLaunchTarget::Main => crate::tui::state::PendingLaunchTarget::Main,
+                    ManualLaunchTarget::Additional { .. } => {
+                        crate::tui::state::PendingLaunchTarget::Additional(
+                            record.id.as_str().to_owned(),
+                        )
+                    }
+                };
+                let is_additional = matches!(target, ManualLaunchTarget::Additional { .. });
+                self.brain.retain_failed_controller(
+                    crate::tui::state::RetainedFailedController {
+                        target: pending_target,
+                        controller,
+                        manual_cleanup: Some(crate::tui::state::DeferredManualCleanup {
+                            record,
+                            pid,
+                            scope,
+                            saved,
+                            is_additional,
+                        }),
+                    },
+                );
+                return Err(error.into());
             }
             let cleanup = if !saved && matches!(target, ManualLaunchTarget::Additional { .. }) {
                 self.services

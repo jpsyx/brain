@@ -1,6 +1,8 @@
 //! Generation-scoped table of in-flight manual and skill launch preparations
 //! owned by `BrainPanelState`.
 
+pub(crate) mod retired;
+
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -10,6 +12,7 @@ use crate::agent::{
 };
 use crate::skill_session::SkillSessionSpec;
 use crate::tui::app_manual_session::ManualLaunchTarget;
+pub(crate) use retired::{DeferredManualCleanup, RetainedFailedController, RetiredWorkers};
 
 /// Logical target for an in-flight background preparation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,13 +64,17 @@ pub(crate) struct SettledPendingLaunch {
     pub(crate) outcome: Result<PendingLaunchOutcome, AgentError>,
 }
 
-/// Holds at most one active `PendingLaunch` per target, cancelling superseded
-/// or closed targets immediately without blocking the UI thread.
+/// Holds at most one active `PendingLaunch` per target, fencing drained
+/// outcomes by exact generation and retaining canceled workers and failed-
+/// shutdown controllers without blocking the UI thread.
 #[derive(Default)]
 pub(crate) struct PendingLaunchTable {
     next_generation: u64,
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
+    authorized: BTreeMap<PendingLaunchTarget, u64>,
     readiness: BTreeMap<PendingLaunchTarget, ReadinessTracker>,
+    retired_workers: RetiredWorkers,
+    retained_failed: Vec<RetainedFailedController>,
     #[cfg(test)]
     async_workers_for_test: bool,
 }
@@ -82,39 +89,108 @@ impl PendingLaunchTable {
     pub(crate) const fn set_async_workers_for_test(&mut self) {
         self.async_workers_for_test = true;
     }
+
+    #[cfg(test)]
+    pub(crate) const fn set_next_generation_for_test(&mut self, next: u64) {
+        self.next_generation = next;
+    }
+
     pub(crate) fn schedule(
         &mut self,
         target: PendingLaunchTarget,
         task: impl FnOnce(CancelToken) -> Result<PendingLaunchOutcome, AgentError> + Send + 'static,
-    ) -> u64 {
-        self.next_generation = self.next_generation.saturating_add(1);
-        let generation = self.next_generation;
-        if let Some(previous) = self.entries.remove(&target) {
+    ) -> Result<u64, AgentError> {
+        self.retired_workers.drain_finished();
+        if self.has_retained_failed(&target) {
+            return Err(AgentError::Frontend(
+                "previous child cleanup is still pending; shut down the active child before spawning again"
+                    .to_owned(),
+            ));
+        }
+        if self.retired_workers.is_full() {
+            return Err(AgentError::Frontend(
+                "too many pending launch cleanups in flight; wait for them to finish".to_owned(),
+            ));
+        }
+        let generation = self.next_generation.checked_add(1).ok_or_else(|| {
+            AgentError::Frontend("launch generation exhausted".to_owned())
+        })?;
+        self.next_generation = generation;
+        if let Some(mut previous) = self.entries.remove(&target) {
             previous.cancel();
+            if let Some(worker) = previous.take_worker() {
+                self.retired_workers.push(worker);
+            }
         }
         self.readiness.remove(&target);
+        self.authorized.insert(target.clone(), generation);
         let pending = PendingLaunch::spawn(generation, CancelToken::new(), task);
         self.entries.insert(target, pending);
-        generation
+        Ok(generation)
+    }
+
+    #[must_use]
+    pub(crate) fn is_authorized(&self, target: &PendingLaunchTarget, generation: u64) -> bool {
+        self.authorized.get(target).copied() == Some(generation)
     }
 
     pub(crate) fn cancel_target(&mut self, target: &PendingLaunchTarget) {
-        if let Some(pending) = self.entries.remove(target) {
+        self.authorized.remove(target);
+        if let Some(mut pending) = self.entries.remove(target) {
             pending.cancel();
+            if let Some(worker) = pending.take_worker() {
+                self.retired_workers.push(worker);
+            }
         }
         self.readiness.remove(target);
+        self.retired_workers.drain_finished();
     }
 
     pub(crate) fn cancel_all(&mut self) {
-        for (_, pending) in std::mem::take(&mut self.entries) {
+        self.authorized.clear();
+        for (_, mut pending) in std::mem::take(&mut self.entries) {
             pending.cancel();
+            if let Some(worker) = pending.take_worker() {
+                self.retired_workers.push(worker);
+            }
         }
         self.readiness.clear();
+        self.retired_workers.drain_finished();
+    }
+
+    pub(crate) fn drain_retired_workers(&mut self) {
+        self.retired_workers.drain_finished();
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn retired_worker_count(&self) -> usize {
+        self.retired_workers.len()
+    }
+
+    pub(crate) fn retain_failed(&mut self, retained: RetainedFailedController) {
+        self.retained_failed.push(retained);
+    }
+
+    #[must_use]
+    pub(crate) fn has_retained_failed(&self, target: &PendingLaunchTarget) -> bool {
+        self.retained_failed
+            .iter()
+            .any(|item| item.target == *target)
+    }
+
+    pub(crate) fn take_retained_failed(&mut self) -> Vec<RetainedFailedController> {
+        std::mem::take(&mut self.retained_failed)
     }
 
     #[must_use]
     pub(crate) fn has_pending(&self) -> bool {
         !self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub(crate) fn has_retained_cleanups(&self) -> bool {
+        !self.retained_failed.is_empty()
     }
 
     pub(crate) fn track_readiness(
@@ -146,6 +222,7 @@ impl PendingLaunchTable {
     }
 
     pub(crate) fn poll_ready(&mut self) -> Vec<SettledPendingLaunch> {
+        self.retired_workers.drain_finished();
         let mut ready = Vec::new();
         let keys: Vec<PendingLaunchTarget> = self.entries.keys().cloned().collect();
         for key in keys {
@@ -154,8 +231,11 @@ impl PendingLaunchTable {
                 .get_mut(&key)
                 .and_then(PendingLaunch::try_poll);
             if let Some(outcome) = outcome
-                && let Some(entry) = self.entries.remove(&key)
+                && let Some(mut entry) = self.entries.remove(&key)
             {
+                if let Some(worker) = entry.take_worker() {
+                    self.retired_workers.push(worker);
+                }
                 ready.push(SettledPendingLaunch {
                     target: key,
                     generation: entry.generation(),
@@ -177,21 +257,27 @@ mod tests {
     fn table_polls_without_blocking_and_cancels_superseded_or_closed_targets() {
         let mut table = PendingLaunchTable::default();
         let (tx, rx) = mpsc::channel::<()>();
-        let gen1 = table.schedule(PendingLaunchTarget::Main, move |_cancel| {
-            let _ = rx.recv_timeout(Duration::from_secs(2));
-            Ok(PendingLaunchOutcome::Unit)
-        });
+        let gen1 = table
+            .schedule(PendingLaunchTarget::Main, move |_cancel| {
+                let _ = rx.recv_timeout(Duration::from_secs(2));
+                Ok(PendingLaunchOutcome::Unit)
+            })
+            .expect("schedule gen1");
         assert_eq!(gen1, 1);
         assert!(table.has_pending());
         assert!(table.poll_ready().is_empty());
 
-        let gen2 = table.schedule(PendingLaunchTarget::Additional("a1".to_owned()), |_| {
-            Ok(PendingLaunchOutcome::Unit)
-        });
+        let gen2 = table
+            .schedule(PendingLaunchTarget::Additional("a1".to_owned()), |_| {
+                Ok(PendingLaunchOutcome::Unit)
+            })
+            .expect("schedule gen2");
         assert_eq!(gen2, 2);
-        let _gen3 = table.schedule(PendingLaunchTarget::Skill("triage".to_owned()), |_| {
-            Ok(PendingLaunchOutcome::Unit)
-        });
+        let _gen3 = table
+            .schedule(PendingLaunchTarget::Skill("triage".to_owned()), |_| {
+                Ok(PendingLaunchOutcome::Unit)
+            })
+            .expect("schedule gen3");
         table.cancel_target(&PendingLaunchTarget::Skill("triage".to_owned()));
 
         let _ = tx.send(());

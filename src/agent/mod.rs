@@ -29,7 +29,7 @@ use std::{
 };
 
 pub use crate::access::AccessPolicy;
-pub use controller::{AgentController, AgentTransport};
+pub use controller::{AgentController, AgentTransport, ChildExitObservation};
 pub use default_frontend::resolved_frontend;
 pub use frontend::{LaunchRequest, LaunchSpec};
 pub use hooks::HookMetadata;

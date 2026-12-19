@@ -163,8 +163,9 @@ impl App {
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
         let budget = crate::agent::Budget::default_now();
         let pending_target = crate::tui::state::PendingLaunchTarget::Skill(token.clone());
+        let token_for_err = token.clone();
         let spec_owned = spec.clone();
-        let _ = self
+        if let Err(error) = self
             .brain
             .schedule_pending_launch(pending_target, move |cancel| {
                 let controlled_request = request.with_preparation_controls(budget, cancel);
@@ -183,7 +184,12 @@ impl App {
                         error,
                     }),
                 }
-            });
+            })
+        {
+            self.handle_failed_skill_launch(spec, &token_for_err, error);
+            #[cfg(test)]
+            return;
+        }
         #[cfg(test)]
         if self.brain.deterministic_pending_drain() {
             self.drain_pending_launches_for_test();
@@ -231,7 +237,20 @@ impl App {
                     self.context.agent_kind().label()
                 ));
             }
-            Err(error) => self.handle_failed_skill_launch(&spec, &token, error),
+            Err(error) => {
+                if controller.has_pending_cleanup() || controller.shutdown().is_err() {
+                    // D48 M2-F4: retain unstopped skill controller + owner.lock
+                    // bundle until a later shutdown confirms child exit.
+                    self.brain.retain_failed_controller(
+                        crate::tui::state::RetainedFailedController {
+                            target: crate::tui::state::PendingLaunchTarget::Skill(token.clone()),
+                            controller,
+                            manual_cleanup: None,
+                        },
+                    );
+                }
+                self.handle_failed_skill_launch(&spec, &token, error);
+            }
         }
     }
 

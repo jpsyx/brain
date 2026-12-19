@@ -68,9 +68,15 @@ impl<T: Send + 'static> PendingLaunch<T> {
         }
     }
 
+    /// Take any still-held worker join handle (for example, to retain it in a
+    /// bounded retired-worker table until it finishes without blocking ticks).
+    pub(crate) const fn take_worker(&mut self) -> Option<JoinHandle<()>> {
+        self.worker.take()
+    }
+
     fn reap_finished_worker(&mut self) {
-        if let Some(handle) = self.worker.take()
-            && handle.is_finished()
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = self.worker.take()
         {
             let _ = handle.join();
         }
@@ -143,5 +149,43 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(outcome, Some(Err(AgentError::ContextMismatch)));
+    }
+
+    #[test]
+    fn reap_finished_worker_retains_unfinished_join_handle_until_thread_exits() {
+        let after_send = Arc::new(Barrier::new(2));
+        let worker_gate = Arc::clone(&after_send);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let _ = tx.send(Ok(99usize));
+            worker_gate.wait();
+        });
+        let mut pending = PendingLaunch {
+            generation: 11,
+            cancel: CancelToken::new(),
+            result: rx,
+            worker: Some(worker),
+            settled: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut outcome = None;
+        while Instant::now() < deadline {
+            if let Some(result) = pending.try_poll() {
+                outcome = Some(result);
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(outcome, Some(Ok(99)));
+        // Worker is still blocked at `after_send`, so its JoinHandle MUST still be retained!
+        let still_held = pending.worker.is_some();
+        after_send.wait();
+        if let Some(handle) = pending.worker.take() {
+            let _ = handle.join();
+        }
+        assert!(
+            still_held,
+            "reap_finished_worker must not drop an unfinished JoinHandle"
+        );
     }
 }

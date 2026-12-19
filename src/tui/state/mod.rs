@@ -8,9 +8,9 @@ mod tasks;
 #[cfg(test)]
 pub(crate) use brain::exhausted_tab_ids::{exhaust_session_tab_ids, exhaust_skill_session_tab_ids};
 pub(crate) use brain::{
-    BrainPanelState, BrainPanelStateInit, PendingLaunchOutcome, PendingLaunchTarget,
-    SessionCloseEntry, SessionPaletteEntry, SessionRenameEntry, SettledManualLaunch,
-    SettledSkillLaunch,
+    BrainPanelState, BrainPanelStateInit, DeferredManualCleanup, PendingLaunchOutcome,
+    PendingLaunchTarget, RetainedFailedController, SessionCloseEntry, SessionPaletteEntry,
+    SessionRenameEntry, SettledManualLaunch, SettledPendingLaunch, SettledSkillLaunch,
 };
 #[allow(unused_imports)]
 pub(crate) use brain::{

@@ -29,7 +29,9 @@ use portable_pty::{
     ChildKiller, CommandBuilder, ExitStatus, MasterPty, NativePtySystem, PtySize, PtySystem,
 };
 
-use crate::agent::{AgentError, AgentTransport, InputSequence, InputWrite, LaunchSpec};
+use crate::agent::{
+    AgentError, AgentTransport, ChildExitObservation, InputSequence, InputWrite, LaunchSpec,
+};
 
 /// Rows of scrollback the vt100 parser retains for the brain panel, so the
 /// user can mouse-wheel back through the agent's output. The panel has no
@@ -415,6 +417,24 @@ impl PtyPane {
             .is_some_and(|status| status.0.lock().is_ok_and(|slot| slot.is_none()))
     }
 
+    /// Exact child exit observation backed by the waiter thread's mutex.
+    #[must_use]
+    pub fn exit_observation(&self) -> ChildExitObservation {
+        let Some(status) = self.exit_status.as_ref() else {
+            return ChildExitObservation::Unknown;
+        };
+        let Ok(guard) = status.0.lock() else {
+            return ChildExitObservation::Unknown;
+        };
+        guard
+            .as_ref()
+            .map_or(ChildExitObservation::Running, |exit| {
+                ChildExitObservation::Exited {
+                    success: exit.success(),
+                }
+            })
+    }
+
     // The condition-variable wait consumes and returns the same guard, so it
     // cannot be dropped between the lock and bounded wait as Clippy suggests.
     #[allow(clippy::significant_drop_tightening)]
@@ -476,6 +496,10 @@ impl AgentTransport for PtyPane {
 
     fn is_alive(&self) -> bool {
         Self::is_alive(self)
+    }
+
+    fn exit_observation(&self) -> ChildExitObservation {
+        Self::exit_observation(self)
     }
 
     fn shutdown(&mut self) -> Result<(), AgentError> {

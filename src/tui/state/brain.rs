@@ -16,7 +16,8 @@ mod receiver;
 mod sessions;
 
 pub(crate) use pending::{
-    PendingLaunchOutcome, PendingLaunchTarget, SettledManualLaunch, SettledSkillLaunch,
+    DeferredManualCleanup, PendingLaunchOutcome, PendingLaunchTarget, RetainedFailedController,
+    SettledManualLaunch, SettledPendingLaunch, SettledSkillLaunch,
 };
 
 use sessions::SessionTabs;
@@ -127,8 +128,50 @@ impl BrainPanelState {
         task: impl FnOnce(crate::agent::CancelToken) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
         + Send
         + 'static,
-    ) -> u64 {
+    ) -> Result<u64, AgentError> {
         self.pending_launches.schedule(target, task)
+    }
+
+    #[must_use]
+    pub(crate) fn is_pending_generation_authorized(
+        &self,
+        target: &pending::PendingLaunchTarget,
+        generation: u64,
+    ) -> bool {
+        self.pending_launches.is_authorized(target, generation)
+    }
+
+    #[allow(dead_code)] // Wired into explicit Close in Task 12.
+    pub(crate) fn cancel_pending_target(&mut self, target: &pending::PendingLaunchTarget) {
+        self.pending_launches.cancel_target(target);
+    }
+
+    pub(crate) fn drain_retired_pending_workers(&mut self) {
+        self.pending_launches.drain_retired_workers();
+    }
+
+    pub(crate) fn retain_failed_controller(&mut self, retained: RetainedFailedController) {
+        self.pending_launches.retain_failed(retained);
+    }
+
+    #[must_use]
+    pub(crate) fn has_retained_cleanups(&self) -> bool {
+        self.pending_launches.has_retained_cleanups()
+    }
+
+    pub(crate) fn take_retained_failed_controllers(&mut self) -> Vec<RetainedFailedController> {
+        self.pending_launches.take_retained_failed()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn set_next_pending_generation_for_test(&mut self, next: u64) {
+        self.pending_launches.set_next_generation_for_test(next);
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn retired_pending_worker_count(&self) -> usize {
+        self.pending_launches.retired_worker_count()
     }
 
     #[must_use]
@@ -159,10 +202,16 @@ impl BrainPanelState {
             .main
             .as_ref()
             .is_some_and(|controller| controller.is_alive().unwrap_or(false));
+        let manual_obs = self.session_tabs.manual_session_observations();
+        let skill_obs = self.session_tabs.skill_session_observations();
         self.pending_launches.poll_readiness(now, |target| match target {
             pending::PendingLaunchTarget::Main => main_alive,
-            pending::PendingLaunchTarget::Additional(_)
-            | pending::PendingLaunchTarget::Skill(_) => !self.session_tabs.ids().is_empty(),
+            pending::PendingLaunchTarget::Additional(id) => manual_obs
+                .iter()
+                .any(|obs| obs.manual_session_id.as_str() == id && obs.alive == Some(true)),
+            pending::PendingLaunchTarget::Skill(token) => skill_obs
+                .iter()
+                .any(|obs| obs.token == *token && !obs.exited),
         })
     }
 
