@@ -56,6 +56,7 @@ pub(crate) struct PreparedLaunch {
     pub(crate) spec: LaunchSpec,
     prepared_request: LaunchRequest,
     bundle: Option<LaunchBundle>,
+    pending_grant: Option<(Option<PathBuf>, super::bundle::grant::LaunchGrant)>,
     verified_inputs: Option<VerifiedInputs>,
     checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
     budget: crate::agent::command_probe::Budget,
@@ -121,7 +122,7 @@ impl Preparation {
 
         let launches_dir = controller_workspace.paths().launches_dir();
         let _ = crate::agent::controller::bundle::reap_stale_bundles(&launches_dir);
-        let mut bundle = LaunchBundle::create(&launches_dir, &lifecycle_files)?;
+        let bundle = LaunchBundle::create(&launches_dir, &lifecycle_files)?;
         let prepared = prepared
             .with_launch_bundle_paths(
                 bundle.root().to_path_buf(),
@@ -203,10 +204,13 @@ impl Preparation {
         } else {
             "manual"
         };
+        let generation = prepared
+            .launch_generation()
+            .unwrap_or_else(super::bundle::grant::next_generation);
         let launch_grant = super::bundle::grant::LaunchGrant::new(
             super::bundle::grant::LaunchGrantIdentity {
                 launch_nonce: bundle.launch_nonce().to_owned(),
-                generation: super::bundle::grant::next_generation(),
+                generation,
                 role: role.to_owned(),
                 workspace_id: prepared.workspace().id().to_string(),
                 actor_id: prepared.actor().user_id().as_str().to_owned(),
@@ -219,14 +223,10 @@ impl Preparation {
         .with_pid(pid)
         .with_expected_native_id(expected_native_id)
         .with_response_id(response_id);
-        if let Err(error) = bundle.write_grant(state_db.as_deref(), &launch_grant) {
-            let _ = frontend.rollback_launch(&prepared);
-            let _ = bundle.cleanup_before_spawn();
-            return Err(error);
-        }
 
-        // Expose controller-owned BRAIN_LIFECYCLE_DIR + BRAIN_LAUNCH_NONCE only
-        // after the bundle contains all verified 0600 scripts + serialized grant.
+        // Expose controller-owned BRAIN_LIFECYCLE_DIR + BRAIN_LAUNCH_NONCE;
+        // `grant.json` itself is written only at `Preparation::spawn` inside
+        // the pre-spawn immediate DB boundary after ownership is acquired.
         spec.environment.push((
             "BRAIN_LIFECYCLE_DIR".to_owned(),
             bundle.lifecycle_dir().display().to_string(),
@@ -254,6 +254,7 @@ impl Preparation {
             spec,
             prepared_request: prepared,
             bundle: Some(bundle),
+            pending_grant: Some((state_db, launch_grant)),
             verified_inputs,
             checked_command,
             budget,
@@ -327,9 +328,23 @@ impl Preparation {
             }
             return Err(mark_err);
         }
+        // Issue `grant.json` inside the pre-spawn immediate DB boundary (or
+        // `grant.lock` for untracked skills) right after DB ownership is acquired
+        // and immediately before `transport.spawn`.
+        if let (Some(bundle), Some((state_db, launch_grant))) =
+            (prepared.bundle.as_mut(), prepared.pending_grant.take())
+            && let Err(grant_err) = bundle.write_grant(state_db.as_deref(), &launch_grant)
+        {
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(grant_err);
+        }
         if let Err(spawn_error) = transport.spawn(&prepared.spec) {
             let rollback = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.revoke_grant();
                 let _ = bundle.cleanup_before_spawn();
             }
             return Err(match rollback {

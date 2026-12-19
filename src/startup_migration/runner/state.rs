@@ -15,8 +15,8 @@ pub(crate) fn home_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))
 }
 
-pub(in crate::startup_migration) fn state_path() -> PathBuf {
-    crate::paths::machine_config_dir().join("migrations/version")
+pub(in crate::startup_migration) fn state_path_for(home: &Path) -> PathBuf {
+    crate::startup_migration::machine_config_dir_for(home).join("migrations/version")
 }
 
 pub(in crate::startup_migration) fn read_state(path: &Path) -> Result<Option<Version>> {

@@ -83,6 +83,17 @@ impl AdmissionRegistry {
         self.next_generation
     }
 
+    /// Allocate the next checked monotonic launch generation from this
+    /// registry so `PendingLaunchTable` and `AdmissionRegistry` share one
+    /// single monotonic generation source.
+    pub(crate) fn allocate_generation(&mut self) -> Result<u64, AdmissionError> {
+        let generation = self.next_generation;
+        self.next_generation = generation
+            .checked_add(1)
+            .ok_or(AdmissionError::GenerationExhausted)?;
+        Ok(generation)
+    }
+
     #[must_use]
     pub(crate) const fn next_tab_id(&self) -> u32 {
         self.next_tab_id

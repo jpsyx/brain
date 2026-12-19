@@ -719,6 +719,8 @@ fn receiver_observation_bridge_rejects_revoked_and_mismatched_grant() {
     let payload = format!(
         r#"{{"hook_event_name":"UserPromptSubmit","session_id":"sess-rx","prompt":"hi\n<!-- brain:receiver-job-token={token} -->","prompt_id":"turn-1"}}"#
     );
+    let db_path = temp.path().join("rx-state.db");
+    drop(brain::state::Db::open_path(&db_path).expect("open rx state db"));
     let envs = [
         ("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
         ("BRAIN_WORKSPACE", "personal"),
@@ -728,6 +730,7 @@ fn receiver_observation_bridge_rejects_revoked_and_mismatched_grant() {
         ("BRAIN_AGENT_KIND", "claude"),
         ("BRAIN_INSTANCE_ID", rx_instance),
         ("BRAIN_PID", "8888"),
+        ("BRAIN_STATE_DB", db_path.to_str().unwrap()),
         ("BRAIN_RESPONSE_ID", "resp-rx-1"),
         ("BRAIN_RECEIVER_JOB_TOKEN", token),
         ("BRAIN_RECEIVER_OBSERVATION_PATH", obs_path.to_str().unwrap()),
@@ -753,8 +756,34 @@ fn receiver_observation_bridge_rejects_revoked_and_mismatched_grant() {
     assert!(!child.wait().unwrap().success());
     assert!(!obs_path.exists());
 
-    // Valid grant accepted.
+    // Valid grant with missing BRAIN_STATE_DB must fail closed (R2-B3).
     write_grant(&lifecycle_dir, &receiver_grant);
+    let mut cmd_no_db = Command::new("python3");
+    cmd_no_db
+        .arg(observation_bridge_path())
+        .arg("--require-write")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &envs {
+        if *k != "BRAIN_STATE_DB" {
+            cmd_no_db.env(k, v);
+        }
+    }
+    let mut child_no_db = cmd_no_db.spawn().expect("spawn obs bridge no db");
+    child_no_db
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    assert!(!child_no_db.wait().unwrap().success());
+    assert!(!obs_path.exists());
+
+    // Valid grant with BRAIN_STATE_DB accepted.
     let mut cmd2 = Command::new("python3");
     cmd2.arg(observation_bridge_path())
         .arg("--require-write")
@@ -771,4 +800,323 @@ fn receiver_observation_bridge_rejects_revoked_and_mismatched_grant() {
     child2.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
     assert!(child2.wait().unwrap().success());
     assert!(obs_path.is_file());
+}
+
+#[test]
+fn expected_native_id_chains_across_new_rotations_and_rejects_mismatch_and_fork() {
+    let temp = TempDir::new().expect("tempdir");
+    let db_path = temp.path().join("state.db");
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("bundle"));
+
+    let pid = 6161_u32;
+    let pid_str = pid.to_string();
+    // Fresh Codex/OpenCode starts with placeholder P locked, rotates P -> S1, then /new S1 -> S2.
+    setup_db(&db_path, "placeholder-P", Some(pid), "interactive");
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": "nonce-chain-1",
+        "generation": 1,
+        "role": "manual",
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": ACTOR_ID,
+        "channel": "interactive",
+        "frontend": "claude",
+        "owner_lock_id": owner_lock_id,
+        "instance_id": INSTANCE_ID,
+        "pid": pid,
+        "expected_native_id": "placeholder-P",
+        "response_id": "resp-chain-1"
+    });
+    write_grant(&lifecycle_dir, &grant);
+    let envs = [
+        ("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
+        ("BRAIN_WORKSPACE", "personal"),
+        ("BRAIN_ROOT", temp.path().to_str().unwrap()),
+        ("BRAIN_ACTOR_ID", ACTOR_ID),
+        ("BRAIN_CHANNEL", "interactive"),
+        ("BRAIN_AGENT_KIND", "claude"),
+        ("BRAIN_INSTANCE_ID", INSTANCE_ID),
+        ("BRAIN_PID", &pid_str),
+        ("BRAIN_STATE_DB", db_path.to_str().unwrap()),
+        ("BRAIN_LIFECYCLE_DIR", lifecycle_dir.to_str().unwrap()),
+        ("BRAIN_LAUNCH_NONCE", "nonce-chain-1"),
+    ];
+
+    // 1. Initial bind P -> S1 succeeds and writes 0600 binding-receipt.json.
+    run_hook(
+        &start_hook_path(),
+        &envs,
+        r#"{"session_id":"native-S1","source":"startup"}"#,
+    );
+    let conn = Connection::open(&db_path).expect("open db");
+    let mapped_1: String = conn
+        .query_row(
+            "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mapped_1, "native-S1");
+
+    // 2. First /new (S1 -> S2) chains through binding-receipt.json and succeeds.
+    run_hook(
+        &start_hook_path(),
+        &envs,
+        r#"{"session_id":"native-S2","source":"clear"}"#,
+    );
+    let mapped_2: String = conn
+        .query_row(
+            "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mapped_2, "native-S2");
+
+    // 3. Second /new (S2 -> S3) also succeeds via updated binding-receipt.json.
+    run_hook(
+        &start_hook_path(),
+        &envs,
+        r#"{"session_id":"native-S3","source":"clear"}"#,
+    );
+    let mapped_3: String = conn
+        .query_row(
+            "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mapped_3, "native-S3");
+
+    // 4. Fork under a live grant must be rejected without displacing S3.
+    run_hook(
+        &start_hook_path(),
+        &envs,
+        r#"{"session_id":"fork-child","source":"fork"}"#,
+    );
+    let mapped_after_fork: String = conn
+        .query_row(
+            "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mapped_after_fork, "native-S3");
+
+    // 5. Mismatched expected_native_id with no matching receipt must fail closed.
+    let _ = fs::remove_file(lifecycle_dir.join("binding-receipt.json"));
+    let bad_grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": "nonce-chain-1",
+        "generation": 1,
+        "role": "manual",
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": ACTOR_ID,
+        "channel": "interactive",
+        "frontend": "claude",
+        "owner_lock_id": owner_lock_id,
+        "instance_id": INSTANCE_ID,
+        "pid": pid,
+        "expected_native_id": "nonexistent-expected",
+        "response_id": "resp-chain-1"
+    });
+    write_grant(&lifecycle_dir, &bad_grant);
+    run_hook(
+        &start_hook_path(),
+        &envs,
+        r#"{"session_id":"native-S4","source":"clear"}"#,
+    );
+    let mapped_after_mismatch: String = conn
+        .query_row(
+            "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = ?",
+            [INSTANCE_ID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mapped_after_mismatch, "native-S3",
+        "mismatched expected_native_id must fail closed"
+    );
+}
+
+#[test]
+fn order_b_paused_stop_and_untracked_skill_grant_lock_serialize_against_revocation() {
+    use fs2::FileExt as _;
+    let temp = TempDir::new().expect("tempdir");
+    let db_path = temp.path().join("state.db");
+    let resp_dir = temp.path().join("responses");
+    fs::create_dir_all(&resp_dir).expect("mkdir responses");
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("bundle"));
+
+    let pid = 7171_u32;
+    let pid_str = pid.to_string();
+    setup_db(&db_path, "sess-stop-b", Some(pid), "interactive");
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": "nonce-stop-b",
+        "generation": 1,
+        "role": "manual",
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": ACTOR_ID,
+        "channel": "interactive",
+        "frontend": "claude",
+        "owner_lock_id": owner_lock_id,
+        "instance_id": INSTANCE_ID,
+        "pid": pid,
+        "response_id": "resp-stop-b"
+    });
+    write_grant(&lifecycle_dir, &grant);
+
+    // Order B (Stop): Stop bridge wins BEGIN IMMEDIATE and pauses inside its
+    // transaction at `sync_directory` before `conn.commit()`. Retirement waits
+    // on BEGIN IMMEDIATE until Stop commits, then observes completed state.
+    let stop_ready = temp.path().join("stop-b-ready.fifo");
+    let stop_go = temp.path().join("stop-b-go.fifo");
+    for fifo in [&stop_ready, &stop_go] {
+        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+    }
+    let stop_wrapper = r#"
+import importlib.util, os
+spec = importlib.util.spec_from_file_location("stop_hook", os.environ["BRAIN_TEST_HOOK"])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+orig_sync = mod.sync_directory
+def paused_sync(path):
+    with open(os.environ["BRAIN_TEST_READY"], "w") as f:
+        f.write("stop-in-tx")
+    with open(os.environ["BRAIN_TEST_GO"], "r") as f:
+        f.read()
+    return orig_sync(path)
+mod.sync_directory = paused_sync
+mod.main()
+"#;
+    let mut stop_child = Command::new("python3")
+        .args(["-c", stop_wrapper])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("BRAIN_TEST_HOOK", stop_hook_path())
+        .env("BRAIN_TEST_READY", &stop_ready)
+        .env("BRAIN_TEST_GO", &stop_go)
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "personal")
+        .env("BRAIN_ROOT", temp.path())
+        .env("BRAIN_ACTOR_ID", ACTOR_ID)
+        .env("BRAIN_CHANNEL", "interactive")
+        .env("BRAIN_AGENT_KIND", "claude")
+        .env("BRAIN_INSTANCE_ID", INSTANCE_ID)
+        .env("BRAIN_PID", &pid_str)
+        .env("BRAIN_STATE_DB", &db_path)
+        .env("BRAIN_RESPONSE_DIR", &resp_dir)
+        .env("BRAIN_RESPONSE_ID", "resp-stop-b")
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle_dir)
+        .env("BRAIN_LAUNCH_NONCE", "nonce-stop-b")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn order-b stop");
+    stop_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"sess-stop-b","last_assistant_message":"order-b answer"}"#)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&stop_ready).unwrap(), "stop-in-tx");
+
+    let retire_db = db_path;
+    let retire_lifecycle = lifecycle_dir;
+    let retire_handle = std::thread::spawn(move || {
+        let conn = Connection::open(&retire_db).expect("open retire db");
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").expect("retire lock");
+        let status: String = conn
+            .query_row(
+                "SELECT completion_status FROM brain_sessions WHERE agent_session_id = 'sess-stop-b'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let _ = fs::remove_file(retire_lifecycle.join("grant.json"));
+        conn.execute_batch("COMMIT").unwrap();
+        status
+    });
+    fs::write(&stop_go, "go").unwrap();
+    assert!(stop_child.wait().unwrap().success());
+    assert_eq!(retire_handle.join().unwrap(), "completed");
+    assert!(resp_dir.join("resp-stop-b.json").is_file());
+
+    // Untracked skill `grant.lock` serialization: holding exclusive `grant.lock`
+    // while unlinking `grant.json` prevents a racing skill start hook from
+    // publishing `ready`.
+    let (skill_lifecycle, skill_lock_id, _skill_owner_lock) =
+        create_bundle_with_owner_lock(&temp.path().join("skill-bundle"));
+    let skill_grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": "nonce-skill-race",
+        "generation": 1,
+        "role": "skill",
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": ACTOR_ID,
+        "channel": "interactive",
+        "frontend": "claude",
+        "owner_lock_id": skill_lock_id,
+    });
+    write_grant(&skill_lifecycle, &skill_grant);
+    let grant_lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(skill_lifecycle.join("grant.lock"))
+        .expect("open skill grant.lock");
+    grant_lock_file.lock_exclusive().expect("lock grant.lock");
+
+    let skill_entered = temp.path().join("skill-entered.fifo");
+    assert!(Command::new("mkfifo").arg(&skill_entered).status().unwrap().success());
+    let skill_wrapper = r#"
+import importlib.util, os
+spec = importlib.util.spec_from_file_location("hook", os.environ["BRAIN_TEST_HOOK"])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with open(os.environ["BRAIN_TEST_ENTERED"], "w") as f:
+    f.write("skill-entered")
+mod.main()
+"#;
+    let mut skill_child = Command::new("python3")
+        .args(["-c", skill_wrapper])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("BRAIN_TEST_HOOK", start_hook_path())
+        .env("BRAIN_TEST_ENTERED", &skill_entered)
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "personal")
+        .env("BRAIN_ROOT", temp.path())
+        .env("BRAIN_ACTOR_ID", ACTOR_ID)
+        .env("BRAIN_CHANNEL", "interactive")
+        .env("BRAIN_AGENT_KIND", "claude")
+        .env("BRAIN_LIFECYCLE_DIR", &skill_lifecycle)
+        .env("BRAIN_LAUNCH_NONCE", "nonce-skill-race")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn racing skill start");
+    skill_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"skill-sess-race","source":"startup"}"#)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&skill_entered).unwrap(), "skill-entered");
+    fs::remove_file(skill_lifecycle.join("grant.json")).unwrap();
+    grant_lock_file.unlock().expect("unlock grant.lock");
+    assert!(skill_child.wait().unwrap().success());
+    assert!(
+        !skill_lifecycle.join("ready").exists(),
+        "racing untracked skill hook must not publish ready after grant.lock revocation"
+    );
 }

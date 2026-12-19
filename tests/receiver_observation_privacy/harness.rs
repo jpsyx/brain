@@ -107,6 +107,11 @@ fn run_json_process(command: &mut Command, payload: &serde_json::Value) -> Outpu
         let grant_path = lifecycle.join("grant.json");
         std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
         std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if !env_map.contains_key("BRAIN_STATE_DB") {
+            let state_db = dir.path().join("state.db");
+            drop(brain::state::Db::open_path(&state_db).expect("open test state db"));
+            command.env("BRAIN_STATE_DB", &state_db);
+        }
         command
             .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
             .env("BRAIN_LAUNCH_NONCE", nonce);

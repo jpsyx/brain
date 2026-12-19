@@ -59,6 +59,7 @@ pub struct LaunchRequest {
     preparation_cancel: Option<crate::agent::command_probe::CancelToken>,
     compatibility: Option<crate::agent::registry::Compatibility>,
     checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
+    launch_generation: Option<u64>,
 }
 
 impl std::fmt::Debug for LaunchRequest {
@@ -113,7 +114,21 @@ impl LaunchRequest {
             preparation_cancel: None,
             compatibility: None,
             checked_command: None,
+            launch_generation: None,
         }
+    }
+
+    /// Attach the authoritative launch generation allocated by the TUI's
+    /// admission/pending-launch coordinator so the per-launch grant binds to it.
+    #[must_use]
+    pub const fn with_launch_generation(mut self, generation: u64) -> Self {
+        self.launch_generation = Some(generation);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn launch_generation(&self) -> Option<u64> {
+        self.launch_generation
     }
 
     /// Add trusted launch metadata consumed by lifecycle hooks.

@@ -406,28 +406,16 @@ def main() -> None:
             _hook_log("session-stop", "grant-revoked")
             conn.rollback()
             return
-        if managed_grant:
-            registered = conn.execute(
-                """
-                SELECT 1 FROM brain_sessions
-                WHERE agent_kind = ? AND agent_session_id = ? AND workspace_id = ?
-                  AND actor_id = ? AND channel = ? AND brain_instance_id = ?
-                  AND locked_pid = ?
-                  AND completion_status = 'active'
-                """,
-                (*scope, pid),
-            ).fetchone()
-        else:
-            registered = conn.execute(
-                """
-                SELECT 1 FROM brain_sessions
-                WHERE agent_kind = ? AND agent_session_id = ? AND workspace_id = ?
-                  AND actor_id = ? AND channel = ? AND brain_instance_id = ?
-                  AND locked_pid IS NOT NULL
-                  AND completion_status = 'active'
-                """,
-                scope,
-            ).fetchone()
+        registered = conn.execute(
+            """
+            SELECT 1 FROM brain_sessions
+            WHERE agent_kind = ? AND agent_session_id = ? AND workspace_id = ?
+              AND actor_id = ? AND channel = ? AND brain_instance_id = ?
+              AND locked_pid = ?
+              AND completion_status = 'active'
+            """,
+            (*scope, pid),
+        ).fetchone()
         if not registered:
             _hook_log("session-stop", "not-registered")
             conn.rollback()

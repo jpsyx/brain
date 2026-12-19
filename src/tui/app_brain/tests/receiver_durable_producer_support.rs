@@ -233,6 +233,7 @@ fn run_bridge(app: &App, kind: AgentKind, path: &Path, payload: &serde_json::Val
     let scope = active.attribution.scope();
     let mut cmd = Command::new("python3");
     cmd.arg(root.join("scripts/receiver_observation_bridge.py"))
+        .env("BRAIN_STATE_DB", app.context.state_db_path())
         .env("BRAIN_WORKSPACE_ID", scope.workspace_id().to_string())
         .env("BRAIN_ACTOR_ID", scope.actor().user_id().as_str())
         .env("BRAIN_CHANNEL", scope.actor().channel().as_str())

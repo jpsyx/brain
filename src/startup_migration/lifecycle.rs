@@ -92,7 +92,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 pub(super) fn down(home: &Path) -> Result<()> {
     remove_global_json_hooks(&home.join(".claude/settings.json"))?;
     remove_global_opencode_plugins(home)?;
-    let roots = workspace_roots();
+    let roots = workspace_roots(home);
     for root in &roots {
         remove_current_workspace_scripts(root)?;
         remove_workspace_codex_hooks(root)?;
@@ -220,12 +220,8 @@ pub(super) fn ready_workspace_roots(home: &Path) -> Vec<PathBuf> {
     )
 }
 
-pub(super) fn workspace_roots() -> Vec<PathBuf> {
-    ready_workspace_roots_from(
-        Path::new(""),
-        &crate::workspace::RegistryStore::real(),
-        |_, _| false,
-    )
+pub(super) fn workspace_roots(home: &Path) -> Vec<PathBuf> {
+    ready_workspace_roots_from(home, &super::active_registry_store(home), |_, _| false)
 }
 
 fn ready_workspace_roots_from(

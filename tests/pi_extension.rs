@@ -214,3 +214,66 @@ fn a_settled_turn_produces_one_response_artifact_through_the_real_bridges() {
     assert_eq!(artifact["session_id"], "rotated-pi-session");
     assert_eq!(artifact["completion_status"], "completed");
 }
+
+#[cfg(unix)]
+#[test]
+fn revoked_grant_blocks_pi_extension_hook_dispatch() {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("family");
+    let state_db = temporary.path().join("state.db");
+    let response_dir = temporary.path().join("responses");
+    copy_hook(&root, "agent_session_start_hook.py");
+    copy_hook(&root, "agent_session_stop_hook.py");
+    drop(brain::state::Db::open_path(&state_db).unwrap());
+    rusqlite::Connection::open(&state_db)
+        .unwrap()
+        .execute(
+            "INSERT INTO brain_sessions
+               (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+                workspace_id, actor_id, channel, created_at, last_active_at)
+             VALUES ('pi', 'pending-pi', 'shell-1', 42, 'test',
+                     ?1, 'member', 'sms', 1, 1)",
+            [WORKSPACE_ID],
+        )
+        .unwrap();
+
+    let bundle = temporary.path().join("grant-bundle");
+    let lifecycle = bundle.join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_path = bundle.join("owner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock.lock_exclusive().unwrap();
+    let env = vec![
+        env_pair("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
+        env_pair("BRAIN_WORKSPACE", "family"),
+        env_pair("BRAIN_ROOT", &root),
+        env_pair("BRAIN_ACTOR_ID", "member"),
+        env_pair("BRAIN_CHANNEL", "sms"),
+        env_pair("BRAIN_AGENT_KIND", "pi"),
+        env_pair("BRAIN_INSTANCE_ID", "shell-1"),
+        env_pair("BRAIN_PID", "42"),
+        env_pair("BRAIN_STATE_DB", &state_db),
+        env_pair("BRAIN_RESPONSE_DIR", &response_dir),
+        env_pair("BRAIN_RESPONSE_ID", "job-7"),
+        env_pair("BRAIN_LIFECYCLE_DIR", &lifecycle),
+        env_pair("BRAIN_LAUNCH_NONCE", "revoked-pi-nonce"),
+    ];
+    let runtimes = available_runtimes();
+    assert!(!runtimes.is_empty());
+    let _output = run_harness(runtimes[0], "real_bridges", &env);
+    assert!(
+        !response_dir.join("job-7.json").exists(),
+        "pi extension must not publish completion artifact when grant.json is revoked"
+    );
+}

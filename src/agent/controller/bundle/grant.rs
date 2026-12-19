@@ -15,12 +15,14 @@ use std::{
     time::Duration,
 };
 
+use fs2::FileExt as _;
 use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::agent::AgentError;
 
 pub(super) const GRANT_FILE_NAME: &str = "grant.json";
+const UNTRACKED_GUARD_NAME: &str = "grant.lock";
 const GRANT_SCHEMA_VERSION: u32 = 1;
 static NEXT_GRANT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -115,53 +117,90 @@ pub(super) fn grant_path(lifecycle_dir: &Path) -> PathBuf {
 }
 
 /// Write `grant.json` exclusively (`0600`, `O_NOFOLLOW | O_CLOEXEC`), serialized
-/// under `state_db`'s SQLite `BEGIN IMMEDIATE` write lock when `state_db` exists.
+/// under `state_db`'s SQLite `BEGIN IMMEDIATE` write lock when `state_db` exists,
+/// or under `<lifecycle_dir>/grant.lock` (`flock`) for untracked skill launches.
 pub(super) fn write_grant_serialized(
     state_db: Option<&Path>,
     lifecycle_dir: &Path,
     grant: &LaunchGrant,
 ) -> Result<(), AgentError> {
-    with_immediate_db_boundary(state_db, || write_grant_exclusive(lifecycle_dir, grant))
+    with_grant_boundary(state_db, lifecycle_dir, || {
+        write_grant_exclusive(lifecycle_dir, grant)
+    })
 }
 
 /// Atomically unlink `grant.json`, serialized under `state_db`'s SQLite
-/// `BEGIN IMMEDIATE` write lock when `state_db` exists.
+/// `BEGIN IMMEDIATE` write lock when `state_db` exists, or under
+/// `<lifecycle_dir>/grant.lock` (`flock`) for untracked skill launches.
 pub(super) fn revoke_grant_serialized(
     state_db: Option<&Path>,
     lifecycle_dir: &Path,
 ) -> Result<(), AgentError> {
-    with_immediate_db_boundary(state_db, || revoke_grant_atomic(lifecycle_dir))
+    with_grant_boundary(state_db, lifecycle_dir, || {
+        revoke_grant_atomic(lifecycle_dir)
+    })
 }
 
-fn with_immediate_db_boundary<T>(
+fn with_grant_boundary<T>(
     state_db: Option<&Path>,
+    lifecycle_dir: &Path,
     operation: impl FnOnce() -> Result<T, AgentError>,
 ) -> Result<T, AgentError> {
-    let Some(db_path) = state_db.filter(|path| path.is_file()) else {
-        return operation();
-    };
-    let conn = Connection::open(db_path)
-        .map_err(|error| AgentError::Frontend(format!("open state db for grant boundary: {error}")))?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|error| AgentError::Frontend(format!("configure grant db timeout: {error}")))?;
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .map_err(|error| AgentError::Frontend(format!("acquire grant db write lock: {error}")))?;
-    let result = operation();
-    match result {
-        Ok(value) => {
-            if let Err(error) = conn.execute_batch("COMMIT") {
-                let _ = conn.execute_batch("ROLLBACK");
-                return Err(AgentError::Frontend(format!(
-                    "commit grant db boundary: {error}"
-                )));
+    if let Some(db_path) = state_db.filter(|path| path.is_file()) {
+        let conn = Connection::open(db_path).map_err(|error| {
+            AgentError::Frontend(format!("open state db for grant boundary: {error}"))
+        })?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|error| {
+            AgentError::Frontend(format!("configure grant db timeout: {error}"))
+        })?;
+        conn.execute_batch("BEGIN IMMEDIATE").map_err(|error| {
+            AgentError::Frontend(format!("acquire grant db write lock: {error}"))
+        })?;
+        let result = operation();
+        return match result {
+            Ok(value) => {
+                if let Err(error) = conn.execute_batch("COMMIT") {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(AgentError::Frontend(format!(
+                        "commit grant db boundary: {error}"
+                    )));
+                }
+                Ok(value)
             }
-            Ok(value)
-        }
-        Err(error) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(error)
-        }
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        };
     }
+
+    // Untracked skill launches have no `BRAIN_STATE_DB`: serialize grant
+    // write/revoke against `agent_session_start_hook.py`'s `ready` publication
+    // using a private `0600` `grant.lock` flock inside `lifecycle_dir`.
+    let lock_path = lifecycle_dir.join(UNTRACKED_GUARD_NAME);
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
+        .open(&lock_path)
+        .map_err(|error| {
+            AgentError::Frontend(format!(
+                "open untracked grant lock {}: {error}",
+                lock_path.display()
+            ))
+        })?;
+    lock_file.lock_exclusive().map_err(|error| {
+        AgentError::Frontend(format!(
+            "lock untracked grant {}: {error}",
+            lock_path.display()
+        ))
+    })?;
+    let result = operation();
+    let _ = fs2::FileExt::unlock(&lock_file);
+    result
 }
 
 fn write_grant_exclusive(lifecycle_dir: &Path, grant: &LaunchGrant) -> Result<(), AgentError> {

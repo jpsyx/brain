@@ -198,6 +198,7 @@ impl App {
             .display()
             .to_string();
         let prompt_owned = prompt.map(str::to_owned);
+        let launch_generation = self.brain.next_pending_generation();
 
         let schedule_result = self.brain.schedule_pending_launch(pending_target, move |cancel| {
             let mut skipped_missing = initial_skipped_missing;
@@ -257,6 +258,7 @@ impl App {
                 prompt_owned,
                 access_mode,
             )
+            .with_launch_generation(launch_generation)
             .with_hook_metadata(hooks)
             .with_preparation_controls(budget, cancel);
             if let Some(plan) = capability_plan {

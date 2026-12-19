@@ -127,7 +127,10 @@ pub(super) fn attach_live_receiver_grant(command: &mut Command, kind: &str) -> T
     });
     std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
     std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let state_db = dir.path().join("state.db");
+    drop(brain::state::Db::open_path(&state_db).expect("open test state db"));
     command
+        .env("BRAIN_STATE_DB", &state_db)
         .env("BRAIN_WORKSPACE_ID", "11111111-1111-4111-8111-111111111111")
         .env("BRAIN_ACTOR_ID", "member")
         .env("BRAIN_CHANNEL", "sms")

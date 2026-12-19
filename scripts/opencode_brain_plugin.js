@@ -149,6 +149,11 @@ const invokeHook = async (client, operation, hook, payload, extraArgs = []) => {
     hookLog("opencode", "missing-hook-path");
     return false;
   }
+  const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
+  if (lifecycleDir && !grantIsCurrent(lifecycleDir)) {
+    hookLog("opencode", `${operation}-grant-revoked`);
+    return false;
+  }
   try {
     await runHook(hook, payload, extraArgs);
     hookLog("opencode", `${operation}-ok`);

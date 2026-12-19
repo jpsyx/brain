@@ -17,7 +17,7 @@ use super::{
 
 pub use settle::settle_pending_if_needed;
 pub(crate) use state::home_dir;
-pub(super) use state::{read_state, state_path, write_state};
+pub(super) use state::{read_state, state_path_for, write_state};
 
 /// Reconcile every migration owned by this binary before ordinary dispatch.
 pub fn run_current() -> Result<()> {
@@ -49,7 +49,7 @@ pub(super) fn run_current_prepared(
     mut preparation: Option<setup::Preparation<'_>>,
 ) -> Result<()> {
     let home = home_dir()?;
-    let state_path = state_path();
+    let state_path = state_path_for(&home);
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let recorded = read_state(&state_path).inspect_err(|error| {
         crate::logging::log(format!(
@@ -156,7 +156,7 @@ pub fn run_explicit(from: &str, to: &str) -> Result<()> {
             "startup migration: explicit run from {from} to {to} failed: {error:#}"
         ));
     })?;
-    write_state(&state_path(), to).inspect_err(|error| {
+    write_state(&state_path_for(&home), to).inspect_err(|error| {
         crate::logging::log(format!(
             "startup migration: writing the version stamp after the explicit run failed: {error:#}"
         ));

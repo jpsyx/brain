@@ -22,7 +22,7 @@ fn available_runtimes() -> Vec<&'static str> {
 #[cfg(unix)]
 fn write_live_test_grant(
     instance_id: &str,
-) -> (tempfile::TempDir, std::fs::File, PathBuf, String) {
+) -> (tempfile::TempDir, std::fs::File, PathBuf, String, PathBuf) {
     use fs2::FileExt as _;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
@@ -69,7 +69,9 @@ fn write_live_test_grant(
     ] {
         std::fs::copy(scripts_dir.join(name), lifecycle.join(name)).unwrap();
     }
-    (dir, lock, lifecycle, nonce)
+    let state_db = dir.path().join("state.db");
+    drop(brain::state::Db::open_path(&state_db).expect("open test state db"));
+    (dir, lock, lifecycle, nonce, state_db)
 }
 
 fn run_harness(runtime: &str, scenario: &str, env: &[(OsString, OsString)]) -> Output {
@@ -89,12 +91,13 @@ fn run_harness(runtime: &str, scenario: &str, env: &[(OsString, OsString)]) -> O
         scenario,
         "observations" | "resumed_observations" | "early_marker" | "repeated_idle"
     ) {
-        let (dir, lock, lifecycle, nonce) = write_live_test_grant(instance_id);
+        let (dir, lock, lifecycle, nonce, state_db) = write_live_test_grant(instance_id);
         if scenario != "repeated_idle" {
             // Let plugin_harness.js's captureHook intercept start/stop hooks
             // from `<root>/.brain/hooks/` while keeping the real observation bridge.
             let _ = std::fs::remove_file(lifecycle.join("agent_session_start_hook.py"));
             let _ = std::fs::remove_file(lifecycle.join("agent_session_stop_hook.py"));
+            cmd.env("BRAIN_STATE_DB", &state_db);
         }
         cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
             .env("BRAIN_LAUNCH_NONCE", &nonce);
@@ -252,4 +255,45 @@ fn repeated_idle_events_leave_one_response_artifact_through_the_real_bridge() {
         .unwrap();
     assert_eq!(current, (Some(42), "completed".to_owned()));
     assert_eq!(prior_lock, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn revoked_grant_blocks_opencode_plugin_hook_dispatch() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("family");
+    let state_db = temporary.path().join("state.db");
+    let response_dir = temporary.path().join("responses");
+    copy_hook(&root, "agent_session_start_hook.py");
+    copy_hook(&root, "agent_session_stop_hook.py");
+    drop(brain::state::Db::open_path(&state_db).unwrap());
+    register_pending_session(&state_db);
+
+    let (_dir, _lock, lifecycle, nonce, _grant_db) = write_live_test_grant("shell-1");
+    std::fs::remove_file(lifecycle.join("grant.json")).unwrap();
+    let runtimes = available_runtimes();
+    assert!(!runtimes.is_empty());
+    let _output = Command::new(runtimes[0])
+        .arg(harness_path())
+        .arg(plugin_path())
+        .arg("repeated_idle")
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "family")
+        .env("BRAIN_ROOT", &root)
+        .env("BRAIN_ACTOR_ID", "member")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_AGENT_KIND", "opencode")
+        .env("BRAIN_INSTANCE_ID", "shell-1")
+        .env("BRAIN_PID", "42")
+        .env("BRAIN_STATE_DB", &state_db)
+        .env("BRAIN_RESPONSE_DIR", &response_dir)
+        .env("BRAIN_RESPONSE_ID", "job-7")
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+        .env("BRAIN_LAUNCH_NONCE", &nonce)
+        .output()
+        .expect("run revoked opencode plugin");
+    assert!(
+        !response_dir.join("job-7.json").exists(),
+        "OpenCode plugin must not publish completion artifact when grant.json is revoked"
+    );
 }

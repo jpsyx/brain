@@ -163,6 +163,8 @@ impl App {
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
         let budget = crate::agent::Budget::default_now();
         let pending_target = crate::tui::state::PendingLaunchTarget::Skill(spec.key);
+        let launch_generation = self.brain.next_pending_generation();
+        let request = request.with_launch_generation(launch_generation);
         let token_for_err = token.clone();
         let spec_owned = spec.clone();
         if let Err(error) = self

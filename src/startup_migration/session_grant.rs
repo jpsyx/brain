@@ -36,6 +36,9 @@ pub(super) fn preflight_and_publish_v5_barrier(home: &Path) -> Result<()> {
     let Some(roots) = validate_registry_and_roots(&store, home, true)? else {
         return Ok(());
     };
+    if !registry_needs_v5_upgrade(&store)? {
+        return Ok(());
+    }
     for root in &roots {
         verify_safe_workspace_root(root, home)?;
         transition::verify_workspace(root)?;
@@ -50,17 +53,60 @@ pub(super) fn up(home: &Path) -> Result<()> {
     let Some(roots) = validate_registry_and_roots(&store, home, true)? else {
         return Ok(());
     };
+    let needs_registry_upgrade = registry_needs_v5_upgrade(&store)?;
+    if !needs_registry_upgrade && roots.iter().all(|root| workspace_hooks_already_current(root)) {
+        return Ok(());
+    }
     for root in &roots {
         verify_safe_workspace_root(root, home)?;
         transition::verify_workspace(root)?;
     }
     // D52 durable old-refused barrier FIRST: once schema v5 is committed,
     // any interrupted prefix before all hooks finish is fenced from M1 clients.
-    upgrade_registry_in_transaction(&store)?;
+    if needs_registry_upgrade {
+        upgrade_registry_in_transaction(&store)?;
+    }
     for root in &roots {
         transition::apply_up(root)?;
     }
     Ok(())
+}
+
+fn registry_needs_v5_upgrade(store: &RegistryStore) -> Result<bool> {
+    let path = store.path();
+    let bytes = fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+    let doc: Value =
+        serde_json::from_slice(&bytes).with_context(|| format!("parse registry {}", path.display()))?;
+    Ok(crate::workspace::registry::upgrade_registry_to_current(&doc).is_some())
+}
+
+fn workspace_hooks_already_current(root: &Path) -> bool {
+    const CURRENT_SCRIPTS: [(&str, &[u8]); 5] = [
+        (
+            "agent_session_start_hook.py",
+            include_bytes!("../../scripts/agent_session_start_hook.py"),
+        ),
+        (
+            "agent_session_stop_hook.py",
+            include_bytes!("../../scripts/agent_session_stop_hook.py"),
+        ),
+        (
+            "receiver_observation_bridge.py",
+            include_bytes!("../../scripts/receiver_observation_bridge.py"),
+        ),
+        (
+            "opencode_brain_plugin.js",
+            include_bytes!("../../scripts/opencode_brain_plugin.js"),
+        ),
+        (
+            "pi_brain_extension.ts",
+            include_bytes!("../../scripts/pi_brain_extension.ts"),
+        ),
+    ];
+    let hooks = root.join(".brain/hooks");
+    CURRENT_SCRIPTS
+        .iter()
+        .all(|(name, expected)| fs::read(hooks.join(name)).is_ok_and(|bytes| bytes == *expected))
 }
 
 /// Downgrade all affected registered workspaces under `home` back to exact M1
@@ -150,11 +196,11 @@ fn validate_registry_and_roots(
 }
 
 fn verify_safe_workspace_root(root: &Path, home: &Path) -> Result<()> {
-    let meta = fs::metadata(root)
+    let meta = fs::symlink_metadata(root)
         .with_context(|| format!("inspect workspace root {}", root.display()))?;
     ensure!(
-        meta.is_dir(),
-        "refusing unsafe workspace root (not a directory): {}",
+        !meta.file_type().is_symlink() && meta.file_type().is_dir(),
+        "refusing unsafe workspace root (symlink or non-directory): {}",
         root.display()
     );
     let expected_uid = fs::metadata(home)

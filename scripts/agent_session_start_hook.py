@@ -198,6 +198,44 @@ def _load_verified_grant(
     return True, grant
 
 
+def _read_binding_receipt(lifecycle_dir: str, expected_nonce: str) -> str | None:
+    receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(receipt_path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
+            return None
+        if st.st_uid != os.getuid():
+            return None
+        raw = os.read(fd, 8192)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        receipt = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("launch_nonce") != expected_nonce
+        or not isinstance(receipt.get("session_id"), str)
+        or not receipt["session_id"]
+    ):
+        return None
+    return receipt["session_id"]
+
+
 def _write_binding_receipt(session_id: str, launch_nonce: str) -> None:
     lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
     if not lifecycle_dir or not os.path.isabs(lifecycle_dir):
@@ -284,12 +322,35 @@ def main() -> None:
     pid = int(pid_raw) if pid_raw.isdigit() else None
 
     if not db_path or not instance:
-        # Untracked skill sessions still require a live skill grant before writing ready.
-        ok, _skill_grant = _load_verified_grant(launch, None, pid, expect_skill=True)
-        if ok:
-            _write_ready_marker(launch["BRAIN_AGENT_KIND"])
-        else:
+        # Untracked skill sessions serialize grant verification + ready
+        # publication against `revoke_grant_serialized` using a private 0600
+        # `grant.lock` flock inside BRAIN_LIFECYCLE_DIR.
+        lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
+        if not lifecycle_dir or not os.path.isabs(lifecycle_dir):
             _hook_log("session-start", "grant-revoked")
+            _hook_log("session-start", "missing-env")
+            return
+        import fcntl
+        lock_path = os.path.join(lifecycle_dir, "grant.lock")
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            lock_fd = os.open(lock_path, flags, 0o600)
+        except OSError:
+            _hook_log("session-start", "grant-lock-error")
+            return
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            ok, _skill_grant = _load_verified_grant(launch, None, pid, expect_skill=True)
+            if ok:
+                _write_ready_marker(launch["BRAIN_AGENT_KIND"])
+            else:
+                _hook_log("session-start", "grant-revoked")
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(lock_fd)
         _hook_log("session-start", "missing-env")
         return
 
@@ -319,8 +380,14 @@ def main() -> None:
         )
         expected_native = grant.get("expected_native_id") if isinstance(grant, dict) else None
         if isinstance(expected_native, str) and expected_native:
-            # Verify the expected native lineage is still locked by this exact instance+pid
-            # (or already rotated to session_id by this exact instance+pid).
+            # Chain expected_native_id through the private 0600 binding-receipt.json
+            # written on earlier binds/rotations in this same launch so `/new`
+            # rotations (P -> S1 -> S2 on Fresh Codex/OpenCode and R1 -> S2 -> S3
+            # on Claude/pi/Resume) remain authorized while mismatched lineages fail closed.
+            lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR", "")
+            nonce = grant.get("launch_nonce", "") if isinstance(grant, dict) else ""
+            receipt_session = _read_binding_receipt(lifecycle_dir, nonce)
+            active_expected = receipt_session or expected_native
             expected_row = conn.execute(
                 """
                 SELECT 1 FROM brain_sessions
@@ -329,12 +396,22 @@ def main() -> None:
                   AND agent_session_id IN (?, ?)
                 LIMIT 1
                 """,
-                (*scope, instance, pid, expected_native, session_id),
+                (*scope, instance, pid, active_expected, session_id),
             ).fetchone()
             if not expected_row:
                 _hook_log("session-start", "expected-lineage-mismatch")
                 conn.rollback()
                 return
+        # Atomically promote any staged provisional row for this exact scope+instance+pid.
+        conn.execute(
+            """
+            UPDATE brain_sessions SET source = 'fresh', last_active_at = ?
+            WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
+              AND channel = ? AND brain_instance_id = ? AND locked_pid = ?
+              AND agent_session_id = ? AND source = 'provisional'
+            """,
+            (now, *scope, instance, pid, session_id),
+        )
         # Require an exact live lock matching pid on BOTH interactive and
         # receiver channels (never allow unlocked interactive starts).
         exact = conn.execute(

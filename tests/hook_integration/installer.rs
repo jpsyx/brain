@@ -35,9 +35,14 @@ fn run_installed_observation_bridge(
     observation: &Path,
     payload: &serde_json::Value,
 ) -> std::process::Output {
+    let state_db = selected_root.join(".brain/test-state.db");
+    if !state_db.is_file() {
+        drop(brain::state::Db::open_path(&state_db).expect("open test state db"));
+    }
     let mut cmd = Command::new("python3");
     cmd.arg(selected_root.join(".brain/hooks/receiver_observation_bridge.py"))
         .arg("--require-write")
+        .env("BRAIN_STATE_DB", &state_db)
         .env("BRAIN_WORKSPACE_ID", "11111111-1111-4111-8111-111111111111")
         .env("BRAIN_ACTOR_ID", "pablo")
         .env("BRAIN_CHANNEL", "sms")

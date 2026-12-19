@@ -20,13 +20,14 @@ impl SessionStartup {
         Self::Starting(now)
     }
 
-    /// Observe child liveness/exit using exact `ChildExitObservation`.
-    /// Never infer resume refusal or startup failure from a clean exit
-    /// (`Exited { success: true }`) or an `Unknown` observation alone.
-    pub(crate) fn observe(
+    /// Observe child liveness/exit using exact `ChildExitObservation` and an
+    /// explicit `proven_refusal` predicate (independent proof of resume refusal
+    /// with no submission). Never infer resume refusal from exit alone.
+    pub(crate) fn observe_with_evidence(
         &mut self,
         observation: ChildExitObservation,
         resumed: Option<&str>,
+        proven_refusal: bool,
         now: Instant,
     ) -> Option<ExitedPanel> {
         match (*self, observation) {
@@ -42,11 +43,15 @@ impl SessionStartup {
             }
             (Self::Starting(_), ChildExitObservation::Exited { success: false }) => {
                 *self = Self::Failed;
-                Some(
-                    resumed.map_or(ExitedPanel::StartupFailed, |id| ExitedPanel::RetryFresh {
+                if proven_refusal
+                    && let Some(id) = resumed
+                {
+                    Some(ExitedPanel::RetryFresh {
                         refused: id.to_owned(),
-                    }),
-                )
+                    })
+                } else {
+                    Some(ExitedPanel::StartupFailed)
+                }
             }
             (
                 Self::Established,
@@ -56,6 +61,17 @@ impl SessionStartup {
             | (Self::Established, ChildExitObservation::Running)
             | (Self::Failed, _) => None,
         }
+    }
+
+    /// Compatibility wrapper used by M1 startup paths prior to Task 14's
+    /// explicit refusal-evidence cutover.
+    pub(crate) fn observe(
+        &mut self,
+        observation: ChildExitObservation,
+        resumed: Option<&str>,
+        now: Instant,
+    ) -> Option<ExitedPanel> {
+        self.observe_with_evidence(observation, resumed, resumed.is_some(), now)
     }
 }
 
@@ -151,6 +167,30 @@ mod tests {
         assert_eq!(
             unknown.observe(ChildExitObservation::Unknown, Some("unknown-session"), now),
             None
+        );
+        // Non-zero early exit without independent refusal proof must NOT infer RetryFresh.
+        let mut unproven = SessionStartup::starting(now);
+        assert_eq!(
+            unproven.observe_with_evidence(
+                ChildExitObservation::Exited { success: false },
+                Some("unproven-session"),
+                false,
+                now
+            ),
+            Some(ExitedPanel::StartupFailed)
+        );
+        // Independent refusal proof allows RetryFresh.
+        let mut proven = SessionStartup::starting(now);
+        assert_eq!(
+            proven.observe_with_evidence(
+                ChildExitObservation::Exited { success: false },
+                Some("proven-session"),
+                true,
+                now
+            ),
+            Some(ExitedPanel::RetryFresh {
+                refused: "proven-session".to_owned()
+            })
         );
     }
 

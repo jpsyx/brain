@@ -69,7 +69,7 @@ pub(crate) struct SettledPendingLaunch {
 /// shutdown controllers without blocking the UI thread.
 #[derive(Default)]
 pub(crate) struct PendingLaunchTable {
-    next_generation: u64,
+    admissions: super::admission::AdmissionRegistry,
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
     authorized: BTreeMap<PendingLaunchTarget, u64>,
     readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
@@ -92,7 +92,12 @@ impl PendingLaunchTable {
 
     #[cfg(test)]
     pub(crate) const fn set_next_generation_for_test(&mut self, next: u64) {
-        self.next_generation = next;
+        self.admissions.set_next_generation_for_test(next);
+    }
+
+    #[must_use]
+    pub(crate) const fn next_generation(&self) -> u64 {
+        self.admissions.next_generation()
     }
 
     pub(crate) fn schedule(
@@ -119,16 +124,16 @@ impl PendingLaunchTable {
         {
             return Ok(existing.generation());
         }
-        let generation = self.next_generation.checked_add(1).ok_or_else(|| {
+        // Refuse duplicate in-flight launches for the same Additional or Skill
+        // target instead of silently superseding them.
+        if self.entries.contains_key(&target) {
+            return Err(AgentError::Frontend(
+                "a launch for this session is already in progress".to_owned(),
+            ));
+        }
+        let generation = self.admissions.allocate_generation().map_err(|_| {
             AgentError::Frontend("launch generation exhausted".to_owned())
         })?;
-        self.next_generation = generation;
-        if let Some(mut previous) = self.entries.remove(&target) {
-            previous.cancel();
-            if let Some(worker) = previous.take_worker() {
-                self.retired_workers.push(worker);
-            }
-        }
         self.readiness.remove(&target);
         self.authorized.insert(target.clone(), generation);
         let pending = PendingLaunch::spawn(generation, CancelToken::new(), task);
@@ -209,7 +214,7 @@ impl PendingLaunchTable {
             .authorized
             .get(&target)
             .copied()
-            .unwrap_or(self.next_generation);
+            .unwrap_or_else(|| self.admissions.next_generation());
         self.readiness.insert(target, (generation, tracker));
     }
 

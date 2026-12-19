@@ -122,6 +122,11 @@ impl BrainPanelState {
         &mut self.admissions
     }
 
+    #[must_use]
+    pub(crate) const fn next_pending_generation(&self) -> u64 {
+        self.pending_launches.next_generation()
+    }
+
     pub(crate) fn schedule_pending_launch(
         &mut self,
         target: pending::PendingLaunchTarget,

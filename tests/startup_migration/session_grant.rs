@@ -251,4 +251,98 @@ fn d53_xdg_precedence_schema3_hoist_unknown_fields_and_malformed_refusal() {
     assert!(!bad.status.success(), "malformed registry must fail closed");
     assert_eq!(std::fs::read(&xdg_env).unwrap(), malformed);
     assert_eq!(std::fs::read_to_string(&stamp_path).unwrap().trim(), "0.121.29");
+
+    // 3. Schema-2 markdown_to_pdf_path hoist, 0600 permissions, and downgrade under distinct XDG_CONFIG_HOME.
+    let mut schema2_doc = xdg_doc.clone();
+    schema2_doc["schema_version"] = json!(2);
+    if let Some(obj) = schema2_doc.as_object_mut() {
+        obj.remove("env");
+    }
+    schema2_doc["workspaces"]["family"]["env"]["markdown_to_pdf_path"] =
+        json!("/opt/tools/markdown-to-pdf");
+    std::fs::write(&xdg_env, serde_json::to_vec_pretty(&schema2_doc).unwrap()).unwrap();
+    std::fs::write(&stamp_path, "0.121.29\n").unwrap();
+    let up2 = run_with_alt_xdg(&["workspace", "list"]);
+    assert!(
+        up2.status.success(),
+        "schema-2 XDG upgrade failed: {}",
+        String::from_utf8_lossy(&up2.stderr)
+    );
+    let xdg_v5: Value = serde_json::from_slice(&std::fs::read(&xdg_env).unwrap()).unwrap();
+    assert_eq!(xdg_v5["schema_version"], json!(REGISTRY_SCHEMA_VERSION));
+    assert_eq!(
+        xdg_v5["env"]["markdown_to_pdf_path"],
+        json!("/opt/tools/markdown-to-pdf")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&xdg_env).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "upgraded env.json must be mode 0600");
+    }
+
+    // 4. Downgrade under distinct XDG_CONFIG_HOME reverts XDG env.json to v4 without touching HOME.
+    let down = run_with_alt_xdg(&[
+        "__migrate",
+        "--from-version",
+        env!("CARGO_PKG_VERSION"),
+        "--to-version",
+        "0.121.29",
+        "--installer-refresh-protocol",
+        "1",
+    ]);
+    assert!(
+        down.status.success(),
+        "XDG downgrade failed: {}",
+        String::from_utf8_lossy(&down.stderr)
+    );
+    let xdg_v4: Value = serde_json::from_slice(&std::fs::read(&xdg_env).unwrap()).unwrap();
+    assert_eq!(xdg_v4["schema_version"], json!(4));
+    assert_eq!(
+        std::fs::read(&home_env).unwrap(),
+        home_before,
+        "downgrade under XDG_CONFIG_HOME must leave HOME env.json untouched"
+    );
+
+    // 5. Missing active XDG with existing HOME env.json must NOT fall back to HOME.
+    std::fs::remove_file(&xdg_env).unwrap();
+    std::fs::write(&stamp_path, "0.121.29\n").unwrap();
+    let _no_fallback = run_with_alt_xdg(&["workspace", "list"]);
+    assert_eq!(
+        std::fs::read(&home_env).unwrap(),
+        home_before,
+        "missing active XDG registry must never fall back to or mutate HOME env.json"
+    );
+
+    // 6. Symlinked workspace root is refused before any write.
+    #[cfg(unix)]
+    {
+        let real_target = fixture.home.join("symlink-target-ws");
+        std::fs::create_dir_all(&real_target).unwrap();
+        let link_root = fixture.home.join("symlink-ws");
+        std::os::unix::fs::symlink(&real_target, &link_root).unwrap();
+        let sym_doc = json!({
+            "schema_version": 4,
+            "default_workspace": "sym",
+            "workspaces": {
+                "sym": {
+                    "workspace_id": "33333333-3333-4333-8333-333333333333",
+                    "root": link_root.to_string_lossy(),
+                    "aliases": [],
+                    "local_user_id": "pablo",
+                    "receiver_enabled": false,
+                    "env": {}
+                }
+            }
+        });
+        std::fs::write(&xdg_env, serde_json::to_vec_pretty(&sym_doc).unwrap()).unwrap();
+        std::fs::write(&stamp_path, "0.121.29\n").unwrap();
+        let sym_run = run_with_alt_xdg(&["workspace", "list"]);
+        assert!(
+            !sym_run.status.success(),
+            "symlinked workspace root must be refused before any write"
+        );
+        let after_sym: Value = serde_json::from_slice(&std::fs::read(&xdg_env).unwrap()).unwrap();
+        assert_eq!(after_sym["schema_version"], json!(4));
+    }
 }

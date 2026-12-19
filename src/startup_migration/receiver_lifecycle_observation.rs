@@ -20,8 +20,8 @@ pub(super) fn up(home: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn down(_home: &Path) -> Result<()> {
-    for root in super::lifecycle::workspace_roots() {
+pub(super) fn down(home: &Path) -> Result<()> {
+    for root in super::lifecycle::workspace_roots(home) {
         remove_observation_settings(
             &root.join(".claude/settings.json"),
             CLAUDE_OBSERVATION_COMMAND,
