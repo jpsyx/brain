@@ -201,7 +201,10 @@ impl Preparation {
         transport: &mut dyn AgentTransport,
         active_bundle: &mut Option<LaunchBundle>,
     ) -> Result<(), AgentError> {
-        if active_bundle.is_some() {
+        if active_bundle
+            .as_ref()
+            .is_some_and(LaunchBundle::is_cleanup_pending)
+        {
             let _ = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
                 let _ = bundle.cleanup_before_spawn();
@@ -282,6 +285,7 @@ impl Preparation {
                 // Retain the exact bundle AND its exclusive kernel lock on
                 // `AgentController` until `shutdown()` confirms child exit.
                 let _ = bundle.mark_spawned(transport.child_pid());
+                bundle.mark_cleanup_pending();
                 *active_bundle = Some(bundle);
             }
             return Err(AgentError::Frontend(

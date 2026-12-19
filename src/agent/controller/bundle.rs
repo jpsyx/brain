@@ -28,6 +28,7 @@ pub(crate) struct LaunchBundle {
     lifecycle_dir: PathBuf,
     record: OwnerRecord,
     _owner_lock: File,
+    cleanup_pending: bool,
 }
 
 impl LaunchBundle {
@@ -95,7 +96,17 @@ impl LaunchBundle {
             lifecycle_dir,
             record,
             _owner_lock: owner_lock,
+            cleanup_pending: false,
         })
+    }
+
+    #[must_use]
+    pub(crate) const fn is_cleanup_pending(&self) -> bool {
+        self.cleanup_pending
+    }
+
+    pub(crate) const fn mark_cleanup_pending(&mut self) {
+        self.cleanup_pending = true;
     }
 
     #[must_use]
