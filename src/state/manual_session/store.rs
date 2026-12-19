@@ -12,7 +12,14 @@ use self::sql::{
     insert_mapping, load_mapping, release_native_session,
 };
 
+mod ownership;
+mod provisional;
 mod sql;
+
+#[allow(unused_imports)]
+pub(crate) use ownership::MainReservation;
+#[allow(unused_imports)]
+pub(crate) use provisional::ManualUndoReceipt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ManualSessionStoreError {
