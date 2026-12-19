@@ -17,7 +17,11 @@ use crate::{
     workspace::WorkspaceContext,
 };
 
-const RESERVED_LAUNCH_ENV: [&str; 2] = ["BRAIN_LIFECYCLE_DIR", "BRAIN_OPENCODE_RESUME_ID"];
+const RESERVED_LAUNCH_ENV: [&str; 3] = [
+    "BRAIN_LIFECYCLE_DIR",
+    "BRAIN_OPENCODE_RESUME_ID",
+    "BRAIN_REQUIRE_GRANT",
+];
 
 const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 5] = [
     (
@@ -161,11 +165,49 @@ impl Preparation {
             ));
         }
 
-        // Expose BRAIN_LIFECYCLE_DIR only after the bundle contains all verified 0600 scripts.
+        // Write the private 0600 launch grant inside the verified bundle before
+        // exposing BRAIN_LIFECYCLE_DIR and BRAIN_REQUIRE_GRANT=1.
+        let instance_id = spec
+            .environment
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "BRAIN_INSTANCE_ID")
+            .map(|(_, v)| v.clone());
+        let pid = spec
+            .environment
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "BRAIN_PID")
+            .and_then(|(_, v)| v.parse::<u32>().ok());
+        let response_id = spec
+            .environment
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "BRAIN_RESPONSE_ID")
+            .map(|(_, v)| v.clone());
+        let launch_grant = super::bundle::grant::LaunchGrant::new(
+            bundle.launch_nonce(),
+            prepared.workspace().id().to_string(),
+            prepared.actor().user_id().as_str(),
+            prepared.actor().channel().as_str(),
+            frontend.kind().as_str(),
+        )
+        .with_instance_id(instance_id)
+        .with_pid(pid)
+        .with_response_id(response_id);
+        if let Err(error) = bundle.write_grant(&launch_grant) {
+            let _ = frontend.rollback_launch(&prepared);
+            let _ = bundle.cleanup_before_spawn();
+            return Err(error);
+        }
+
+        // Expose BRAIN_LIFECYCLE_DIR only after the bundle contains all verified 0600 scripts + grant.
         spec.environment.push((
             "BRAIN_LIFECYCLE_DIR".to_owned(),
             bundle.lifecycle_dir().display().to_string(),
         ));
+        spec.environment
+            .push(("BRAIN_REQUIRE_GRANT".to_owned(), "1".to_owned()));
 
         if !crate::agent::frontend::shell_command_is_transport_safe(&spec.command) {
             let error = AgentError::Frontend(

@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import sys
 import time
 
@@ -81,6 +82,53 @@ def _hook_log(event: str, reason: str) -> None:
             os.close(descriptor)
     except Exception:
         pass
+
+def _grant_is_current(launch: dict[str, str | None], instance: str | None, pid: int | None) -> bool:
+    """Verify the private 0600 per-launch grant inside BRAIN_LIFECYCLE_DIR."""
+    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
+    require_grant = os.environ.get("BRAIN_REQUIRE_GRANT") == "1"
+    if not lifecycle_dir:
+        return not require_grant
+    if not os.path.isabs(lifecycle_dir):
+        return False
+    try:
+        dir_st = os.lstat(lifecycle_dir)
+        if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode):
+            return False
+        grant_path = os.path.join(lifecycle_dir, "grant.json")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(grant_path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return False
+            if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
+                return False
+            if st.st_uid != os.getuid():
+                return False
+            raw = os.read(fd, 16384)
+        finally:
+            os.close(fd)
+        grant = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False
+    if not isinstance(grant, dict) or grant.get("schema_version") != 1:
+        return False
+    if grant.get("workspace_id") != launch.get("BRAIN_WORKSPACE_ID"):
+        return False
+    if grant.get("actor_id") != launch.get("BRAIN_ACTOR_ID"):
+        return False
+    if grant.get("channel") != launch.get("BRAIN_CHANNEL"):
+        return False
+    if grant.get("frontend") != launch.get("BRAIN_AGENT_KIND"):
+        return False
+    if instance is not None and grant.get("instance_id") != instance:
+        return False
+    grant_pid = grant.get("pid")
+    if isinstance(grant_pid, int) and grant_pid > 0 and pid is not None and grant_pid != pid:
+        return False
+    return True
+
 
 def _write_ready_marker(kind: str) -> None:
     if kind not in ("claude", "codex"):
@@ -139,16 +187,20 @@ def main() -> None:
         _hook_log("session-start", "fork-ignored")
         return
 
-    _write_ready_marker(launch["BRAIN_AGENT_KIND"])
-
     db_path = os.environ.get("BRAIN_STATE_DB")
     instance = os.environ.get("BRAIN_INSTANCE_ID")
+    pid_raw = os.environ.get("BRAIN_PID", "")
+    pid = int(pid_raw) if pid_raw.isdigit() else None
+
     if not db_path or not instance:
+        # Untracked skill sessions still require a live grant before writing ready.
+        if _grant_is_current(launch, None, pid):
+            _write_ready_marker(launch["BRAIN_AGENT_KIND"])
+        else:
+            _hook_log("session-start", "grant-revoked")
         _hook_log("session-start", "missing-env")
         return
 
-    pid_raw = os.environ.get("BRAIN_PID", "")
-    pid = int(pid_raw) if pid_raw.isdigit() else None
     now = int(time.time())
 
     try:
@@ -159,6 +211,10 @@ def main() -> None:
     try:
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("BEGIN IMMEDIATE")
+        if not _grant_is_current(launch, instance, pid):
+            _hook_log("session-start", "grant-revoked")
+            conn.rollback()
+            return
         scope = (
             launch["BRAIN_AGENT_KIND"],
             launch["BRAIN_WORKSPACE_ID"],
@@ -260,27 +316,28 @@ def main() -> None:
                 """,
                 (session_id, instance, *scope),
             )
-        # Exactly one current session per instance: free the others so a
-        # /new (which may rotate the id) leaves the prior one resumable.
+        # Exactly one current session per scoped instance: free only rows in
+        # this exact scope so a /new leaves the prior one resumable without
+        # touching unrelated workspaces or frontends.
         conn.execute(
             """
             UPDATE brain_sessions SET locked_pid = NULL
             WHERE brain_instance_id = ?
-              AND NOT (
-                agent_kind = ? AND agent_session_id = ? AND workspace_id = ?
-                AND actor_id = ? AND channel = ?
-              )
+              AND agent_kind = ? AND workspace_id = ?
+              AND actor_id = ? AND channel = ?
+              AND agent_session_id != ?
             """,
             (
                 instance,
                 launch["BRAIN_AGENT_KIND"],
-                session_id,
                 launch["BRAIN_WORKSPACE_ID"],
                 launch["BRAIN_ACTOR_ID"],
                 launch["BRAIN_CHANNEL"],
+                session_id,
             ),
         )
         conn.commit()
+        _write_ready_marker(launch["BRAIN_AGENT_KIND"])
         _hook_log("session-start", "recorded")
     except Exception as error:
         _hook_log("session-start", f"error-{type(error).__name__}")

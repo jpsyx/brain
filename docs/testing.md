@@ -2231,14 +2231,25 @@ row and the status-line cancellation message.
 ### Live updates and compatibility-epoch guards
 
 - **Compatibility contract guard** (`startup_migration::compat`).
-  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` alongside
-  `CONTROL_PROTOCOL_VERSION`, `CURRENT_SCHEMA_VERSION`,
-  `REGISTRY_SCHEMA_VERSION`, `USERS_SCHEMA_VERSION`, `TASK_SCHEMA_VERSION`,
+  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` (`3`) alongside
+  `CONTROL_PROTOCOL_VERSION` (`3`), `CURRENT_SCHEMA_VERSION` (`14`),
+  `REGISTRY_SCHEMA_VERSION` (`5`), `USERS_SCHEMA_VERSION`, `TASK_SCHEMA_VERSION`,
   managed skill `compatibility_revision`, and sync-v2 `Profile::Current` schema
   version so any breaking protocol or schema bump forces an explicit decision
   about the compatibility epoch. Pure unit tests cover `install_direction`,
   `instance_compatible_with`, and `decide_install_plan` across same-epoch,
-  breaking-epoch, chained-pending, and downgrade inputs.
+  breaking-epoch, chained-pending (including `minimum_settler_epoch`), and
+  downgrade inputs.
+
+### PTY acceptance harness runtime prerequisite
+
+- **Python `os.waitid` (`P_PID`, `WEXITED | WNOWAIT`) prerequisite:** The real
+  PTY acceptance harnesses require a Python 3 interpreter that exposes
+  `os.waitid`, `os.P_PID`, `os.WEXITED`, and `os.WNOWAIT` so child-exit
+  provenance and non-reaping liveness checks can inspect spawned agent/TUI
+  subprocesses without racing `waitpid`. On macOS, ensure a Python build with
+  `os.waitid` support (for example Python 3.14) is ahead of system Python on
+  `PATH` before running the PTY acceptance scripts.
 - **Live registry, metadata, and TUI update notice** (`startup_migration::{live,pending,live_updates,invocation,runner}`, `tui::update_notice`).
   Unit tests exercise kernel-locked `LiveGuard` registration, crash reaping,
   corrupt/legacy conservative epoch-`0` fallback, `stop_idle_background_server`,

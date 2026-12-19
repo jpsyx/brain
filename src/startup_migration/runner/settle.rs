@@ -35,6 +35,20 @@ fn settle_pending_at(
         drop(exclusive);
         return invocation::Guard::acquire_shared_at(home);
     };
+    let required_settler_epoch = pending_record
+        .minimum_settler_epoch
+        .unwrap_or(0)
+        .max(pending_record.required_epoch);
+    if compat::RUNTIME_COMPAT_EPOCH < required_settler_epoch {
+        return Err(anyhow::Error::new(pending::PendingMigrationBlockedError {
+            to_version: pending_record.to_version,
+            blocking_labels: vec![format!(
+                "current Brain runtime epoch {} is older than required settler epoch {}",
+                compat::RUNTIME_COMPAT_EPOCH,
+                required_settler_epoch
+            )],
+        }));
+    }
     let _ = sync_engine::stop_runners(home);
     wait_for_exiting_old_server(home, pending_record.required_epoch, Duration::from_secs(3))?;
     let blocking: Vec<String> = incompatible_live_instances(home, pending_record.required_epoch)?

@@ -11,6 +11,8 @@ mod legacy_state;
 mod receipt;
 #[path = "startup_migration/session_clients.rs"]
 mod session_clients;
+#[path = "startup_migration/session_grant.rs"]
+mod session_grant;
 
 fn workspace_record(root: &Path, workspace_id: &str) -> Value {
     json!({

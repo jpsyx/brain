@@ -1,0 +1,178 @@
+//! Integration tests for Task 9 + D49–D51: reversible 0.122.0 session-grant
+//! bridge & registry v4 <-> v5 migration, M2-F5 `minimum_settler_epoch`, and
+//! Control Protocol v3 wire fencing.
+
+use std::io::Write as _;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use brain::server::control::{CONTROL_PROTOCOL_VERSION, ControlListener, ControlResponse, ControlServer};
+use brain::server::lifecycle::{ServerGeneration, ServerPaths};
+use brain::startup_migration::pending::build_pending_record;
+use brain::workspace::{REGISTRY_SCHEMA_VERSION, RegistryStore};
+use serde_json::{Value, json};
+
+use super::Fixture;
+
+#[test]
+fn session_grant_up_down_round_trip_is_reversible_and_preserves_registry_fields() {
+    let fixture = Fixture::new();
+
+    // Seed an M1 workspace (schema v4, frozen M1 hooks from assets/m2/*, extra env secret).
+    let env_path = fixture.xdg_config.join("brain/env.json");
+    let mut env_doc: Value = serde_json::from_slice(&std::fs::read(&env_path).unwrap()).unwrap();
+    env_doc["schema_version"] = json!(4);
+    env_doc["workspaces"]["family"]["aliases"] = json!(["fam"]);
+    env_doc["workspaces"]["family"]["env"]["custom_key"] = json!("keep-me");
+    std::fs::write(&env_path, serde_json::to_vec_pretty(&env_doc).unwrap()).unwrap();
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let m1_start = std::fs::read(
+        manifest_dir.join("src/startup_migration/assets/m2/agent_session_start_hook.py"),
+    )
+    .unwrap();
+    let m2_start = std::fs::read(manifest_dir.join("scripts/agent_session_start_hook.py")).unwrap();
+    let hooks_dir = fixture.family.join(".brain/hooks");
+    std::fs::create_dir_all(&hooks_dir).unwrap();
+    std::fs::write(hooks_dir.join("agent_session_start_hook.py"), &m1_start).unwrap();
+
+    // Stamp at 0.121.29 so 0.122.0 runs the forward upgrade.
+    let stamp_path = fixture.xdg_config.join("brain/migrations/version");
+    std::fs::create_dir_all(stamp_path.parent().unwrap()).unwrap();
+    std::fs::write(&stamp_path, "0.121.29\n").unwrap();
+
+    // 1. Forward upgrade (0.121.29 -> 0.122.0) installs M2 hooks and upgrades env.json to v5.
+    let up = fixture.run(&["workspace", "list"]);
+    assert!(
+        up.status.success(),
+        "upgrade failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let after_up: Value = serde_json::from_slice(&std::fs::read(&env_path).unwrap()).unwrap();
+    assert_eq!(after_up["schema_version"], json!(REGISTRY_SCHEMA_VERSION));
+    assert_eq!(after_up["workspaces"]["family"]["aliases"], json!(["fam"]));
+    assert_eq!(
+        after_up["workspaces"]["family"]["env"]["custom_key"],
+        json!("keep-me")
+    );
+    assert_eq!(
+        std::fs::read(hooks_dir.join("agent_session_start_hook.py")).unwrap(),
+        m2_start,
+        "forward upgrade must install M2 grant-aware start hook"
+    );
+
+    // 2. Idempotent re-run at 0.122.0 preserves v5 and M2 hooks without oscillating.
+    let up2 = fixture.run(&["workspace", "list"]);
+    assert!(up2.status.success());
+    assert_eq!(
+        std::fs::read(hooks_dir.join("agent_session_start_hook.py")).unwrap(),
+        m2_start
+    );
+
+    // 3. Explicit downgrade (0.122.0 -> 0.121.29) restores exact M1 hooks AND downgrades env.json to v4.
+    let down = fixture.acknowledged_down("0.121.29");
+    assert!(
+        down.status.success(),
+        "downgrade failed: {}",
+        String::from_utf8_lossy(&down.stderr)
+    );
+    let after_down: Value = serde_json::from_slice(&std::fs::read(&env_path).unwrap()).unwrap();
+    assert_eq!(after_down["schema_version"], json!(4));
+    assert_eq!(
+        after_down["workspaces"]["family"]["env"]["custom_key"],
+        json!("keep-me")
+    );
+    assert_eq!(
+        std::fs::read(hooks_dir.join("agent_session_start_hook.py")).unwrap(),
+        m1_start,
+        "downgrade to 0.121.29 must restore exact frozen M1 start hook bytes"
+    );
+}
+
+#[test]
+fn pending_record_emits_minimum_settler_epoch_for_epoch_three_deferrals() {
+    let record = build_pending_record(
+        None,
+        "0.121.29",
+        "0.122.0",
+        2,
+        3,
+        &"a".repeat(64),
+        "2026-12-19T00:00:00Z",
+    );
+    assert_eq!(record.minimum_settler_epoch, Some(3));
+    let serialized = serde_json::to_string(&record).unwrap();
+    assert!(
+        serialized.contains(r#""minimum_settler_epoch":3"#),
+        "serialized pending.json must include minimum_settler_epoch for M2-F5: {serialized}"
+    );
+}
+
+#[test]
+fn control_protocol_v3_wire_fence_rejects_unversioned_v2_register_and_allows_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ServerPaths::from_home(tmp.path());
+    std::fs::create_dir_all(paths.directory()).unwrap();
+    let generation = ServerGeneration::new();
+    let server = Arc::new(Mutex::new(ControlServer::new(
+        generation,
+        RegistryStore::from_path(tmp.path().join("env.json")),
+        tmp.path().to_path_buf(),
+    )));
+    let listener = ControlListener::bind(&paths).expect("bind control socket");
+
+    // Helper to send one raw JSON frame while pumping the nonblocking listener.
+    let send_raw = |raw: &str| -> ControlResponse {
+        let mut stream = UnixStream::connect(paths.control_socket()).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream.write_all(raw.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = listener.drain(&server).expect("drain");
+        brain::server::control::codec::read(&mut stream).expect("decode response")
+    };
+
+    // 1. Raw unversioned v2 Register frame is REJECTED with zero leases created.
+    let v2_register = json!({
+        "action": "register",
+        "generation": generation,
+        "lease_id": uuid::Uuid::new_v4().to_string(),
+        "workspace_id": "11111111-1111-4111-8111-111111111111",
+        "canonical_name": "family",
+        "ingress_id": uuid::Uuid::new_v4().to_string(),
+        "tui_pid": std::process::id(),
+        "resolved_root": tmp.path(),
+    })
+    .to_string();
+    let resp = send_raw(&v2_register);
+    assert!(
+        matches!(resp, ControlResponse::Rejected { .. }),
+        "raw unversioned v2 register must be rejected on v3 wire, got: {resp:?}"
+    );
+
+    // 2. Versioned frame claiming protocol_version=2 is REJECTED.
+    let wrong_ver = json!({
+        "protocol_version": 2,
+        "request": { "action": "snapshot" }
+    })
+    .to_string();
+    let resp_wrong = send_raw(&wrong_ver);
+    assert!(
+        matches!(resp_wrong, ControlResponse::Rejected { .. }),
+        "protocol_version=2 frame must be rejected, got: {resp_wrong:?}"
+    );
+
+    // 3. Read-only Snapshot frame succeeds and reports CONTROL_PROTOCOL_VERSION (3) with 0 leases.
+    let snap = send_raw(r#"{"action":"snapshot"}"#);
+    match snap {
+        ControlResponse::Snapshot(snapshot) => {
+            assert_eq!(snapshot.protocol_version, CONTROL_PROTOCOL_VERSION);
+            assert_eq!(snapshot.live_leases, 0);
+        }
+        other => panic!("expected Snapshot response, got: {other:?}"),
+    }
+}

@@ -35,6 +35,12 @@ pub struct PendingMigration {
     pub to_version: String,
     pub from_epoch: u32,
     pub required_epoch: u32,
+    /// Minimum runtime compatibility epoch authorized to settle this marker
+    /// (D50 / M2-F5). Omitted on legacy epoch <= 2 markers; always emitted on
+    /// epoch >= 3 deferrals so older binaries with `deny_unknown_fields` refuse
+    /// and preserve `pending.json` instead of settling it prematurely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_settler_epoch: Option<u32>,
     pub target_sha256: String,
     pub created_at: String,
 }
@@ -93,6 +99,10 @@ pub fn build_pending_record(
     target_sha256: &str,
     now_rfc3339: &str,
 ) -> PendingMigration {
+    let min_settler = |eff_epoch: u32, prev_min: Option<u32>| -> Option<u32> {
+        let floor = prev_min.unwrap_or(0).max(if eff_epoch >= 3 { eff_epoch } else { 0 });
+        (floor > 0).then_some(floor)
+    };
     existing.map_or_else(
         || PendingMigration {
             schema_version: METADATA_SCHEMA_VERSION,
@@ -100,17 +110,22 @@ pub fn build_pending_record(
             to_version: to_version.to_owned(),
             from_epoch,
             required_epoch,
+            minimum_settler_epoch: min_settler(required_epoch, None),
             target_sha256: target_sha256.to_owned(),
             created_at: now_rfc3339.to_owned(),
         },
-        |previous| PendingMigration {
-            schema_version: METADATA_SCHEMA_VERSION,
-            from_version: previous.from_version.clone(),
-            to_version: to_version.to_owned(),
-            from_epoch: previous.from_epoch,
-            required_epoch: previous.required_epoch.max(required_epoch),
-            target_sha256: target_sha256.to_owned(),
-            created_at: previous.created_at.clone(),
+        |previous| {
+            let eff_epoch = previous.required_epoch.max(required_epoch);
+            PendingMigration {
+                schema_version: METADATA_SCHEMA_VERSION,
+                from_version: previous.from_version.clone(),
+                to_version: to_version.to_owned(),
+                from_epoch: previous.from_epoch,
+                required_epoch: eff_epoch,
+                minimum_settler_epoch: min_settler(eff_epoch, previous.minimum_settler_epoch),
+                target_sha256: target_sha256.to_owned(),
+                created_at: previous.created_at.clone(),
+            }
         },
     )
 }

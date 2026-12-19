@@ -49,17 +49,18 @@ pub(super) fn up(home: &Path) -> Result<()> {
     crate::logging::log("startup migration: binding workspaces to the new sync engine");
     store
         .transaction(|transaction| -> Result<()> {
-            let mut latest = match transaction.load() {
-                Ok(latest) => latest,
-                Err(error) => {
-                    crate::logging::log(format!(
-                        "startup migration: reloading the registry to bind failed: {error}; binding on a later invocation"
-                    ));
-                    return Ok(());
-                }
+            let Some((mut latest, on_disk_schema)) = load_for_sync_mutation(store.path()) else {
+                crate::logging::log(
+                    "startup migration: reloading the registry to bind failed; binding on a later invocation",
+                );
+                return Ok(());
             };
             if bind_all(home, &mut latest) {
-                transaction.save(&latest)?;
+                if on_disk_schema == crate::workspace::REGISTRY_SCHEMA_VERSION {
+                    transaction.save(&latest)?;
+                } else {
+                    write_preserving_schema(store.path(), &latest, on_disk_schema)?;
+                }
                 crate::logging::log("startup migration: bound the workspaces to the new sync engine");
             }
             Ok(())
@@ -176,14 +177,18 @@ fn plan(theme: Theme, workspace: &Bound) -> Result<restore::Restore> {
 fn unbind(store: &RegistryStore, name: &WorkspaceName) -> Result<()> {
     store
         .transaction(|transaction| -> Result<()> {
-            let mut latest = transaction.load()?;
+            let (mut latest, on_disk_schema) = load_for_sync_mutation_strict(store.path())?;
             if let Some(block) = latest
                 .workspaces
                 .get_mut(name)
                 .and_then(|record| record.env.get_mut("sync"))
                 && binding::unbind(block)
             {
-                transaction.save(&latest)?;
+                if on_disk_schema == crate::workspace::REGISTRY_SCHEMA_VERSION {
+                    transaction.save(&latest)?;
+                } else {
+                    write_preserving_schema(store.path(), &latest, on_disk_schema)?;
+                }
             }
             Ok(())
         })
@@ -229,10 +234,11 @@ fn stop_runner(theme: Theme, name: &WorkspaceName, state: &Path) -> Result<()> {
 }
 
 /// The machine registry, or `None` when it is absent or unreadable. Startup
-/// migrations run before registry bootstrap, so an old schema or a damaged
-/// file is the bootstrap's to report; `up` binds on a later invocation.
+/// migrations run before registry bootstrap and may straddle schema transitions
+/// (such as v4 <-> v5 during `0.122.0` upgrades/downgrades), so readable older
+/// schemas are accepted while future or damaged registries are skipped.
 fn registry(store: &RegistryStore) -> Option<MachineRegistry> {
-    match RegistryStore::load_from(store.path()) {
+    match RegistryStore::load_readable(store.path()) {
         Ok(registry) => Some(registry),
         Err(RegistryError::Io {
             kind: std::io::ErrorKind::NotFound,
@@ -243,6 +249,45 @@ fn registry(store: &RegistryStore) -> Option<MachineRegistry> {
             None
         }
     }
+}
+
+fn load_for_sync_mutation(path: &Path) -> Option<(MachineRegistry, u32)> {
+    load_for_sync_mutation_strict(path).ok()
+}
+
+fn load_for_sync_mutation_strict(path: &Path) -> Result<(MachineRegistry, u32)> {
+    let raw_bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let raw_doc: Value = serde_json::from_slice(&raw_bytes)
+        .with_context(|| format!("parse {}", path.display()))?;
+    let on_disk_schema = raw_doc
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        .unwrap_or(crate::workspace::REGISTRY_SCHEMA_VERSION);
+    let registry = RegistryStore::load_readable(path)?;
+    Ok((registry, on_disk_schema))
+}
+
+fn write_preserving_schema(
+    path: &Path,
+    registry: &MachineRegistry,
+    on_disk_schema: u32,
+) -> Result<()> {
+    let mut doc = serde_json::to_value(registry)?;
+    if let Some(object) = doc.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(on_disk_schema));
+    }
+    let mut rendered = serde_json::to_vec_pretty(&doc)?;
+    rendered.push(b'\n');
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp = parent.join(format!(
+        ".env.json.sync-engine.tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&tmp, rendered)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Applies [`binding::bind_ready`] to every record, with the store a

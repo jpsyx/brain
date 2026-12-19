@@ -16,8 +16,8 @@
 use serde_json::{Map, Value};
 
 /// Every schema this upgrade can read, all of which differ from the current one
-/// only in which env values had been hoisted yet.
-const UPGRADABLE_SCHEMA_VERSIONS: [u64; 2] = [2, 3];
+/// only in which env values had been hoisted yet (or the M2 v4->v5 compatibility fence).
+const UPGRADABLE_SCHEMA_VERSIONS: [u64; 3] = [2, 3, 4];
 
 /// Keys that move from every workspace record into the machine-global map.
 ///
@@ -61,6 +61,19 @@ pub(super) fn upgrade_to_current(value: &Value) -> Option<Value> {
         Value::from(super::REGISTRY_SCHEMA_VERSION),
     );
     Some(Value::Object(upgraded))
+}
+
+/// Losslessly downgrade a v5 registry JSON back to v4 during an explicit M2 downgrade.
+#[must_use]
+pub(crate) fn downgrade_to_v4(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let found = object.get("schema_version").and_then(Value::as_u64)?;
+    if found != u64::from(super::REGISTRY_SCHEMA_VERSION) {
+        return None;
+    }
+    let mut downgraded = object.clone();
+    downgraded.insert("schema_version".to_owned(), Value::from(4_u64));
+    Some(Value::Object(downgraded))
 }
 
 /// Remove `key` from every workspace record's env, returning the first value
@@ -123,7 +136,10 @@ mod tests {
         })))
         .expect("older registry upgrades");
 
-        assert_eq!(upgraded["schema_version"], json!(4));
+        assert_eq!(
+            upgraded["schema_version"],
+            json!(super::super::REGISTRY_SCHEMA_VERSION)
+        );
         assert_eq!(
             upgraded["env"]["markdown_to_pdf_path"],
             "/opt/markdown-to-pdf"
@@ -177,7 +193,10 @@ mod tests {
         })))
         .expect("older registry upgrades");
 
-        assert_eq!(upgraded["schema_version"], json!(4));
+        assert_eq!(
+            upgraded["schema_version"],
+            json!(super::super::REGISTRY_SCHEMA_VERSION)
+        );
         assert!(upgraded.get("env").is_none());
     }
 
@@ -260,7 +279,10 @@ mod tests {
         })))
         .expect("older registry upgrades");
 
-        assert_eq!(upgraded["schema_version"], json!(4));
+        assert_eq!(
+            upgraded["schema_version"],
+            json!(super::super::REGISTRY_SCHEMA_VERSION)
+        );
         assert_eq!(
             upgraded["env"]["brain_receiver_public_url"],
             "https://brain.example.test"

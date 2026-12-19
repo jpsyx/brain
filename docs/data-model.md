@@ -629,7 +629,7 @@ is unset. Deterministic ordered names and aliases make its JSON stable:
 
 ```json
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "default_workspace": "brain",
   "env": {
     "markdown_to_pdf_path": "/Users/example/.local/bin/markdown-to-pdf",

@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -217,6 +218,53 @@ def publish_completed_observation(session_id: str, turn_id: object) -> bool:
         return False
 
 
+def _grant_is_current(launch: dict[str, str | None], response_id: str) -> bool:
+    """Verify the private 0600 per-launch grant inside BRAIN_LIFECYCLE_DIR."""
+    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
+    require_grant = os.environ.get("BRAIN_REQUIRE_GRANT") == "1"
+    if not lifecycle_dir:
+        return not require_grant
+    if not os.path.isabs(lifecycle_dir):
+        return False
+    try:
+        dir_st = os.lstat(lifecycle_dir)
+        if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode):
+            return False
+        grant_path = os.path.join(lifecycle_dir, "grant.json")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(grant_path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return False
+            if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
+                return False
+            if st.st_uid != os.getuid():
+                return False
+            raw = os.read(fd, 16384)
+        finally:
+            os.close(fd)
+        grant = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False
+    if not isinstance(grant, dict) or grant.get("schema_version") != 1:
+        return False
+    if grant.get("workspace_id") != launch.get("BRAIN_WORKSPACE_ID"):
+        return False
+    if grant.get("actor_id") != launch.get("BRAIN_ACTOR_ID"):
+        return False
+    if grant.get("channel") != launch.get("BRAIN_CHANNEL"):
+        return False
+    if grant.get("frontend") != launch.get("BRAIN_AGENT_KIND"):
+        return False
+    if grant.get("instance_id") != launch.get("BRAIN_INSTANCE_ID"):
+        return False
+    grant_resp = grant.get("response_id")
+    if grant_resp is not None and grant_resp != response_id:
+        return False
+    return True
+
+
 def main() -> None:
     required = (
         "BRAIN_RESPONSE_DIR",
@@ -283,6 +331,10 @@ def main() -> None:
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("BEGIN IMMEDIATE")
+        if not _grant_is_current(launch, response_id):
+            _hook_log("session-stop", "grant-revoked")
+            conn.rollback()
+            return
         registered = conn.execute(
             """
             SELECT 1 FROM brain_sessions

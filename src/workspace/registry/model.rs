@@ -14,10 +14,11 @@ use crate::workspace::{WorkspaceId, WorkspaceName};
 
 /// The only registry schema this release accepts.
 ///
-/// v3 added the top-level `env` map for machine-global values. An older file is
-/// upgraded in place on the next `brain` invocation (see
-/// [`super::upgrade`]).
-pub const REGISTRY_SCHEMA_VERSION: u32 = 4;
+/// v3 added the top-level `env` map for machine-global values, v4 hoisted the
+/// receiver public origin, and v5 fences pre-M2 binaries after the M2 grant
+/// cutover. Older files are upgraded in place on the next `brain` invocation
+/// (see [`super::upgrade`]).
+pub const REGISTRY_SCHEMA_VERSION: u32 = 5;
 
 /// A user-facing surface that changes persistent receiver intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

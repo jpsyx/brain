@@ -78,12 +78,14 @@ fn frozen_m1_assets_under_m2_match_pinned_sha256_and_preserve_older_m1_set() {
             expected,
             "frozen M1 asset src/startup_migration/assets/m2/{name} digest drifted"
         );
-        // Before Task 9's bridge cutover, live scripts/* match frozen assets/m2/*.
-        let live_path = scripts_dir.join(name);
-        assert_eq!(
-            std::fs::read(&frozen_path).unwrap(),
-            std::fs::read(&live_path).unwrap(),
-            "scripts/{name} must match frozen assets/m2/{name} before Task 9 cutover"
+    }
+
+    // After Task 9's grant cutover, start/stop scripts differ from frozen M1 assets/m2/*.
+    for grant_updated in ["agent_session_start_hook.py", "agent_session_stop_hook.py"] {
+        assert_ne!(
+            std::fs::read(m2_dir.join(grant_updated)).unwrap(),
+            std::fs::read(scripts_dir.join(grant_updated)).unwrap(),
+            "scripts/{grant_updated} must carry the M2 grant check after Task 9 cutover"
         );
     }
 
@@ -164,49 +166,48 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
     let stamp_path = fixture.xdg_config.join("brain/migrations/version");
     std::fs::write(&stamp_path, "0.122.0\n").unwrap();
 
-    // 2. Characterize D49 reverse fence: bumping env.json schema_version to 5
-    // causes the baseline v4 binary to fail closed before rewriting hooks or stamp.
+    // 2. Characterize future-schema fence: bumping env.json schema_version to 6
+    // causes the current v5 binary to fail closed before rewriting hooks or stamp.
     let env_path = fixture.xdg_config.join("brain/env.json");
     let mut env_doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&env_path).unwrap()).unwrap();
-    env_doc["schema_version"] = serde_json::json!(5);
-    let v5_bytes = serde_json::to_vec_pretty(&env_doc).unwrap();
-    std::fs::write(&env_path, &v5_bytes).unwrap();
+    env_doc["schema_version"] = serde_json::json!(6);
+    let v6_bytes = serde_json::to_vec_pretty(&env_doc).unwrap();
+    std::fs::write(&env_path, &v6_bytes).unwrap();
 
     let blocked = fixture.run(&["workspace", "list"]);
     assert!(
         !blocked.status.success(),
-        "baseline v4 binary must refuse schema_version=5 registry"
+        "current v5 binary must refuse schema_version=6 registry"
     );
     assert_eq!(
         std::fs::read(&env_path).unwrap(),
-        v5_bytes,
-        "schema_version=5 registry must remain untouched"
+        v6_bytes,
+        "schema_version=6 registry must remain untouched"
     );
     assert_eq!(
         std::fs::read_to_string(&stamp_path).unwrap().trim(),
         "0.122.0",
-        "migrations/version must not regress when schema_version=5 refuses"
+        "migrations/version must not regress when schema_version=6 refuses"
     );
     assert_eq!(
         std::fs::read(&hook_path).unwrap(),
         simulated_m2_hook,
-        "M2 hook bytes must remain untouched when schema_version=5 refuses"
+        "M2 hook bytes must remain untouched when schema_version=6 refuses"
     );
 
     // 3. Characterize D50 (M2-F5) pending-upgrade safeguard: a pending.json carrying
-    // `minimum_settler_epoch: 3` is refused and preserved by the baseline binary's
-    // `deny_unknown_fields` parser.
+    // `minimum_settler_epoch: 4` (> current epoch 3) is refused and preserved on disk.
     let pending_path = fixture.home.join(".cache/brain/migrations/pending.json");
     std::fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
     let pending_bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "schema_version": 1,
-        "from_version": "0.121.29",
-        "to_version": "0.122.0",
-        "from_epoch": 2,
-        "required_epoch": 3,
-        "minimum_settler_epoch": 3,
-        "target_binary_sha256": "a".repeat(64),
+        "from_version": "0.122.0",
+        "to_version": "0.123.0",
+        "from_epoch": 3,
+        "required_epoch": 4,
+        "minimum_settler_epoch": 4,
+        "target_sha256": "a".repeat(64),
         "created_at": "2026-12-19T00:00:00Z"
     }))
     .unwrap();
@@ -215,11 +216,11 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
     let pending_blocked = fixture.run(&["workspace", "list"]);
     assert!(
         !pending_blocked.status.success(),
-        "baseline binary must refuse pending.json containing minimum_settler_epoch"
+        "epoch-3 binary must refuse pending.json requiring minimum_settler_epoch=4"
     );
     assert_eq!(
         std::fs::read(&pending_path).unwrap(),
         pending_bytes,
-        "pending.json with minimum_settler_epoch must remain preserved on disk"
+        "pending.json with future minimum_settler_epoch must remain preserved on disk"
     );
 }

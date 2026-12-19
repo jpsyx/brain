@@ -7579,3 +7579,55 @@ bundle would release `owner.lock` and let cleanup or a retry race a live child.
 stores it in `AgentController.active_bundle`, blocks any duplicate spawn while
 populated, and returns a distinct uncertain-child error until an explicit
 controller shutdown succeeds.
+
+## M2 session-grant fence and mixed-client compatibility cutover (`0.122.0`)
+
+**Why `0.122.0` bumps `RUNTIME_COMPAT_EPOCH` to `3`, `CONTROL_PROTOCOL_VERSION`
+to `3`, and `REGISTRY_SCHEMA_VERSION` to `5` (scoped supersession of the
+initial M2 non-bump assumption).**
+Real two-binary testing against the frozen M1 binary (`0.121.29`, epoch `2`,
+registry schema `4`, control protocol `2`) showed that existing epoch-2 guards
+cannot fence an independently launched M1 binary once an M2 machine has cut
+over to grant-gated lifecycle hooks: M1 treats `migrations/version`
+`0.122.0 > 0.121.29` as an empty downgrade loop, rewrites the version stamp
+back to `0.121.29`, and on the next invocation reconciles `lifecycle::up`,
+silently overwriting M2's grant-gated hooks back to M1 bytes while an M2 TUI is
+running. Bumping `REGISTRY_SCHEMA_VERSION` from `4` to `5` (a lossless,
+minimal, reversible `4 <-> 5` metadata fence with identical fields) forces M1
+to fail closed before mutating `migrations/version` or workspace hooks, while
+`session_grant::down` restores exact M1 hook bytes (`assets/m2/*`) first while
+v5 still blocks stray old clients and downgrades `env.json` `5 -> 4` last.
+`state.db` schema `14`, task/user schemas, provider contracts, and supported
+agent builds remain unchanged.
+
+**Why `PendingMigration` carries `minimum_settler_epoch` on epoch-3+ deferrals.**
+M1's `PendingMigration` deserializes with `#[serde(deny_unknown_fields)]` and
+previously had no settler-epoch floor. Emitting `minimum_settler_epoch: Some(3)`
+on epoch-3+ deferrals ensures M1 refuses to settle an M2-deferred
+`pending.json` and preserves it untouched on disk, while M2 validates
+`RUNTIME_COMPAT_EPOCH >= minimum_settler_epoch.max(required_epoch)` before
+settlement.
+
+**Why Control Protocol v3 uses a typed versioned wire envelope while keeping
+read-only `Snapshot` cross-version.**
+M1's control server and client exchanged untagged `ControlRequest` JSON on
+protocol v2 without wire-level version negotiation. Protocol v3 wraps all
+mutating and lease/registration requests in
+`ControlWireRequest::Versioned { protocol_version: 3, request }` while keeping
+read-only `Snapshot` (`brain server status`) accepted across versions. An M2
+server rejects unversioned v2 registration/publication requests without
+mutation, and an M2 client refuses to register against a v2 server without
+killing a live or `/habits`-active server.
+
+**Why launch hooks check a revocable `0600` `grant.json` inside SQLite
+`BEGIN IMMEDIATE`.**
+When a user closes a tab or cancels a launch while a spawned agent process is
+still starting, late `session_start` or `session_stop` hooks could otherwise
+re-lock `brain_sessions`, rotate manual mappings, or write a `ready` marker
+after Brain has already revoked ownership. `Preparation::begin` writes a `0600` `grant.json` inside `<bundle>/lifecycle/`
+(bound to `workspace_id`, `actor_id`, `frontend`, `channel`, and optional
+`instance_id`/`pid`/`response_id`) and sets `BRAIN_REQUIRE_GRANT=1` (stripped
+from ambient env). Controller revocation atomically unlinks `grant.json` before
+bundle cleanup, and both Python hooks re-verify the non-symlink grant file
+inside `BEGIN IMMEDIATE` and immediately before writing `ready`, failing closed
+on missing, unlinked, symlinked, or mismatched grants.

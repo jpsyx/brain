@@ -4,7 +4,7 @@
 //! then atomically transitions managed scripts, hook commands, and OpenCode
 //! plugin location between the frozen baseline and the prompt-free target.
 
-mod transition;
+pub(super) mod transition;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

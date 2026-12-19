@@ -1,5 +1,6 @@
 //! Process-owned private launch snapshot bundles under `WorkspacePaths::launches_dir()`.
 
+pub(crate) mod grant;
 pub(crate) mod owner;
 
 use std::{
@@ -119,10 +120,18 @@ impl LaunchBundle {
         &self.lifecycle_dir
     }
 
-    #[cfg(test)]
-    #[must_use]
     pub(crate) fn launch_nonce(&self) -> &str {
         &self.record.launch_nonce
+    }
+
+    /// Write the private `0600` per-launch grant inside `lifecycle/grant.json`.
+    pub(crate) fn write_grant(&self, grant: &grant::LaunchGrant) -> Result<(), AgentError> {
+        grant::write_grant_exclusive(&self.lifecycle_dir, grant)
+    }
+
+    /// Atomically unlink `lifecycle/grant.json` before bundle cleanup or reuse.
+    pub(crate) fn revoke_grant(&self) -> Result<(), AgentError> {
+        grant::revoke_grant_atomic(&self.lifecycle_dir)
     }
 
     /// Record entry into the uncertain spawn window before calling `transport.spawn`.
@@ -142,6 +151,7 @@ impl LaunchBundle {
 
     /// Mark the child as confirmed exited and remove the bundle safely.
     pub(crate) fn confirm_exit_and_cleanup(mut self) -> Result<(), AgentError> {
+        self.revoke_grant()?;
         self.record.spawn = SpawnState::Exited;
         write_owner_record_atomic(&self.root, &self.record)?;
         remove_bundle_safely(&self.root)
@@ -149,6 +159,7 @@ impl LaunchBundle {
 
     /// Clean up a bundle that never entered spawn (e.g., pre-spawn failure/cancel).
     pub(crate) fn cleanup_before_spawn(self) -> Result<(), AgentError> {
+        let _ = self.revoke_grant();
         remove_bundle_safely(&self.root)
     }
 }

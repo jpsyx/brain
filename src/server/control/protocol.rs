@@ -28,7 +28,29 @@ pub struct LeaseRegistration {
 }
 
 /// Current machine-local shared-server control protocol.
-pub const CONTROL_PROTOCOL_VERSION: u16 = 2;
+pub const CONTROL_PROTOCOL_VERSION: u16 = 3;
+
+/// Wire-level framing for local control requests (D51).
+///
+/// Read-only `Snapshot` remains decodable across protocol versions so `brain
+/// server status` and compatibility checks can inspect `protocol_version`.
+/// Every mutating or session-scoped request requires the exact `Versioned`
+/// envelope matching `CONTROL_PROTOCOL_VERSION`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum ControlWireRequest {
+    Versioned {
+        protocol_version: u16,
+        request: ControlRequest,
+    },
+    SnapshotOnly(SnapshotWireRequest),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) enum SnapshotWireRequest {
+    Snapshot,
+}
 
 /// One newline-delimited control request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -24,6 +24,7 @@ mod receiver_recovery_cleanup;
 mod receiver_session_registration;
 mod receiver_unavailable_notice;
 mod runner;
+mod session_grant;
 mod setup;
 mod skill_refresh;
 mod sync_engine;
@@ -66,6 +67,7 @@ const BRAIN_SKILLS_VERSION: Version = Version::new(0, 106, 0);
 const SYNC_ENGINE: Version = Version::new(0, 112, 0);
 const LIVE_UPDATES_VERSION: Version = Version::new(0, 120, 0);
 const PROMPT_FREE_VERSION: Version = Version::new(0, 121, 0);
+const SESSION_GRANT_VERSION: Version = Version::new(0, 122, 0);
 /// The first Brain that binds workspaces to the new sync engine (plan unit
 /// M6.1). Genesis raises the legacy remote manifest's minimum to it.
 pub const SYNC_ENGINE_VERSION: &str = "0.112.0";
@@ -79,7 +81,7 @@ struct Migration {
     down: fn(&Path) -> Result<()>,
 }
 
-const MIGRATIONS: [Migration; 20] = [
+const MIGRATIONS: [Migration; 21] = [
     Migration {
         introduced: LIFECYCLE_VERSION,
         compat_epoch: 1,
@@ -199,6 +201,12 @@ const MIGRATIONS: [Migration; 20] = [
         compat_epoch: 2,
         up: prompt_free::up,
         down: prompt_free::down,
+    },
+    Migration {
+        introduced: SESSION_GRANT_VERSION,
+        compat_epoch: 3,
+        up: session_grant::up,
+        down: session_grant::down,
     },
 ];
 

@@ -18,6 +18,8 @@ use rusqlite::{Connection, OptionalExtension};
 mod atomic;
 #[path = "hook_integration/contracts.rs"]
 mod contracts;
+#[path = "hook_integration/grant.rs"]
+mod grant;
 #[path = "hook_integration/installer.rs"]
 mod installer;
 #[path = "hook_integration/receiver_lifecycle.rs"]

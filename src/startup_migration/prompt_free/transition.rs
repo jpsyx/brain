@@ -16,7 +16,8 @@ use crate::agent::{
 
 struct ManagedAsset {
     name: &'static str,
-    frozen: &'static [u8],
+    m1_baseline: &'static [u8],
+    m2_predecessor: &'static [u8],
     current: &'static [u8],
     executable: bool,
 }
@@ -24,35 +25,40 @@ struct ManagedAsset {
 const SHARED_ASSETS: [ManagedAsset; 4] = [
     ManagedAsset {
         name: "agent_session_start_hook.py",
-        frozen: include_bytes!("../assets/m1/agent_session_start_hook.py"),
+        m1_baseline: include_bytes!("../assets/m1/agent_session_start_hook.py"),
+        m2_predecessor: include_bytes!("../assets/m2/agent_session_start_hook.py"),
         current: include_bytes!("../../../scripts/agent_session_start_hook.py"),
         executable: true,
     },
     ManagedAsset {
         name: "agent_session_stop_hook.py",
-        frozen: include_bytes!("../assets/m1/agent_session_stop_hook.py"),
+        m1_baseline: include_bytes!("../assets/m1/agent_session_stop_hook.py"),
+        m2_predecessor: include_bytes!("../assets/m2/agent_session_stop_hook.py"),
         current: include_bytes!("../../../scripts/agent_session_stop_hook.py"),
         executable: true,
     },
     ManagedAsset {
         name: "receiver_observation_bridge.py",
-        frozen: include_bytes!("../assets/m1/receiver_observation_bridge.py"),
+        m1_baseline: include_bytes!("../assets/m1/receiver_observation_bridge.py"),
+        m2_predecessor: include_bytes!("../assets/m2/receiver_observation_bridge.py"),
         current: include_bytes!("../../../scripts/receiver_observation_bridge.py"),
         executable: true,
     },
     ManagedAsset {
         name: "pi_brain_extension.ts",
-        frozen: include_bytes!("../assets/m1/pi_brain_extension.ts"),
+        m1_baseline: include_bytes!("../assets/m1/pi_brain_extension.ts"),
+        m2_predecessor: include_bytes!("../assets/m2/pi_brain_extension.ts"),
         current: include_bytes!("../../../scripts/pi_brain_extension.ts"),
         executable: false,
     },
 ];
 
-const OPENCODE_FROZEN: &[u8] = include_bytes!("../assets/m1/opencode_brain_plugin.js");
+const OPENCODE_M1_BASELINE: &[u8] = include_bytes!("../assets/m1/opencode_brain_plugin.js");
+const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_brain_plugin.js");
 const OPENCODE_CURRENT: &[u8] = include_bytes!("../../../scripts/opencode_brain_plugin.js");
 
 /// Verify every managed path and JSON file under `root` BEFORE mutating anything.
-pub(super) fn verify_workspace(root: &Path) -> Result<()> {
+pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> {
     if !root.is_dir() {
         bail!("workspace root is unavailable: {}", root.display());
     }
@@ -62,16 +68,18 @@ pub(super) fn verify_workspace(root: &Path) -> Result<()> {
     }
     for asset in &SHARED_ASSETS {
         let path = root.join(".brain/hooks").join(asset.name);
-        verify_recognized_file(&path, asset.frozen, asset.current)?;
+        verify_recognized_file(&path, asset.m1_baseline, asset.m2_predecessor, asset.current)?;
     }
     verify_recognized_file(
         &root.join(".brain/hooks/opencode_brain_plugin.js"),
-        OPENCODE_FROZEN,
+        OPENCODE_M1_BASELINE,
+        OPENCODE_M2_PREDECESSOR,
         OPENCODE_CURRENT,
     )?;
     verify_recognized_file(
         &root.join(".opencode/plugins/brain.js"),
-        OPENCODE_FROZEN,
+        OPENCODE_M1_BASELINE,
+        OPENCODE_M2_PREDECESSOR,
         OPENCODE_CURRENT,
     )?;
     for rel_json in [".claude/settings.json", ".codex/hooks.json"] {
@@ -91,7 +99,7 @@ pub(super) fn verify_workspace(root: &Path) -> Result<()> {
 }
 
 /// Apply the forward `up` transition to one already-verified workspace root.
-pub(super) fn apply_up(root: &Path) -> Result<()> {
+pub(in crate::startup_migration) fn apply_up(root: &Path) -> Result<()> {
     let hooks_dir = root.join(".brain/hooks");
     fs::create_dir_all(&hooks_dir)?;
     for asset in &SHARED_ASSETS {
@@ -115,23 +123,66 @@ pub(super) fn apply_up(root: &Path) -> Result<()> {
     let legacy_plugin = root.join(".opencode/plugins/brain.js");
     if legacy_plugin.exists() {
         let bytes = fs::read(&legacy_plugin)?;
-        if bytes == OPENCODE_FROZEN || bytes == OPENCODE_CURRENT {
+        if bytes == OPENCODE_M1_BASELINE
+            || bytes == OPENCODE_M2_PREDECESSOR
+            || bytes == OPENCODE_CURRENT
+        {
             fs::remove_file(&legacy_plugin)?;
         }
     }
     Ok(())
 }
 
-/// Apply the reverse `down` transition to one already-verified workspace root.
-pub(super) fn apply_down(root: &Path) -> Result<()> {
+/// Apply the M2 -> M1 downgrade transition to one already-verified workspace
+/// root, restoring the exact frozen M1 managed scripts while preserving the
+/// private hook layout.
+pub(in crate::startup_migration) fn apply_down_to_m1(root: &Path) -> Result<()> {
     let hooks_dir = root.join(".brain/hooks");
     fs::create_dir_all(&hooks_dir)?;
     for asset in &SHARED_ASSETS {
-        atomic_write(&hooks_dir.join(asset.name), asset.frozen, asset.executable)?;
+        atomic_write(
+            &hooks_dir.join(asset.name),
+            asset.m2_predecessor,
+            asset.executable,
+        )?;
+    }
+    atomic_write(
+        &hooks_dir.join("opencode_brain_plugin.js"),
+        OPENCODE_M2_PREDECESSOR,
+        false,
+    )?;
+    update_hook_json(
+        &root.join(".claude/settings.json"),
+        HookCommandStyle::ClaudeProjectDir,
+        HookLayout::Private,
+    )?;
+    update_hook_json(
+        &root.join(".codex/hooks.json"),
+        HookCommandStyle::PortableBrainRoot,
+        HookLayout::Private,
+    )?;
+    Ok(())
+}
+
+/// Apply the reverse `down` transition to one already-verified workspace root
+/// (crossing 0.121.0 back to the pre-M1 legacy layout).
+pub(in crate::startup_migration) fn apply_down(root: &Path) -> Result<()> {
+    let hooks_dir = root.join(".brain/hooks");
+    fs::create_dir_all(&hooks_dir)?;
+    for asset in &SHARED_ASSETS {
+        atomic_write(
+            &hooks_dir.join(asset.name),
+            asset.m1_baseline,
+            asset.executable,
+        )?;
     }
     let legacy_plugins_dir = root.join(".opencode/plugins");
     fs::create_dir_all(&legacy_plugins_dir)?;
-    atomic_write(&legacy_plugins_dir.join("brain.js"), OPENCODE_FROZEN, false)?;
+    atomic_write(
+        &legacy_plugins_dir.join("brain.js"),
+        OPENCODE_M1_BASELINE,
+        false,
+    )?;
     update_hook_json(
         &root.join(".claude/settings.json"),
         HookCommandStyle::ClaudeProjectDir,
@@ -145,7 +196,10 @@ pub(super) fn apply_down(root: &Path) -> Result<()> {
     let new_plugin = hooks_dir.join("opencode_brain_plugin.js");
     if new_plugin.exists() {
         let bytes = fs::read(&new_plugin)?;
-        if bytes == OPENCODE_CURRENT || bytes == OPENCODE_FROZEN {
+        if bytes == OPENCODE_CURRENT
+            || bytes == OPENCODE_M2_PREDECESSOR
+            || bytes == OPENCODE_M1_BASELINE
+        {
             fs::remove_file(&new_plugin)?;
         }
     }
@@ -166,10 +220,15 @@ fn reject_symlink(path: &Path) -> Result<()> {
     }
 }
 
-fn verify_recognized_file(path: &Path, frozen: &[u8], current: &[u8]) -> Result<()> {
+fn verify_recognized_file(
+    path: &Path,
+    m1_baseline: &[u8],
+    m2_predecessor: &[u8],
+    current: &[u8],
+) -> Result<()> {
     reject_symlink(path)?;
     match fs::read(path) {
-        Ok(bytes) if bytes == frozen || bytes == current => Ok(()),
+        Ok(bytes) if bytes == m1_baseline || bytes == m2_predecessor || bytes == current => Ok(()),
         Ok(_) => bail!(
             "refusing to overwrite modified managed file {}; back it up or run `brain tasks doctor -w <workspace>` for repair guidance",
             path.display()

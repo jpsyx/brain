@@ -241,6 +241,14 @@ fn ready_workspace_roots_from(
         }) => {
             return Vec::new();
         }
+        Err(crate::workspace::RegistryError::UnsupportedSchemaVersion { found, .. })
+            if found > crate::workspace::REGISTRY_SCHEMA_VERSION =>
+        {
+            crate::logging::log(format!(
+                "startup migration: refusing lifecycle hook reconciliation for newer registry schema {found}"
+            ));
+            return Vec::new();
+        }
         Err(error) => {
             crate::logging::log(format!(
                 "startup migration: reading the registry for lifecycle hooks failed: {error}; falling back to the legacy root"
