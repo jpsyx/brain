@@ -9,11 +9,25 @@
 
 | ID | Milestone | Source Issues | Depends On | Parallelizable With | Status |
 | --- | --- | --- | --- | --- | --- |
-| M1 | Prompt-free workspace and hook trust | - | None | M2, M3, M4 | Pending |
+| M1 | Prompt-free workspace and hook trust | - | None | M2, M3, M4 | [Verified on the milestone branch and integrated locally](#m1-verification) |
 | M2 | Close every session and reopen Main | - | None | M1, M3 | Pending |
 | M3 | Live ownership on the shared server | - | None | M1, M2 | Pending |
 | M4 | Concurrent TUIs in one workspace | - | M2, M3 | M1 | Pending |
 | M5 | Automatic receiver takeover | - | M1, M4 | None | Pending |
+
+### M1 verification
+
+On December 18, 2026, local integration advanced to the reviewed M1 revision
+`e20b2db9` (Brain 0.121.28). The [design](../specs/2026-12-17-multi-tui-m1-prompt-free-trust-design.md)
+and [implementation plan](2026-12-17-multi-tui-m1-prompt-free-trust.md)
+cover the launch contract and recovery rules.
+
+| Check on the reviewed revision | Result |
+| --- | --- |
+| Release suite and strict Clippy | 5,855 passed, 31 ignored, no failures or lint warnings |
+| [Public entry tests](../../testing.md#m1-prompt-free-trust-acceptance-harness) | All 92 cases passed with real Claude, Codex, OpenCode and pi processes and local model and delivery simulations |
+| [Receiver recovery](../../../tests/fixtures/m1/receiver_recovery.py) | All eight interrupted turns resumed their original conversations. The retry and terminal failure cases used a test launcher to fail selected attempts before frontend startup. |
+| Code review | Approved with no outstanding findings |
 
 ## Dependency Flow
 
