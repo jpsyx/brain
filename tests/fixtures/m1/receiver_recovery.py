@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from isolated import IsolatedContext
+from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
 from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
@@ -34,6 +35,7 @@ from receiver_e2e import (
     find_verified_ready_launch_ids,
 )
 from registry import LoopbackNpmRegistry
+from runner import _resolve_frontend_binary
 from terminal import run_pty
 from workspace import create_disposable_workspace
 
@@ -750,9 +752,9 @@ def run_a03_pre_acceptance_retry(
     frontend: str,
     channel: str,
     configure_home_fn: Callable[..., None],
-    timeout_seconds: float = 145.0,
+    timeout_seconds: float = 155.0,
 ) -> ReceiverCaseResult:
-    """Per-case A03: kill attempt 1 before acceptance; verify retry with original token + new instance."""
+    """Per-case A03: fail Attempt 1 before acceptance via compiled launcher; verify retry on same token + new instance."""
     started = time.monotonic()
     n1 = f"m1pre{frontend}{channel}{uuid.uuid4().hex[:6]}"
     a1 = f"anspre-{frontend}-{channel}-{uuid.uuid4().hex[:5]}"
@@ -769,106 +771,63 @@ def run_a03_pre_acceptance_retry(
             extra_path_dirs=[oc_bin.parent],
             registry_url=npm_reg.base_url,
         ) as ctx:
-            home, _, ws_id, env = _setup_receiver_workspace(
-                ctx,
-                frontend=frontend,
-                model_srv=model_srv,
-                npm_reg=npm_reg,
-                provider_srv=provider_srv,
-                configure_home_fn=configure_home_fn,
-            )
-            state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
-            st: dict[str, Any] = {
-                "stage": "wait_ready",
-                "verified_ids": set(),
-                "max_regs": 0,
-                "job_token": None,
-                "attempt1_inst": None,
-                "killed_pre_accept": False,
-                "brain_pid": None,
-                "baseline_pids": set(),
-                "done_at": None,
-            }
-            stop_killer = threading.Event()
+            with CompiledFixtureLauncher(
+                real_binary=_resolve_frontend_binary(frontend),
+                binary_name=frontend,
+                out_dir=ctx.base / "a03-pre-launcher",
+                fail_receiver_attempts={1},
+            ) as launcher:
+                home, _, ws_id, env = _setup_receiver_workspace(
+                    ctx,
+                    frontend=frontend,
+                    model_srv=model_srv,
+                    npm_reg=npm_reg,
+                    provider_srv=provider_srv,
+                    configure_home_fn=configure_home_fn,
+                    override_cmd=str(launcher.launcher_path),
+                )
+                state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+                st: dict[str, Any] = {
+                    "sent": False,
+                    "verified_ids": set(),
+                    "max_regs": 0,
+                    "done_at": None,
+                }
 
-            def _pre_accept_killer() -> None:
-                kill_until: float | None = None
-                while not stop_killer.is_set():
+                def _stop() -> bool:
+                    st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                    finals, _, regs = _query_deliveries_summary(state_db)
+                    st["max_regs"] = max(st["max_regs"], regs)
                     jobs = _query_jobs(state_db)
-                    if jobs:
-                        job = jobs[0]
-                        st["job_token"] = job["job_token"]
-                        if not st["killed_pre_accept"] and job["accepted_at_unix_ms"] is not None:
-                            return
-                        if job.get("observation_instance") and st["attempt1_inst"] is None:
-                            st["attempt1_inst"] = str(job["observation_instance"])
-                        children = _find_receiver_child_pids(
-                            str(job["job_token"]),
-                            instance_id=st["attempt1_inst"],
-                        )
-                        for _, inst in children:
-                            if inst and st["attempt1_inst"] is None:
-                                st["attempt1_inst"] = inst
-                        # Wait until Attempt 1's instance ID is observed before killing so
-                        # new_attempt_instance_verified always compares two distinct observed IDs.
-                        if st["attempt1_inst"] is None:
-                            time.sleep(0.01)
-                            continue
-                        extra_pids = _new_brain_child_pids(st["brain_pid"], st["baseline_pids"])
-                        for epid in extra_pids:
-                            if all(p != epid for p, _ in children):
-                                children.append((epid, st["attempt1_inst"]))
-                        if children:
-                            for pid, inst in children:
-                                if inst in (None, st["attempt1_inst"]):
-                                    if _kill_receiver_child(pid):
-                                        st["killed_pre_accept"] = True
-                            if st["killed_pre_accept"] and kill_until is None:
-                                kill_until = time.monotonic() + 1.0
-                                st["stage"] = "wait_retry_done"
-                        if kill_until is not None and time.monotonic() >= kill_until:
-                            return
-                    time.sleep(0.005)
+                    port = _read_server_port(home)
 
-            killer_thread = threading.Thread(target=_pre_accept_killer, daemon=True)
+                    if not st["sent"]:
+                        ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+                        if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
+                            mid = (
+                                f"SM{uuid.uuid4().hex}"
+                                if channel == "sms"
+                                else f"em-{uuid.uuid4().hex[:12]}"
+                            )
+                            code = _send_inbound(
+                                port,
+                                channel=channel,
+                                provider_srv=provider_srv,
+                                sender_phone=M1_MEMBER_PHONE,
+                                sender_email=M1_MEMBER_EMAIL,
+                                msg_id=mid,
+                                text=f"Reply concisely to {n1}",
+                            )
+                            if code in (200, 202):
+                                st["sent"] = True
+                        return False
 
-            def _stop() -> bool:
-                st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                finals, _, regs = _query_deliveries_summary(state_db)
-                st["max_regs"] = max(st["max_regs"], regs)
-                jobs = _query_jobs(state_db)
-                port = _read_server_port(home)
-
-                if st["stage"] == "wait_ready":
-                    ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
-                    if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
-                        bpid = _find_brain_pid(home)
-                        st["brain_pid"] = bpid
-                        st["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
-                        mid = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
-                        code = _send_inbound(
-                            port,
-                            channel=channel,
-                            provider_srv=provider_srv,
-                            sender_phone=M1_MEMBER_PHONE,
-                            sender_email=M1_MEMBER_EMAIL,
-                            msg_id=mid,
-                            text=f"Reply concisely to {n1}",
-                        )
-                        if code in (200, 202):
-                            st["stage"] = "kill_before_accept"
-                            killer_thread.start()
-                    return False
-
-                if st["stage"] == "wait_retry_done":
                     if finals >= 1 and jobs and jobs[0]["state"] == "done":
                         if st["done_at"] is None:
                             st["done_at"] = time.monotonic()
                         return (time.monotonic() - st["done_at"]) >= 0.8
                     return False
-                return False
 
-            try:
                 pty_res = run_pty(
                     brain_bin.resolve(),
                     ["--with-receiver", "-w", "m1-fixture", flag],
@@ -879,10 +838,8 @@ def run_a03_pre_acceptance_retry(
                     stop_when=_stop,
                     step_send=None,
                 )
-            finally:
-                stop_killer.set()
-                if killer_thread.is_alive():
-                    killer_thread.join(timeout=2.0)
+                attempts = launcher.receiver_attempts()
+
             elapsed_ms = int((time.monotonic() - started) * 1000)
             jobs = _query_jobs(state_db)
             finals, _, regs = _query_deliveries_summary(state_db)
@@ -892,10 +849,24 @@ def run_a03_pre_acceptance_retry(
             per_ans_ok = per_ans.get(a1) == 1
             job = jobs[0] if jobs else {}
             final_inst = job.get("observation_instance")
+            att1 = attempts[0] if len(attempts) >= 1 else None
+            att2 = attempts[1] if len(attempts) >= 2 else None
+            injected_pre_accept = (
+                len(attempts) == 2
+                and att1 is not None
+                and att2 is not None
+                and att1.action == "fail"
+                and att2.action == "exec"
+                and bool(att1.job_token)
+                and att1.job_token == att2.job_token == job.get("job_token")
+            )
             new_inst = (
-                bool(st["attempt1_inst"])
-                and bool(final_inst)
-                and final_inst != st["attempt1_inst"]
+                att1 is not None
+                and att2 is not None
+                and bool(att1.instance_id)
+                and bool(att2.instance_id)
+                and att1.instance_id != att2.instance_id
+                and final_inst == att2.instance_id
             )
             accepted_before_stop = (
                 job.get("accepted_at_unix_ms") is not None
@@ -906,16 +877,17 @@ def run_a03_pre_acceptance_retry(
             retried_same_job = (
                 len(jobs) == 1
                 and int(job.get("retry_count", 0)) >= 1
-                and job.get("job_token") == st["job_token"]
                 and accepted_before_stop
             )
             trust_seen = has_trust_banner(pty_res.output)
             passed = (
-                st["killed_pre_accept"]
+                st["sent"]
+                and injected_pre_accept
                 and retried_same_job
                 and new_inst
                 and durable_obs
                 and per_ans_ok
+                and provider_srv.metrics().duplicate_deliveries_blocked == 0
                 and st["max_regs"] >= 1
                 and bool(st["verified_ids"])
                 and not trust_seen
@@ -924,7 +896,7 @@ def run_a03_pre_acceptance_retry(
                 "ok"
                 if passed
                 else (
-                    f"stage={st['stage']},killed={st['killed_pre_accept']},"
+                    f"sent={st['sent']},attempts={len(attempts)},injected={injected_pre_accept},"
                     f"retry_cnt={job.get('retry_count')},new_inst={new_inst},"
                     f"finals={finals},per_ans={per_ans},trust={trust_seen}"
                 )
@@ -1166,9 +1138,9 @@ def run_a03_forced_terminal_failure(
     frontend: str,
     channel: str,
     configure_home_fn: Callable[..., None],
-    timeout_seconds: float = 520.0,
+    timeout_seconds: float = 340.0,
 ) -> ReceiverCaseResult:
-    """Per-case A03: force terminal exhaustion of a real receiver job; verify exact 1 unavailable-notice, 0 finals."""
+    """Per-case A03: fail all 3 receiver attempts pre-acceptance via compiled launcher; verify exact 1 unavailable-notice."""
     started = time.monotonic()
     n1 = f"m1fail{frontend}{channel}{uuid.uuid4().hex[:6]}"
     oc_bin = resolve_opencode_binary()
@@ -1183,82 +1155,63 @@ def run_a03_forced_terminal_failure(
             extra_path_dirs=[oc_bin.parent],
             registry_url=npm_reg.base_url,
         ) as ctx:
-            home, _, ws_id, env = _setup_receiver_workspace(
-                ctx,
-                frontend=frontend,
-                model_srv=model_srv,
-                npm_reg=npm_reg,
-                provider_srv=provider_srv,
-                configure_home_fn=configure_home_fn,
-            )
-            state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
-            st: dict[str, Any] = {
-                "sent": False,
-                "verified_ids": set(),
-                "killed_instances": set(),
-                "kill_count": 0,
-                "brain_pid": None,
-                "baseline_pids": set(),
-                "done_at": None,
-            }
-            stop_killer = threading.Event()
+            with CompiledFixtureLauncher(
+                real_binary=_resolve_frontend_binary(frontend),
+                binary_name=frontend,
+                out_dir=ctx.base / "a03-fail-launcher",
+                fail_receiver_attempts={1, 2, 3},
+            ) as launcher:
+                home, _, ws_id, env = _setup_receiver_workspace(
+                    ctx,
+                    frontend=frontend,
+                    model_srv=model_srv,
+                    npm_reg=npm_reg,
+                    provider_srv=provider_srv,
+                    configure_home_fn=configure_home_fn,
+                    override_cmd=str(launcher.launcher_path),
+                )
+                state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+                st: dict[str, Any] = {
+                    "sent": False,
+                    "verified_ids": set(),
+                    "done_at": None,
+                }
 
-            def _exhaust_killer() -> None:
-                while not stop_killer.is_set():
-                    jobs = _query_jobs(state_db)
-                    if jobs:
-                        job = jobs[0]
-                        if job["state"] in ("done", "failed"):
-                            return
-                        children = _find_receiver_child_pids(
-                            str(job["job_token"]),
-                            instance_id=str(job["observation_instance"])
-                            if job.get("observation_instance")
-                            else None,
+                def _stop() -> bool:
+                    st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                    port = _read_server_port(home)
+                    ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+                    if (
+                        not st["sent"]
+                        and port is not None
+                        and _count_sessions(state_db, frontend) > 0
+                        and ready_ok
+                    ):
+                        mid = (
+                            f"SM{uuid.uuid4().hex}"
+                            if channel == "sms"
+                            else f"em-{uuid.uuid4().hex[:12]}"
                         )
-                        for epid in _new_brain_child_pids(st["brain_pid"], st["baseline_pids"]):
-                            if all(p != epid for p, _ in children):
-                                children.append((epid, job.get("observation_instance")))
-                        for pid, inst in children:
-                            if _kill_receiver_child(pid):
-                                st["kill_count"] += 1
-                                if inst:
-                                    st["killed_instances"].add(inst)
-                    time.sleep(0.03)
+                        code = _send_inbound(
+                            port,
+                            channel=channel,
+                            provider_srv=provider_srv,
+                            sender_phone=M1_MEMBER_PHONE,
+                            sender_email=M1_MEMBER_EMAIL,
+                            msg_id=mid,
+                            text=f"Forced terminal exhaustion probe {n1}",
+                        )
+                        if code in (200, 202):
+                            st["sent"] = True
+                        return False
 
-            killer_thread = threading.Thread(target=_exhaust_killer, daemon=True)
-
-            def _stop() -> bool:
-                st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                port = _read_server_port(home)
-                ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
-                if not st["sent"] and port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
-                    bpid = _find_brain_pid(home)
-                    st["brain_pid"] = bpid
-                    st["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
-                    mid = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
-                    code = _send_inbound(
-                        port,
-                        channel=channel,
-                        provider_srv=provider_srv,
-                        sender_phone=M1_MEMBER_PHONE,
-                        sender_email=M1_MEMBER_EMAIL,
-                        msg_id=mid,
-                        text=f"Forced terminal exhaustion probe {n1}",
-                    )
-                    if code in (200, 202):
-                        st["sent"] = True
-                        killer_thread.start()
+                    _, notices, _ = _query_deliveries_summary(state_db)
+                    if notices >= 1:
+                        if st["done_at"] is None:
+                            st["done_at"] = time.monotonic()
+                        return (time.monotonic() - st["done_at"]) >= 1.5
                     return False
 
-                _, notices, _ = _query_deliveries_summary(state_db)
-                if notices >= 1:
-                    if st["done_at"] is None:
-                        st["done_at"] = time.monotonic()
-                    return (time.monotonic() - st["done_at"]) >= 1.5
-                return False
-
-            try:
                 pty_res = run_pty(
                     brain_bin.resolve(),
                     ["--with-receiver", "-w", "m1-fixture", flag],
@@ -1269,15 +1222,13 @@ def run_a03_forced_terminal_failure(
                     stop_when=_stop,
                     step_send=None,
                 )
-            finally:
-                stop_killer.set()
-                if killer_thread.is_alive():
-                    killer_thread.join(timeout=2.0)
+                attempts = launcher.receiver_attempts()
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
+            jobs = _query_jobs(state_db)
+            job = jobs[0] if jobs else {}
             finals, notices, regs = _query_deliveries_summary(state_db)
             ch_deliveries = [d for d in provider_srv.deliveries() if d.get("channel") == channel]
-            # Brain may also send an initial start notice; count distinct failure/unavailable notices.
             prov_failure_notices = sum(
                 1
                 for d in ch_deliveries
@@ -1293,11 +1244,20 @@ def run_a03_forced_terminal_failure(
                     )
                 )
             )
+            distinct_failed_instances = {
+                a.instance_id for a in attempts if a.action == "fail" and a.instance_id
+            }
+            all_same_token = (
+                len(attempts) == 3
+                and all(a.action == "fail" and a.job_token == job.get("job_token") for a in attempts)
+                and len(distinct_failed_instances) == 3
+            )
             sessions = _count_sessions(state_db, frontend)
             trust_seen = has_trust_banner(pty_res.output)
             ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
             passed = (
                 st["sent"]
+                and all_same_token
                 and sessions >= 1
                 and ready_ok
                 and finals == 0
@@ -1310,9 +1270,9 @@ def run_a03_forced_terminal_failure(
                 "ok"
                 if passed
                 else (
-                    f"sent={st['sent']},sessions={sessions},kills={st['kill_count']},"
-                    f"finals={finals},notices={notices},prov_fail={prov_failure_notices},"
-                    f"prov_total={len(ch_deliveries)},trust={trust_seen}"
+                    f"sent={st['sent']},attempts={len(attempts)},distinct_inst={len(distinct_failed_instances)},"
+                    f"sessions={sessions},finals={finals},notices={notices},"
+                    f"prov_fail={prov_failure_notices},prov_total={len(ch_deliveries)},trust={trust_seen}"
                 )
             )
             return ReceiverCaseResult(
@@ -1334,7 +1294,7 @@ def run_a03_forced_terminal_failure(
                 duplicate_deliveries_blocked=0,
                 same_conversation_verified=None,
                 same_native_session_verified=None,
-                new_attempt_instance_verified=None,
+                new_attempt_instance_verified=len(distinct_failed_instances) == 3,
                 unrelated_job_verified=None,
                 trust_prompt_seen=trust_seen,
                 elapsed_ms=elapsed_ms,

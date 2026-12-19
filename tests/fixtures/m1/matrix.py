@@ -87,7 +87,12 @@ def _execute_case(
             "simulated_components": [
                 "local-loopback-model",
                 "loopback-npm-registry",
-            ],
+            ]
+            + (
+                ["disposable-compiled-skill-handshake-launcher"]
+                if row_id == "A02"
+                else []
+            ),
             "elapsed_ms": elapsed_ms,
             "counts": {
                 "brain_sessions_recorded": res.sessions_recorded,
@@ -172,7 +177,12 @@ def _execute_case(
             "simulated_components": [
                 "local-loopback-model",
                 "loopback-npm-registry",
-            ],
+            ]
+            + (
+                ["disposable-compiled-skill-handshake-launcher"]
+                if row_id == "A02"
+                else []
+            ),
             "elapsed_ms": elapsed_ms,
             "counts": {
                 "brain_sessions_recorded": turn.brain_launch.sessions_count,
@@ -233,7 +243,12 @@ def _execute_case(
                 "local-loopback-model",
                 "fixture-path-curl-shim",
                 "local-loopback-provider",
-            ],
+            ]
+            + (
+                ["disposable-compiled-pre-accept-launcher"]
+                if scenario in ("pre-accept-retry", "forced-failure")
+                else []
+            ),
             "elapsed_ms": elapsed_ms,
             "counts": {
                 "brain_sessions_recorded": res.brain_sessions_recorded,

@@ -925,6 +925,86 @@ class EvidenceValidationTests(unittest.TestCase):
                         trust_doc = json.loads((home / ".pi" / "agent" / "trust.json").read_text(encoding="utf-8"))
                         self.assertTrue(trust_doc.get(str(ws.resolve())))
 
+    def test_compiled_fixture_launcher_forwards_probes_fails_chosen_receiver_and_handshakes_skill(
+        self,
+    ) -> None:
+        import pathlib
+        import subprocess
+        import tempfile
+        from launcher import CompiledFixtureLauncher
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / "bin"
+            with CompiledFixtureLauncher(
+                real_binary=pathlib.Path("/bin/echo"),
+                binary_name="echo-fe",
+                out_dir=out_dir,
+                fail_receiver_attempts={1},
+            ) as fl:
+                # 1. Ordinary probe (no Brain token) forwards argv transparently.
+                p_probe = subprocess.run(
+                    [str(fl.launcher_path), "--version", "ok"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=5.0,
+                )
+                self.assertEqual(p_probe.returncode, 0)
+                self.assertEqual(p_probe.stdout.strip(), "--version ok")
+
+                # 2. Receiver Attempt 1 fails pre-exec; Attempt 2 execs real binary.
+                env1 = dict(os.environ)
+                env1["BRAIN_RECEIVER_JOB_TOKEN"] = "tok-abc"
+                env1["BRAIN_INSTANCE_ID"] = "inst-1"
+                p_r1 = subprocess.run(
+                    [str(fl.launcher_path), "never-printed"],
+                    capture_output=True,
+                    text=True,
+                    env=env1,
+                    check=False,
+                    timeout=5.0,
+                )
+                self.assertEqual(p_r1.returncode, 1)
+                self.assertEqual(p_r1.stdout, "")
+
+                env2 = dict(os.environ)
+                env2["BRAIN_RECEIVER_JOB_TOKEN"] = "tok-abc"
+                env2["BRAIN_INSTANCE_ID"] = "inst-2"
+                p_r2 = subprocess.run(
+                    [str(fl.launcher_path), "attempt-2-ok"],
+                    capture_output=True,
+                    text=True,
+                    env=env2,
+                    check=False,
+                    timeout=5.0,
+                )
+                self.assertEqual(p_r2.returncode, 0)
+                self.assertEqual(p_r2.stdout.strip(), "attempt-2-ok")
+
+                attempts = fl.receiver_attempts()
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual((attempts[0].attempt_no, attempts[0].instance_id, attempts[0].action), (1, "inst-1", "fail"))
+                self.assertEqual((attempts[1].attempt_no, attempts[1].instance_id, attempts[1].action), (2, "inst-2", "exec"))
+
+                # 3. Skill handshake passes (url, token) in memory and execs real binary.
+                env_s = dict(os.environ)
+                env_s["BRAIN_SESSION_TOKEN"] = "skill-tok-xyz"
+                env_s["BRAIN_SESSION_DONE_URL"] = "http://127.0.0.1:8787/session/done"
+                p_s = subprocess.run(
+                    [str(fl.launcher_path), "skill-ran"],
+                    capture_output=True,
+                    text=True,
+                    env=env_s,
+                    check=False,
+                    timeout=5.0,
+                )
+                self.assertEqual(p_s.returncode, 0)
+                self.assertEqual(p_s.stdout.strip(), "skill-ran")
+                self.assertEqual(
+                    fl.skill_callback(),
+                    ("http://127.0.0.1:8787/session/done", "skill-tok-xyz"),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

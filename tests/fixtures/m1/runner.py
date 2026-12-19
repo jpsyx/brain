@@ -16,9 +16,10 @@ import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from isolated import IsolatedContext, resolve_tool_on_path
+from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import (
     has_trust_banner,
@@ -360,6 +361,7 @@ def launch_via_public_brain(
     model_srv: LoopbackModelServer | None = None,
     drive_skill_turn: bool = False,
     probe_invalid_skill_signal: bool = False,
+    skill_callback_fn: Callable[[], tuple[str, str] | None] | None = None,
     ws_ingress_id: str | None = None,
     sentinel_file: pathlib.Path | None = None,
     expect_refusal: bool = False,
@@ -453,11 +455,17 @@ def launch_via_public_brain(
             state["verified_ids"].update(new_ids)
         if expect_refusal:
             return _has_logged_brain_refusal(_read_brain_logs(home))
-        if probe_invalid_skill_signal and not state["invalid_signal_checked"] and ws_ingress_id:
+        if probe_invalid_skill_signal and not state["invalid_signal_checked"] and (
+            skill_callback_fn is not None or ws_ingress_id
+        ):
             now_ps = time.monotonic()
             if state["step"] >= 3 and (now_ps - state["last_ps_at"]) >= 0.01 and _count_brain_sessions(state_db, frontend) > 0:
                 state["last_ps_at"] = now_ps
-                discovered = _discover_live_skill_callback(ws_ingress_id)
+                discovered = (
+                    skill_callback_fn()
+                    if skill_callback_fn is not None
+                    else _discover_live_skill_callback(str(ws_ingress_id))
+                )
                 if discovered is not None:
                     done_url, done_token = discovered
                     state["skill_done_url"] = done_url
@@ -620,60 +628,75 @@ def run_positive_public_brain_row(
             extra_path_dirs=[oc_bin.parent],
             registry_url=npm_reg.base_url,
         ) as ctx:
-            home, ws, ws_id = create_disposable_workspace(
-                ctx.base / "brain-ws",
-                extra_env={
-                    "skill_sessions": [
-                        {
-                            "title": "M1 Accept",
-                            "prompt": f"Reply concisely to {nonce}",
-                            "command_label": "Run M1 Accept",
-                        }
-                    ]
-                },
-            )
-            sentinel_file = ctx.base / "sentinel_triggered.txt"
+            extra_env: dict[str, Any] = {
+                "skill_sessions": [
+                    {
+                        "title": "M1 Accept",
+                        "prompt": f"Reply concisely to {nonce}",
+                        "command_label": "Run M1 Accept",
+                    }
+                ]
+            }
+            skill_launcher: CompiledFixtureLauncher | None = None
+            if probe_invalid_skill_signal:
+                skill_launcher = CompiledFixtureLauncher(
+                    real_binary=_resolve_frontend_binary(frontend),
+                    binary_name=frontend,
+                    out_dir=ctx.base / "a02-launcher",
+                )
+                skill_launcher.__enter__()
+                extra_env[f"{frontend}_cmd"] = str(skill_launcher.launcher_path)
+            try:
+                home, ws, ws_id = create_disposable_workspace(
+                    ctx.base / "brain-ws",
+                    extra_env=extra_env,
+                )
+                sentinel_file = ctx.base / "sentinel_triggered.txt"
 
-            env = dict(ctx.env)
-            env.update(
-                {
-                    "HOME": str(home),
-                    "XDG_CONFIG_HOME": str(home / ".config"),
-                    "XDG_CACHE_HOME": str(home / ".cache"),
-                    "XDG_DATA_HOME": str(home / ".local" / "share"),
-                    "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                }
-            )
-            _configure_isolated_frontend_home(
-                frontend=frontend,
-                home=home,
-                model_srv=model_srv,
-                npm_reg=npm_reg,
-                env=env,
-            )
-            if plant_sentinels:
-                _plant_foreign_workspace_sentinels(ws, sentinel_file, frontend, home=home)
+                env = dict(ctx.env)
+                env.update(
+                    {
+                        "HOME": str(home),
+                        "XDG_CONFIG_HOME": str(home / ".config"),
+                        "XDG_CACHE_HOME": str(home / ".cache"),
+                        "XDG_DATA_HOME": str(home / ".local" / "share"),
+                        "XDG_STATE_HOME": str(home / ".local" / "state"),
+                        "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    }
+                )
+                _configure_isolated_frontend_home(
+                    frontend=frontend,
+                    home=home,
+                    model_srv=model_srv,
+                    npm_reg=npm_reg,
+                    env=env,
+                )
+                if plant_sentinels:
+                    _plant_foreign_workspace_sentinels(ws, sentinel_file, frontend, home=home)
 
-            ws_manifest = json.loads((ws / ".config" / "workspace.json").read_text(encoding="utf-8"))
-            ws_ingress_id = str(ws_manifest.get("receiver_ingress_id", ""))
+                ws_manifest = json.loads((ws / ".config" / "workspace.json").read_text(encoding="utf-8"))
+                ws_ingress_id = str(ws_manifest.get("receiver_ingress_id", ""))
 
-            # Execute the model turn 100% INSIDE public `brain` for ALL 4 frontends!
-            brain_launch = launch_via_public_brain(
-                brain_bin=brain_bin,
-                home=home,
-                ws_id=ws_id,
-                workspace_selector=workspace_selector,
-                frontend=frontend,
-                env=env,
-                model_srv=model_srv,
-                drive_skill_turn=True,
-                probe_invalid_skill_signal=probe_invalid_skill_signal,
-                ws_ingress_id=ws_ingress_id if probe_invalid_skill_signal else None,
-                sentinel_file=sentinel_file if plant_sentinels else None,
-                expect_refusal=False,
-                graceful_quit=verify_restart_resume,
-            )
+                # Execute the model turn 100% INSIDE public `brain` for ALL 4 frontends!
+                brain_launch = launch_via_public_brain(
+                    brain_bin=brain_bin,
+                    home=home,
+                    ws_id=ws_id,
+                    workspace_selector=workspace_selector,
+                    frontend=frontend,
+                    env=env,
+                    model_srv=model_srv,
+                    drive_skill_turn=True,
+                    probe_invalid_skill_signal=probe_invalid_skill_signal,
+                    skill_callback_fn=skill_launcher.skill_callback if skill_launcher else None,
+                    ws_ingress_id=ws_ingress_id if probe_invalid_skill_signal else None,
+                    sentinel_file=sentinel_file if plant_sentinels else None,
+                    expect_refusal=False,
+                    graceful_quit=verify_restart_resume,
+                )
+            finally:
+                if skill_launcher is not None:
+                    skill_launcher.__exit__(None, None, None)
             if not brain_launch.session_recorded:
                 return FrontendTurnResult(
                     brain_launch=brain_launch,
