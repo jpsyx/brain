@@ -185,7 +185,7 @@ impl Db {
              SET locked_pid = ?6, brain_instance_id = ?7, last_active_at = ?8
              WHERE workspace_id = ?1 AND actor_id = ?2 AND channel = ?3
                AND agent_kind = ?4 AND agent_session_id = ?5
-               AND locked_pid IS NULL",
+               AND locked_pid IS NULL AND source != 'provisional'",
             rusqlite::params![
                 self.workspace_id.as_str(),
                 scope.actor().user_id().as_str(),

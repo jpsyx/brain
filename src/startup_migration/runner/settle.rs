@@ -219,7 +219,7 @@ fn plan_ordinary_breaking_transition(
 
 fn active_registry_is_versioned(home: &Path) -> bool {
     let store = active_registry_store(home);
-    let Ok(bytes) = std::fs::read(store.path()) else {
+    let Ok(bytes) = super::super::session_grant::read_confined_regular_bytes(store.path(), 4 * 1024 * 1024) else {
         return false;
     };
     let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -231,7 +231,7 @@ fn active_registry_is_versioned(home: &Path) -> bool {
 
 fn active_registry_schema_below_current(home: &Path) -> bool {
     let store = active_registry_store(home);
-    let Ok(bytes) = std::fs::read(store.path()) else {
+    let Ok(bytes) = super::super::session_grant::read_confined_regular_bytes(store.path(), 4 * 1024 * 1024) else {
         return false;
     };
     let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {

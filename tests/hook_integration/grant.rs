@@ -904,8 +904,10 @@ fn expected_native_id_chains_across_new_rotations_and_rejects_mismatch_and_fork(
         .unwrap();
     assert_eq!(mapped_after_fork, "native-S3");
 
-    // 5. Mismatched expected_native_id with no matching receipt must fail closed.
+    // 5. Mismatched expected_native_id with no matching receipt must fail closed
+    //    EVEN WHEN the incoming payload `session_id` equals the DB's current locked row (`native-S3`, H1).
     let _ = fs::remove_file(lifecycle_dir.join("binding-receipt.json"));
+    let _ = fs::remove_file(lifecycle_dir.join("ready"));
     let bad_grant = serde_json::json!({
         "schema_version": 1,
         "launch_nonce": "nonce-chain-1",
@@ -925,6 +927,19 @@ fn expected_native_id_chains_across_new_rotations_and_rejects_mismatch_and_fork(
     run_hook(
         &start_hook_path(),
         &envs,
+        r#"{"session_id":"native-S3","source":"startup"}"#,
+    );
+    assert!(
+        !lifecycle_dir.join("ready").exists(),
+        "H1: mismatched expected_native_id must fail closed even when payload session_id matches current DB row"
+    );
+    assert!(
+        !lifecycle_dir.join("binding-receipt.json").exists(),
+        "H1: mismatched expected_native_id must not write binding-receipt.json"
+    );
+    run_hook(
+        &start_hook_path(),
+        &envs,
         r#"{"session_id":"native-S4","source":"clear"}"#,
     );
     let mapped_after_mismatch: String = conn
@@ -937,6 +952,166 @@ fn expected_native_id_chains_across_new_rotations_and_rejects_mismatch_and_fork(
     assert_eq!(
         mapped_after_mismatch, "native-S3",
         "mismatched expected_native_id must fail closed"
+    );
+
+    // 6. H1: Stop hook also enforces expected_native_id (chained through binding-receipt.json).
+    let resp_dir = temp.path().join("responses-h1");
+    fs::create_dir_all(&resp_dir).unwrap();
+    let mut stop_envs = envs.to_vec();
+    stop_envs.push(("BRAIN_RESPONSE_DIR", resp_dir.to_str().unwrap()));
+    stop_envs.push(("BRAIN_RESPONSE_ID", "resp-chain-1"));
+    run_hook(
+        &stop_hook_path(),
+        &stop_envs,
+        r#"{"session_id":"native-S3","last_assistant_message":"should not publish"}"#,
+    );
+    assert!(
+        !resp_dir.join("resp-chain-1.json").exists(),
+        "H1: stop hook must reject mismatched expected_native_id without writing artifact"
+    );
+}
+
+#[test]
+fn c1_concurrent_post_tool_use_and_stop_never_ab_ba_deadlock() {
+    let temp = TempDir::new().expect("tempdir");
+    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let db_path = root.join("state.db");
+    let resp_dir = root.join("responses");
+    let obs_dir = root.join("obs");
+    fs::create_dir_all(&resp_dir).unwrap();
+    fs::create_dir_all(&obs_dir).unwrap();
+    fs::set_permissions(&obs_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let obs_path = obs_dir.join("receiver.json");
+    let (lifecycle_dir, owner_lock_id, _owner_lock) =
+        create_bundle_with_owner_lock(&root.join("bundle"));
+
+    let pid = 9191_u32;
+    let pid_str = pid.to_string();
+    let rx_instance = "22222222-2222-4222-8222-222222222222";
+    let token = "55555555-5555-4555-8555-555555555555";
+    drop(brain::state::Db::open_path(&db_path).expect("open db"));
+    let conn = Connection::open(&db_path).expect("open conn");
+    conn.execute(
+        "INSERT INTO brain_sessions
+           (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+            workspace_id, actor_id, channel, created_at, last_active_at)
+         VALUES ('claude', 'sess-c1', ?1, ?2, 'test', ?3, ?4, 'sms', 1, 1)",
+        rusqlite::params![rx_instance, pid, WORKSPACE_ID, ACTOR_ID],
+    )
+    .unwrap();
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": "nonce-c1",
+        "generation": 1,
+        "role": "receiver",
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": ACTOR_ID,
+        "channel": "sms",
+        "frontend": "claude",
+        "owner_lock_id": owner_lock_id,
+        "instance_id": rx_instance,
+        "pid": pid,
+        "expected_native_id": "sess-c1",
+        "response_id": "resp-c1"
+    });
+    write_grant(&lifecycle_dir, &grant);
+
+    let base_envs = [
+        ("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
+        ("BRAIN_WORKSPACE", "personal"),
+        ("BRAIN_ROOT", root.to_str().unwrap()),
+        ("BRAIN_ACTOR_ID", ACTOR_ID),
+        ("BRAIN_CHANNEL", "sms"),
+        ("BRAIN_AGENT_KIND", "claude"),
+        ("BRAIN_INSTANCE_ID", rx_instance),
+        ("BRAIN_PID", &pid_str),
+        ("BRAIN_STATE_DB", db_path.to_str().unwrap()),
+        ("BRAIN_RESPONSE_DIR", resp_dir.to_str().unwrap()),
+        ("BRAIN_RESPONSE_ID", "resp-c1"),
+        ("BRAIN_RECEIVER_JOB_TOKEN", token),
+        ("BRAIN_RECEIVER_OBSERVATION_PATH", obs_path.to_str().unwrap()),
+        ("BRAIN_LIFECYCLE_DIR", lifecycle_dir.to_str().unwrap()),
+        ("BRAIN_LAUNCH_NONCE", "nonce-c1"),
+    ];
+
+    // Accept the turn first.
+    let accept_payload = format!(
+        r#"{{"hook_event_name":"UserPromptSubmit","session_id":"sess-c1","prompt":"hi\n<!-- brain:receiver-job-token={token} -->","prompt_id":"turn-c1"}}"#
+    );
+    let mut accept_cmd = Command::new("python3");
+    accept_cmd
+        .arg(observation_bridge_path())
+        .arg("--require-write")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &base_envs {
+        accept_cmd.env(k, v);
+    }
+    let mut accept_child = accept_cmd.spawn().unwrap();
+    accept_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(accept_payload.as_bytes())
+        .unwrap();
+    assert!(accept_child.wait().unwrap().success());
+
+    // Spawn overlapping PostToolUse and Stop simultaneously; under the global
+    // lock order (state.db BEGIN IMMEDIATE -> obs.lock flock), BOTH finish
+    // quickly (< 2s) with zero AB-BA deadlock and Stop publishes the response.
+    let started = std::time::Instant::now();
+    let mut tool_cmd = Command::new("python3");
+    tool_cmd
+        .arg(observation_bridge_path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut stop_cmd = Command::new("python3");
+    stop_cmd
+        .arg(stop_hook_path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &base_envs {
+        tool_cmd.env(k, v);
+        stop_cmd.env(k, v);
+    }
+    let mut tool_child = tool_cmd.spawn().unwrap();
+    let mut stop_child = stop_cmd.spawn().unwrap();
+    tool_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"hook_event_name":"PostToolUse","session_id":"sess-c1","prompt_id":"turn-c1","tool_use_id":"tool-c1"}"#,
+        )
+        .unwrap();
+    stop_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"sess-c1","last_assistant_message":"c1 reply"}"#)
+        .unwrap();
+    assert!(tool_child.wait().unwrap().success());
+    assert!(stop_child.wait().unwrap().success());
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "C1: concurrent PostToolUse + Stop deadlocked (took {:?})",
+        started.elapsed()
+    );
+    assert!(
+        resp_dir.join("resp-c1.json").is_file(),
+        "C1: Stop hook must publish reply without AB-BA deadlock"
     );
 }
 

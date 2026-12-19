@@ -1201,24 +1201,31 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
 
    **M2 Revocable Launch Grants & Control Protocol v3 (`0.122.0`):** Every
    managed launch writes a private `0600` `grant.json` inside the launch
-   bundle's `BRAIN_LIFECYCLE_DIR` and injects `BRAIN_LAUNCH_NONCE` (stripped
-   from ambient env alongside `BRAIN_LIFECYCLE_DIR`). All five bridges
+   bundle's `BRAIN_LIFECYCLE_DIR` in `Preparation::spawn` (inside the pre-spawn
+   immediate DB boundary, or a private `0600` `grant.lock` flock for untracked
+   skill launches) and injects `BRAIN_LAUNCH_NONCE` (stripped from ambient env
+   alongside `BRAIN_LIFECYCLE_DIR`). The three Python bridges
    (`agent_session_start_hook.py`, `agent_session_stop_hook.py`,
-   `receiver_observation_bridge.py`, `opencode_brain_plugin.js`, and
-   `pi_brain_extension.ts`) fail closed unless the grant file is a regular,
-   non-symlink, single-link, owner-UID `0600` file whose nonce, generation,
-   `role <-> channel` pairing (`manual`/`skill` on `interactive`, `receiver` on
-   non-interactive), workspace/actor/channel/frontend scope, `BRAIN_INSTANCE_ID`,
-   `BRAIN_PID`, `BRAIN_RESPONSE_ID`, `expected_native_id`, and live `owner.lock`
-   kernel lock contention all match. Start, stop, observation, and readiness
-   publication (`ready` and `0600` `binding-receipt.json`) serialize inside the
-   SQLite `BEGIN IMMEDIATE` transaction boundary against `revoke_grant_serialized`,
-   so an orphaned or retiring child can never publish after retirement. The
-   shared HTTP server control socket advances to `CONTROL_PROTOCOL_VERSION = 3`
-   with a typed versioned wire envelope (`ControlWireRequest`) that keeps
-   read-only `Snapshot` (including `background_leases` so active `brain habits`
-   servers are never auto-stopped) cross-version while rejecting incompatible
-   mutating or registration traffic.
+   `receiver_observation_bridge.py`) fail closed unless the grant file is a
+   regular, non-symlink, single-link, owner-UID `0600` file whose nonce,
+   generation, `role <-> channel` pairing (`manual`/`skill` on `interactive`,
+   `receiver` on non-interactive), workspace/actor/channel/frontend scope,
+   `BRAIN_INSTANCE_ID`, `BRAIN_PID`, `BRAIN_RESPONSE_ID`, `expected_native_id`
+   (chained through `0600` `binding-receipt.json`), and live `owner.lock`
+   kernel lock contention all match inside SQLite `BEGIN IMMEDIATE` (using the
+   global lock order `state.db BEGIN IMMEDIATE` -> `<observation_path>.lock`
+   `flock` to prevent AB-BA deadlocks); delegated JS/TS bridges
+   (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter with
+   `grantIsCurrent` before dispatching to the Python bridges. Start, stop,
+   observation, and readiness publication (`ready` and `0600`
+   `binding-receipt.json`) serialize inside SQLite `BEGIN IMMEDIATE` (or
+   `grant.lock` for untracked skills) against `revoke_grant_serialized`, so an
+   orphaned or retiring child can never publish after retirement. The shared
+   HTTP server control socket advances to `CONTROL_PROTOCOL_VERSION = 3` with a
+   typed versioned wire envelope (`ControlWireRequest`) that keeps read-only
+   `Snapshot` (including `background_leases` so active `brain habits` servers
+   are never auto-stopped) cross-version while rejecting incompatible mutating
+   or registration traffic.
 
    The normalized observation is an owner-only JSON snapshot and owner-only
    lock below the workspace UUID's receiver-observation cache. The lock retains

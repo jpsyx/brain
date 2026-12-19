@@ -249,7 +249,7 @@ def _grant_is_current(agent_kind: str, instance_id: str, session_id: str | None 
     if isinstance(expected_native, str) and expected_native and session_id:
         receipt_session = _read_binding_receipt(lifecycle_dir, nonce)
         active_expected = receipt_session or expected_native
-        if session_id != active_expected and session_id != expected_native:
+        if session_id != active_expected:
             return False
     return True
 
@@ -804,10 +804,42 @@ def main() -> bool:
         _hook_log("observation", "bad-event")
         return False
 
+    # Global lock hierarchy (C1): ALWAYS acquire state.db BEGIN IMMEDIATE
+    # BEFORE <observation_path>.lock flock (matching agent_session_stop_hook.py)
+    # so concurrent PostToolUse and Stop hooks can never AB-BA deadlock.
+    db_conn = None
+    db_path = os.environ.get("BRAIN_STATE_DB")
+    parent_holds_lock = (
+        phase == "completed" and "--parent-holds-db-lock" in sys.argv[1:]
+    )
+    if not parent_holds_lock:
+        if not db_path:
+            _hook_log("observation", "missing-state-db")
+            return False
+        import sqlite3
+        try:
+            db_conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
+            db_conn.execute("PRAGMA busy_timeout = 5000;")
+            db_conn.execute("BEGIN IMMEDIATE")
+        except Exception as error:
+            _hook_log("observation", f"db-lock-{type(error).__name__}")
+            if db_conn is not None:
+                try:
+                    db_conn.close()
+                except Exception:
+                    pass
+            return False
+
     target = pathlib.Path(observation_path)
     directory = open_confined_parent(target)
     if directory is None:
         _hook_log("observation", "no-parent-dir")
+        if db_conn is not None:
+            try:
+                db_conn.rollback()
+                db_conn.close()
+            except Exception:
+                pass
         return False
     descriptor = owner_only_lock(
         directory,
@@ -817,31 +849,15 @@ def main() -> bool:
     if descriptor is None:
         _hook_log("observation", "no-lock")
         os.close(directory)
+        if db_conn is not None:
+            try:
+                db_conn.rollback()
+                db_conn.close()
+            except Exception:
+                pass
         return False
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        db_conn = None
-        db_path = os.environ.get("BRAIN_STATE_DB")
-        parent_holds_lock = (
-            phase == "completed" and "--parent-holds-db-lock" in sys.argv[1:]
-        )
-        if not parent_holds_lock:
-            if not db_path:
-                _hook_log("observation", "missing-state-db")
-                return False
-            import sqlite3
-            try:
-                db_conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
-                db_conn.execute("PRAGMA busy_timeout = 5000;")
-                db_conn.execute("BEGIN IMMEDIATE")
-            except Exception as error:
-                _hook_log("observation", f"db-lock-{type(error).__name__}")
-                if db_conn is not None:
-                    try:
-                        db_conn.close()
-                    except Exception:
-                        pass
-                return False
         try:
             if not _grant_is_current(agent_kind, instance_id, session_id):
                 _hook_log("observation", "grant-revoked")

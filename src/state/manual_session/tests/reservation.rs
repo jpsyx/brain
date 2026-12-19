@@ -224,4 +224,29 @@ fn task8_claim_and_checked_mutators_enforce_strict_free_row_and_exact_pid_owners
             .iter()
             .all(|r| r.role != ManualSessionRole::Main)
     );
+
+    // H2: detach_attached_manual_session removes ONLY the newly attached manual
+    // mapping and releases locked_pid=NULL while preserving the pre-existing
+    // brain_sessions row (whether its source was 'fresh' or 'startup').
+    let pre_existing = record("main-h2", "preexisting-recency", "Brain", 0, ManualSessionRole::Main);
+    db1.register_fresh_manual_session(&pre_existing, 500, &scope)
+        .unwrap();
+    db2.detach_attached_manual_session(&pre_existing, 500, &scope)
+        .unwrap();
+    assert!(
+        db2.manual_sessions(&scope)
+            .unwrap()
+            .iter()
+            .all(|r| r.id != pre_existing.id),
+        "detach must remove the newly attached manual_sessions row"
+    );
+    assert!(
+        db2.sessions_by_recency(&scope)
+            .contains(&"preexisting-recency".to_owned()),
+        "H2: detach must preserve the pre-existing resumable brain_sessions row"
+    );
+    assert_eq!(
+        db2.locked_session_for_instance(pre_existing.id.as_str(), &scope),
+        None
+    );
 }

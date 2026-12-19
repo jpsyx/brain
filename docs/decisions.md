@@ -7624,17 +7624,15 @@ killing a live or `/habits`-active server.
 When a user closes a tab or cancels a launch while a spawned agent process is
 still starting, late `session_start` or `session_stop` hooks could otherwise
 re-lock `brain_sessions`, rotate manual mappings, or write a `ready` marker
-after Brain has already revoked ownership. `Preparation::begin` writes a `0600` `grant.json` inside `<bundle>/lifecycle/`
+after Brain has already revoked ownership. `Preparation::spawn` writes a `0600` `grant.json` inside `<bundle>/lifecycle/`
 (bound to `launch_nonce`, `generation`, `role`, `owner_lock_id`, `workspace_id`,
 `actor_id`, `frontend`, `channel`, and optional `instance_id`/`pid`/`expected_native_id`/`response_id`)
-inside SQLite `BEGIN IMMEDIATE` and exposes controller-owned `BRAIN_LIFECYCLE_DIR`
+inside SQLite `BEGIN IMMEDIATE` (or a private `0600` `grant.lock` flock for untracked skill launches) right after DB ownership is acquired and immediately before spawn, exposing controller-owned `BRAIN_LIFECYCLE_DIR`
 and `BRAIN_LAUNCH_NONCE` (stripped from ambient env, with no ambient bypass flag).
-Controller revocation acquires SQLite `BEGIN IMMEDIATE`, atomically unlinks
-`grant.json`, and retains `active_bundle` + `owner.lock` on any revocation or
-cleanup failure. All Python and delegated JS/TS bridges open `grant.json` with
-`O_NOFOLLOW | O_NONBLOCK`, re-verify the grant and `owner.lock` inside
-`BEGIN IMMEDIATE` (rejecting unlocked starts and omitted PIDs on managed
-launches), and publish `ready` inside `BEGIN IMMEDIATE` before commit.
+Controller revocation acquires the same boundary, atomically unlinks
+`grant.json`, and retains `active_bundle` + `owner.lock` with `cleanup_pending` on any revocation or
+cleanup failure. All Python bridges (`agent_session_start_hook.py`, `agent_session_stop_hook.py`, `receiver_observation_bridge.py`) open `grant.json` with
+`O_NOFOLLOW | O_NONBLOCK`, enforce the global lock hierarchy (`state.db BEGIN IMMEDIATE` before `<observation_path>.lock` `flock`), verify `owner.lock` kernel lock contention and `expected_native_id` (chained through `0600` `binding-receipt.json`) inside `BEGIN IMMEDIATE`, and publish `ready` inside `BEGIN IMMEDIATE` before commit; delegated JS/TS bridges (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter via `grantIsCurrent` before dispatching to the Python bridges.
 
 Ordinary CLI invocations crossing a breaking compatibility epoch (or an older
 registry schema) acquire exclusive `startup.lock`, re-check live compatibility

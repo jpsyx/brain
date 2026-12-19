@@ -17,16 +17,31 @@ fn hook_script(name: &str) -> PathBuf {
 }
 
 fn register_session(state_db: &Path, agent_kind: &str, session_id: &str, instance: &str) {
-    rusqlite::Connection::open(state_db)
-        .unwrap()
-        .execute(
-            "INSERT INTO brain_sessions
-               (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
-                workspace_id, actor_id, channel, created_at, last_active_at)
-             VALUES (?1, ?2, ?3, 42, 'test', ?4, 'member', 'sms', 1, 1)",
-            rusqlite::params![agent_kind, session_id, instance, WORKSPACE_ID],
-        )
-        .unwrap();
+    let conn = rusqlite::Connection::open(state_db).unwrap();
+    conn.execute(
+        "INSERT INTO brain_sessions
+           (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+            workspace_id, actor_id, channel, created_at, last_active_at)
+         VALUES (?1, ?2, ?3, 42, 'test', ?4, 'member', 'sms', 1, 1)",
+        rusqlite::params![agent_kind, session_id, instance, WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO receiver_conversations
+           (conversation_id, workspace_id, user_id, channel, conversation_key,
+            created_at_unix_ms, updated_at_unix_ms)
+         VALUES ('conv-1', ?1, 'member', 'sms', 'sms:conv-1', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO receiver_session_registrations
+           (workspace_id, conversation_id, agent_kind, actor_id, channel,
+            brain_instance_id, registered_session_id)
+         VALUES (?1, 'conv-1', ?2, 'member', 'sms', ?3, ?4)",
+        rusqlite::params![WORKSPACE_ID, agent_kind, instance, session_id],
+    )
+    .unwrap();
 }
 
 fn attributed_hook_command(

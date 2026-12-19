@@ -87,6 +87,26 @@ fn stop_hook_recovers_final_message_from_transcript_when_field_absent() {
             [],
         )
         .unwrap();
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO receiver_conversations
+               (conversation_id, workspace_id, user_id, channel, conversation_key,
+                created_at_unix_ms, updated_at_unix_ms)
+             VALUES ('conv-1', '11111111-1111-4111-8111-111111111111', 'pablo', 'sms',
+                     'sms:conv-1', 1, 1)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO receiver_session_registrations
+               (workspace_id, conversation_id, agent_kind, actor_id, channel,
+                brain_instance_id, registered_session_id)
+             VALUES ('11111111-1111-4111-8111-111111111111', 'conv-1', 'claude',
+                     'pablo', 'sms', 'instance-1', 'pending-claude-launch')",
+            [],
+        )
+        .unwrap();
     drop(connection);
 
     // A realistic Claude Code transcript: the turn ends on a text message,

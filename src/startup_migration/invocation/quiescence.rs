@@ -3,8 +3,8 @@ use anyhow::{Result, ensure};
 use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
 
 pub(super) fn check(home: &Path) -> Result<()> {
+    let store = crate::startup_migration::active_registry_store(home);
     let home = home.canonicalize()?;
-    let store = crate::startup_migration::active_registry_store(&home);
     let registry = match fs::symlink_metadata(store.path()) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         result => {

@@ -262,14 +262,14 @@ const grantIsCurrent = (lifecycleDir) => {
     let raw;
     try {
       const st = fs.fstatSync(fd);
-      if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o777) !== 0o600 || (myUid !== null && st.uid !== myUid)) return false;
+      if (!st.isFile() || st.nlink !== 1 || st.size > 16384 || (st.mode & 0o777) !== 0o600 || (myUid !== null && st.uid !== myUid)) return false;
       raw = fs.readFileSync(fd, "utf8");
     } finally {
       fs.closeSync(fd);
     }
     const grant = JSON.parse(raw);
     if (!grant || grant.schema_version !== 1 || grant.launch_nonce !== nonce) return false;
-    if (typeof grant.generation !== "number" || grant.generation < 1) return false;
+    if (!Number.isInteger(grant.generation) || grant.generation < 1) return false;
     const role = grant.role;
     const channel = process.env.BRAIN_CHANNEL;
     if (!["manual", "skill", "receiver"].includes(role)) return false;

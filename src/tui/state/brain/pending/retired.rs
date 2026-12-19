@@ -51,13 +51,24 @@ impl RetiredWorkers {
     }
 }
 
+/// Exact DB registration mutation to undo once a failed post-spawn controller
+/// confirms child exit (H2: distinguishes fresh creation from unmapped recency
+/// attachment and saved-mapping reuse).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ManualCleanupKind {
+    FreshMain,
+    FreshAdditional,
+    AttachedResumed,
+    SavedClaimedOrReplaced,
+}
+
 /// Deferred DB cleanup for a manual launch whose post-spawn `recheck_fast`
 /// failed and `controller.shutdown()` also failed (D48 M2-F4).
 pub(crate) struct DeferredManualCleanup {
     pub(crate) record: ManualSessionRecord,
     pub(crate) pid: i32,
     pub(crate) scope: SessionScope,
-    pub(crate) saved: bool,
+    pub(crate) kind: ManualCleanupKind,
 }
 
 /// One unstopped controller retained on `BrainPanelState` so its exclusive

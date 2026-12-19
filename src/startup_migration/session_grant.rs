@@ -72,9 +72,51 @@ pub(super) fn up(home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Read a regular, non-symlink file via `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`
+/// with a strict size cap so FIFOs or symlinks never block or escape.
+pub(super) fn read_confined_regular_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            (nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_NONBLOCK
+                | nix::fcntl::OFlag::O_CLOEXEC)
+                .bits(),
+        )
+        .open(path)
+        .with_context(|| format!("open regular file {}", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("inspect file {}", path.display()))?;
+    ensure!(
+        meta.file_type().is_file(),
+        "refusing non-regular file {}",
+        path.display()
+    );
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    ensure!(
+        meta.len() <= max_u64,
+        "refusing oversized file {}",
+        path.display()
+    );
+    let mut bytes = Vec::new();
+    file.take(max_u64.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read regular file {}", path.display()))?;
+    ensure!(
+        bytes.len() <= max_bytes,
+        "refusing oversized file {}",
+        path.display()
+    );
+    Ok(bytes)
+}
+
 fn registry_needs_v5_upgrade(store: &RegistryStore) -> Result<bool> {
     let path = store.path();
-    let bytes = fs::read(path).with_context(|| format!("read registry {}", path.display()))?;
+    let bytes = read_confined_regular_bytes(path, 4 * 1024 * 1024)?;
     let doc: Value =
         serde_json::from_slice(&bytes).with_context(|| format!("parse registry {}", path.display()))?;
     Ok(crate::workspace::registry::upgrade_registry_to_current(&doc).is_some())
@@ -104,9 +146,10 @@ fn workspace_hooks_already_current(root: &Path) -> bool {
         ),
     ];
     let hooks = root.join(".brain/hooks");
-    CURRENT_SCRIPTS
-        .iter()
-        .all(|(name, expected)| fs::read(hooks.join(name)).is_ok_and(|bytes| bytes == *expected))
+    CURRENT_SCRIPTS.iter().all(|(name, expected)| {
+        read_confined_regular_bytes(&hooks.join(name), 256 * 1024)
+            .is_ok_and(|bytes| bytes == *expected)
+    })
 }
 
 /// Downgrade all affected registered workspaces under `home` back to exact M1
@@ -181,14 +224,22 @@ fn validate_registry_and_roots(
         {
             continue;
         }
-        if !record.root.exists() {
-            if skip_awaiting_first_contact {
-                continue;
+        match fs::symlink_metadata(&record.root) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if skip_awaiting_first_contact {
+                    continue;
+                }
+                anyhow::bail!(
+                    "cannot safely downgrade unavailable workspace root {}",
+                    record.root.display()
+                );
             }
-            anyhow::bail!(
-                "cannot safely downgrade unavailable workspace root {}",
-                record.root.display()
-            );
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("inspect workspace root {}", record.root.display())
+                });
+            }
+            Ok(_) => {}
         }
         roots.insert(record.root.clone());
     }

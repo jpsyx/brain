@@ -324,25 +324,51 @@ def main() -> None:
     if not db_path or not instance:
         # Untracked skill sessions serialize grant verification + ready
         # publication against `revoke_grant_serialized` using a private 0600
-        # `grant.lock` flock inside BRAIN_LIFECYCLE_DIR.
+        # `grant.lock` flock inside a verified owner-only BRAIN_LIFECYCLE_DIR.
         lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
         if not lifecycle_dir or not os.path.isabs(lifecycle_dir):
             _hook_log("session-start", "grant-revoked")
-            _hook_log("session-start", "missing-env")
+            return
+        try:
+            dir_st = os.lstat(lifecycle_dir)
+        except OSError:
+            _hook_log("session-start", "grant-dir-invalid")
+            return
+        if (
+            not stat.S_ISDIR(dir_st.st_mode)
+            or stat.S_ISLNK(dir_st.st_mode)
+            or dir_st.st_uid != os.getuid()
+        ):
+            _hook_log("session-start", "grant-dir-invalid")
             return
         import fcntl
         lock_path = os.path.join(lifecycle_dir, "grant.lock")
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
             lock_fd = os.open(lock_path, flags, 0o600)
         except OSError:
             _hook_log("session-start", "grant-lock-error")
             return
         try:
+            lock_st = os.fstat(lock_fd)
+            if (
+                not stat.S_ISREG(lock_st.st_mode)
+                or lock_st.st_nlink != 1
+                or lock_st.st_uid != os.getuid()
+                or (stat.S_IMODE(lock_st.st_mode) & 0o777) != 0o600
+            ):
+                _hook_log("session-start", "grant-lock-invalid")
+                return
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             ok, _skill_grant = _load_verified_grant(launch, None, pid, expect_skill=True)
             if ok:
                 _write_ready_marker(launch["BRAIN_AGENT_KIND"])
+                _hook_log("session-start", "skill-ready")
             else:
                 _hook_log("session-start", "grant-revoked")
         finally:
@@ -351,12 +377,8 @@ def main() -> None:
             except OSError:
                 pass
             os.close(lock_fd)
-        _hook_log("session-start", "missing-env")
         return
 
-    managed_grant = bool(
-        os.environ.get("BRAIN_LIFECYCLE_DIR") or os.environ.get("BRAIN_LAUNCH_NONCE")
-    )
     now = int(time.time())
 
     try:
@@ -393,10 +415,10 @@ def main() -> None:
                 SELECT 1 FROM brain_sessions
                 WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
                   AND channel = ? AND brain_instance_id = ? AND locked_pid = ?
-                  AND agent_session_id IN (?, ?)
+                  AND agent_session_id = ?
                 LIMIT 1
                 """,
-                (*scope, instance, pid, active_expected, session_id),
+                (*scope, instance, pid, active_expected),
             ).fetchone()
             if not expected_row:
                 _hook_log("session-start", "expected-lineage-mismatch")
@@ -438,10 +460,21 @@ def main() -> None:
         if not exact:
             lineage = conn.execute(
                 """
-                SELECT 1 FROM brain_sessions
-                WHERE agent_kind = ? AND workspace_id = ? AND actor_id = ?
-                  AND channel = ? AND brain_instance_id = ?
-                  AND locked_pid = ?
+                SELECT 1 FROM brain_sessions AS session
+                WHERE session.agent_kind = ? AND session.workspace_id = ?
+                  AND session.actor_id = ? AND session.channel = ?
+                  AND session.brain_instance_id = ? AND session.locked_pid = ?
+                  AND (
+                    session.channel = 'interactive'
+                    OR EXISTS (
+                      SELECT 1 FROM receiver_session_registrations AS registration
+                      WHERE registration.workspace_id = session.workspace_id
+                        AND registration.agent_kind = session.agent_kind
+                        AND registration.actor_id = session.actor_id
+                        AND registration.channel = session.channel
+                        AND registration.brain_instance_id = session.brain_instance_id
+                    )
+                  )
                 LIMIT 1
                 """,
                 (*scope, instance, pid),

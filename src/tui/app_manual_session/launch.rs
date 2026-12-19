@@ -354,6 +354,15 @@ impl App {
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
         if let Err(error) = controller.spawn_prepared(prepared) {
+            let cleanup_kind = if saved {
+                crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced
+            } else if resumed_session_id.is_some() {
+                crate::tui::state::ManualCleanupKind::AttachedResumed
+            } else if matches!(target, ManualLaunchTarget::Main) {
+                crate::tui::state::ManualCleanupKind::FreshMain
+            } else {
+                crate::tui::state::ManualCleanupKind::FreshAdditional
+            };
             let shutdown_failed = controller.shutdown().is_err();
             if shutdown_failed || controller.has_pending_cleanup() {
                 // D48 M2-F4: retain the actual controller, exclusive owner.lock
@@ -374,20 +383,25 @@ impl App {
                             record,
                             pid,
                             scope,
-                            saved,
+                            kind: cleanup_kind,
                         }),
                     },
                 );
                 return Err(error.into());
             }
-            let cleanup = if saved {
-                self.services.release_manual_session(&record.id, &scope)
-            } else if matches!(target, ManualLaunchTarget::Main) {
-                self.services
-                    .rollback_fresh_main_session(&record, pid, &scope)
-            } else {
-                self.services
-                    .rollback_fresh_manual_session(&record, pid, &scope)
+            let cleanup = match cleanup_kind {
+                crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced => {
+                    self.services.release_manual_session(&record.id, &scope)
+                }
+                crate::tui::state::ManualCleanupKind::AttachedResumed => self
+                    .services
+                    .detach_attached_manual_session(&record, pid, &scope),
+                crate::tui::state::ManualCleanupKind::FreshMain => self
+                    .services
+                    .rollback_fresh_main_session(&record, pid, &scope),
+                crate::tui::state::ManualCleanupKind::FreshAdditional => self
+                    .services
+                    .rollback_fresh_manual_session(&record, pid, &scope),
             };
             if let Err(cleanup) = cleanup {
                 crate::logging::log(format!("manual session launch cleanup failed: {cleanup:#}"));
@@ -445,7 +459,12 @@ impl App {
                         crate::logging::log(format!(
                             "manual session tab attach failed error={error:#}"
                         ));
-                        self.services.release_manual_session(&manual_id, &scope)?;
+                        let pending_target = crate::tui::state::PendingLaunchTarget::Additional(
+                            manual_id.as_str().to_owned(),
+                        );
+                        if !self.brain.has_retained_failed(&pending_target) {
+                            self.services.release_manual_session(&manual_id, &scope)?;
+                        }
                         Err(error)
                     }
                 }

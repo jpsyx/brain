@@ -16,8 +16,8 @@ mod receiver;
 mod sessions;
 
 pub(crate) use pending::{
-    DeferredManualCleanup, PendingLaunchOutcome, PendingLaunchTarget, RetainedFailedController,
-    SettledManualLaunch, SettledPendingLaunch, SettledSkillLaunch,
+    DeferredManualCleanup, ManualCleanupKind, PendingLaunchOutcome, PendingLaunchTarget,
+    RetainedFailedController, SettledManualLaunch, SettledPendingLaunch, SettledSkillLaunch,
 };
 
 use sessions::SessionTabs;
@@ -162,6 +162,11 @@ impl BrainPanelState {
     #[must_use]
     pub(crate) fn has_retained_cleanups(&self) -> bool {
         self.pending_launches.has_retained_cleanups()
+    }
+
+    #[must_use]
+    pub(crate) fn has_retained_failed(&self, target: &pending::PendingLaunchTarget) -> bool {
+        self.pending_launches.has_retained_failed(target)
     }
 
     pub(crate) fn take_retained_failed_controllers(&mut self) -> Vec<RetainedFailedController> {
@@ -416,23 +421,39 @@ impl BrainPanelState {
     pub(crate) fn add_manual_session(
         &mut self,
         record: ManualSessionRecord,
-        controller: AgentController,
+        mut controller: AgentController,
         resumed_session_id: Option<String>,
     ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
         let target_key = record.id.as_str().to_owned();
-        if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
-            let tracker = crate::agent::ReadinessTracker::new(
+        if !self.session_tabs.can_allocate() {
+            let shutdown_failed = controller.shutdown().is_err();
+            if shutdown_failed || controller.has_pending_cleanup() {
+                self.pending_launches
+                    .retain_failed(RetainedFailedController {
+                        target: pending::PendingLaunchTarget::Additional(target_key),
+                        controller,
+                        manual_cleanup: None,
+                    });
+            }
+            return Err(ManualSessionTabIdExhausted);
+        }
+        let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
+            crate::agent::ReadinessTracker::new(
                 std::time::Instant::now(),
                 controller.frontend_kind(),
                 lifecycle_dir.to_path_buf(),
-            );
+            )
+        });
+        let id = self
+            .session_tabs
+            .add_manual_session(record, controller, resumed_session_id)?;
+        if let Some(tracker) = readiness {
             self.pending_launches.track_readiness(
                 pending::PendingLaunchTarget::Additional(target_key),
                 tracker,
             );
         }
-        self.session_tabs
-            .add_manual_session(record, controller, resumed_session_id)
+        Ok(id)
     }
 
     pub(crate) fn remove_manual_session(
@@ -454,8 +475,22 @@ impl BrainPanelState {
         controller: AgentController,
         resumed_session_id: Option<String>,
     ) -> anyhow::Result<()> {
+        let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
+            crate::agent::ReadinessTracker::new(
+                std::time::Instant::now(),
+                controller.frontend_kind(),
+                lifecycle_dir.to_path_buf(),
+            )
+        });
         self.session_tabs
-            .replace_manual_controller(id, record, controller, resumed_session_id)
+            .replace_manual_controller(id, record, controller, resumed_session_id)?;
+        if let Some(tracker) = readiness {
+            self.pending_launches.track_readiness(
+                pending::PendingLaunchTarget::Additional(record.id.as_str().to_owned()),
+                tracker,
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn manual_session_id(&self, id: SessionTabId) -> Option<&ManualSessionId> {
@@ -541,21 +576,35 @@ impl BrainPanelState {
         key: SkillSessionKey,
         title: String,
         token: String,
-        controller: AgentController,
+        mut controller: AgentController,
     ) -> Result<SessionTabId, SkillSessionTabIdExhausted> {
-        if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
-            let tracker = crate::agent::ReadinessTracker::new(
+        if !self.session_tabs.can_allocate() {
+            let shutdown_failed = controller.shutdown().is_err();
+            if shutdown_failed || controller.has_pending_cleanup() {
+                self.pending_launches
+                    .retain_failed(RetainedFailedController {
+                        target: pending::PendingLaunchTarget::Skill(key),
+                        controller,
+                        manual_cleanup: None,
+                    });
+            }
+            return Err(SkillSessionTabIdExhausted);
+        }
+        let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
+            crate::agent::ReadinessTracker::new(
                 std::time::Instant::now(),
                 controller.frontend_kind(),
                 lifecycle_dir.to_path_buf(),
-            );
-            self.pending_launches.track_readiness(
-                pending::PendingLaunchTarget::Skill(key),
-                tracker,
-            );
+            )
+        });
+        let id = self
+            .session_tabs
+            .add_skill_session(key, title, token, controller)?;
+        if let Some(tracker) = readiness {
+            self.pending_launches
+                .track_readiness(pending::PendingLaunchTarget::Skill(key), tracker);
         }
-        self.session_tabs
-            .add_skill_session(key, title, token, controller)
+        Ok(id)
     }
 
     pub(crate) fn remove_skill_session(&mut self, id: SessionTabId) -> Option<RemovedSkillSession> {

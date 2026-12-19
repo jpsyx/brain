@@ -80,6 +80,15 @@ impl AppServices {
         self.db.rollback_fresh_main_session(record, pid, scope)
     }
 
+    pub(crate) fn detach_attached_manual_session(
+        &self,
+        record: &ManualSessionRecord,
+        pid: i32,
+        scope: &SessionScope,
+    ) -> Result<()> {
+        self.db.detach_attached_manual_session(record, pid, scope)
+    }
+
     #[allow(dead_code)]
     pub(crate) fn reuse_reserved_main(
         &self,

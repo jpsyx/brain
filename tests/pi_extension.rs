@@ -109,17 +109,32 @@ fn a_settled_turn_produces_one_response_artifact_through_the_real_bridges() {
     copy_hook(&root, "agent_session_start_hook.py");
     copy_hook(&root, "agent_session_stop_hook.py");
     drop(brain::state::Db::open_path(&state_db).unwrap());
-    rusqlite::Connection::open(&state_db)
-        .unwrap()
-        .execute(
-            "INSERT INTO brain_sessions
-               (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
-                workspace_id, actor_id, channel, created_at, last_active_at)
-             VALUES ('pi', 'pending-pi', 'shell-1', 42, 'test',
-                     ?1, 'member', 'sms', 1, 1)",
-            [WORKSPACE_ID],
-        )
-        .unwrap();
+    let conn = rusqlite::Connection::open(&state_db).unwrap();
+    conn.execute(
+        "INSERT INTO brain_sessions
+           (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+            workspace_id, actor_id, channel, created_at, last_active_at)
+         VALUES ('pi', 'pending-pi', 'shell-1', 42, 'test',
+                 ?1, 'member', 'sms', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO receiver_conversations
+           (conversation_id, workspace_id, user_id, channel, conversation_key,
+            created_at_unix_ms, updated_at_unix_ms)
+         VALUES ('conv-1', ?1, 'member', 'sms', 'sms:conv-1', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO receiver_session_registrations
+           (workspace_id, conversation_id, agent_kind, actor_id, channel,
+            brain_instance_id, registered_session_id)
+         VALUES (?1, 'conv-1', 'pi', 'member', 'sms', 'shell-1', 'pending-pi')",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
 
     let mut env = vec![
         env_pair("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
@@ -228,17 +243,32 @@ fn revoked_grant_blocks_pi_extension_hook_dispatch() {
     copy_hook(&root, "agent_session_start_hook.py");
     copy_hook(&root, "agent_session_stop_hook.py");
     drop(brain::state::Db::open_path(&state_db).unwrap());
-    rusqlite::Connection::open(&state_db)
-        .unwrap()
-        .execute(
-            "INSERT INTO brain_sessions
-               (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
-                workspace_id, actor_id, channel, created_at, last_active_at)
-             VALUES ('pi', 'pending-pi', 'shell-1', 42, 'test',
-                     ?1, 'member', 'sms', 1, 1)",
-            [WORKSPACE_ID],
-        )
-        .unwrap();
+    let conn = rusqlite::Connection::open(&state_db).unwrap();
+    conn.execute(
+        "INSERT INTO brain_sessions
+           (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+            workspace_id, actor_id, channel, created_at, last_active_at)
+         VALUES ('pi', 'pending-pi', 'shell-1', 42, 'test',
+                 ?1, 'member', 'sms', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO receiver_conversations
+           (conversation_id, workspace_id, user_id, channel, conversation_key,
+            created_at_unix_ms, updated_at_unix_ms)
+         VALUES ('conv-1', ?1, 'member', 'sms', 'sms:conv-1', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO receiver_session_registrations
+           (workspace_id, conversation_id, agent_kind, actor_id, channel,
+            brain_instance_id, registered_session_id)
+         VALUES (?1, 'conv-1', 'pi', 'member', 'sms', 'shell-1', 'pending-pi')",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
 
     let bundle = temporary.path().join("grant-bundle");
     let lifecycle = bundle.join("lifecycle");
@@ -254,6 +284,16 @@ fn revoked_grant_blocks_pi_extension_hook_dispatch() {
         .open(&lock_path)
         .unwrap();
     lock.lock_exclusive().unwrap();
+    // Place a canary hook script in lifecycle/ so we prove `invokeHook` blocked
+    // dispatch BEFORE spawning Python (not merely ENOENT).
+    let canary_marker = temporary.path().join("canary-invoked");
+    let canary_script = format!(
+        "import pathlib; pathlib.Path({:?}).write_text('invoked')\n",
+        canary_marker.to_string_lossy()
+    );
+    for name in ["agent_session_start_hook.py", "agent_session_stop_hook.py"] {
+        std::fs::write(lifecycle.join(name), &canary_script).unwrap();
+    }
     let env = vec![
         env_pair("BRAIN_WORKSPACE_ID", WORKSPACE_ID),
         env_pair("BRAIN_WORKSPACE", "family"),
@@ -272,6 +312,10 @@ fn revoked_grant_blocks_pi_extension_hook_dispatch() {
     let runtimes = available_runtimes();
     assert!(!runtimes.is_empty());
     let _output = run_harness(runtimes[0], "real_bridges", &env);
+    assert!(
+        !canary_marker.exists(),
+        "pi extension must block hook dispatch in grantIsCurrent before spawning Python"
+    );
     assert!(
         !response_dir.join("job-7.json").exists(),
         "pi extension must not publish completion artifact when grant.json is revoked"

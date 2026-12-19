@@ -109,27 +109,52 @@ impl App {
                 continue;
             }
             if let Some(ref cleanup) = item.manual_cleanup {
-                let result = if cleanup.saved {
-                    self.services
-                        .release_manual_session(&cleanup.record.id, &cleanup.scope)
-                } else if cleanup.record.role == crate::manual_session::ManualSessionRole::Main {
-                    self.services.rollback_fresh_main_session(
-                        &cleanup.record,
-                        cleanup.pid,
-                        &cleanup.scope,
-                    )
-                } else {
-                    self.services.rollback_fresh_manual_session(
-                        &cleanup.record,
-                        cleanup.pid,
-                        &cleanup.scope,
-                    )
+                let result = match cleanup.kind {
+                    crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced => self
+                        .services
+                        .release_manual_session(&cleanup.record.id, &cleanup.scope),
+                    crate::tui::state::ManualCleanupKind::AttachedResumed => self
+                        .services
+                        .detach_attached_manual_session(
+                            &cleanup.record,
+                            cleanup.pid,
+                            &cleanup.scope,
+                        ),
+                    crate::tui::state::ManualCleanupKind::FreshMain => self
+                        .services
+                        .rollback_fresh_main_session(
+                            &cleanup.record,
+                            cleanup.pid,
+                            &cleanup.scope,
+                        ),
+                    crate::tui::state::ManualCleanupKind::FreshAdditional => self
+                        .services
+                        .rollback_fresh_manual_session(
+                            &cleanup.record,
+                            cleanup.pid,
+                            &cleanup.scope,
+                        ),
                 };
                 if let Err(error) = result {
-                    crate::logging::log(format!(
-                        "deferred manual session cleanup failed after shutdown (retaining for retry): {error:#}"
-                    ));
-                    self.brain.retain_failed_controller(item);
+                    let terminal = error
+                        .downcast_ref::<crate::state::ManualSessionStoreError>()
+                        .is_some_and(|e| {
+                            matches!(
+                                e,
+                                crate::state::ManualSessionStoreError::MappingNotFound
+                                    | crate::state::ManualSessionStoreError::NativeSessionNotClaimed
+                            )
+                        });
+                    if terminal {
+                        crate::logging::log(format!(
+                            "deferred manual session cleanup already settled or ownership changed: {error:#}"
+                        ));
+                    } else {
+                        crate::logging::log(format!(
+                            "deferred manual session cleanup failed after shutdown (retaining for retry): {error:#}"
+                        ));
+                        self.brain.retain_failed_controller(item);
+                    }
                 }
             }
         }

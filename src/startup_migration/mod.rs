@@ -222,7 +222,14 @@ pub(super) fn machine_config_dir_for(home: &Path) -> std::path::PathBuf {
     let matches_ambient_home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-        .is_some_and(|ambient| ambient == home);
+        .is_some_and(|ambient| {
+            ambient == home
+                || ambient
+                    .canonicalize()
+                    .ok()
+                    .zip(home.canonicalize().ok())
+                    .is_some_and(|(a, h)| a == h)
+        });
     let xdg = matches_ambient_home
         .then(|| {
             std::env::var("XDG_CONFIG_HOME")

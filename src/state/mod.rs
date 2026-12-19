@@ -43,7 +43,9 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 #[allow(unused_imports)]
-pub(crate) use manual_session::store::{MainReservation, ManualUndoReceipt};
+pub(crate) use manual_session::store::{
+    MainReservation, ManualSessionStoreError, ManualUndoReceipt,
+};
 
 /// Wall-clock provider (unix seconds). Production uses [`system_clock`];
 /// tests inject a deterministic value.

@@ -170,6 +170,11 @@ pub(super) struct SessionTabs {
 }
 
 impl SessionTabs {
+    #[must_use]
+    pub(super) const fn can_allocate(&self) -> bool {
+        self.next_id.checked_add(1).is_some()
+    }
+
     pub(super) fn ids(&self) -> Vec<SessionTabId> {
         self.tabs.iter().map(|tab| tab.id).collect()
     }

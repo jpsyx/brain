@@ -136,17 +136,32 @@ fn copy_hook(root: &Path, name: &str) {
 }
 
 fn register_pending_session(state_db: &Path) {
-    rusqlite::Connection::open(state_db)
-        .unwrap()
-        .execute(
-            "INSERT INTO brain_sessions
-               (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
-                workspace_id, actor_id, channel, created_at, last_active_at)
-             VALUES ('opencode', 'pending-opencode', 'shell-1', 42, 'test',
-                     ?1, 'member', 'sms', 1, 1)",
-            [WORKSPACE_ID],
-        )
-        .unwrap();
+    let conn = rusqlite::Connection::open(state_db).unwrap();
+    conn.execute(
+        "INSERT INTO brain_sessions
+           (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+            workspace_id, actor_id, channel, created_at, last_active_at)
+         VALUES ('opencode', 'pending-opencode', 'shell-1', 42, 'test',
+                 ?1, 'member', 'sms', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO receiver_conversations
+           (conversation_id, workspace_id, user_id, channel, conversation_key,
+            created_at_unix_ms, updated_at_unix_ms)
+         VALUES ('conv-1', ?1, 'member', 'sms', 'sms:conv-1', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO receiver_session_registrations
+           (workspace_id, conversation_id, agent_kind, actor_id, channel,
+            brain_instance_id, registered_session_id)
+         VALUES (?1, 'conv-1', 'opencode', 'member', 'sms', 'shell-1', 'pending-opencode')",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
 }
 
 fn env_pair(name: &str, value: impl AsRef<OsStr>) -> (OsString, OsString) {

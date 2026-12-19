@@ -167,8 +167,9 @@ impl Preparation {
             ));
         }
 
-        // Write the private 0600 launch grant inside the verified bundle before
-        // exposing controller-owned BRAIN_LIFECYCLE_DIR and BRAIN_LAUNCH_NONCE.
+        // Construct the per-launch grant payload bound to this launch's nonce
+        // and generation; `grant.json` is written only at `Preparation::spawn`
+        // inside the pre-spawn immediate DB boundary right before spawn.
         let instance_id = spec
             .environment
             .iter()
@@ -360,8 +361,12 @@ impl Preparation {
         {
             if transport.shutdown().is_ok() {
                 let _ = frontend.rollback_launch(&prepared.prepared_request);
-                if let Some(bundle) = prepared.bundle.take() {
-                    let _ = bundle.cleanup_before_spawn();
+                if let Some(bundle) = prepared.bundle.take()
+                    && let Err(boxed) = bundle.confirm_exit_and_cleanup()
+                {
+                    let (mut retained, _cleanup_err) = *boxed;
+                    retained.mark_cleanup_pending();
+                    *active_bundle = Some(retained);
                 }
                 return Err(recheck_err);
             }

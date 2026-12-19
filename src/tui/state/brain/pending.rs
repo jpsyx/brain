@@ -12,7 +12,9 @@ use crate::agent::{
 };
 use crate::skill_session::{SkillSessionKey, SkillSessionSpec};
 use crate::tui::app_manual_session::ManualLaunchTarget;
-pub(crate) use retired::{DeferredManualCleanup, RetainedFailedController, RetiredWorkers};
+pub(crate) use retired::{
+    DeferredManualCleanup, ManualCleanupKind, RetainedFailedController, RetiredWorkers,
+};
 
 /// Logical target for an in-flight background preparation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

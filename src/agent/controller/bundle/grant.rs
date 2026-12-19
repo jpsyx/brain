@@ -146,7 +146,19 @@ fn with_grant_boundary<T>(
     lifecycle_dir: &Path,
     operation: impl FnOnce() -> Result<T, AgentError>,
 ) -> Result<T, AgentError> {
-    if let Some(db_path) = state_db.filter(|path| path.is_file()) {
+    if let Some(db_path) = state_db {
+        let meta = fs::symlink_metadata(db_path).map_err(|error| {
+            AgentError::Frontend(format!(
+                "inspect state db {} for grant boundary: {error}",
+                db_path.display()
+            ))
+        })?;
+        if !meta.file_type().is_file() {
+            return Err(AgentError::Frontend(format!(
+                "refusing non-regular state db {} for grant boundary",
+                db_path.display()
+            )));
+        }
         let conn = Connection::open(db_path).map_err(|error| {
             AgentError::Frontend(format!("open state db for grant boundary: {error}"))
         })?;

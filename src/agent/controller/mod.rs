@@ -420,9 +420,10 @@ impl AgentController {
         if self.shutdown {
             return Ok(());
         }
-        if let Some(bundle) = self.active_bundle.as_ref() {
-            bundle.revoke_grant()?;
-        }
+        let revoke_err = self
+            .active_bundle
+            .as_ref()
+            .and_then(|bundle| bundle.revoke_grant().err());
         let frontend = self.frontend.kind().as_str();
         let started = std::time::Instant::now();
         let transport_result = self.transport.shutdown();
@@ -435,11 +436,23 @@ impl AgentController {
                 "agent shutdown failed frontend={frontend} elapsed_ms={elapsed_ms} error={error}"
             )),
         }
-        transport_result?;
+        if let Err(error) = transport_result {
+            if let Some(bundle) = self.active_bundle.as_mut() {
+                bundle.mark_cleanup_pending();
+            }
+            return Err(error);
+        }
+        if let Some(error) = revoke_err {
+            if let Some(bundle) = self.active_bundle.as_mut() {
+                bundle.mark_cleanup_pending();
+            }
+            return Err(error);
+        }
         if let Some(bundle) = self.active_bundle.take()
             && let Err(boxed) = bundle.confirm_exit_and_cleanup()
         {
-            let (retained, error) = *boxed;
+            let (mut retained, error) = *boxed;
+            retained.mark_cleanup_pending();
             self.active_bundle = Some(retained);
             return Err(error);
         }

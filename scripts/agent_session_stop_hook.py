@@ -251,10 +251,49 @@ def _verify_owner_lock(lifecycle_dir: str, expected_lock_id: object) -> bool:
         os.close(fd)
 
 
+def _read_binding_receipt(lifecycle_dir: str, expected_nonce: str) -> str | None:
+    receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(receipt_path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        if (stat.S_IMODE(st.st_mode) & 0o777) != 0o600:
+            return None
+        if st.st_uid != os.getuid():
+            return None
+        raw = os.read(fd, 8192)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        receipt = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("launch_nonce") != expected_nonce
+        or not isinstance(receipt.get("session_id"), str)
+        or not receipt["session_id"]
+    ):
+        return None
+    return receipt["session_id"]
+
+
 def _grant_is_current(
     launch: dict[str, str | None],
     pid: int | None,
     response_id: str,
+    session_id: str | None = None,
 ) -> bool:
     """Verify the private 0600 per-launch grant inside BRAIN_LIFECYCLE_DIR."""
     lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
@@ -328,6 +367,12 @@ def _grant_is_current(
         return False
     if grant_resp is not None and grant_resp != response_id:
         return False
+    expected_native = grant.get("expected_native_id")
+    if isinstance(expected_native, str) and expected_native and session_id:
+        receipt_session = _read_binding_receipt(lifecycle_dir, nonce)
+        active_expected = receipt_session or expected_native
+        if session_id != active_expected:
+            return False
     return True
 
 
@@ -380,7 +425,6 @@ def main() -> None:
         job_token = os.environ.get("BRAIN_RECEIVER_JOB_TOKEN")
         if job_token:
             artifact["job_token"] = job_token
-        temporary = stage_response(target, json.dumps(artifact))
         scope = (
             launch["BRAIN_AGENT_KIND"],
             session_id,
@@ -391,9 +435,6 @@ def main() -> None:
         )
         pid_raw = os.environ.get("BRAIN_PID", "")
         pid = int(pid_raw) if pid_raw.isdigit() else None
-        managed_grant = bool(
-            os.environ.get("BRAIN_LIFECYCLE_DIR") or os.environ.get("BRAIN_LAUNCH_NONCE")
-        )
         conn = sqlite3.connect(
             launch["BRAIN_STATE_DB"],
             timeout=5,
@@ -402,10 +443,11 @@ def main() -> None:
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("BEGIN IMMEDIATE")
-        if not _grant_is_current(launch, pid, response_id):
+        if not _grant_is_current(launch, pid, response_id, session_id):
             _hook_log("session-stop", "grant-revoked")
             conn.rollback()
             return
+        temporary = stage_response(target, json.dumps(artifact))
         registered = conn.execute(
             """
             SELECT 1 FROM brain_sessions
