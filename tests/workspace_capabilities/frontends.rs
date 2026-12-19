@@ -296,14 +296,19 @@ fn installed_codex_parser_accepts_the_generated_per_invocation_overrides() {
     )
     .with_capability_plan(plan);
     let spec = launch_spec(AgentKind::Codex, "codex", &request).expect("Codex launch spec");
-    let fake_prefix = format!(
-        "{}",
-        super::support::compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex")
-            .display()
-    );
+    let fake_bin =
+        super::support::compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex");
+    let fake_prefix = fake_bin.display().to_string();
+    let canonical_prefix = std::fs::canonicalize(&fake_bin)
+        .unwrap_or(fake_bin)
+        .display()
+        .to_string();
     let overrides = spec
         .command
-        .strip_prefix(&fake_prefix)
+        .strip_prefix(&format!("'{canonical_prefix}'"))
+        .or_else(|| spec.command.strip_prefix(&canonical_prefix))
+        .or_else(|| spec.command.strip_prefix(&format!("'{fake_prefix}'")))
+        .or_else(|| spec.command.strip_prefix(&fake_prefix))
         .expect("generated Codex options");
     let parser_command = format!("codex mcp list --json {overrides}");
     std::fs::create_dir_all(home.path().join("codex")).unwrap();
