@@ -1,17 +1,42 @@
 //! Codex version and build compatibility probe (`codex-cli 0.178.0`).
 
-use std::sync::OnceLock;
+use std::{path::Path, sync::OnceLock};
 
 use crate::agent::{
     AgentError, AgentKind,
-    command_probe::{ProbeStage, probe_run_error_label},
-    preflight::{CacheEntry, CapabilityCache, Preflight, map_cache_error},
+    command_probe::{Budget, CancelToken, ProbeStage, probe_run_error_label},
+    preflight::{
+        CacheEntry, CapabilityCache, Preflight, PreflightError, map_cache_error, unavailable_error,
+    },
 };
 
 const SUPPORTED_VERSION: (u64, u64, u64) = (0, 178, 0);
 const SUPPORTED_VERSION_LABEL: &str = "0.178.0";
 
 static PROBE_CACHE: OnceLock<CapabilityCache<String>> = OnceLock::new();
+
+pub(super) fn ensure_compatible_with(
+    command: &str,
+    workspace_root: Option<&Path>,
+    home: Option<&Path>,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<(), AgentError> {
+    let preflight = Preflight::for_command(
+        AgentKind::Codex,
+        command,
+        workspace_root,
+        None,
+        home,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|error| match error {
+        PreflightError::NotFound => unavailable_error(AgentKind::Codex),
+        PreflightError::Rejected(err) => err,
+    })?;
+    compatibility(&preflight).map(|_| ())
+}
 
 pub(crate) fn compatibility(preflight: &Preflight) -> Result<Option<String>, AgentError> {
     let key = preflight.capability_key(None);
@@ -50,7 +75,12 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
             "Codex is unavailable: install codex-cli {SUPPORTED_VERSION_LABEL} or set `brain env set codex_cmd <command>`."
         )));
     }
-    verify_codex_build(&output.combined_output())
+    let version_text = if output.stdout.trim().is_empty() {
+        output.stderr.as_str()
+    } else {
+        output.stdout.as_str()
+    };
+    verify_codex_build(version_text)
 }
 
 /// Verify single-line `codex-cli 0.178.0` output.

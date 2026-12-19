@@ -8,6 +8,9 @@
 #[path = "support/compiled_fixture_repo.rs"]
 mod compiled_fixture;
 
+#[path = "m1_release_launch_wiring/compatibility.rs"]
+mod compatibility;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,

@@ -7,6 +7,8 @@ use std::{
 
 #[path = "compiled_fixture_wrap.rs"]
 mod wrap;
+#[allow(unused_imports)]
+pub use wrap::wrap_script;
 
 fn target_tmp_dir() -> PathBuf {
     let base = std::env::var_os("CARGO_TARGET_DIR")

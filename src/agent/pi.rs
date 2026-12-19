@@ -42,10 +42,10 @@ const PI_OWNED_FLAGS: [&str; 7] = [
     "--extension",
 ];
 
-pub(crate) fn compatibility_version(
+pub(crate) fn compatibility_decision(
     preflight: &super::Preflight,
-) -> Result<Option<String>, AgentError> {
-    probe::compatibility(preflight)
+) -> Result<super::registry::Compatibility, AgentError> {
+    probe::compatibility(preflight).map(super::registry::Compatibility::ready)
 }
 
 pub(super) const fn probe_unavailable_message() -> &'static str {
@@ -285,6 +285,10 @@ fn is_same_managed_extension(
 impl AgentFrontend for PiFrontend {
     fn kind(&self) -> AgentKind {
         AgentKind::Pi
+    }
+
+    fn configured_command(&self) -> Option<&str> {
+        Some(&self.command)
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {

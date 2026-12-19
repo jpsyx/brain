@@ -21,7 +21,11 @@ pub(crate) mod probe;
 mod sessions;
 pub(crate) mod trust;
 
-pub(crate) use probe::compatibility as compatibility_version;
+pub(crate) fn compatibility_decision(
+    preflight: &super::Preflight,
+) -> Result<super::registry::Compatibility, AgentError> {
+    probe::compatibility(preflight).map(super::registry::Compatibility::ready)
+}
 
 pub(crate) const DEFAULT_COMMAND: &str = "codex";
 
@@ -109,6 +113,26 @@ impl CodexFrontend {
 impl AgentFrontend for CodexFrontend {
     fn kind(&self) -> AgentKind {
         AgentKind::Codex
+    }
+
+    fn configured_command(&self) -> Option<&str> {
+        Some(&self.command)
+    }
+
+    fn ensure_available(&self) -> Result<(), AgentError> {
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        probe::ensure_compatible_with(&self.command, None, home.as_deref(), budget, cancel)
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {

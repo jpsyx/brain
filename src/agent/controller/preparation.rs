@@ -76,9 +76,21 @@ impl Preparation {
         let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         ensure_preparation_active(budget, &cancel)?;
 
-        let prepared = request.prepare_instructions()?;
+        let mode = crate::agent::registry::LaunchMode::for_launch(
+            request.session_plan(),
+            request.initial_prompt(),
+        );
+        crate::agent::controller::compatibility::decide_for_frontend(
+            controller_workspace,
+            frontend,
+            mode,
+            budget,
+            &cancel,
+        )?;
         ensure_preparation_active(budget, &cancel)?;
         frontend.ensure_available_with(budget, &cancel)?;
+        ensure_preparation_active(budget, &cancel)?;
+        let prepared = request.prepare_instructions()?;
         ensure_preparation_active(budget, &cancel)?;
 
         // Verify managed workspace lifecycle bytes via descriptor-confined

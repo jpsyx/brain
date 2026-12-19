@@ -264,16 +264,26 @@ frontend branches. All frontend operations are fallible so the controller can
 reject availability and setup before a transport side effect.
 
 Claude receiver observation requires the content-free `prompt_id` field added
-in Claude Code 2.1.196. Before controller operations, and during doctor, Brain
-runs the configured `claude_cmd` with `--version` through the registry-owned
-bounded compatibility runner. Only one official output record shaped exactly
-as `major.minor.patch (Claude Code)` is recognized. Versions below 2.1.196,
+in Claude Code 2.1.196, and Brain's per-launch private `CLAUDE_CONFIG_DIR`
+profile contract requires the characterized Claude Code **2.1.345** build.
+Before controller operations, and during doctor, Brain runs the configured
+`claude_cmd` with `--version` through the registry-owned bounded compatibility
+decision (`FrontendRegistration::decide`). Only one official output record
+shaped exactly as `major.minor.patch (Claude Code)` is recognized. Versions
+below 2.1.196 fail with the `prompt_id` floor message; other uncharacterized
+builds fail before private-profile creation with the 2.1.345 requirement;
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,
 accepts a validated command or single-`exec` forwarder, caches only
 successful evidence by executable identity and normalized probe inputs, and
 never exposes the configured command in a diagnostic.
+
+Codex compatibility requires the characterized **codex-cli 0.178.0** build.
+Both `brain tasks doctor` and every `AgentController` availability and launch
+preparation path enforce the same registry-backed `0.178.0` decision before
+hook inventory, scoped trust synthesis, or transport spawn. Unsupported builds
+(such as `0.179.0`) fail closed with an actionable remediation.
 
 OpenCode compatibility is a supported-feature policy, not a promise about
 every future release. Before launch, and during doctor, Brain checks the

@@ -338,6 +338,12 @@ pub(crate) trait AgentFrontend: Send {
     /// This frontend's stable kind.
     fn kind(&self) -> AgentKind;
 
+    /// Effective configured literal command for real frontends, or `None` for
+    /// in-memory test doubles.
+    fn configured_command(&self) -> Option<&str> {
+        None
+    }
+
     /// Reject operations for a constructible but unavailable frontend.
     fn ensure_available(&self) -> Result<(), AgentError> {
         Ok(())

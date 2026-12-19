@@ -29,10 +29,10 @@ pub(crate) use transcript::transcript_has_conversation;
 
 pub(crate) const DEFAULT_COMMAND: &str = "claude --dangerously-skip-permissions";
 
-pub(crate) fn compatibility_version(
+pub(crate) fn compatibility_decision(
     preflight: &super::Preflight,
-) -> Result<Option<String>, AgentError> {
-    probe::compatibility(preflight)
+) -> Result<super::registry::Compatibility, AgentError> {
+    probe::compatibility(preflight).map(super::registry::Compatibility::ready)
 }
 
 pub(super) const fn probe_unavailable_message() -> &'static str {
@@ -214,6 +214,10 @@ pub(crate) fn project_dir_name(workspace_root: &std::path::Path) -> String {
 impl AgentFrontend for ClaudeFrontend {
     fn kind(&self) -> AgentKind {
         AgentKind::Claude
+    }
+
+    fn configured_command(&self) -> Option<&str> {
+        Some(&self.command)
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {

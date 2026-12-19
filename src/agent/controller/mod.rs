@@ -1,6 +1,7 @@
 //! The semantic facade shared by TUI and receiver agent callers.
 
 pub(crate) mod bundle;
+pub(crate) mod compatibility;
 pub(crate) mod pending;
 pub(crate) mod preparation;
 pub(crate) mod readiness;
@@ -143,14 +144,10 @@ impl AgentController {
 
     /// Check that the selected frontend can service facade operations.
     pub fn ensure_available(&self) -> Result<(), AgentError> {
-        let result = self.frontend.ensure_available();
-        if let Err(error) = &result {
-            crate::logging::log(format!(
-                "agent ensure_available failed frontend={} error={error}",
-                self.frontend.kind().as_str()
-            ));
-        }
-        result
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
     }
 
     /// Check frontend availability under a shared preparation `budget` and `cancel` token.
@@ -159,7 +156,14 @@ impl AgentController {
         budget: crate::agent::command_probe::Budget,
         cancel: &crate::agent::command_probe::CancelToken,
     ) -> Result<(), AgentError> {
-        let result = self.frontend.ensure_available_with(budget, cancel);
+        let result = compatibility::decide_for_frontend(
+            &self.workspace,
+            &*self.frontend,
+            crate::agent::registry::LaunchMode::Interactive,
+            budget,
+            cancel,
+        )
+        .and_then(|_| self.frontend.ensure_available_with(budget, cancel));
         if let Err(error) = &result {
             crate::logging::log(format!(
                 "agent ensure_available failed frontend={} error={error}",

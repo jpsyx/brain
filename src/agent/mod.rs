@@ -46,11 +46,11 @@ pub use session::{
 
 pub(crate) use claude::ClaudeFrontend;
 pub(crate) use claude::DEFAULT_COMMAND as DEFAULT_CLAUDE_COMMAND;
-pub(crate) use claude::compatibility_version as claude_compatibility_version;
+pub(crate) use claude::compatibility_decision as claude_compatibility_decision;
 pub(crate) use claude::project_dir_name as claude_project_dir_name;
 pub(crate) use codex::CodexFrontend;
 pub(crate) use codex::DEFAULT_COMMAND as DEFAULT_CODEX_COMMAND;
-pub(crate) use codex::compatibility_version as codex_compatibility_version;
+pub(crate) use codex::compatibility_decision as codex_compatibility_decision;
 pub(crate) use command_probe::{Budget, CancelToken};
 pub(crate) use controller::pending::PendingLaunch;
 pub(crate) use controller::preparation::PreparedLaunch;
@@ -63,12 +63,12 @@ pub(crate) use direct_command::parse_launch;
 pub(crate) use frontend::{AgentAction, AgentFrontend};
 pub(crate) use opencode::DEFAULT_COMMAND as DEFAULT_OPENCODE_COMMAND;
 pub(crate) use opencode::OpenCodeFrontend;
-pub(crate) use opencode::compatibility_version as opencode_compatibility_version;
+pub(crate) use opencode::compatibility_decision as opencode_compatibility_decision;
 #[cfg(test)]
 pub(crate) use opencode::seed_fixture_compatibility as seed_opencode_fixture_compatibility;
 pub(crate) use pi::DEFAULT_COMMAND as DEFAULT_PI_COMMAND;
 pub(crate) use pi::PiFrontend;
-pub(crate) use pi::compatibility_version as pi_compatibility_version;
+pub(crate) use pi::compatibility_decision as pi_compatibility_decision;
 #[cfg(test)]
 pub(crate) use pi::sessions::{
     override_sessions_dir_for_test as override_pi_sessions_dir_for_test,
@@ -77,7 +77,7 @@ pub(crate) use pi::sessions::{
 pub(crate) use preflight::Preflight;
 pub(crate) use preflight::files::verify_static_file_contents;
 pub(crate) use registry::{
-    HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, HookLayout,
+    HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, HookLayout, LaunchMode,
     LifecycleInstallation, LifecyclePayload, ManagedEvent, SHARED_BRIDGE_LIFECYCLE,
     find_valid_managed_hook_command, has_exact_managed_hook_for_install,
     primary_session_health_check, registration, registrations, render_hook_command,

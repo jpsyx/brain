@@ -80,7 +80,8 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
         ));
         return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
     }
-    let Some((label, version)) = parse_version(&output.combined_output()) else {
+    let combined = output.combined_output();
+    let Some((label, version)) = parse_version(&combined) else {
         crate::logging::log(format!(
             "claude probe failed elapsed_ms={} error=unrecognized_version",
             started.elapsed().as_millis()
@@ -95,11 +96,12 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
             "Claude is incompatible: version {label} does not provide the required `prompt_id` hook field. Update Claude Code to {MINIMUM_VERSION_LABEL} or later, or set `brain env set claude_cmd <command>` to a compatible command."
         )));
     }
+    let verified = verify_private_profile_build(&combined)?;
     crate::logging::log(format!(
-        "claude probe ok version={label} elapsed_ms={}",
+        "claude probe ok version={verified} elapsed_ms={}",
         started.elapsed().as_millis()
     ));
-    Ok(label)
+    Ok(verified)
 }
 
 fn parse_version(output: &str) -> Option<(String, (u64, u64, u64))> {
@@ -130,4 +132,29 @@ pub(super) fn verify_private_profile_build(version_output: &str) -> Result<Strin
         )));
     }
     Ok(label)
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    #[test]
+    fn observation_floor_accepts_2_1_196_and_newer_while_private_profile_requires_2_1_345() {
+        let (label_floor, ver_floor) =
+            parse_version("2.1.196 (Claude Code)").expect("parse 2.1.196");
+        assert_eq!(label_floor, "2.1.196");
+        assert!(ver_floor >= MINIMUM_VERSION);
+        assert!(verify_private_profile_build("2.1.196 (Claude Code)").is_err());
+
+        let (label_newer, ver_newer) =
+            parse_version("3.4.5 (Claude Code)").expect("parse 3.4.5");
+        assert_eq!(label_newer, "3.4.5");
+        assert!(ver_newer >= MINIMUM_VERSION);
+        assert!(verify_private_profile_build("3.4.5 (Claude Code)").is_err());
+
+        assert_eq!(
+            verify_private_profile_build("2.1.345 (Claude Code)"),
+            Ok("2.1.345".to_owned())
+        );
+    }
 }

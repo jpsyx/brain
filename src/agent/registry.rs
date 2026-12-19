@@ -1,7 +1,10 @@
 //! Registry of functional agent frontends and their integration contracts.
 
+mod compatibility;
 mod contract;
 pub(crate) mod events;
+
+pub(crate) use compatibility::{Compatibility, LaunchMode};
 
 use contract::{
     CLAUDE_HEALTH, CLAUDE_LIFECYCLE, CODEX_HEALTH, CODEX_LIFECYCLE, OPENCODE_HEALTH,
@@ -35,7 +38,7 @@ use crate::{
 type FrontendConstructor = fn(&WorkspaceContext, String) -> Box<dyn AgentFrontend>;
 type CommandBuilder = fn(&str, &SessionPlan, Option<&str>) -> String;
 type CapabilityEvidence = fn(&str) -> EnforcementEvidence;
-type CompatibilityProbe = fn(&Preflight) -> Result<Option<String>, crate::agent::AgentError>;
+type CompatibilityProbe = fn(&Preflight) -> Result<Compatibility, crate::agent::AgentError>;
 
 /// Complete construction and integration contract for one functional frontend.
 pub(crate) struct FrontendRegistration {
@@ -104,19 +107,24 @@ impl FrontendRegistration {
         self.capability_evidence
     }
 
-    pub(crate) fn compatibility(
+    pub(crate) fn decide(
         &self,
         preflight: &Preflight,
-    ) -> Option<Result<Option<String>, crate::agent::AgentError>> {
-        self.compatibility_probe.map(|probe| probe(preflight))
+        mode: LaunchMode,
+    ) -> Result<Compatibility, crate::agent::AgentError> {
+        let Some(probe) = self.compatibility_probe else {
+            return Ok(Compatibility::ready(None));
+        };
+        probe(preflight)?.enforce(mode)
     }
 
-    pub(crate) fn check_compatibility(
+    pub(crate) fn check_compatibility_decision(
         &self,
         command: &str,
         workspace: Option<&WorkspaceContext>,
         home: Option<&Path>,
-    ) -> Option<Result<Option<String>, crate::agent::AgentError>> {
+        mode: LaunchMode,
+    ) -> Option<Result<Compatibility, crate::agent::AgentError>> {
         self.compatibility_probe?;
         let preflight = match Preflight::for_command(
             self.kind,
@@ -131,7 +139,18 @@ impl FrontendRegistration {
             Err(PreflightError::NotFound) => return Some(Err(unavailable_error(self.kind))),
             Err(PreflightError::Rejected(error)) => return Some(Err(error)),
         };
-        self.compatibility(&preflight)
+        Some(self.decide(&preflight, mode))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_compatibility(
+        &self,
+        command: &str,
+        workspace: Option<&WorkspaceContext>,
+        home: Option<&Path>,
+    ) -> Option<Result<Option<String>, crate::agent::AgentError>> {
+        self.check_compatibility_decision(command, workspace, home, LaunchMode::Interactive)
+            .map(|result| result.map(|compat| compat.version().map(str::to_owned)))
     }
 
     #[must_use]
@@ -202,7 +221,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         lifecycle: &CLAUDE_LIFECYCLE,
         health_checks: &CLAUDE_HEALTH,
         capability_evidence: ClaudeFrontend::mcp_enforcement_evidence,
-        compatibility_probe: Some(super::claude_compatibility_version),
+        compatibility_probe: Some(super::claude_compatibility_decision),
         command_grammar: &CLAUDE_GRAMMAR,
     },
     FrontendRegistration {
@@ -215,7 +234,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         lifecycle: &CODEX_LIFECYCLE,
         health_checks: &CODEX_HEALTH,
         capability_evidence: advisory_evidence,
-        compatibility_probe: Some(super::codex_compatibility_version),
+        compatibility_probe: Some(super::codex_compatibility_decision),
         command_grammar: &CODEX_GRAMMAR,
     },
     FrontendRegistration {
@@ -228,7 +247,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         lifecycle: &OPENCODE_LIFECYCLE,
         health_checks: &OPENCODE_HEALTH,
         capability_evidence: advisory_evidence,
-        compatibility_probe: Some(super::opencode_compatibility_version),
+        compatibility_probe: Some(super::opencode_compatibility_decision),
         command_grammar: &OPENCODE_GRAMMAR,
     },
     FrontendRegistration {
@@ -241,7 +260,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         lifecycle: &PI_LIFECYCLE,
         health_checks: &PI_HEALTH,
         capability_evidence: PiFrontend::capability_evidence,
-        compatibility_probe: Some(super::pi_compatibility_version),
+        compatibility_probe: Some(super::pi_compatibility_decision),
         command_grammar: &PI_GRAMMAR,
     },
 ];
@@ -383,20 +402,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_compatibility_accepts_the_exact_prompt_id_minimum() {
-        let (_temporary, command) = fake_claude_command("2.1.196 (Claude Code)");
+    fn claude_compatibility_accepts_the_exact_supported_private_profile_build() {
+        let (_temporary, command) = fake_claude_command("2.1.345 (Claude Code)");
 
         assert_eq!(
             claude_compatibility(&command),
-            Ok(Some("2.1.196".to_owned()))
+            Ok(Some("2.1.345".to_owned()))
         );
-    }
-
-    #[test]
-    fn claude_compatibility_accepts_a_newer_version() {
-        let (_temporary, command) = fake_claude_command("3.4.5 (Claude Code)");
-
-        assert_eq!(claude_compatibility(&command), Ok(Some("3.4.5".to_owned())));
     }
 
     #[test]
@@ -443,5 +455,44 @@ mod tests {
                 .to_string(),
             "frontend error: Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
         );
+    }
+
+    #[test]
+    fn d42_claude_private_readiness_rejects_uncharacterized_builds() {
+        let (_tmp_floor, cmd_floor) = fake_claude_command("2.1.196 (Claude Code)");
+        let err_floor = claude_compatibility(&cmd_floor)
+            .expect_err("2.1.196 must fail effective private-profile readiness");
+        assert!(
+            err_floor.to_string().contains("2.1.345"),
+            "expected 2.1.345 requirement, got: {err_floor}"
+        );
+
+        let (_tmp_newer, cmd_newer) = fake_claude_command("3.4.5 (Claude Code)");
+        let err_newer = claude_compatibility(&cmd_newer)
+            .expect_err("3.4.5 must fail effective private-profile readiness");
+        assert!(
+            err_newer.to_string().contains("2.1.345"),
+            "expected 2.1.345 requirement, got: {err_newer}"
+        );
+
+        let (_tmp_ok, cmd_ok) = fake_claude_command("2.1.345 (Claude Code)");
+        assert_eq!(
+            claude_compatibility(&cmd_ok),
+            Ok(Some("2.1.345".to_owned()))
+        );
+    }
+
+    #[test]
+    fn d42_opencode_compatibility_distinguishes_interactive_from_prompted_resume() {
+        let compat = Compatibility::with_prompted_resume(
+            Some("1.19.5".to_owned()),
+            Err(crate::agent::AgentError::Frontend(
+                "use OpenCode 1.19.5 with `--mini` support for prompted resume".to_owned(),
+            )),
+        );
+        assert!(compat.prompted_resume().is_err());
+        assert!(compat.detail().contains("interactive ok"));
+        assert!(compat.clone().enforce(LaunchMode::Interactive).is_ok());
+        assert!(compat.enforce(LaunchMode::PromptedResume).is_err());
     }
 }

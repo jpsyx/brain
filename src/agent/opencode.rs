@@ -31,10 +31,21 @@ use crate::agent::{
 
 pub(crate) const DEFAULT_COMMAND: &str = "opencode";
 
-pub(crate) fn compatibility_version(
+pub(crate) fn compatibility_decision(
     preflight: &super::Preflight,
-) -> Result<Option<String>, AgentError> {
-    probe::compatibility(preflight).map(|report| report.version().map(str::to_owned))
+) -> Result<super::registry::Compatibility, AgentError> {
+    let report = probe::compatibility(preflight)?;
+    let prompted_resume = if report.version() == Some("1.19.5") && report.supports_mini() {
+        Ok(())
+    } else {
+        Err(AgentError::Frontend(
+            "use OpenCode 1.19.5 with `--mini` support for prompted resume".to_owned(),
+        ))
+    };
+    Ok(super::registry::Compatibility::with_prompted_resume(
+        report.version().map(str::to_owned),
+        prompted_resume,
+    ))
 }
 
 pub(super) const fn probe_unavailable_message() -> &'static str {
@@ -163,6 +174,10 @@ impl OpenCodeFrontend {
 impl AgentFrontend for OpenCodeFrontend {
     fn kind(&self) -> AgentKind {
         AgentKind::OpenCode
+    }
+
+    fn configured_command(&self) -> Option<&str> {
+        Some(&self.command)
     }
 
     fn ensure_available(&self) -> Result<(), AgentError> {

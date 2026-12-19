@@ -106,8 +106,13 @@ pub fn probe_frontend_compatibility(
         .filter_map(|registration| {
             let command = registration.configured_command(context);
             registration
-                .check_compatibility(&command, Some(&context.workspace), Some(home))
-                .map(|result| (registration.kind(), result))
+                .check_compatibility_decision(
+                    &command,
+                    Some(&context.workspace),
+                    Some(home),
+                    crate::agent::LaunchMode::Interactive,
+                )
+                .map(|result| (registration.kind(), result.map(|compat| Some(compat.detail()))))
         })
         .collect()
 }
