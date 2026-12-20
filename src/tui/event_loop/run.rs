@@ -68,6 +68,7 @@ enum ApplicationEvent {
     Ignore,
     Mouse(MouseEvent),
     Key(KeyEvent),
+    Resize(u16, u16),
 }
 
 fn classify_application_event(event: &Event) -> ApplicationEvent {
@@ -76,11 +77,10 @@ fn classify_application_event(event: &Event) -> ApplicationEvent {
         Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
             ApplicationEvent::Key(*key)
         }
-        Event::FocusGained
-        | Event::FocusLost
-        | Event::Key(_)
-        | Event::Paste(_)
-        | Event::Resize(_, _) => ApplicationEvent::Ignore,
+        Event::Resize(width, height) => ApplicationEvent::Resize(*width, *height),
+        Event::FocusGained | Event::FocusLost | Event::Key(_) | Event::Paste(_) => {
+            ApplicationEvent::Ignore
+        }
     }
 }
 
@@ -93,6 +93,10 @@ pub(crate) fn update_application(app: &mut App, event: &Event) -> bool {
 pub(crate) fn update_application_exit(app: &mut App, event: &Event) -> Option<TuiExit> {
     let k = match classify_application_event(event) {
         ApplicationEvent::Ignore => return None,
+        ApplicationEvent::Resize(width, height) => {
+            app.handle_terminal_resize(width, height);
+            return None;
+        }
         ApplicationEvent::Mouse(mouse) => {
             handle_mouse(app, mouse);
             return None;

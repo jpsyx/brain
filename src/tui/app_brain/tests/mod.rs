@@ -68,6 +68,7 @@ mod manual_session;
 mod opencode_launch;
 mod opencode_receiver;
 mod overlay_draw;
+mod panel_geometry;
 mod receiver;
 mod receiver_attachment_worker_support;
 mod receiver_durable_answer_cleanup;

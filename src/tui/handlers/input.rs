@@ -43,6 +43,7 @@ pub(crate) fn handle_mouse(app: &mut App, me: crossterm::event::MouseEvent) {
         _ => return,
     };
 
+    app.sync_panel_geometry();
     match panel_at(app.shell.brain_rect(), me.column, me.row) {
         Panel::Brain => {
             if let Some(controller) = app.active_brain_controller_mut() {
@@ -53,13 +54,18 @@ pub(crate) fn handle_mouse(app: &mut App, me: crossterm::event::MouseEvent) {
                 }
             }
         }
-        Panel::Tasks => {
-            if up {
-                app.tasks.select_prev(WHEEL_TASKS);
-            } else {
-                app.tasks.select_next(WHEEL_TASKS);
+        Panel::Tasks => match app.shell.main_view() {
+            crate::main_view::MainView::Tasks => {
+                if up {
+                    app.tasks.select_prev(WHEEL_TASKS);
+                } else {
+                    app.tasks.select_next(WHEEL_TASKS);
+                }
             }
-        }
+            crate::main_view::MainView::BrainSearch | crate::main_view::MainView::Logs => {
+                app.shell.scroll_main_view_step(up, false);
+            }
+        },
     }
 }
 

@@ -100,14 +100,19 @@ impl App {
                     }
                 }
             }
-            Panel::Tasks => {
-                let step = (self.tasks.tasks_per_page() / 2).max(1);
-                if up {
-                    self.tasks.select_prev(step);
-                } else {
-                    self.tasks.select_next(step);
+            Panel::Tasks => match self.shell.main_view() {
+                crate::main_view::MainView::Tasks => {
+                    let step = (self.tasks.tasks_per_page() / 2).max(1);
+                    if up {
+                        self.tasks.select_prev(step);
+                    } else {
+                        self.tasks.select_next(step);
+                    }
                 }
-            }
+                crate::main_view::MainView::BrainSearch | crate::main_view::MainView::Logs => {
+                    self.shell.scroll_main_view_step(up, true);
+                }
+            },
         }
     }
 

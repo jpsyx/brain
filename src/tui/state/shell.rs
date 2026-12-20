@@ -17,6 +17,7 @@ pub(crate) struct ShellState {
     focus: Panel,
     panel_side: PanelSide,
     brain_rect: Option<Rect>,
+    last_terminal_area: Option<Rect>,
     search: crate::picker::App,
     brain_dir_view: BrainDirView,
     tree: crate::tree::TreeView,
@@ -85,6 +86,7 @@ impl ShellState {
             focus: Panel::Tasks,
             panel_side,
             brain_rect: None,
+            last_terminal_area: None,
             search,
             brain_dir_view: BrainDirView::Search,
             tree,
@@ -168,6 +170,49 @@ impl ShellState {
 
     pub(crate) const fn brain_rect(&self) -> Option<Rect> {
         self.brain_rect
+    }
+
+    pub(crate) const fn record_terminal_area(&mut self, area: Rect) {
+        self.last_terminal_area = Some(area);
+    }
+
+    pub(crate) const fn terminal_area(&self) -> Option<Rect> {
+        self.last_terminal_area
+    }
+
+    /// Scroll the currently visible non-Tasks main view (`BrainSearch` list/tree
+    /// or `Logs`) for mouse wheel (`half_page = false`) or `Alt+U`/`Alt+D`
+    /// (`half_page = true`). Never mutates Tasks state.
+    pub(crate) fn scroll_main_view_step(&mut self, up: bool, half_page: bool) {
+        match self.main_view {
+            MainView::Tasks => {}
+            MainView::BrainSearch => match self.brain_dir_view {
+                BrainDirView::Search => match (up, half_page) {
+                    (true, false) => self.search.move_up(),
+                    (false, false) => self.search.move_down(),
+                    (true, true) => self.search.page_up(),
+                    (false, true) => self.search.page_down(),
+                },
+                BrainDirView::Tree => {
+                    let key = match (up, half_page) {
+                        (true, false) => KeyCode::Up,
+                        (false, false) => KeyCode::Down,
+                        (true, true) => KeyCode::PageUp,
+                        (false, true) => KeyCode::PageDown,
+                    };
+                    let _ = self.handle_tree_input(key, false, false);
+                }
+            },
+            MainView::Logs => {
+                let delta = match (up, half_page) {
+                    (true, false) => -3,
+                    (false, false) => 3,
+                    (true, true) => -10,
+                    (false, true) => 10,
+                };
+                self.scroll_logs(delta);
+            }
+        }
     }
 
     #[cfg(test)]

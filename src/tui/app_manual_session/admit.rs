@@ -105,6 +105,7 @@ impl App {
         } else {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
+        self.sync_panel_geometry();
         Ok((handle, generation, newly_admitted))
     }
 
@@ -129,6 +130,7 @@ impl App {
         self.brain
             .record_deferred_focus(PendingLaunchTarget::Skill(key), deferred);
         self.shell.focus_explicit_launch(handle, &new_handles);
+        self.sync_panel_geometry();
         Ok((handle, handle.generation))
     }
 
@@ -171,6 +173,7 @@ impl App {
         } else {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
+        self.sync_panel_geometry();
     }
 
     /// Run the single shell reconciliation transition after any tab insertion
@@ -178,5 +181,6 @@ impl App {
     pub(in crate::tui) fn reconcile_brain_after_change(&mut self, old_handles: &[SessionHandle]) {
         let new_handles = self.brain.projected_handles();
         self.shell.reconcile_brain_tabs(old_handles, &new_handles);
+        self.sync_panel_geometry();
     }
 }

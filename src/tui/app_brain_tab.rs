@@ -40,6 +40,45 @@ impl App {
             .active_brain_tab_index(&self.brain.projected_handles())
     }
 
+    /// Recompute shell layout from the last known terminal area, update
+    /// `brain_rect`, and remeasure the visible active child PTY whenever its
+    /// inner area is non-zero (suppressing zero-size PTY calls).
+    pub(crate) fn sync_panel_geometry(&mut self) {
+        if !self.brain.any_panel_visible() {
+            self.shell.record_brain_rect(None);
+            return;
+        }
+        let Some(total) = self.shell.terminal_area() else {
+            return;
+        };
+        let error_height = self.status.error().map_or(0, |message| {
+            crate::tui::draw::error::error_banner_height(message, total)
+        });
+        let geom = crate::tui::draw::geometry::compute_shell_geometry(
+            total,
+            error_height,
+            self.services.pending_task_changes() > 0,
+            self.status.available_update().is_some(),
+            true,
+            self.shell.panel_side(),
+            self.brain.tab_titles().len(),
+        );
+        self.shell.record_brain_rect(geom.brain_area);
+        if let Some(inner) = geom.brain_inner_term
+            && let Some(controller) = self.active_brain_controller_mut()
+        {
+            let _ = controller.resize(inner.height, inner.width);
+        }
+    }
+
+    /// Record a terminal resize event, recompute panel geometry, and resize
+    /// the visible child PTY when its inner dimensions are non-zero.
+    pub(crate) fn handle_terminal_resize(&mut self, width: u16, height: u16) {
+        self.shell
+            .record_terminal_area(ratatui::layout::Rect::new(0, 0, width, height));
+        self.sync_panel_geometry();
+    }
+
     /// Select a showable brain-panel tab and focus the panel. A receiver-run
     /// insertion never calls this method.
     pub(crate) fn select_brain_tab(&mut self, tab: BrainTab) -> bool {
@@ -47,6 +86,7 @@ impl App {
         let selected = self.shell.select_brain_tab(tab, &handles);
         if selected {
             self.status.clear_alert();
+            self.sync_panel_geometry();
         }
         selected
     }
@@ -58,6 +98,7 @@ impl App {
         let selected = self.shell.select_brain_tab_slot(slot, &handles);
         if selected {
             self.status.clear_alert();
+            self.sync_panel_geometry();
         }
         selected
     }
@@ -66,6 +107,7 @@ impl App {
         let handles = self.brain.projected_handles();
         if self.shell.cycle_brain_tab(&handles, forward) {
             self.status.clear_alert();
+            self.sync_panel_geometry();
         }
     }
 }

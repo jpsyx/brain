@@ -47,6 +47,7 @@ impl App {
         } else {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
+        self.sync_panel_geometry();
         BrainTab::Main
     }
 
@@ -100,6 +101,7 @@ impl App {
         } else {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
+        self.sync_panel_geometry();
         Ok(tab)
     }
 
@@ -145,6 +147,7 @@ impl App {
         } else {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
+        self.sync_panel_geometry();
         Ok(handle)
     }
 }

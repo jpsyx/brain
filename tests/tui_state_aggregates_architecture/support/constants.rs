@@ -105,6 +105,7 @@ pub(crate) const SHELL_FIELDS: &[&str] = &[
     "focus",
     "panel_side",
     "brain_rect",
+    "last_terminal_area",
     "search",
     "brain_dir_view",
     "tree",
