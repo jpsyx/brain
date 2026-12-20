@@ -32,11 +32,12 @@ if __package__:
     from .runner import (
         FRONTEND_CLI_FLAGS,
         M1_API_KEY,
+        ScopedSupportedDir,
         _configure_isolated_frontend_home,
         _resolve_frontend_binary,
         run_a02_skill_session_lifecycle,
     )
-    from .terminal import run_pty
+    from .terminal import last_observed_child_pid, run_pty
     from .workspace import create_disposable_workspace
 else:
     from exec_observer import (
@@ -61,11 +62,12 @@ else:
     from runner import (
         FRONTEND_CLI_FLAGS,
         M1_API_KEY,
+        ScopedSupportedDir,
         _configure_isolated_frontend_home,
         _resolve_frontend_binary,
         run_a02_skill_session_lifecycle,
     )
-    from terminal import run_pty
+    from terminal import last_observed_child_pid, run_pty
     from workspace import create_disposable_workspace
 
 CTRL_B = bytes([2])
@@ -87,40 +89,52 @@ def _positive_env(base_env: dict[str, str], supported_dir: pathlib.Path) -> dict
     return env
 
 
-def _with_supported_path(supported_dir: pathlib.Path):
-    class _PathGuard:
-        def __init__(self) -> None:
-            self._old = os.environ.get("PATH", "")
-
-        def __enter__(self) -> None:
-            os.environ["PATH"] = str(supported_dir) + os.pathsep + self._old
-
-        def __exit__(self, exc_type, exc, tb) -> None:
-            os.environ["PATH"] = self._old
-
-    return _PathGuard()
+def _with_supported_path(supported_dir: pathlib.Path) -> ScopedSupportedDir:
+    return ScopedSupportedDir(supported_dir)
 
 
-def _detect_split_columns(snap: FrameSnapshot) -> list[int]:
-    """Return interior column indices that render a vertical split border across >= 6 rows."""
-    if not snap.lines or snap.cols < 20:
-        return []
-    col_counts: dict[int, int] = {}
-    for line in snap.lines[2:-2]:
-        for col, ch in enumerate(line):
-            if 5 <= col <= snap.cols - 6 and ch in ("│", "┃"):
-                col_counts[col] = col_counts.get(col, 0) + 1
-    return sorted(col for col, count in col_counts.items() if count >= 6)
+def _detect_brain_panel_side(snap: FrameSnapshot) -> tuple[str | None, int | None]:
+    """Detect whether the Brain panel frame is rendered on the left, right, or hidden.
+
+    Brain renders its panel border with top-left corner `┌` on row 0 and vertical
+    `│` down rows 1..8 at that exact column: column 0 when `panel_side = left`,
+    and around `cols // 2` when `panel_side = right`. When no sessions are open,
+    no panel frame is rendered at all.
+    """
+    if len(snap.lines) < 10 or snap.cols < 20:
+        return (None, None)
+    top = snap.lines[0]
+    for corner_col, ch in enumerate(top):
+        if ch not in ("┌", "╭", "┏"):
+            continue
+        border_rows = sum(
+            1
+            for row in snap.lines[1:9]
+            if corner_col < len(row) and row[corner_col] in ("│", "┃")
+        )
+        if border_rows >= 6:
+            if corner_col <= 2:
+                return ("left", corner_col)
+            if corner_col >= (snap.cols // 2) - 4:
+                return ("right", corner_col)
+    return (None, None)
 
 
-def _write_panel_config(ws: pathlib.Path, *, side: str | None = None, startup_view: str | None = None) -> None:
-    cfg_path = ws / ".config" / "config.json"
-    doc = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    if side is not None:
-        doc["brain_panel_side"] = side
-    if startup_view is not None and startup_view != "unset":
-        doc["startup_view"] = startup_view
-    cfg_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+def _seed_panel_side_db(state_db: pathlib.Path, side: str) -> None:
+    """Persist `meta.panel_side` in SQLite where Brain's TUI builder actually reads it."""
+    state_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(state_db)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('panel_side', ?)",
+            (side,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _build_record(
@@ -140,11 +154,19 @@ def _build_record(
     terminal_deliveries: int = 0,
     child_exited: bool = True,
     sessions_released: bool = True,
+    frame_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     row_id = case_key.split(":", 1)[0]
     required = REQUIRED_PHASES[row_id]
     phases = [p for p in required if subchecks.get(p, {}).get("ok") is True]
     elapsed = max(0.001, round(time.monotonic() - started, 4))
+    frame_ev: dict[str, Any] = {
+        "frames_observed": frames_observed,
+        "max_seq": max_seq,
+        "geometry_checked": geometry_checked,
+    }
+    if frame_extra:
+        frame_ev.update(frame_extra)
     return {
         "case_key": case_key,
         "revision": revision,
@@ -155,11 +177,7 @@ def _build_record(
         "observed_execs": execs,
         "measured_session_exec_count": session_execs,
         "terminal_deliveries": terminal_deliveries,
-        "frame_evidence": {
-            "frames_observed": frames_observed,
-            "max_seq": max_seq,
-            "geometry_checked": geometry_checked,
-        },
+        "frame_evidence": frame_ev,
         "trust_evidence": {
             "checked": True,
             "persistent_trust_changed": False,
@@ -232,7 +250,8 @@ def _run_p01_views_and_geometry(
             ctx.base / "p01-ws",
             machine_env={"markdown_to_pdf_path": "/usr/bin/true"},
         )
-        _write_panel_config(ws, side=side)
+        state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+        _seed_panel_side_db(state_db, side)
         env = _positive_env(ctx.env, supported_dir)
         env["HOME"] = str(home)
         env["XDG_CONFIG_HOME"] = str(home / ".config")
@@ -245,7 +264,6 @@ def _run_p01_views_and_geometry(
             npm_reg=npm_reg,
             env=env,
         )
-        state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
         tool_bin = str(_resolve_frontend_binary(frontend, path_env=env["PATH"]))
         execs: list[dict[str, object]] = [
             probe_case_executable(tool_bin, role="probe", env=env).to_dict()
@@ -293,7 +311,7 @@ def _run_p01_views_and_geometry(
                 frames_observed += 1
                 max_seq = max(max_seq, snap.seq)
                 now = time.monotonic()
-                splits = _detect_split_columns(snap)
+                panel_side_now, panel_col = _detect_brain_panel_side(snap)
 
                 if stage == "init":
                     if now - t0 < 0.5:
@@ -304,9 +322,9 @@ def _run_p01_views_and_geometry(
                             return CTRL_B
                         if view == "logs":
                             return CTRL_L + CTRL_L
-                    # Verify suppressed start: 0 sessions in DB and no split border.
-                    db_rows = _query_brain_sessions(state_db) if state_db.is_file() else []
-                    if len(db_rows) == 0 and len(splits) == 0:
+                    # Verify suppressed start: 0 sessions in DB and no Brain panel frame.
+                    db_rows = _query_brain_sessions(state_db, frontend) if state_db.is_file() else []
+                    if len(db_rows) == 0 and panel_side_now is None:
                         suppressed_ok = True
                     stage = "opening"
                     opened_at = now
@@ -322,8 +340,8 @@ def _run_p01_views_and_geometry(
                     if frontend in ("codex", "opencode") and not prompt_sent and opened_at and (now - opened_at) >= 2.0:
                         prompt_sent = True
                         return f"Say ok {nonce}\r".encode("utf-8")
-                    if ready_ids or (splits and opened_at and (now - opened_at) >= 3.0):
-                        if splits:
+                    if ready_ids or (panel_side_now == side and opened_at and (now - opened_at) >= 2.0):
+                        if panel_side_now == side:
                             split_ok = True
                             stage = "split"
                         elif opened_at and (now - opened_at) >= 6.0:
@@ -332,7 +350,7 @@ def _run_p01_views_and_geometry(
 
                 if stage == "split":
                     if resize_sent and resized_at and (now - resized_at) >= 0.4:
-                        if snap.rows == 36 and snap.cols == 132:
+                        if snap.rows == 36 and snap.cols == 132 and panel_side_now == side:
                             resized_ok = True
                         stage = "closing"
                         closed_at = now
@@ -341,7 +359,7 @@ def _run_p01_views_and_geometry(
 
                 if stage == "closing":
                     if closed_at and (now - closed_at) >= 0.6:
-                        if len(splits) == 0:
+                        if panel_side_now is None:
                             closed_full_ok = True
                         stage = "quitting"
                         return CTRL_Q
@@ -365,9 +383,9 @@ def _run_p01_views_and_geometry(
             )
 
         child_pid, child_ppid = (
-            captured_child[0] if captured_child else (res.child_pid or os.getpid(), os.getpid())
+            captured_child[0] if captured_child else (res.child_pid, os.getpid())
         )
-        session_execs = 1 if (split_ok and child_pid > 0) else 0
+        session_execs = 1 if (split_ok and child_pid > 0 and child_pid != os.getpid()) else 0
         if session_execs > 0:
             execs.append(
                 observe_session_exec(
@@ -428,6 +446,7 @@ def _run_p01_views_and_geometry(
             reason=reason,
             child_exited=not res.timed_out,
             sessions_released=True,
+            frame_extra={"view": view, "side": side},
         )
 
 
@@ -456,20 +475,21 @@ def _run_manual_lifecycle_scenario(
                 workspace_selector="m1-fixture",
                 custom_command=False,
             )
-        env_snap = dict(os.environ)
+        env_snap = _positive_env(dict(os.environ), supported_dir)
         tool_bin = str(_resolve_frontend_binary(frontend, path_env=env_snap["PATH"]))
         execs: list[dict[str, object]] = [
             probe_case_executable(tool_bin, role="probe", env=env_snap).to_dict()
         ]
-        session_execs = 1 if res.passed else 0
-        if session_execs > 0:
+        obs_pid = last_observed_child_pid()
+        session_execs = 1 if (res.passed and obs_pid and obs_pid != os.getpid()) else 0
+        if session_execs > 0 and obs_pid is not None:
             execs.append(
                 observe_session_exec(
                     tool_bin,
                     role="session",
                     env=env_snap,
-                    pid=os.getpid(),
-                    ppid=os.getppid(),
+                    pid=obs_pid,
+                    ppid=os.getpid(),
                 ).to_dict()
             )
         subchecks = {
@@ -508,7 +528,7 @@ def _handle_p09(
     _, frontend, mode = case_key.split(":")
     with _with_supported_path(supported_dir):
         turn = run_a02_skill_session_lifecycle(brain_bin, frontend)
-        env_snap = dict(os.environ)
+        env_snap = _positive_env(dict(os.environ), supported_dir)
         tool_bin = str(_resolve_frontend_binary(frontend, path_env=env_snap["PATH"]))
         execs: list[dict[str, object]] = [
             probe_case_executable(tool_bin, role="probe", env=env_snap).to_dict()
@@ -532,15 +552,16 @@ def _handle_p09(
             and not turn.sentinel_triggered
             and turn.reason == "ok"
         )
-        session_execs = 1 if skill_started else 0
-        if session_execs > 0:
+        obs_pid = last_observed_child_pid()
+        session_execs = 1 if (skill_started and obs_pid and obs_pid != os.getpid()) else 0
+        if session_execs > 0 and obs_pid is not None:
             execs.append(
                 observe_session_exec(
                     tool_bin,
                     role="session",
                     env=env_snap,
-                    pid=os.getpid(),
-                    ppid=os.getppid(),
+                    pid=obs_pid,
+                    ppid=os.getpid(),
                 ).to_dict()
             )
         subchecks = {

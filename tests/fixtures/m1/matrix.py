@@ -12,6 +12,7 @@ from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
 from exec_observer import observe_session_exec, probe_case_executable
 from m2_matrix import sha256_file
 from manual import run_a01_manual_variant, run_a01_restart_palette
+from terminal import last_observed_child_pid
 from receiver_e2e import run_brain_receiver_webhook_e2e
 from receiver_recovery import (
     run_a03_forced_terminal_failure,
@@ -497,13 +498,19 @@ def _attach_per_case_provenance(
         observed.append(ev.to_dict())
         if ev.version:
             per_case_versions.append(f"{tool}={ev.version}" if len(tools) > 1 else ev.version)
-        if record.get("passed") is True and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09"):
+        obs_pid = last_observed_child_pid()
+        if (
+            record.get("passed") is True
+            and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09")
+            and obs_pid is not None
+            and obs_pid != os.getpid()
+        ):
             sess_ev = observe_session_exec(
                 tool,
                 role="session",
                 env=env_snap,
-                pid=os.getpid(),
-                ppid=os.getppid(),
+                pid=obs_pid,
+                ppid=os.getpid(),
             )
             observed.append(sess_ev.to_dict())
     record["case_key"] = record.get("case_id", "")

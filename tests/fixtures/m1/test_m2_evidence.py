@@ -327,6 +327,82 @@ class TestM2EvidenceValidator(unittest.TestCase):
             )
             self.assertTrue(any("raw_argv" in e or "forbidden" in e for e in errs), errs)
 
+    def test_d67_five_coordinator_negative_controls_fail_closed(self) -> None:
+        m2_keys = expected_m2_keys()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # 1. P01 claude/tasks/left relabeled as P01:pi:logs:right MUST fail.
+            relabeled = [_valid_m2_row(k) for k in m2_keys]
+            p01_pi_idx = next(i for i, r in enumerate(relabeled) if r["case_key"] == "P01:pi:logs:right")
+            claude_row = _valid_m2_row("P01:claude:tasks:left")
+            claude_row["case_key"] = "P01:pi:logs:right"
+            relabeled[p01_pi_idx] = claude_row
+            p1 = root / "d67-relabel.jsonl"
+            p1.write_text("\n".join(json.dumps(r) for r in relabeled) + "\n", encoding="utf-8")
+            errs1 = validate_suite_report(
+                p1, suite="m2", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
+            )
+            self.assertTrue(errs1, "relabeled P01 claude/tasks/left -> pi/logs/right MUST fail")
+
+            # 2. cleanup_evidence.sessions_released = False MUST fail.
+            unreleased = [_valid_m2_row(k) for k in m2_keys]
+            unreleased[0]["cleanup_evidence"]["sessions_released"] = False  # type: ignore[index]
+            p2 = root / "d67-unreleased.jsonl"
+            p2.write_text("\n".join(json.dumps(r) for r in unreleased) + "\n", encoding="utf-8")
+            errs2 = validate_suite_report(
+                p2, suite="m2", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
+            )
+            self.assertTrue(any("sessions_released" in e for e in errs2), errs2)
+
+            # 3. P11 cancellation with zero notices and zero deliveries MUST fail.
+            p11_zero = [_valid_m2_row(k) for k in m2_keys]
+            p11_idx = next(i for i, r in enumerate(p11_zero) if str(r["case_key"]).startswith("P11:"))
+            p11_zero[p11_idx]["terminal_deliveries"] = 0
+            p11_zero[p11_idx]["delivery_evidence"] = {
+                "checked": True,
+                "terminal_deliveries": 0,
+                "notices": 0,
+            }
+            p3 = root / "d67-p11-zero.jsonl"
+            p3.write_text("\n".join(json.dumps(r) for r in p11_zero) + "\n", encoding="utf-8")
+            errs3 = validate_suite_report(
+                p3, suite="m2", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
+            )
+            self.assertTrue(any("notice" in e or "delivery" in e for e in errs3), errs3)
+
+            # 4. P15 positive codex-cli 0.179.0 where tool is an absolute path MUST fail.
+            p15_abs = [_valid_m2_row(k) for k in m2_keys]
+            p15_idx = next(i for i, r in enumerate(p15_abs) if str(r["case_key"]).startswith("P15:"))
+            p15_abs[p15_idx]["observed_execs"] = [
+                {
+                    **_valid_exec("session", "/opt/ambient/bin/codex", pid=4242, ppid=1001),
+                    "version": "codex-cli 0.179.0",
+                }
+            ]
+            p4 = root / "d67-p15-abs.jsonl"
+            p4.write_text("\n".join(json.dumps(r) for r in p15_abs) + "\n", encoding="utf-8")
+            errs4 = validate_suite_report(
+                p4, suite="m2", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
+            )
+            self.assertTrue(any("0.179.0" in e or "unsupported" in e for e in errs4), errs4)
+
+            # 5. Positive session reporting error='process_failed' + exit_code=1 MUST fail.
+            proc_fail = [_valid_m2_row(k) for k in m2_keys]
+            proc_fail[0]["observed_execs"] = [
+                {
+                    **_valid_exec("session", "claude", pid=4242, ppid=1001),
+                    "error": "process_failed",
+                    "exit_code": 1,
+                }
+            ]
+            p5 = root / "d67-proc-fail.jsonl"
+            p5.write_text("\n".join(json.dumps(r) for r in proc_fail) + "\n", encoding="utf-8")
+            errs5 = validate_suite_report(
+                p5, suite="m2", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
+            )
+            self.assertTrue(any("process_failed" in e or "exit_code" in e for e in errs5), errs5)
+
 
 if __name__ == "__main__":
     unittest.main()

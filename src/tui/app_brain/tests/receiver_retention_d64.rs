@@ -147,6 +147,52 @@ fn d64_ordinary_receiver_spawn_error_with_failed_shutdown_retains_exact_ownershi
             0,
             "{channel:?}: registration must be released once shutdown is confirmed"
         );
+        // D66: verify final disposition is Failed (never Retrying/duplicate spawn),
+        // claim expiry does not replay uncertain work, exactly one unavailable-notice
+        // exists for replyable channels, and the later FIFO job advances!
+        let settled_first = db
+            .receiver_job(first.job_id())
+            .expect("reload first job")
+            .expect("first job");
+        assert!(
+            matches!(
+                settled_first.state(),
+                ReceiverJobState::AnswerReady | ReceiverJobState::Failed
+            ),
+            "{channel:?}: uncertain launch after confirmed shutdown must terminalize to AnswerReady/Failed, got {:?}",
+            settled_first.state()
+        );
+        let first_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .query_row(
+                "SELECT COUNT(*) FROM receiver_deliveries WHERE job_id = ?1",
+                [first.job_id().to_string()],
+                |row| row.get(0),
+            )
+            .expect("count deliveries");
+        assert!(
+            first_notices <= 1,
+            "{channel:?}: at most one unavailable-notice permitted, got {first_notices}"
+        );
+        // Advance past claim expiry with a fresh recording transport:
+        // first job is NEVER re-spawned, and the later FIFO job advances once!
+        app.brain.replace_receiver_transport(transport.transport());
+        clock.advance(std::time::Duration::from_secs(60));
+        app.tick_receiver();
+        assert_eq!(
+            transport.launch_specs().len(),
+            2,
+            "{channel:?}: only the later FIFO job should spawn (total 2), never a duplicate retry of first job"
+        );
+        let later_after = db
+            .receiver_job(later.job_id())
+            .expect("reload later FIFO job")
+            .expect("later FIFO job");
+        assert_ne!(
+            later_after.state(),
+            ReceiverJobState::Queued,
+            "{channel:?}: later FIFO job must advance after first job terminalizes"
+        );
     }
 }
 

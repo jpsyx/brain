@@ -10,9 +10,18 @@ import select
 import signal
 import struct
 import termios
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Sequence
+
+_THREAD_LOCAL = threading.local()
+
+
+def last_observed_child_pid() -> int | None:
+    """Return the most recent real PTY child PID spawned on this thread."""
+    val = getattr(_THREAD_LOCAL, "last_child_pid", None)
+    return val if isinstance(val, int) and val > 0 else None
 
 if __package__:
     from .isolated import wrap_loopback_only
@@ -101,6 +110,7 @@ def run_pty(
     timed_out = False
     stopped_early = False
     protocol_responses_sent = 0
+    _THREAD_LOCAL.last_child_pid = pid
     if on_start is not None:
         on_start(pid)
     try:

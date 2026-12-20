@@ -133,6 +133,18 @@ class IsolatedContext:
         ):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
 
+        eff_extra_dirs: list[pathlib.Path | str] = list(extra_path_dirs)
+        try:
+            if __package__:
+                from .runner import current_supported_dir
+            else:
+                from runner import current_supported_dir
+            sup_dir = current_supported_dir()
+            if sup_dir is not None:
+                eff_extra_dirs.insert(0, sup_dir)
+        except ImportError:
+            pass
+
         env: dict[str, str] = {
             "HOME": str(home),
             "XDG_CONFIG_HOME": str(xdg_config_home),
@@ -142,7 +154,7 @@ class IsolatedContext:
             "TMPDIR": str(tmp_dir),
             "TMP": str(tmp_dir),
             "TEMP": str(tmp_dir),
-            "PATH": build_tool_path(extra_path_dirs),
+            "PATH": build_tool_path(eff_extra_dirs),
             "TERM": "xterm-256color",
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",

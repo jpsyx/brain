@@ -22,7 +22,8 @@ if __package__:
         run_a03_interrupted_accepted_recovery,
         run_a03_pre_acceptance_retry,
     )
-    from .runner import _configure_isolated_frontend_home, _resolve_frontend_binary
+    from .runner import ScopedSupportedDir, _configure_isolated_frontend_home, _resolve_frontend_binary
+    from .terminal import last_observed_child_pid
     from .workspace import create_disposable_workspace
 else:
     from exec_observer import observe_session_exec, probe_case_executable
@@ -37,7 +38,8 @@ else:
         run_a03_interrupted_accepted_recovery,
         run_a03_pre_acceptance_retry,
     )
-    from runner import _configure_isolated_frontend_home, _resolve_frontend_binary
+    from runner import ScopedSupportedDir, _configure_isolated_frontend_home, _resolve_frontend_binary
+    from terminal import last_observed_child_pid
     from workspace import create_disposable_workspace
 
 
@@ -56,18 +58,14 @@ def atomic_symlink_swap(stable: pathlib.Path, target: pathlib.Path) -> pathlib.P
     return resolved
 
 
-def _with_supported_path(supported_dir: pathlib.Path):
-    class _PathGuard:
-        def __init__(self) -> None:
-            self._old = os.environ.get("PATH", "")
+def _with_supported_path(supported_dir: pathlib.Path) -> ScopedSupportedDir:
+    return ScopedSupportedDir(supported_dir)
 
-        def __enter__(self) -> None:
-            os.environ["PATH"] = str(supported_dir) + os.pathsep + self._old
 
-        def __exit__(self, exc_type, exc, tb) -> None:
-            os.environ["PATH"] = self._old
-
-    return _PathGuard()
+def _child_env_with_supported(supported_dir: pathlib.Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = str(supported_dir) + os.pathsep + env.get("PATH", "")
+    return env
 
 
 def _record(
@@ -148,20 +146,21 @@ def _handle_p10_p12(
                 channel=channel,
                 configure_home_fn=_configure_isolated_frontend_home,
             )
-            env_snap = dict(os.environ)
+            env_snap = _child_env_with_supported(supported_dir)
             tool_bin = str(_resolve_frontend_binary(frontend, path_env=env_snap["PATH"]))
             execs: list[dict[str, object]] = [
                 probe_case_executable(tool_bin, role="probe", env=env_snap).to_dict()
             ]
-            ok = bool(res_retry.passed)
-            if ok:
+            obs_pid = last_observed_child_pid()
+            ok = bool(res_retry.passed and obs_pid and obs_pid != os.getpid())
+            if ok and obs_pid is not None:
                 execs.append(
                     observe_session_exec(
                         tool_bin,
                         role="session",
                         env=env_snap,
-                        pid=os.getpid(),
-                        ppid=os.getppid(),
+                        pid=obs_pid,
+                        ppid=os.getpid(),
                     ).to_dict()
                 )
             subchecks = {
@@ -193,23 +192,26 @@ def _handle_p10_p12(
             channel=channel,
             configure_home_fn=_configure_isolated_frontend_home,
         )
-        env_snap = dict(os.environ)
+        env_snap = _child_env_with_supported(supported_dir)
         tool_bin = str(_resolve_frontend_binary(frontend, path_env=env_snap["PATH"]))
         execs = [probe_case_executable(tool_bin, role="probe", env=env_snap).to_dict()]
+        obs_pid = last_observed_child_pid()
         ok = bool(
             res.matched_answer_delivered
             and res.ready_marker_verified
             and res.negative_control_zero_deliveries
             and res.duplicate_webhook_blocked
+            and obs_pid
+            and obs_pid != os.getpid()
         )
-        if ok:
+        if ok and obs_pid is not None:
             execs.append(
                 observe_session_exec(
                     tool_bin,
                     role="session",
                     env=env_snap,
-                    pid=os.getpid(),
-                    ppid=os.getppid(),
+                    pid=obs_pid,
+                    ppid=os.getpid(),
                 ).to_dict()
             )
         subchecks = {
@@ -265,20 +267,21 @@ def _handle_p13_p14(
                 channel=channel,
                 configure_home_fn=_configure_isolated_frontend_home,
             )
-        env_snap = dict(os.environ)
+        env_snap = _child_env_with_supported(supported_dir)
         tool_bin = str(_resolve_frontend_binary(frontend, path_env=env_snap["PATH"]))
         execs: list[dict[str, object]] = [
             probe_case_executable(tool_bin, role="probe", env=env_snap).to_dict()
         ]
-        ok = bool(res.passed)
-        if ok:
+        obs_pid = last_observed_child_pid()
+        ok = bool(res.passed and obs_pid and obs_pid != os.getpid())
+        if ok and obs_pid is not None:
             execs.append(
                 observe_session_exec(
                     tool_bin,
                     role="recovery" if row_id == "P13" else "session",
                     env=env_snap,
-                    pid=os.getpid(),
-                    ppid=os.getppid(),
+                    pid=obs_pid,
+                    ppid=os.getpid(),
                 ).to_dict()
             )
         subchecks = {
@@ -427,15 +430,16 @@ def _handle_p15(
                     custom_command=False,
                 )
                 role_ok = bool(m_res.passed)
-            pos_ok = pos_doc_ok and role_ok
-            if pos_ok:
+            obs_pid = last_observed_child_pid()
+            pos_ok = pos_doc_ok and role_ok and bool(obs_pid and obs_pid != os.getpid())
+            if pos_ok and obs_pid is not None:
                 execs.append(
                     observe_session_exec(
                         str(supported_codex),
                         role="session",
-                        env=dict(os.environ),
-                        pid=os.getpid(),
-                        ppid=os.getppid(),
+                        env=_child_env_with_supported(supported_dir),
+                        pid=obs_pid,
+                        ppid=os.getpid(),
                     ).to_dict()
                 )
 
@@ -539,20 +543,21 @@ def _handle_p16(
             workspace_selector="m1-fixture",
             custom_command=False,
         )
-        env_snap = dict(os.environ)
+        env_snap = _child_env_with_supported(supported_dir)
         tool_bin = str(_resolve_frontend_binary(frontend, path_env=env_snap["PATH"]))
         execs: list[dict[str, object]] = [
             probe_case_executable(tool_bin, role="probe", env=env_snap).to_dict()
         ]
-        ok = doctor_ok and bool(res.passed)
-        if res.passed:
+        obs_pid = last_observed_child_pid()
+        ok = doctor_ok and bool(res.passed and obs_pid and obs_pid != os.getpid())
+        if ok and obs_pid is not None:
             execs.append(
                 observe_session_exec(
                     tool_bin,
                     role="session",
                     env=env_snap,
-                    pid=os.getpid(),
-                    ppid=os.getppid(),
+                    pid=obs_pid,
+                    ppid=os.getpid(),
                 ).to_dict()
             )
         subchecks = {

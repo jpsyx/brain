@@ -42,8 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.validate is not None:
-        if not args.suite or not args.revision:
-            parser.error("--validate requires --suite (m1|m2) and --revision <sha>")
+        if not args.suite or not args.revision or not args.binary_sha256:
+            parser.error("--validate requires --suite (m1|m2), --revision <sha>, and --binary-sha256 <hex>")
         errors = validate_suite_report(
             args.validate,
             suite=args.suite,

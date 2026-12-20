@@ -150,6 +150,17 @@ impl AppServices {
         }))
     }
 
+    pub(crate) fn terminalize_uncertain_receiver_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        owner: &str,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db
+            .terminalize_uncertain_receiver_launch(job_id, token, owner, now_unix_ms)
+    }
+
     #[cfg(test)]
     pub(crate) fn inject_receiver_recovery_commit_visible_error(&self) {
         self.receiver_recovery_commit_visible_error.set(true);

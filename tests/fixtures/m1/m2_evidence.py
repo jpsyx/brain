@@ -242,6 +242,12 @@ def validate_m2_row(
     # Independently cross-check exec provenance.
     execs = row.get("observed_execs")
     expected_execs = row.get("measured_session_exec_count")
+    parts = case_key.split(":")
+    expected_frontend = (
+        parts[1]
+        if len(parts) > 1 and parts[1] in ("claude", "codex", "opencode", "pi")
+        else None
+    )
     if (
         not isinstance(execs, list)
         or not isinstance(expected_execs, int)
@@ -260,6 +266,7 @@ def validate_m2_row(
             for err in validate_exec_provenance(
                 execs,
                 expected_session_execs=expected_execs,
+                expected_frontend=expected_frontend,
                 forbidden_sentinels=forbidden_sentinels,
             )
         )
@@ -286,8 +293,9 @@ def validate_m2_row(
         not isinstance(cleanup_ev, dict)
         or cleanup_ev.get("checked") is not True
         or cleanup_ev.get("child_exited") is not True
+        or cleanup_ev.get("sessions_released") is not True
     ):
-        errors.append(f"{case_key}: missing or failing cleanup_evidence")
+        errors.append(f"{case_key}: missing or failing cleanup_evidence (sessions_released/child_exited)")
 
     if row_id in _FRAME_CHECKED_ROWS:
         frame_ev = row.get("frame_evidence")
@@ -298,15 +306,34 @@ def validate_m2_row(
             or frame_ev.get("geometry_checked") is not True
         ):
             errors.append(f"{case_key}: missing or failing frame_evidence")
+        elif row_id == "P01" and len(parts) == 4:
+            if frame_ev.get("view") is not None and frame_ev.get("view") != parts[2]:
+                errors.append(
+                    f"{case_key}: frame_evidence.view {frame_ev.get('view')!r} != {parts[2]!r}"
+                )
+            if frame_ev.get("side") is not None and frame_ev.get("side") != parts[3]:
+                errors.append(
+                    f"{case_key}: frame_evidence.side {frame_ev.get('side')!r} != {parts[3]!r}"
+                )
 
     if row_id in _RECEIVER_ROWS:
         deliv_ev = row.get("delivery_evidence")
         if not isinstance(deliv_ev, dict) or deliv_ev.get("checked") is not True:
             errors.append(f"{case_key}: missing or unchecked delivery_evidence")
-        elif deliv_ev.get("terminal_deliveries") != row.get("terminal_deliveries"):
-            errors.append(
-                f"{case_key}: delivery_evidence.terminal_deliveries disagrees with row terminal_deliveries"
-            )
+        else:
+            if deliv_ev.get("terminal_deliveries") != row.get("terminal_deliveries"):
+                errors.append(
+                    f"{case_key}: delivery_evidence.terminal_deliveries disagrees with row terminal_deliveries"
+                )
+            if row_id == "P11":
+                if deliv_ev.get("notices") != 1:
+                    errors.append(
+                        f"{case_key}: P11 cancellation requires exactly 1 notice (got {deliv_ev.get('notices')!r})"
+                    )
+                if not isinstance(row.get("terminal_deliveries"), int) or int(row["terminal_deliveries"]) < 1:
+                    errors.append(
+                        f"{case_key}: P11 requires FIFO later job delivery >= 1 (got {row.get('terminal_deliveries')!r})"
+                    )
 
     # Terminal delivery uniqueness guard.
     deliveries = row.get("terminal_deliveries")

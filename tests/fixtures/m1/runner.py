@@ -11,12 +11,35 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
+
+_PATH_LOCAL = threading.local()
+
+
+class ScopedSupportedDir:
+    """Thread-local supported-binary directory without mutating process os.environ['PATH']."""
+
+    def __init__(self, supported_dir: pathlib.Path | None) -> None:
+        self._dir = supported_dir
+        self._prev: pathlib.Path | None = None
+
+    def __enter__(self) -> None:
+        self._prev = getattr(_PATH_LOCAL, "supported_dir", None)
+        _PATH_LOCAL.supported_dir = self._dir
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        _PATH_LOCAL.supported_dir = self._prev
+
+
+def current_supported_dir() -> pathlib.Path | None:
+    val = getattr(_PATH_LOCAL, "supported_dir", None)
+    return val if isinstance(val, pathlib.Path) else None
 
 from isolated import IsolatedContext, resolve_tool_on_path
 from launcher import CompiledFixtureLauncher
@@ -84,7 +107,11 @@ class FrontendTurnResult:
 def _resolve_frontend_binary(frontend: str, *, path_env: str | None = None) -> pathlib.Path:
     if frontend == "opencode":
         return resolve_opencode_binary()
-    found = resolve_tool_on_path(frontend, path_env if path_env is not None else os.environ.get("PATH", ""))
+    eff_path = path_env if path_env is not None else os.environ.get("PATH", "")
+    sup = current_supported_dir()
+    if sup is not None:
+        eff_path = str(sup) + os.pathsep + eff_path
+    found = resolve_tool_on_path(frontend, eff_path)
     if found is None:
         raise FileNotFoundError(f"frontend binary `{frontend}` not found on PATH")
     return found

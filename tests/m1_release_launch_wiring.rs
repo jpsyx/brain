@@ -302,7 +302,8 @@ fn claude_release_launch_materializes_private_config_dir_and_verifies_auth_parit
 
     let ws = make_workspace(&root, &home);
     let actor = test_actor();
-    let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude");
+    let fake_claude =
+        compiled_fixture::repo_fake_bin("claude/claude", "fake-claude-m1-wiring-auth");
     let transport = RecordingTransport::default();
     let mut controller = AgentController::for_workspace_with_command(
         Arc::clone(&ws),
@@ -375,7 +376,8 @@ fn claude_plain_unrestricted_launch_does_not_mirror_bypass_prompt() {
 
     let ws = make_workspace(&root, &home);
     let actor = test_actor();
-    let fake_claude = compiled_fixture::repo_fake_bin("claude/claude", "fake-claude");
+    let fake_claude =
+        compiled_fixture::repo_fake_bin("claude/claude", "fake-claude-m1-wiring-resume");
     let transport = RecordingTransport::default();
     let mut controller = AgentController::for_workspace_with_command(
         Arc::clone(&ws),

@@ -249,10 +249,23 @@ def _valid_identity_dict(identity: object) -> bool:
     return True
 
 
+def canonical_tool_name(tool: object, executable: object = None, realpath: object = None) -> str:
+    """Normalize a tool name or absolute binary path to canonical frontend label."""
+    for raw in (tool, executable, realpath):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        base = os.path.basename(raw.strip()).lower()
+        for stem in ("claude", "codex", "opencode", "pi"):
+            if base == stem or base.startswith(f"{stem}.") or base.startswith(f"{stem}-"):
+                return stem
+    return str(tool or "").strip().lower()
+
+
 def validate_exec_provenance(
     events: list[dict[str, object]],
     *,
     expected_session_execs: int,
+    expected_frontend: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
     disallow_unsupported_positive: bool = True,
 ) -> list[str]:
@@ -275,6 +288,9 @@ def validate_exec_provenance(
             if bad_key in event:
                 errors.append(f"event[{idx}] contains forbidden raw field {bad_key!r}")
         role = event.get("role")
+        canon_tool = canonical_tool_name(
+            event.get("tool"), event.get("executable"), event.get("realpath")
+        )
         if role in ("session", "retry", "recovery"):
             pid = event.get("pid")
             ppid = event.get("ppid")
@@ -284,11 +300,24 @@ def validate_exec_provenance(
                 errors.append(f"event[{idx}] {role} exec missing positive ppid (got {ppid!r})")
             if isinstance(pid, int) and isinstance(ppid, int) and pid == ppid:
                 errors.append(f"event[{idx}] {role} exec has invalid pid == ppid ({pid})")
+            if event.get("error") is not None:
+                errors.append(
+                    f"event[{idx}] positive {role} exec reported error={event.get('error')!r}"
+                )
+            exit_code = event.get("exit_code")
+            if exit_code not in (None, 0):
+                errors.append(
+                    f"event[{idx}] positive {role} exec reported non-zero exit_code={exit_code!r}"
+                )
+            if expected_frontend and canon_tool != expected_frontend:
+                errors.append(
+                    f"event[{idx}] canonical tool {canon_tool!r} does not match case frontend {expected_frontend!r}"
+                )
             if (
                 disallow_unsupported_positive
-                and event.get("tool") == "codex"
+                and canon_tool == "codex"
                 and isinstance(event.get("version"), str)
-                and "0.178.0" not in str(event.get("version"))
+                and ("0.178.0" not in str(event.get("version")) or "0.179.0" in str(event.get("version")))
             ):
                 errors.append(
                     f"event[{idx}] positive codex {role} exec has unsupported version ({event.get('version')!r})"

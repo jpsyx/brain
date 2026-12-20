@@ -223,4 +223,48 @@ impl Db {
         });
         Ok(CancelOutcome::Canceled { cleanup })
     }
+
+    /// Atomically terminalize an uncertain ordinary launch once local shutdown,
+    /// artifact removal, and session release are confirmed, inserting at most
+    /// one `unavailable-notice` and preventing pre-spawn retry of uncertain work.
+    pub fn terminalize_uncertain_receiver_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        owner: &str,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        let now = to_i64(now_unix_ms, "uncertain launch terminalization time")?;
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, job_id)? else {
+            return Ok(false);
+        };
+        let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
+            return Ok(false);
+        };
+        if job.token() != token
+            || candidate.owner.as_deref() != Some(owner)
+            || !matches!(
+                job.state(),
+                ReceiverJobState::Claimed
+                    | ReceiverJobState::Launching
+                    | ReceiverJobState::Launched
+            )
+        {
+            return Ok(false);
+        }
+        let effect = super::terminal::terminalize_without_observed_cleanup(
+            transaction,
+            &self.workspace_id,
+            &candidate,
+            &job,
+            ReceiverReconciliationReason::PreAcceptanceExhausted,
+            now,
+            false,
+        )?;
+        Ok(effect.is_some())
+    }
 }

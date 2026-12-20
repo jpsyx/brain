@@ -214,6 +214,9 @@ impl App {
         &mut self,
         mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
     ) {
+        // Renew the claim while cleanup is still in flight so another worker
+        // cannot reclaim uncertain work before shutdown and release complete.
+        let _ = self.authorize_receiver_owner_now(&pending.claimed.claim);
         if !pending.shutdown_complete {
             let shutdown_ok = pending.controller.shutdown().is_ok()
                 && !pending.controller.has_pending_cleanup();
@@ -244,9 +247,18 @@ impl App {
                 .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
             return;
         }
-        // Only drop staged attachments and release durable ownership after
-        // shutdown, artifact removal, and session release are all confirmed.
-        let _ = pending.claimed;
+        // Only terminalize and drop staged attachments after shutdown, artifact
+        // removal, and session release are all confirmed. Terminalizing prevents
+        // pre-spawn retry of uncertain work and inserts at most one notice.
+        let now = self.receiver_now_unix_ms();
+        if let Err(error) = self.services.terminalize_uncertain_receiver_launch(
+            pending.claimed.claim.job().id(),
+            pending.claimed.claim.job().token(),
+            pending.claimed.claim.claim().owner(),
+            now,
+        ) {
+            super::diag::failed("launch-cleanup-terminalize", error.as_ref());
+        }
     }
 
     pub(super) fn receiver_now_unix_ms(&self) -> u64 {
