@@ -115,6 +115,7 @@ struct SessionTab {
 pub(crate) struct RemovedSkillSession {
     pub(crate) key: crate::skill_session::SkillSessionKey,
     pub(crate) token: String,
+    pub(crate) controller: AgentController,
 }
 
 pub(crate) struct SkillSessionObservation {

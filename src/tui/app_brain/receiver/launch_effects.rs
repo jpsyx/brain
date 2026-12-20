@@ -211,18 +211,17 @@ fn preserve_successful_spawn(
     super::diag::note("launch-effects", "preserve-spawn-shutdown");
     // Preserve non-claimable correlation when post-spawn ownership/commit fails.
     let attribution = registration.commit();
-    let shutdown_failed = controller.shutdown().is_err();
-    if shutdown_failed || controller.has_pending_cleanup() {
-        receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
-            LaunchCleanupPendingReceiverRun {
-                claimed,
-                attribution,
-                controller,
-                _attachments: staged_attachments,
-                shutdown_complete: false,
-                artifacts_removed: false,
-                defer_once: true,
-            },
-        ));
-    }
+    let shutdown_complete =
+        controller.shutdown().is_ok() && !controller.has_pending_cleanup();
+    receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+        LaunchCleanupPendingReceiverRun {
+            claimed,
+            attribution,
+            controller,
+            _attachments: staged_attachments,
+            shutdown_complete,
+            artifacts_removed: false,
+            defer_once: !shutdown_complete,
+        },
+    ));
 }

@@ -106,12 +106,10 @@ impl App {
                     pending.claimed.claim.job().id(),
                     pending.claimed.claim.job().token(),
                     pending.claimed.claim.claim().owner(),
+                    Some(&pending.attribution),
                     self.receiver_now_unix_ms(),
                 ) {
                     super::diag::failed("shutdown-launch-cleanup-terminalize", error.as_ref());
-                }
-                if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
-                    super::diag::failed("shutdown-launch-cleanup-release", error.as_ref());
                 }
             }
         }

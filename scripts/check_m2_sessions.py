@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--revision", help="Expected Git revision SHA for --validate")
     parser.add_argument(
         "--binary-sha256",
-        help="Optional expected 64-hex release binary SHA-256 for --validate",
+        help="Expected 64-hex release binary SHA-256 (required with --validate)",
     )
 
     parser.add_argument("--brain", type=pathlib.Path, help="Path to release brain binary")

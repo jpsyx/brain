@@ -363,10 +363,7 @@ impl App {
     /// mutated tasks/habits).
     pub(crate) fn close_skill_session(&mut self, id: SessionTabId) {
         let old_handles = self.brain.projected_handles();
-        if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(id)) {
-            let _ = controller.shutdown();
-        }
-        let Some(removed) = self.brain.remove_skill_session(id) else {
+        let Some(mut removed) = self.brain.remove_skill_session(id) else {
             // Handle closing a still-Starting skill admission cleanly.
             if let Some(admission) = self.brain.admissions().find_by_tab(BrainTab::Session(id))
                 && let crate::tui::state::AdmissionKind::Skill(key) = admission.kind
@@ -377,6 +374,24 @@ impl App {
             }
             return;
         };
+        let shutdown_failed = match removed.controller.shutdown() {
+            Ok(()) => removed.controller.has_pending_cleanup(),
+            Err(error) => {
+                crate::logging::log(format!(
+                    "skill session tab close shutdown failed error={error}"
+                ));
+                true
+            }
+        };
+        if shutdown_failed {
+            self.brain.retain_failed_controller(
+                crate::tui::state::RetainedFailedController {
+                    target: crate::tui::state::PendingLaunchTarget::Skill(removed.key),
+                    controller: removed.controller,
+                    manual_cleanup: None,
+                },
+            );
+        }
         forget_unmet_require(&removed.token);
         crate::logging::log("skill session tab closed");
         crate::skill_session::signal::clear(self.context.workspace(), &removed.token);

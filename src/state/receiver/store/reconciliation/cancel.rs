@@ -224,16 +224,19 @@ impl Db {
         Ok(CancelOutcome::Canceled { cleanup })
     }
 
-    /// Atomically terminalize an uncertain ordinary launch once local shutdown,
-    /// artifact removal, and session release are confirmed, inserting at most
-    /// one `unavailable-notice` and preventing pre-spawn retry of uncertain work.
+    /// Atomically release the exact session registration (when provided) and
+    /// terminalize an uncertain ordinary launch once local shutdown and
+    /// artifact removal are confirmed, inserting at most one
+    /// `unavailable-notice` and preventing pre-spawn retry of uncertain work.
     pub fn terminalize_uncertain_receiver_launch(
         &self,
         job_id: crate::state::ReceiverJobId,
         token: crate::state::ReceiverJobToken,
         owner: &str,
+        attribution: Option<&crate::state::ReceiverSessionAttribution>,
         now_unix_ms: u64,
     ) -> Result<bool> {
+        let owner = validated_owner(owner)?;
         let now = to_i64(now_unix_ms, "uncertain launch terminalization time")?;
         let transaction = rusqlite::Transaction::new_unchecked(
             &self.conn,
@@ -246,6 +249,7 @@ impl Db {
             return Ok(false);
         };
         if job.token() != token
+            || job.attempt_kind() != crate::state::ReceiverAttemptKind::Ordinary
             || candidate.owner.as_deref() != Some(owner)
             || !matches!(
                 job.state(),
@@ -255,6 +259,15 @@ impl Db {
             )
         {
             return Ok(false);
+        }
+        if let Some(attribution) = attribution {
+            super::support::release_registration(
+                &transaction,
+                &self.workspace_id,
+                attribution.conversation_id(),
+                Some(attribution.instance()),
+                now,
+            )?;
         }
         let effect = super::terminal::terminalize_without_observed_cleanup(
             transaction,

@@ -559,7 +559,7 @@ def run_a03_fresh_followup_dup_unrelated(
                     st["port"] = port
 
                 if st["stage"] == "wait_ready":
-                    ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+                    ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
                     if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
                         st["s1"] = _send_inbound(
                             port,
@@ -802,7 +802,7 @@ def run_a03_pre_acceptance_retry(
                     port = _read_server_port(home)
 
                     if not st["sent"]:
-                        ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+                        ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
                         if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
                             mid = (
                                 f"SM{uuid.uuid4().hex}"
@@ -986,7 +986,7 @@ def run_a03_interrupted_accepted_recovery(
                 port = _read_server_port(home)
 
                 if st["stage"] == "wait_ready":
-                    ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+                    ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
                     if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
                         bpid = _find_brain_pid(home)
                         st["brain_pid"] = bpid
@@ -1180,7 +1180,7 @@ def run_a03_forced_terminal_failure(
                 def _stop() -> bool:
                     st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
                     port = _read_server_port(home)
-                    ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+                    ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
                     if (
                         not st["sent"]
                         and port is not None
@@ -1254,7 +1254,7 @@ def run_a03_forced_terminal_failure(
             )
             sessions = _count_sessions(state_db, frontend)
             trust_seen = has_trust_banner(pty_res.output)
-            ready_ok = True if frontend == "codex" else bool(st["verified_ids"])
+            ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
             passed = (
                 st["sent"]
                 and all_same_token

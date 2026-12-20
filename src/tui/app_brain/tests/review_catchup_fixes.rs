@@ -71,3 +71,30 @@ fn group_b_b4_waiting_skill_ids_are_monotonic_and_checked() {
     assert!(app.brain.remove_pending_skill_by_id(id_b));
     assert!(!app.brain.has_pending_skill_starts());
 }
+
+#[test]
+fn group_a_b3_close_skill_session_retains_failed_shutdown_controller() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+
+    let transport = TransportRecording::default();
+    transport.fail_next_shutdown("simulated stuck skill child");
+    let controller = AgentController::for_workspace_with_command(
+        std::sync::Arc::new(app.context.workspace().clone()),
+        AgentKind::Claude,
+        "claude".to_owned(),
+        email_actor(),
+        transport.transport(),
+    );
+    let key = SkillSessionKey::DailyTriage;
+    let tab_id = app.insert_test_skill_session(key, "Daily Triage", "tok-close-retain", controller);
+
+    app.close_skill_session(tab_id);
+
+    assert!(
+        app.brain
+            .has_retained_failed(&crate::tui::state::PendingLaunchTarget::Skill(key)),
+        "close_skill_session must retain unstopped controller when shutdown() fails"
+    );
+}

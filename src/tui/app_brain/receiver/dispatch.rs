@@ -244,16 +244,10 @@ impl App {
             pending.claimed.claim.job().id(),
             pending.claimed.claim.job().token(),
             pending.claimed.claim.claim().owner(),
+            Some(&pending.attribution),
             self.receiver_now_unix_ms(),
         ) {
             super::diag::failed("launch-cleanup-terminalize", error.as_ref());
-            pending.defer_once = true;
-            self.receiver
-                .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
-            return;
-        }
-        if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
-            super::diag::failed("launch-cleanup-release", error.as_ref());
             pending.defer_once = true;
             self.receiver
                 .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));

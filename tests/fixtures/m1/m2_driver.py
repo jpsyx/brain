@@ -1,9 +1,9 @@
 """Real public-Brain PTY drivers for M2 rows P01 through P09."""
 from __future__ import annotations
 
-import json
 import os
 import pathlib
+import shutil
 import sqlite3
 import time
 import uuid
@@ -21,7 +21,6 @@ if __package__:
     from .m2_matrix import register_row_handler
     from .manual import (
         _query_brain_sessions,
-        _query_manual_sessions,
         run_a01_manual_variant,
         run_a01_restart_palette,
     )
@@ -51,7 +50,6 @@ else:
     from m2_matrix import register_row_handler
     from manual import (
         _query_brain_sessions,
-        _query_manual_sessions,
         run_a01_manual_variant,
         run_a01_restart_palette,
     )
@@ -236,6 +234,12 @@ def _run_p01_views_and_geometry(
     oc_bin = resolve_opencode_binary()
     with _with_supported_path(supported_dir):
         fe_bin = _resolve_frontend_binary(frontend)
+        raw_which = shutil.which(frontend)
+    extra_dirs = [supported_dir, fe_bin.parent, oc_bin.parent]
+    if raw_which:
+        raw_parent = pathlib.Path(raw_which).parent
+        if raw_parent not in extra_dirs:
+            extra_dirs.insert(1, raw_parent)
     nonce = f"m2p01{frontend}{view}{side}{uuid.uuid4().hex[:6]}"
     flag = FRONTEND_CLI_FLAGS[frontend]
 
@@ -243,7 +247,7 @@ def _run_p01_views_and_geometry(
         LoopbackModelServer([TurnSpec(nonce=nonce, answer_text=f"p01-ok-{frontend}")], api_key=M1_API_KEY) as model_srv,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
         IsolatedContext.create(
-            extra_path_dirs=[supported_dir, fe_bin.parent, oc_bin.parent],
+            extra_path_dirs=extra_dirs,
             registry_url=npm_reg.base_url,
         ) as ctx,
     ):
@@ -371,7 +375,7 @@ def _run_p01_views_and_geometry(
                 return None
 
             res = run_pty(
-                brain_bin,
+                brain_bin.resolve(),
                 args,
                 cwd=ws,
                 env=env,

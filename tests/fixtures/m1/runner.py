@@ -312,15 +312,12 @@ def _has_fault_specific_refusal(
         return False
     if row_id == "A06":
         if frontend == "opencode":
-            return "opencode_cmd must not assign opencode_config_content" in combined
-        if frontend == "codex":
-            return "cannot safely read codex developer instructions" in combined
+            return (
+                "opencode_config_content cannot be set in the command" in combined
+                or "opencode_cmd must not assign opencode_config_content" in combined
+            )
         return "unsupported shell syntax" in combined
     if row_id == "A07":
-        if frontend == "opencode":
-            return "cannot preserve opencode instructions" in combined
-        if frontend == "codex":
-            return "cannot safely read codex developer instructions" in combined
         return "shell, interpreter, and launcher wrappers are not allowed" in combined
     if row_id == "A08":
         return "resolves outside" in combined and "agent_session_start_hook.py" in combined

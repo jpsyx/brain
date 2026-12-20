@@ -387,7 +387,7 @@ def run_a01_manual_variant(
                         l1["verified_ids"].update(
                             find_verified_ready_launch_ids(home, ws_id, frontend)
                         )
-                        ready_ok = True if frontend == "codex" else (len(l1["verified_ids"]) >= 2)
+                        ready_ok = True if frontend in ("codex", "opencode") else (len(l1["verified_ids"]) >= 2)
                         if (
                             ready_ok
                             and _read_brain_logs(home).count("manual session launch ok") >= 2

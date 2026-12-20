@@ -155,10 +155,11 @@ impl AppServices {
         job_id: crate::state::ReceiverJobId,
         token: crate::state::ReceiverJobToken,
         owner: &str,
+        attribution: Option<&crate::state::ReceiverSessionAttribution>,
         now_unix_ms: u64,
     ) -> Result<bool> {
         self.db
-            .terminalize_uncertain_receiver_launch(job_id, token, owner, now_unix_ms)
+            .terminalize_uncertain_receiver_launch(job_id, token, owner, attribution, now_unix_ms)
     }
 
     #[cfg(test)]

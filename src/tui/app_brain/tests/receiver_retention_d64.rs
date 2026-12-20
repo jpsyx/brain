@@ -154,25 +154,24 @@ fn d64_ordinary_receiver_spawn_error_with_failed_shutdown_retains_exact_ownershi
             .receiver_job(first.job_id())
             .expect("reload first job")
             .expect("first job");
-        assert!(
-            matches!(
-                settled_first.state(),
-                ReceiverJobState::AnswerReady | ReceiverJobState::Failed
-            ),
-            "{channel:?}: uncertain launch after confirmed shutdown must terminalize to AnswerReady/Failed, got {:?}",
+        assert_eq!(
+            settled_first.state(),
+            ReceiverJobState::AnswerReady,
+            "{channel:?}: uncertain launch after confirmed shutdown must terminalize to AnswerReady on replyable channel, got {:?}",
             settled_first.state()
         );
         let first_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
             .expect("conn")
             .query_row(
-                "SELECT COUNT(*) FROM receiver_deliveries WHERE job_id = ?1",
+                "SELECT COUNT(*) FROM receiver_deliveries
+                 WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
                 [first.job_id().to_string()],
                 |row| row.get(0),
             )
             .expect("count deliveries");
         assert_eq!(
             first_notices, 1,
-            "{channel:?}: exactly one unavailable-notice must be recorded for replyable channel"
+            "{channel:?}: exactly one ready unavailable-notice must be recorded for replyable channel"
         );
         // Advance past claim expiry with a fresh recording transport:
         // first job is NEVER re-spawned, and the later FIFO job advances once!
@@ -306,8 +305,39 @@ fn d64_recovery_spawn_error_with_failed_shutdown_retains_exact_recovery_run_on_e
             0,
             "{channel:?}: recovery registration must be released after confirmed cleanup"
         );
-        // Tick 3 advances the later FIFO follower now that recovery cleanup is confirmed.
+        // D66-B4: verify recovery job terminalized to AnswerReady with exactly 1 ready unavailable-notice,
+        // and advancing past claim expiry never duplicate-spawns `first`.
+        let settled_recovery = db
+            .receiver_job(first.job_id())
+            .expect("reload first recovery job")
+            .expect("first recovery job");
+        assert_eq!(
+            settled_recovery.state(),
+            ReceiverJobState::AnswerReady,
+            "{channel:?}: failed recovery after confirmed cleanup must terminalize to AnswerReady"
+        );
+        let recovery_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .query_row(
+                "SELECT COUNT(*) FROM receiver_deliveries
+                 WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+                [first.job_id().to_string()],
+                |row| row.get(0),
+            )
+            .expect("count recovery deliveries");
+        assert_eq!(
+            recovery_notices, 1,
+            "{channel:?}: recovery cleanup must record exactly 1 ready unavailable-notice"
+        );
+        // Tick after +60s advances the later FIFO follower once and never duplicate-spawns `first`.
+        app.brain.replace_receiver_transport(transport.transport());
+        clock.advance(std::time::Duration::from_secs(60));
         app.tick_receiver();
+        assert_eq!(
+            transport.launch_specs().len(),
+            2,
+            "{channel:?}: only the later FIFO job should spawn (total 2), never a duplicate recovery spawn"
+        );
         assert_ne!(
             db.receiver_job(later.job_id())
                 .expect("reload later job")
@@ -317,4 +347,59 @@ fn d64_recovery_spawn_error_with_failed_shutdown_retains_exact_recovery_run_on_e
             "{channel:?}: later FIFO job should advance once recovery cleanup completes"
         );
     }
+}
+
+#[test]
+fn d66_b1_b2_atomic_terminalize_guards_and_shutdown_during_launch_cleanup() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.receiver.record_intent(true);
+    let clock = ReceiverClock::new();
+    app.services
+        .replace_receiver_sync_runtime(Box::new(clock.clone()));
+    let db = Db::open(app.context.workspace()).expect("state DB");
+    let first = accept_channel_job(&app, &db, Channel::Email, "shutdown during cleanup", 100);
+
+    let transport = TransportRecording::default();
+    transport.fail_next_spawn("simulated spawn error");
+    transport.fail_next_shutdown("simulated initial stuck child");
+    app.brain.replace_receiver_transport(transport.transport());
+
+    app.tick_receiver();
+    assert_eq!(
+        count_active_receiver_registrations(app.context.state_db_path()),
+        1,
+        "registration must remain active in LaunchCleanupPending"
+    );
+
+    // Orderly shutdown while LaunchCleanupPending (next shutdown succeeds):
+    // must atomically release registration AND terminalize the job to AnswerReady.
+    app.shutdown_receiver_runtime();
+    assert_eq!(
+        count_active_receiver_registrations(app.context.state_db_path()),
+        0,
+        "shutdown_receiver_runtime must atomically release registration"
+    );
+    let settled = db
+        .receiver_job(first.job_id())
+        .expect("reload job")
+        .expect("job");
+    assert_eq!(
+        settled.state(),
+        ReceiverJobState::AnswerReady,
+        "shutdown_receiver_runtime must atomically terminalize LaunchCleanupPending to AnswerReady"
+    );
+    // Reject empty owner in terminalize_uncertain_receiver_launch (D66-B1 guard).
+    assert!(
+        db.terminalize_uncertain_receiver_launch(
+            first.job_id(),
+            settled.token(),
+            "",
+            None,
+            clock.unix_ms(),
+        )
+        .is_err(),
+        "empty owner must be rejected by terminalize_uncertain_receiver_launch"
+    );
 }
