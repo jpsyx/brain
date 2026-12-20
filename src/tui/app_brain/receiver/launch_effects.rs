@@ -30,6 +30,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
 
     pub(super) fn spawn_prepared(
         self,
+        handle: crate::tui::model::SessionHandle,
         claimed: ClaimedReceiverRun,
         staged_attachments: PreparedReceiverAttachments,
         registration: ReceiverSessionRegistration<'_, AppServices>,
@@ -41,13 +42,22 @@ impl<'app> ReceiverLaunchEffects<'app> {
             receiver,
             services,
         } = self;
+        let job_id = claimed.claim.job().id();
         let launch = controller.spawn_prepared(prepared);
         #[cfg(test)]
         receiver.run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Spawn);
         if let Err(error) = launch {
             crate::logging::log(format!("receiver process spawn failed: {error}"));
-            if let Err(error) = cleanup_receiver_launch(Some(registration), &mut controller) {
-                super::diag::failed("launch-effects-cleanup", error.as_ref());
+            let _ = brain.admissions_mut().remove(handle);
+            let shutdown_failed = cleanup_receiver_launch(Some(registration), &mut controller).is_err();
+            if shutdown_failed || controller.has_pending_cleanup() {
+                brain.retain_failed_controller(crate::tui::state::RetainedFailedController {
+                    target: crate::tui::state::PendingLaunchTarget::Additional(format!(
+                        "receiver:{job_id}"
+                    )),
+                    controller,
+                    manual_cleanup: None,
+                });
             }
             if let Err(error) = super::ownership::retry_receiver_owner_now(
                 services,
@@ -62,14 +72,16 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(Some(owner)) => owner,
             Ok(None) => {
                 super::diag::note("launch-effects", "post-spawn-owner-lost");
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(brain, job_id, registration, controller);
                 return;
             }
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver post-spawn claim validation failed: {error:#}"
                 ));
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(brain, job_id, registration, controller);
                 return;
             }
         };
@@ -89,26 +101,23 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(true) => {}
             Ok(false) => {
                 super::diag::note("launch-effects", "launch-commit-miss");
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(brain, job_id, registration, controller);
                 return;
             }
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver launch observation commit failed: {error:#}"
                 ));
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(brain, job_id, registration, controller);
                 return;
             }
         }
 
-        let title = format!(
-            "Receiver · {}",
-            match claimed.claim.job().inbound().channel {
-                crate::server::receiver::Channel::Sms => "SMS",
-                crate::server::receiver::Channel::Email => "Email",
-            }
-        );
-        let tab = brain.add_receiver_run(
+        let title = super::admission::receiver_tab_title(claimed.claim.job().inbound().channel);
+        let tab = brain.attach_admitted_receiver_run(
+            handle,
             claimed.claim.job().id(),
             title,
             claimed.identity.instance().to_owned(),
@@ -120,6 +129,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(tab_id) => tab_id,
             Err(error) => {
                 crate::logging::log(format!("receiver tab allocation failed: {error}"));
+                let _ = brain.admissions_mut().remove(handle);
                 let _ = registration.commit();
                 return;
             }
@@ -156,12 +166,21 @@ impl<'app> ReceiverLaunchEffects<'app> {
 }
 
 fn preserve_successful_spawn(
+    brain: &mut BrainPanelState,
+    job_id: crate::state::ReceiverJobId,
     registration: ReceiverSessionRegistration<'_, AppServices>,
-    controller: &mut AgentController,
+    mut controller: AgentController,
 ) {
     super::diag::note("launch-effects", "preserve-spawn-shutdown");
     let _ = registration.commit();
-    if let Err(error) = controller.shutdown() {
-        super::diag::failed("launch-effects-shutdown", &error);
+    let shutdown_failed = controller.shutdown().is_err();
+    if shutdown_failed || controller.has_pending_cleanup() {
+        brain.retain_failed_controller(crate::tui::state::RetainedFailedController {
+            target: crate::tui::state::PendingLaunchTarget::Additional(format!(
+                "receiver:{job_id}"
+            )),
+            controller,
+            manual_cleanup: None,
+        });
     }
 }

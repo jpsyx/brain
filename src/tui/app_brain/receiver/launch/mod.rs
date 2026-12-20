@@ -60,10 +60,7 @@ impl App {
         claimed: ClaimedReceiverRun,
         staged_attachments: PreparedReceiverAttachments,
     ) {
-        let preparation_authority = super::preparation::PreparationAuthority::begin(
-            1,
-            std::time::Instant::now(),
-        );
+        let preparation_started = std::time::Instant::now();
         let local_attachment_paths = staged_attachments
             .staged()
             .iter()
@@ -88,12 +85,8 @@ impl App {
         );
         match self.authorize_receiver_owner_now(&claimed.claim) {
             Ok(Some(_)) => {
-                let gate = preparation_authority.check(
-                    std::time::Instant::now(),
-                    true,
-                    1,
-                    true,
-                );
+                let gate = super::preparation::PreparationAuthority::begin(0, preparation_started)
+                    .check(std::time::Instant::now(), true, 0, true);
                 if gate != super::preparation::PreparationGate::Authorized {
                     let cat = crate::agent::classify_stage_failure(
                         crate::agent::LaunchFailureStage::AuthorityLost,
@@ -134,6 +127,24 @@ impl App {
             }
         };
 
+        let handle = match self.admit_receiver_attempt(
+            claimed.claim.job().id(),
+            claimed.claim.job().inbound().channel,
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                crate::logging::log(format!("receiver probe admission failed: {error}"));
+                if let Err(retry_error) =
+                    self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
+                {
+                    super::diag::failed("launch-retry", retry_error.as_ref());
+                }
+                return;
+            }
+        };
+        let preparation_authority =
+            super::preparation::PreparationAuthority::begin(handle.generation, preparation_started);
+
         let transport = receiver_transport(self);
         let actor = claimed.claim.job().inbound().actor.clone();
         let controller = self.controller_for_transport(actor, transport);
@@ -142,6 +153,7 @@ impl App {
             now,
             preparation_authority.remaining(now),
         ) else {
+            self.retire_unattached_receiver_admission(handle);
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::AuthorityLost,
             );
@@ -155,7 +167,7 @@ impl App {
         let cancel = crate::agent::CancelToken::new();
         let resume_candidate = super::resume::candidate_session(&controller, &claimed);
         let pending = crate::agent::PendingLaunch::spawn(
-            1,
+            handle.generation,
             cancel.clone(),
             move |worker_cancel| {
                 let mode = if resume_candidate.is_some() {
@@ -181,6 +193,7 @@ impl App {
         self.receiver
             .store_durable_run(DurableReceiverRun::Probing(
                 crate::tui::receiver::ProbingReceiverRun {
+                    handle,
                     claimed,
                     staged_attachments,
                     capability_plan,

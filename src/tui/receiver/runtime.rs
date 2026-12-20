@@ -293,7 +293,6 @@ impl ReceiverRuntime {
         std::mem::replace(&mut self.durable_run, DurableReceiverRun::Idle)
     }
 
-    #[cfg(test)]
     pub(crate) const fn durable_run_kind_is_preparing(&self) -> bool {
         matches!(
             self.durable_run,

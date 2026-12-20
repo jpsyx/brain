@@ -22,11 +22,13 @@ impl App {
             DurableReceiverRun::Claimed(claimed) => self.shutdown_claimed_receiver_run(&claimed),
             DurableReceiverRun::Probing(probe) => {
                 probe.pending.cancel();
+                self.retire_unattached_receiver_admission(probe.handle);
                 self.shutdown_claimed_receiver_run(&probe.claimed);
             }
             DurableReceiverRun::Preparing(prep) => {
                 prep.pending.cancel();
                 let _ = self.services.release_receiver_session(&prep.attribution);
+                self.retire_unattached_receiver_admission(prep.handle);
                 self.shutdown_claimed_receiver_run(&prep.claimed);
             }
             DurableReceiverRun::RecoveryClaimed(claimed) => {
@@ -36,6 +38,7 @@ impl App {
             }
             DurableReceiverRun::RecoveryProbing(probe) => {
                 probe.pending.cancel();
+                self.retire_unattached_receiver_admission(probe.handle);
                 self.services
                     .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
                 self.services.shutdown_receiver_attachments();
@@ -43,6 +46,7 @@ impl App {
             DurableReceiverRun::RecoveryPreparing(prep) => {
                 prep.pending.cancel();
                 let _ = self.services.release_receiver_session(&prep.attribution);
+                self.retire_unattached_receiver_admission(prep.handle);
                 self.services
                     .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
                 self.services.shutdown_receiver_attachments();

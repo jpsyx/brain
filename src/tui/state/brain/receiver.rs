@@ -24,6 +24,33 @@ impl BrainPanelState {
             .poll_receiver_run(id, job_id, instance, request)
     }
 
+    /// Attach a spawned receiver controller onto its already-admitted
+    /// `SessionHandle` from probe entry without allocating a second tab ID.
+    pub(crate) fn attach_admitted_receiver_run(
+        &mut self,
+        handle: crate::tui::model::SessionHandle,
+        job_id: ReceiverJobId,
+        title: String,
+        instance: String,
+        mut controller: AgentController,
+    ) -> Result<SessionTabId, ReceiverRunTabError> {
+        let crate::tui::model::BrainTab::Session(id) = handle.tab else {
+            let _ = controller.shutdown();
+            return Err(ReceiverRunTabError::AlreadyRunning);
+        };
+        if !self.session_tabs.receiver_run_observations().is_empty()
+            || self.admissions.handle_for_tab(handle.tab) != Some(handle)
+        {
+            let _ = controller.shutdown();
+            return Err(ReceiverRunTabError::AlreadyRunning);
+        }
+        let _ = self.admissions.mark_live(handle);
+        self.session_tabs
+            .attach_receiver_run(id, job_id, title, instance, controller);
+        Ok(id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_receiver_run(
         &mut self,
         job_id: ReceiverJobId,

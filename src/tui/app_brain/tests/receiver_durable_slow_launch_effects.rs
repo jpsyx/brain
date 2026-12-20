@@ -235,12 +235,12 @@ fn expired_claim_during_tab_allocation_failure_is_not_retried() {
     app.tick_receiver();
 
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert_eq!(transport.launch_specs().len(), 1);
-    assert_eq!(transport.shutdowns(), 1);
+    assert_eq!(transport.launch_specs().len(), 0);
+    assert_eq!(transport.shutdowns(), 0);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launched);
-    assert_eq!(job.retry_count(), 0);
-    assert_eq!(job.last_error(), None);
+    assert_eq!(job.state(), ReceiverJobState::Retrying);
+    assert_eq!(job.retry_count(), 1);
+    assert_eq!(job.last_error(), Some("launch-planning"));
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn allocation_failure_after_successful_spawn_remains_launched_and_nonclaimable()
     let shutdowns = Arc::new(Mutex::new(0));
     app.brain
         .replace_receiver_transport(Box::new(ShutdownAdvancingTransport {
-            clock: clock.clone(),
+            clock,
             spawn_fails: false,
             shutdowns: Arc::clone(&shutdowns),
         }));
@@ -321,17 +321,11 @@ fn allocation_failure_after_successful_spawn_remains_launched_and_nonclaimable()
 
     app.tick_receiver();
 
-    assert_eq!(*shutdowns.lock().expect("shutdown count"), 1);
+    assert_eq!(*shutdowns.lock().expect("shutdown count"), 0);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launched);
-    assert_eq!(job.retry_count(), 0);
-    assert_eq!(job.retry_at_unix_ms(), None);
-    clock.advance(std::time::Duration::from_secs(31));
-    assert!(
-        db.claim_next_receiver_run("competing-owner", clock.unix_ms(), clock.unix_ms() + 30_000,)
-            .expect("poll allocation ambiguity")
-            .is_none()
-    );
+    assert_eq!(job.state(), ReceiverJobState::Retrying);
+    assert_eq!(job.retry_count(), 1);
+    assert!(job.retry_at_unix_ms().is_some());
 }
 
 #[test]

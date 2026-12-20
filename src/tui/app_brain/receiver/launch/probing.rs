@@ -14,9 +14,13 @@ impl App {
         mut probe: crate::tui::receiver::ProbingReceiverRun,
         receiver_enabled: bool,
     ) {
-        let gate = probe
-            .authority
-            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        let handle = probe.handle;
+        let gate = probe.authority.check(
+            std::time::Instant::now(),
+            receiver_enabled,
+            handle.generation,
+            self.receiver_admission_matches(handle),
+        );
         if gate != super::super::preparation::PreparationGate::Authorized {
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::AuthorityLost,
@@ -26,6 +30,7 @@ impl App {
                 cat.code()
             ));
             probe.pending.cancel();
+            self.retire_unattached_receiver_admission(handle);
             return;
         }
         let Some(outcome) = probe.pending.try_poll() else {
@@ -33,6 +38,18 @@ impl App {
                 .store_durable_run(DurableReceiverRun::Probing(probe));
             return;
         };
+        self.finish_probing_receiver_run(probe, outcome);
+        if !self.receiver.durable_run_kind_is_preparing() {
+            self.retire_unattached_receiver_admission(handle);
+        }
+    }
+
+    fn finish_probing_receiver_run(
+        &mut self,
+        probe: crate::tui::receiver::ProbingReceiverRun,
+        outcome: Result<crate::tui::receiver::ProbedReceiverController, crate::agent::AgentError>,
+    ) {
+        let handle = probe.handle;
         let (mut controller, availability, probed_resume) = match outcome {
             Ok(crate::tui::receiver::ProbedReceiverController {
                 controller,
@@ -41,6 +58,7 @@ impl App {
             }) => (controller, availability, resume_exists),
             Err(error) => {
                 crate::logging::log(format!("receiver probe worker failed: {error}"));
+                self.retire_unattached_receiver_admission(handle);
                 if let Err(retry_error) = self
                     .retry_receiver_owner_now(&probe.claimed.claim, ReceiverLaunchFailure::Planning)
                 {
@@ -70,8 +88,8 @@ impl App {
                 let gate = preparation_authority.check(
                     std::time::Instant::now(),
                     true,
-                    1,
-                    true,
+                    handle.generation,
+                    self.receiver_admission_matches(handle),
                 );
                 if gate != super::super::preparation::PreparationGate::Authorized {
                     let cat = crate::agent::classify_stage_failure(
@@ -82,12 +100,14 @@ impl App {
                         cat.code()
                     ));
                     super::super::diag::note("launch", "preparation-budget-expired");
+                    self.retire_unattached_receiver_admission(handle);
                     return;
                 }
             }
             Ok(None) => {
                 super::super::diag::note("launch", "owner-lost-availability");
                 cleanup_unregistered(&mut controller);
+                self.retire_unattached_receiver_admission(handle);
                 return;
             }
             Err(error) => {
@@ -95,6 +115,7 @@ impl App {
                     "receiver post-availability claim validation failed: {error:#}"
                 ));
                 cleanup_unregistered(&mut controller);
+                self.retire_unattached_receiver_admission(handle);
                 self.receiver
                     .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 return;
@@ -103,6 +124,7 @@ impl App {
         if let Err(error) = availability {
             crate::logging::log(format!("receiver frontend unavailable: {error}"));
             cleanup_unregistered(&mut controller);
+            self.retire_unattached_receiver_admission(handle);
             if let Err(error) =
                 self.retry_receiver_owner_now(&claimed.claim, ReceiverLaunchFailure::Planning)
             {
@@ -341,7 +363,7 @@ impl App {
         ));
         let attribution = registration.commit();
         let pending = crate::agent::PendingLaunch::spawn(
-            1,
+            handle.generation,
             cancel,
             move |worker_cancel| {
                 let bounded_request = request.with_preparation_controls(budget, worker_cancel);
@@ -355,6 +377,7 @@ impl App {
         self.receiver
             .store_durable_run(DurableReceiverRun::Preparing(
                 crate::tui::receiver::PreparingReceiverRun {
+                    handle,
                     claimed,
                     staged_attachments,
                     attribution,

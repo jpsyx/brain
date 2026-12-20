@@ -3,7 +3,7 @@
 use crate::agent::{AgentController, PendingLaunch, PreparedLaunch};
 use crate::state::{ReceiverReconciliationEffect, ReceiverRunClaim, ReceiverSessionAttribution};
 use crate::tui::app_brain::receiver::preparation::PreparationAuthority;
-use crate::tui::model::SessionTabId;
+use crate::tui::model::{SessionHandle, SessionTabId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReceiverEffectOutcome {
@@ -34,6 +34,7 @@ pub(crate) struct ProbedReceiverController {
 }
 
 pub(crate) struct ProbingReceiverRun {
+    pub(crate) handle: SessionHandle,
     pub(crate) claimed: ClaimedReceiverRun,
     pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
     pub(crate) capability_plan: Option<crate::access::CapabilityPlan>,
@@ -44,6 +45,7 @@ pub(crate) struct ProbingReceiverRun {
 }
 
 pub(crate) struct ProbingRecoveryRun {
+    pub(crate) handle: SessionHandle,
     pub(crate) claimed: ClaimedReceiverRun,
     pub(crate) kind: crate::agent::AgentKind,
     pub(crate) capability_plan: Option<crate::access::CapabilityPlan>,
@@ -59,6 +61,7 @@ pub(crate) struct PreparedReceiverController {
 }
 
 pub(crate) struct PreparingReceiverRun {
+    pub(crate) handle: SessionHandle,
     pub(crate) claimed: ClaimedReceiverRun,
     pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
     pub(crate) attribution: ReceiverSessionAttribution,
@@ -67,6 +70,7 @@ pub(crate) struct PreparingReceiverRun {
 }
 
 pub(crate) struct PreparingRecoveryRun {
+    pub(crate) handle: SessionHandle,
     pub(crate) claimed: ClaimedReceiverRun,
     pub(crate) attribution: ReceiverSessionAttribution,
     pub(crate) pid: i32,

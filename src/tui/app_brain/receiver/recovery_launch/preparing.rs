@@ -12,12 +12,17 @@ impl App {
         mut prep: crate::tui::receiver::PreparingRecoveryRun,
         receiver_enabled: bool,
     ) {
-        let gate = prep
-            .authority
-            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        let handle = prep.handle;
+        let gate = prep.authority.check(
+            std::time::Instant::now(),
+            receiver_enabled,
+            handle.generation,
+            self.receiver_admission_matches(handle),
+        );
         if gate != super::super::preparation::PreparationGate::Authorized {
             prep.pending.cancel();
             let _ = self.services.release_receiver_session(&prep.attribution);
+            self.retire_unattached_receiver_admission(handle);
             return;
         }
         match self.recovery_owner_decision(&prep.claimed) {
@@ -25,6 +30,7 @@ impl App {
             RecoveryOwnerDecision::Lost => {
                 prep.pending.cancel();
                 let _ = self.services.release_receiver_session(&prep.attribution);
+                self.retire_unattached_receiver_admission(handle);
                 return;
             }
             RecoveryOwnerDecision::StoreUnavailable => {
@@ -70,6 +76,9 @@ impl App {
                 None
             }
         };
+        // Release the probe-entry Starting admission before recovery activation
+        // (which reserves and inserts its own receiver tab) or on prep failure.
+        self.retire_unattached_receiver_admission(handle);
         if let Some(spawned) = spawned {
             self.continue_spawned_receiver_recovery(spawned);
         }

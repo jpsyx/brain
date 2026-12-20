@@ -181,6 +181,6 @@ impl App {
     pub(in crate::tui) fn reconcile_brain_after_change(&mut self, old_handles: &[SessionHandle]) {
         let new_handles = self.brain.projected_handles();
         self.shell.reconcile_brain_tabs(old_handles, &new_handles);
-        self.sync_panel_geometry();
+        let _ = self.sync_panel_rect();
     }
 }

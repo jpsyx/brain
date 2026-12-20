@@ -56,9 +56,13 @@ impl App {
         mut prep: crate::tui::receiver::PreparingReceiverRun,
         receiver_enabled: bool,
     ) {
-        let gate = prep
-            .authority
-            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        let handle = prep.handle;
+        let gate = prep.authority.check(
+            std::time::Instant::now(),
+            receiver_enabled,
+            handle.generation,
+            self.receiver_admission_matches(handle),
+        );
         if gate != super::super::preparation::PreparationGate::Authorized {
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::AuthorityLost,
@@ -69,6 +73,7 @@ impl App {
             ));
             prep.pending.cancel();
             let _ = self.services.release_receiver_session(&prep.attribution);
+            self.retire_unattached_receiver_admission(handle);
             return;
         }
         match self.authorize_receiver_owner_now(&prep.claimed.claim) {
@@ -76,6 +81,7 @@ impl App {
             Ok(None) => {
                 prep.pending.cancel();
                 let _ = self.services.release_receiver_session(&prep.attribution);
+                self.retire_unattached_receiver_admission(handle);
                 return;
             }
             Err(error) => {
@@ -106,6 +112,7 @@ impl App {
                     &self.services,
                 )
                 .spawn_prepared(
+                    handle,
                     prep.claimed,
                     prep.staged_attachments,
                     registration,
@@ -117,6 +124,7 @@ impl App {
             Err(error) => {
                 crate::logging::log(format!("receiver async preparation failed: {error}"));
                 let _ = registration.cleanup();
+                self.retire_unattached_receiver_admission(handle);
                 if let Err(error) =
                     self.retry_receiver_owner_now(&prep.claimed.claim, ReceiverLaunchFailure::Spawn)
                 {

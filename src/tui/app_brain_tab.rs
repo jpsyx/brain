@@ -40,17 +40,14 @@ impl App {
             .active_brain_tab_index(&self.brain.projected_handles())
     }
 
-    /// Recompute shell layout from the last known terminal area, update
-    /// `brain_rect`, and remeasure the visible active child PTY whenever its
-    /// inner area is non-zero (suppressing zero-size PTY calls).
-    pub(crate) fn sync_panel_geometry(&mut self) {
+    /// Pure layout-rect refresh (`brain_rect` only, zero controller access).
+    /// Safe to call from receiver-reachable tab reconciliation paths.
+    pub(crate) fn sync_panel_rect(&mut self) -> Option<ratatui::layout::Rect> {
         if !self.brain.any_panel_visible() {
             self.shell.record_brain_rect(None);
-            return;
+            return None;
         }
-        let Some(total) = self.shell.terminal_area() else {
-            return;
-        };
+        let total = self.shell.terminal_area()?;
         let error_height = self.status.error().map_or(0, |message| {
             crate::tui::draw::error::error_banner_height(message, total)
         });
@@ -64,7 +61,14 @@ impl App {
             self.brain.tab_titles().len(),
         );
         self.shell.record_brain_rect(geom.brain_area);
-        if let Some(inner) = geom.brain_inner_term
+        geom.brain_inner_term
+    }
+
+    /// Recompute shell layout from the last known terminal area, update
+    /// `brain_rect`, and remeasure the visible active child PTY whenever its
+    /// inner area is non-zero (suppressing zero-size PTY calls).
+    pub(crate) fn sync_panel_geometry(&mut self) {
+        if let Some(inner) = self.sync_panel_rect()
             && let Some(controller) = self.active_brain_controller_mut()
         {
             let _ = controller.resize(inner.height, inner.width);

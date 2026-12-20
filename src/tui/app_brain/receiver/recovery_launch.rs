@@ -19,8 +19,7 @@ enum RecoveryOwnerDecision {
 
 impl App {
     pub(super) fn launch_claimed_receiver_recovery(&mut self, claimed: ClaimedReceiverRun) {
-        let preparation_authority =
-            super::preparation::PreparationAuthority::begin(1, std::time::Instant::now());
+        let preparation_started = std::time::Instant::now();
         let Some(binding) = claimed.claim.conversation().binding() else {
             super::diag::note("recovery-launch", "no-binding");
             self.fail_receiver_recovery_resume(&claimed.claim);
@@ -51,6 +50,22 @@ impl App {
                 return;
             }
         }
+        let handle = match self.admit_receiver_attempt(
+            claimed.claim.job().id(),
+            claimed.claim.job().inbound().channel,
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                crate::logging::log(format!("receiver recovery probe admission failed: {error}"));
+                self.fail_receiver_recovery_attempt(
+                    &claimed.claim,
+                    ReceiverRecoveryFailure::Planning,
+                );
+                return;
+            }
+        };
+        let preparation_authority =
+            super::preparation::PreparationAuthority::begin(handle.generation, preparation_started);
         let actor = claimed.claim.job().inbound().actor.clone();
         let configured_command = crate::agent::configured_command(self.context.command(), kind);
         let transport = super::launch::receiver_transport(self);
@@ -66,13 +81,14 @@ impl App {
             now,
             preparation_authority.remaining(now),
         ) else {
+            self.retire_unattached_receiver_admission(handle);
             super::diag::note("recovery-launch", "preparation-budget-expired");
             return;
         };
         let cancel = crate::agent::CancelToken::new();
         let probe_session = session;
         let pending = crate::agent::PendingLaunch::spawn(
-            1,
+            handle.generation,
             cancel.clone(),
             move |worker_cancel| {
                 let availability = controller.ensure_available_for_mode_with(
@@ -99,6 +115,7 @@ impl App {
         self.receiver
             .store_durable_run(DurableReceiverRun::RecoveryProbing(
                 crate::tui::receiver::ProbingRecoveryRun {
+                    handle,
                     claimed,
                     kind,
                     capability_plan,

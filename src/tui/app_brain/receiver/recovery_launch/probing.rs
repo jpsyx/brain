@@ -17,11 +17,16 @@ impl App {
         mut probe: crate::tui::receiver::ProbingRecoveryRun,
         receiver_enabled: bool,
     ) {
-        let gate = probe
-            .authority
-            .check(std::time::Instant::now(), receiver_enabled, 1, true);
+        let handle = probe.handle;
+        let gate = probe.authority.check(
+            std::time::Instant::now(),
+            receiver_enabled,
+            handle.generation,
+            self.receiver_admission_matches(handle),
+        );
         if gate != super::super::preparation::PreparationGate::Authorized {
             probe.pending.cancel();
+            self.retire_unattached_receiver_admission(handle);
             return;
         }
         let Some(outcome) = probe.pending.try_poll() else {
@@ -29,6 +34,18 @@ impl App {
                 .store_durable_run(DurableReceiverRun::RecoveryProbing(probe));
             return;
         };
+        self.finish_probing_recovery_run(probe, outcome);
+        if !self.receiver.durable_run_kind_is_preparing() {
+            self.retire_unattached_receiver_admission(handle);
+        }
+    }
+
+    fn finish_probing_recovery_run(
+        &mut self,
+        probe: crate::tui::receiver::ProbingRecoveryRun,
+        outcome: Result<crate::tui::receiver::ProbedReceiverController, crate::agent::AgentError>,
+    ) {
+        let handle = probe.handle;
         let (controller, availability, probed_resume) = match outcome {
             Ok(crate::tui::receiver::ProbedReceiverController {
                 controller,
@@ -357,7 +374,7 @@ impl App {
             request = request.with_hook_metadata(hooks);
             let attribution = registration.commit();
             let pending = crate::agent::PendingLaunch::spawn(
-                1,
+                handle.generation,
                 cancel,
                 move |worker_cancel| {
                     let bounded_request = request.with_preparation_controls(budget, worker_cancel);
@@ -371,6 +388,7 @@ impl App {
             self.receiver
                 .store_durable_run(DurableReceiverRun::RecoveryPreparing(
                     crate::tui::receiver::PreparingRecoveryRun {
+                        handle,
                         claimed,
                         attribution,
                         pid,
