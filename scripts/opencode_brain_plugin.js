@@ -150,7 +150,7 @@ const invokeHook = async (client, operation, hook, payload, extraArgs = []) => {
     return false;
   }
   const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
-  if (lifecycleDir && !grantIsCurrent(lifecycleDir)) {
+  if (lifecycleDir && process.env.BRAIN_LAUNCH_NONCE && !grantIsCurrent(lifecycleDir)) {
     hookLog("opencode", `${operation}-grant-revoked`);
     return false;
   }
@@ -295,8 +295,23 @@ const grantIsCurrent = (lifecycleDir) => {
 };
 
 export const BrainPlugin = async ({ client, directory }) => {
-  // Readiness is published exclusively by agent_session_start_hook.py inside
-  // the SQLite BEGIN IMMEDIATE boundary after root session start validation.
+  const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
+  if (
+    lifecycleDir &&
+    path.isAbsolute(lifecycleDir) &&
+    (!process.env.BRAIN_LAUNCH_NONCE || grantIsCurrent(lifecycleDir))
+  ) {
+    try {
+      fs.writeFileSync(path.join(lifecycleDir, "ready"), "opencode\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        hookLog("opencode", "ready-marker-error");
+      }
+    }
+  }
   const rootSessions = new Map();
   const resumeSeed = process.env.BRAIN_OPENCODE_RESUME_ID;
   if (typeof resumeSeed === "string" && resumeSeed.trim().length > 0) {
