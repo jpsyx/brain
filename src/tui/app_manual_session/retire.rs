@@ -109,15 +109,14 @@ impl App {
             }
         }
 
-        self.finalize_main_retirement(reason, &old_handles);
-        true
+        self.finalize_main_retirement(reason, &old_handles)
     }
 
     pub(in crate::tui) fn finalize_main_retirement(
         &mut self,
         reason: MainRetireReason,
         old_handles: &[crate::tui::model::SessionHandle],
-    ) {
+    ) -> bool {
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).unwrap_or(0);
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
@@ -167,7 +166,7 @@ impl App {
                             "main retirement manual_sessions lookup failed (keeping Closing for retry): {error:#}"
                         ));
                         self.brain.set_deferred_main_retire(reason);
-                        return;
+                        return false;
                     }
                 }
             }
@@ -180,7 +179,7 @@ impl App {
                         "main session release failed (keeping Closing for retry): {error:#}"
                     ));
                     self.brain.set_deferred_main_retire(reason);
-                    return;
+                    return false;
                 }
                 if matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
                     self.brain.set_main_history(MainHistoryState::FirstAdoption);
@@ -196,5 +195,6 @@ impl App {
         self.brain.disarm_resume_arrival();
         self.reconcile_brain_after_change(old_handles);
         self.reload_after_brain();
+        true
     }
 }

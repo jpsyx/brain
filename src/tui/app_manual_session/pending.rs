@@ -194,6 +194,18 @@ impl App {
                 }
             }
         }
+        if !self
+            .brain
+            .has_retained_failed(&PendingLaunchTarget::Main)
+            && let Some(reason) = self.brain.take_deferred_main_retire()
+        {
+            let old_handles = self.brain.projected_handles();
+            if !self.finalize_main_retirement(reason, &old_handles) {
+                errors.push(crate::agent::AgentError::Frontend(
+                    "deferred main session retirement still pending after store error".to_owned(),
+                ));
+            }
+        }
         errors
     }
 

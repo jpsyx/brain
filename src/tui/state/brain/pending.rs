@@ -232,7 +232,7 @@ impl PendingLaunchTable {
 
     #[must_use]
     pub(crate) fn has_retained_cleanups(&self) -> bool {
-        !self.retained_failed.is_empty()
+        !self.retained_failed.is_empty() || self.deferred_main_retire.is_some()
     }
 
     pub(crate) fn track_readiness(

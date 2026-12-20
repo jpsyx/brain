@@ -639,5 +639,33 @@ fn d66_b2_b4_dead_pid_restart_cleanup_and_recovery_attempt_guards() {
             ready_notices, 1,
             "{channel:?}: dead-PID restart cleanup must promote exactly 1 ready unavailable-notice"
         );
+
+        // Verify attempt_kind = 'recovery' is rejected by both ordinary fence and terminalize.
+        let rec_job = accept_channel_job(&app, &db, channel, "recovery guard check", 200);
+        rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .execute(
+                "UPDATE receiver_jobs
+                 SET attempt_kind = 'recovery', state = 'launching', claim_owner = 'owner-rec',
+                     claim_expires_at_unix_ms = ?2, launch_expires_at_unix_ms = ?2
+                 WHERE job_id = ?1",
+                rusqlite::params![rec_job.job_id().to_string(), clock.unix_ms() + 30_000],
+            )
+            .expect("mark recovery");
+        let rec_loaded = db
+            .receiver_job(rec_job.job_id())
+            .expect("load rec")
+            .expect("rec");
+        assert!(
+            !db.terminalize_uncertain_receiver_launch(
+                rec_loaded.id(),
+                rec_loaded.token(),
+                "owner-rec",
+                None,
+                clock.unix_ms(),
+            )
+            .expect("terminalize recovery guard"),
+            "{channel:?}: terminalize_uncertain_receiver_launch must reject attempt_kind = 'recovery'"
+        );
     }
 }

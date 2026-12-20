@@ -139,7 +139,8 @@ impl App {
             }
             DurableReceiverRun::LaunchCleanupPending(pending)
                 if effect.job_id() == pending.claimed.claim.job().id()
-                    && effect.token() == pending.claimed.claim.job().token() =>
+                    && effect.token() == pending.claimed.claim.job().token()
+                    && effect.cleanup_instance() == Some(pending.attribution.instance()) =>
             {
                 self.receiver
                     .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));

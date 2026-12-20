@@ -11,6 +11,7 @@ impl App {
     /// Advance the single durable receiver consumer by one non-blocking step.
     pub(crate) fn tick_receiver(&mut self) {
         let receiver_enabled = self.receiver.is_enabled();
+        let mut prefence_failed = false;
         // If LaunchCleanupPending is not yet durably fenced (e.g. initial fence
         // hit a transient DB error), retry fencing BEFORE reconcile_receiver_job
         // can ever evaluate 120s RequeuePreAcceptance.
@@ -27,6 +28,7 @@ impl App {
                     ) {
                         Ok(session_id) => pending.fenced_session_id = session_id,
                         Err(error) => {
+                            prefence_failed = true;
                             super::diag::failed("launch-cleanup-prefence", error.as_ref());
                         }
                     }
@@ -43,7 +45,9 @@ impl App {
             {
                 self.tick_receiver_delivery();
             }
-            self.reconcile_receiver_job();
+            if !prefence_failed {
+                self.reconcile_receiver_job();
+            }
             self.apply_receiver_restarts();
             #[cfg(test)]
             self.receiver.run_after_restart_scan_hook();
