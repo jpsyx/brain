@@ -163,9 +163,23 @@ impl App {
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
         let budget = crate::agent::Budget::default_now();
         let pending_target = crate::tui::state::PendingLaunchTarget::Skill(spec.key);
-        if let Err(error) = self.brain.preflight_pending_launch(&pending_target) {
-            self.handle_failed_skill_launch(spec, &token, error);
-            return;
+        match self.brain.preflight_pending_launch(&pending_target) {
+            Ok(Some(_)) => {
+                if let Some(entry) = self
+                    .brain
+                    .admissions()
+                    .find_by_kind(&crate::tui::state::AdmissionKind::Skill(spec.key))
+                {
+                    let tab = entry.handle.tab;
+                    let _ = self.select_brain_tab(tab);
+                }
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.handle_failed_skill_launch(spec, &token, error);
+                return;
+            }
         }
         let (_handle, launch_generation) = match self.admit_skill_launch(spec.key, &spec.title) {
             Ok(admitted) => admitted,
@@ -178,6 +192,23 @@ impl App {
                 return;
             }
         };
+        let capability = self.context.server_local_capability_id();
+        if let Err(error) = crate::skill_session::signal::register_slot(
+            self.context.workspace(),
+            &token,
+            launch_generation,
+            &capability,
+        ) {
+            self.rollback_failed_launch_admission(&pending_target);
+            self.handle_failed_skill_launch(
+                spec,
+                &token,
+                crate::agent::AgentError::Frontend(format!(
+                    "skill signal slot registration failed: {error}"
+                )),
+            );
+            return;
+        }
         let request = request.with_launch_generation(launch_generation);
         let token_for_err = token.clone();
         let spec_owned = spec.clone();
@@ -286,6 +317,7 @@ impl App {
                     "skill session {} deferred: workspace sync busy",
                     spec.title
                 ));
+                forget_unmet_require(token);
                 crate::skill_session::signal::clear(self.context.workspace(), token);
                 self.brain.defer_skill_start(spec);
                 self.status.set_flash(FlashKind::Info(format!(
@@ -297,6 +329,7 @@ impl App {
                 // The tab was never added, so whatever is showing stays showing;
                 // only the flash reports the failure.
                 crate::logging::log(format!("skill session start failed: {error}"));
+                forget_unmet_require(token);
                 crate::skill_session::signal::clear(self.context.workspace(), token);
                 self.status.set_flash(FlashKind::Error(format!(
                     "{} could not start: {error}",

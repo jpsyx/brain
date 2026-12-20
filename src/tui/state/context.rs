@@ -114,6 +114,11 @@ impl AppContext {
     }
 
     #[must_use]
+    pub(crate) fn server_local_capability_id(&self) -> String {
+        self.server_local_capability.to_string()
+    }
+
+    #[must_use]
     pub(crate) fn linear_base_url(&self) -> String {
         self.config.linear_base_url()
     }

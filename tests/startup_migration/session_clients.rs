@@ -133,19 +133,36 @@ fn baseline_skill_done_route_creates_signal_without_registered_slot() {
     )
     .expect("workspace");
 
-    // Baseline M1 route accepts any valid token with no registered slot.
+    // Task 14: /session/done returns harmless 200 without creating a signal
+    // file for an unregistered token, and writes only for a registered slot.
     let token = "unregistered-baseline-token-1";
     let (status, _body) =
         brain::server::routes::session::done(&ws, &format!(r#"{{"token":"{token}"}}"#));
     assert_eq!(
         status, 200,
-        "baseline M1 /session/done route creates a signal without a registered slot"
+        "unregistered /session/done token must return harmless 200"
     );
     let signal_file =
         brain::skill_session::signal::done_path(&ws, token).expect("valid signal path");
     assert!(
-        signal_file.is_file(),
-        "baseline M1 /session/done wrote signal file for unregistered token"
+        !signal_file.exists(),
+        "unregistered /session/done token must not write a signal file"
+    );
+
+    let registered = "registered-slot-token-1";
+    brain::skill_session::signal::register_slot(&ws, registered, 1, "cap-1")
+        .expect("register slot");
+    let (status, _body) = brain::server::routes::session::done_authorized(
+        &ws,
+        "cap-1",
+        &format!(r#"{{"token":"{registered}"}}"#),
+    );
+    assert_eq!(status, 200);
+    let registered_file =
+        brain::skill_session::signal::done_path(&ws, registered).expect("valid signal path");
+    assert!(
+        registered_file.is_file(),
+        "registered /session/done slot must write its signal file"
     );
 }
 
