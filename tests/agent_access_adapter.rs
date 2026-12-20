@@ -167,7 +167,7 @@ fn launch_spec(kind: AgentKind, command: &str, request: &LaunchRequest) -> Launc
                 )
                 .join("tmp/fake-bins");
             std::fs::create_dir_all(&cache_dir).expect("create fake-bins dir");
-            compiled_fixture::wrap_script(&cache_dir, "fake-claude", &fixtures.join("claude/claude"), &[])
+            compiled_fixture::wrap_script(&cache_dir, "fake-claude-access", &fixtures.join("claude/claude"), &[])
                 .display()
                 .to_string()
         }
