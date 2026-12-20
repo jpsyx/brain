@@ -172,6 +172,7 @@ pub(super) fn test_app_with_instance(
         search: crate::picker::App::new(&[], ""),
         panel_side: PanelSide::Right,
         skip_daily_triage_check: true,
+        no_manual_sessions: false,
         server_ingress: crate::server::IngressId::parse(ACCEPTED_INGRESS)
             .expect("valid accepted ingress"),
         server_local_capability: crate::server::lifecycle::LeaseId::parse(

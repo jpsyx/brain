@@ -21,6 +21,7 @@ impl App {
             GlobalAction::StartManualSession => self.start_default_manual_session(),
             GlobalAction::RenameSession => self.open_session_rename_picker(),
             GlobalAction::CloseSession => self.open_session_close_picker(),
+            GlobalAction::ToggleManualSessions => self.toggle_manual_sessions(),
             GlobalAction::RetryFailedSession => self.retry_failed_session_command(),
             GlobalAction::NewConversation => self.start_new_conversation(),
             GlobalAction::ShowSessionTab(id) => {

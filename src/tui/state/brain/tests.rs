@@ -98,6 +98,7 @@ fn brain_state_owns_main_controller_actor_and_turn_lifecycle() {
         manual_sessions: Vec::new(),
         interactive_actor: actor,
         configured_skill_sessions: None,
+        no_manual_sessions: false,
     });
 
     let controller = controller_for_actor(
@@ -135,6 +136,7 @@ fn brain_state_assigns_monotonic_skill_tab_ids_and_keeps_session_identity() {
         manual_sessions: Vec::new(),
         interactive_actor: crate::actor::test_actor("tester"),
         configured_skill_sessions: None,
+        no_manual_sessions: false,
     });
 
     let first = brain
@@ -171,6 +173,7 @@ fn skill_and_receiver_tabs_share_monotonic_ids_and_one_stable_strip_order() {
         manual_sessions: Vec::new(),
         interactive_actor: crate::actor::test_actor("tester"),
         configured_skill_sessions: None,
+        no_manual_sessions: false,
     });
     let first_skill = brain
         .add_skill_session(
@@ -228,6 +231,7 @@ fn skill_tab_id_exhaustion_is_fallible_and_does_not_mutate_state() {
         manual_sessions: Vec::new(),
         interactive_actor: crate::actor::test_actor("tester"),
         configured_skill_sessions: None,
+        no_manual_sessions: false,
     });
     brain.set_next_session_tab_id(u32::MAX - 1);
     let final_id = brain
@@ -278,6 +282,7 @@ fn rejected_receiver_allocation_shuts_down_and_leaves_tabs_and_counter_unchanged
         manual_sessions: Vec::new(),
         interactive_actor: crate::actor::test_actor("tester"),
         configured_skill_sessions: None,
+        no_manual_sessions: false,
     });
     let skill = brain
         .add_skill_session(

@@ -5,6 +5,7 @@ mod attach;
 pub(in crate::tui) mod history;
 mod launch;
 mod lifecycle;
+mod manual_set;
 mod pending;
 mod restore;
 mod retire;

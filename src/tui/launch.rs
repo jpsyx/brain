@@ -18,5 +18,6 @@ pub(crate) struct TuiLaunch {
     pub(crate) active_view: Option<View>,
     pub(crate) initial_search: Option<String>,
     pub(crate) skip_daily_triage_check: bool,
+    pub(crate) no_manual_sessions: bool,
     pub(crate) startup_guard: Option<crate::startup_migration::invocation::Guard>,
 }

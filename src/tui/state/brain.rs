@@ -45,6 +45,7 @@ pub(crate) struct BrainPanelStateInit {
     pub(crate) manual_sessions: Vec<ManualSessionRecord>,
     pub(crate) interactive_actor: ActorContext,
     pub(crate) configured_skill_sessions: Option<serde_json::Value>,
+    pub(crate) no_manual_sessions: bool,
 }
 
 pub(crate) struct BrainPanelState {
@@ -101,7 +102,7 @@ impl BrainPanelState {
             main_history: crate::tui::app_manual_session::MainHistoryState::FirstAdoption,
             main_requests: requests::MainRequestQueue::default(),
             failed_sessions: retry::FailedSessionRegistry::default(),
-            manual_sessions_to_restore: Some(init.manual_sessions),
+            manual_sessions_to_restore: (!init.no_manual_sessions).then_some(init.manual_sessions),
             interactive_actor: init.interactive_actor,
             interactive_response_id: None,
             interactive_agent_session_id: None,
@@ -615,6 +616,18 @@ impl BrainPanelState {
     #[must_use]
     pub(crate) fn main_admitted(&self) -> bool {
         self.admissions.find_by_tab(BrainTab::Main).is_some()
+    }
+
+    /// True while any manual session (Main or Additional, including Starting
+    /// or Closing) is admitted.
+    #[must_use]
+    pub(crate) fn has_open_manual_sessions(&self) -> bool {
+        self.projected_tabs().into_iter().any(|tab| {
+            matches!(
+                tab.kind,
+                admission::AdmissionKind::Main | admission::AdmissionKind::Manual(_)
+            )
+        })
     }
 
     /// All open non-Main tabs (Manual, Skill, Receiver) in projected strip

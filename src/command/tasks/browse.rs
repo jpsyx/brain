@@ -34,7 +34,7 @@ pub(super) fn run(
     context: &crate::workspace::CommandContext,
     today: NaiveDate,
     agent_kind: crate::session::AgentKind,
-    skip_daily_triage_check: bool,
+    startup_options: super::TuiStartupOptions,
     startup_guard: Option<crate::startup_migration::invocation::Guard>,
 ) -> Result<crate::command::dispatch::DispatchOutcome> {
     crate::logging::log("tasks browse");
@@ -110,7 +110,8 @@ pub(super) fn run(
         all_habits: habits,
         active_view: start_view,
         initial_search,
-        skip_daily_triage_check,
+        skip_daily_triage_check: startup_options.skip_daily_triage_check,
+        no_manual_sessions: startup_options.no_manual_sessions,
         startup_guard,
     })?;
     Ok(match exit {

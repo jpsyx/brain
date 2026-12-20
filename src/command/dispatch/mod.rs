@@ -257,14 +257,17 @@ pub fn run_with_guard(
     }
     // Portable config, not a flag: every machine on the workspace starts the
     // shell with the same answer, and the palette still flips it per session.
-    let skip_daily_triage_check =
-        crate::config::Config::load(&context.workspace).skip_daily_triage_check();
+    let startup_options = super::tasks::TuiStartupOptions {
+        skip_daily_triage_check: crate::config::Config::load(&context.workspace)
+            .skip_daily_triage_check(),
+        no_manual_sessions: cli.no_manual_sessions,
+    };
     match cli.command {
         None => super::tasks::launch(
             TasksCli::parse_from(["brain"]),
             context,
             agent_kind,
-            skip_daily_triage_check,
+            startup_options,
             startup_guard,
         ),
         Some(Cmd::Tasks(ref mut args)) => {
@@ -278,7 +281,7 @@ pub fn run_with_guard(
                 TasksCli::parse_from(rewritten),
                 context,
                 agent_kind,
-                skip_daily_triage_check,
+                startup_options,
                 startup_guard,
             )
         }

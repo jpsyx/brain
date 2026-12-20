@@ -71,6 +71,9 @@ pub(crate) struct PaletteContext {
     /// Whether the Main brain session is currently admitted (determines
     /// "Focus Main" vs "Reopen Main" and whether slot `⌥1` is shown).
     pub(crate) main_admitted: bool,
+    /// Whether any manual session (Main or Additional, including Starting or
+    /// Closing) is currently open, controlling the bulk preserve/restore row.
+    pub(crate) has_open_manual_sessions: bool,
     /// Open non-Main tabs (manual, skill, receiver) captured with stable
     /// identities and their 1-based projected slot numbers.
     pub(crate) user_sessions: Vec<SessionPaletteEntry>,
@@ -95,6 +98,7 @@ impl Default for PaletteContext {
             },
             runnable_skill_sessions: Vec::new(),
             main_admitted: false,
+            has_open_manual_sessions: false,
             user_sessions: Vec::new(),
             available_update: None,
         }

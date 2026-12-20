@@ -7,11 +7,18 @@ use chrono::Local;
 
 use crate::tasks::cli::{Cli as TasksCli, Command as TasksCommand};
 
+/// Startup TUI options carried alongside the tasks CLI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TuiStartupOptions {
+    pub skip_daily_triage_check: bool,
+    pub no_manual_sessions: bool,
+}
+
 pub fn launch(
     mut cli: TasksCli,
     context: &crate::workspace::CommandContext,
     agent_kind: crate::session::AgentKind,
-    skip_daily_triage_check: bool,
+    startup_options: TuiStartupOptions,
     startup_guard: Option<crate::startup_migration::invocation::Guard>,
 ) -> Result<crate::command::dispatch::DispatchOutcome> {
     use crate::command::dispatch::DispatchOutcome;
@@ -181,7 +188,7 @@ pub fn launch(
         context,
         today,
         agent_kind,
-        skip_daily_triage_check,
+        startup_options,
         startup_guard,
     )
 }

@@ -10,6 +10,7 @@ fn brain_state() -> BrainPanelState {
         manual_sessions: Vec::new(),
         interactive_actor: crate::actor::test_actor("tester"),
         configured_skill_sessions: None,
+        no_manual_sessions: false,
     })
 }
 

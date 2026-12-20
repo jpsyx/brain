@@ -42,6 +42,7 @@ pub(crate) struct AppInit {
     pub(crate) search: crate::picker::App,
     pub(crate) panel_side: PanelSide,
     pub(crate) skip_daily_triage_check: bool,
+    pub(crate) no_manual_sessions: bool,
     pub(crate) server_ingress: crate::server::IngressId,
     pub(crate) server_local_capability: crate::server::lifecycle::LeaseId,
     pub(crate) receiver: crate::tui::receiver::ReceiverRuntime,
@@ -90,6 +91,7 @@ impl App {
             search,
             panel_side,
             skip_daily_triage_check,
+            no_manual_sessions,
             server_ingress,
             server_local_capability,
             receiver,
@@ -153,6 +155,7 @@ impl App {
             manual_sessions,
             interactive_actor,
             configured_skill_sessions,
+            no_manual_sessions,
         });
         let services = AppServices::new(AppServicesInit {
             agenda_runner,

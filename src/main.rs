@@ -20,6 +20,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Err(error) = cli.validate_no_manual_sessions() {
+        eprintln!("{}", brain::theme::Theme::active().error_line("🔴", &error));
+        std::process::exit(2);
+    }
+
     if let Some(brain::cli::Cmd::InternalMigration(args)) = &cli.command {
         let _log_guard = migration_log_guard(&cli);
         brain::startup_migration::run_installer(args)?;

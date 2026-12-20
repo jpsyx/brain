@@ -77,6 +77,12 @@ fn global_label(action: GlobalAction, context: &PaletteContext) -> String {
             "Reopen Main"
         }
         .to_owned(),
+        GlobalAction::ToggleManualSessions => if context.has_open_manual_sessions {
+            "Close all manual sessions (keep saved)"
+        } else {
+            "Restore manual sessions"
+        }
+        .to_owned(),
         GlobalAction::ToggleLayout => layout_choice_label(context.panel_side).to_owned(),
         GlobalAction::RestartBrain => crate::tui::update_notice::format_restart_palette_label(
             context.available_update.as_ref(),
@@ -146,6 +152,7 @@ fn static_global_label(action: GlobalAction) -> &'static str {
         | GlobalAction::ToggleDailyTriageAlert
         | GlobalAction::ToggleHiddenFiles
         | GlobalAction::ToggleLayout
+        | GlobalAction::ToggleManualSessions
         | GlobalAction::RestartBrain => "",
     }
 }

@@ -30,6 +30,7 @@ impl App {
             assignment_mode: self.tasks.assignment_snapshot().mode,
             runnable_skill_sessions: self.runnable_skill_session_rows(),
             main_admitted: self.brain.main_admitted(),
+            has_open_manual_sessions: self.brain.has_open_manual_sessions(),
             user_sessions: self.brain.all_open_session_rows(),
             available_update: self.status.available_update().cloned(),
         }

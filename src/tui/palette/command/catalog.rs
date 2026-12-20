@@ -26,6 +26,7 @@ const COMMANDS: &[Command] = &[
     Global(GlobalAction::StartManualSession),
     Global(GlobalAction::RenameSession),
     Global(GlobalAction::CloseSession),
+    Global(GlobalAction::ToggleManualSessions),
     Global(GlobalAction::RetryFailedSession),
     Global(GlobalAction::NewConversation),
     Global(GlobalAction::ShowMainBrainSession),

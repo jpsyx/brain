@@ -8,6 +8,7 @@ use crossterm::event::{Event, KeyEvent, KeyModifiers};
 mod close;
 mod failure_feedback;
 mod launch_races;
+mod manual_set;
 mod palette;
 mod recurring;
 mod rename;

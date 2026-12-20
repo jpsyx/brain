@@ -34,6 +34,8 @@ fn extract_agent_selectors(args: Vec<String>) -> Vec<String> {
             "--codex" | "-cx" => push_unique(&mut selectors, "--codex"),
             "--open-code" | "-oc" => push_unique(&mut selectors, "--open-code"),
             "--pi" | "-pi" => push_unique(&mut selectors, "--pi"),
+            "--with-receiver" => push_unique(&mut selectors, "--with-receiver"),
+            "--no-manual-sessions" => push_unique(&mut selectors, "--no-manual-sessions"),
             _ => delegated.push(argument.clone()),
         }
     }
@@ -161,6 +163,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub with_receiver: bool,
 
+    /// Start this TUI without opening saved manual sessions. Reopen Main or
+    /// restore sessions from the command palette.
+    #[arg(long, global = true)]
+    pub no_manual_sessions: bool,
+
     /// Select a workspace by canonical name or alias.
     #[arg(
         short = 'w',
@@ -195,6 +202,42 @@ impl Cli {
             (false, false, false, true) => Ok(Some(crate::session::AgentKind::Pi)),
             (false, false, false, false) => Ok(None),
             _ => Err(AgentSelectionError::ConflictingFrontends),
+        }
+    }
+
+    /// Validate that `--no-manual-sessions` is used only on interactive TUI
+    /// invocations (`brain`, `brain tasks [VIEW]`, or `brain tasks search`),
+    /// rejecting `--no-tui`, task mutations, doctor, and non-TUI subcommands
+    /// before any dispatch side effects.
+    ///
+    /// # Errors
+    ///
+    /// Returns user-facing usage guidance when `--no-manual-sessions` is
+    /// combined with a non-TUI invocation.
+    pub fn validate_no_manual_sessions(&self) -> Result<(), String> {
+        if !self.no_manual_sessions {
+            return Ok(());
+        }
+        let usage = "--no-manual-sessions is only valid for interactive TUI invocations (`brain`, `brain tasks [VIEW]`, or `brain tasks search`).";
+        match &self.command {
+            None => Ok(()),
+            Some(Cmd::Tasks(args)) => {
+                let rewritten = crate::command::tasks::rewrite_mark_grammar(
+                    std::iter::once("brain tasks".to_owned())
+                        .chain(args.rest.iter().cloned())
+                        .collect(),
+                );
+                let parsed =
+                    crate::tasks::cli::Cli::try_parse_from(rewritten).map_err(|e| e.to_string())?;
+                if parsed.display.no_tui {
+                    return Err(usage.to_owned());
+                }
+                match parsed.command {
+                    None | Some(crate::tasks::cli::Command::Search(_)) => Ok(()),
+                    Some(_) => Err(usage.to_owned()),
+                }
+            }
+            Some(_) => Err(usage.to_owned()),
         }
     }
 }

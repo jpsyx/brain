@@ -23,7 +23,7 @@ fn rendered(app: &mut App) -> String {
 }
 
 #[test]
-fn close_picker_lists_all_admitted_kinds_in_projected_order_with_receiver_warning() {
+fn close_picker_lists_all_admitted_kinds_in_projected_order_and_receiver_warning() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
