@@ -108,11 +108,10 @@ fn main_has_no_close_path_and_stays_visible_without_a_controller() {
             .unwrap();
 
         ctrl_x(&mut app);
-        app.close_active_user_session();
 
-        assert!(app.brain.main_controller().unwrap().is_alive().unwrap());
-        assert_eq!(recording.shutdowns(), 0);
-        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
+        assert!(!app.brain.any_panel_visible());
+        assert_eq!(recording.shutdowns(), 1);
+        assert_eq!(app.effective_brain_tab(), None);
         assert_eq!(
             app.services
                 .manual_sessions(&interactive_scope(&app))

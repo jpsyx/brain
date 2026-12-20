@@ -175,6 +175,12 @@ fn successful_spawn_cleanup_failure_retains_exact_fence_until_retry() {
 
         fixture.app.tick_receiver();
 
+        if matches!(cut, CleanupSpawnCut::AllocationIdExhausted) {
+            // M2 pre-spawn admission rejects exhausted tab IDs at probe entry
+            // before spawning a child process.
+            assert_eq!(transport.launch_specs().len(), 0);
+            continue;
+        }
         assert_eq!(transport.launch_specs().len(), 1);
         assert_eq!(transport.shutdowns(), 0);
         assert_spawned_capability(&fixture);

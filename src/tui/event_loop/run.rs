@@ -366,7 +366,7 @@ mod event_update_tests {
 
         assert_eq!(
             classify_application_event(&Event::Resize(80, 24)),
-            ApplicationEvent::Ignore
+            ApplicationEvent::Resize(80, 24)
         );
         assert_eq!(
             classify_application_event(&Event::Key(released)),
