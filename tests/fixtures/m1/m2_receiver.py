@@ -16,7 +16,7 @@ if __package__:
         run_a03_forced_terminal_failure,
         run_a03_interrupted_accepted_recovery,
     )
-    from .runner import _resolve_frontend_binary
+    from .runner import _configure_isolated_frontend_home, _resolve_frontend_binary
 else:
     from exec_observer import probe_case_executable
     from m2_cases import REQUIRED_PHASES
@@ -27,7 +27,7 @@ else:
         run_a03_forced_terminal_failure,
         run_a03_interrupted_accepted_recovery,
     )
-    from runner import _resolve_frontend_binary
+    from runner import _configure_isolated_frontend_home, _resolve_frontend_binary
 
 
 def atomic_symlink_swap(stable: pathlib.Path, target: pathlib.Path) -> pathlib.Path:
@@ -101,6 +101,7 @@ def _handle_p10_p12(
             brain_bin=brain_bin,
             frontend=frontend,
             channel=channel,
+            configure_home_fn=_configure_isolated_frontend_home,
         )
         tool_bin = str(_resolve_frontend_binary(frontend))
         execs = [
@@ -138,12 +139,14 @@ def _handle_p13_p14(
                 brain_bin=brain_bin,
                 frontend=frontend,
                 channel=channel,
+                configure_home_fn=_configure_isolated_frontend_home,
             )
         else:
             res = run_a03_forced_terminal_failure(
                 brain_bin=brain_bin,
                 frontend=frontend,
                 channel=channel,
+                configure_home_fn=_configure_isolated_frontend_home,
             )
         tool_bin = str(_resolve_frontend_binary(frontend))
         execs = [
