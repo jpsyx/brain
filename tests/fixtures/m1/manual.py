@@ -333,7 +333,7 @@ def run_a01_manual_variant(
 
                 if st == "wait_main_ready":
                     l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                    ready_ok = True if frontend == "codex" else bool(l1["verified_ids"])
+                    ready_ok = True if frontend in ("codex", "opencode") else bool(l1["verified_ids"])
                     if (
                         ready_ok
                         and _read_brain_logs(home).count("manual session launch ok") >= 1
@@ -495,7 +495,7 @@ def run_a01_manual_variant(
                     l2["new_ids"].update(
                         find_verified_ready_launch_ids(home, ws_id, frontend) - before_ids
                     )
-                    ready_ok = True if frontend == "codex" else (len(l2["new_ids"]) >= 2)
+                    ready_ok = True if frontend in ("codex", "opencode") else (len(l2["new_ids"]) >= 2)
                     if (
                         ready_ok
                         and _read_brain_logs(home).count("manual session launch ok")
@@ -693,7 +693,7 @@ def run_a01_restart_palette(
                     ids = find_verified_ready_launch_ids(home, ws_id, frontend)
                     ok_cnt = _read_brain_logs(home).count("manual session launch ok")
                     brows = _query_brain_sessions(state_db, frontend)
-                    ready_ok = True if frontend == "codex" else bool(ids)
+                    ready_ok = True if frontend in ("codex", "opencode") else bool(ids)
                     if ready_ok and ok_cnt >= 1 and brows:
                         st["stage"] = "send_pre_restart_turn"
                         st["t_stage"] = now
@@ -740,7 +740,7 @@ def run_a01_restart_palette(
                             - st["before_ids"]
                         )
                         ok_cnt = _read_brain_logs(home).count("manual session launch ok")
-                        ready_ok = True if frontend == "codex" else bool(new_ids)
+                        ready_ok = True if frontend in ("codex", "opencode") else bool(new_ids)
                         if ready_ok and ok_cnt > st["before_ok"]:
                             st["after_ids"].update(new_ids)
                             st["stage"] = "send_post_restart_turn"

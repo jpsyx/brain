@@ -15,6 +15,8 @@ if __package__:
     from .isolated import IsolatedContext, wrap_loopback_only
     from .model import LoopbackModelServer, TurnSpec
     from .opencode_workspace import (
+        HOOK_FILES,
+        REPO_ROOT,
         WORKSPACE_ID,
         file_uri,
         has_trust_banner,
@@ -36,6 +38,8 @@ else:
     from isolated import IsolatedContext, wrap_loopback_only
     from model import LoopbackModelServer, TurnSpec
     from opencode_workspace import (
+        HOOK_FILES,
+        REPO_ROOT,
         WORKSPACE_ID,
         file_uri,
         has_trust_banner,
@@ -125,6 +129,43 @@ def _run_opencode_turn(
 
     init_state_db(run.state_db, session_id or "pending-opencode", run.instance_id)
 
+    import fcntl
+    import shutil
+    launch_nonce = str(uuid.uuid4())
+    launch_root = run.ctx.base / "launches" / launch_nonce
+    lifecycle_dir = launch_root / "lifecycle"
+    lifecycle_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(launch_root, 0o700)
+    os.chmod(lifecycle_dir, 0o700)
+    for hook_name in HOOK_FILES:
+        dst = lifecycle_dir / hook_name
+        shutil.copyfile(REPO_ROOT / "scripts" / hook_name, dst)
+        os.chmod(dst, 0o700)
+    owner_lock_path = launch_root / "owner.lock"
+    owner_lock_fd = os.open(
+        str(owner_lock_path), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600
+    )
+    fcntl.flock(owner_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lock_st = os.fstat(owner_lock_fd)
+    grant_path = lifecycle_dir / "grant.json"
+    grant_payload = {
+        "schema_version": 1,
+        "launch_nonce": launch_nonce,
+        "generation": 1,
+        "role": "receiver",
+        "workspace_id": WORKSPACE_ID,
+        "actor_id": "member",
+        "channel": "sms",
+        "frontend": "opencode",
+        "owner_lock_id": f"{lock_st.st_dev}:{lock_st.st_ino}",
+        "instance_id": run.instance_id,
+        "pid": os.getpid(),
+        "expected_native_id": session_id or "pending-opencode",
+        "response_id": response_id,
+    }
+    grant_path.write_text(json.dumps(grant_payload), encoding="utf-8")
+    os.chmod(grant_path, 0o600)
+
     before_matched = run.model.metrics().matched_requests
     env = dict(run.ctx.env)
     env.update(
@@ -149,8 +190,12 @@ def _run_opencode_turn(
             "BRAIN_RESPONSE_ID": response_id,
             "BRAIN_RECEIVER_JOB_TOKEN": job_token,
             "BRAIN_RECEIVER_OBSERVATION_PATH": str(obs_path),
+            "BRAIN_LIFECYCLE_DIR": str(lifecycle_dir),
+            "BRAIN_LAUNCH_NONCE": launch_nonce,
         }
     )
+    if session_id is not None:
+        env["BRAIN_OPENCODE_RESUME_ID"] = session_id
 
     prompt = (
         f"Reply with the exact answer for {nonce}.\n"
@@ -172,15 +217,18 @@ def _run_opencode_turn(
             return (time.monotonic() - settled_at[0]) >= 0.4
         return False
 
-    pty_res = run_pty(
-        run.binary,
-        args,
-        cwd=run.ctx.root,
-        env=env,
-        timeout_seconds=timeout_seconds,
-        loopback_only=True,
-        stop_when=_stop_when,
-    )
+    try:
+        pty_res = run_pty(
+            run.binary,
+            args,
+            cwd=run.ctx.root,
+            env=env,
+            timeout_seconds=timeout_seconds,
+            loopback_only=True,
+            stop_when=_stop_when,
+        )
+    finally:
+        os.close(owner_lock_fd)
 
     after_matched = run.model.metrics().matched_requests
     events = read_events(run.events_jsonl)

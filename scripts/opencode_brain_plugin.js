@@ -150,7 +150,7 @@ const invokeHook = async (client, operation, hook, payload, extraArgs = []) => {
     return false;
   }
   const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
-  if (lifecycleDir && process.env.BRAIN_LAUNCH_NONCE && !grantIsCurrent(lifecycleDir)) {
+  if (lifecycleDir && !grantIsCurrent(lifecycleDir)) {
     hookLog("opencode", `${operation}-grant-revoked`);
     return false;
   }
@@ -295,23 +295,10 @@ const grantIsCurrent = (lifecycleDir) => {
 };
 
 export const BrainPlugin = async ({ client, directory }) => {
-  const lifecycleDir = process.env.BRAIN_LIFECYCLE_DIR;
-  if (
-    lifecycleDir &&
-    path.isAbsolute(lifecycleDir) &&
-    (!process.env.BRAIN_LAUNCH_NONCE || grantIsCurrent(lifecycleDir))
-  ) {
-    try {
-      fs.writeFileSync(path.join(lifecycleDir, "ready"), "opencode\n", {
-        flag: "wx",
-        mode: 0o600,
-      });
-    } catch (error) {
-      if (error?.code !== "EEXIST") {
-        hookLog("opencode", "ready-marker-error");
-      }
-    }
-  }
+  // Readiness (`lifecycle/ready`) is published exclusively by
+  // agent_session_start_hook.py inside its SQLite BEGIN IMMEDIATE boundary
+  // after verifying grant.json, BRAIN_LAUNCH_NONCE, live owner.lock flock,
+  // and accepted root session start. Never write ready on plugin load.
   const rootSessions = new Map();
   const resumeSeed = process.env.BRAIN_OPENCODE_RESUME_ID;
   if (typeof resumeSeed === "string" && resumeSeed.trim().length > 0) {

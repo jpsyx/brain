@@ -43,7 +43,7 @@ fn write_live_test_grant(
     lock.lock_exclusive().expect("lock owner.lock");
     let lock_meta = std::fs::metadata(&lock_path).expect("lock meta");
     let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
-    let nonce = "test-opencode-plugin-nonce".to_owned();
+    let nonce = uuid::Uuid::new_v4().to_string();
     let grant_path = lifecycle.join("grant.json");
     let grant = serde_json::json!({
         "schema_version": 1,
@@ -311,4 +311,167 @@ fn revoked_grant_blocks_opencode_plugin_hook_dispatch() {
         !response_dir.join("job-7.json").exists(),
         "OpenCode plugin must not publish completion artifact when grant.json is revoked"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_load_without_grant_nonce_or_lock_never_creates_ready_marker() {
+    let temporary = tempfile::tempdir().unwrap();
+    let lifecycle = temporary.path().join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).unwrap();
+    let runtimes = available_runtimes();
+    assert!(!runtimes.is_empty());
+    let script = format!(
+        "import({:?}).then(m => m.BrainPlugin({{ client: {{}}, directory: {:?} }}))",
+        format!("file://{}", plugin_path().display()),
+        temporary.path().display()
+    );
+    let output = Command::new(runtimes[0])
+        .args(["--input-type=module", "-e", &script])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+        .output()
+        .expect("import opencode plugin with lifecycle dir only");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !lifecycle.join("ready").exists(),
+        "OpenCode plugin must NEVER create ready marker on load without grant, nonce, or DB authority"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_rejects_missing_nonce_and_orphan_owner_lock_without_writing_ready() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("family");
+    let state_db = temporary.path().join("state.db");
+    let response_dir = temporary.path().join("responses");
+    copy_hook(&root, "agent_session_start_hook.py");
+    copy_hook(&root, "agent_session_stop_hook.py");
+    drop(brain::state::Db::open_path(&state_db).unwrap());
+    register_pending_session(&state_db);
+
+    let (_dir, lock, lifecycle, nonce, _grant_db) = write_live_test_grant("shell-1");
+    let runtimes = available_runtimes();
+    assert!(!runtimes.is_empty());
+
+    // 1. Missing BRAIN_LAUNCH_NONCE must block ready and completion.
+    let _out1 = Command::new(runtimes[0])
+        .arg(harness_path())
+        .arg(plugin_path())
+        .arg("repeated_idle")
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "family")
+        .env("BRAIN_ROOT", &root)
+        .env("BRAIN_ACTOR_ID", "member")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_AGENT_KIND", "opencode")
+        .env("BRAIN_INSTANCE_ID", "shell-1")
+        .env("BRAIN_PID", "42")
+        .env("BRAIN_STATE_DB", &state_db)
+        .env("BRAIN_RESPONSE_DIR", &response_dir)
+        .env("BRAIN_RESPONSE_ID", "job-7")
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+        .env_remove("BRAIN_LAUNCH_NONCE")
+        .output()
+        .expect("run opencode plugin without nonce");
+    assert!(!lifecycle.join("ready").exists(), "missing nonce must not create ready");
+    assert!(!response_dir.join("job-7.json").exists(), "missing nonce must not publish response");
+
+    // 2. Orphan owner.lock (drop lock guard so flock is NOT held) must block ready and completion.
+    drop(lock);
+    let _out2 = Command::new(runtimes[0])
+        .arg(harness_path())
+        .arg(plugin_path())
+        .arg("repeated_idle")
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "family")
+        .env("BRAIN_ROOT", &root)
+        .env("BRAIN_ACTOR_ID", "member")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_AGENT_KIND", "opencode")
+        .env("BRAIN_INSTANCE_ID", "shell-1")
+        .env("BRAIN_PID", "42")
+        .env("BRAIN_STATE_DB", &state_db)
+        .env("BRAIN_RESPONSE_DIR", &response_dir)
+        .env("BRAIN_RESPONSE_ID", "job-7")
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+        .env("BRAIN_LAUNCH_NONCE", &nonce)
+        .output()
+        .expect("run opencode plugin with orphan lock");
+    assert!(!lifecycle.join("ready").exists(), "orphan owner.lock must not create ready");
+    assert!(!response_dir.join("job-7.json").exists(), "orphan owner.lock must not publish response");
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_rejects_delayed_callback_across_revoke_and_reopen() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("family");
+    let state_db = temporary.path().join("state.db");
+    let response_dir = temporary.path().join("responses");
+    copy_hook(&root, "agent_session_start_hook.py");
+    copy_hook(&root, "agent_session_stop_hook.py");
+    drop(brain::state::Db::open_path(&state_db).unwrap());
+    register_pending_session(&state_db);
+
+    let (_dir1, _lock1, lifecycle1, nonce1, _db1) = write_live_test_grant("shell-1");
+    std::fs::remove_file(lifecycle1.join("grant.json")).unwrap();
+    let (_dir2, _lock2, lifecycle2, nonce2, _db2) = write_live_test_grant("shell-1");
+    assert_ne!(nonce1, nonce2);
+
+    let runtimes = available_runtimes();
+    assert!(!runtimes.is_empty());
+
+    // Delayed callback from revoked launch 1 targeting old lifecycle1.
+    let _out1 = Command::new(runtimes[0])
+        .arg(harness_path())
+        .arg(plugin_path())
+        .arg("repeated_idle")
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "family")
+        .env("BRAIN_ROOT", &root)
+        .env("BRAIN_ACTOR_ID", "member")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_AGENT_KIND", "opencode")
+        .env("BRAIN_INSTANCE_ID", "shell-1")
+        .env("BRAIN_PID", "42")
+        .env("BRAIN_STATE_DB", &state_db)
+        .env("BRAIN_RESPONSE_DIR", &response_dir)
+        .env("BRAIN_RESPONSE_ID", "job-7")
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle1)
+        .env("BRAIN_LAUNCH_NONCE", &nonce1)
+        .output()
+        .expect("run delayed revoked callback");
+    assert!(!lifecycle1.join("ready").exists());
+    assert!(!lifecycle2.join("ready").exists());
+    assert!(!response_dir.join("job-7.json").exists());
+
+    // Delayed callback carrying old nonce1 against reopened lifecycle2.
+    let _out2 = Command::new(runtimes[0])
+        .arg(harness_path())
+        .arg(plugin_path())
+        .arg("repeated_idle")
+        .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+        .env("BRAIN_WORKSPACE", "family")
+        .env("BRAIN_ROOT", &root)
+        .env("BRAIN_ACTOR_ID", "member")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_AGENT_KIND", "opencode")
+        .env("BRAIN_INSTANCE_ID", "shell-1")
+        .env("BRAIN_PID", "42")
+        .env("BRAIN_STATE_DB", &state_db)
+        .env("BRAIN_RESPONSE_DIR", &response_dir)
+        .env("BRAIN_RESPONSE_ID", "job-7")
+        .env("BRAIN_LIFECYCLE_DIR", &lifecycle2)
+        .env("BRAIN_LAUNCH_NONCE", &nonce1)
+        .output()
+        .expect("run stale nonce against reopened lifecycle");
+    assert!(!lifecycle2.join("ready").exists());
+    assert!(!response_dir.join("job-7.json").exists());
 }

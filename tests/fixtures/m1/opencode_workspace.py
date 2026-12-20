@@ -165,18 +165,7 @@ def install_workspace_hooks(ctx: IsolatedContext) -> tuple[pathlib.Path, pathlib
         shutil.copyfile(src, dst)
         os.chmod(dst, 0o755)
 
-    # Prefer frozen historical asset from Task 6 once available; otherwise current bundled script.
-    frozen = (
-        REPO_ROOT
-        / "src"
-        / "startup_migration"
-        / "assets"
-        / "m1"
-        / "opencode_brain_plugin.js"
-    )
-    plugin_src = (
-        frozen if frozen.is_file() else REPO_ROOT / "scripts" / "opencode_brain_plugin.js"
-    )
+    plugin_src = REPO_ROOT / "scripts" / "opencode_brain_plugin.js"
     plugin_dst = ctx.base / "brain_plugin.js"
     shutil.copyfile(plugin_src, plugin_dst)
     os.chmod(plugin_dst, 0o600)
