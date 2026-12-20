@@ -97,7 +97,7 @@ def _run_suppressed_and_open_main(
                 npm_registry_url=npm_reg.base_url,
             )
             env = _positive_env(env, supported_dir)
-            tool_bin = _resolve_frontend_binary(frontend, env=env)
+            tool_bin = str(_resolve_frontend_binary(frontend))
             probe = probe_case_executable(tool_bin, role="probe", env=env)
             execs: list[dict[str, object]] = [probe.to_dict()]
             flag = FRONTEND_CLI_FLAGS[frontend]
@@ -253,7 +253,7 @@ def _handle_p09(
     os.environ["PATH"] = str(supported_dir) + os.pathsep + old_path
     try:
         res = run_a02_skill_session_lifecycle(brain_bin=brain_bin, frontend=frontend)
-        tool_bin = _resolve_frontend_binary(frontend, env=dict(os.environ))
+        tool_bin = str(_resolve_frontend_binary(frontend))
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]

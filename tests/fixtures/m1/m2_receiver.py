@@ -102,7 +102,7 @@ def _handle_p10_p12(
             frontend=frontend,
             channel=channel,
         )
-        tool_bin = _resolve_frontend_binary(frontend, env=dict(os.environ))
+        tool_bin = str(_resolve_frontend_binary(frontend))
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
@@ -145,7 +145,7 @@ def _handle_p13_p14(
                 frontend=frontend,
                 channel=channel,
             )
-        tool_bin = _resolve_frontend_binary(frontend, env=dict(os.environ))
+        tool_bin = str(_resolve_frontend_binary(frontend))
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
@@ -183,7 +183,7 @@ def _handle_p15_p16(
             workspace_selector="m1-fixture",
             custom_command=False,
         )
-        tool_bin = _resolve_frontend_binary(frontend, env=dict(os.environ))
+        tool_bin = str(_resolve_frontend_binary(frontend))
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
