@@ -257,7 +257,12 @@ def _handle_p09(
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
-        ok = bool(res.passed)
+        ok = bool(
+            res.in_brain_model_turn
+            and res.answer_seen
+            and not res.sentinel_triggered
+            and not res.trust_prompt_seen
+        )
         reason = "ok" if ok else res.reason
         session_execs = 1 if ok else 0
     finally:
