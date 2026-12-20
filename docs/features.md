@@ -23,21 +23,25 @@ views** and one app-level **brain panel** (see [glossary.md](glossary.md)):
   fourth main view: the main-view cycle is still three.
 - **Logs view:** a scrollable view of the current run log, opened from the
   palette or the main-view cycle.
-- **Brain panel** — a live, interactive agent session in an embedded PTY,
+- **Brain panel** — an optional, interactive agent session in an embedded PTY,
   running this machine's `default_agent_frontend` (Claude unless set), or the
   frontend named by `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` /
-  `-oc`, or `--pi` / `-pi` for one run, open at startup and shared by all
-  main views. Main is permanent at internal tab 0; switching views or exiting
-  its controller does not hide the panel. Additional Manual, Skill, and Receiver
-  sessions share the ordered tab strip beside Main.
+  `-oc`, or `--pi` / `-pi` for one run, shared by all main views. The panel
+  appears whenever at least one session is admitted and hides to full-width
+  main-view geometry when zero sessions are open (including when launched with
+  `--no-manual-sessions`). Main (`Brain`) renders first when admitted;
+  Additional Manual, Skill, and Receiver sessions share the ordered tab strip
+  beside it.
 
 Switch main views with `Ctrl+L`/`Ctrl+H` (cycle) or `Ctrl+T` (tasks) /
 `Ctrl+B` (brain directory). `Alt+S` opens the keyboard-shortcuts help modal
 from either view (the compact footer's `Alt+S  all shortcuts` hint points at
 it). Startup follows this machine's `default_tui_view` brain-env value:
 `tasks` (the default), `brain_dir`, or `brain_llm`. When the task store is
-empty, the main-view side always starts on brain directory; `brain_llm` still
-focuses the open brain panel.
+empty, the main-view side always starts on brain directory; `brain_llm` focuses
+Main only when Main was actually admitted (when suppressed by
+`--no-manual-sessions` or failed, focus stays on the main view and never moves
+to a background receiver).
 
 The rest of this document describes the brain-directory view's picker + brain
 panel in detail; the tasks view's behavior mirrors the pre-merge `tasks`
@@ -70,12 +74,21 @@ operations on that facade; only the Claude, Codex, OpenCode, and pi adapters kno
 commands, input sequences, session rules, and hooks. Whole-shell teardown
 explicitly shuts down all controllers before their transports are dropped.
 
-**Closing vs quitting.** Main is a Manual session fixed at internal tab 0
-(display slot 1): a normal agent exit relaunches its controller in the same tab
-without moving focus or the selected tab. A launch
-failure leaves Main and its status visible. `Ctrl+X` never closes Main or a
-receiver run. It closes only the selected Additional manual or skill session.
-To **quit `brain`** entirely, press `Esc` or `Ctrl-c` from the **search** panel.
+**Closing vs quitting.** Main is a Manual session rendered first when admitted:
+explicit Close (`Ctrl+X` or Close picker) or a normal established agent exit
+closes Main into reservation (holding its exact native lock until TUI quit
+without auto-relaunching) and collapses the panel to full width if it was the
+last tab. Reopening Main (`Ctrl+M`, **Message brain**, or **Reopen Main**)
+resumes that exact conversation or explains that it could not be reopened and
+starts fresh under the same Manual identity. A launch failure leaves the main
+view usable with an actionable error banner and records the target for **Retry
+failed session**. `Ctrl+X` and the Close picker close any admitted session
+(Main, Additional, Skill, or Receiver); closing a Receiver atomically cancels
+only that unanswered job and queues one unavailable notice. **Close all manual
+sessions (keep saved)** / **Restore manual sessions** toggles the entire manual
+set without deleting saved records or disturbing Skill/Receiver tabs.
+To **quit `brain`** entirely, press `Ctrl+Q` (or `Esc` / `Ctrl-c` from the
+**search** panel).
 
 Manual sessions retain their identity, title, order, and native-session mapping
 across shell restarts. Startup restores Main first, then Additional manual
@@ -161,17 +174,19 @@ twice. Several *different* skill sessions can run at once, each in its own tab.
 
 **Switching tabs.** Cycle with **`Alt+[`** / **`Alt+]`** (previous / next) from
 either panel; the panel shows a `1 Brain` · `2 Daily triage` · `3 Email triage` …
-strip while any additional tab is live, in the order tabs were opened. The
-**command palette** carries **Show main brain session** followed by **Show
-<title> session** rows in stable tab order for each open manual or skill tab,
-plus **Next brain tab** / **Previous brain tab**. It always carries **Close a
-brain session**, which opens a picker containing every session: Additional
-manual and Skill sessions are closeable and appear first; Main and Receiver
-sessions appear last, dimmed and crossed out with a yellow `[not closeable]`
-annotation. (`Alt+1` selects the
-main session and `Alt+<n>` the nth additional tab directly too, but terminal
-`Alt+digit` handling is unreliable, so the bracket cycle and palette rows are the
-dependable paths.)
+strip in projected admission order (`Brain` first when admitted, then additional
+tabs). The **command palette** carries **Message brain** `[^M]`, **Start new
+brain session**, **Rename session**, **Close a brain session** `[^X]`, **Close
+all manual sessions (keep saved)** / **Restore manual sessions**, **Retry failed
+session**, **Start a new conversation in this session** `[^N]`, contextual
+**Focus Main** / **Reopen Main**, followed by **Show <title> session** rows for
+every open tab including receivers (with dimmed `⌥1`..`⌥9` slot hints for
+occupied slots 1–9), plus **Next brain tab** / **Previous brain tab**. The Close
+picker lists every admitted session in projected order (preselecting the active
+tab) plus any waiting skill requests; all rows are closeable, and Receiver rows
+show the warning `Cancel this request and notify the sender if unanswered`.
+(`Alt+1`..`Alt+9` select occupied slots directly on terminals that support
+Alt+digit, while brackets and palette rows work everywhere.)
 
 The same strip and slot order can hold a distinct background receiver-run tab.
 Receiver sessions have Email and SMS subtypes and remain receiver-owned.

@@ -28,9 +28,10 @@ here to find the code. Keep this in sync when you rename a concept.
 
 ## The two-axis layout model
 
-The merged `brain` shell has **three main views** and **one app-level panel**.
-At most one main view shows at a time; the permanent brain panel stays alongside
-it. Main remains present even when its controller is temporarily unavailable.
+The merged `brain` shell has **three main views** and **one optional app-level panel**.
+At most one main view shows at a time; the brain panel appears only when at least
+one session is admitted and hides to full-width main-view geometry when zero
+sessions are open.
 
 | Plain English | What it means | Code |
 | --- | --- | --- |
@@ -43,7 +44,7 @@ it. Main remains present even when its controller is temporarily unavailable.
 | **logs view** | The scrollable diagnostic-log surface reached through the palette or the three-view cycle. | `MainView::Logs`; `tui::state::ShellState`; `src/tui/logs_view.rs` |
 | **brain panel** | The live agent chat session in a PTY. Claude is the default; `--codex` / `-cx` selects Codex, `--open-code` / `-oc` selects OpenCode, and `--pi` / `-pi` selects pi. App-level: the panel does **not** belong to a main view and stays open across a view switch. (Formerly called the *claude panel* in the `tasks` project.) | `src/agent/controller/` (`AgentController`); `src/pty_pane.rs` (`PtyPane` transport); controller ownership in `tui::state::BrainPanelState`; frontend configuration in `tui::state::AppContext` |
 | **brain-panel tab** | Which session the brain panel is showing: the main session (`BrainTab::Main`) or one additional manual, skill-session, or receiver-run tab (`BrainTab::Session(SessionTabId)`). Every additional tab shares one lifetime-monotonic ID order, while its kind-specific metadata stays distinct. | generic storage in `tui::state::brain::sessions`; active identity in `tui::state::ShellState`; navigation in `src/tui/app_brain_tab.rs` |
-| **manual session** | A persistent interactive conversation, either permanent Main or a named Additional tab. Its durable ID, title, order, and native-session mapping survive shell shutdown; closing an Additional session removes its mapping. | `manual_session::ManualSessionRecord`; `state::manual_session`; `tui::app_manual_session` |
+| **manual session** | A persistent interactive conversation, either Main or a named Additional tab. Its durable ID, title, order, and native-session mapping survive shell shutdown and bulk preserve-close; individually closing an Additional session removes its mapping, while closing Main reserves its exact conversation until TUI quit. | `manual_session::ManualSessionRecord`; `state::manual_session`; `tui::app_manual_session` |
 | **skill session** | A dedicated ephemeral agent session for **one prompt**, run in its own brain-panel tab and auto-closed when the run signals completion. Daily triage is the builtin one; a workspace declares its own in the `skill_sessions` env array (`title`, `prompt`, `command_label`). Nothing requires the prompt to be a skill; that is just the intent. | `src/skill_session/` (`SkillSessionSpec`, `SkillSessionKey`, `signal`, `prompt`); `src/tui/app_skill_session/` |
 | **receiver-run tab** | A background brain-panel tab reserved for one claimed durable receiver job, unique isolated-run instance, and dedicated `AgentController`. Its fresh or native-resume prompt is initial launch data, never injected interactive input. A workspace process admits at most one at a time and shuts down a rejected duplicate. The event-loop coordinator inserts it in the background, so launch and terminal close never select a tab, change the main view, or move keyboard focus. | coordinator in `tui::app_brain::receiver`; metadata and controller in `tui::state::brain::sessions` |
 | **panel** | Generic term; in this app the only panel is the brain panel. | — |
@@ -56,11 +57,11 @@ it. Main remains present even when its controller is temporarily unavailable.
 
 | Category | Subtype | Lifetime and ownership |
 | --- | --- | --- |
-| **Receiver session** | **Email session** | A receiver-owned Email conversation, with each claimed job running in a background tab. It has no user-close path and appears disabled after closeable sessions in the Close picker. |
-| **Receiver session** | **SMS session** | A receiver-owned SMS conversation with the same background launch, exact cleanup, and user-close exclusions. |
+| **Receiver session** | **Email session** | A receiver-owned Email conversation, with each claimed job running in a background tab. Admitted at probe entry in `Starting` phase without stealing focus; explicit Close (`Ctrl+X` or Close picker) atomically cancels only that unanswered job and queues one unavailable notice. |
+| **Receiver session** | **SMS session** | A receiver-owned SMS conversation with the same background launch, exact cleanup, and explicit single-job cancellation semantics. |
 | **Skill session** | **Daily triage session** | The builtin ephemeral single-prompt run, keyed by `SkillSessionKey::DailyTriage`. Completion, `Ctrl+X`, or selection in the Close picker removes its tab; it is never persisted. |
 | **Skill session** | **User-specified skill session** | An ephemeral run from the machine's `skill_sessions` array, keyed by `SkillSessionKey::Custom(index)`, with the same completion protocol. |
-| **Manual session** | **Main session** | The permanent `Brain` tab at internal tab 0 (display slot 1). `BrainTab::Main` has its own controller slot and `ManualSessionRole::Main` mapping. It cannot be user-closed. |
+| **Manual session** | **Main session** | The `Brain` tab (`BrainTab::Main`, `ManualSessionRole::Main`) rendered first whenever admitted. Explicit Close or normal exit closes Main into reservation (holding its native lock until TUI quit without auto-relaunching), and `Reopen Main` / `Ctrl+M` reopens its exact conversation. |
 | **Manual session** | **Additional manual session** | A named persistent conversation with `ManualSessionRole::Additional` and a stable runtime `SessionTabId`. Closing it removes its durable mapping; quitting the shell preserves it for ordered restoration. |
 
 ## View switching vs. panel focus (two different axes)

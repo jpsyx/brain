@@ -1096,9 +1096,14 @@ shell** also keeps machine-managed state in a SQLite DB at
 - `brain_sessions` records Claude, Codex, OpenCode, and pi session identity plus workspace,
   actor, and channel attribution, with a per-session PID lock used for scoped
   native-session ownership. Written by Brain and the generic session-start bridge.
-- `manual_sessions` records the persistent Manual set: permanent Main plus
-  named Additional sessions, with exact native IDs and saved order. Closing an
-  Additional session removes its mapping; shell shutdown preserves mappings.
+- `manual_sessions` records the persistent Manual set: Main plus named
+  Additional sessions, with exact native IDs and saved order. Individually
+  closing an Additional session removes its mapping; closing Main reserves its
+  exact conversation until TUI quit; bulk preserve-close (`Close all manual
+  sessions (keep saved)`) and shell shutdown preserve all saved mappings.
+  Starting with `--no-manual-sessions` skips startup restore for that one run
+  without modifying saved rows or persisting a hidden-panel bit; `exec_restart`
+  preserves the original invocation arguments.
 - `meta`: small key/value store. `panel_side` (`"left"` or `"right"`) records
   the panel layout; `skills_install_receipt` records the successfully committed
   binary version, compatibility revision and managed-manifest SHA-256.

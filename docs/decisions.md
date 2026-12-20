@@ -596,18 +596,22 @@ in the selected workspace. Finding a note and thinking with an agent are
 complementary, not modal. Startup focuses the tasks view while leaving the
 panel open; `Alt+H` / `Alt+L` switch focus spatially and follow a layout swap.
 
-## Why exiting an agent keeps the shell and Main available
+## Why exiting or closing Main reserves it instead of auto-relaunching
 
-Ending a conversation does not mean leaving `brain`. Main is permanent, so a
-normal frontend exit releases its exact native lock and relaunches through the
-saved manual mapping in tab 0. A startup failure leaves Main visible and
-unavailable instead of repeatedly spawning a failing child. Additional manual
-sessions close on a normal exit, and Skill sessions retain their completion
-lifecycle. `Ctrl+Q` quits the entire shell from any view or modal.
-
-**Message brain** (`Ctrl+M` or the always-present palette row) selects and
-focuses Main, launching its controller if unavailable. It uses Main's exact
-saved conversation and does not search unrelated recent conversations.
+Ending a conversation does not mean leaving `brain`, and keeping an empty panel
+open permanently wastes half the terminal when you only want Tasks, Search, or
+Logs. When Main exits normally or is closed explicitly (`Ctrl+X` or the Close
+picker), Brain shuts down Main's controller and transitions Main into
+`MainHistoryState::Reserved`, holding its exact native lock until TUI quit
+without auto-relaunching. If Main was the last admitted tab, the panel hides
+and the active main view expands to full width. Reopening Main (`Ctrl+M`,
+**Message brain**, or **Reopen Main**) resumes that exact reserved conversation
+or explains that it could not be reopened and starts fresh under the same
+Manual identity without adopting an unrelated recent conversation. Failed
+launches record metadata and a safe cause in `FailedSessionRegistry` for
+**Retry failed session** instead of looping passively. Additional manual
+sessions close on a normal exit, Skill sessions retain their completion
+lifecycle, and `Ctrl+Q` quits the entire shell from any view or modal.
 
 ## Why opening a file spawns a new iTerm2 tab instead of replacing the shell
 

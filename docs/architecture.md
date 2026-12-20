@@ -2998,17 +2998,27 @@ rebuild:
   banner, and `Ctrl+P` itself — so widening it is a deliberate edit. Every
   direct shortcut enters `App::execute_command` or
   `App::execute_global_action` rather than reimplementing its action inline.
-  `Ctrl+X` dispatches by typed tab metadata through
-  `close_active_user_session`.
+  `Ctrl+X` and the Close picker both dispatch typed `CloseTarget` values
+  through `App::close_session_target`.
 - **The command palette is the parent set of every command.** `catalog_rows`
-  returns the same commands in every context; only the wording changes, and a
-  command whose target is missing raises a target picker instead of being
-  hidden. The sole permitted omission is a workspace capability (the assignment
-  controls of a single-member workspace).
-- **The brain panel and Main tab are permanent.** Startup restores Main first,
-  then saved Additional manual sessions. Main exits relaunch in place; a
-  launch failure leaves the panel visible. Additional manual and skill tabs
-  can close, while receiver tabs remain lifecycle-owned.
+  returns the same commands in every context; only the wording changes
+  (for example, **Focus Main** vs **Reopen Main**, and **Close all manual
+  sessions (keep saved)** vs **Restore manual sessions**), and a command whose
+  target is missing raises a target picker instead of being hidden. The sole
+  permitted omission is a workspace capability (the assignment controls of a
+  single-member workspace).
+- **The brain panel is optional and derived from `AdmissionRegistry`.**
+  Visibility, tab projection, and `SelectionState` derive strictly from
+  admitted `SessionHandle`s. Startup restores Main then saved Additional manual
+  sessions unless `--no-manual-sessions` suppresses startup restore for that
+  run. Closing or exiting Main places it into `MainHistoryState::Reserved`
+  (holding its native lock until TUI quit without auto-relaunching). Any
+  admitted session (Main, Additional, Skill, or Receiver) can be explicitly
+  closed; closing an unanswered Receiver atomically settles it via
+  `Db::cancel_receiver_run` in one `IMMEDIATE` transaction with a cross-kind
+  terminal delivery guard so a committed final answer always outranks
+  cancellation. Failed manual/skill launches record metadata + safe cause in
+  `FailedSessionRegistry` for **Retry failed session**.
 - **Exactly one frontend session per brain instance is locked at a time.**
   A session-start bridge may update an exact registered tuple or rotate an
   already registered active lineage; it rejects unregistered events and frees

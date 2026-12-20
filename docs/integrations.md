@@ -786,14 +786,19 @@ The rename-picker projection keeps every entry visible. It marks only Manual
 metadata as renameable, while Main, Skill, and Receiver rows remain disabled.
 Renaming an Additional Manual entry persists its display title against the
 durable manual ID and leaves the controller and native session untouched.
-The close-picker projection also keeps every entry visible. It marks Additional
-Manual and Skill metadata closeable while Main and Receiver remain disabled.
-Both projections stably move enabled entries to the start of the list without
-changing order within either group.
-The panel is permanent, including when Main is unavailable. Durable FIFO claiming,
-launch registration, rollback, renewal, and exact terminal cleanup remain
-behind narrow `AppServices` operations. Background launch and close never
-select a tab, switch the main view, or move keyboard focus.
+The close-picker projection lists all admitted sessions in projected order
+(preselecting the active tab) followed by any waiting skill requests without
+slot numbers; every row is closeable, and Receiver rows show the yellow warning
+`Cancel this request and notify the sender if unanswered`.
+The brain panel is optional and appears only when at least one session is
+admitted; closing the last tab collapses the layout to full-width main-view
+geometry. Durable FIFO claiming, launch registration, rollback, renewal,
+explicit single-job cancellation (`Db::cancel_receiver_run`), and exact terminal
+cleanup remain behind narrow `AppServices` operations. Background launch and
+close never select a tab, switch the main view, or move keyboard focus.
+Skill-session completion signals use exclusive `0600` slot registration
+(`O_NOFOLLOW` + advisory lock) and atomic no-replace `hard_link` publication so
+stale or unregistered tokens are retired across processes.
 
 ## Shared-server process lifecycle
 
