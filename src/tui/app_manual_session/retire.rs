@@ -161,9 +161,13 @@ impl App {
                         }
                     }
                     Err(error) => {
+                        // Keep Main in Closing admission so retirement remains
+                        // cleanly retryable instead of losing the reservation or lock.
                         crate::logging::log(format!(
-                            "main retirement manual_sessions lookup failed (preserving history state): {error:#}"
+                            "main retirement manual_sessions lookup failed (keeping Closing for retry): {error:#}"
                         ));
+                        self.brain.set_deferred_main_retire(reason);
+                        return;
                     }
                 }
             }
@@ -172,7 +176,11 @@ impl App {
                     .services
                     .release_manual_session(self.brain.main_manual_session_id(), &scope)
                 {
-                    crate::logging::log(format!("main session release failed: {error:#}"));
+                    crate::logging::log(format!(
+                        "main session release failed (keeping Closing for retry): {error:#}"
+                    ));
+                    self.brain.set_deferred_main_retire(reason);
+                    return;
                 }
                 if matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
                     self.brain.set_main_history(MainHistoryState::FirstAdoption);

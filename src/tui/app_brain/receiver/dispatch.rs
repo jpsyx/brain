@@ -11,6 +11,31 @@ impl App {
     /// Advance the single durable receiver consumer by one non-blocking step.
     pub(crate) fn tick_receiver(&mut self) {
         let receiver_enabled = self.receiver.is_enabled();
+        // If LaunchCleanupPending is not yet durably fenced (e.g. initial fence
+        // hit a transient DB error), retry fencing BEFORE reconcile_receiver_job
+        // can ever evaluate 120s RequeuePreAcceptance.
+        match self.receiver.take_durable_run() {
+            DurableReceiverRun::LaunchCleanupPending(mut pending) => {
+                if pending.fenced_session_id.is_none() {
+                    let now_ms = self.receiver_now_unix_ms();
+                    match self.services.fence_uncertain_ordinary_launch(
+                        pending.claimed.claim.job().id(),
+                        pending.claimed.claim.job().token(),
+                        pending.claimed.claim.claim().owner(),
+                        &pending.attribution,
+                        now_ms,
+                    ) {
+                        Ok(session_id) => pending.fenced_session_id = session_id,
+                        Err(error) => {
+                            super::diag::failed("launch-cleanup-prefence", error.as_ref());
+                        }
+                    }
+                }
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+            }
+            other => self.receiver.store_durable_run(other),
+        }
         if receiver_enabled {
             if !self
                 .services
@@ -215,14 +240,17 @@ impl App {
         mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
     ) {
         let now_ms = self.receiver_now_unix_ms();
-        if let Err(error) = self.services.fence_uncertain_ordinary_launch(
-            pending.claimed.claim.job().id(),
-            pending.claimed.claim.job().token(),
-            pending.claimed.claim.claim().owner(),
-            &pending.attribution,
-            now_ms,
-        ) {
-            super::diag::failed("launch-cleanup-fence", error.as_ref());
+        if pending.fenced_session_id.is_none() {
+            match self.services.fence_uncertain_ordinary_launch(
+                pending.claimed.claim.job().id(),
+                pending.claimed.claim.job().token(),
+                pending.claimed.claim.claim().owner(),
+                &pending.attribution,
+                now_ms,
+            ) {
+                Ok(session_id) => pending.fenced_session_id = session_id,
+                Err(error) => super::diag::failed("launch-cleanup-fence", error.as_ref()),
+            }
         }
         if !pending.shutdown_complete {
             let shutdown_ok = pending.controller.shutdown().is_ok()
@@ -247,11 +275,15 @@ impl App {
             }
             pending.artifacts_removed = true;
         }
+        let fenced_session = pending
+            .fenced_session_id
+            .as_deref()
+            .unwrap_or_else(|| pending.attribution.registered_session().as_str());
         let acknowledged = match self.services.acknowledge_receiver_cleanup_by_ids(
             pending.claimed.claim.job().id(),
             pending.claimed.claim.job().token(),
             pending.attribution.instance(),
-            pending.attribution.registered_session().as_str(),
+            fenced_session,
             now_ms,
         ) {
             Ok(done) => done,

@@ -75,7 +75,7 @@ impl Db {
                        AND registration.actual_session_id IS NULL
                        AND (registration.registered_session_id = ?5
                             OR session.agent_session_id = ?5)
-                       AND session.source = 'fresh'
+                       AND session.source IN ('fresh', 'startup')
                      )
                    )",
                 rusqlite::params![
@@ -334,7 +334,7 @@ fn release_exact_cleanup_registration(
                  AND registration.actual_session_id IS NULL
                  AND (registration.registered_session_id = ?4
                       OR session.agent_session_id = ?4)
-                 AND session.source = 'fresh'
+                 AND session.source IN ('fresh', 'startup')
                )
              )
          )",

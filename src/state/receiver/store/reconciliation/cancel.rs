@@ -292,7 +292,7 @@ impl Db {
         owner: &str,
         registration: &crate::state::ReceiverSessionAttribution,
         now_unix_ms: u64,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         let owner = validated_owner(owner)?;
         anyhow::ensure!(
             registration.scope().workspace_id().to_string() == self.workspace_id,
@@ -304,24 +304,24 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, job_id)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if job.token() != token
             || job.attempt_kind() != crate::state::ReceiverAttemptKind::Ordinary
             || job.conversation_id() != registration.conversation_id()
             || registration.instance() != owner
         {
-            return Ok(false);
+            return Ok(None);
         }
         if candidate.state == ReceiverJobState::Failed
             && candidate.owner.is_none()
             && job.recovery_cleanup_instance() == Some(registration.instance())
-            && job.recovery_cleanup_session_id() == Some(registration.registered_session().as_str())
+            && let Some(fenced_id) = job.recovery_cleanup_session_id()
         {
-            return Ok(true);
+            return Ok(Some(fenced_id.to_owned()));
         }
         if candidate.owner.as_deref() != Some(owner)
             || !matches!(
@@ -331,13 +331,13 @@ impl Db {
                     | ReceiverJobState::Launched
             )
         {
-            return Ok(false);
+            return Ok(None);
         }
         if matches!(
             inspect_terminal_intents(&transaction, job.id(), job.token())?,
             ExistingTerminalIntent::FinalAnswer
         ) {
-            return Ok(false);
+            return Ok(None);
         }
         let locked_session_id: String = transaction
             .query_row(
@@ -397,9 +397,9 @@ impl Db {
             ],
         )?;
         if updated != 1 {
-            return Ok(false);
+            return Ok(None);
         }
         transaction.commit()?;
-        Ok(true)
+        Ok(Some(locked_session_id))
     }
 }

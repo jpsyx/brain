@@ -293,3 +293,51 @@ fn group_a_b3_shutdown_retires_live_skill_slot() {
         "orderly shutdown must retire live skill .slot files on disk"
     );
 }
+
+#[test]
+fn group_a_b3_deferred_skill_autostart_preserves_focus_and_overlay() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+
+    // Keep focus on the main tasks view and open an overlay modal.
+    let initial_focus = app.shell.focus();
+    app.execute_command(crate::tui::palette::Command::Global(
+        crate::tui::action::GlobalAction::ShowShortcuts,
+    ));
+    assert!(app.overlay.is_some());
+
+    let transport = TransportRecording::default();
+    let controller = AgentController::for_workspace_with_command(
+        std::sync::Arc::new(app.context.workspace().clone()),
+        AgentKind::Claude,
+        "claude".to_owned(),
+        email_actor(),
+        transport.transport(),
+    );
+    let key = SkillSessionKey::DailyTriage;
+    let _ = app
+        .brain
+        .admissions_mut()
+        .admit_session(crate::tui::state::AdmissionKind::Skill(key), "Daily Triage")
+        .expect("admit skill");
+
+    app.attach_skill_controller(
+        key,
+        "Daily Triage".to_owned(),
+        "tok-deferred-focus".to_owned(),
+        controller,
+        false,
+    )
+    .expect("attach deferred skill");
+
+    assert_eq!(
+        app.shell.focus(),
+        initial_focus,
+        "deferred skill auto-start (focus=false) must NEVER steal focus from the main view"
+    );
+    assert!(
+        app.overlay.is_some(),
+        "deferred skill auto-start must preserve an open modal overlay"
+    );
+}

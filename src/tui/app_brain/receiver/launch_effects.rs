@@ -56,21 +56,26 @@ impl<'app> ReceiverLaunchEffects<'app> {
                 // retry uncertain work or dump into a brain Additional slot.
                 let attribution = registration.commit();
                 let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
-                if let Err(fence_err) = services.fence_uncertain_ordinary_launch(
+                let fenced_session_id = match services.fence_uncertain_ordinary_launch(
                     claimed.claim.job().id(),
                     claimed.claim.job().token(),
                     claimed.claim.claim().owner(),
                     &attribution,
                     now_ms,
                 ) {
-                    super::diag::failed("launch-effects-fence", fence_err.as_ref());
-                }
+                    Ok(session_id) => session_id,
+                    Err(fence_err) => {
+                        super::diag::failed("launch-effects-fence", fence_err.as_ref());
+                        None
+                    }
+                };
                 receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
                     LaunchCleanupPendingReceiverRun {
                         claimed,
                         attribution,
                         controller,
                         _attachments: staged_attachments,
+                        fenced_session_id,
                         shutdown_complete: false,
                         artifacts_removed: false,
                         defer_once: true,
@@ -227,15 +232,19 @@ fn preserve_successful_spawn(
     // Preserve non-claimable correlation when post-spawn ownership/commit fails.
     let attribution = registration.commit();
     let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
-    if let Err(fence_err) = services.fence_uncertain_ordinary_launch(
+    let fenced_session_id = match services.fence_uncertain_ordinary_launch(
         claimed.claim.job().id(),
         claimed.claim.job().token(),
         claimed.claim.claim().owner(),
         &attribution,
         now_ms,
     ) {
-        super::diag::failed("preserve-spawn-fence", fence_err.as_ref());
-    }
+        Ok(session_id) => session_id,
+        Err(fence_err) => {
+            super::diag::failed("preserve-spawn-fence", fence_err.as_ref());
+            None
+        }
+    };
     let shutdown_complete =
         controller.shutdown().is_ok() && !controller.has_pending_cleanup();
     receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
@@ -244,6 +253,7 @@ fn preserve_successful_spawn(
             attribution,
             controller,
             _attachments: staged_attachments,
+            fenced_session_id,
             shutdown_complete,
             artifacts_removed: false,
             defer_once: !shutdown_complete,

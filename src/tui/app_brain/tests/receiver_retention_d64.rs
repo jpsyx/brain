@@ -560,3 +560,84 @@ fn d66_b1_b2_bound_conversation_fresh_fallback_settles_live_and_never_wedges() {
         );
     }
 }
+
+#[test]
+fn d66_b2_b4_dead_pid_restart_cleanup_and_recovery_attempt_guards() {
+    for channel in [Channel::Email, Channel::Sms] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        app.receiver.record_intent(true);
+        let clock = ReceiverClock::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let db = Db::open(app.context.workspace()).expect("state DB");
+        let first = accept_channel_job(&app, &db, channel, "dead-pid restart cleanup", 100);
+
+        let transport = TransportRecording::default();
+        transport.fail_next_spawn("simulated spawn error");
+        transport.fail_next_shutdown("stuck child 1");
+        transport.fail_next_shutdown("stuck child 2");
+        app.brain.replace_receiver_transport(transport.transport());
+
+        app.tick_receiver();
+        app.shutdown_receiver_runtime();
+
+        // Simulate prior process exiting: mark locked_pid as a dead PID and start a fresh App.
+        rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .execute("UPDATE brain_sessions SET locked_pid = 999999 WHERE locked_pid IS NOT NULL", [])
+            .expect("mark dead pid");
+
+        let mut restarted = test_app(&temporary, &cli, AgentKind::Claude);
+        restarted.receiver.record_intent(true);
+        restarted
+            .services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let restarted_transport = TransportRecording::default();
+        restarted
+            .brain
+            .replace_receiver_transport(restarted_transport.transport());
+
+        clock.advance(std::time::Duration::from_secs(125));
+        restarted.tick_receiver();
+
+        let settled = db
+            .receiver_job(first.job_id())
+            .expect("load settled")
+            .expect("settled");
+        assert_eq!(
+            settled.state(),
+            ReceiverJobState::AnswerReady,
+            "{channel:?}: dead-PID restart cleanup must settle fenced job to AnswerReady"
+        );
+        assert_eq!(
+            settled.recovery_cleanup_instance(),
+            None,
+            "{channel:?}: dead-PID restart cleanup must clear recovery_cleanup_instance"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            0,
+            "{channel:?}: dead-PID restart cleanup must release registration"
+        );
+        assert_eq!(
+            restarted_transport.launch_specs().len(),
+            0,
+            "{channel:?}: dead-PID restart must NEVER duplicate-spawn fenced uncertain work"
+        );
+        let ready_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .query_row(
+                "SELECT COUNT(*) FROM receiver_deliveries
+                 WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+                [first.job_id().to_string()],
+                |row| row.get(0),
+            )
+            .expect("count ready notices");
+        assert_eq!(
+            ready_notices, 1,
+            "{channel:?}: dead-PID restart cleanup must promote exactly 1 ready unavailable-notice"
+        );
+    }
+}

@@ -93,14 +93,19 @@ impl App {
             DurableReceiverRun::LaunchCleanupPending(mut pending) => {
                 self.services.shutdown_receiver_attachments();
                 let now_ms = self.receiver_now_unix_ms();
-                if let Err(error) = self.services.fence_uncertain_ordinary_launch(
-                    pending.claimed.claim.job().id(),
-                    pending.claimed.claim.job().token(),
-                    pending.claimed.claim.claim().owner(),
-                    &pending.attribution,
-                    now_ms,
-                ) {
-                    super::diag::failed("shutdown-launch-cleanup-fence", error.as_ref());
+                if pending.fenced_session_id.is_none() {
+                    match self.services.fence_uncertain_ordinary_launch(
+                        pending.claimed.claim.job().id(),
+                        pending.claimed.claim.job().token(),
+                        pending.claimed.claim.claim().owner(),
+                        &pending.attribution,
+                        now_ms,
+                    ) {
+                        Ok(session_id) => pending.fenced_session_id = session_id,
+                        Err(error) => {
+                            super::diag::failed("shutdown-launch-cleanup-fence", error.as_ref());
+                        }
+                    }
                 }
                 let shutdown_ok = pending.shutdown_complete
                     || (pending.controller.shutdown().is_ok()
@@ -120,11 +125,15 @@ impl App {
                     );
                     return;
                 }
+                let fenced_session = pending
+                    .fenced_session_id
+                    .as_deref()
+                    .unwrap_or_else(|| pending.attribution.registered_session().as_str());
                 match self.services.acknowledge_receiver_cleanup_by_ids(
                     pending.claimed.claim.job().id(),
                     pending.claimed.claim.job().token(),
                     pending.attribution.instance(),
-                    pending.attribution.registered_session().as_str(),
+                    fenced_session,
                     now_ms,
                 ) {
                     Ok(true) => {}

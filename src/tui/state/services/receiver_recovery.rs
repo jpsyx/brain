@@ -186,7 +186,7 @@ impl AppServices {
         owner: &str,
         registration: &crate::state::ReceiverSessionAttribution,
         now_unix_ms: u64,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         self.db
             .fence_uncertain_ordinary_launch(job_id, token, owner, registration, now_unix_ms)
     }

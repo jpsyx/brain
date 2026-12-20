@@ -152,6 +152,7 @@ pub(crate) struct LaunchCleanupPendingReceiverRun {
     pub(crate) attribution: ReceiverSessionAttribution,
     pub(crate) controller: AgentController,
     pub(crate) _attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) fenced_session_id: Option<String>,
     pub(crate) shutdown_complete: bool,
     pub(crate) artifacts_removed: bool,
     pub(crate) defer_once: bool,
