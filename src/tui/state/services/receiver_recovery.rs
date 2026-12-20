@@ -35,7 +35,7 @@ impl AppServices {
         self.db.reconcile_next_receiver_job(now_unix_ms)
     }
 
-    #[allow(dead_code)] // Consumed by Task 17 explicit receiver Close.
+    #[allow(dead_code)] // Wired into UI Close dispatch in Task 19.
     pub(crate) fn cancel_receiver_run(
         &self,
         request: &crate::state::CancelRequest,

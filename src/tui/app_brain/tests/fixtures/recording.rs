@@ -165,6 +165,7 @@ struct TransportState {
     inputs: Vec<Vec<u8>>,
     shutdowns: usize,
     alive: bool,
+    shutdown_errors: std::collections::VecDeque<String>,
 }
 
 impl TransportRecording {
@@ -172,6 +173,14 @@ impl TransportRecording {
         Box::new(ObservedTransport {
             recording: self.clone(),
         })
+    }
+
+    pub(crate) fn fail_next_shutdown(&self, message: impl Into<String>) {
+        self.0
+            .lock()
+            .expect("transport recording")
+            .shutdown_errors
+            .push_back(message.into());
     }
 
     pub(crate) fn launch_specs(&self) -> Vec<LaunchSpec> {
@@ -238,6 +247,9 @@ impl AgentTransport for ObservedTransport {
     fn shutdown(&mut self) -> Result<(), AgentError> {
         let mut state = self.recording.0.lock().expect("transport recording");
         state.shutdowns += 1;
+        if let Some(message) = state.shutdown_errors.pop_front() {
+            return Err(AgentError::Transport(message));
+        }
         state.alive = false;
         drop(state);
         Ok(())

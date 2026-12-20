@@ -87,6 +87,23 @@ pub(super) fn accept_email_job(
     accept_email_job_with_id(app, db, prompt, received_at_unix_ms, uuid::Uuid::new_v4())
 }
 
+pub(super) fn accept_sms_job(
+    app: &App,
+    db: &Db,
+    prompt: &str,
+    received_at_unix_ms: u64,
+) -> ReceiverAcceptance {
+    let actor = sms_actor();
+    let mut inbound = receiver_job(app, actor.clone(), Channel::Sms, prompt);
+    inbound.job_id = uuid::Uuid::new_v4();
+    inbound.received_at_unix_ms = received_at_unix_ms;
+    inbound.provider_id = Some(format!("provider-{}", inbound.job_id));
+    let identity =
+        ReceiverConversationIdentity::sms(app.context.workspace().id(), actor.user_id().clone());
+    db.accept_receiver_job(&inbound, &identity)
+        .expect("accept durable sms receiver job")
+}
+
 pub(super) fn accept_email_job_with_id(
     app: &App,
     db: &Db,

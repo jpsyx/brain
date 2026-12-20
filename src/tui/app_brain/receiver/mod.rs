@@ -5,7 +5,11 @@ mod admission;
 mod answer_cleanup;
 mod artifact;
 mod attachment_dispatch;
+mod cancel;
 mod cleanup;
+
+#[allow(unused_imports)] // Wired into key/palette Close in Task 19.
+pub(crate) use cancel::ReceiverCloseOutcome;
 mod control;
 mod diag;
 pub(in crate::tui::app_brain) mod diagnostic;

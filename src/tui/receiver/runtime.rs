@@ -392,6 +392,11 @@ impl ReceiverRuntime {
     }
 
     #[must_use]
+    pub(crate) const fn is_cleanup_pending(&self) -> bool {
+        matches!(self.durable_run, DurableReceiverRun::CleanupPending(_))
+    }
+
+    #[must_use]
     pub(crate) const fn is_enabled(&self) -> bool {
         self.enabled
     }
