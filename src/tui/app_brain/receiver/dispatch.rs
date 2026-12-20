@@ -215,15 +215,15 @@ impl App {
         mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
     ) {
         let now_ms = self.receiver_now_unix_ms();
-        // Ensure the uncertain launch is durably fenced in SQLite so 120s
-        // launch_expires_at or crash/restart can never trigger RequeuePreAcceptance.
-        let _ = self.services.fence_uncertain_ordinary_launch(
+        if let Err(error) = self.services.fence_uncertain_ordinary_launch(
             pending.claimed.claim.job().id(),
             pending.claimed.claim.job().token(),
             pending.claimed.claim.claim().owner(),
             &pending.attribution,
             now_ms,
-        );
+        ) {
+            super::diag::failed("launch-cleanup-fence", error.as_ref());
+        }
         if !pending.shutdown_complete {
             let shutdown_ok = pending.controller.shutdown().is_ok()
                 && !pending.controller.has_pending_cleanup();
@@ -275,11 +275,37 @@ impl App {
         ) {
             Ok(true) => {}
             Ok(false) => {
-                if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
-                    super::diag::failed("launch-cleanup-fallback-release", error.as_ref());
-                    pending.defer_once = true;
-                    self.receiver
-                        .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                // Guard fallback release: NEVER delete the registration if the
+                // job is still cleanup-fenced to this instance (prevents wedge).
+                match self.services.receiver_run_retains_cleanup_authority(
+                    pending.claimed.claim.job().id(),
+                    pending.claimed.claim.job().token(),
+                    pending.attribution.instance(),
+                ) {
+                    Ok(false) => {
+                        if let Err(error) =
+                            self.services.release_receiver_session(&pending.attribution)
+                        {
+                            super::diag::failed("launch-cleanup-fallback-release", error.as_ref());
+                            pending.defer_once = true;
+                            self.receiver
+                                .store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+                                    pending,
+                                ));
+                        }
+                    }
+                    Ok(true) => {
+                        super::diag::note("launch-cleanup", "still-fenced-retaining");
+                        pending.defer_once = true;
+                        self.receiver
+                            .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                    }
+                    Err(error) => {
+                        super::diag::failed("launch-cleanup-authority", error.as_ref());
+                        pending.defer_once = true;
+                        self.receiver
+                            .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                    }
                 }
             }
             Err(error) => {

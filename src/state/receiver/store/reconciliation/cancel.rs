@@ -333,13 +333,41 @@ impl Db {
         {
             return Ok(false);
         }
-        let _ = super::terminal::insert_unavailable_notice(
+        if matches!(
+            inspect_terminal_intents(&transaction, job.id(), job.token())?,
+            ExistingTerminalIntent::FinalAnswer
+        ) {
+            return Ok(false);
+        }
+        let locked_session_id: String = transaction
+            .query_row(
+                "SELECT agent_session_id FROM brain_sessions
+                 WHERE workspace_id = ?1 AND agent_kind = ?2 AND actor_id = ?3
+                   AND channel = ?4 AND brain_instance_id = ?5 AND locked_pid IS NOT NULL
+                 ORDER BY last_active_at DESC LIMIT 1",
+                rusqlite::params![
+                    self.workspace_id,
+                    registration.scope().agent_kind().as_str(),
+                    registration.scope().actor().user_id().as_str(),
+                    registration.scope().actor().channel().as_str(),
+                    registration.instance(),
+                ],
+                |row| row.get(0),
+            )
+            .ok()
+            .unwrap_or_else(|| registration.registered_session().as_str().to_owned());
+        let notice_inserted = super::terminal::insert_unavailable_notice(
             &transaction,
             &job,
-            crate::state::ReceiverDeliveryState::CleanupGated,
+            ReceiverDeliveryState::CleanupGated,
             now,
         )?;
-        let updated = transaction.execute(
+        let last_error = if notice_inserted {
+            ReceiverReconciliationReason::PreAcceptanceExhausted.as_str()
+        } else {
+            ReceiverReconciliationReason::NoticeNoAuthorizedDestination.as_str()
+        };
+        let sql = format!(
             "UPDATE receiver_jobs
              SET state = 'failed', claim_owner = NULL, claim_expires_at_unix_ms = NULL,
                  retry_at_unix_ms = NULL, retry_from_state = NULL, last_error = ?5,
@@ -351,16 +379,21 @@ impl Db {
                  recovery_cleanup_instance = ?6, recovery_cleanup_session_id = ?7,
                  updated_at_unix_ms = ?8
              WHERE workspace_id = ?1 AND job_id = ?2 AND job_token = ?3
-               AND state = ?4 AND attempt_kind = 'ordinary' AND claim_owner = ?6",
+               AND state = ?4 AND attempt_kind = 'ordinary' AND claim_owner = ?6
+               AND {EXACT_SNAPSHOT_SQL} = ?9"
+        );
+        let updated = transaction.execute(
+            &sql,
             rusqlite::params![
                 self.workspace_id,
                 job_id.to_string(),
                 token.to_string(),
                 candidate.state.as_str(),
-                ReceiverReconciliationReason::PreAcceptanceExhausted.as_str(),
+                last_error,
                 registration.instance(),
-                registration.registered_session().as_str(),
+                locked_session_id,
                 now,
+                candidate.exact_snapshot,
             ],
         )?;
         if updated != 1 {

@@ -479,3 +479,84 @@ fn d66_b1_b2_fenced_launch_cleanup_blocks_125s_requeue_and_preserves_fence_on_fa
         );
     }
 }
+
+#[test]
+fn d66_b1_b2_bound_conversation_fresh_fallback_settles_live_and_never_wedges() {
+    for channel in [Channel::Email, Channel::Sms] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        app.receiver.record_intent(true);
+        let clock = ReceiverClock::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let db = Db::open(app.context.workspace()).expect("state DB");
+        let first = accept_channel_job(&app, &db, channel, "bound fresh fallback", 100);
+
+        // Seed a prior binding on this conversation whose transcript is absent
+        // so Brain falls back to a fresh ordinary launch while conversation
+        // retains the prior binding (the exact D66-B1 permanent wedge case).
+        let prior_binding = ReceiverSessionBinding::new(AgentKind::Claude, "prior-missing-sess")
+            .expect("prior binding");
+        db.update_receiver_conversation(
+            first.conversation_id(),
+            "prior summary",
+            Some(&prior_binding),
+            clock.unix_ms(),
+        )
+        .expect("bind prior conversation");
+
+        let transport = TransportRecording::default();
+        transport.fail_next_spawn("simulated spawn error");
+        transport.fail_next_shutdown("simulated stuck child");
+        app.brain.replace_receiver_transport(transport.transport());
+
+        app.tick_receiver();
+        assert_eq!(
+            db.receiver_job(first.job_id())
+                .expect("load fenced")
+                .expect("fenced")
+                .state(),
+            ReceiverJobState::Failed,
+            "{channel:?}: bound fresh-fallback must fence to Failed"
+        );
+
+        // Tick 2 consumes defer_once; tick 3 confirms shutdown -> MUST acknowledge
+        // cleanup, promote notice, clear recovery_cleanup_instance, and release
+        // registration (NO wedge!).
+        app.tick_receiver();
+        app.tick_receiver();
+        let settled = db
+            .receiver_job(first.job_id())
+            .expect("load settled")
+            .expect("settled");
+        assert_eq!(
+            settled.state(),
+            ReceiverJobState::AnswerReady,
+            "{channel:?}: bound fresh-fallback must settle to AnswerReady, not wedge in Failed"
+        );
+        assert_eq!(
+            settled.recovery_cleanup_instance(),
+            None,
+            "{channel:?}: recovery_cleanup_instance must be cleared after confirmed cleanup"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            0,
+            "{channel:?}: registration must be released"
+        );
+        let ready_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .query_row(
+                "SELECT COUNT(*) FROM receiver_deliveries
+                 WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+                [first.job_id().to_string()],
+                |row| row.get(0),
+            )
+            .expect("count ready notices");
+        assert_eq!(
+            ready_notices, 1,
+            "{channel:?}: exactly one ready unavailable-notice must be promoted"
+        );
+    }
+}

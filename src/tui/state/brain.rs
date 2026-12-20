@@ -439,7 +439,10 @@ impl BrainPanelState {
             }
         }
         for obs in self.session_tabs.manual_session_observations() {
-            if !ids.contains(&obs.manual_session_id) {
+            if !self.has_retained_failed(&pending::PendingLaunchTarget::Additional(
+                obs.manual_session_id.as_str().to_owned(),
+            )) && !ids.contains(&obs.manual_session_id)
+            {
                 ids.push(obs.manual_session_id);
             }
         }
@@ -1024,6 +1027,11 @@ impl BrainPanelState {
             .collect()
     }
 
+    #[must_use]
+    pub(crate) fn live_skill_tokens(&self) -> Vec<String> {
+        self.session_tabs.live_skill_tokens()
+    }
+
     pub(crate) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
         let mut errors = Vec::new();
         let main_failed = self.main.as_mut().is_some_and(|controller| {
@@ -1049,7 +1057,11 @@ impl BrainPanelState {
                 manual_cleanup: None,
             });
         }
-        errors.extend(self.session_tabs.shutdown_controllers());
+        let (tab_errors, failed_tabs) = self.session_tabs.shutdown_controllers();
+        errors.extend(tab_errors);
+        for retained in failed_tabs {
+            self.retain_failed_controller(retained);
+        }
         errors
     }
 

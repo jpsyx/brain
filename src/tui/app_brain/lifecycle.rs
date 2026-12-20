@@ -82,6 +82,9 @@ impl App {
     /// End every live agent child before the owning shell drops its transports.
     pub(crate) fn shutdown_agent_controllers(&mut self) -> Vec<crate::agent::AgentError> {
         let mut errors = self.cancel_pending_launches();
+        for token in self.brain.live_skill_tokens() {
+            crate::skill_session::signal::clear(self.context.workspace(), &token);
+        }
         errors.extend(self.brain.shutdown_controllers());
         errors
     }

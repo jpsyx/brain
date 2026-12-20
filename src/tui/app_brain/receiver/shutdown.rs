@@ -93,23 +93,33 @@ impl App {
             DurableReceiverRun::LaunchCleanupPending(mut pending) => {
                 self.services.shutdown_receiver_attachments();
                 let now_ms = self.receiver_now_unix_ms();
-                let _ = self.services.fence_uncertain_ordinary_launch(
+                if let Err(error) = self.services.fence_uncertain_ordinary_launch(
                     pending.claimed.claim.job().id(),
                     pending.claimed.claim.job().token(),
                     pending.claimed.claim.claim().owner(),
                     &pending.attribution,
                     now_ms,
-                );
+                ) {
+                    super::diag::failed("shutdown-launch-cleanup-fence", error.as_ref());
+                }
                 let shutdown_ok = pending.shutdown_complete
                     || (pending.controller.shutdown().is_ok()
                         && !pending.controller.has_pending_cleanup());
                 if !shutdown_ok {
                     crate::logging::log(
-                        "receiver shutdown preserved fenced launch cleanup registration for restart",
+                        "receiver shutdown preserved launch cleanup registration for restart",
                     );
                     return;
                 }
-                self.cleanup_receiver_instance_files(pending.attribution.instance());
+                if self
+                    .cleanup_receiver_instance_files_checked(pending.attribution.instance())
+                    .is_err()
+                {
+                    crate::logging::log(
+                        "receiver shutdown preserved launch cleanup fence after artifact cleanup error",
+                    );
+                    return;
+                }
                 match self.services.acknowledge_receiver_cleanup_by_ids(
                     pending.claimed.claim.job().id(),
                     pending.claimed.claim.job().token(),
@@ -128,9 +138,18 @@ impl App {
                         ) {
                             Ok(true) => {}
                             Ok(false) => {
-                                let _ = self
-                                    .services
-                                    .release_receiver_session(&pending.attribution);
+                                if matches!(
+                                    self.services.receiver_run_retains_cleanup_authority(
+                                        pending.claimed.claim.job().id(),
+                                        pending.claimed.claim.job().token(),
+                                        pending.attribution.instance(),
+                                    ),
+                                    Ok(false)
+                                ) {
+                                    let _ = self
+                                        .services
+                                        .release_receiver_session(&pending.attribution);
+                                }
                             }
                             Err(error) => {
                                 super::diag::failed(

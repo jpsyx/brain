@@ -63,17 +63,18 @@ impl Db {
                    AND job.recovery_cleanup_instance = ?4
                    AND job.recovery_cleanup_session_id = ?5
                    AND registration.brain_instance_id = ?4
-                   AND COALESCE(registration.actual_session_id,
-                                registration.registered_session_id) = ?5
                    AND (
-                     (conversation.agent_kind = registration.agent_kind
-                      AND conversation.agent_session_id = session.agent_session_id)
+                     (
+                       COALESCE(registration.actual_session_id,
+                                registration.registered_session_id) = ?5
+                       AND conversation.agent_kind = registration.agent_kind
+                       AND conversation.agent_session_id = session.agent_session_id
+                     )
                      OR (
                        job.state = 'failed' AND job.attempt_kind = 'ordinary'
-                       AND conversation.agent_kind IS NULL
-                       AND conversation.agent_session_id IS NULL
                        AND registration.actual_session_id IS NULL
-                       AND registration.registered_session_id = ?5
+                       AND (registration.registered_session_id = ?5
+                            OR session.agent_session_id = ?5)
                        AND session.source = 'fresh'
                      )
                    )",
@@ -318,13 +319,24 @@ fn release_exact_cleanup_registration(
              AND registration.conversation_id = ?2
              AND registration.brain_instance_id = ?3
              AND session.agent_session_id = ?4
-             AND COALESCE(registration.actual_session_id,
-                          registration.registered_session_id) = ?4
-             AND (conversation.agent_kind IS NULL
-                  OR conversation.agent_kind = registration.agent_kind)
-             AND (conversation.agent_session_id IS NULL
-                  OR conversation.agent_session_id = session.agent_session_id)
              AND job.job_id = ?5 AND job.job_token = ?6
+             AND (
+               (
+                 COALESCE(registration.actual_session_id,
+                          registration.registered_session_id) = ?4
+                 AND (conversation.agent_kind IS NULL
+                      OR conversation.agent_kind = registration.agent_kind)
+                 AND (conversation.agent_session_id IS NULL
+                      OR conversation.agent_session_id = session.agent_session_id)
+               )
+               OR (
+                 job.state = 'failed' AND job.attempt_kind = 'ordinary'
+                 AND registration.actual_session_id IS NULL
+                 AND (registration.registered_session_id = ?4
+                      OR session.agent_session_id = ?4)
+                 AND session.source = 'fresh'
+               )
+             )
          )",
         rusqlite::params![
             workspace_id,

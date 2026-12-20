@@ -137,6 +137,13 @@ impl App {
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoverySpawned(spawned));
             }
+            DurableReceiverRun::LaunchCleanupPending(pending)
+                if effect.job_id() == pending.claimed.claim.job().id()
+                    && effect.token() == pending.claimed.claim.job().token() =>
+            {
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+            }
             other => {
                 self.cleanup_reconciled_absent(effect);
                 self.receiver.store_durable_run(other);

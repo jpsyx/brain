@@ -78,6 +78,7 @@ impl App {
                 self.finish_prepared_skill_launch(*skill);
             }
             Ok(PendingLaunchOutcome::SkillFailed { spec, token, error }) => {
+                let _ = self.brain.take_pending_skill_token(spec.key);
                 self.rollback_failed_launch_admission(&settled.target);
                 self.handle_failed_skill_launch(&spec, &token, error);
             }
@@ -92,6 +93,10 @@ impl App {
                     let _ = self.brain.discard_main_requests();
                     self.brain.record_interactive_session_launch_failed();
                     self.brain.clear_session();
+                } else if let PendingLaunchTarget::Skill(key) = settled.target
+                    && let Some(token) = self.brain.take_pending_skill_token(key)
+                {
+                    crate::skill_session::signal::clear(self.context.workspace(), &token);
                 }
                 self.rollback_failed_launch_admission(&settled.target);
                 self.report_manual_launch_error(&error.into());
@@ -181,6 +186,9 @@ impl App {
                         crate::logging::log(format!(
                             "deferred manual session cleanup failed after shutdown (retaining for retry): {error:#}"
                         ));
+                        errors.push(crate::agent::AgentError::Frontend(format!(
+                            "deferred manual session cleanup failed: {error:#}"
+                        )));
                         self.brain.retain_failed_controller(item);
                     }
                 }

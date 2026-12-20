@@ -221,10 +221,59 @@ impl SessionTabs {
             .map(|tab| &mut tab.controller)
     }
 
-    pub(super) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
+    pub(super) fn live_skill_tokens(&self) -> Vec<String> {
         self.tabs
-            .iter_mut()
-            .filter_map(|tab| tab.controller.shutdown().err())
+            .iter()
+            .filter_map(|tab| match &tab.metadata {
+                SessionTabKind::Skill(skill) => Some(skill.token.clone()),
+                _ => None,
+            })
             .collect()
+    }
+
+    pub(super) fn shutdown_controllers(
+        &mut self,
+    ) -> (Vec<AgentError>, Vec<super::pending::RetainedFailedController>) {
+        let mut errors = Vec::new();
+        let mut failed_retained = Vec::new();
+        let mut kept = Vec::with_capacity(self.tabs.len());
+        for mut tab in std::mem::take(&mut self.tabs) {
+            let shutdown_err = tab.controller.shutdown().err();
+            let pending = tab.controller.has_pending_cleanup();
+            if shutdown_err.is_some() || pending {
+                if let Some(error) = shutdown_err {
+                    errors.push(error);
+                } else {
+                    errors.push(AgentError::Frontend(format!(
+                        "session tab {} still has pending cleanup after shutdown",
+                        tab.title
+                    )));
+                }
+                match &tab.metadata {
+                    SessionTabKind::Manual(manual) => {
+                        failed_retained.push(super::pending::RetainedFailedController {
+                            target: super::pending::PendingLaunchTarget::Additional(
+                                manual.id.as_str().to_owned(),
+                            ),
+                            controller: tab.controller,
+                            manual_cleanup: None,
+                        });
+                        continue;
+                    }
+                    SessionTabKind::Skill(skill) => {
+                        failed_retained.push(super::pending::RetainedFailedController {
+                            target: super::pending::PendingLaunchTarget::Skill(skill.key),
+                            controller: tab.controller,
+                            manual_cleanup: None,
+                        });
+                        continue;
+                    }
+                    SessionTabKind::Receiver(_) => {}
+                }
+            }
+            kept.push(tab);
+        }
+        self.tabs = kept;
+        (errors, failed_retained)
     }
 }

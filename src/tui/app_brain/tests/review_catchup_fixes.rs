@@ -203,3 +203,93 @@ fn group_a_b3_closing_starting_skill_retires_live_signal_slot() {
         "closing a Starting skill tab must retire its registered live .slot file"
     );
 }
+
+#[test]
+fn group_a_b2_failed_additional_shutdown_skips_lock_release() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+
+    let transport = TransportRecording::default();
+    transport.fail_next_shutdown("simulated stuck additional child");
+    let controller = AgentController::for_workspace_with_command(
+        std::sync::Arc::new(app.context.workspace().clone()),
+        AgentKind::Claude,
+        "claude".to_owned(),
+        email_actor(),
+        transport.transport(),
+    );
+    let manual_id = crate::manual_session::ManualSessionId::new();
+    let handle = app
+        .brain
+        .admissions_mut()
+        .admit_session(
+            crate::tui::state::AdmissionKind::Manual(manual_id.clone()),
+            "Atlas",
+        )
+        .expect("admit additional");
+    let crate::tui::model::BrainTab::Session(tab_id) = handle.tab else {
+        panic!("expected session tab");
+    };
+    let record = crate::manual_session::ManualSessionRecord {
+        id: manual_id.clone(),
+        role: crate::manual_session::ManualSessionRole::Additional,
+        name: crate::manual_session::ManualSessionName::parse("Atlas", &[]).expect("name"),
+        position: 1,
+        agent_session: crate::agent::AgentSession::new("atlas-sess").expect("session"),
+    };
+    app.brain.attach_manual_session(
+        tab_id,
+        handle,
+        record,
+        controller,
+        None,
+    );
+
+    let errs = app.shutdown_agent_controllers();
+    assert!(
+        !errs.is_empty(),
+        "failed Additional shutdown must be reported by shutdown_agent_controllers"
+    );
+    assert!(
+        !app.brain.owned_manual_session_ids().contains(&manual_id),
+        "owned_manual_session_ids must NOT include an Additional session whose child failed shutdown"
+    );
+}
+
+#[test]
+fn group_a_b3_shutdown_retires_live_skill_slot() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+
+    let transport = TransportRecording::default();
+    let controller = AgentController::for_workspace_with_command(
+        std::sync::Arc::new(app.context.workspace().clone()),
+        AgentKind::Claude,
+        "claude".to_owned(),
+        email_actor(),
+        transport.transport(),
+    );
+    let key = SkillSessionKey::DailyTriage;
+    let token = "tok-live-shutdown-retire";
+    let cap = app.context.server_local_capability_id();
+    crate::skill_session::signal::register_slot(app.context.workspace(), token, 1, &cap)
+        .expect("register slot");
+    let _tab_id = app.insert_test_skill_session(key, "Daily Triage", token, controller);
+
+    let _ = app.shutdown_agent_controllers();
+
+    let outcome = crate::skill_session::signal::record_done_authorized(
+        app.context.workspace(),
+        token,
+        Some(&cap),
+        &[],
+    )
+    .expect("record_done_authorized");
+    assert_eq!(
+        outcome,
+        crate::skill_session::signal::PublishOutcome::Ignored,
+        "orderly shutdown must retire live skill .slot files on disk"
+    );
+}
