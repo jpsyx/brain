@@ -33,12 +33,7 @@ impl App {
     pub(crate) fn close_session_target(&mut self, target: CloseTarget) {
         match target {
             CloseTarget::Waiting(waiting_id) => {
-                let Ok(idx) = usize::try_from(waiting_id) else {
-                    self.status
-                        .set_flash(FlashKind::Info("That session has already closed.".to_owned()));
-                    return;
-                };
-                if !self.brain.remove_pending_skill_at(idx) {
+                if !self.brain.remove_pending_skill_by_id(waiting_id) {
                     self.status
                         .set_flash(FlashKind::Info("That session has already closed.".to_owned()));
                 }

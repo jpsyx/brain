@@ -79,18 +79,25 @@ impl SessionStartup {
 pub(crate) struct ResumeRefusals {
     startup: SessionStartup,
     resumed: Option<String>,
+    submission_sent: bool,
     refused: HashSet<String>,
 }
 
 impl ResumeRefusals {
     pub(crate) fn arm(&mut self, session_id: Option<String>, now: Instant) {
         self.resumed = session_id;
+        self.submission_sent = false;
         self.startup = SessionStartup::starting(now);
     }
 
     pub(crate) fn disarm(&mut self) {
         self.resumed = None;
+        self.submission_sent = false;
         self.startup = SessionStartup::Established;
+    }
+
+    pub(crate) const fn mark_submission_sent(&mut self) {
+        self.submission_sent = true;
     }
 
     pub(crate) fn observe(
@@ -98,8 +105,11 @@ impl ResumeRefusals {
         observation: ChildExitObservation,
         now: Instant,
     ) -> Option<ExitedPanel> {
+        let proven_refusal = self.resumed.is_some()
+            && !self.submission_sent
+            && matches!(observation, ChildExitObservation::Exited { success: false });
         self.startup
-            .observe(observation, self.resumed.as_deref(), now)
+            .observe_with_evidence(observation, self.resumed.as_deref(), proven_refusal, now)
     }
 
     pub(crate) fn refuse(&mut self, session_id: String) {

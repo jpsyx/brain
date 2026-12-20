@@ -149,4 +149,5 @@ mod receiver_start_notice;
 mod receiver_early_exit;
 mod receiver_launch_identity;
 mod receiver_retention_d64;
+mod review_catchup_fixes;
 mod selection_tests;

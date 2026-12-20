@@ -55,7 +55,7 @@ pub(crate) struct BrainPanelState {
     session_tabs: SessionTabs,
     deferred_focus: std::collections::BTreeMap<pending::PendingLaunchTarget, DeferredFocus>,
     configured_skill_sessions: Option<serde_json::Value>,
-    pending_skills: Vec<crate::skill_session::SkillSessionSpec>,
+    pending_skills: pending_skills::PendingSkillQueue,
     pending_launches: pending::PendingLaunchTable,
     main_manual_session_id: ManualSessionId,
     main_history: crate::tui::app_manual_session::MainHistoryState,
@@ -96,7 +96,7 @@ impl BrainPanelState {
             session_tabs: SessionTabs::default(),
             deferred_focus: std::collections::BTreeMap::new(),
             configured_skill_sessions: init.configured_skill_sessions,
-            pending_skills: Vec::new(),
+            pending_skills: pending_skills::PendingSkillQueue::new(),
             pending_launches: pending::PendingLaunchTable::default(),
             main_manual_session_id,
             main_history: crate::tui::app_manual_session::MainHistoryState::FirstAdoption,
@@ -469,6 +469,23 @@ impl BrainPanelState {
         self.resume_refusals.observe(observation, now)
     }
 
+    pub(in crate::tui) const fn set_deferred_main_retire(
+        &mut self,
+        reason: crate::tui::app_manual_session::MainRetireReason,
+    ) {
+        self.pending_launches.set_deferred_main_retire(reason);
+    }
+
+    pub(in crate::tui) const fn take_deferred_main_retire(
+        &mut self,
+    ) -> Option<crate::tui::app_manual_session::MainRetireReason> {
+        self.pending_launches.take_deferred_main_retire()
+    }
+
+    pub(crate) const fn mark_resume_submission_sent(&mut self) {
+        self.resume_refusals.mark_submission_sent();
+    }
+
     pub(crate) fn disarm_resume_arrival(&mut self) {
         self.resume_refusals.disarm();
     }
@@ -646,15 +663,6 @@ impl BrainPanelState {
             .collect()
     }
 
-    pub(crate) fn remove_pending_skill_at(&mut self, index: usize) -> bool {
-        if index < self.pending_skills.len() {
-            self.pending_skills.remove(index);
-            true
-        } else {
-            false
-        }
-    }
-
     pub(crate) fn close_session_rows(&self) -> Vec<SessionCloseEntry> {
         let mut rows: Vec<SessionCloseEntry> = self
             .projected_tabs()
@@ -671,11 +679,11 @@ impl BrainPanelState {
                 }
             })
             .collect();
-        for (idx, pending) in self.pending_skills.iter().enumerate() {
+        for pending in self.pending_skills.iter() {
             rows.push(SessionCloseEntry {
-                target: CloseTarget::Waiting(idx as u64),
+                target: CloseTarget::Waiting(pending.id),
                 slot: None,
-                title: pending.title.clone(),
+                title: pending.spec.title.clone(),
                 warning: None,
             });
         }

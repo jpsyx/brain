@@ -101,11 +101,13 @@ impl App {
                     }
                     Ok(CancelOutcome::AnswerWon) => {
                         prep.pending.cancel();
+                        let _ = self.services.release_receiver_session(&prep.attribution);
                         self.retire_unattached_receiver_admission(handle);
                         ReceiverCloseOutcome::AnswerPreserved
                     }
                     Ok(CancelOutcome::AlreadyTerminal | CancelOutcome::Stale) => {
                         prep.pending.cancel();
+                        let _ = self.services.release_receiver_session(&prep.attribution);
                         self.retire_unattached_receiver_admission(handle);
                         ReceiverCloseOutcome::AlreadyClosed
                     }
@@ -189,11 +191,13 @@ impl App {
                     }
                     Ok(CancelOutcome::AnswerWon) => {
                         prep.pending.cancel();
+                        let _ = self.services.release_receiver_session(&prep.attribution);
                         self.retire_unattached_receiver_admission(handle);
                         ReceiverCloseOutcome::AnswerPreserved
                     }
                     Ok(CancelOutcome::AlreadyTerminal | CancelOutcome::Stale) => {
                         prep.pending.cancel();
+                        let _ = self.services.release_receiver_session(&prep.attribution);
                         self.retire_unattached_receiver_admission(handle);
                         ReceiverCloseOutcome::AlreadyClosed
                     }
@@ -301,6 +305,7 @@ impl App {
                 ReceiverCloseOutcome::AnswerPreserved
             }
             Ok(CancelOutcome::AlreadyTerminal | CancelOutcome::Stale) => {
+                let _ = self.brain.admissions_mut().mark_live(handle);
                 let restored = if was_exited {
                     DurableReceiverRun::Exited(active)
                 } else {

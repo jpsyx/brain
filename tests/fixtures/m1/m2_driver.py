@@ -325,9 +325,9 @@ def _run_p01_views_and_geometry(
                     if ready_ids or (splits and opened_at and (now - opened_at) >= 3.0):
                         if splits:
                             split_ok = True
-                        elif ready_ids:
-                            split_ok = True
-                        stage = "split"
+                            stage = "split"
+                        elif opened_at and (now - opened_at) >= 6.0:
+                            stage = "split"
                     return None
 
                 if stage == "split":

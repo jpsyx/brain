@@ -18,9 +18,11 @@ FORBIDDEN_EXEC_KEYS: tuple[str, ...] = (
     "raw_pty",
     "raw_output",
     "prompt",
+    "prompt_text",
     "token",
     "secret",
     "api_key",
+    "password",
 )
 
 
@@ -252,6 +254,7 @@ def validate_exec_provenance(
     *,
     expected_session_execs: int,
     forbidden_sentinels: tuple[str, ...] = (),
+    disallow_unsupported_positive: bool = True,
 ) -> list[str]:
     """Validate observed exec provenance independently of claimed pass flags."""
     errors: list[str] = []
@@ -279,6 +282,17 @@ def validate_exec_provenance(
                 errors.append(f"event[{idx}] {role} exec missing positive pid (got {pid!r})")
             if not isinstance(ppid, int) or isinstance(ppid, bool) or ppid <= 0:
                 errors.append(f"event[{idx}] {role} exec missing positive ppid (got {ppid!r})")
+            if isinstance(pid, int) and isinstance(ppid, int) and pid == ppid:
+                errors.append(f"event[{idx}] {role} exec has invalid pid == ppid ({pid})")
+            if (
+                disallow_unsupported_positive
+                and event.get("tool") == "codex"
+                and isinstance(event.get("version"), str)
+                and "0.178.0" not in str(event.get("version"))
+            ):
+                errors.append(
+                    f"event[{idx}] positive codex {role} exec has unsupported version ({event.get('version')!r})"
+                )
         if event.get("error") == "not_found":
             if role in ("session", "retry", "recovery"):
                 errors.append(f"event[{idx}] {role} exec missing executable")

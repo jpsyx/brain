@@ -31,7 +31,7 @@ def _valid_exec(
         "executable": f"/usr/local/bin/{tool}",
         "realpath": f"/opt/tools/{tool}",
         "native_realpath": f"/opt/tools/native/{tool}",
-        "version": "2.1.196",
+        "version": "codex-cli 0.178.0" if tool == "codex" else "2.1.196",
         "identity": {"dev": 1, "ino": 2, "size": 3, "mtime_ns": 4},
         "pid": pid,
         "ppid": ppid,

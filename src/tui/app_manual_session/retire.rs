@@ -50,7 +50,10 @@ impl App {
         }
 
         let scope = self.manual_session_scope();
-        let pid = i32::try_from(std::process::id()).unwrap_or(0);
+
+        if self.brain.has_retained_failed(&PendingLaunchTarget::Main) {
+            return false;
+        }
 
         if self.brain.main_controller().is_none() {
             // Pending / starting Main closed before a live controller attached.
@@ -88,19 +91,36 @@ impl App {
             let _ = self.brain.admissions_mut().mark_closing(handle);
         }
 
-        if let Some(controller) = self.brain.main_controller_mut()
-            && let Err(error) = controller.shutdown()
-        {
-            if let Some(failed_controller) = self.brain.take_main() {
-                self.brain.retain_failed_controller(RetainedFailedController {
-                    target: PendingLaunchTarget::Main,
-                    controller: failed_controller,
-                    manual_cleanup: None,
-                });
+        if let Some(controller) = self.brain.main_controller_mut() {
+            let shutdown_err = controller.shutdown().err();
+            if shutdown_err.is_some() || controller.has_pending_cleanup() {
+                if let Some(failed_controller) = self.brain.take_main() {
+                    self.brain.set_deferred_main_retire(reason);
+                    self.brain.retain_failed_controller(RetainedFailedController {
+                        target: PendingLaunchTarget::Main,
+                        controller: failed_controller,
+                        manual_cleanup: None,
+                    });
+                }
+                if let Some(error) = shutdown_err {
+                    self.report_manual_launch_error(&error.into());
+                }
+                return false;
             }
-            self.report_manual_launch_error(&error.into());
-            return false;
         }
+
+        self.finalize_main_retirement(reason, &old_handles);
+        true
+    }
+
+    pub(in crate::tui) fn finalize_main_retirement(
+        &mut self,
+        reason: MainRetireReason,
+        old_handles: &[crate::tui::model::SessionHandle],
+    ) {
+        let scope = self.manual_session_scope();
+        let pid = i32::try_from(std::process::id()).unwrap_or(0);
+        let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
 
         // Reconcile the winning native session binding (including any hook
         // rotation that occurred while Main was alive).
@@ -158,8 +178,7 @@ impl App {
         }
         self.brain.clear_session();
         self.brain.disarm_resume_arrival();
-        self.reconcile_brain_after_change(&old_handles);
+        self.reconcile_brain_after_change(old_handles);
         self.reload_after_brain();
-        true
     }
 }

@@ -116,9 +116,9 @@ impl App {
         } else {
             match &mut spawned.stage {
                 SpawnedRecoveryStage::PostSpawnOwner(controller)
-                | SpawnedRecoveryStage::CleanupDetached(controller) => {
-                    controller.shutdown().map(|()| true)
-                }
+                | SpawnedRecoveryStage::CleanupDetached(controller) => controller
+                    .shutdown()
+                    .map(|()| !controller.has_pending_cleanup()),
                 SpawnedRecoveryStage::PostAllocationOwner(tab_id)
                 | SpawnedRecoveryStage::CleanupTabbed(tab_id) => self.brain.shutdown_receiver_run(
                     *tab_id,

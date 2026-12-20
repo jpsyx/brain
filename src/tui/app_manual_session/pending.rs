@@ -117,16 +117,11 @@ impl App {
                 && matches!(item.target, PendingLaunchTarget::Main)
             {
                 let old_handles = self.brain.projected_handles();
-                if let Some(handle) = self
+                let reason = self
                     .brain
-                    .admissions()
-                    .handle_for_tab(crate::tui::model::BrainTab::Main)
-                {
-                    self.brain.admissions_mut().remove(handle);
-                }
-                self.brain.clear_session();
-                self.brain.disarm_resume_arrival();
-                self.reconcile_brain_after_change(&old_handles);
+                    .take_deferred_main_retire()
+                    .unwrap_or(super::retire::MainRetireReason::StartupFailed);
+                self.finalize_main_retirement(reason, &old_handles);
                 continue;
             }
             if let Some(ref cleanup) = item.manual_cleanup {

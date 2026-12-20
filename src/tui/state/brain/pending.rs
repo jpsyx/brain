@@ -76,11 +76,24 @@ pub(crate) struct PendingLaunchTable {
     readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
     retired_workers: RetiredWorkers,
     retained_failed: Vec<RetainedFailedController>,
+    deferred_main_retire: Option<crate::tui::app_manual_session::MainRetireReason>,
     #[cfg(test)]
     async_workers_for_test: bool,
 }
 
 impl PendingLaunchTable {
+    pub(in crate::tui) const fn set_deferred_main_retire(
+        &mut self,
+        reason: crate::tui::app_manual_session::MainRetireReason,
+    ) {
+        self.deferred_main_retire = Some(reason);
+    }
+
+    pub(in crate::tui) const fn take_deferred_main_retire(
+        &mut self,
+    ) -> Option<crate::tui::app_manual_session::MainRetireReason> {
+        self.deferred_main_retire.take()
+    }
     #[cfg(test)]
     pub(crate) const fn deterministic_drain(&self) -> bool {
         !self.async_workers_for_test

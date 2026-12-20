@@ -497,7 +497,7 @@ def _attach_per_case_provenance(
         observed.append(ev.to_dict())
         if ev.version:
             per_case_versions.append(f"{tool}={ev.version}" if len(tools) > 1 else ev.version)
-        if record.get("passed") is True and record.get("row") in ("A01", "A02", "A03", "A04"):
+        if record.get("passed") is True and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09"):
             sess_ev = observe_session_exec(
                 tool,
                 role="session",

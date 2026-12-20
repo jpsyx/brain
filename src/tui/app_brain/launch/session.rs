@@ -121,6 +121,9 @@ impl App {
                 .main_controller_mut()
                 .ok_or_else(|| crate::agent::AgentError::Transport("main controller absent".to_owned()))
                 .and_then(|controller| controller.queue_after_active_turn(&payload));
+            // Mark submission attempted before handling outcome so a post-send
+            // exit can never auto-retry fresh without positive no-submission proof.
+            self.brain.mark_resume_submission_sent();
             match result {
                 Ok(()) => {
                     self.brain

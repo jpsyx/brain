@@ -268,8 +268,9 @@ first move is a failing test that reproduces it, *then* the fix.
   gutter rather than filling edge to edge, and a narrow one never overflows.
 - **Session rows.** Catalog and runtime tests compare stable manual/skill Show
   actions in the one palette, keep the static session commands always listed,
-  reserve Main and Receiver from Close, keep disabled rows visible at the end of
-  both pickers, and leave every per-session row without a direct-shortcut
+  allow closing any admitted session (Main, Additional, Skill, Receiver, and
+  waiting skills with checked IDs) while displaying a cancellation warning on
+  Receiver rows, and leave every per-session row without a direct-shortcut
   annotation. Manual-session modal tests route real key events through App to
   cover blank and duplicate input, editing, cancellation, captive accelerators,
   rendering, and trimmed fresh launches for Claude, Codex, OpenCode, and pi.
@@ -315,9 +316,10 @@ first move is a failing test that reproduces it, *then* the fix.
   `prompt_id` floor, plus malformed output, identity-free numeric output,
   noisy or ambiguous wrapper output, and an unavailable command. They prove
   only one exact official Claude Code version record is accepted, doctor
-  requires Claude compatibility, the controller rejects an old Claude before
-  transport work, configured commands stay redacted, Codex remains unprobed,
-  and OpenCode retains its existing feature probe. Shared bounded-runner
+  requires Claude and exact Codex (`codex-cli 0.178.0`) compatibility, the
+  controller rejects incompatible Claude or Codex builds before transport work,
+  configured commands stay redacted, and OpenCode retains its existing feature
+  probe. Shared bounded-runner
   characterization still covers timeout, output, wrapper, and process-group
   behavior. `tests/opencode_smoke.rs`
   covers `--open-code`,
@@ -563,7 +565,8 @@ first move is a failing test that reproduces it, *then* the fix.
   launch, Enter calls semantic submit and reactivates the scoped store row,
   injected work uses the selected adapter's semantic busy-turn sequence,
   `Ctrl-N` targets the effective Manual or Skill tab, shutdown fires once, and
-  Main remains visible when its controller exits. It also proves half-page scroll targets the
+  closing or exiting Main hides the panel when no other tabs remain while
+  reserving Main's native binding until TUI quit. It also proves half-page scroll targets the
   visible skill-session controller and whole-shell teardown explicitly shuts down
   every controller. The actual `App::open_skill_session` path uses
   the selected adapter, includes only ephemeral hook metadata, and creates no
@@ -580,11 +583,11 @@ first move is a failing test that reproduces it, *then* the fix.
   `tui::app_brain::tests::manual_session` composes real App and state-store code
   with recording transports and an injected clock for all three frontends:
   fresh launch, exact saved restore, first Main adoption, refusal replacement,
-  early-exit guards, permanent Main, Additional close, shutdown persistence,
-  workspace-based default naming, durable rename without native-session
-  mutation, renameability gates, and shared palette identities. Wrong-kind
-  close-picker paths prove disabled rows preserve the unrelated tab and do not
-  shut down its controller. `manual_session::failure_feedback` drives the real search
+  early-exit guards, closable/reopenable Main with reservation, Additional close,
+  shutdown persistence, workspace-based default naming, durable rename without
+  native-session mutation, renameability gates, and shared palette identities.
+  Checked-handle close-picker paths prove stale targets never fall through to
+  another session or shut down an unrelated controller. `manual_session::failure_feedback` drives the real search
   palette, rename picker, App, and renderer through spawn, SQLite persistence,
   close, and early-startup failures. It proves visible feedback survives the
   next key, view navigation, and an active rename picker, and that Esc

@@ -110,10 +110,20 @@ impl App {
     }
 
     /// Admit a skill session before spawning its background preparation worker.
+    #[cfg(test)]
     pub(in crate::tui) fn admit_skill_launch(
         &mut self,
         key: SkillSessionKey,
         title: &str,
+    ) -> Result<(SessionHandle, u64)> {
+        self.admit_skill_launch_with_focus(key, title, true)
+    }
+
+    pub(in crate::tui) fn admit_skill_launch_with_focus(
+        &mut self,
+        key: SkillSessionKey,
+        title: &str,
+        focus: bool,
     ) -> Result<(SessionHandle, u64)> {
         let old_handles = self.brain.projected_handles();
         let deferred = DeferredFocus {
@@ -127,9 +137,13 @@ impl App {
             .admit_session(AdmissionKind::Skill(key), title)
             .map_err(|err| anyhow::anyhow!("skill session admission failed: {err:?}"))?;
         let new_handles = self.brain.projected_handles();
-        self.brain
-            .record_deferred_focus(PendingLaunchTarget::Skill(key), deferred);
-        self.shell.focus_explicit_launch(handle, &new_handles);
+        if focus {
+            self.brain
+                .record_deferred_focus(PendingLaunchTarget::Skill(key), deferred);
+            self.shell.focus_explicit_launch(handle, &new_handles);
+        } else {
+            self.reconcile_brain_after_change(&old_handles);
+        }
         self.sync_panel_geometry();
         Ok((handle, handle.generation))
     }

@@ -8,25 +8,15 @@ from typing import Any
 
 if __package__:
     from .evidence import expected_case_keys
-    from .exec_observer import validate_exec_provenance
+    from .exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
 else:
     from evidence import expected_case_keys
-    from exec_observer import validate_exec_provenance
+    from exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
     from m2_cases import REQUIRED_PHASES, expected_m2_keys
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_FORBIDDEN_ROW_KEYS: frozenset[str] = frozenset(
-    {
-        "raw_argv",
-        "raw_pty",
-        "raw_output",
-        "api_key",
-        "secret",
-        "password",
-        "prompt_text",
-    }
-)
+_FORBIDDEN_ROW_KEYS: frozenset[str] = frozenset(FORBIDDEN_EXEC_KEYS)
 _RECEIVER_ROWS: frozenset[str] = frozenset({"P10", "P11", "P12", "P13", "P14"})
 _FRAME_CHECKED_ROWS: frozenset[str] = frozenset(
     {"P01", "P02", "P03", "P04", "P06", "P07", "P08", "P09", "P10", "P11", "P12"}
@@ -138,7 +128,12 @@ def validate_m1_row(
             errors.append(f"{case_key}: trust_prompt_seen was true")
         if checks.get("source_trust_unchanged") is False:
             errors.append(f"{case_key}: persistent trust state mutated")
-        if row_id in ("A01", "A02", "A03", "A04"):
+        is_codex_forced_failure = (
+            row_id == "A03"
+            and ":codex:" in case_key
+            and case_key.endswith(":forced-failure")
+        )
+        if row_id in ("A01", "A02", "A03", "A04", "A05") and not is_codex_forced_failure:
             if checks.get("ready_marker_verified") is not True:
                 errors.append(f"{case_key}: missing verified ready_marker_verified=true")
 
@@ -161,7 +156,7 @@ def validate_m1_row(
                 forbidden_sentinels=forbidden_sentinels,
             )
         )
-        if row_id in ("A01", "A02", "A03", "A04") and session_count < 1:
+        if row_id in ("A01", "A02", "A03", "A04", "A05", "A09") and session_count < 1:
             errors.append(f"{case_key}: expected at least 1 observed session exec")
 
     if row.get("passed") is not True:
@@ -308,6 +303,10 @@ def validate_m2_row(
         deliv_ev = row.get("delivery_evidence")
         if not isinstance(deliv_ev, dict) or deliv_ev.get("checked") is not True:
             errors.append(f"{case_key}: missing or unchecked delivery_evidence")
+        elif deliv_ev.get("terminal_deliveries") != row.get("terminal_deliveries"):
+            errors.append(
+                f"{case_key}: delivery_evidence.terminal_deliveries disagrees with row terminal_deliveries"
+            )
 
     # Terminal delivery uniqueness guard.
     deliveries = row.get("terminal_deliveries")

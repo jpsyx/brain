@@ -103,8 +103,23 @@ impl App {
     /// session if the live completion route is unavailable, so the run still
     /// happens.
     pub(crate) fn open_skill_session(&mut self, spec: &SkillSessionSpec) {
+        self.open_skill_session_with_focus(spec, true);
+    }
+
+    fn open_skill_session_with_focus(&mut self, spec: &SkillSessionSpec, focus: bool) {
         if let Some(id) = self.brain.skill_session_id(spec.key) {
-            self.select_brain_tab(BrainTab::Session(id));
+            if focus {
+                self.select_brain_tab(BrainTab::Session(id));
+            }
+            return;
+        }
+        if self.brain.has_pending_skill_key(spec.key) {
+            if focus {
+                self.status.set_flash(FlashKind::Info(format!(
+                    "{} is already waiting for workspace sync",
+                    spec.title
+                )));
+            }
             return;
         }
 
@@ -181,7 +196,8 @@ impl App {
                 return;
             }
         }
-        let (_handle, launch_generation) = match self.admit_skill_launch(spec.key, &spec.title) {
+        let (_handle, launch_generation) =
+            match self.admit_skill_launch_with_focus(spec.key, &spec.title, focus) {
             Ok(admitted) => admitted,
             Err(error) => {
                 self.handle_failed_skill_launch(
@@ -339,16 +355,23 @@ impl App {
         }
     }
 
-    /// Close one skill-session tab: drop its PTY (killing the ephemeral
+    /// Close one skill-session tab: shut down its PTY (killing the ephemeral
     /// session), clear its pending signal, and reload the CSVs (a run may have
     /// mutated tasks/habits).
-    ///
-    /// Only the tab the user is *looking at* changes what is showing: closing the
-    /// active tab falls back to permanent Main, while a background session finishing leaves the current
-    /// tab and focus exactly where they were.
     pub(crate) fn close_skill_session(&mut self, id: SessionTabId) {
         let old_handles = self.brain.projected_handles();
+        if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(id)) {
+            let _ = controller.shutdown();
+        }
         let Some(removed) = self.brain.remove_skill_session(id) else {
+            // Handle closing a still-Starting skill admission cleanly.
+            if let Some(admission) = self.brain.admissions().find_by_tab(BrainTab::Session(id))
+                && let crate::tui::state::AdmissionKind::Skill(key) = admission.kind
+            {
+                let target = crate::tui::state::PendingLaunchTarget::Skill(key);
+                self.brain.cancel_pending_target(&target);
+                self.rollback_failed_launch_admission(&target);
+            }
             return;
         };
         forget_unmet_require(&removed.token);
@@ -416,7 +439,7 @@ impl App {
     pub(crate) fn tick_skill_sessions(&mut self) {
         if self.brain.has_pending_skill_starts() && !self.legacy_sync_active() {
             for spec in self.brain.take_pending_skill_starts() {
-                self.open_skill_session(&spec);
+                self.open_skill_session_with_focus(&spec, false);
             }
         }
         let mut exited = Vec::new();
