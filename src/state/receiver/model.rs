@@ -1,6 +1,7 @@
 //! Durable receiver data types grouped by lifecycle responsibility.
 
 mod answer_cleanup;
+mod cancellation;
 mod claim;
 mod conversation;
 mod delivery;
@@ -11,6 +12,7 @@ mod observation;
 mod work_summary;
 
 pub use answer_cleanup::ReceiverAnswerCleanup;
+pub use cancellation::{CANCELED_NOTICE_BODY, CancelOutcome, CancelRequest};
 pub use claim::{ReceiverAcceptance, ReceiverClaim, ReceiverRunClaim};
 pub use conversation::{
     ReceiverConversation, ReceiverSessionBinding, ReceiverSessionBindingError, ReceiverSessionPlan,

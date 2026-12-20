@@ -19,6 +19,7 @@ mod reconciliation;
 pub(in crate::state::receiver) mod response_intent;
 mod session;
 mod start_notice;
+pub(in crate::state::receiver) mod terminal_intent;
 mod work_summary;
 
 use load::{load_receiver_conversation, load_receiver_job};

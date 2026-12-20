@@ -22,7 +22,8 @@ pub use fallback::{ReceiverFallbackDestination, ReceiverFallbackPlan, plan_recei
 pub use identity::{EmailLineage, EmailLineageError, ReceiverConversationIdentity};
 pub use job_state::ReceiverJobState;
 pub use model::{
-    MAX_RECEIVER_LAUNCH_ATTEMPTS, ReceiverAcceptance, ReceiverAnswerCleanup, ReceiverClaim,
+    CANCELED_NOTICE_BODY, CancelOutcome, CancelRequest, MAX_RECEIVER_LAUNCH_ATTEMPTS,
+    ReceiverAcceptance, ReceiverAnswerCleanup, ReceiverClaim,
     ReceiverCompletionOutcome, ReceiverCompletionRequest, ReceiverConversation,
     ReceiverConversationId, ReceiverDeliveryAmbiguity, ReceiverDeliveryApplyOutcome,
     ReceiverDeliveryAttemptId, ReceiverDeliveryClaim, ReceiverDeliveryCounts,

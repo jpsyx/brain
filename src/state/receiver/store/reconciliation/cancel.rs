@@ -1,0 +1,217 @@
+//! Atomic single-transaction explicit cancellation for one unanswered receiver
+//! job, freezing the terminal envelope and optional cleanup fence.
+
+use anyhow::Result;
+
+use super::super::load::load_receiver_job;
+use super::super::terminal_intent::{ExistingTerminalIntent, inspect_terminal_intents};
+use super::super::{response_intent, to_i64, validated_owner};
+use super::support::{EXACT_SNAPSHOT_SQL, candidate_for_job, release_registration};
+use crate::state::{
+    CANCELED_NOTICE_BODY, CancelOutcome, CancelRequest, Db, ReceiverDeliveryRenderError,
+    ReceiverDeliveryState, ReceiverJobState, ReceiverReconciliationAction,
+    ReceiverReconciliationEffect, ReceiverReconciliationReason, ReceiverResponseKind,
+};
+
+impl Db {
+    /// Atomically decide explicit cancellation versus an already-committed
+    /// final answer or terminal state in one `IMMEDIATE` transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid timestamps, corrupt mixed delivery rows, or
+    /// database failures.
+    pub fn cancel_receiver_run(&self, request: &CancelRequest) -> Result<CancelOutcome> {
+        if request.workspace_id.to_string() != self.workspace_id {
+            return Ok(CancelOutcome::Stale);
+        }
+        let owner = validated_owner(&request.claim_owner)?;
+        let now = to_i64(request.now_unix_ms, "receiver cancellation time")?;
+
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+
+        let Some(job) = load_receiver_job(&transaction, &self.workspace_id, request.job_id)? else {
+            return Ok(CancelOutcome::Stale);
+        };
+        if job.token() != request.token
+            || job.conversation_id() != request.conversation_id
+            || job.inbound().channel != request.channel
+        {
+            return Ok(CancelOutcome::Stale);
+        }
+
+        // Cross-kind terminal delivery guard: committed final-answer always
+        // outranks cancellation, and an existing unavailable-notice is idempotent.
+        match inspect_terminal_intents(&transaction, request.job_id, request.token)? {
+            ExistingTerminalIntent::FinalAnswer => return Ok(CancelOutcome::AnswerWon),
+            ExistingTerminalIntent::UnavailableNotice => return Ok(CancelOutcome::AlreadyTerminal),
+            ExistingTerminalIntent::None => {}
+        }
+
+        match job.state() {
+            ReceiverJobState::AnswerReady
+            | ReceiverJobState::Delivering
+            | ReceiverJobState::Done => {
+                if job.completed_at_unix_ms().is_some() {
+                    return Ok(CancelOutcome::AnswerWon);
+                }
+                return Ok(CancelOutcome::AlreadyTerminal);
+            }
+            ReceiverJobState::Failed => return Ok(CancelOutcome::AlreadyTerminal),
+            ReceiverJobState::Queued | ReceiverJobState::Retrying => {
+                return Ok(CancelOutcome::Stale);
+            }
+            ReceiverJobState::Claimed
+            | ReceiverJobState::Launching
+            | ReceiverJobState::Launched
+            | ReceiverJobState::Accepted
+            | ReceiverJobState::Processing => {}
+        }
+
+        let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, request.job_id)?
+        else {
+            return Ok(CancelOutcome::Stale);
+        };
+        if candidate.owner.as_deref() != Some(owner)
+            || job.attempt_kind() != request.attempt_kind
+        {
+            return Ok(CancelOutcome::Stale);
+        }
+        if candidate
+            .claim_expires_at_unix_ms
+            .is_none_or(|expires| expires <= now)
+        {
+            return Ok(CancelOutcome::Stale);
+        }
+        if job
+            .absolute_work_expires_at_unix_ms()
+            .is_some_and(|expiry| request.now_unix_ms >= expiry)
+        {
+            return Ok(CancelOutcome::Stale);
+        }
+        if let Some(expected_rev) = request.observation_revision
+            && job.observation_revision() > expected_rev
+        {
+            return Ok(CancelOutcome::Reobserve);
+        }
+
+        let cleanup_instance = job
+            .recovery_cleanup_instance()
+            .map(str::to_owned)
+            .or_else(|| job.observation_instance().map(str::to_owned))
+            .or_else(|| request.instance.clone());
+        let cleanup_session_id = request
+            .actual_session_id
+            .clone()
+            .or_else(|| job.recovery_cleanup_session_id().map(str::to_owned))
+            .or_else(|| job.observation_session_id().map(str::to_owned))
+            .or_else(|| request.registered_session_id.clone());
+
+        let cleanup_required = request.spawned_locally
+            || job.observation_instance().is_some()
+            || job.recovery_cleanup_instance().is_some();
+
+        let (persisted_cleanup_instance, persisted_cleanup_session_id, notice_state) =
+            if cleanup_required {
+                (
+                    cleanup_instance.as_deref(),
+                    cleanup_session_id.as_deref(),
+                    ReceiverDeliveryState::CleanupGated,
+                )
+            } else {
+                (None, None, ReceiverDeliveryState::Ready)
+            };
+
+        let notice_rendered = match response_intent::insert_with_state(
+            &transaction,
+            job.id(),
+            job.token(),
+            job.inbound(),
+            ReceiverResponseKind::UnavailableNotice,
+            CANCELED_NOTICE_BODY,
+            notice_state,
+            now,
+        ) {
+            Ok(_) => true,
+            Err(error) if error.is::<ReceiverDeliveryRenderError>() => false,
+            Err(error) => return Err(error),
+        };
+
+        let terminal_state = if notice_rendered && !cleanup_required {
+            "answer-ready"
+        } else {
+            "failed"
+        };
+        let last_error = if notice_rendered {
+            ReceiverReconciliationReason::RecoveryShutdown.as_str()
+        } else {
+            "notice-no-authorized-destination"
+        };
+
+        // Suppress obsolete unsent SMS progress receipt for this exact job/token.
+        transaction.execute(
+            "DELETE FROM meta WHERE key = ?1 AND value = ?2",
+            rusqlite::params![
+                format!("receiver-start:{}", job.id()),
+                job.token().to_string(),
+            ],
+        )?;
+
+        let updated = transaction.execute(
+            &format!(
+                "UPDATE receiver_jobs
+                 SET state = ?1,
+                     claim_owner = NULL,
+                     claim_expires_at_unix_ms = NULL,
+                     retry_at_unix_ms = NULL,
+                     retry_from_state = NULL,
+                     last_error = ?2,
+                     recovery_cleanup_instance = ?3,
+                     recovery_cleanup_session_id = ?4,
+                     updated_at_unix_ms = ?5
+                 WHERE workspace_id = ?6 AND job_id = ?7
+                   AND {EXACT_SNAPSHOT_SQL} = ?8"
+            ),
+            rusqlite::params![
+                terminal_state,
+                last_error,
+                persisted_cleanup_instance,
+                persisted_cleanup_session_id,
+                now,
+                &self.workspace_id,
+                job.id().to_string(),
+                &candidate.exact_snapshot,
+            ],
+        )?;
+        if updated != 1 {
+            return Ok(CancelOutcome::Stale);
+        }
+
+        if !cleanup_required && request.instance.is_some() {
+            release_registration(
+                &transaction,
+                &self.workspace_id,
+                job.conversation_id(),
+                request.instance.as_deref(),
+                now,
+            )?;
+        }
+
+        transaction.commit()?;
+
+        let cleanup = cleanup_required.then(|| {
+            ReceiverReconciliationEffect::new(
+                ReceiverReconciliationAction::TerminalFailure,
+                ReceiverReconciliationReason::RecoveryShutdown,
+                job.id(),
+                job.token(),
+                cleanup_instance,
+                cleanup_session_id,
+            )
+        });
+        Ok(CancelOutcome::Canceled { cleanup })
+    }
+}

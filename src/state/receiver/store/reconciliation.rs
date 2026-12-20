@@ -9,6 +9,7 @@ use crate::state::{
     ReceiverRecoveryFailure, decide_receiver_recovery, receiver_recovery_expires_at,
 };
 
+mod cancel;
 mod cleanup;
 mod recovery_registration;
 mod spawned_cleanup;

@@ -93,6 +93,18 @@ pub(super) fn complete(
         super::super::diag::log_rejected("complete", "scope-mismatch");
         return Ok(None);
     };
+    match super::super::terminal_intent::inspect_terminal_intents(
+        &transaction,
+        request.job_id,
+        request.token,
+    )? {
+        super::super::terminal_intent::ExistingTerminalIntent::UnavailableNotice => {
+            super::super::diag::log_rejected("complete", "competing-terminal-intent");
+            return Ok(None);
+        }
+        super::super::terminal_intent::ExistingTerminalIntent::FinalAnswer
+        | super::super::terminal_intent::ExistingTerminalIntent::None => {}
+    }
     validate_inbound_scope(&stored.inbound, request)?;
     let prepared = preparation::prepare(&stored.inbound, request.answer)?;
     let envelope_json = prepared.envelope_json();
