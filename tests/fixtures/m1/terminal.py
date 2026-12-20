@@ -42,6 +42,7 @@ class PtyResult:
     output: bytes
     elapsed_seconds: float
     protocol_responses_sent: int
+    child_pid: int = 0
 
 
 def assert_waitid_wnowait_available() -> None:
@@ -73,6 +74,7 @@ def run_pty(
     step_send: Callable[[], bytes | None] | None = None,
     on_chunk: Callable[[bytes], None] | None = None,
     step_resize: Callable[[], tuple[int, int] | None] | None = None,
+    on_start: Callable[[int], None] | None = None,
 ) -> PtyResult:
     """Run a child inside a controlling PTY with no approval input."""
     assert_waitid_wnowait_available()
@@ -99,6 +101,8 @@ def run_pty(
     timed_out = False
     stopped_early = False
     protocol_responses_sent = 0
+    if on_start is not None:
+        on_start(pid)
     try:
         fcntl.ioctl(
             master_fd,
@@ -170,6 +174,7 @@ def run_pty(
         output=bytes(buf),
         elapsed_seconds=time.monotonic() - start,
         protocol_responses_sent=protocol_responses_sent,
+        child_pid=pid,
     )
 
 

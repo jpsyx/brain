@@ -12,7 +12,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from exec_observer import probe_case_executable, validate_exec_provenance
+from exec_observer import (
+    observe_session_exec,
+    probe_case_executable,
+    validate_exec_provenance,
+)
 
 
 class TestProvenance(unittest.TestCase):
@@ -30,11 +34,27 @@ class TestProvenance(unittest.TestCase):
             tool_a.chmod(stat.S_IRWXU)
             tool_b.chmod(stat.S_IRWXU)
 
-            ev_a = probe_case_executable(
+            # Post-hoc probe with pid=None labeled session MUST be rejected.
+            post_hoc = probe_case_executable(
                 "fake-agent", role="session", env={"PATH": str(dir_a)}
             )
-            ev_b = probe_case_executable(
-                "fake-agent", role="session", env={"PATH": str(dir_b)}
+            self.assertTrue(
+                validate_exec_provenance([post_hoc.to_dict()], expected_session_execs=1)
+            )
+
+            ev_a = observe_session_exec(
+                "fake-agent",
+                role="session",
+                env={"PATH": str(dir_a)},
+                pid=os.getpid(),
+                ppid=os.getppid(),
+            )
+            ev_b = observe_session_exec(
+                "fake-agent",
+                role="session",
+                env={"PATH": str(dir_b)},
+                pid=os.getpid(),
+                ppid=os.getppid(),
             )
 
             self.assertEqual(ev_a.version, "fake-agent 0.178.0")

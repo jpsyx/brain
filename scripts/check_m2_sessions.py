@@ -27,6 +27,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--validate", type=pathlib.Path, help="Validate an existing JSONL report")
     parser.add_argument("--suite", choices=("m1", "m2"), help="Suite to validate (m1 or m2)")
     parser.add_argument("--revision", help="Expected Git revision SHA for --validate")
+    parser.add_argument(
+        "--binary-sha256",
+        help="Optional expected 64-hex release binary SHA-256 for --validate",
+    )
 
     parser.add_argument("--brain", type=pathlib.Path, help="Path to release brain binary")
     parser.add_argument("--supported-dir", type=pathlib.Path, help="Directory of supported codex binary")
@@ -44,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
             args.validate,
             suite=args.suite,
             expected_revision=args.revision,
+            expected_binary_sha256=args.binary_sha256,
         )
         if errors:
             for err in errors:

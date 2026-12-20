@@ -81,10 +81,10 @@ class FrontendTurnResult:
     reason: str
 
 
-def _resolve_frontend_binary(frontend: str) -> pathlib.Path:
+def _resolve_frontend_binary(frontend: str, *, path_env: str | None = None) -> pathlib.Path:
     if frontend == "opencode":
         return resolve_opencode_binary()
-    found = resolve_tool_on_path(frontend, os.environ.get("PATH", ""))
+    found = resolve_tool_on_path(frontend, path_env if path_env is not None else os.environ.get("PATH", ""))
     if found is None:
         raise FileNotFoundError(f"frontend binary `{frontend}` not found on PATH")
     return found
