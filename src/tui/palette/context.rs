@@ -68,7 +68,11 @@ pub(crate) struct PaletteContext {
     /// `command_label` its row shows. A session already running is absent,
     /// which is what stops a user starting the same one twice.
     pub(crate) runnable_skill_sessions: Vec<(SkillSessionKey, String)>,
-    /// Open manual and skill tabs captured with stable identities.
+    /// Whether the Main brain session is currently admitted (determines
+    /// "Focus Main" vs "Reopen Main" and whether slot `⌥1` is shown).
+    pub(crate) main_admitted: bool,
+    /// Open non-Main tabs (manual, skill, receiver) captured with stable
+    /// identities and their 1-based projected slot numbers.
     pub(crate) user_sessions: Vec<SessionPaletteEntry>,
     /// Live update detected on disk, used to tailor the Restart brain label.
     pub(crate) available_update: Option<crate::tui::update_notice::AvailableUpdate>,
@@ -90,6 +94,7 @@ impl Default for PaletteContext {
                 show_filter: false,
             },
             runnable_skill_sessions: Vec::new(),
+            main_admitted: false,
             user_sessions: Vec::new(),
             available_update: None,
         }

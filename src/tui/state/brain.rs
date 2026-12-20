@@ -14,6 +14,7 @@ mod pending_skills;
 pub(crate) mod projection;
 mod receiver;
 pub(crate) mod requests;
+pub(crate) mod retry;
 #[cfg(test)]
 mod selection_tests;
 mod sessions;
@@ -32,10 +33,11 @@ pub(crate) use pending::{
 
 use sessions::SessionTabs;
 pub(crate) use sessions::{
-    ManualSessionObservation, ManualSessionTabIdExhausted, ReceiverRunObservation, ReceiverRunPoll,
-    ReceiverRunPollError, ReceiverRunReservation, ReceiverRunTabError, RemovedManualSession,
-    RemovedReceiverRun, RemovedSkillSession, SessionCloseEntry, SessionPaletteEntry,
-    SessionRenameEntry, SkillSessionObservation, SkillSessionTabIdExhausted,
+    CloseTarget, ManualSessionObservation, ManualSessionTabIdExhausted, RECEIVER_CLOSE_WARNING,
+    ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError, ReceiverRunReservation,
+    ReceiverRunTabError, RemovedManualSession, RemovedReceiverRun, RemovedSkillSession,
+    SessionCloseEntry, SessionPaletteEntry, SessionRenameEntry, SkillSessionObservation,
+    SkillSessionTabIdExhausted,
 };
 
 pub(crate) struct BrainPanelStateInit {
@@ -57,6 +59,7 @@ pub(crate) struct BrainPanelState {
     main_manual_session_id: ManualSessionId,
     main_history: crate::tui::app_manual_session::MainHistoryState,
     main_requests: requests::MainRequestQueue,
+    failed_sessions: retry::FailedSessionRegistry,
     manual_sessions_to_restore: Option<Vec<ManualSessionRecord>>,
     interactive_actor: ActorContext,
     interactive_response_id: Option<String>,
@@ -97,6 +100,7 @@ impl BrainPanelState {
             main_manual_session_id,
             main_history: crate::tui::app_manual_session::MainHistoryState::FirstAdoption,
             main_requests: requests::MainRequestQueue::default(),
+            failed_sessions: retry::FailedSessionRegistry::default(),
             manual_sessions_to_restore: Some(init.manual_sessions),
             interactive_actor: init.interactive_actor,
             interactive_response_id: None,
@@ -281,6 +285,10 @@ impl BrainPanelState {
                 .iter()
                 .any(|obs| obs.key == *key && !obs.exited),
         })
+    }
+
+    pub(crate) fn cancel_pending_launch(&mut self, target: &pending::PendingLaunchTarget) {
+        self.pending_launches.cancel_target(target);
     }
 
     pub(crate) fn cancel_all_pending_launches(&mut self) {
@@ -548,6 +556,7 @@ impl BrainPanelState {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn user_session_rows(&self) -> Vec<SessionPaletteEntry> {
         self.projected_tabs()
             .into_iter()
@@ -594,27 +603,69 @@ impl BrainPanelState {
         rows
     }
 
+    #[must_use]
+    pub(crate) fn failed_sessions(&self) -> &retry::FailedSessionRegistry {
+        &self.failed_sessions
+    }
+
+    pub(crate) fn failed_sessions_mut(&mut self) -> &mut retry::FailedSessionRegistry {
+        &mut self.failed_sessions
+    }
+
+    #[must_use]
+    pub(crate) fn main_admitted(&self) -> bool {
+        self.admissions.find_by_tab(BrainTab::Main).is_some()
+    }
+
+    /// All open non-Main tabs (Manual, Skill, Receiver) in projected strip
+    /// order, carrying their actual 1-based slot number for palette `⌥1..9`
+    /// hints.
+    pub(crate) fn all_open_session_rows(&self) -> Vec<SessionPaletteEntry> {
+        self.projected_tabs()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, tab)| match tab.handle.tab {
+                BrainTab::Session(id) => {
+                    Some(SessionPaletteEntry::with_slot(id, &tab.title, idx + 1))
+                }
+                BrainTab::Main => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn remove_pending_skill_at(&mut self, index: usize) -> bool {
+        if index < self.pending_skills.len() {
+            self.pending_skills.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn close_session_rows(&self) -> Vec<SessionCloseEntry> {
-        let mut rows: Vec<_> = self
+        let mut rows: Vec<SessionCloseEntry> = self
             .projected_tabs()
             .into_iter()
-            .map(|tab| match tab.handle.tab {
-                BrainTab::Main => SessionCloseEntry {
-                    id: None,
-                    title: crate::manual_session::MAIN_SESSION_TITLE.to_owned(),
-                    closeable: false,
-                },
-                BrainTab::Session(id) => SessionCloseEntry {
-                    id: Some(id),
+            .enumerate()
+            .map(|(index, tab)| {
+                let warning = matches!(tab.kind, admission::AdmissionKind::Receiver(_))
+                    .then_some(RECEIVER_CLOSE_WARNING);
+                SessionCloseEntry {
+                    target: CloseTarget::Tab(tab.handle),
+                    slot: Some(index + 1),
                     title: tab.title,
-                    closeable: matches!(
-                        tab.kind,
-                        admission::AdmissionKind::Manual(_) | admission::AdmissionKind::Skill(_)
-                    ),
-                },
+                    warning,
+                }
             })
             .collect();
-        rows.sort_by_key(|row| !row.closeable);
+        for (idx, pending) in self.pending_skills.iter().enumerate() {
+            rows.push(SessionCloseEntry {
+                target: CloseTarget::Waiting(idx as u64),
+                slot: None,
+                title: pending.title.clone(),
+                warning: None,
+            });
+        }
         rows
     }
 

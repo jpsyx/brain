@@ -152,6 +152,7 @@ pub(crate) const BRAIN_FIELDS: &[&str] = &[
     "main_manual_session_id",
     "main_history",
     "main_requests",
+    "failed_sessions",
     "manual_sessions_to_restore",
     "interactive_actor",
     "interactive_response_id",

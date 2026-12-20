@@ -16,6 +16,7 @@ pub(crate) enum GlobalAction {
     StartManualSession,
     RenameSession,
     CloseSession,
+    RetryFailedSession,
     /// Run the selected adapter's semantic "new conversation" sequence in the
     /// live session tab (`Ctrl+N`).
     NewConversation,
@@ -111,6 +112,7 @@ impl GlobalAction {
             Self::Quit => Some("^Q"),
             Self::StartManualSession
             | Self::RenameSession
+            | Self::RetryFailedSession
             | Self::ToggleReceiver
             | Self::ToggleLayout
             | Self::ShowReceiverServerStatus

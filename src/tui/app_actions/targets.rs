@@ -29,7 +29,8 @@ impl App {
             panel_side: self.shell.panel_side(),
             assignment_mode: self.tasks.assignment_snapshot().mode,
             runnable_skill_sessions: self.runnable_skill_session_rows(),
-            user_sessions: self.brain.user_session_rows(),
+            main_admitted: self.brain.main_admitted(),
+            user_sessions: self.brain.all_open_session_rows(),
             available_update: self.status.available_update().cloned(),
         }
     }

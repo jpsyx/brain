@@ -36,15 +36,34 @@ impl App {
         )
     }
 
-    /// Handle the Ctrl-N shortcut before normal key forwarding. Returning
-    /// `true` tells the event loop that the chord was consumed.
     /// Run the selected adapter's semantic "new conversation" sequence in the
     /// live session tab. Shared by the `Ctrl+N` chord and its palette row.
+    /// Refuses receiver, Starting, Closing, and empty without opening Main.
     pub(crate) fn start_new_conversation(&mut self) {
-        if !self.brain.any_panel_visible() {
+        let Some(active_tab) = self.effective_brain_tab() else {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "No open sessions. Choose Message brain to open Main.".to_owned(),
+                ));
+            return;
+        };
+        if self.brain.is_receiver_session_tab(active_tab) {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "Receiver sessions cannot start a new conversation.".to_owned(),
+                ));
             return;
         }
-        let active_tab = self.effective_brain_tab();
+        if !matches!(
+            self.brain.active_phase(active_tab),
+            Some(crate::tui::state::AdmissionPhase::Live)
+        ) {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "Session is not ready for a new conversation.".to_owned(),
+                ));
+            return;
+        }
         self.focus_brain();
         let started = self.active_brain_controller_mut().map_or_else(
             || {
@@ -59,7 +78,7 @@ impl App {
                 }
             },
         );
-        if started && active_tab == Some(BrainTab::Main) {
+        if started && active_tab == BrainTab::Main {
             self.mark_brain_turn_started();
         }
     }
@@ -68,6 +87,11 @@ impl App {
         if self.brain.any_panel_visible() {
             self.status.clear_alert();
             self.shell.focus_brain();
+        } else {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "No open sessions. Choose Message brain to open Main.".to_owned(),
+                ));
         }
     }
 

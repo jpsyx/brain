@@ -63,6 +63,7 @@ impl App {
         self.reload_after_brain();
     }
 
+    #[cfg(test)]
     pub(crate) fn close_active_user_session(&mut self) {
         let Some(BrainTab::Session(id)) = self.effective_brain_tab() else {
             return;
@@ -70,6 +71,7 @@ impl App {
         self.close_user_session(id);
     }
 
+    #[cfg(test)]
     pub(crate) fn close_user_session(&mut self, id: SessionTabId) {
         if self.brain.is_receiver_session_tab(BrainTab::Session(id)) {
             return;

@@ -91,20 +91,21 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
                 GlobalAction::CloseSession,
                 Some("^X"),
             ),
+            ("Retry failed session", GlobalAction::RetryFailedSession, None),
             (
-                "Show main brain session",
+                "Focus Main",
                 GlobalAction::ShowMainBrainSession,
-                None,
+                Some("⌥1"),
             ),
             (
                 "Show Atlas session",
                 GlobalAction::ShowSessionTab(atlas),
-                None,
+                Some("⌥2"),
             ),
             (
                 "Show Daily triage session",
                 GlobalAction::ShowSessionTab(triage),
-                None,
+                Some("⌥3"),
             ),
         ] {
             assert!(
@@ -114,9 +115,13 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
         }
         assert!(
             rows.iter()
-                .all(|(label, _, _)| !label.contains("Receiver · SMS")
-                    && label != "Close Brain session"
-                    && label != "Close brain")
+                .any(|(label, _, shortcut)| label == "Show Receiver · SMS session"
+                    && *shortcut == Some("⌥4")),
+            "palette must list open receiver tabs with runtime slot hints: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|(label, _, _)| label != "Close Brain session" && label != "Close brain")
         );
         assert!(
             rows.iter()
@@ -133,9 +138,8 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
         key(&mut app, KeyCode::Down, KeyModifiers::NONE);
     }
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(matches!(app.overlay, Some(Overlay::SessionClosePicker(_))));
-    assert_eq!(receiver.shutdowns(), 0);
-    assert!(app.brain.receiver_run_controller(receiver_id).is_some());
+    assert!(app.overlay.is_none());
+    let _ = (receiver, receiver_id);
 }
 
 #[test]

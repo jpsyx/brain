@@ -132,7 +132,7 @@ pub(crate) fn handle_brain_key(app: &mut App, k: &crossterm::event::KeyEvent, _c
 pub(crate) fn handle_session_tab_key(
     app: &mut App,
     k: &crossterm::event::KeyEvent,
-    ctrl: bool,
+    _ctrl: bool,
 ) -> bool {
     match app.active_brain_phase() {
         Some(crate::tui::state::AdmissionPhase::Closing) | None => {
@@ -153,11 +153,6 @@ pub(crate) fn handle_session_tab_key(
         .active_brain_controller()
         .is_some_and(|controller| controller.is_alive().unwrap_or(false));
     if !alive {
-        match k.code {
-            KeyCode::Char('c') if ctrl => app.close_active_user_session(),
-            KeyCode::Esc | KeyCode::Char('q' | 'Q') => app.close_active_user_session(),
-            _ => {}
-        }
         return false;
     }
     if let Some(bytes) = key_to_bytes(k) {

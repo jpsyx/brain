@@ -21,12 +21,13 @@ impl App {
             GlobalAction::StartManualSession => self.start_default_manual_session(),
             GlobalAction::RenameSession => self.open_session_rename_picker(),
             GlobalAction::CloseSession => self.open_session_close_picker(),
+            GlobalAction::RetryFailedSession => self.retry_failed_session_command(),
             GlobalAction::NewConversation => self.start_new_conversation(),
             GlobalAction::ShowSessionTab(id) => {
                 self.select_brain_tab(BrainTab::Session(id));
             }
             GlobalAction::ShowMainBrainSession => {
-                self.select_brain_tab(BrainTab::Main);
+                self.focus_or_reopen_main_session();
             }
             GlobalAction::CycleBrainTab(forward) => self.cycle_brain_tab(forward),
             GlobalAction::FocusBrainPanel => self.focus_brain(),

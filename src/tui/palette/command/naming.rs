@@ -71,6 +71,12 @@ fn global_label(action: GlobalAction, context: &PaletteContext) -> String {
             "Show hidden files"
         }
         .to_owned(),
+        GlobalAction::ShowMainBrainSession => if context.main_admitted {
+            "Focus Main"
+        } else {
+            "Reopen Main"
+        }
+        .to_owned(),
         GlobalAction::ToggleLayout => layout_choice_label(context.panel_side).to_owned(),
         GlobalAction::RestartBrain => crate::tui::update_notice::format_restart_palette_label(
             context.available_update.as_ref(),
@@ -99,8 +105,9 @@ fn static_global_label(action: GlobalAction) -> &'static str {
         GlobalAction::StartManualSession => "Start new brain session",
         GlobalAction::RenameSession => "Rename session",
         GlobalAction::CloseSession => "Close a brain session",
+        GlobalAction::RetryFailedSession => "Retry failed session",
         GlobalAction::NewConversation => "Start a new conversation in this session",
-        GlobalAction::ShowMainBrainSession => "Show main brain session",
+        GlobalAction::ShowMainBrainSession => "Reopen Main",
         GlobalAction::ShowSessionTab(_) => "Show session",
         GlobalAction::CycleBrainTab(true) => "Next brain tab",
         GlobalAction::CycleBrainTab(false) => "Previous brain tab",

@@ -24,6 +24,11 @@ impl App {
                 Ok(()) => restored += 1,
                 Err(error) => {
                     failed += 1;
+                    self.brain.failed_sessions_mut().record(
+                        crate::tui::state::FailedSessionTarget::Main,
+                        crate::manual_session::MAIN_SESSION_TITLE,
+                        "Main could not start",
+                    );
                     self.report_manual_launch_error(&error);
                 }
             }
@@ -39,6 +44,8 @@ impl App {
             {
                 continue;
             }
+            let record_id = record.id.clone();
+            let record_title = record.name.as_str().to_owned();
             match self.launch_manual_session(
                 ManualLaunchTarget::Additional {
                     record,
@@ -49,6 +56,11 @@ impl App {
                 Ok(()) => restored += 1,
                 Err(error) => {
                     failed += 1;
+                    self.brain.failed_sessions_mut().record(
+                        crate::tui::state::FailedSessionTarget::Additional(record_id),
+                        record_title,
+                        "Session could not start",
+                    );
                     self.report_manual_launch_error(&error);
                 }
             }

@@ -9,7 +9,7 @@ fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 }
 
 fn rendered(app: &mut App) -> String {
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
     terminal
         .draw(|frame| crate::tui::draw::draw(frame, app))
         .unwrap();
@@ -22,29 +22,13 @@ fn rendered(app: &mut App) -> String {
         .collect()
 }
 
-fn find_text(buffer: &ratatui::buffer::Buffer, needle: &str) -> Option<(u16, u16)> {
-    let needle: Vec<char> = needle.chars().collect();
-    for y in 0..buffer.area.height {
-        for x in 0..=buffer
-            .area
-            .width
-            .saturating_sub(u16::try_from(needle.len()).unwrap())
-        {
-            if needle.iter().enumerate().all(|(offset, expected)| {
-                buffer[(x + u16::try_from(offset).unwrap(), y)].symbol() == expected.to_string()
-            }) {
-                return Some((x, y));
-            }
-        }
-    }
-    None
-}
-
 #[test]
-fn close_picker_lists_closeable_sessions_before_disabled_sessions() {
+fn close_picker_lists_all_admitted_kinds_in_projected_order_with_receiver_warning() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let (main_controller, _) = recording_controller(&app, true, "main");
+    app.brain.install_main(main_controller);
     app.brain
         .replace_manual_transport(TransportRecording::default().transport());
     app.start_manual_session(name("Atlas"));
@@ -69,56 +53,52 @@ fn close_picker_lists_closeable_sessions_before_disabled_sessions() {
             receiver_controller,
         )
         .unwrap();
-    let (main_controller, _) = recording_controller(&app, true, "main");
-    app.brain.install_main(main_controller);
 
     app.execute_global_action(GlobalAction::CloseSession);
 
     let screen = rendered(&mut app);
-    let atlas = screen.find("1. Atlas").unwrap();
-    let triage = screen.find("2. Daily triage").unwrap();
-    let main = screen.find("3. Brain").unwrap();
+    let main = screen.find("1. Brain").unwrap();
+    let atlas = screen.find("2. Atlas").unwrap();
+    let triage = screen.find("3. Daily triage").unwrap();
     let receiver = screen.find("4. Receiver · SMS").unwrap();
     assert!(screen.contains("Close a brain session"), "{screen}");
-    assert!(screen.contains("[not closeable]"), "{screen}");
     assert!(
-        atlas < triage && triage < main && main < receiver,
+        !screen.contains("[not closeable]"),
+        "all admitted session kinds must be closeable: {screen}"
+    );
+    assert!(
+        screen.contains("Cancel this request and notify the sender if unanswered"),
+        "receiver row must show cancellation warning: {screen}"
+    );
+    assert!(
+        main < atlas && atlas < triage && triage < receiver,
         "{screen}"
     );
 }
 
 #[test]
-fn noncloseable_titles_are_struck_out_and_their_annotation_is_yellow() {
+fn direct_ctrl_x_from_either_pane_closes_main_and_additional_sessions() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
-    let (main_controller, _) = recording_controller(&app, true, "main");
+    let (main_controller, main_events) = recording_controller(&app, true, "main");
     app.brain.install_main(main_controller);
-    app.execute_global_action(GlobalAction::CloseSession);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::draw::draw(frame, &mut app))
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    let (note_x, note_y) = find_text(buffer, "[not closeable]").unwrap();
-    let brain_x = (0..note_x)
-        .find(|x| {
-            ['B', 'r', 'a', 'i', 'n']
-                .iter()
-                .enumerate()
-                .all(|(offset, expected)| {
-                    buffer[(*x + u16::try_from(offset).unwrap(), note_y)].symbol()
-                        == expected.to_string()
-                })
-        })
-        .unwrap();
+    let manual = TransportRecording::default();
+    app.brain.replace_manual_transport(manual.transport());
+    app.start_manual_session(name("Atlas"));
 
-    assert!(
-        buffer[(brain_x, note_y)]
-            .modifier
-            .contains(ratatui::style::Modifier::CROSSED_OUT)
-    );
-    assert_eq!(buffer[(note_x, note_y)].fg, crate::render::ACCENT_YELLOW);
+    // Active tab is Atlas; Ctrl+X from Tasks pane closes Atlas directly.
+    app.shell.focus_tasks();
+    press(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(app.brain.manual_session_rows().len(), 0);
+    assert_eq!(manual.shutdowns(), 1);
+    assert!(app.brain.any_panel_visible());
+
+    // Now Main is active; Ctrl+X from Brain pane closes Main directly into reservation.
+    app.shell.focus_brain();
+    press(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert!(!app.brain.any_panel_visible());
+    assert_eq!(main_events.events(), vec![ControllerEvent::Shutdown]);
 }
 
 #[test]
@@ -137,18 +117,43 @@ fn selecting_closeable_rows_closes_manual_and_skill_sessions() {
         skill_controller,
     );
 
+    // Preselected active tab is Daily triage (last opened).
+    app.execute_global_action(GlobalAction::CloseSession);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+    assert!(app.overlay.is_none());
+    assert_eq!(app.brain.user_session_rows().len(), 1);
+    assert_eq!(skill.events(), vec![ControllerEvent::Shutdown]);
+
     app.execute_global_action(GlobalAction::CloseSession);
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 
     assert!(app.overlay.is_none());
     assert_eq!(app.brain.manual_session_rows().len(), 0);
     assert_eq!(manual.shutdowns(), 1);
-    assert_eq!(app.brain.user_session_rows().len(), 1);
+}
 
-    app.execute_global_action(GlobalAction::CloseSession);
-    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+#[test]
+fn dead_child_esc_and_q_do_not_close_session_tab() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let (skill_controller, _) = recording_controller(&app, false, "dead-skill");
+    app.insert_test_skill_session(
+        crate::skill_session::SkillSessionKey::DailyTriage,
+        "Daily triage",
+        "dead-skill-token",
+        skill_controller,
+    );
+    app.shell.focus_brain();
 
-    assert!(app.overlay.is_none());
-    assert_eq!(app.brain.user_session_rows().len(), 0);
-    assert_eq!(skill.events(), vec![ControllerEvent::Shutdown]);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+
+    assert_eq!(
+        app.brain.user_session_rows().len(),
+        1,
+        "Esc/q/Ctrl+C on a dead child must not implicitly close the tab"
+    );
 }

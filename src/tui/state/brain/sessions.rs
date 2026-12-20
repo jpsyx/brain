@@ -4,7 +4,7 @@ use crate::agent::{AgentController, AgentError, AgentObservationError, AgentObse
 use crate::manual_session::ManualSessionId;
 use crate::skill_session::SkillSessionKey;
 use crate::state::ReceiverJobId;
-use crate::tui::model::SessionTabId;
+use crate::tui::model::{SessionHandle, SessionTabId};
 
 mod manual;
 mod receiver;
@@ -32,10 +32,22 @@ struct ManualTabMetadata {
     startup: crate::tui::app_brain::launch::arrival::SessionStartup,
 }
 
+/// Typed target for closing either an admitted session tab or a waiting skill
+/// request that has not yet been admitted into a tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CloseTarget {
+    Tab(SessionHandle),
+    Waiting(u64),
+}
+
+pub(crate) const RECEIVER_CLOSE_WARNING: &str =
+    "Cancel this request and notify the sender if unanswered";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionPaletteEntry {
     pub(crate) id: SessionTabId,
     pub(crate) title: String,
+    pub(crate) slot: Option<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,9 +59,10 @@ pub(crate) struct SessionRenameEntry {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionCloseEntry {
-    pub(crate) id: Option<SessionTabId>,
+    pub(crate) target: CloseTarget,
+    pub(crate) slot: Option<usize>,
     pub(crate) title: String,
-    pub(crate) closeable: bool,
+    pub(crate) warning: Option<&'static str>,
 }
 
 impl SessionPaletteEntry {
@@ -57,6 +70,15 @@ impl SessionPaletteEntry {
         Self {
             id,
             title: title.to_owned(),
+            slot: None,
+        }
+    }
+
+    pub(crate) fn with_slot(id: SessionTabId, title: &str, slot: usize) -> Self {
+        Self {
+            id,
+            title: title.to_owned(),
+            slot: Some(slot),
         }
     }
 }

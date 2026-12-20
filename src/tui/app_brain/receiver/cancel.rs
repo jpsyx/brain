@@ -9,7 +9,6 @@ use crate::tui::receiver::{
 };
 
 /// Outcome of an explicit user Close targeting one admitted receiver handle.
-#[allow(dead_code)] // Wired into UI Close dispatch in Task 19.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReceiverCloseOutcome {
     Canceled,
@@ -24,7 +23,6 @@ impl App {
     /// `handle` and current durable run phase. Never mutates unrelated or
     /// non-visible queued/claimed work and restores the run on every nonterminal
     /// path.
-    #[allow(dead_code)] // Wired into UI Close dispatch in Task 19.
     pub(crate) fn close_receiver_tab(&mut self, handle: SessionHandle) -> ReceiverCloseOutcome {
         let now_unix_ms = self.receiver_now_unix_ms();
         let pid = i32::try_from(std::process::id()).unwrap_or(0);

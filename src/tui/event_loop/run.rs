@@ -162,19 +162,23 @@ fn dispatch_key(app: &mut App, k: &KeyEvent) -> bool {
         return false;
     }
 
-    // Ctrl+X closes the active user-owned additional tab from either panel.
-    // Main and lifecycle-owned receiver tabs ignore this chord.
+    // Ctrl+M (no Shift) opens or focuses Main from either pane with no text.
+    if ctrl_opens_brain(k.code, ctrl, shift) {
+        app.execute_global_action(GlobalAction::MessageBrain);
+        return false;
+    }
+
+    // Ctrl+X closes the active admitted session from either panel through the
+    // shared session-close dispatcher.
     if ctrl && matches!(k.code, KeyCode::Char('x' | 'X')) && app.brain.any_panel_visible() {
-        app.close_active_user_session();
+        app.close_active_session();
         return false;
     }
 
     // Ctrl+N starts a new agent session in the brain panel through the
     // selected adapter's semantic new-session sequence.
-    // Intercepted before forwarding so it fires from either panel; only
-    // while the panel is open (nothing to send to otherwise). 0x0E, so no
-    // kitty-protocol dependency.
-    if ctrl && matches!(k.code, KeyCode::Char('n' | 'N')) && app.brain.any_panel_visible() {
+    // Intercepted before forwarding so it fires from either panel.
+    if ctrl && matches!(k.code, KeyCode::Char('n' | 'N')) {
         app.execute_global_action(GlobalAction::NewConversation);
         return false;
     }
@@ -317,16 +321,6 @@ fn main_panel_accelerator(app: &mut App, k: &KeyEvent, ctrl: bool, shift: bool) 
             &mut app.overlay,
             Overlay::CommandPalette(CommandPaletteState::new(&context)),
         );
-        return true;
-    }
-
-    // Ctrl+M (no Shift) opens (or focuses) the persistent brain panel,
-    // resuming the shell's most-recently-active session. Note: many terminals
-    // encode Ctrl+M identically to Enter (both → 0x0D), so this only fires
-    // distinctly under the kitty keyboard protocol; on default Terminal.app it
-    // collapses to KeyCode::Enter and routes through Enter's handler instead.
-    if ctrl_opens_brain(k.code, ctrl, shift) {
-        app.execute_global_action(GlobalAction::MessageBrain);
         return true;
     }
 

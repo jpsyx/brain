@@ -21,7 +21,7 @@ pub(crate) fn draw_session_close_picker(
         .unwrap_or(u16::MAX)
         .saturating_add(5)
         .min(area.height);
-    let modal = centered_rect(70.min(area.width), height, area);
+    let modal = centered_rect(92.min(area.width), height, area);
     frame.render_widget(Clear, modal);
     let accent = Style::new().fg(ACCENT_CYAN);
     let block = Block::default()
@@ -64,22 +64,17 @@ pub(crate) fn draw_session_close_picker(
                 }
             };
             let marker_style = selected_style(Style::new().fg(ACCENT_CYAN));
-            let title_style = if row.closeable {
-                selected_style(Style::new().fg(TEXT_PRIMARY))
-            } else {
-                selected_style(
-                    Style::new()
-                        .fg(TEXT_DIM)
-                        .add_modifier(Modifier::CROSSED_OUT),
-                )
-            };
+            let title_style = selected_style(Style::new().fg(TEXT_PRIMARY));
+            let label = row
+                .slot
+                .map_or_else(|| row.title.clone(), |slot| format!("{slot}. {}", row.title));
             let mut spans = vec![
                 Span::styled(marker, marker_style),
-                Span::styled(format!("{}. {}", index + 1, row.title), title_style),
+                Span::styled(label, title_style),
             ];
-            if !row.closeable {
+            if let Some(warning) = row.warning {
                 spans.push(Span::styled(
-                    "  [not closeable]",
+                    format!("  {warning}"),
                     selected_style(Style::new().fg(ACCENT_YELLOW)),
                 ));
             }

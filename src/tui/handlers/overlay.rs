@@ -24,11 +24,24 @@ impl App {
     }
 
     pub(crate) fn open_session_close_picker(&mut self) {
+        let rows = self.brain.close_session_rows();
+        if rows.is_empty() {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "No open sessions to close.".to_owned(),
+                ));
+            return;
+        }
+        let active = self.effective_brain_tab().and_then(|tab| {
+            self.brain
+                .projected_handles()
+                .into_iter()
+                .find(|handle| handle.tab == tab)
+                .map(crate::tui::state::CloseTarget::Tab)
+        });
         open_overlay(
             &mut self.overlay,
-            Overlay::SessionClosePicker(SessionClosePickerState::new(
-                self.brain.close_session_rows(),
-            )),
+            Overlay::SessionClosePicker(SessionClosePickerState::new(rows, active)),
         );
     }
 }
@@ -51,12 +64,9 @@ pub(crate) fn handle_session_close_picker_key(app: &mut App, key: &crossterm::ev
         KeyCode::Char('j' | 'J') if ctrl => state.move_down(),
         KeyCode::Enter => {
             let selected = state.rows().get(state.selected()).cloned();
-            if let Some(row) = selected
-                && row.closeable
-                && let Some(id) = row.id
-            {
+            if let Some(row) = selected {
                 close_overlay(&mut app.overlay);
-                app.close_user_session(id);
+                app.close_session_target(row.target);
             }
         }
         _ => {}
