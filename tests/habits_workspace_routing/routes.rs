@@ -58,7 +58,7 @@ fn habits_post_mutates_only_the_workspace_named_by_ingress() {
 fn skill_session_completion_is_recorded_only_for_the_ingress_workspace() {
     let server = ServerFixture::new(FAMILY_ID);
     let family_ws = workspace(server.home.path(), "family", FAMILY_ID, &server.family_root);
-    let _slot = brain::skill_session::signal::register_slot(
+    brain::skill_session::signal::register_slot(
         &family_ws,
         "family-triage",
         1,
