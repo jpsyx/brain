@@ -280,4 +280,93 @@ impl Db {
         )?;
         Ok(effect.is_some())
     }
+
+    /// Durably fence an uncertain ordinary launch in SQLite (`state = 'failed'`,
+    /// `claim_owner = NULL`, `recovery_cleanup_instance`/`session_id`, and a
+    /// `CleanupGated` unavailable-notice) so neither 120s `launch_expires_at`
+    /// nor crash/restart can ever trigger `RequeuePreAcceptance` duplicate work.
+    pub fn fence_uncertain_ordinary_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        owner: &str,
+        registration: &crate::state::ReceiverSessionAttribution,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        let owner = validated_owner(owner)?;
+        anyhow::ensure!(
+            registration.scope().workspace_id().to_string() == self.workspace_id,
+            "uncertain ordinary launch fence belongs to another workspace"
+        );
+        let now = to_i64(now_unix_ms, "uncertain launch fence time")?;
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let Some(candidate) = candidate_for_job(&transaction, &self.workspace_id, job_id)? else {
+            return Ok(false);
+        };
+        let Some(job) = load_receiver_job(&transaction, &self.workspace_id, job_id)? else {
+            return Ok(false);
+        };
+        if job.token() != token
+            || job.attempt_kind() != crate::state::ReceiverAttemptKind::Ordinary
+            || job.conversation_id() != registration.conversation_id()
+            || registration.instance() != owner
+        {
+            return Ok(false);
+        }
+        if candidate.state == ReceiverJobState::Failed
+            && candidate.owner.is_none()
+            && job.recovery_cleanup_instance() == Some(registration.instance())
+            && job.recovery_cleanup_session_id() == Some(registration.registered_session().as_str())
+        {
+            return Ok(true);
+        }
+        if candidate.owner.as_deref() != Some(owner)
+            || !matches!(
+                candidate.state,
+                ReceiverJobState::Claimed
+                    | ReceiverJobState::Launching
+                    | ReceiverJobState::Launched
+            )
+        {
+            return Ok(false);
+        }
+        let _ = super::terminal::insert_unavailable_notice(
+            &transaction,
+            &job,
+            crate::state::ReceiverDeliveryState::CleanupGated,
+            now,
+        )?;
+        let updated = transaction.execute(
+            "UPDATE receiver_jobs
+             SET state = 'failed', claim_owner = NULL, claim_expires_at_unix_ms = NULL,
+                 retry_at_unix_ms = NULL, retry_from_state = NULL, last_error = ?5,
+                 observation_instance = NULL, observation_session_id = NULL,
+                 observation_revision = 0, attempt_accepted_at_unix_ms = NULL,
+                 attempt_progressing_at_unix_ms = NULL, latest_progress_at_unix_ms = NULL,
+                 launch_expires_at_unix_ms = NULL, acceptance_expires_at_unix_ms = NULL,
+                 progress_expires_at_unix_ms = NULL,
+                 recovery_cleanup_instance = ?6, recovery_cleanup_session_id = ?7,
+                 updated_at_unix_ms = ?8
+             WHERE workspace_id = ?1 AND job_id = ?2 AND job_token = ?3
+               AND state = ?4 AND attempt_kind = 'ordinary' AND claim_owner = ?6",
+            rusqlite::params![
+                self.workspace_id,
+                job_id.to_string(),
+                token.to_string(),
+                candidate.state.as_str(),
+                ReceiverReconciliationReason::PreAcceptanceExhausted.as_str(),
+                registration.instance(),
+                registration.registered_session().as_str(),
+                now,
+            ],
+        )?;
+        if updated != 1 {
+            return Ok(false);
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
 }

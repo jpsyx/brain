@@ -55,6 +55,16 @@ impl<'app> ReceiverLaunchEffects<'app> {
                 // until shutdown and revocation are confirmed. Never pre-spawn
                 // retry uncertain work or dump into a brain Additional slot.
                 let attribution = registration.commit();
+                let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
+                if let Err(fence_err) = services.fence_uncertain_ordinary_launch(
+                    claimed.claim.job().id(),
+                    claimed.claim.job().token(),
+                    claimed.claim.claim().owner(),
+                    &attribution,
+                    now_ms,
+                ) {
+                    super::diag::failed("launch-effects-fence", fence_err.as_ref());
+                }
                 receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
                     LaunchCleanupPendingReceiverRun {
                         claimed,
@@ -86,6 +96,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
                 super::diag::note("launch-effects", "post-spawn-owner-lost");
                 let _ = brain.admissions_mut().remove(handle);
                 preserve_successful_spawn(
+                    services,
                     receiver,
                     claimed,
                     staged_attachments,
@@ -100,6 +111,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
                 ));
                 let _ = brain.admissions_mut().remove(handle);
                 preserve_successful_spawn(
+                    services,
                     receiver,
                     claimed,
                     staged_attachments,
@@ -127,6 +139,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
                 super::diag::note("launch-effects", "launch-commit-miss");
                 let _ = brain.admissions_mut().remove(handle);
                 preserve_successful_spawn(
+                    services,
                     receiver,
                     claimed,
                     staged_attachments,
@@ -141,6 +154,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
                 ));
                 let _ = brain.admissions_mut().remove(handle);
                 preserve_successful_spawn(
+                    services,
                     receiver,
                     claimed,
                     staged_attachments,
@@ -202,6 +216,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
 }
 
 fn preserve_successful_spawn(
+    services: &AppServices,
     receiver: &mut ReceiverRuntime,
     claimed: ClaimedReceiverRun,
     staged_attachments: PreparedReceiverAttachments,
@@ -211,6 +226,16 @@ fn preserve_successful_spawn(
     super::diag::note("launch-effects", "preserve-spawn-shutdown");
     // Preserve non-claimable correlation when post-spawn ownership/commit fails.
     let attribution = registration.commit();
+    let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
+    if let Err(fence_err) = services.fence_uncertain_ordinary_launch(
+        claimed.claim.job().id(),
+        claimed.claim.job().token(),
+        claimed.claim.claim().owner(),
+        &attribution,
+        now_ms,
+    ) {
+        super::diag::failed("preserve-spawn-fence", fence_err.as_ref());
+    }
     let shutdown_complete =
         controller.shutdown().is_ok() && !controller.has_pending_cleanup();
     receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(

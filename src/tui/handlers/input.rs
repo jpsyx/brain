@@ -109,6 +109,10 @@ pub(crate) fn handle_brain_key(app: &mut App, k: &crossterm::event::KeyEvent, _c
         return false;
     }
     let starts_turn = brain_key_starts_turn(k.code);
+    // Mark submission sent before attempting submit or raw terminal forwarding
+    // (including Ctrl+J / uncertain partial writes) so no fresh auto-retry can
+    // replay user input.
+    app.brain.mark_resume_submission_sent();
     if let Some(controller) = app.brain.main_controller_mut() {
         // Typing snaps back to the live tail so the prompt is always in
         // view, even if the user had scrolled up through history.

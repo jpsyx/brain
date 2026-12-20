@@ -225,6 +225,8 @@ impl App {
             );
             return;
         }
+        self.brain
+            .record_pending_skill_token(spec.key, token.clone());
         let request = request.with_launch_generation(launch_generation);
         let token_for_err = token.clone();
         let spec_owned = spec.clone();
@@ -273,6 +275,7 @@ impl App {
             mut controller,
             prepared,
         } = settled;
+        let _ = self.brain.take_pending_skill_token(spec.key);
         match controller.spawn_prepared(prepared) {
             Ok(()) => {
                 if let Err(error) = self.attach_skill_controller(
@@ -364,12 +367,17 @@ impl App {
     pub(crate) fn close_skill_session(&mut self, id: SessionTabId) {
         let old_handles = self.brain.projected_handles();
         let Some(mut removed) = self.brain.remove_skill_session(id) else {
-            // Handle closing a still-Starting skill admission cleanly.
+            // Handle closing a still-Starting skill admission cleanly and
+            // retire its registered live signal slot so late POSTs are ignored.
             if let Some(admission) = self.brain.admissions().find_by_tab(BrainTab::Session(id))
                 && let crate::tui::state::AdmissionKind::Skill(key) = admission.kind
             {
                 let target = crate::tui::state::PendingLaunchTarget::Skill(key);
                 self.brain.cancel_pending_target(&target);
+                if let Some(token) = self.brain.take_pending_skill_token(key) {
+                    forget_unmet_require(&token);
+                    crate::skill_session::signal::clear(self.context.workspace(), &token);
+                }
                 self.rollback_failed_launch_admission(&target);
             }
             return;

@@ -115,8 +115,9 @@ impl App {
     /// reopen Main through the standard ensure path when closed.
     pub(crate) fn focus_or_reopen_main_session(&mut self) {
         if self.brain.is_main_closing() {
-            self.status
-                .set_flash(FlashKind::Info("Main is still closing.".to_owned()));
+            self.status.set_flash(FlashKind::Info(
+                "Main is still closing. Retry when it finishes.".to_owned(),
+            ));
             return;
         }
         if self.brain.main_admitted() {

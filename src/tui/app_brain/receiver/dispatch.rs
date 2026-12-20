@@ -214,9 +214,16 @@ impl App {
         &mut self,
         mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
     ) {
-        // Renew the claim while cleanup is still in flight so another worker
-        // cannot reclaim uncertain work before shutdown and release complete.
-        let _ = self.authorize_receiver_owner_now(&pending.claimed.claim);
+        let now_ms = self.receiver_now_unix_ms();
+        // Ensure the uncertain launch is durably fenced in SQLite so 120s
+        // launch_expires_at or crash/restart can never trigger RequeuePreAcceptance.
+        let _ = self.services.fence_uncertain_ordinary_launch(
+            pending.claimed.claim.job().id(),
+            pending.claimed.claim.job().token(),
+            pending.claimed.claim.claim().owner(),
+            &pending.attribution,
+            now_ms,
+        );
         if !pending.shutdown_complete {
             let shutdown_ok = pending.controller.shutdown().is_ok()
                 && !pending.controller.has_pending_cleanup();
@@ -240,17 +247,47 @@ impl App {
             }
             pending.artifacts_removed = true;
         }
-        if let Err(error) = self.services.terminalize_uncertain_receiver_launch(
+        let acknowledged = match self.services.acknowledge_receiver_cleanup_by_ids(
+            pending.claimed.claim.job().id(),
+            pending.claimed.claim.job().token(),
+            pending.attribution.instance(),
+            pending.attribution.registered_session().as_str(),
+            now_ms,
+        ) {
+            Ok(done) => done,
+            Err(error) => {
+                super::diag::failed("launch-cleanup-ack", error.as_ref());
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+        };
+        if acknowledged {
+            return;
+        }
+        match self.services.terminalize_uncertain_receiver_launch(
             pending.claimed.claim.job().id(),
             pending.claimed.claim.job().token(),
             pending.claimed.claim.claim().owner(),
             Some(&pending.attribution),
-            self.receiver_now_unix_ms(),
+            now_ms,
         ) {
-            super::diag::failed("launch-cleanup-terminalize", error.as_ref());
-            pending.defer_once = true;
-            self.receiver
-                .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
+                    super::diag::failed("launch-cleanup-fallback-release", error.as_ref());
+                    pending.defer_once = true;
+                    self.receiver
+                        .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                }
+            }
+            Err(error) => {
+                super::diag::failed("launch-cleanup-terminalize", error.as_ref());
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+            }
         }
     }
 

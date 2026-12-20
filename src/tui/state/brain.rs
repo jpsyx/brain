@@ -399,22 +399,40 @@ impl BrainPanelState {
             .is_some_and(|entry| entry.phase == admission::AdmissionPhase::Closing)
     }
 
+    pub(crate) fn record_pending_skill_token(&mut self, key: SkillSessionKey, token: String) {
+        self.pending_launches.record_pending_skill_token(key, token);
+    }
+
+    pub(crate) fn take_pending_skill_token(&mut self, key: SkillSessionKey) -> Option<String> {
+        self.pending_launches.take_pending_skill_token(key)
+    }
+
+    pub(crate) fn drain_pending_skill_tokens(&mut self) -> Vec<String> {
+        self.pending_launches.drain_pending_skill_tokens()
+    }
+
     /// Manual session IDs currently owned by this TUI process (live/admitted
-    /// Main or Additional tabs plus a reserved closed Main).
+    /// Main or Additional tabs plus a reserved closed Main), excluding any
+    /// target whose child controller is still unstopped.
     #[must_use]
     pub(crate) fn owned_manual_session_ids(&self) -> Vec<ManualSessionId> {
         let mut ids = Vec::new();
-        let main_owned = self.main.is_some()
-            || self.admissions.find_by_tab(BrainTab::Main).is_some()
-            || matches!(
-                self.main_history,
-                crate::tui::app_manual_session::MainHistoryState::Reserved(_)
-            );
+        let main_unstopped = self.has_retained_failed(&pending::PendingLaunchTarget::Main);
+        let main_owned = !main_unstopped
+            && (self.main.is_some()
+                || self.admissions.find_by_tab(BrainTab::Main).is_some()
+                || matches!(
+                    self.main_history,
+                    crate::tui::app_manual_session::MainHistoryState::Reserved(_)
+                ));
         if main_owned {
             ids.push(self.main_manual_session_id.clone());
         }
         for entry in self.admissions.entries() {
             if let admission::AdmissionKind::Manual(id) = &entry.kind
+                && !self.has_retained_failed(&pending::PendingLaunchTarget::Additional(
+                    id.as_str().to_owned(),
+                ))
                 && !ids.contains(id)
             {
                 ids.push(id.clone());
@@ -1008,13 +1026,36 @@ impl BrainPanelState {
 
     pub(crate) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
         let mut errors = Vec::new();
-        if let Some(controller) = &mut self.main {
-            if let Err(error) = controller.shutdown() {
-                errors.push(error);
+        let main_failed = self.main.as_mut().is_some_and(|controller| {
+            let shutdown_err = controller.shutdown().err();
+            let pending = controller.has_pending_cleanup();
+            if shutdown_err.is_some() || pending {
+                if let Some(error) = shutdown_err {
+                    errors.push(error);
+                } else {
+                    errors.push(AgentError::Frontend(
+                        "main controller still has pending cleanup after shutdown".to_owned(),
+                    ));
+                }
+                true
+            } else {
+                false
             }
+        });
+        if main_failed && let Some(controller) = self.main.take() {
+            self.retain_failed_controller(pending::RetainedFailedController {
+                target: pending::PendingLaunchTarget::Main,
+                controller,
+                manual_cleanup: None,
+            });
         }
         errors.extend(self.session_tabs.shutdown_controllers());
         errors
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_main_controller_for_test(&mut self, controller: AgentController) {
+        self.main = Some(controller);
     }
 
     #[cfg(test)]

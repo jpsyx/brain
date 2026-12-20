@@ -106,11 +106,10 @@ impl ResumeRefusals {
         observation: ChildExitObservation,
         now: Instant,
     ) -> Option<ExitedPanel> {
-        let proven = self.resumed.is_some()
-            && !self.submission_sent
-            && matches!(observation, ChildExitObservation::Exited { success: false });
+        // Never infer resume refusal from raw child exit alone; require
+        // independent positive refusal proof before auto-retrying fresh.
         self.startup
-            .observe_with_evidence(observation, self.resumed.as_deref(), proven, now)
+            .observe_with_evidence(observation, self.resumed.as_deref(), false, now)
     }
 
     pub(crate) fn refuse(&mut self, session_id: String) {
@@ -286,10 +285,10 @@ mod tests {
         let now = Instant::now();
         let mut refusals = ResumeRefusals::default();
         refusals.arm(Some("refused".to_owned()), now);
-        assert!(matches!(
+        assert_eq!(
             refusals.observe(ChildExitObservation::Exited { success: false }, now),
-            Some(ExitedPanel::RetryFresh { .. })
-        ));
+            Some(ExitedPanel::StartupFailed)
+        );
         refusals.disarm();
         refusals.arm(None, now);
         assert_eq!(

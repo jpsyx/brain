@@ -23,6 +23,7 @@ impl App {
                         "pending launch fenced stale target={:?} generation={}",
                         settled.target, settled.generation
                     ));
+                    self.retire_fenced_skill_slot(&settled.outcome);
                     // Dropping `settled` disposes only its own PreparedLaunch bundle.
                     continue;
                 }
@@ -57,6 +58,7 @@ impl App {
                 "pending launch dispatch fenced stale target={:?} generation={}",
                 settled.target, settled.generation
             ));
+            self.retire_fenced_skill_slot(&settled.outcome);
             return;
         }
         match settled.outcome {
@@ -187,9 +189,26 @@ impl App {
         errors
     }
 
+    fn retire_fenced_skill_slot(
+        &self,
+        outcome: &Result<PendingLaunchOutcome, crate::agent::AgentError>,
+    ) {
+        let token = match outcome {
+            Ok(PendingLaunchOutcome::Skill(skill)) => Some(skill.token.as_str()),
+            Ok(PendingLaunchOutcome::SkillFailed { token, .. }) => Some(token.as_str()),
+            _ => None,
+        };
+        if let Some(token) = token {
+            crate::skill_session::signal::clear(self.context.workspace(), token);
+        }
+    }
+
     /// Cancel all in-flight launch preparations during orderly shutdown.
     pub(in crate::tui) fn cancel_pending_launches(&mut self) -> Vec<crate::agent::AgentError> {
         self.brain.cancel_all_pending_launches();
+        for token in self.brain.drain_pending_skill_tokens() {
+            crate::skill_session::signal::clear(self.context.workspace(), &token);
+        }
         self.drain_retained_failed_controllers()
     }
 

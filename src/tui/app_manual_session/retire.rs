@@ -131,32 +131,40 @@ impl App {
             self.brain
                 .record_interactive_agent_session(session_id.clone());
         }
-        let saved_main = self
-            .services
-            .manual_sessions(&scope)
-            .ok()
-            .and_then(|rows| {
-                rows.into_iter().find(|row| {
-                    row.role == ManualSessionRole::Main
-                        && row.id == *self.brain.main_manual_session_id()
-                })
-            });
+        let saved_main_res = self.services.manual_sessions(&scope).map(|rows| {
+            rows.into_iter().find(|row| {
+                row.role == ManualSessionRole::Main
+                    && row.id == *self.brain.main_manual_session_id()
+            })
+        });
 
         let retired_generation = main_handle.map_or(0, |h| h.generation);
 
         match reason {
             MainRetireReason::ExplicitClose | MainRetireReason::NormalExit => {
-                if let (Some(mut record), Some(native_id)) = (saved_main, locked_native) {
-                    if let Ok(session) = crate::agent::AgentSession::new(&native_id) {
-                        record.agent_session = session;
+                match saved_main_res {
+                    Ok(Some(mut record)) if locked_native.is_some() => {
+                        if let Some(native_id) = locked_native
+                            && let Ok(session) = crate::agent::AgentSession::new(&native_id)
+                        {
+                            record.agent_session = session;
+                        }
+                        // Retain `locked_pid` and mapping in DB until TUI quit!
+                        self.brain.set_main_history(MainHistoryState::Reserved(
+                            MainReservation::new(record, scope, pid, retired_generation),
+                        ));
                     }
-                    // Retain `locked_pid` and mapping in DB until TUI quit!
-                    self.brain.set_main_history(MainHistoryState::Reserved(
-                        MainReservation::new(record, scope, pid, retired_generation),
-                    ));
-                } else if matches!(self.brain.main_history(), MainHistoryState::FirstAdoption) {
-                    self.brain
-                        .set_main_history(MainHistoryState::ClosedUnbound);
+                    Ok(_) => {
+                        if matches!(self.brain.main_history(), MainHistoryState::FirstAdoption) {
+                            self.brain
+                                .set_main_history(MainHistoryState::ClosedUnbound);
+                        }
+                    }
+                    Err(error) => {
+                        crate::logging::log(format!(
+                            "main retirement manual_sessions lookup failed (preserving history state): {error:#}"
+                        ));
+                    }
                 }
             }
             MainRetireReason::StartupFailed | MainRetireReason::RetryFresh => {

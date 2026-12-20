@@ -61,6 +61,23 @@ impl AppServices {
         )
     }
 
+    pub(crate) fn acknowledge_receiver_cleanup_by_ids(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        instance: &str,
+        session_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db.acknowledge_receiver_recovery_cleanup(
+            job_id,
+            token,
+            instance,
+            session_id,
+            now_unix_ms,
+        )
+    }
+
     pub(crate) fn receiver_cleanup_registration_is_stale(
         &self,
         effect: &crate::state::ReceiverReconciliationEffect,
@@ -160,6 +177,18 @@ impl AppServices {
     ) -> Result<bool> {
         self.db
             .terminalize_uncertain_receiver_launch(job_id, token, owner, attribution, now_unix_ms)
+    }
+
+    pub(crate) fn fence_uncertain_ordinary_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        owner: &str,
+        registration: &crate::state::ReceiverSessionAttribution,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db
+            .fence_uncertain_ordinary_launch(job_id, token, owner, registration, now_unix_ms)
     }
 
     #[cfg(test)]

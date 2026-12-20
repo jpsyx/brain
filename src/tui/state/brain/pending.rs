@@ -78,11 +78,32 @@ pub(crate) struct PendingLaunchTable {
     retired_workers: RetiredWorkers,
     retained_failed: Vec<RetainedFailedController>,
     deferred_main_retire: Option<crate::tui::app_manual_session::MainRetireReason>,
+    pending_skill_tokens: BTreeMap<SkillSessionKey, String>,
     #[cfg(test)]
     async_workers_for_test: bool,
 }
 
 impl PendingLaunchTable {
+    pub(in crate::tui) fn record_pending_skill_token(
+        &mut self,
+        key: SkillSessionKey,
+        token: String,
+    ) {
+        self.pending_skill_tokens.insert(key, token);
+    }
+
+    pub(in crate::tui) fn take_pending_skill_token(
+        &mut self,
+        key: SkillSessionKey,
+    ) -> Option<String> {
+        self.pending_skill_tokens.remove(&key)
+    }
+
+    pub(in crate::tui) fn drain_pending_skill_tokens(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_skill_tokens)
+            .into_values()
+            .collect()
+    }
     pub(in crate::tui) const fn set_deferred_main_retire(
         &mut self,
         reason: crate::tui::app_manual_session::MainRetireReason,

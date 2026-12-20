@@ -390,6 +390,16 @@ fn d66_b1_b2_atomic_terminalize_guards_and_shutdown_during_launch_cleanup() {
         ReceiverJobState::AnswerReady,
         "shutdown_receiver_runtime must atomically terminalize LaunchCleanupPending to AnswerReady"
     );
+    let notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_deliveries
+             WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+            [first.job_id().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count notices");
+    assert_eq!(notices, 1, "exactly one ready unavailable-notice must exist");
     // Reject empty owner in terminalize_uncertain_receiver_launch (D66-B1 guard).
     assert!(
         db.terminalize_uncertain_receiver_launch(
@@ -402,4 +412,70 @@ fn d66_b1_b2_atomic_terminalize_guards_and_shutdown_during_launch_cleanup() {
         .is_err(),
         "empty owner must be rejected by terminalize_uncertain_receiver_launch"
     );
+}
+
+#[test]
+fn d66_b1_b2_fenced_launch_cleanup_blocks_125s_requeue_and_preserves_fence_on_failed_shutdown() {
+    for channel in [Channel::Email, Channel::Sms] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        app.receiver.record_intent(true);
+        let clock = ReceiverClock::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let db = Db::open(app.context.workspace()).expect("state DB");
+        let first = accept_channel_job(&app, &db, channel, "fenced 125s cleanup", 100);
+
+        let transport = TransportRecording::default();
+        transport.fail_next_spawn("simulated spawn error");
+        transport.fail_next_shutdown("stuck child 1");
+        transport.fail_next_shutdown("stuck child 2");
+        transport.fail_next_shutdown("stuck child 3");
+        app.brain.replace_receiver_transport(transport.transport());
+
+        app.tick_receiver();
+        let fenced = db
+            .receiver_job(first.job_id())
+            .expect("load fenced")
+            .expect("fenced");
+        assert_eq!(
+            fenced.state(),
+            ReceiverJobState::Failed,
+            "{channel:?}: LaunchCleanupPending must immediately fence job to Failed in SQLite"
+        );
+        assert!(
+            fenced.recovery_cleanup_instance().is_some(),
+            "{channel:?}: LaunchCleanupPending must persist recovery_cleanup_instance fence"
+        );
+
+        // Advance past 120s launch expiry WHILE shutdown is still stuck: must NOT RequeuePreAcceptance!
+        clock.advance(std::time::Duration::from_secs(125));
+        app.tick_receiver();
+        assert_eq!(
+            transport.launch_specs().len(),
+            1,
+            "{channel:?}: +125s during stuck cleanup must NEVER duplicate-spawn uncertain work"
+        );
+        // Orderly shutdown while child STILL fails to stop: fence & registration remain intact.
+        app.shutdown_receiver_runtime();
+        let after_shutdown = db
+            .receiver_job(first.job_id())
+            .expect("load after shutdown")
+            .expect("after shutdown");
+        assert_eq!(
+            after_shutdown.state(),
+            ReceiverJobState::Failed,
+            "{channel:?}: failed shutdown must leave durable Failed cleanup fence intact"
+        );
+        assert!(
+            after_shutdown.recovery_cleanup_instance().is_some(),
+            "{channel:?}: failed shutdown must keep recovery_cleanup_instance fenced for restart"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            1,
+            "{channel:?}: failed shutdown must keep registration locked"
+        );
+    }
 }

@@ -191,7 +191,8 @@ fn expired_claim_during_successful_spawn_stops_before_tab_allocation() {
     assert_eq!(*shutdowns.lock().expect("shutdown count"), 1);
     assert!(app.brain.receiver_run_observations().is_empty());
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launching);
+    assert_eq!(job.state(), ReceiverJobState::Failed);
+    assert!(job.recovery_cleanup_instance().is_some());
     assert_eq!(job.retry_count(), 0);
     let registrations: i64 = rusqlite::Connection::open(app.context.state_db_path())
         .expect("open state DB for registration count")
@@ -364,7 +365,8 @@ fn launch_commit_failure_after_successful_spawn_preserves_nonclaimable_correlati
     assert_eq!(transport.launch_specs().len(), 1);
     assert_eq!(transport.shutdowns(), 1);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launching);
+    assert_eq!(job.state(), ReceiverJobState::Failed);
+    assert!(job.recovery_cleanup_instance().is_some());
     assert_eq!(job.retry_count(), 0);
     let registrations: i64 = rusqlite::Connection::open(app.context.state_db_path())
         .expect("open state DB for registration count")

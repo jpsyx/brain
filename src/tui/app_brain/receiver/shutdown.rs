@@ -92,24 +92,57 @@ impl App {
             }
             DurableReceiverRun::LaunchCleanupPending(mut pending) => {
                 self.services.shutdown_receiver_attachments();
+                let now_ms = self.receiver_now_unix_ms();
+                let _ = self.services.fence_uncertain_ordinary_launch(
+                    pending.claimed.claim.job().id(),
+                    pending.claimed.claim.job().token(),
+                    pending.claimed.claim.claim().owner(),
+                    &pending.attribution,
+                    now_ms,
+                );
                 let shutdown_ok = pending.shutdown_complete
                     || (pending.controller.shutdown().is_ok()
                         && !pending.controller.has_pending_cleanup());
                 if !shutdown_ok {
                     crate::logging::log(
-                        "receiver shutdown preserved launch cleanup registration for restart",
+                        "receiver shutdown preserved fenced launch cleanup registration for restart",
                     );
                     return;
                 }
                 self.cleanup_receiver_instance_files(pending.attribution.instance());
-                if let Err(error) = self.services.terminalize_uncertain_receiver_launch(
+                match self.services.acknowledge_receiver_cleanup_by_ids(
                     pending.claimed.claim.job().id(),
                     pending.claimed.claim.job().token(),
-                    pending.claimed.claim.claim().owner(),
-                    Some(&pending.attribution),
-                    self.receiver_now_unix_ms(),
+                    pending.attribution.instance(),
+                    pending.attribution.registered_session().as_str(),
+                    now_ms,
                 ) {
-                    super::diag::failed("shutdown-launch-cleanup-terminalize", error.as_ref());
+                    Ok(true) => {}
+                    Ok(false) => {
+                        match self.services.terminalize_uncertain_receiver_launch(
+                            pending.claimed.claim.job().id(),
+                            pending.claimed.claim.job().token(),
+                            pending.claimed.claim.claim().owner(),
+                            Some(&pending.attribution),
+                            now_ms,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let _ = self
+                                    .services
+                                    .release_receiver_session(&pending.attribution);
+                            }
+                            Err(error) => {
+                                super::diag::failed(
+                                    "shutdown-launch-cleanup-terminalize",
+                                    error.as_ref(),
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        super::diag::failed("shutdown-launch-cleanup-ack", error.as_ref());
+                    }
                 }
             }
         }

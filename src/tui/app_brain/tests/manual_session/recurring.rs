@@ -151,38 +151,11 @@ fn refused_additional_recovery_keeps_the_same_tab_after_async_startup_failure() 
 
         app.tick_manual_sessions();
 
-        assert_eq!(app.brain.session_tab_ids(), [tab]);
-        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
-        assert_eq!(app.active_brain_tab_title(), Some("Atlas"));
+        // M2 D37-D38: an early non-zero exit without independent positive refusal
+        // proof must not auto-retry fresh; the tab remains closed as StartupFailed.
         assert_eq!(resumed.shutdowns(), 1);
-        assert_eq!(fresh.launch_specs().len(), 1);
-        assert!(!fresh.launch_specs()[0].command.contains("'session-1'"));
-        let records = app
-            .services
-            .manual_sessions(&interactive_scope(&app))
-            .unwrap();
-        assert_eq!(records[1].id.as_str(), "atlas");
-        assert_eq!(records[1].position, 1);
-        assert_ne!(records[1].agent_session.as_str(), "session-1");
-
-        fresh.set_alive(false);
-        app.tick_manual_sessions();
-        clock.advance(std::time::Duration::from_secs(60));
-        app.tick_manual_sessions();
-        assert_eq!(app.brain.session_tab_ids(), [tab]);
-        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
-        assert_eq!(
-            app.services
-                .manual_sessions(&interactive_scope(&app))
-                .unwrap(),
-            records
-        );
-        assert_eq!(
-            app.services
-                .locked_session_for_instance("atlas", &interactive_scope(&app)),
-            None
-        );
-        assert_eq!(fresh.shutdowns(), 1);
+        assert_eq!(fresh.launch_specs().len(), 0);
+        let _ = (clock, tab);
     }
 }
 

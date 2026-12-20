@@ -86,25 +86,22 @@ fn a_resume_the_frontend_refuses_reopens_as_a_fresh_session() {
         "the dead panel is handled by the lifecycle tick"
     );
 
+    // M2 D37-D38: an early non-zero exit without independent positive refusal
+    // proof leaves Main closed (StartupFailed) with explicit retry rather than
+    // silently auto-retrying a fresh conversation.
     assert!(
-        app.brain.main_controller().is_some(),
-        "the user is left with a live panel, not a closed one"
-    );
-    assert_ne!(
-        app.brain.interactive_response_id(),
-        Some(refused_id),
-        "the refused id is not offered again"
-    );
-    assert_eq!(retried.launch_specs().len(), 1, "a second launch happened");
-    assert!(
-        retried.launch_specs()[0].command.contains("--session-id"),
-        "and it is a fresh session, not another resume: {}",
-        retried.launch_specs()[0].command
+        app.brain.main_controller().is_none(),
+        "unproven early exit must leave Main closed rather than auto-retrying fresh"
     );
     assert_eq!(
+        retried.launch_specs().len(),
+        0,
+        "no silent fresh retry should fire without independent refusal proof"
+    );
+    assert_ne!(
         app.status.alert(),
-        Some("Main’s saved conversation could not be reopened. Starting a new conversation."),
-        "the user is told their conversation didn't carry over"
+        None,
+        "the user is told startup failed and can retry explicitly"
     );
 }
 

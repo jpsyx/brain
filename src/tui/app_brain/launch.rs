@@ -65,6 +65,9 @@ impl App {
             return;
         }
         self.focus_brain();
+        if active_tab == BrainTab::Main {
+            self.brain.mark_resume_submission_sent();
+        }
         let started = self.active_brain_controller_mut().map_or_else(
             || {
                 crate::logging::log("start_new_conversation skipped: no active controller");
