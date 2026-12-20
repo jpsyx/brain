@@ -194,16 +194,25 @@ impl Preparation {
             .rev()
             .find(|(k, _)| k == "BRAIN_STATE_DB")
             .map(|(_, v)| PathBuf::from(v));
-        let expected_native_id = match prepared.session_plan() {
-            crate::agent::SessionPlan::Resume(session)
-            | crate::agent::SessionPlan::Fresh(session) => Some(session.as_str().to_owned()),
-        };
         let role = if prepared.actor().channel().as_str() != "interactive" {
             "receiver"
         } else if instance_id.is_none() {
             "skill"
         } else {
             "manual"
+        };
+        let expected_native_id = match prepared.session_plan() {
+            crate::agent::SessionPlan::Resume(session) => Some(session.as_str().to_owned()),
+            crate::agent::SessionPlan::Fresh(session) => {
+                if role == "receiver" {
+                    instance_id
+                        .as_deref()
+                        .map(|id| format!("pending-receiver-{id}"))
+                        .or_else(|| Some(session.as_str().to_owned()))
+                } else {
+                    Some(session.as_str().to_owned())
+                }
+            }
         };
         let generation = prepared
             .launch_generation()
