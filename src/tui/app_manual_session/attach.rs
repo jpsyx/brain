@@ -48,6 +48,7 @@ impl App {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
         self.sync_panel_geometry();
+        let _ = self.drain_main_requests();
         BrainTab::Main
     }
 

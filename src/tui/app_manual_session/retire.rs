@@ -35,8 +35,19 @@ impl App {
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
 
         // Always cancel any in-flight pending preparation for Main first so a
-        // late worker outcome is fenced out.
+        // late worker outcome is fenced out, and discard any unsent queued requests.
         self.brain.cancel_pending_target(&PendingLaunchTarget::Main);
+        let discarded = self.brain.discard_main_requests();
+        if discarded > 0 {
+            crate::logging::log(format!(
+                "main retirement discarded unsent requests count={discarded}"
+            ));
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(format!(
+                    "Discarded {discarded} unsent request{}.",
+                    if discarded == 1 { "" } else { "s" }
+                )));
+        }
 
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).unwrap_or(0);

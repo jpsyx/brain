@@ -83,6 +83,7 @@ impl App {
 
     pub(crate) fn tick_manual_sessions(&mut self) {
         self.close_exited_brain_panel();
+        let _ = self.drain_main_requests();
         for observation in self.brain.manual_session_observations() {
             let Some(outcome) = self
                 .brain

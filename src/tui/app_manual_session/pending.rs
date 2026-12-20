@@ -64,6 +64,7 @@ impl App {
                 let is_main = matches!(settled.target, PendingLaunchTarget::Main);
                 if let Err(error) = self.finish_prepared_manual_launch(*manual) {
                     if is_main {
+                        let _ = self.brain.discard_main_requests();
                         self.brain.record_interactive_session_launch_failed();
                         self.brain.clear_session();
                     }
@@ -86,6 +87,7 @@ impl App {
                     settled.target, settled.generation
                 ));
                 if matches!(settled.target, PendingLaunchTarget::Main) {
+                    let _ = self.brain.discard_main_requests();
                     self.brain.record_interactive_session_launch_failed();
                     self.brain.clear_session();
                 }

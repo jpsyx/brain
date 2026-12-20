@@ -13,6 +13,7 @@ mod pending;
 mod pending_skills;
 pub(crate) mod projection;
 mod receiver;
+pub(crate) mod requests;
 #[cfg(test)]
 mod selection_tests;
 mod sessions;
@@ -55,6 +56,7 @@ pub(crate) struct BrainPanelState {
     pending_launches: pending::PendingLaunchTable,
     main_manual_session_id: ManualSessionId,
     main_history: crate::tui::app_manual_session::MainHistoryState,
+    main_requests: requests::MainRequestQueue,
     manual_sessions_to_restore: Option<Vec<ManualSessionRecord>>,
     interactive_actor: ActorContext,
     interactive_response_id: Option<String>,
@@ -94,6 +96,7 @@ impl BrainPanelState {
             pending_launches: pending::PendingLaunchTable::default(),
             main_manual_session_id,
             main_history: crate::tui::app_manual_session::MainHistoryState::FirstAdoption,
+            main_requests: requests::MainRequestQueue::default(),
             manual_sessions_to_restore: Some(init.manual_sessions),
             interactive_actor: init.interactive_actor,
             interactive_response_id: None,
@@ -345,6 +348,31 @@ impl BrainPanelState {
         history: crate::tui::app_manual_session::MainHistoryState,
     ) {
         self.main_history = history;
+    }
+
+    pub(crate) fn enqueue_main_request(
+        &mut self,
+        generation: u64,
+        payload: &str,
+    ) -> Result<u64, &'static str> {
+        self.main_requests.enqueue(generation, payload)
+    }
+
+    pub(crate) fn pop_next_main_request(&mut self, generation: u64) -> Option<requests::MainRequest> {
+        self.main_requests.pop_next_for_generation(generation)
+    }
+
+    pub(crate) const fn record_main_request_disposition(
+        &mut self,
+        sequence_id: u64,
+        disposition: requests::Submission,
+    ) {
+        self.main_requests
+            .record_disposition(sequence_id, disposition);
+    }
+
+    pub(crate) fn discard_main_requests(&mut self) -> usize {
+        self.main_requests.discard_all()
     }
 
     #[must_use]
