@@ -171,6 +171,7 @@ impl App {
         if !self.brain.turn_active() {
             crate::logging::log("brain turn started");
         }
+        self.brain.mark_resume_submission_sent();
         self.brain.mark_turn_started();
     }
     /// Send a prefilled prompt to the brain panel. Convenience wrapper that

@@ -63,8 +63,9 @@ impl SessionStartup {
         }
     }
 
-    /// Compatibility wrapper used by M1 startup paths prior to Task 14's
+    /// Compatibility wrapper used by M1 startup tests prior to Task 14's
     /// explicit refusal-evidence cutover.
+    #[cfg(test)]
     pub(crate) fn observe(
         &mut self,
         observation: ChildExitObservation,
@@ -105,11 +106,11 @@ impl ResumeRefusals {
         observation: ChildExitObservation,
         now: Instant,
     ) -> Option<ExitedPanel> {
-        let proven_refusal = self.resumed.is_some()
+        let proven = self.resumed.is_some()
             && !self.submission_sent
             && matches!(observation, ChildExitObservation::Exited { success: false });
         self.startup
-            .observe_with_evidence(observation, self.resumed.as_deref(), proven_refusal, now)
+            .observe_with_evidence(observation, self.resumed.as_deref(), proven, now)
     }
 
     pub(crate) fn refuse(&mut self, session_id: String) {

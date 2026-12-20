@@ -148,11 +148,18 @@ def validate_m1_row(
         session_count = sum(
             1 for e in execs if isinstance(e, dict) and e.get("role") in ("session", "retry", "recovery")
         )
+        m1_parts = case_key.split(":")
+        m1_frontend = (
+            m1_parts[1]
+            if len(m1_parts) > 1 and m1_parts[1] in ("claude", "codex", "opencode", "pi")
+            else None
+        )
         errors.extend(
             f"{case_key}: {err}"
             for err in validate_exec_provenance(
                 execs,
                 expected_session_execs=session_count,
+                expected_frontend=m1_frontend,
                 forbidden_sentinels=forbidden_sentinels,
             )
         )
@@ -307,11 +314,11 @@ def validate_m2_row(
         ):
             errors.append(f"{case_key}: missing or failing frame_evidence")
         elif row_id == "P01" and len(parts) == 4:
-            if frame_ev.get("view") is not None and frame_ev.get("view") != parts[2]:
+            if frame_ev.get("view") != parts[2]:
                 errors.append(
                     f"{case_key}: frame_evidence.view {frame_ev.get('view')!r} != {parts[2]!r}"
                 )
-            if frame_ev.get("side") is not None and frame_ev.get("side") != parts[3]:
+            if frame_ev.get("side") != parts[3]:
                 errors.append(
                     f"{case_key}: frame_evidence.side {frame_ev.get('side')!r} != {parts[3]!r}"
                 )

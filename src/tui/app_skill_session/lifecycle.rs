@@ -238,6 +238,7 @@ impl App {
                         crate::tui::state::SettledSkillLaunch {
                             spec: spec_owned,
                             token,
+                            focus,
                             controller,
                             prepared,
                         },
@@ -268,6 +269,7 @@ impl App {
         let crate::tui::state::SettledSkillLaunch {
             spec,
             token,
+            focus,
             mut controller,
             prepared,
         } = settled;
@@ -278,6 +280,7 @@ impl App {
                     spec.title.clone(),
                     token.clone(),
                     controller,
+                    focus,
                 ) {
                     crate::logging::log(format!(
                         "skill session tab allocation failed: {error}"

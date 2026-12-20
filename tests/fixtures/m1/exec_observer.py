@@ -273,6 +273,11 @@ def validate_exec_provenance(
     errors: list[str] = []
     if not events and expected_session_execs > 0:
         errors.append("observed_execs is empty while session execs were expected")
+    probe_pids = {
+        e.get("pid")
+        for e in events
+        if isinstance(e, dict) and e.get("role") == "probe" and isinstance(e.get("pid"), int)
+    }
     session_events = [
         e for e in events if e.get("role") in ("session", "retry", "recovery")
     ]
@@ -300,6 +305,10 @@ def validate_exec_provenance(
                 errors.append(f"event[{idx}] {role} exec missing positive ppid (got {ppid!r})")
             if isinstance(pid, int) and isinstance(ppid, int) and pid == ppid:
                 errors.append(f"event[{idx}] {role} exec has invalid pid == ppid ({pid})")
+            if isinstance(pid, int) and pid in probe_pids:
+                errors.append(
+                    f"event[{idx}] {role} exec pid ({pid}) matches probe pid (runner PID spoofing)"
+                )
             if event.get("error") is not None:
                 errors.append(
                     f"event[{idx}] positive {role} exec reported error={event.get('error')!r}"

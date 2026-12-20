@@ -240,24 +240,23 @@ impl App {
             }
             pending.artifacts_removed = true;
         }
-        if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
-            super::diag::failed("launch-cleanup-release", error.as_ref());
+        if let Err(error) = self.services.terminalize_uncertain_receiver_launch(
+            pending.claimed.claim.job().id(),
+            pending.claimed.claim.job().token(),
+            pending.claimed.claim.claim().owner(),
+            self.receiver_now_unix_ms(),
+        ) {
+            super::diag::failed("launch-cleanup-terminalize", error.as_ref());
             pending.defer_once = true;
             self.receiver
                 .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
             return;
         }
-        // Only terminalize and drop staged attachments after shutdown, artifact
-        // removal, and session release are all confirmed. Terminalizing prevents
-        // pre-spawn retry of uncertain work and inserts at most one notice.
-        let now = self.receiver_now_unix_ms();
-        if let Err(error) = self.services.terminalize_uncertain_receiver_launch(
-            pending.claimed.claim.job().id(),
-            pending.claimed.claim.job().token(),
-            pending.claimed.claim.claim().owner(),
-            now,
-        ) {
-            super::diag::failed("launch-cleanup-terminalize", error.as_ref());
+        if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
+            super::diag::failed("launch-cleanup-release", error.as_ref());
+            pending.defer_once = true;
+            self.receiver
+                .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
         }
     }
 

@@ -12,7 +12,7 @@ from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
 from exec_observer import observe_session_exec, probe_case_executable
 from m2_matrix import sha256_file
 from manual import run_a01_manual_variant, run_a01_restart_palette
-from terminal import last_observed_child_pid
+from terminal import last_observed_child_pid, reset_last_observed_child_pid
 from receiver_e2e import run_brain_receiver_webhook_e2e
 from receiver_recovery import (
     run_a03_forced_terminal_failure,
@@ -553,6 +553,7 @@ def run_matrix(
     results_by_id: dict[str, dict[str, Any]] = {}
 
     def _run_one(cid: str) -> dict[str, Any]:
+        reset_last_observed_child_pid()
         target = cid.split(":")[1]
         row = _execute_case(resolved_brain, revision, versions, cid)
         return _attach_per_case_provenance(

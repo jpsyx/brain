@@ -11,8 +11,10 @@ from typing import Any, Callable
 
 if __package__:
     from .m2_cases import AXES, expected_m2_keys
+    from .terminal import reset_last_observed_child_pid
 else:
     from m2_cases import AXES, expected_m2_keys
+    from terminal import reset_last_observed_child_pid
 
 Handler = Callable[[str, pathlib.Path, pathlib.Path, str, str], dict[str, Any]]
 _HANDLERS: dict[str, Handler] = {}
@@ -74,6 +76,7 @@ def run_m2_matrix(
     fd = os.open(str(results_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         for case_key in keys:
+            reset_last_observed_child_pid()
             row_id = case_key.split(":", 1)[0]
             handler = _HANDLERS.get(row_id)
             started = time.monotonic()

@@ -209,6 +209,7 @@ fn preserve_successful_spawn(
     mut controller: AgentController,
 ) {
     super::diag::note("launch-effects", "preserve-spawn-shutdown");
+    // Preserve non-claimable correlation when post-spawn ownership/commit fails.
     let attribution = registration.commit();
     let shutdown_failed = controller.shutdown().is_err();
     if shutdown_failed || controller.has_pending_cleanup() {

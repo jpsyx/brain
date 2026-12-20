@@ -67,6 +67,7 @@ def _valid_m2_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
             "frames_observed": 4,
             "max_seq": 4,
             "geometry_checked": True,
+            **({"view": parts[2], "side": parts[3]} if row_id == "P01" and len(parts) == 4 else {}),
         },
         "trust_evidence": {
             "checked": True,

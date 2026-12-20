@@ -81,8 +81,9 @@ impl App {
 
     /// End every live agent child before the owning shell drops its transports.
     pub(crate) fn shutdown_agent_controllers(&mut self) -> Vec<crate::agent::AgentError> {
-        self.cancel_pending_launches();
-        self.brain.shutdown_controllers()
+        let mut errors = self.cancel_pending_launches();
+        errors.extend(self.brain.shutdown_controllers());
+        errors
     }
 
     /// Re-read the CSVs after a brain interaction; route any error to

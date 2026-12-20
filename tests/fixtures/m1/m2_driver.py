@@ -76,6 +76,7 @@ CTRL_M_KITTY = bytes.fromhex("1b 5b 31 30 39 3b 35 75")
 CTRL_N = bytes([14])
 CTRL_P = bytes([16])
 CTRL_Q = bytes([17])
+CTRL_T = bytes([20])
 CTRL_X = bytes([24])
 LEGACY_CR = bytes([13])
 assert CTRL_M_KITTY != LEGACY_CR
@@ -279,7 +280,7 @@ def _run_p01_views_and_geometry(
         split_ok = False
         resized_ok = False
         closed_full_ok = False
-        view_switched = view == "tasks"
+        view_switched = False
         resize_sent = False
         prompt_sent = False
         t0 = time.monotonic()
@@ -318,10 +319,12 @@ def _run_p01_views_and_geometry(
                         return None
                     if not view_switched:
                         view_switched = True
+                        if view == "tasks":
+                            return CTRL_T
                         if view == "search":
                             return CTRL_B
                         if view == "logs":
-                            return CTRL_L + CTRL_L
+                            return CTRL_B + CTRL_L
                     # Verify suppressed start: 0 sessions in DB and no Brain panel frame.
                     db_rows = _query_brain_sessions(state_db, frontend) if state_db.is_file() else []
                     if len(db_rows) == 0 and panel_side_now is None:

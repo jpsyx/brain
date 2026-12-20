@@ -102,6 +102,14 @@ impl App {
                     return;
                 }
                 self.cleanup_receiver_instance_files(pending.attribution.instance());
+                if let Err(error) = self.services.terminalize_uncertain_receiver_launch(
+                    pending.claimed.claim.job().id(),
+                    pending.claimed.claim.job().token(),
+                    pending.claimed.claim.claim().owner(),
+                    self.receiver_now_unix_ms(),
+                ) {
+                    super::diag::failed("shutdown-launch-cleanup-terminalize", error.as_ref());
+                }
                 if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
                     super::diag::failed("shutdown-launch-cleanup-release", error.as_ref());
                 }

@@ -94,7 +94,7 @@ impl App {
         if let Some(controller) = self.brain.main_controller_mut() {
             let shutdown_err = controller.shutdown().err();
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
-                if let Some(failed_controller) = self.brain.take_main() {
+                if let Some(failed_controller) = self.brain.take_main_controller_only() {
                     self.brain.set_deferred_main_retire(reason);
                     self.brain.retain_failed_controller(RetainedFailedController {
                         target: PendingLaunchTarget::Main,

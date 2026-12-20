@@ -113,6 +113,7 @@ impl App {
         title: String,
         token: String,
         controller: AgentController,
+        focus: bool,
     ) -> Result<SessionHandle> {
         let pending_target = PendingLaunchTarget::Skill(key);
         let deferred = self.brain.take_deferred_focus(&pending_target);
@@ -143,7 +144,7 @@ impl App {
         let unsuperseded = deferred.is_none_or(|saved| {
             saved.nav_revision == self.shell.navigation_revision() && self.overlay.is_none()
         });
-        if unsuperseded {
+        if focus && unsuperseded {
             self.shell.focus_explicit_launch(handle, &new_handles);
         } else {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);

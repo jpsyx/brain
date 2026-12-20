@@ -18,6 +18,11 @@ from typing import Callable, Sequence
 _THREAD_LOCAL = threading.local()
 
 
+def reset_last_observed_child_pid() -> None:
+    """Clear the thread-local child PID before starting a new case."""
+    _THREAD_LOCAL.last_child_pid = None
+
+
 def last_observed_child_pid() -> int | None:
     """Return the most recent real PTY child PID spawned on this thread."""
     val = getattr(_THREAD_LOCAL, "last_child_pid", None)
@@ -94,12 +99,25 @@ def run_pty(
     )
     start = time.monotonic()
     deadline = start + timeout_seconds
+    child_env = dict(env)
+    try:
+        if __package__:
+            from .runner import current_supported_dir
+        else:
+            from runner import current_supported_dir
+        sup_dir = current_supported_dir()
+        if sup_dir is not None:
+            cur_path = child_env.get("PATH", "")
+            if not cur_path.startswith(str(sup_dir) + os.pathsep):
+                child_env["PATH"] = str(sup_dir) + os.pathsep + cur_path
+    except ImportError:
+        pass
     pid, master_fd = pty.fork()
     if pid == 0:
         try:
             os.chdir(cwd)
             os.umask(0o077)
-            os.execve(str(exec_path), [str(exec_path), *exec_args], env)
+            os.execve(str(exec_path), [str(exec_path), *exec_args], child_env)
         except BaseException:
             os._exit(127)
 

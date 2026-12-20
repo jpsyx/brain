@@ -330,6 +330,14 @@ impl BrainPanelState {
         self.main.take()
     }
 
+    /// Take the Main controller without removing its `AdmissionPhase::Closing`
+    /// entry so failed-shutdown retention keeps `is_main_closing()` true.
+    pub(in crate::tui) fn take_main_controller_only(&mut self) -> Option<AgentController> {
+        self.session_actor = None;
+        self.brain_turn_active = false;
+        self.main.take()
+    }
+
     #[must_use]
     pub(crate) const fn turn_active(&self) -> bool {
         self.brain_turn_active

@@ -42,6 +42,7 @@ pub(crate) struct SettledManualLaunch {
 pub(crate) struct SettledSkillLaunch {
     pub(crate) spec: SkillSessionSpec,
     pub(crate) token: String,
+    pub(crate) focus: bool,
     pub(crate) controller: AgentController,
     pub(crate) prepared: PreparedLaunch,
 }

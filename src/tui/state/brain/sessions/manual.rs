@@ -142,9 +142,15 @@ impl SessionTabs {
         let SessionTabKind::Manual(manual) = &mut tab.metadata else {
             return None;
         };
-        manual.startup.observe(
+        let proven = observation.resumed_session_id.is_some()
+            && matches!(
+                observation.exit_observation,
+                crate::agent::ChildExitObservation::Exited { success: false }
+            );
+        manual.startup.observe_with_evidence(
             observation.exit_observation,
             observation.resumed_session_id.as_deref(),
+            proven,
             now,
         )
     }

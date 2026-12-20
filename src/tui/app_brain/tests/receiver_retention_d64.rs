@@ -170,9 +170,9 @@ fn d64_ordinary_receiver_spawn_error_with_failed_shutdown_retains_exact_ownershi
                 |row| row.get(0),
             )
             .expect("count deliveries");
-        assert!(
-            first_notices <= 1,
-            "{channel:?}: at most one unavailable-notice permitted, got {first_notices}"
+        assert_eq!(
+            first_notices, 1,
+            "{channel:?}: exactly one unavailable-notice must be recorded for replyable channel"
         );
         // Advance past claim expiry with a fresh recording transport:
         // first job is NEVER re-spawned, and the later FIFO job advances once!

@@ -99,17 +99,27 @@ impl App {
 
     /// Retry shutdown for any unstopped post-spawn failed-shutdown controllers
     /// (D48 M2-F4), running deferred DB cleanup exactly once when shutdown succeeds.
-    pub(in crate::tui) fn drain_retained_failed_controllers(&mut self) {
+    pub(in crate::tui) fn drain_retained_failed_controllers(
+        &mut self,
+    ) -> Vec<crate::agent::AgentError> {
+        let mut errors = Vec::new();
         if !self.brain.has_retained_cleanups() {
-            return;
+            return errors;
         }
         let retained = self.brain.take_retained_failed_controllers();
         for mut item in retained {
-            if let Err(error) = item.controller.shutdown() {
+            let shutdown_err = item.controller.shutdown().err();
+            if shutdown_err.is_some() || item.controller.has_pending_cleanup() {
+                let err = shutdown_err.unwrap_or_else(|| {
+                    crate::agent::AgentError::Transport(
+                        "retained controller still has pending cleanup".to_owned(),
+                    )
+                });
                 crate::logging::log(format!(
-                    "retained failed-launch controller shutdown still failing target={:?} error={error}",
+                    "retained failed-launch controller shutdown still failing target={:?} error={err}",
                     item.target
                 ));
+                errors.push(err);
                 self.brain.retain_failed_controller(item);
                 continue;
             }
@@ -174,12 +184,13 @@ impl App {
                 }
             }
         }
+        errors
     }
 
     /// Cancel all in-flight launch preparations during orderly shutdown.
-    pub(in crate::tui) fn cancel_pending_launches(&mut self) {
+    pub(in crate::tui) fn cancel_pending_launches(&mut self) -> Vec<crate::agent::AgentError> {
         self.brain.cancel_all_pending_launches();
-        self.drain_retained_failed_controllers();
+        self.drain_retained_failed_controllers()
     }
 
     #[cfg(test)]
