@@ -107,8 +107,13 @@ def _handle_p10_p12(
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
-        ok = bool(res.passed)
-        reason = "ok" if ok else res.reason
+        ok = bool(
+            res.matched_answer_delivered
+            and res.ready_marker_verified
+            and res.negative_control_zero_deliveries
+            and res.duplicate_webhook_blocked
+        )
+        reason = "ok" if ok else f"delivered={res.matched_answer_delivered} ready={res.ready_marker_verified}"
     return _record(
         case_key=case_key,
         revision=revision,
@@ -152,8 +157,13 @@ def _handle_p13_p14(
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
-        ok = bool(res.passed)
-        reason = "ok" if ok else res.reason
+        ok = bool(
+            res.matched_answer_delivered
+            and res.ready_marker_verified
+            and res.negative_control_zero_deliveries
+            and res.duplicate_webhook_blocked
+        )
+        reason = "ok" if ok else f"delivered={res.matched_answer_delivered} ready={res.ready_marker_verified}"
     return _record(
         case_key=case_key,
         revision=revision,
@@ -190,8 +200,13 @@ def _handle_p15_p16(
         execs = [
             probe_case_executable(tool_bin, role="session", env=dict(os.environ)).to_dict()
         ]
-        ok = bool(res.passed)
-        reason = "ok" if ok else res.reason
+        ok = bool(
+            res.matched_answer_delivered
+            and res.ready_marker_verified
+            and res.negative_control_zero_deliveries
+            and res.duplicate_webhook_blocked
+        )
+        reason = "ok" if ok else f"delivered={res.matched_answer_delivered} ready={res.ready_marker_verified}"
     return _record(
         case_key=case_key,
         revision=revision,
