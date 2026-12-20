@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn main_exit_relaunches_in_place_without_moving_a_selected_additional_tab() {
+fn main_normal_exit_closes_into_reservation_without_relaunching_or_moving_selection() {
     for kind in AgentKind::ALL {
         let temporary = tempfile::tempdir().unwrap();
         let cli = Cli::parse_from(["tasks"]);
@@ -16,22 +16,55 @@ fn main_exit_relaunches_in_place_without_moving_a_selected_additional_tab() {
         app.start_manual_session(name("Atlas"));
         let active = app.effective_brain_tab();
         app.focus_tasks();
+
+        // Simulate a hook-rotated native session on Main while alive.
+        let scope = interactive_scope(&app);
+        let rotated_native = format!("rotated-main-{}", kind.as_str());
+        let db = Db::open(app.context.workspace()).unwrap();
+        let pid = i32::try_from(std::process::id()).unwrap();
+        let main_row = app
+            .services
+            .manual_sessions(&scope)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.role == ManualSessionRole::Main)
+            .expect("main manual row");
+        db.replace_manual_session(
+            &main_row.id,
+            &AgentSession::new(&rotated_native).unwrap(),
+            pid,
+            &scope,
+        )
+        .unwrap();
+
         app.brain.replace_brain_transport(next.transport());
         clock.advance(std::time::Duration::from_secs(6));
         app.tick_manual_sessions();
         main.set_alive(false);
 
         app.tick_manual_sessions();
+        app.tick_manual_sessions();
 
         assert_eq!(main.shutdowns(), 1);
-        assert_eq!(next.launch_specs().len(), 1);
-        assert!(app.brain.main_controller().unwrap().is_alive().unwrap());
+        assert!(app.brain.main_controller().is_none());
+        assert_eq!(
+            app.services
+                .locked_session_for_instance(app.brain.instance(), &scope),
+            Some(rotated_native.clone()),
+            "normal Main exit must retain the exact latest rotated lock in reservation"
+        );
+        assert_eq!(
+            next.launch_specs().len(),
+            0,
+            "normal Main exit must never auto-relaunch across ticks"
+        );
+        assert_eq!(main.launch_specs().len(), 1);
         assert_eq!(app.effective_brain_tab(), active);
         assert_eq!(app.shell.focus(), Panel::Tasks);
         assert_eq!(atlas.shutdowns(), 0);
         assert_eq!(
             app.services
-                .manual_sessions(&interactive_scope(&app))
+                .manual_sessions(&scope)
                 .unwrap()
                 .len(),
             2

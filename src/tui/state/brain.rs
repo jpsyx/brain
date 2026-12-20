@@ -54,6 +54,7 @@ pub(crate) struct BrainPanelState {
     pending_skills: Vec<crate::skill_session::SkillSessionSpec>,
     pending_launches: pending::PendingLaunchTable,
     main_manual_session_id: ManualSessionId,
+    main_history: crate::tui::app_manual_session::MainHistoryState,
     manual_sessions_to_restore: Option<Vec<ManualSessionRecord>>,
     interactive_actor: ActorContext,
     interactive_response_id: Option<String>,
@@ -92,6 +93,7 @@ impl BrainPanelState {
             pending_skills: Vec::new(),
             pending_launches: pending::PendingLaunchTable::default(),
             main_manual_session_id,
+            main_history: crate::tui::app_manual_session::MainHistoryState::FirstAdoption,
             manual_sessions_to_restore: Some(init.manual_sessions),
             interactive_actor: init.interactive_actor,
             interactive_response_id: None,
@@ -332,6 +334,53 @@ impl BrainPanelState {
 
     pub(crate) const fn main_manual_session_id(&self) -> &ManualSessionId {
         &self.main_manual_session_id
+    }
+
+    pub(crate) const fn main_history(&self) -> &crate::tui::app_manual_session::MainHistoryState {
+        &self.main_history
+    }
+
+    pub(crate) fn set_main_history(
+        &mut self,
+        history: crate::tui::app_manual_session::MainHistoryState,
+    ) {
+        self.main_history = history;
+    }
+
+    #[must_use]
+    pub(crate) fn is_main_closing(&self) -> bool {
+        self.admissions
+            .find_by_tab(BrainTab::Main)
+            .is_some_and(|entry| entry.phase == admission::AdmissionPhase::Closing)
+    }
+
+    /// Manual session IDs currently owned by this TUI process (live/admitted
+    /// Main or Additional tabs plus a reserved closed Main).
+    #[must_use]
+    pub(crate) fn owned_manual_session_ids(&self) -> Vec<ManualSessionId> {
+        let mut ids = Vec::new();
+        let main_owned = self.main.is_some()
+            || self.admissions.find_by_tab(BrainTab::Main).is_some()
+            || matches!(
+                self.main_history,
+                crate::tui::app_manual_session::MainHistoryState::Reserved(_)
+            );
+        if main_owned {
+            ids.push(self.main_manual_session_id.clone());
+        }
+        for entry in self.admissions.entries() {
+            if let admission::AdmissionKind::Manual(id) = &entry.kind
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        for obs in self.session_tabs.manual_session_observations() {
+            if !ids.contains(&obs.manual_session_id) {
+                ids.push(obs.manual_session_id);
+            }
+        }
+        ids
     }
 
     pub(crate) fn take_manual_sessions_to_restore(&mut self) -> Option<Vec<ManualSessionRecord>> {

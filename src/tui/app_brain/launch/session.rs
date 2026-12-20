@@ -5,6 +5,12 @@ use crate::tui::model::BrainTab;
 impl App {
     /// Select Main and optionally queue a prompt, launching its controller when needed.
     pub(crate) fn open_or_focus_brain(&mut self, prompt: Option<&str>) -> bool {
+        if self.brain.is_main_closing() {
+            self.status.set_flash(crate::tui::modal_state::FlashKind::Info(
+                crate::tui::app_manual_session::history::MAIN_STILL_CLOSING.to_owned(),
+            ));
+            return false;
+        }
         if self
             .brain
             .main_controller()
@@ -22,7 +28,11 @@ impl App {
             }
             return true;
         }
-        if self.brain.main_controller().is_some() && !self.stop_main_controller() {
+        if self.brain.main_controller().is_some()
+            && !self.retire_main_session(
+                crate::tui::app_manual_session::MainRetireReason::StartupFailed,
+            )
+        {
             return false;
         }
         self.brain.begin_interactive_session_launch();

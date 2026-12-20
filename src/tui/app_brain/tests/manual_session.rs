@@ -11,6 +11,7 @@ mod launch_races;
 mod palette;
 mod recurring;
 mod rename;
+mod reopen;
 mod restoration;
 
 fn test_clock(app: &mut App) -> ReceiverClock {

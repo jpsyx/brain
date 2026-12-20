@@ -101,10 +101,9 @@ fn a_resume_the_frontend_refuses_reopens_as_a_fresh_session() {
         "and it is a fresh session, not another resume: {}",
         retried.launch_specs()[0].command
     );
-    assert!(
-        app.status
-            .alert()
-            .is_some_and(|message| message.contains("started a new brain chat")),
+    assert_eq!(
+        app.status.alert(),
+        Some("Main’s saved conversation could not be reopened. Starting a new conversation."),
         "the user is told their conversation didn't carry over"
     );
 }
@@ -238,14 +237,14 @@ fn agent_exit_relaunches_main_and_preserves_the_live_skill_tab() {
 
     assert!(app.close_exited_brain_panel());
 
-    assert!(app.brain.main_controller().unwrap().is_alive().unwrap());
+    assert!(app.brain.main_controller().is_none());
     assert!(
         app.brain
             .has_skill_session(crate::skill_session::SkillSessionKey::DailyTriage)
     );
     assert_eq!(app.shell.focus(), Panel::Brain);
     assert_eq!(app.effective_brain_tab(), active);
-    assert_eq!(relaunched.launch_specs().len(), 1);
+    assert_eq!(relaunched.launch_specs().len(), 0);
     assert_eq!(main_recording.shutdowns(), 1);
     assert_eq!(triage_recording.shutdowns(), 0);
 }

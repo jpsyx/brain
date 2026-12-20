@@ -1,0 +1,154 @@
+//! Target-specific Main retirement: closes Main into a process-owned
+//! reservation (retaining its exact native lock until TUI quit) or into
+//! `ClosedUnbound` if closed before an accepted binding existed.
+
+use crate::manual_session::ManualSessionRole;
+use crate::state::MainReservation;
+use crate::tui::App;
+use crate::tui::model::BrainTab;
+use crate::tui::state::{PendingLaunchTarget, RetainedFailedController};
+
+use super::history::MainHistoryState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tui) enum MainRetireReason {
+    #[allow(dead_code)] // Wired into Ctrl+X and Close picker in Task 19.
+    ExplicitClose,
+    NormalExit,
+    StartupFailed,
+    RetryFresh,
+}
+
+impl App {
+    /// Explicitly close Main (from `Ctrl+X` or palette Close) into a
+    /// process-owned reservation until TUI quit.
+    #[allow(dead_code)] // Wired into Ctrl+X and Close picker in Task 19.
+    pub(crate) fn close_main_session(&mut self) -> bool {
+        self.retire_main_session(MainRetireReason::ExplicitClose)
+    }
+
+    /// Retire Main according to `reason`. Returns `true` when Main's live
+    /// controller/pending launch has settled cleanly; returns `false` if
+    /// shutdown failed and Main remains in a retryable closing state.
+    pub(in crate::tui) fn retire_main_session(&mut self, reason: MainRetireReason) -> bool {
+        let old_handles = self.brain.projected_handles();
+        let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
+
+        // Always cancel any in-flight pending preparation for Main first so a
+        // late worker outcome is fenced out.
+        self.brain.cancel_pending_target(&PendingLaunchTarget::Main);
+
+        let scope = self.manual_session_scope();
+        let pid = i32::try_from(std::process::id()).unwrap_or(0);
+
+        if self.brain.main_controller().is_none() {
+            // Pending / starting Main closed before a live controller attached.
+            if let Some(handle) = main_handle {
+                self.brain.admissions_mut().remove(handle);
+            }
+            self.brain.clear_session();
+            self.brain.disarm_resume_arrival();
+            if matches!(
+                reason,
+                MainRetireReason::ExplicitClose | MainRetireReason::NormalExit
+            ) {
+                let has_saved_main = self
+                    .services
+                    .manual_sessions(&scope)
+                    .ok()
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row.id == *self.brain.main_manual_session_id())
+                    });
+                if !has_saved_main
+                    && matches!(self.brain.main_history(), MainHistoryState::FirstAdoption)
+                {
+                    self.brain
+                        .set_main_history(MainHistoryState::ClosedUnbound);
+                }
+            }
+            self.reconcile_brain_after_change(&old_handles);
+            return true;
+        }
+
+        // Mark Main as Closing immediately so sends and new focus are blocked
+        // while shutdown runs.
+        if let Some(handle) = main_handle {
+            let _ = self.brain.admissions_mut().mark_closing(handle);
+        }
+
+        if let Some(controller) = self.brain.main_controller_mut()
+            && let Err(error) = controller.shutdown()
+        {
+            if let Some(failed_controller) = self.brain.take_main() {
+                self.brain.retain_failed_controller(RetainedFailedController {
+                    target: PendingLaunchTarget::Main,
+                    controller: failed_controller,
+                    manual_cleanup: None,
+                });
+            }
+            self.report_manual_launch_error(&error.into());
+            return false;
+        }
+
+        // Reconcile the winning native session binding (including any hook
+        // rotation that occurred while Main was alive).
+        let locked_native = self
+            .services
+            .locked_session_for_instance(self.brain.instance(), &scope);
+        if let Some(ref session_id) = locked_native {
+            self.brain
+                .record_interactive_agent_session(session_id.clone());
+        }
+        let saved_main = self
+            .services
+            .manual_sessions(&scope)
+            .ok()
+            .and_then(|rows| {
+                rows.into_iter().find(|row| {
+                    row.role == ManualSessionRole::Main
+                        && row.id == *self.brain.main_manual_session_id()
+                })
+            });
+
+        let retired_generation = main_handle.map_or(0, |h| h.generation);
+
+        match reason {
+            MainRetireReason::ExplicitClose | MainRetireReason::NormalExit => {
+                if let (Some(mut record), Some(native_id)) = (saved_main, locked_native) {
+                    if let Ok(session) = crate::agent::AgentSession::new(&native_id) {
+                        record.agent_session = session;
+                    }
+                    // Retain `locked_pid` and mapping in DB until TUI quit!
+                    self.brain.set_main_history(MainHistoryState::Reserved(
+                        MainReservation::new(record, scope, pid, retired_generation),
+                    ));
+                } else if matches!(self.brain.main_history(), MainHistoryState::FirstAdoption) {
+                    self.brain
+                        .set_main_history(MainHistoryState::ClosedUnbound);
+                }
+            }
+            MainRetireReason::StartupFailed | MainRetireReason::RetryFresh => {
+                if let Err(error) = self
+                    .services
+                    .release_manual_session(self.brain.main_manual_session_id(), &scope)
+                {
+                    crate::logging::log(format!("main session release failed: {error:#}"));
+                }
+                if matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
+                    self.brain.set_main_history(MainHistoryState::FirstAdoption);
+                }
+            }
+        }
+
+        self.brain.take_main();
+        if let Some(handle) = main_handle {
+            self.brain.admissions_mut().remove(handle);
+        }
+        self.brain.clear_session();
+        self.brain.disarm_resume_arrival();
+        self.reconcile_brain_after_change(&old_handles);
+        self.reload_after_brain();
+        true
+    }
+}

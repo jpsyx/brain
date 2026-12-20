@@ -190,7 +190,6 @@ impl AppServices {
             .close_manual_session_checked(id, expected_session, expected_pid, scope)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn release_manual_session_checked(
         &self,
         id: &ManualSessionId,

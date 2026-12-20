@@ -6,36 +6,16 @@ use crate::tui::modal_state::FlashKind;
 use crate::tui::app_brain::launch::arrival::ExitedPanel;
 
 impl App {
+    #[cfg(test)]
     pub(in crate::tui) fn stop_main_controller(&mut self) -> bool {
-        self.brain
-            .cancel_pending_target(&crate::tui::state::PendingLaunchTarget::Main);
-        if let Some(controller) = self.brain.main_controller_mut()
-            && let Err(error) = controller.shutdown()
-        {
-            self.report_manual_launch_error(&error.into());
-            return false;
-        }
-        let scope = self.manual_session_scope();
-        if let Some(session_id) = self
-            .services
-            .locked_session_for_instance(self.brain.instance(), &scope)
-        {
-            self.brain.record_interactive_agent_session(session_id);
-        }
-        if let Err(error) = self
-            .services
-            .release_manual_session(self.brain.main_manual_session_id(), &scope)
-        {
-            crate::logging::log(format!("main session release failed: {error:#}"));
-        }
-        self.brain.take_main();
-        self.brain.clear_session();
-        self.brain.disarm_resume_arrival();
-        self.reload_after_brain();
-        true
+        self.retire_main_session(
+            crate::tui::app_manual_session::MainRetireReason::StartupFailed,
+        )
     }
 
-    /// Relaunch an exited Main controller without changing tab selection or focus.
+    /// Retire an exited Main controller according to its exit classification.
+    /// A normal established exit closes Main into its process-owned reservation
+    /// without auto-relaunching.
     pub(crate) fn close_exited_brain_panel(&mut self) -> bool {
         let Some(observation) = self
             .brain
@@ -50,9 +30,6 @@ impl App {
         else {
             return false;
         };
-        if !self.stop_main_controller() {
-            return true;
-        }
         crate::logging::log(format!(
             "main brain panel exited outcome={}",
             match &outcome {
@@ -61,30 +38,45 @@ impl App {
                 ExitedPanel::RetryFresh { .. } => "retry_fresh",
             }
         ));
-        if outcome == ExitedPanel::StartupFailed {
-            self.status.set_alert(Some(format!(
-                "{} unavailable: exited during startup",
-                self.context.agent_kind().label()
-            )));
-            return true;
+        match outcome {
+            ExitedPanel::Close => {
+                let _ = self.retire_main_session(
+                    crate::tui::app_manual_session::MainRetireReason::NormalExit,
+                );
+                true
+            }
+            ExitedPanel::StartupFailed => {
+                if self.retire_main_session(
+                    crate::tui::app_manual_session::MainRetireReason::StartupFailed,
+                ) {
+                    self.status.set_alert(Some(format!(
+                        "{} unavailable: exited during startup",
+                        self.context.agent_kind().label()
+                    )));
+                }
+                true
+            }
+            ExitedPanel::RetryFresh { refused } => {
+                if !self.retire_main_session(
+                    crate::tui::app_manual_session::MainRetireReason::RetryFresh,
+                ) {
+                    return true;
+                }
+                self.brain.refuse_resume_id(refused);
+                if let Err(error) = self.launch_manual_session(
+                    crate::tui::app_manual_session::ManualLaunchTarget::Main,
+                    None,
+                ) {
+                    self.report_manual_launch_error(&error);
+                } else {
+                    self.status.set_alert(Some(
+                        crate::tui::app_manual_session::history::MAIN_REOPEN_MISSING_HISTORY
+                            .to_owned(),
+                    ));
+                }
+                true
+            }
         }
-        let refused = if let ExitedPanel::RetryFresh { refused } = outcome {
-            self.brain.refuse_resume_id(refused);
-            true
-        } else {
-            false
-        };
-        if let Err(error) = self.launch_manual_session(
-            crate::tui::app_manual_session::ManualLaunchTarget::Main,
-            None,
-        ) {
-            self.report_manual_launch_error(&error);
-        } else if refused {
-            self.status.set_alert(Some(
-                "⚠ couldn't resume your last conversation; started a new brain chat".to_owned(),
-            ));
-        }
-        true
     }
 
     /// End every live agent child before the owning shell drops its transports.

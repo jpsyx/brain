@@ -77,6 +77,7 @@ impl TuiRuntime {
         let shutdown_started = std::time::Instant::now();
         crate::logging::log("tui shutdown start");
         let mut terminal_result = Ok(());
+        let mut settlement_errors: Vec<String> = Vec::new();
         for stage in stages {
             let stage_started = std::time::Instant::now();
             match stage {
@@ -95,6 +96,7 @@ impl TuiRuntime {
                 ShutdownStage::ShutdownAgentControllers => {
                     for error in self.app.shutdown_agent_controllers() {
                         crate::logging::log(format!("agent controller shutdown failed: {error}"));
+                        settlement_errors.push(format!("agent controller shutdown: {error}"));
                     }
                 }
                 ShutdownStage::StopPeriodicPuller => self.legacy.stop_puller(),
@@ -103,6 +105,7 @@ impl TuiRuntime {
                 ShutdownStage::ReleaseSessionLocks => {
                     if let Err(error) = self.app.release_manual_session_locks() {
                         crate::logging::log(format!("session lock release failed: {error:#}"));
+                        settlement_errors.push(format!("session lock release: {error:#}"));
                     }
                 }
                 ShutdownStage::RestoreTerminal => terminal_result = self.terminal.restore(),
@@ -128,7 +131,13 @@ impl TuiRuntime {
             "tui shutdown complete elapsed_ms={}",
             shutdown_started.elapsed().as_millis()
         ));
-        terminal_result
+        terminal_result?;
+        anyhow::ensure!(
+            settlement_errors.is_empty(),
+            "tui shutdown incomplete: {}",
+            settlement_errors.join("; ")
+        );
+        Ok(())
     }
 }
 

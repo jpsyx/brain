@@ -152,34 +152,50 @@ impl App {
             ManualLaunchTarget::Main => self.brain.main_manual_session_id().clone(),
             ManualLaunchTarget::Additional { record, .. } => record.id.clone(),
         };
-        let saved = records.iter().find(|record| record.id == id).cloned();
+        let saved_from_db = records.iter().find(|record| record.id == id).cloned();
+        let main_plan = matches!(target, ManualLaunchTarget::Main).then(|| {
+            super::history::plan_main_open(self.brain.main_history(), saved_from_db.as_ref())
+        });
+        let saved = match &main_plan {
+            Some(super::history::MainOpenPlan::ReuseReserved(reservation)) => {
+                Some(reservation.record.clone())
+            }
+            Some(super::history::MainOpenPlan::ResumeSaved(record)) => Some(record.clone()),
+            Some(
+                super::history::MainOpenPlan::FirstAdoptionScan
+                | super::history::MainOpenPlan::FreshAfterClosedUnbound,
+            ) => None,
+            None => saved_from_db,
+        };
         let saved_refused = saved
             .as_ref()
             .is_some_and(|record| self.brain.resume_was_refused(record.agent_session.as_str()));
         let mut initial_skipped_missing = false;
-        let recency_candidates: Vec<AgentSession> =
-            if saved.is_none() && matches!(target, ManualLaunchTarget::Main) {
-                let mut out = Vec::new();
-                for candidate in SessionStore::sessions_by_recency(&self.services, &scope) {
-                    if records
-                        .iter()
-                        .any(|record| record.agent_session.as_str() == candidate)
-                    {
-                        continue;
-                    }
-                    let Ok(session) = AgentSession::new(&candidate) else {
-                        continue;
-                    };
-                    if self.brain.resume_was_refused(&candidate) {
-                        initial_skipped_missing = true;
-                        continue;
-                    }
-                    out.push(session);
+        let recency_candidates: Vec<AgentSession> = if matches!(
+            main_plan,
+            Some(super::history::MainOpenPlan::FirstAdoptionScan)
+        ) {
+            let mut out = Vec::new();
+            for candidate in SessionStore::sessions_by_recency(&self.services, &scope) {
+                if records
+                    .iter()
+                    .any(|record| record.agent_session.as_str() == candidate)
+                {
+                    continue;
                 }
-                out
-            } else {
-                Vec::new()
-            };
+                let Ok(session) = AgentSession::new(&candidate) else {
+                    continue;
+                };
+                if self.brain.resume_was_refused(&candidate) {
+                    initial_skipped_missing = true;
+                    continue;
+                }
+                out.push(session);
+            }
+            out
+        } else {
+            Vec::new()
+        };
 
         let pending_target = match &target {
             ManualLaunchTarget::Main => crate::tui::state::PendingLaunchTarget::Main,
@@ -313,12 +329,6 @@ impl App {
             skipped_missing,
             select_on_ready,
         } = settled;
-        if matches!(target, ManualLaunchTarget::Main) {
-            self.status
-                .set_alert((skipped_missing && resumed_session_id.is_none()).then(|| {
-                    "⚠ couldn't find a session to resume; starting a new brain chat".to_owned()
-                }));
-        }
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).context("process id is out of range")?;
         let record = match &target {
@@ -336,26 +346,60 @@ impl App {
             .manual_sessions(&scope)?
             .iter()
             .any(|saved| saved.id == record.id);
-        if resumed_session_id.is_some() {
-            anyhow::ensure!(
-                SessionStore::claim(
-                    &self.services,
-                    &record.agent_session,
-                    record.id.as_str(),
-                    pid,
-                    &scope
-                )?,
-                "manual session is already in use"
-            );
-            if !saved && let Err(error) = self.services.attach_manual_session(&record, &scope) {
-                if let Err(release_error) =
-                    SessionStore::release(&self.services, record.id.as_str())
-                {
-                    crate::logging::log(format!(
-                        "manual session attach rollback release failed error={release_error:#}"
-                    ));
+        let reserved_main = if matches!(target, ManualLaunchTarget::Main) {
+            match self.brain.main_history() {
+                super::history::MainHistoryState::Reserved(reservation) => Some(reservation.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if matches!(target, ManualLaunchTarget::Main) {
+            let alert = if resumed_session_id.is_none() {
+                if reserved_main.is_some() || saved {
+                    Some(super::history::MAIN_REOPEN_MISSING_HISTORY.to_owned())
+                } else if matches!(
+                    self.brain.main_history(),
+                    super::history::MainHistoryState::ClosedUnbound
+                ) {
+                    Some(super::history::MAIN_CLOSED_UNBOUND_FRESH.to_owned())
+                } else if skipped_missing {
+                    Some("⚠ couldn't find a session to resume; starting a new brain chat".to_owned())
+                } else {
+                    None
                 }
-                return Err(error);
+            } else {
+                None
+            };
+            self.status.set_alert(alert);
+        }
+        if resumed_session_id.is_some() {
+            if let Some(reservation) = &reserved_main {
+                anyhow::ensure!(
+                    self.services.reuse_reserved_main(reservation)?,
+                    "reserved Main session is no longer owned by this process"
+                );
+            } else {
+                anyhow::ensure!(
+                    SessionStore::claim(
+                        &self.services,
+                        &record.agent_session,
+                        record.id.as_str(),
+                        pid,
+                        &scope
+                    )?,
+                    "manual session is already in use"
+                );
+                if !saved && let Err(error) = self.services.attach_manual_session(&record, &scope) {
+                    if let Err(release_error) =
+                        SessionStore::release(&self.services, record.id.as_str())
+                    {
+                        crate::logging::log(format!(
+                            "manual session attach rollback release failed error={release_error:#}"
+                        ));
+                    }
+                    return Err(error);
+                }
             }
         } else if saved {
             self.services
@@ -425,6 +469,8 @@ impl App {
                     "manual session launch ok target=main resumed={}",
                     resumed_session_id.is_some()
                 ));
+                self.brain
+                    .set_main_history(super::history::MainHistoryState::FirstAdoption);
                 let prompt_started_turn = request
                     .initial_prompt()
                     .is_some_and(|prompt| !prompt.trim().is_empty());

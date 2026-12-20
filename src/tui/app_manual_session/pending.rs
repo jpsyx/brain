@@ -111,6 +111,22 @@ impl App {
                 self.brain.retain_failed_controller(item);
                 continue;
             }
+            if item.manual_cleanup.is_none()
+                && matches!(item.target, PendingLaunchTarget::Main)
+            {
+                let old_handles = self.brain.projected_handles();
+                if let Some(handle) = self
+                    .brain
+                    .admissions()
+                    .handle_for_tab(crate::tui::model::BrainTab::Main)
+                {
+                    self.brain.admissions_mut().remove(handle);
+                }
+                self.brain.clear_session();
+                self.brain.disarm_resume_arrival();
+                self.reconcile_brain_after_change(&old_handles);
+                continue;
+            }
             if let Some(ref cleanup) = item.manual_cleanup {
                 let result = match cleanup.kind {
                     crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced => self
