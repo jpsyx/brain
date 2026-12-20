@@ -25,6 +25,7 @@ pub(crate) enum DurableReceiverRun {
     Exited(ActiveReceiverRun),
     AnswerCleanupPending(ActiveReceiverRun),
     CleanupPending(CleanupPendingReceiverRun),
+    LaunchCleanupPending(LaunchCleanupPendingReceiverRun),
 }
 
 pub(crate) struct ProbedReceiverController {
@@ -141,6 +142,16 @@ pub(crate) struct SpawnedRecoveryRun {
 pub(crate) struct CleanupPendingReceiverRun {
     pub(crate) active: ActiveReceiverRun,
     pub(crate) effect: ReceiverReconciliationEffect,
+    pub(crate) shutdown_complete: bool,
+    pub(crate) artifacts_removed: bool,
+    pub(crate) defer_once: bool,
+}
+
+pub(crate) struct LaunchCleanupPendingReceiverRun {
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) controller: AgentController,
+    pub(crate) _attachments: super::attachments::PreparedReceiverAttachments,
     pub(crate) shutdown_complete: bool,
     pub(crate) artifacts_removed: bool,
     pub(crate) defer_once: bool,

@@ -12,19 +12,20 @@ pub(crate) fn cleanup_receiver_launch<Store: ReceiverSessionStore>(
     controller: &mut AgentController,
 ) -> Result<()> {
     let controller_error = controller.shutdown().err();
+    if controller_error.is_some() || controller.has_pending_cleanup() {
+        // Never release session/registration authority while shutdown or bundle
+        // revocation is still unconfirmed; commit prevents Drop from releasing.
+        let _ = registration.map(ReceiverSessionRegistration::commit);
+        return Err(controller_error.map_or_else(
+            || anyhow::anyhow!("receiver controller still has pending cleanup after shutdown"),
+            anyhow::Error::new,
+        ));
+    }
     let session_error = registration
         .map(ReceiverSessionRegistration::cleanup)
         .and_then(Result::err);
 
-    match (controller_error, session_error) {
-        (Some(controller_error), Some(session_error)) => Err(anyhow::Error::new(controller_error)
-            .context(format!(
-                "receiver session cleanup also failed: {session_error:#}"
-            ))),
-        (Some(controller_error), None) => Err(anyhow::Error::new(controller_error)),
-        (None, Some(session_error)) => Err(session_error),
-        (None, None) => Ok(()),
-    }
+    session_error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

@@ -21,9 +21,9 @@ impl App {
                 return;
             }
             let shutdown = match &mut run.stage {
-                SpawnedRecoveryStage::CleanupDetached(controller) => {
-                    controller.shutdown().map(|()| true)
-                }
+                SpawnedRecoveryStage::CleanupDetached(controller) => controller
+                    .shutdown()
+                    .map(|()| !controller.has_pending_cleanup()),
                 SpawnedRecoveryStage::CleanupTabbed(tab_id) => self.brain.shutdown_receiver_run(
                     *tab_id,
                     run.claimed.claim.job().id(),
@@ -91,6 +91,28 @@ impl App {
                     run.cleanup_authority = ReceiverCleanupAuthority::Exact(effect);
                 }
                 Ok(ReceiverRecoveryCleanupOutcome::Changed) => {
+                    if !run.durable_launch_committed
+                        && matches!(
+                            self.authorize_receiver_owner_now(&run.claimed.claim),
+                            Ok(Some(_))
+                        )
+                    {
+                        if let Err(error) = self.services.release_receiver_session(&run.attribution)
+                        {
+                            super::super::super::diag::failed(
+                                "spawned-cleanup-release",
+                                error.as_ref(),
+                            );
+                            self.defer_spawned_recovery(run);
+                            return;
+                        }
+                        super::fail_receiver_recovery_attempt(
+                            &self.services,
+                            &run.claimed.claim,
+                            crate::state::ReceiverRecoveryFailure::Shutdown,
+                        );
+                        return;
+                    }
                     super::super::super::diag::note("spawned-cleanup", "establish-changed");
                     self.defer_spawned_recovery(run);
                     return;

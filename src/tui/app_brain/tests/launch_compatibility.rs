@@ -490,17 +490,29 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
     for (label, channel, kind, env_key, body) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let probe_log = tmp.path().join(format!("{label}-probes.log"));
-        let script = tmp.path().join(format!("{label}.sh"));
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho \"$1\" >> '{}'\n{body}\nexit 0\n",
-                probe_log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bad_bin = crate::agent::compiled_fixture::wrap_script(tmp.path(), label, &script, &[]);
+        let bad_bin = if kind == AgentKind::Codex {
+            let version_file = tmp.path().join(format!("{label}-version.txt"));
+            std::fs::write(&version_file, "codex-cli 0.179.0\n").unwrap();
+            let cfg = format!(
+                "VERSION_FILE={}\nTOUCH_FLAG=--version|{}\nTOUCH_FLAG=app-server|{}\n",
+                version_file.display(),
+                probe_log.display(),
+                probe_log.display(),
+            );
+            crate::agent::compiled_fixture::install_fixture(tmp.path(), label, &cfg)
+        } else {
+            let script = tmp.path().join(format!("{label}.sh"));
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho \"$1\" >> '{}'\n{body}\nexit 0\n",
+                    probe_log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::agent::compiled_fixture::wrap_script(tmp.path(), label, &script, &[])
+        };
         let bad_cmd = bad_bin.display().to_string();
 
         let cli = Cli::parse_from(["tasks"]);

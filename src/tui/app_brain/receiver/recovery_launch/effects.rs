@@ -4,7 +4,7 @@ use crate::agent::{AgentController, PreparedLaunch};
 use crate::state::{ReceiverRecoveryFailure, ReceiverRunClaim};
 use crate::tui::receiver::{
     ClaimedReceiverRun, ReceiverCleanupAuthority, ReceiverSessionRegistration, SpawnedRecoveryRun,
-    SpawnedRecoveryStage, cleanup_receiver_launch,
+    SpawnedRecoveryStage,
 };
 
 mod activation;
@@ -23,8 +23,24 @@ pub(super) fn spawn_prepared_claimed_receiver_recovery(
     after_spawn();
     if launch.is_err() {
         crate::logging::log("receiver recovery failed boundary=process-spawn");
+        let shutdown_failed = controller.shutdown().is_err();
+        if shutdown_failed || controller.has_pending_cleanup() {
+            // Retain exact recovery ownership, session registration, and controller
+            // inside SpawnedRecoveryRun until shutdown and cleanup are confirmed.
+            return Some(SpawnedRecoveryRun {
+                claimed,
+                attribution: registration.commit(),
+                pid,
+                stage: SpawnedRecoveryStage::CleanupDetached(controller),
+                durable_launch_committed: false,
+                cleanup_authority: ReceiverCleanupAuthority::Unresolved,
+                shutdown_complete: false,
+                artifacts_removed: false,
+                defer_once: true,
+            });
+        }
         let failure = super::shutdown_failure_or(
-            &cleanup_receiver_launch(Some(registration), &mut controller),
+            &registration.cleanup(),
             ReceiverRecoveryFailure::Spawn,
         );
         fail_receiver_recovery_attempt(services, &claimed.claim, failure);

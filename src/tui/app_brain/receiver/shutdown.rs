@@ -90,6 +90,22 @@ impl App {
             DurableReceiverRun::CleanupPending(pending) => {
                 self.shutdown_cleanup_pending_receiver_run(&pending);
             }
+            DurableReceiverRun::LaunchCleanupPending(mut pending) => {
+                self.services.shutdown_receiver_attachments();
+                let shutdown_ok = pending.shutdown_complete
+                    || (pending.controller.shutdown().is_ok()
+                        && !pending.controller.has_pending_cleanup());
+                if !shutdown_ok {
+                    crate::logging::log(
+                        "receiver shutdown preserved launch cleanup registration for restart",
+                    );
+                    return;
+                }
+                self.cleanup_receiver_instance_files(pending.attribution.instance());
+                if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
+                    super::diag::failed("shutdown-launch-cleanup-release", error.as_ref());
+                }
+            }
         }
     }
 

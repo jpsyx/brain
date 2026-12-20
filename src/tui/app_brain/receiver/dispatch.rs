@@ -77,6 +77,15 @@ impl App {
                     self.continue_receiver_cleanup(pending);
                 }
             }
+            DurableReceiverRun::LaunchCleanupPending(mut pending) => {
+                if pending.defer_once {
+                    pending.defer_once = false;
+                    self.receiver
+                        .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                } else {
+                    self.continue_launch_cleanup_pending(pending);
+                }
+            }
             DurableReceiverRun::Idle if receiver_enabled => {
                 if !self.claim_receiver_recovery_run() {
                     self.claim_receiver_run();
@@ -199,6 +208,45 @@ impl App {
                     .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
             }
         }
+    }
+
+    fn continue_launch_cleanup_pending(
+        &mut self,
+        mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
+    ) {
+        if !pending.shutdown_complete {
+            let shutdown_ok = pending.controller.shutdown().is_ok()
+                && !pending.controller.has_pending_cleanup();
+            if !shutdown_ok {
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+            pending.shutdown_complete = true;
+        }
+        if !pending.artifacts_removed {
+            if self
+                .cleanup_receiver_instance_files_checked(pending.attribution.instance())
+                .is_err()
+            {
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+            pending.artifacts_removed = true;
+        }
+        if let Err(error) = self.services.release_receiver_session(&pending.attribution) {
+            super::diag::failed("launch-cleanup-release", error.as_ref());
+            pending.defer_once = true;
+            self.receiver
+                .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+            return;
+        }
+        // Only drop staged attachments and release durable ownership after
+        // shutdown, artifact removal, and session release are all confirmed.
+        let _ = pending.claimed;
     }
 
     pub(super) fn receiver_now_unix_ms(&self) -> u64 {

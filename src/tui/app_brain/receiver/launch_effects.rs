@@ -4,8 +4,8 @@ use crate::agent::{AgentController, PreparedLaunch};
 use crate::state::ReceiverLaunchFailure;
 use crate::tui::receiver::attachments::PreparedReceiverAttachments;
 use crate::tui::receiver::{
-    ClaimedReceiverRun, DurableReceiverRun, ReceiverRuntime, ReceiverSessionRegistration,
-    cleanup_receiver_launch,
+    ClaimedReceiverRun, DurableReceiverRun, LaunchCleanupPendingReceiverRun, ReceiverRuntime,
+    ReceiverSessionRegistration,
 };
 use crate::tui::state::{AppServices, BrainPanelState};
 
@@ -42,22 +42,34 @@ impl<'app> ReceiverLaunchEffects<'app> {
             receiver,
             services,
         } = self;
-        let job_id = claimed.claim.job().id();
         let launch = controller.spawn_prepared(prepared);
         #[cfg(test)]
         receiver.run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Spawn);
         if let Err(error) = launch {
             crate::logging::log(format!("receiver process spawn failed: {error}"));
             let _ = brain.admissions_mut().remove(handle);
-            let shutdown_failed = cleanup_receiver_launch(Some(registration), &mut controller).is_err();
+            let shutdown_failed = controller.shutdown().is_err();
             if shutdown_failed || controller.has_pending_cleanup() {
-                brain.retain_failed_controller(crate::tui::state::RetainedFailedController {
-                    target: crate::tui::state::PendingLaunchTarget::Additional(format!(
-                        "receiver:{job_id}"
-                    )),
-                    controller,
-                    manual_cleanup: None,
-                });
+                // Preserve exact receiver registration, attachment staging, and
+                // controller ownership inside the durable receiver state machine
+                // until shutdown and revocation are confirmed. Never pre-spawn
+                // retry uncertain work or dump into a brain Additional slot.
+                let attribution = registration.commit();
+                receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+                    LaunchCleanupPendingReceiverRun {
+                        claimed,
+                        attribution,
+                        controller,
+                        _attachments: staged_attachments,
+                        shutdown_complete: false,
+                        artifacts_removed: false,
+                        defer_once: true,
+                    },
+                ));
+                return;
+            }
+            if let Err(session_err) = registration.cleanup() {
+                super::diag::failed("launch-effects-session-cleanup", session_err.as_ref());
             }
             if let Err(error) = super::ownership::retry_receiver_owner_now(
                 services,
@@ -73,7 +85,13 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(None) => {
                 super::diag::note("launch-effects", "post-spawn-owner-lost");
                 let _ = brain.admissions_mut().remove(handle);
-                preserve_successful_spawn(brain, job_id, registration, controller);
+                preserve_successful_spawn(
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
             Err(error) => {
@@ -81,7 +99,13 @@ impl<'app> ReceiverLaunchEffects<'app> {
                     "receiver post-spawn claim validation failed: {error:#}"
                 ));
                 let _ = brain.admissions_mut().remove(handle);
-                preserve_successful_spawn(brain, job_id, registration, controller);
+                preserve_successful_spawn(
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
         };
@@ -102,7 +126,13 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(false) => {
                 super::diag::note("launch-effects", "launch-commit-miss");
                 let _ = brain.admissions_mut().remove(handle);
-                preserve_successful_spawn(brain, job_id, registration, controller);
+                preserve_successful_spawn(
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
             Err(error) => {
@@ -110,7 +140,13 @@ impl<'app> ReceiverLaunchEffects<'app> {
                     "receiver launch observation commit failed: {error:#}"
                 ));
                 let _ = brain.admissions_mut().remove(handle);
-                preserve_successful_spawn(brain, job_id, registration, controller);
+                preserve_successful_spawn(
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
         }
@@ -166,21 +202,26 @@ impl<'app> ReceiverLaunchEffects<'app> {
 }
 
 fn preserve_successful_spawn(
-    brain: &mut BrainPanelState,
-    job_id: crate::state::ReceiverJobId,
+    receiver: &mut ReceiverRuntime,
+    claimed: ClaimedReceiverRun,
+    staged_attachments: PreparedReceiverAttachments,
     registration: ReceiverSessionRegistration<'_, AppServices>,
     mut controller: AgentController,
 ) {
     super::diag::note("launch-effects", "preserve-spawn-shutdown");
-    let _ = registration.commit();
+    let attribution = registration.commit();
     let shutdown_failed = controller.shutdown().is_err();
     if shutdown_failed || controller.has_pending_cleanup() {
-        brain.retain_failed_controller(crate::tui::state::RetainedFailedController {
-            target: crate::tui::state::PendingLaunchTarget::Additional(format!(
-                "receiver:{job_id}"
-            )),
-            controller,
-            manual_cleanup: None,
-        });
+        receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+            LaunchCleanupPendingReceiverRun {
+                claimed,
+                attribution,
+                controller,
+                _attachments: staged_attachments,
+                shutdown_complete: false,
+                artifacts_removed: false,
+                defer_once: true,
+            },
+        ));
     }
 }

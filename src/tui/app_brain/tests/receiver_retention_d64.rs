@@ -1,0 +1,274 @@
+use super::receiver_durable_support::{ReceiverClock, accept_email_job};
+use super::*;
+
+use crate::server::receiver::Channel;
+use crate::state::{ReceiverConversationIdentity, ReceiverJobState, ReceiverSessionBinding};
+use crate::tui::receiver::{
+    ReceiverRunIdentity, ReceiverSessionRegistration, cleanup_receiver_launch,
+};
+
+fn accept_channel_job(
+    app: &App,
+    db: &Db,
+    channel: Channel,
+    prompt: &str,
+    received_at_unix_ms: u64,
+) -> crate::state::ReceiverAcceptance {
+    match channel {
+        Channel::Email => accept_email_job(app, db, prompt, received_at_unix_ms),
+        Channel::Sms => {
+            let actor = sms_actor();
+            let mut inbound = receiver_job(app, actor.clone(), Channel::Sms, prompt);
+            inbound.job_id = uuid::Uuid::new_v4();
+            inbound.received_at_unix_ms = received_at_unix_ms;
+            inbound.provider_id = Some(format!("provider-{}", inbound.job_id));
+            let identity = ReceiverConversationIdentity::sms(
+                app.context.workspace().id(),
+                actor.user_id().clone(),
+            );
+            db.accept_receiver_job(&inbound, &identity)
+                .expect("accept SMS receiver job")
+        }
+    }
+}
+
+fn count_active_receiver_registrations(state_db_path: &std::path::Path) -> i64 {
+    let conn = rusqlite::Connection::open(state_db_path).expect("open state db");
+    conn.query_row(
+        "SELECT COUNT(*) FROM receiver_session_registrations",
+        [],
+        |row| row.get(0),
+    )
+    .expect("count receiver registrations")
+}
+
+#[test]
+fn d64_cleanup_receiver_launch_preserves_registration_when_shutdown_fails() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let app = test_app(&temporary, &cli, AgentKind::Claude);
+    let db = Db::open(app.context.workspace()).expect("state DB");
+    let accepted = accept_email_job(&app, &db, "shutdown failure preserves registration", 100);
+    let identity = ReceiverRunIdentity::new("d64-inst-1");
+    let scope = SessionScope::new(
+        AgentKind::Claude,
+        app.context.workspace().id(),
+        email_actor(),
+    );
+    let registration = ReceiverSessionRegistration::register_fresh(
+        &app.services,
+        accepted.conversation_id(),
+        &identity,
+        42,
+        &scope,
+    )
+    .expect("register fresh receiver session");
+
+    let transport = TransportRecording::default();
+    transport.fail_next_shutdown("simulated stuck receiver child");
+    let mut controller = app.controller_for_transport(email_actor(), transport.transport());
+
+    let result = cleanup_receiver_launch(Some(registration), &mut controller);
+    assert!(
+        result.is_err(),
+        "cleanup_receiver_launch must report shutdown failure"
+    );
+    assert_eq!(
+        count_active_receiver_registrations(app.context.state_db_path()),
+        1,
+        "registration MUST remain intact when controller.shutdown() fails"
+    );
+}
+
+#[test]
+fn d64_ordinary_receiver_spawn_error_with_failed_shutdown_retains_exact_ownership_on_email_and_sms() {
+    for channel in [Channel::Email, Channel::Sms] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        app.receiver.record_intent(true);
+        let clock = ReceiverClock::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let db = Db::open(app.context.workspace()).expect("state DB");
+        let first = accept_channel_job(&app, &db, channel, "first job spawn+shutdown fail", 100);
+        let later = accept_channel_job(&app, &db, channel, "later FIFO job", 200);
+
+        let transport = TransportRecording::default();
+        transport.fail_next_spawn("simulated post-spawn transport error");
+        transport.fail_next_shutdown("simulated stuck child on spawn rollback");
+        app.brain.replace_receiver_transport(transport.transport());
+
+        app.tick_receiver();
+
+        assert_eq!(
+            transport.launch_specs().len(),
+            1,
+            "{channel:?}: first job should attempt spawn once"
+        );
+        assert!(
+            !app.brain.has_retained_cleanups(),
+            "{channel:?}: ordinary receiver must NOT dump failed controller into brain Additional string"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            1,
+            "{channel:?}: exact receiver session registration must remain locked until shutdown succeeds"
+        );
+        let first_job = db
+            .receiver_job(first.job_id())
+            .expect("load first job")
+            .expect("first job exists");
+        assert_ne!(
+            first_job.state(),
+            ReceiverJobState::Retrying,
+            "{channel:?}: uncertain post-spawn/failed-shutdown work must NOT be pre-spawn retried"
+        );
+        let later_job = db
+            .receiver_job(later.job_id())
+            .expect("load later FIFO job")
+            .expect("later FIFO job exists");
+        assert_eq!(
+            later_job.state(),
+            ReceiverJobState::Queued,
+            "{channel:?}: later FIFO job must stay queued while failed shutdown is unresolved"
+        );
+
+        // Next tick: shutdown succeeds, registration is released, durable cleanup finishes.
+        app.tick_receiver();
+        app.tick_receiver();
+        assert_eq!(
+            transport.shutdowns(),
+            2,
+            "{channel:?}: initial failed shutdown + retry tick shutdown = 2 calls"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            0,
+            "{channel:?}: registration must be released once shutdown is confirmed"
+        );
+    }
+}
+
+#[test]
+fn d64_recovery_spawn_error_with_failed_shutdown_retains_exact_recovery_run_on_email_and_sms() {
+    for channel in [Channel::Email, Channel::Sms] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        app.receiver.record_intent(true);
+        let clock = ReceiverClock::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let db = Db::open(app.context.workspace()).expect("state DB");
+        let first = accept_channel_job(&app, &db, channel, "recovery spawn+shutdown fail", 100);
+        let later = accept_channel_job(&app, &db, channel, "later FIFO recovery follower", 200);
+
+        let session =
+            AgentSession::new(uuid::Uuid::new_v4().to_string()).expect("recovery session");
+        let _transcript = ClaudeTranscript::create(app.context.workspace().root(), session.as_str());
+        let actor = match channel {
+            Channel::Email => email_actor(),
+            Channel::Sms => sms_actor(),
+        };
+        let scope = SessionScope::new(AgentKind::Claude, app.context.workspace().id(), actor);
+        SessionStore::register(&db, &session, "prior-recovery-owner", 41, &scope)
+            .expect("register prior session");
+        rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .execute(
+                "UPDATE brain_sessions SET source = 'startup' WHERE agent_session_id = ?1",
+                [session.as_str()],
+            )
+            .expect("mark source");
+        SessionStore::release(&db, "prior-recovery-owner").expect("release prior");
+        let binding = ReceiverSessionBinding::new(AgentKind::Claude, session.as_str())
+            .expect("binding");
+        db.update_receiver_conversation(
+            first.conversation_id(),
+            "portable transcript",
+            Some(&binding),
+            clock.unix_ms(),
+        )
+        .expect("bind conversation");
+        rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .execute(
+                "UPDATE receiver_jobs
+                 SET state = 'retrying', attempt_kind = 'recovery', recovery_count = 1,
+                     retry_at_unix_ms = ?1, retry_from_state = 'processing',
+                     recovery_expires_at_unix_ms = ?2,
+                     absolute_work_expires_at_unix_ms = ?3,
+                     claim_owner = NULL, claim_expires_at_unix_ms = NULL,
+                     observation_instance = NULL, observation_session_id = NULL,
+                     observation_revision = 0
+                 WHERE workspace_id = ?4 AND job_id = ?5",
+                rusqlite::params![
+                    clock.unix_ms(),
+                    clock.unix_ms() + 300_000,
+                    clock.unix_ms() + 1_800_000,
+                    app.context.workspace().id().to_string(),
+                    first.job_id().to_string(),
+                ],
+            )
+            .expect("set due recovery");
+
+        let transport = TransportRecording::default();
+        transport.fail_next_spawn("simulated recovery spawn error");
+        transport.fail_next_shutdown("simulated recovery stuck child");
+        app.brain.replace_receiver_transport(transport.transport());
+
+        app.tick_receiver();
+
+        assert_eq!(
+            transport.launch_specs().len(),
+            1,
+            "{channel:?}: recovery should attempt spawn once"
+        );
+        assert!(
+            app.receiver.spawned_recovery_durable_run().is_some(),
+            "{channel:?}: recovery spawn error with failed shutdown MUST return Some(SpawnedRecoveryRun) and retain durable cleanup"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            1,
+            "{channel:?}: recovery session registration must stay locked until shutdown succeeds"
+        );
+        let later_job = db
+            .receiver_job(later.job_id())
+            .expect("load later job")
+            .expect("later job");
+        assert_eq!(
+            later_job.state(),
+            ReceiverJobState::Queued,
+            "{channel:?}: later FIFO job must stay queued while recovery shutdown is unresolved"
+        );
+
+        // Tick 2 confirms shutdown, releases exact recovery registration, and clears durable run.
+        app.tick_receiver();
+        assert_eq!(
+            transport.shutdowns(),
+            2,
+            "{channel:?}: initial failed recovery shutdown + retry tick shutdown = 2 calls"
+        );
+        assert!(
+            app.receiver.spawned_recovery_durable_run().is_none(),
+            "{channel:?}: spawned recovery cleanup must finish once shutdown succeeds"
+        );
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            0,
+            "{channel:?}: recovery registration must be released after confirmed cleanup"
+        );
+        // Tick 3 advances the later FIFO follower now that recovery cleanup is confirmed.
+        app.tick_receiver();
+        assert_ne!(
+            db.receiver_job(later.job_id())
+                .expect("reload later job")
+                .expect("later job")
+                .state(),
+            ReceiverJobState::Queued,
+            "{channel:?}: later FIFO job should advance once recovery cleanup completes"
+        );
+    }
+}

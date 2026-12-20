@@ -349,7 +349,8 @@ impl ReceiverRuntime {
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Exited(_)
             | DurableReceiverRun::AnswerCleanupPending(_)
-            | DurableReceiverRun::CleanupPending(_) => None,
+            | DurableReceiverRun::CleanupPending(_)
+            | DurableReceiverRun::LaunchCleanupPending(_) => None,
         }
     }
 
@@ -368,7 +369,8 @@ impl ReceiverRuntime {
             | DurableReceiverRun::Active(_)
             | DurableReceiverRun::Exited(_)
             | DurableReceiverRun::AnswerCleanupPending(_)
-            | DurableReceiverRun::CleanupPending(_) => None,
+            | DurableReceiverRun::CleanupPending(_)
+            | DurableReceiverRun::LaunchCleanupPending(_) => None,
         }
     }
 
@@ -387,13 +389,17 @@ impl ReceiverRuntime {
             | DurableReceiverRun::Active(_)
             | DurableReceiverRun::Exited(_)
             | DurableReceiverRun::AnswerCleanupPending(_)
-            | DurableReceiverRun::CleanupPending(_) => None,
+            | DurableReceiverRun::CleanupPending(_)
+            | DurableReceiverRun::LaunchCleanupPending(_) => None,
         }
     }
 
     #[must_use]
     pub(crate) const fn is_cleanup_pending(&self) -> bool {
-        matches!(self.durable_run, DurableReceiverRun::CleanupPending(_))
+        matches!(
+            self.durable_run,
+            DurableReceiverRun::CleanupPending(_) | DurableReceiverRun::LaunchCleanupPending(_)
+        )
     }
 
     #[must_use]
