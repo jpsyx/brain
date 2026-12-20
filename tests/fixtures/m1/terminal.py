@@ -44,6 +44,20 @@ class PtyResult:
     protocol_responses_sent: int
 
 
+def assert_waitid_wnowait_available() -> None:
+    """Abort before the first PTY if Python lacks waitid/P_PID/WEXITED/WNOWAIT."""
+    missing = [
+        name
+        for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+        if not hasattr(os, name)
+    ]
+    if missing:
+        raise RuntimeError(
+            "Python runtime lacks required PTY lifecycle primitives: "
+            + ", ".join(missing)
+        )
+
+
 def run_pty(
     executable: pathlib.Path | str,
     args: Sequence[str],
@@ -57,8 +71,11 @@ def run_pty(
     loopback_only: bool = True,
     stop_when: Callable[[], bool] | None = None,
     step_send: Callable[[], bytes | None] | None = None,
+    on_chunk: Callable[[bytes], None] | None = None,
+    step_resize: Callable[[], tuple[int, int] | None] | None = None,
 ) -> PtyResult:
     """Run a child inside a controlling PTY with no approval input."""
+    assert_waitid_wnowait_available()
     exec_path, exec_args = (
         wrap_loopback_only(executable, args)
         if loopback_only
@@ -94,6 +111,15 @@ def run_pty(
             if stop_when is not None and stop_when():
                 stopped_early = True
                 break
+            if step_resize is not None:
+                new_size = step_resize()
+                if new_size is not None:
+                    new_rows, new_cols = new_size
+                    fcntl.ioctl(
+                        master_fd,
+                        termios.TIOCSWINSZ,
+                        struct.pack("HHHH", new_rows, new_cols, 0, 0),
+                    )
             if step_send is not None:
                 payload = step_send()
                 if payload:
@@ -109,6 +135,8 @@ def run_pty(
             if readable:
                 chunk = _read_nonblocking(master_fd)
                 if chunk:
+                    if on_chunk is not None:
+                        on_chunk(chunk)
                     buf.extend(chunk)
                     if len(buf) > max_buffer_bytes:
                         del buf[: len(buf) - max_buffer_bytes]
