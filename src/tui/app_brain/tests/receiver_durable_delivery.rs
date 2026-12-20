@@ -39,6 +39,16 @@ impl ScriptedDeliveryExecution {
         }
     }
 
+    pub(super) fn retryable() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(ScriptedDeliveryState::default())),
+            result: ReceiverProviderResultClass::DefinitelyNotAccepted(
+                crate::state::ReceiverDeliveryErrorCategory::TransportUnavailable,
+            ),
+            publication_fails: false,
+        }
+    }
+
     fn publication_failure() -> Self {
         let mut execution = Self::acknowledged();
         execution.publication_fails = true;

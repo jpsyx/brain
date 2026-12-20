@@ -81,6 +81,7 @@ mod receiver_durable_attachment_worker;
 mod receiver_durable_attachments;
 mod receiver_durable_binding_completion;
 mod receiver_durable_cancel;
+mod receiver_durable_cancel_delivery;
 mod receiver_durable_cleanup;
 mod receiver_durable_cleanup_portability;
 mod receiver_durable_cleanup_security;
