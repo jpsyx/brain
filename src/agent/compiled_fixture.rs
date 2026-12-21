@@ -42,6 +42,15 @@ fn fixture_source_tag() -> String {
     hex
 }
 
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.is_file() && mb.is_file() && ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+        _ => false,
+    }
+}
+
 pub(crate) fn fixture_binary() -> &'static Path {
     COMPILED_BIN
         .get_or_init(|| {
@@ -69,11 +78,18 @@ pub(crate) fn fixture_binary() -> &'static Path {
                 let _ = fs::set_permissions(&tmp_bin, fs::Permissions::from_mode(0o555));
             }
             let _ = fs::rename(&tmp_bin, &bin_path);
-            if fs::metadata(&bin_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            let final_path = if fs::metadata(&bin_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
                 bin_path
             } else {
                 tmp_bin
-            }
+            };
+            // Warm macOS per-inode code-signature evaluation once outside probe timers.
+            let _ = Command::new(&final_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            final_path
         })
         .as_path()
 }
@@ -82,7 +98,7 @@ pub(crate) fn install_fixture(dir: &Path, name: &str, cfg: &str) -> PathBuf {
     let dest = dir.join(name);
     let src = fixture_binary();
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    if !dest.is_file() {
+    if !same_inode(&dest, src) {
         let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
         let _ = fs::remove_file(&tmp);
         if fs::hard_link(src, &tmp).is_err() {
@@ -114,6 +130,13 @@ pub(crate) fn wrap_script(dir: &Path, name: &str, script: &Path, env: &[(&str, &
         let _ = writeln!(cfg, "ENV:{key}={value}");
     }
     install_fixture(dir, name, &cfg)
+}
+
+pub(crate) fn install_fake_codex(dir: &Path, name: &str) -> PathBuf {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join("codex/fake_codex.sh");
+    wrap_script(dir, name, &script, &[])
 }
 
 pub(crate) fn repo_fake_bin(rel_script: &str, bin_name: &str) -> PathBuf {

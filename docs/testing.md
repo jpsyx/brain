@@ -1844,7 +1844,11 @@ Process-level agent probe and integration tests use a shared, content-hashed
 compiled native fixture (`tests/support/fixture_bin.rs`, wired via
 `src/agent/compiled_fixture.rs` and `tests/support/compiled_fixture_{core,wrap,repo}.rs`)
 so test executables satisfy native Mach-O/ELF preflight screening without
-spawning slow interpreter wrappers.
+spawning slow interpreter wrappers. Newly compiled fixtures warm once outside
+probe budgets, hard-linked installs refresh stale inodes atomically, and
+wrapped `#!` test scripts execute through their standard interpreter rather
+than direct per-inode script `execve` so parallel macOS runs do not stall in
+the OS first-exec scanner inside the 2 s `VersionHelp` cap.
 
 ```sh
 

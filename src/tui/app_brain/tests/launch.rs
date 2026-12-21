@@ -263,6 +263,10 @@ fn app_session_selection_skips_missing_claude_transcripts_and_claims_valid_resum
     let cli = Cli::parse_from(["tasks"]);
     let resume_temporary = tempfile::tempdir().expect("resume temporary directory");
     let mut resume_app = test_app(&resume_temporary, &cli, AgentKind::Claude);
+    let resume_recording = TransportRecording::default();
+    resume_app
+        .brain
+        .replace_brain_transport(resume_recording.transport());
     let resume_scope = SessionScope::new(
         AgentKind::Claude,
         resume_app.context.workspace().id(),
@@ -286,6 +290,9 @@ fn app_session_selection_skips_missing_claude_transcripts_and_claims_valid_resum
 
     assert!(resume_app.open_or_focus_brain(None));
 
+    let resume_specs = resume_recording.launch_specs();
+    assert_eq!(resume_specs.len(), 1);
+    assert!(resume_specs[0].command.contains("--resume 'valid-resume'"));
     assert_eq!(resume_app.brain.interactive_response_id(), Some(valid_id));
     assert!(resume_app.status.alert().is_none());
     assert_eq!(
@@ -295,6 +302,10 @@ fn app_session_selection_skips_missing_claude_transcripts_and_claims_valid_resum
 
     let fresh_temporary = tempfile::tempdir().expect("fresh temporary directory");
     let mut fresh_app = test_app(&fresh_temporary, &cli, AgentKind::Claude);
+    let fresh_recording = TransportRecording::default();
+    fresh_app
+        .brain
+        .replace_brain_transport(fresh_recording.transport());
     let fresh_scope = SessionScope::new(
         AgentKind::Claude,
         fresh_app.context.workspace().id(),
@@ -313,6 +324,10 @@ fn app_session_selection_skips_missing_claude_transcripts_and_claims_valid_resum
 
     assert!(fresh_app.open_or_focus_brain(None));
 
+    let fresh_specs = fresh_recording.launch_specs();
+    assert_eq!(fresh_specs.len(), 1);
+    assert!(fresh_specs[0].command.contains("--session-id "));
+    assert!(!fresh_specs[0].command.contains("--resume "));
     assert_ne!(fresh_app.brain.interactive_response_id(), Some(missing_id));
     assert!(
         fresh_app

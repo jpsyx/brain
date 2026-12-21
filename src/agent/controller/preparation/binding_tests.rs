@@ -75,11 +75,13 @@ fn make_workspace(root: &Path, home: &Path) -> Arc<WorkspaceContext> {
 }
 
 fn write_fake_codex_0179(dir: &Path, name: &str) -> std::path::PathBuf {
-    let script = dir.join(format!("{name}.sh"));
-    let body = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"codex-cli 0.179.0\"\n  exit 0\nfi\nexit 0\n";
-    fs::write(&script, body).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    compiled_fixture::wrap_script(dir, name, &script, &[])
+    let version_file = dir.join(format!("{name}.version"));
+    fs::write(&version_file, "codex-cli 0.179.0\n").unwrap();
+    compiled_fixture::install_fixture(
+        dir,
+        name,
+        &format!("VERSION_FILE={}\nDEFAULT_EXIT=0\n", version_file.display()),
+    )
 }
 
 #[test]
@@ -149,6 +151,13 @@ fn prepared_launch_rejects_same_size_binary_replacement_before_spawn() {
     let good_cfg = format!("{}.cfg", good.display());
     fs::copy(&good_cfg, format!("{}.cfg", target.display())).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    // Warm macOS first-exec evaluation on the freshly copied Mach-O inode
+    // outside prepare_launch's 2 s VersionHelp budget; mutation happens below.
+    let warm = std::process::Command::new(&target)
+        .arg("--version")
+        .output()
+        .expect("warm copied codex binary");
+    assert!(warm.status.success(), "copied codex warmup failed");
 
     let transport = RecordingTransport::default();
     let mut controller = AgentController::for_workspace_with_command(
@@ -309,15 +318,9 @@ fn valid_single_exec_shell_forwarder_succeeds_and_preserves_fixed_args_while_mod
     let ws = make_workspace(&root, &home);
     let actor = test_actor();
 
-    let good = compiled_fixture::fake_codex_bin();
-    let native_codex = tmp.path().join("codex");
-    fs::copy(good, &native_codex).unwrap();
-    fs::copy(
-        format!("{}.cfg", good.display()),
-        format!("{}.cfg", native_codex.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&native_codex, fs::Permissions::from_mode(0o755)).unwrap();
+    // Hard-link the pre-evaluated compiled fixture binary under basename `codex`
+    // (this test only mutates `wrapper`, never `native_codex`).
+    let native_codex = compiled_fixture::install_fake_codex(tmp.path(), "codex");
 
     let wrapper = tmp.path().join("codex-forwarder.sh");
     let body_a = format!(
@@ -787,19 +790,39 @@ fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
         r#"{"name":"@openai/codex","version":"0.178.0","bin":{"codex":"bin/codex.js"}}"#,
     )
     .unwrap();
-    // JS wrapper reports supported 0.178.0, while native vendor binary reports unsupported 0.179.0.
+    // JS wrapper reports supported 0.178.0 via a compiled native `node` fixture,
+    // while native vendor binary reports unsupported 0.179.0.
+    let wrapper_ver = tmp.path().join("wrapper-0178.version");
+    fs::write(&wrapper_ver, "codex-cli 0.178.0\n").unwrap();
+    let fake_node = compiled_fixture::install_fixture(
+        tmp.path(),
+        "node",
+        &format!("VERSION_FILE={}\nDEFAULT_EXIT=0\n", wrapper_ver.display()),
+    );
     let js_wrapper = bin_dir.join("codex.js");
     fs::write(
         &js_wrapper,
-        "#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('codex-cli 0.178.0'); process.exit(0); }\nprocess.exit(0);\n",
+        format!(
+            "#!{}\n// fake @openai/codex wrapper reporting 0.178.0\n",
+            fake_node.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&js_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    // Warm macOS per-inode first-exec script evaluation outside the 2 s probe cap.
+    let warm = std::process::Command::new(&js_wrapper)
+        .arg("--version")
+        .output()
+        .expect("warm js wrapper");
+    assert!(warm.status.success(), "js wrapper warmup failed");
 
-    let vendor_script = tmp.path().join("vendor-bad-0179.sh");
-    fs::write(&vendor_script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
-    fs::set_permissions(&vendor_script, fs::Permissions::from_mode(0o755)).unwrap();
-    let _vendor_bin = compiled_fixture::wrap_script(&vendor_bin_dir, "codex", &vendor_script, &[]);
+    let vendor_ver = tmp.path().join("vendor-0179.version");
+    fs::write(&vendor_ver, "codex-cli 0.179.0\n").unwrap();
+    let _vendor_bin = compiled_fixture::install_fixture(
+        &vendor_bin_dir,
+        "codex",
+        &format!("VERSION_FILE={}\nDEFAULT_EXIT=0\n", vendor_ver.display()),
+    );
 
     let frontend = crate::agent::codex::CodexFrontend::new(js_wrapper.display().to_string());
     let err = crate::agent::controller::compatibility::decide_for_frontend(

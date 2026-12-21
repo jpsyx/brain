@@ -1,7 +1,7 @@
 use std::{
     env, fs,
-    io::Write as _,
-    os::unix::process::CommandExt as _,
+    io::{Read as _, Write as _},
+    os::unix::{fs::PermissionsExt as _, process::CommandExt as _},
     path::PathBuf,
     process::{Command, exit},
     thread,
@@ -10,6 +10,66 @@ use std::{
 
 fn read_file(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Dispatch standard `#!` scripts through their interpreter so macOS does not
+/// serialize freshly written temp scripts through per-inode `execve` scanning.
+fn build_exec_target_command(target: &str) -> Command {
+    let Ok(meta) = fs::metadata(target) else {
+        return Command::new(target);
+    };
+    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        return Command::new(target);
+    }
+    let Ok(mut file) = fs::File::open(target) else {
+        return Command::new(target);
+    };
+    let mut head = [0u8; 256];
+    let Ok(read) = file.read(&mut head) else {
+        return Command::new(target);
+    };
+    let first_line = head[..read]
+        .split(|&b| b == b'\n')
+        .next()
+        .unwrap_or_default();
+    let Some(rest) = first_line.strip_prefix(b"#!") else {
+        return Command::new(target);
+    };
+    let Ok(text) = std::str::from_utf8(rest) else {
+        return Command::new(target);
+    };
+    let tokens: Vec<&str> = text
+        .trim_matches(|c| matches!(c, ' ' | '\t' | '\r'))
+        .split_ascii_whitespace()
+        .collect();
+    match tokens.as_slice() {
+        [interp]
+            if matches!(
+                *interp,
+                "/bin/sh"
+                    | "/usr/bin/sh"
+                    | "/bin/bash"
+                    | "/usr/bin/bash"
+                    | "/bin/zsh"
+                    | "/usr/bin/zsh"
+                    | "/usr/bin/python3"
+                    | "/bin/python3"
+            ) =>
+        {
+            let mut cmd = Command::new(interp);
+            cmd.arg(target);
+            cmd
+        }
+        [env_bin, interp]
+            if matches!(*env_bin, "/usr/bin/env" | "/bin/env")
+                && matches!(*interp, "sh" | "bash" | "zsh" | "python3") =>
+        {
+            let mut cmd = Command::new(env_bin);
+            cmd.arg(interp).arg(target);
+            cmd
+        }
+        _ => Command::new(target),
+    }
 }
 
 fn main() {
@@ -109,7 +169,7 @@ fn main() {
         }
     }
     if let Some(target) = exec_target {
-        let mut cmd = Command::new(&target);
+        let mut cmd = build_exec_target_command(&target);
         cmd.args(&args);
         for (k, v) in extra_env {
             cmd.env(k, v);
