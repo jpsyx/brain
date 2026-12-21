@@ -1,11 +1,17 @@
 """Per-case subprocess executable provenance and secret-redaction checks."""
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import platform
+import re
 import sys
 from dataclasses import dataclass
+
+_CLAUDE_VER_RE = re.compile(r"^2\.1\.345 \(Claude Code\)$")
+_CODEX_VER_RE = re.compile(r"^codex-cli 0\.178\.0$")
+_SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9._-]+)?$")
 
 if __package__:
     from .proc_observer import (
@@ -33,6 +39,7 @@ __all__ = [
     "observe_process_image",
     "observe_session_exec",
     "probe_case_executable",
+    "resolve_live_child_executable",
     "sample_descendant_processes",
     "sample_frontend_children",
     "stat_file_identity",
@@ -124,7 +131,10 @@ def _resolve_native_realpath(tool: str, realpath: str) -> str:
             machine = platform.machine().lower()
             arch_tokens = ("arm64", "aarch64") if machine in ("arm64", "aarch64") else ("x64", "x86_64")
             os_token = "darwin" if sys.platform == "darwin" else sys.platform
-            candidates = sorted(vendor_root.glob("@openai/codex-*/vendor/*/codex/codex"))
+            candidates = sorted(
+                set(vendor_root.glob("@openai/codex-*/vendor/*/bin/codex"))
+                | set(vendor_root.glob("@openai/codex-*/vendor/*/codex/codex"))
+            )
             for candidate in candidates:
                 lower = str(candidate).lower()
                 if candidate.is_file() and os_token in lower and any(a in lower for a in arch_tokens):
@@ -133,6 +143,31 @@ def _resolve_native_realpath(tool: str, realpath: str) -> str:
                 if candidate.is_file():
                     return str(candidate.resolve())
     return realpath
+
+
+def resolve_live_child_executable(
+    frontend: str,
+    child_comm: str,
+    child_env: dict[str, str],
+) -> str:
+    """Resolve the actual executable path for a live sampled frontend child process."""
+    comm = child_comm.strip()
+    base = os.path.basename(comm).lower()
+    if os.path.isabs(comm) and base not in ("node", "nodejs") and os.path.exists(comm):
+        return comm
+    xdg_cfg = child_env.get("XDG_CONFIG_HOME", "")
+    if xdg_cfg:
+        env_json = pathlib.Path(xdg_cfg) / "brain" / "env.json"
+        if env_json.is_file():
+            try:
+                doc = json.loads(env_json.read_text(encoding="utf-8"))
+                for ws_rec in (doc.get("workspaces") or {}).values():
+                    cmd = (ws_rec.get("env") or {}).get(f"{frontend}_cmd")
+                    if isinstance(cmd, str) and cmd.strip() and os.path.exists(cmd.strip()):
+                        return cmd.strip()
+            except (OSError, ValueError, AttributeError):
+                pass
+    return frontend
 
 
 def probe_case_executable(
@@ -243,14 +278,16 @@ def validate_exec_provenance(
     errors: list[str] = []
     if not events and expected_session_execs > 0:
         errors.append("observed_execs is empty while session execs were expected")
-    probe_pids = {
-        e.get("pid")
-        for e in events
-        if isinstance(e, dict)
-        and e.get("role") == "probe"
-        and isinstance(e.get("pid"), int)
-        and not isinstance(e.get("pid"), bool)
-    }
+    probe_pids: set[int] = set()
+    for idx, e in enumerate(events):
+        if isinstance(e, dict) and e.get("role") == "probe":
+            pp = e.get("pid")
+            if isinstance(pp, int) and not isinstance(pp, bool) and pp > 0:
+                probe_pids.add(pp)
+            else:
+                errors.append(f"event[{idx}] probe exec missing positive pid (got {pp!r})")
+    if events and not probe_pids:
+        errors.append("observed_execs missing required role='probe' event (cannot verify non-runner PIDs)")
     session_events = [e for e in events if e.get("role") in ("session", "retry", "recovery")]
     if len(session_events) != expected_session_execs:
         errors.append(
@@ -299,13 +336,21 @@ def validate_exec_provenance(
                 )
             if disallow_unsupported_positive and isinstance(event.get("version"), str):
                 ver_str = str(event.get("version"))
-                if canon_tool == "codex" and ("0.178.0" not in ver_str or "0.179.0" in ver_str):
+                if "\n" in ver_str or "\r" in ver_str:
                     errors.append(
-                        f"event[{idx}] positive codex {role} exec has unsupported version ({ver_str!r})"
+                        f"event[{idx}] positive {canon_tool} {role} exec has multiline version ({ver_str!r})"
                     )
-                if canon_tool == "claude" and "2.1.345" not in ver_str:
+                elif canon_tool == "codex" and not _CODEX_VER_RE.fullmatch(ver_str):
                     errors.append(
-                        f"event[{idx}] positive claude {role} exec has unsupported version ({ver_str!r}; requires 2.1.345)"
+                        f"event[{idx}] positive codex {role} exec has unsupported version ({ver_str!r}; requires exact 'codex-cli 0.178.0')"
+                    )
+                elif canon_tool == "claude" and not _CLAUDE_VER_RE.fullmatch(ver_str):
+                    errors.append(
+                        f"event[{idx}] positive claude {role} exec has unsupported version ({ver_str!r}; requires exact '2.1.345 (Claude Code)')"
+                    )
+                elif canon_tool in ("opencode", "pi") and not _SEMVER_RE.fullmatch(ver_str):
+                    errors.append(
+                        f"event[{idx}] positive {canon_tool} {role} exec has invalid version format ({ver_str!r})"
                     )
         if event.get("error") == "not_found":
             if role in ("session", "retry", "recovery"):
@@ -316,6 +361,8 @@ def validate_exec_provenance(
         version = event.get("version")
         if not isinstance(executable, str) or not executable or not isinstance(version, str) or not version:
             errors.append(f"event[{idx}] missing executable or version")
+        elif "\n" in version or "\r" in version:
+            errors.append(f"event[{idx}] multiline version string is forbidden ({version!r})")
         if not isinstance(realpath, str) or not os.path.isabs(realpath):
             errors.append(f"event[{idx}] missing absolute realpath")
         if not _valid_identity_dict(event.get("identity")):

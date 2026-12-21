@@ -1,4 +1,4 @@
-"""Genuine public-Brain PTY driver for M2 row P09 (skill session close vs complete + unmet require gate + stale token replay)."""
+"""Genuine public-Brain PTY driver for M2 row P09 (skill session close vs complete + unmet require + stale token replay)."""
 from __future__ import annotations
 
 import json
@@ -75,7 +75,7 @@ def _handle_p09(
     revision: str,
     binary_sha: str,
 ) -> dict[str, Any]:
-    """P09: sole Skill tab with real /session-done POST, unmet require gate, close vs complete, and stale token replay on successor."""
+    """P09: two configured skills loaded at startup, unmet require gate, close vs complete, stale token replay, strict cb2 auto-close."""
     started = time.monotonic()
     _, frontend, mode = case_key.split(":")
     helper_path = require_m2_screen()
@@ -107,10 +107,15 @@ def _handle_p09(
                     f"{frontend}_cmd": str(launcher.launcher_path),
                     "skill_sessions": [
                         {
-                            "title": "M2 Gate Skill",
+                            "title": "M2 Gate Skill One",
                             "prompt": f"Reply concisely to {n1}",
-                            "command_label": "Run M2 Gate Skill",
-                        }
+                            "command_label": "Run M2 Gate Skill One",
+                        },
+                        {
+                            "title": "M2 Gate Skill Two",
+                            "prompt": f"Reply concisely to {n2}",
+                            "command_label": "Run M2 Gate Skill Two",
+                        },
                     ],
                 },
             )
@@ -134,10 +139,14 @@ def _handle_p09(
                 "cb1": None,
                 "cb2": None,
                 "ready_ids": set(),
+                "geom_open_seen": False,
+                "geom_hidden_seen": False,
                 "bad_400": False,
                 "unmet_held": False,
                 "close_or_complete_ok": False,
+                "replayed_files_ok": False,
                 "stale_rejected_ok": False,
+                "run2_auto_closed": False,
             }
 
             with ScreenHelper(helper_path, rows=32, cols=120) as scr:
@@ -149,19 +158,18 @@ def _handle_p09(
                     now = time.monotonic()
                     dt = now - st["t"]
                     cur_side, _ = detect_brain_panel_side(snap)
+                    if cur_side is not None:
+                        st["geom_open_seen"] = True
                     stage = st["stage"]
 
                     if stage == "start_run1":
                         if st["sub"] == 0 and detect_main_view(snap) is not None:
-                            st["sub"] = 1
-                            st["t"] = now
-                            return CTRL_P
-                        if st["sub"] == 1 and dt >= 0.4: st["sub"] = 2; return b"Run M2 Gate Skill"
+                            st["sub"] = 1; st["t"] = now; return CTRL_P
+                        if st["sub"] == 1 and dt >= 0.4: st["sub"] = 2; return b"Run M2 Gate Skill One"
                         if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; return b"\r"
                         cb = launcher.skill_callback()
                         if st["sub"] == 3 and cb is not None and cur_side is not None and model_srv.metrics().matched_requests >= 1:
                             st["cb1"] = cb
-                            # Missing token must return 400; valid token with unmet require keeps tab open!
                             st["bad_400"] = _post_done(cb[0], {}) == 400
                             _post_done(cb[0], {"token": cb[1], "require": [str(req_file)]})
                             st["stage"], st["t"], st["sub"] = "check_unmet", now, 0
@@ -174,51 +182,54 @@ def _handle_p09(
                             if mode == "complete":
                                 req_file.write_text("ready\n", encoding="utf-8")
                                 return None
-                            return CTRL_X  # Explicit close bypasses unmet require gate!
+                            return CTRL_X
                         return None
 
                     if stage == "finish_run1":
                         if cur_side is None and dt >= 0.6:
+                            st["geom_hidden_seen"] = True
                             st["close_or_complete_ok"] = True
-                            # Update prompt to n2 for successor run of the SAME skill.
-                            env_file = home / ".config" / "brain" / "env.json"
-                            doc = json.loads(env_file.read_text(encoding="utf-8"))
-                            doc["workspaces"]["m1-fixture"]["env"]["skill_sessions"][0]["prompt"] = f"Reply concisely to {n2}"
-                            env_file.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
                             st["stage"], st["t"], st["sub"] = "start_run2", now, 0
                             return CTRL_P
                         return None
 
                     if stage == "start_run2":
-                        if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return b"Run M2 Gate Skill"
+                        if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return b"Run M2 Gate Skill Two"
                         if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"\r"
                         cb2 = launcher.skill_callback()
-                        if st["sub"] == 2 and cb2 is not None and cb2 != st["cb1"] and cur_side is not None:
+                        if (
+                            st["sub"] == 2
+                            and cb2 is not None
+                            and cb2 != st["cb1"]
+                            and cur_side is not None
+                            and model_srv.metrics().matched_requests >= 2
+                        ):
                             st["cb2"] = cb2
                             before_sigs = _signal_files(home, ws_id)
-                            # Replay FIRST run's retired token against successor!
-                            _post_done(st["cb1"][0], {"token": st["cb1"][1]})
+                            replay_status = _post_done(st["cb1"][0], {"token": st["cb1"][1]})
                             after_sigs = _signal_files(home, ws_id)
-                            st["replayed_files_ok"] = after_sigs == before_sigs
+                            st["replayed_files_ok"] = replay_status == 200 and after_sigs == before_sigs
                             st["stage"], st["t"], st["sub"] = "verify_stale", now, 0
                         return None
 
                     if stage == "verify_stale":
                         if dt >= 1.2:
                             # Successor tab must STILL be open after stale token replay!
-                            st["stale_rejected_ok"] = cur_side is not None and bool(st.get("replayed_files_ok"))
+                            st["stale_rejected_ok"] = cur_side is not None and st["replayed_files_ok"]
                             if st["cb2"] is not None:
-                                _post_done(st["cb2"][0], {"token": st["cb2"][1]})
+                                st["cb2_status"] = _post_done(st["cb2"][0], {"token": st["cb2"][1]})
                             st["stage"], st["t"], st["sub"] = "wait_final_full", now, 0
                         return None
 
                     if stage == "wait_final_full":
+                        # Fail closed if cb2 does not auto-close Run 2 (no silent CTRL_X fallback!).
                         if cur_side is None and dt >= 0.6:
+                            st["run2_auto_closed"] = st.get("cb2_status") == 200
                             st["stage"], st["t"], st["sub"] = "quit", now, 0
                             return CTRL_Q
-                        if dt >= 4.0:
+                        if dt >= 8.0:
                             st["stage"], st["t"], st["sub"] = "quit", now, 0
-                            return CTRL_X
+                            return CTRL_Q
                         return None
 
                     if stage == "quit" and dt >= 0.5:
@@ -231,24 +242,38 @@ def _handle_p09(
                     ["-w", "m1-fixture", flag, "--no-manual-sessions"],
                     cwd=home,
                     env=env,
-                    timeout_seconds=65.0,
+                    timeout_seconds=75.0,
                     on_chunk=scr.feed,
                     step_send=step_send,
                 )
 
-        ready_ok = bool(st["ready_ids"] | find_verified_ready_launch_ids(home, ws_id, frontend))
+            st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+            execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
+
+        ready_cnt = len(st["ready_ids"])
         no_bindings = len(_query_manual_sessions(state_db, frontend)) == 0 and _count_receiver_bindings(state_db) == 0
-        skill_start_ok = st["cb1"] is not None and ready_ok and no_bindings
+        run2_turn_ok = (
+            model_srv.metrics().matched_requests == 2
+            and model_srv.metrics().duplicate_requests == 0
+            and model_srv.matched_nonce_order() == [n1, n2]
+        )
+        skill_start_ok = st["cb1"] is not None and ready_cnt >= 1 and no_bindings
+        stale_full_ok = st["stale_rejected_ok"] and run2_turn_ok and st["run2_auto_closed"]
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend)
-        execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
         subchecks = {
-            "skill_start": {"ok": skill_start_ok, "measured": True, "detail": f"mode={mode} ready={ready_ok} no_bindings={no_bindings}"},
+            "skill_start": {"ok": skill_start_ok, "measured": True, "detail": f"mode={mode} ready={ready_cnt} no_bindings={no_bindings}"},
             "unmet_gate": {"ok": st["unmet_held"], "measured": True, "detail": f"bad_400={st['bad_400']} held_open={st['unmet_held']}"},
             "close_or_complete": {"ok": st["close_or_complete_ok"], "measured": True, "detail": f"mode={mode} collapsed={st['close_or_complete_ok']}"},
-            "stale_token_rejected": {"ok": st["stale_rejected_ok"], "measured": True, "detail": f"successor_survived_and_no_recreate={st['stale_rejected_ok']}"},
+            "stale_token_rejected": {"ok": stale_full_ok, "measured": True, "detail": f"stale_ignored={st['stale_rejected_ok']} run2_turn={run2_turn_ok} run2_auto_closed={st['run2_auto_closed']}"},
         }
-        ok = not res.timed_out and skill_start_ok and st["unmet_held"] and st["close_or_complete_ok"] and st["stale_rejected_ok"]
+        ok = (
+            not res.timed_out
+            and skill_start_ok
+            and st["unmet_held"]
+            and st["close_or_complete_ok"]
+            and stale_full_ok
+        )
         return build_m2_record(
             case_key=case_key,
             revision=revision,
@@ -260,11 +285,13 @@ def _handle_p09(
             session_execs=sess_cnt,
             frames_observed=st["frames"],
             max_seq=st["max_seq"],
-            geometry_checked=st["frames"] > 0,
+            geometry_checked=st["geom_open_seen"] and st["geom_hidden_seen"],
             trust_unchanged=trust_unchanged,
             child_exited=not res.timed_out,
             sessions_released=sessions_released,
-            reason=f"stage={st['stage']} start={skill_start_ok} unmet={st['unmet_held']} done={st['close_or_complete_ok']} stale={st['stale_rejected_ok']}",
+            ready_launch_count=ready_cnt,
+            unauthorized_network=model_srv.metrics().unauthorized_requests > 0,
+            reason=f"stage={st['stage']} start={skill_start_ok} unmet={st['unmet_held']} done={st['close_or_complete_ok']} stale={stale_full_ok} matched={model_srv.metrics().matched_requests}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p09-skill-{mode}-signal-slot"],
             simulated_components=["local-loopback-model", "loopback-npm-registry", "disposable-compiled-launcher"],
         )

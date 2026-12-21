@@ -9,18 +9,26 @@ import subprocess
 from typing import Any, Sequence
 
 if __package__:
-    from .exec_observer import observe_session_exec, probe_case_executable
+    from .exec_observer import (
+        observe_session_exec,
+        probe_case_executable,
+        resolve_live_child_executable,
+    )
     from .isolated import build_child_path, wrap_loopback_only
     from .manual import _connect_ro
     from .opencode_workspace import resolve_opencode_binary
-    from .runner import _configure_isolated_frontend_home, _resolve_frontend_binary
+    from .runner import _configure_isolated_frontend_home
     from .terminal import ObservedPtyRun
 else:
-    from exec_observer import observe_session_exec, probe_case_executable
+    from exec_observer import (
+        observe_session_exec,
+        probe_case_executable,
+        resolve_live_child_executable,
+    )
     from isolated import build_child_path, wrap_loopback_only
     from manual import _connect_ro
     from opencode_workspace import resolve_opencode_binary
-    from runner import _configure_isolated_frontend_home, _resolve_frontend_binary
+    from runner import _configure_isolated_frontend_home
     from terminal import ObservedPtyRun
 
 TASKS_HEADER = (
@@ -199,32 +207,48 @@ def collect_m2_execs(
     *,
     probe_env: dict[str, str],
     session_role: str = "session",
+    role_by_run: Sequence[str] | None = None,
+    role_by_child_index: Sequence[str] | None = None,
     tool_override: str | None = None,
     extra_probes: Sequence[dict[str, object]] = (),
 ) -> tuple[list[dict[str, object]], int]:
-    """Build observed_execs strictly from exact child env and live descendant frontend PIDs."""
-    tool = tool_override or frontend
+    """Build observed_execs strictly from exact child env and live descendant executable paths."""
+    tool = tool_override or resolve_live_child_executable(frontend, "", probe_env)
     execs: list[dict[str, object]] = list(extra_probes)
     execs.append(probe_case_executable(tool, role="probe", env=probe_env).to_dict())
     seen_pids: set[int] = set()
     session_count = 0
-    for run in runs:
+    for idx, run in enumerate(runs):
         if run.frontend and run.frontend != frontend:
             continue
-        run_tool = tool_override or frontend
-        for child_pid, child_ppid, _comm in run.frontend_children:
+        run_role = (
+            role_by_run[idx]
+            if role_by_run is not None and idx < len(role_by_run)
+            else session_role
+        )
+        run_exit = run.exit_code if (run.exit_code is not None and not run.timed_out) else -1
+        for child_pid, child_ppid, child_comm in run.frontend_children:
             if child_pid in seen_pids or child_pid <= 0 or child_ppid <= 0:
                 continue
             if child_pid == os.getpid() or child_ppid == os.getpid():
                 continue
             seen_pids.add(child_pid)
+            child_role = (
+                role_by_child_index[session_count]
+                if role_by_child_index is not None and session_count < len(role_by_child_index)
+                else run_role
+            )
+            run_tool = tool_override or resolve_live_child_executable(
+                frontend, child_comm, run.child_env
+            )
             execs.append(
                 observe_session_exec(
                     run_tool,
-                    role=session_role,
+                    role=child_role,
                     env=run.child_env,
                     pid=child_pid,
                     ppid=child_ppid,
+                    exit_code=run_exit,
                 ).to_dict()
             )
             session_count += 1
@@ -252,7 +276,7 @@ def run_doctor_isolated(
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=15.0,
+        timeout=25.0,
         check=False,
     )
     return proc.returncode, (proc.stdout + "\n" + proc.stderr)

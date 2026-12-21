@@ -146,18 +146,19 @@ class TestProvenance(unittest.TestCase):
         ]
         self.assertEqual(
             match_frontend_descendants(200, tree_claude, "claude"),
-            [(203, 202, "claude")],
+            [(203, 202, "/opt/tools/claude")],
         )
 
         tree_codex = [
             (300, 100, "/usr/bin/sandbox-exec"),
             (301, 300, "/repo/target/release/brain"),
             (302, 301, "/opt/node/bin/node"),
-            (303, 302, "/opt/codex/vendor/aarch64-apple-darwin/codex/codex"),
+            (303, 302, "/opt/codex/vendor/aarch64-apple-darwin/bin/codex"),
+            (304, 303, "/opt/codex/vendor/aarch64-apple-darwin/bin/codex-code-mode-host"),
         ]
         self.assertEqual(
             match_frontend_descendants(300, tree_codex, "codex"),
-            [(303, 302, "codex")],
+            [(303, 302, "/opt/codex/vendor/aarch64-apple-darwin/bin/codex")],
         )
 
         # When sandbox-exec execs brain in place (root_pid == TUI brain) and `brain server run`
@@ -169,7 +170,7 @@ class TestProvenance(unittest.TestCase):
         ]
         self.assertEqual(
             match_frontend_descendants(400, tree_with_shared_server, "claude"),
-            [(403, 402, "claude")],
+            [(403, 402, "/opt/tools/claude")],
         )
         # Non-PTY (`??`) and same-TTY (`ttys005`) availability probes must NEVER
         # be classified as live PTY session children; distinct slave-PTY children MUST match.
@@ -180,8 +181,81 @@ class TestProvenance(unittest.TestCase):
         ]
         self.assertEqual(
             match_frontend_descendants(500, tree_with_tty, "claude", root_tty="ttys005"),
-            [(503, 500, "claude")],
+            [(503, 500, "/opt/tools/claude")],
         )
+
+    def test_b3_codex_node_launcher_is_deduplicated_and_native_bin_codex_resolved(self) -> None:
+        from exec_observer import _resolve_native_realpath
+        from proc_observer import merge_observed_frontend_children
+
+        observed: dict[int, tuple[int, int, str]] = {}
+        # Tick 1: early node launcher before native codex spawns.
+        merge_observed_frontend_children(observed, [(302, 301, "/opt/node/bin/node")], "codex")
+        self.assertEqual(list(observed.values()), [(302, 301, "/opt/node/bin/node")])
+        # Tick 2: native codex child spawns under node -> parent node entry MUST be pruned!
+        merge_observed_frontend_children(
+            observed,
+            [(303, 302, "/opt/codex/vendor/aarch64-apple-darwin/bin/codex")],
+            "codex",
+        )
+        self.assertEqual(
+            list(observed.values()),
+            [(303, 302, "/opt/codex/vendor/aarch64-apple-darwin/bin/codex")],
+        )
+
+        # Native realpath resolution must support vendor/*/bin/codex layout.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            js_entry = root / "bin" / "codex.js"
+            native = (
+                root
+                / "node_modules"
+                / "@openai"
+                / "codex-darwin-arm64"
+                / "vendor"
+                / "aarch64-apple-darwin"
+                / "bin"
+                / "codex"
+            )
+            js_entry.parent.mkdir(parents=True)
+            native.parent.mkdir(parents=True)
+            js_entry.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+            native.write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertEqual(
+                _resolve_native_realpath("codex", str(js_entry)),
+                str(native.resolve()),
+            )
+
+    def test_b3_resolve_live_child_executable_prefers_comm_and_configured_cmd(self) -> None:
+        import json
+        from exec_observer import resolve_live_child_executable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            live_bin = root / "custom-claude"
+            live_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            live_bin.chmod(stat.S_IRWXU)
+            # 1. Absolute non-node live child comm wins over bare PATH lookup.
+            self.assertEqual(
+                resolve_live_child_executable("claude", str(live_bin), {"PATH": "/usr/bin"}),
+                str(live_bin),
+            )
+            # 2. When child comm is node (e.g., pi), configured env.json `{frontend}_cmd` wins over PATH.
+            cfg_pi = root / "custom-pi"
+            cfg_pi.write_text("#!/bin/sh\n", encoding="utf-8")
+            cfg_pi.chmod(stat.S_IRWXU)
+            xdg = root / "xdg"
+            (xdg / "brain").mkdir(parents=True)
+            (xdg / "brain" / "env.json").write_text(
+                json.dumps({"workspaces": {"ws": {"env": {"pi_cmd": str(cfg_pi)}}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                resolve_live_child_executable(
+                    "pi", "/opt/node/bin/node", {"XDG_CONFIG_HOME": str(xdg), "PATH": "/usr/bin"}
+                ),
+                str(cfg_pi),
+            )
         self.assertEqual(
             canonical_tool_name(
                 "/opt/node/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"

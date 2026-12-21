@@ -1,7 +1,7 @@
-"""Offline mutation, D62, and D67 negative-control tests for M1/M2 evidence validation."""
+"""Offline mutation, D62, D67, and B4/B6 negative-control tests for M1/M2 evidence validation."""
 from __future__ import annotations
 
-import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -12,132 +12,16 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from evidence import expected_case_keys
-from m2_cases import REQUIRED_PHASES, expected_m2_keys
-from m2_evidence import validate_suite_report
-
-VALID_SHA256 = "a" * 64
-
-
-def _valid_version(tool: str) -> str:
-    return {
-        "claude": "2.1.345 (Claude Code)",
-        "codex": "codex-cli 0.178.0",
-        "opencode": "1.19.5",
-        "pi": "1.10.0",
-    }.get(tool, "2.1.345 (Claude Code)")
-
-
-def _valid_exec(
-    role: str = "session",
-    tool: str = "claude",
-    *,
-    pid: int | None = 4242,
-    ppid: int | None = 4201,
-) -> dict[str, object]:
-    return {
-        "role": role,
-        "tool": tool,
-        "executable": f"/usr/local/bin/{tool}",
-        "realpath": f"/opt/tools/{tool}",
-        "native_realpath": f"/opt/tools/native/{tool}",
-        "version": _valid_version(tool),
-        "identity": {"dev": 1, "ino": 2, "size": 3, "mtime_ns": 4},
-        "pid": pid,
-        "ppid": ppid,
-        "exit_code": 0,
-        "error": None,
-    }
-
-
-def _valid_m2_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
-    row_id = case_key.split(":", 1)[0]
-    parts = case_key.split(":")
-    tool = parts[1] if len(parts) > 1 and parts[1] in ("claude", "codex", "opencode", "pi") else "codex"
-    phases = list(REQUIRED_PHASES[row_id])
-    subchecks = {
-        phase: {"ok": True, "measured": True, "detail": f"verified:{row_id}:{phase}"}
-        for phase in phases
-    }
-    is_receiver = row_id in ("P10", "P11", "P12", "P13", "P14")
-    deliveries = 2 if row_id == "P10" else (1 if is_receiver else 0)
-    notices = 1 if row_id in ("P11", "P13") else 0
-    return {
-        "case_key": case_key,
-        "revision": rev,
-        "binary_sha256": VALID_SHA256,
-        "elapsed_seconds": 0.42,
-        "real_components": ["brain-binary", f"installed-{tool}-binary", "m2-screen-vt100"],
-        "simulated_components": ["local-loopback-model"],
-        "phases": phases,
-        "subchecks": subchecks,
-        "observed_execs": [
-            _valid_exec("probe", tool, pid=4200, ppid=1001),
-            _valid_exec("session", tool, pid=4242, ppid=4201),
-        ],
-        "measured_session_exec_count": 1,
-        "terminal_deliveries": deliveries,
-        "frame_evidence": {
-            "frames_observed": 4,
-            "max_seq": 4,
-            "geometry_checked": True,
-            **({"view": parts[2], "side": parts[3]} if row_id == "P01" and len(parts) == 4 else {}),
-        },
-        "trust_evidence": {"checked": True, "persistent_trust_changed": False},
-        "network_evidence": {"outbound_denied_verified": True, "unauthorized_network": False},
-        "delivery_evidence": {
-            "checked": is_receiver,
-            "terminal_deliveries": deliveries,
-            "notices": notices,
-        },
-        "cleanup_evidence": {"checked": True, "child_exited": True, "sessions_released": True},
-        "unauthorized_network": False,
-        "persistent_trust_changed": False,
-        "passed": True,
-        "reason": "ok",
-    }
-
-
-def _valid_m1_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
-    parts = case_key.split(":")
-    row_id = parts[0]
-    tool = parts[1] if len(parts) > 1 and parts[1] in ("claude", "codex", "opencode", "pi") else "claude"
-    is_forced = row_id == "A03" and case_key.endswith(":forced-failure")
-    execs = [_valid_exec("probe", tool, pid=5000, ppid=1001)]
-    if not is_forced:
-        execs.append(_valid_exec("session", tool, pid=5102, ppid=5101))
-    return {
-        "case_id": case_key,
-        "case_key": case_key,
-        "row": row_id,
-        "revision": rev,
-        "binary_sha256": VALID_SHA256,
-        "frontend": tool,
-        "frontend_version": _valid_version(tool),
-        "real_components": ["brain-binary", f"installed-{tool}-binary"],
-        "simulated_components": ["local-loopback-model"],
-        "elapsed_ms": 420,
-        "counts": {
-            "brain_sessions_recorded": 0 if is_forced else 1,
-            "frontend_turns": 0 if is_forced else 1,
-            "model_matched_requests": 0 if is_forced else 1,
-        },
-        "checks": {
-            "sentinel_triggered": False,
-            "trust_prompt_seen": False,
-            "frontend_launched": not is_forced,
-            "ready_marker_verified": not is_forced,
-            "source_trust_unchanged": True,
-        },
-        "observed_execs": execs,
-        "network_evidence": {"outbound_denied_verified": True, "unauthorized_network": False},
-        "passed": True,
-        "reason": "ok",
-    }
-
-
-def _write_rows(path: pathlib.Path, rows: list[dict[str, object]]) -> pathlib.Path:
-    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    return path
+from exec_observer import validate_exec_provenance
+from m2_cases import expected_m2_keys
+from m2_evidence import validate_m1_row, validate_m2_row, validate_suite_report
+from m2_evidence_fixtures import (
+    VALID_SHA256,
+    valid_exec,
+    valid_m1_row,
+    valid_m2_row,
+    write_rows,
+)
 
 
 class TestM2EvidenceValidator(unittest.TestCase):
@@ -146,7 +30,7 @@ class TestM2EvidenceValidator(unittest.TestCase):
         self.assertEqual(len(keys), 151)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            valid = _write_rows(root / "valid.jsonl", [_valid_m2_row(k) for k in keys])
+            valid = write_rows(root / "valid.jsonl", [valid_m2_row(k) for k in keys])
             self.assertEqual(
                 validate_suite_report(
                     valid,
@@ -161,14 +45,14 @@ class TestM2EvidenceValidator(unittest.TestCase):
             empty.write_text("", encoding="utf-8")
             self.assertTrue(validate_suite_report(empty, suite="m2", expected_revision="deadbeef"))
 
-            omitted = _write_rows(root / "omitted.jsonl", [_valid_m2_row(k) for k in keys[:-1]])
+            omitted = write_rows(root / "omitted.jsonl", [valid_m2_row(k) for k in keys[:-1]])
             errs = validate_suite_report(omitted, suite="m2", expected_revision="deadbeef")
             self.assertTrue(any("missing 1 m2" in e for e in errs), errs)
 
-            reordered = [_valid_m2_row(k) for k in keys]
+            reordered = [valid_m2_row(k) for k in keys]
             reordered[0]["phases"] = list(reversed(reordered[0]["phases"]))  # type: ignore[arg-type]
             errs = validate_suite_report(
-                _write_rows(root / "reordered.jsonl", reordered),
+                write_rows(root / "reordered.jsonl", reordered),
                 suite="m2",
                 expected_revision="deadbeef",
             )
@@ -182,12 +66,12 @@ class TestM2EvidenceValidator(unittest.TestCase):
             errs = validate_suite_report(dup_key, suite="m2", expected_revision="deadbeef")
             self.assertTrue(any("duplicate JSON object key" in e for e in errs), errs)
 
-            dup_deliv = [_valid_m2_row(k) for k in keys]
+            dup_deliv = [valid_m2_row(k) for k in keys]
             p12_idx = next(i for i, r in enumerate(dup_deliv) if str(r["case_key"]).startswith("P12:"))
             dup_deliv[p12_idx]["terminal_deliveries"] = 2
             dup_deliv[p12_idx]["delivery_evidence"]["terminal_deliveries"] = 2  # type: ignore[index]
             errs = validate_suite_report(
-                _write_rows(root / "dup_deliv.jsonl", dup_deliv),
+                write_rows(root / "dup_deliv.jsonl", dup_deliv),
                 suite="m2",
                 expected_revision="deadbeef",
             )
@@ -201,14 +85,14 @@ class TestM2EvidenceValidator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
 
-            m1_stub = _write_rows(root / "m1-stub.jsonl", [{"case_key": k, "passed": True} for k in m1_keys])
+            m1_stub = write_rows(root / "m1-stub.jsonl", [{"case_key": k, "passed": True} for k in m1_keys])
             self.assertTrue(
                 validate_suite_report(
                     m1_stub, suite="m1", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
                 )
             )
 
-            m1_valid = _write_rows(root / "m1-valid.jsonl", [_valid_m1_row(k) for k in m1_keys])
+            m1_valid = write_rows(root / "m1-valid.jsonl", [valid_m1_row(k) for k in m1_keys])
             self.assertEqual(
                 validate_suite_report(
                     m1_valid, suite="m1", expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256
@@ -217,13 +101,13 @@ class TestM2EvidenceValidator(unittest.TestCase):
             )
 
             # M1 cross-frontend relabeling MUST fail.
-            m1_relabel = [_valid_m1_row(k) for k in m1_keys]
+            m1_relabel = [valid_m1_row(k) for k in m1_keys]
             m1_relabel[0]["observed_execs"] = [
-                _valid_exec("probe", "codex", pid=5000, ppid=1001),
-                _valid_exec("session", "codex", pid=5102, ppid=5101),
+                valid_exec("probe", "codex", pid=5000, ppid=1001),
+                valid_exec("session", "codex", pid=5102, ppid=5101),
             ]
             errs = validate_suite_report(
-                _write_rows(root / "m1-relabel.jsonl", m1_relabel),
+                write_rows(root / "m1-relabel.jsonl", m1_relabel),
                 suite="m1",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -231,11 +115,11 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("does not match case frontend" in e for e in errs), errs)
 
             # Missing real_components/simulated_components on M2 MUST fail.
-            no_comp = [_valid_m2_row(k) for k in m2_keys]
+            no_comp = [valid_m2_row(k) for k in m2_keys]
             no_comp[0].pop("real_components", None)
             no_comp[0].pop("simulated_components", None)
             errs = validate_suite_report(
-                _write_rows(root / "m2-no-comp.jsonl", no_comp),
+                write_rows(root / "m2-no-comp.jsonl", no_comp),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -244,11 +128,11 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("simulated_components" in e for e in errs), errs)
 
             # Boolean masquerading as int in frame_evidence or terminal_deliveries MUST fail.
-            bool_int = [_valid_m2_row(k) for k in m2_keys]
+            bool_int = [valid_m2_row(k) for k in m2_keys]
             bool_int[0]["frame_evidence"]["frames_observed"] = True  # type: ignore[index]
             bool_int[0]["terminal_deliveries"] = False
             errs = validate_suite_report(
-                _write_rows(root / "m2-bool-int.jsonl", bool_int),
+                write_rows(root / "m2-bool-int.jsonl", bool_int),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -257,11 +141,11 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("terminal_deliveries" in e for e in errs), errs)
 
             # Same-frontend P01 relabeling (omitted view/side AND wrong view/side) MUST fail.
-            same_fe = [_valid_m2_row(k) for k in m2_keys]
+            same_fe = [valid_m2_row(k) for k in m2_keys]
             p01_idx = next(i for i, r in enumerate(same_fe) if r["case_key"] == "P01:claude:logs:right")
             same_fe[p01_idx]["frame_evidence"] = {"frames_observed": 4, "max_seq": 4, "geometry_checked": True}
             errs = validate_suite_report(
-                _write_rows(root / "m2-p01-omit.jsonl", same_fe),
+                write_rows(root / "m2-p01-omit.jsonl", same_fe),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -269,12 +153,12 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("frame_evidence.view" in e and "P01:claude:logs:right" in e for e in errs), errs)
 
             # P10 single-turn (terminal_deliveries=1) MUST fail (P10 requires 2 turns).
-            p10_one = [_valid_m2_row(k) for k in m2_keys]
+            p10_one = [valid_m2_row(k) for k in m2_keys]
             p10_idx = next(i for i, r in enumerate(p10_one) if str(r["case_key"]).startswith("P10:"))
             p10_one[p10_idx]["terminal_deliveries"] = 1
             p10_one[p10_idx]["delivery_evidence"]["terminal_deliveries"] = 1  # type: ignore[index]
             errs = validate_suite_report(
-                _write_rows(root / "m2-p10-one.jsonl", p10_one),
+                write_rows(root / "m2-p10-one.jsonl", p10_one),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -282,13 +166,13 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("P10" in e for e in errs), errs)
 
             # Wrapper PID (session.ppid == probe.pid) MUST fail.
-            wrap_ppid = [_valid_m2_row(k) for k in m2_keys]
+            wrap_ppid = [valid_m2_row(k) for k in m2_keys]
             wrap_ppid[0]["observed_execs"] = [
-                _valid_exec("probe", "claude", pid=4200, ppid=1001),
-                _valid_exec("session", "claude", pid=4242, ppid=4200),
+                valid_exec("probe", "claude", pid=4200, ppid=1001),
+                valid_exec("session", "claude", pid=4242, ppid=4200),
             ]
             errs = validate_suite_report(
-                _write_rows(root / "m2-wrap-ppid.jsonl", wrap_ppid),
+                write_rows(root / "m2-wrap-ppid.jsonl", wrap_ppid),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -301,24 +185,25 @@ class TestM2EvidenceValidator(unittest.TestCase):
             root = pathlib.Path(tmp)
 
             # 1. P01 claude/tasks/left relabeled as P01:pi:logs:right MUST fail.
-            relabeled = [_valid_m2_row(k) for k in m2_keys]
+            relabeled = [valid_m2_row(k) for k in m2_keys]
             p01_pi_idx = next(i for i, r in enumerate(relabeled) if r["case_key"] == "P01:pi:logs:right")
-            claude_row = _valid_m2_row("P01:claude:tasks:left")
+            claude_row = valid_m2_row("P01:claude:tasks:left")
             claude_row["case_key"] = "P01:pi:logs:right"
             relabeled[p01_pi_idx] = claude_row
-            errs1 = validate_suite_report(
-                _write_rows(root / "d67-1.jsonl", relabeled),
-                suite="m2",
-                expected_revision="deadbeef",
-                expected_binary_sha256=VALID_SHA256,
+            self.assertTrue(
+                validate_suite_report(
+                    write_rows(root / "d67-1.jsonl", relabeled),
+                    suite="m2",
+                    expected_revision="deadbeef",
+                    expected_binary_sha256=VALID_SHA256,
+                )
             )
-            self.assertTrue(errs1)
 
             # 2. cleanup_evidence.sessions_released = False MUST fail.
-            unreleased = [_valid_m2_row(k) for k in m2_keys]
+            unreleased = [valid_m2_row(k) for k in m2_keys]
             unreleased[0]["cleanup_evidence"]["sessions_released"] = False  # type: ignore[index]
             errs2 = validate_suite_report(
-                _write_rows(root / "d67-2.jsonl", unreleased),
+                write_rows(root / "d67-2.jsonl", unreleased),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -326,12 +211,12 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("sessions_released" in e for e in errs2), errs2)
 
             # 3. P11 cancellation with zero notices and zero deliveries MUST fail.
-            p11_zero = [_valid_m2_row(k) for k in m2_keys]
+            p11_zero = [valid_m2_row(k) for k in m2_keys]
             p11_idx = next(i for i, r in enumerate(p11_zero) if str(r["case_key"]).startswith("P11:"))
             p11_zero[p11_idx]["terminal_deliveries"] = 0
             p11_zero[p11_idx]["delivery_evidence"] = {"checked": True, "terminal_deliveries": 0, "notices": 0}
             errs3 = validate_suite_report(
-                _write_rows(root / "d67-3.jsonl", p11_zero),
+                write_rows(root / "d67-3.jsonl", p11_zero),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -339,17 +224,16 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("notice" in e or "delivery" in e for e in errs3), errs3)
 
             # 4. P15 positive codex-cli 0.179.0 where tool is an absolute path MUST fail.
-            p15_abs = [_valid_m2_row(k) for k in m2_keys]
+            p15_abs = [valid_m2_row(k) for k in m2_keys]
             p15_idx = next(i for i, r in enumerate(p15_abs) if str(r["case_key"]).startswith("P15:"))
             p15_abs[p15_idx]["observed_execs"] = [
-                _valid_exec("probe", "codex", pid=4200, ppid=1001),
-                {
-                    **_valid_exec("session", "/opt/ambient/bin/codex", pid=4242, ppid=4201),
-                    "version": "codex-cli 0.179.0",
-                },
+                valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.179.0"),
+                valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.352 (Claude Code)"),
+                valid_exec("probe", "codex", pid=4200, ppid=1001),
+                valid_exec("session", "/opt/ambient/bin/codex", pid=4242, ppid=4201, version="codex-cli 0.179.0"),
             ]
             errs4 = validate_suite_report(
-                _write_rows(root / "d67-4.jsonl", p15_abs),
+                write_rows(root / "d67-4.jsonl", p15_abs),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
@@ -357,22 +241,115 @@ class TestM2EvidenceValidator(unittest.TestCase):
             self.assertTrue(any("0.179.0" in e or "unsupported" in e for e in errs4), errs4)
 
             # 5. Positive session reporting error='process_failed' + exit_code=1 MUST fail.
-            proc_fail = [_valid_m2_row(k) for k in m2_keys]
+            proc_fail = [valid_m2_row(k) for k in m2_keys]
             proc_fail[0]["observed_execs"] = [
-                _valid_exec("probe", "claude", pid=4200, ppid=1001),
+                valid_exec("probe", "claude", pid=4200, ppid=1001),
                 {
-                    **_valid_exec("session", "claude", pid=4242, ppid=4201),
+                    **valid_exec("session", "claude", pid=4242, ppid=4201),
                     "error": "process_failed",
                     "exit_code": 1,
                 },
             ]
             errs5 = validate_suite_report(
-                _write_rows(root / "d67-5.jsonl", proc_fail),
+                write_rows(root / "d67-5.jsonl", proc_fail),
                 suite="m2",
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
             )
             self.assertTrue(any("process_failed" in e or "exit_code" in e for e in errs5), errs5)
+
+    def test_b6_v1_probeless_runner_pid_spoof_fails_closed(self) -> None:
+        spoofed = [valid_exec("session", "claude", pid=os.getpid(), ppid=os.getppid())]
+        errs = validate_exec_provenance(spoofed, expected_session_execs=1, expected_frontend="claude")
+        self.assertTrue(any("probe" in e.lower() for e in errs), errs)
+
+        row = valid_m2_row("P01:claude:tasks:left")
+        row["observed_execs"] = spoofed
+        row_errs = validate_m2_row(row, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256)
+        self.assertTrue(any("probe" in e.lower() for e in row_errs), row_errs)
+
+    def test_b6_v2_multiline_and_substring_version_spoofs_fail_closed(self) -> None:
+        probe_cl = valid_exec("probe", "claude", pid=4200, ppid=1001)
+        for spoof_ver in (
+            "2.1.345 (Claude Code)\n2.1.352 (Claude Code)",
+            "2.1.3450 (Claude Code)",
+            "2.1.345 (Claude Code) extra",
+        ):
+            sess = valid_exec("session", "claude", pid=4242, ppid=4201, version=spoof_ver)
+            errs = validate_exec_provenance(
+                [probe_cl, sess], expected_session_execs=1, expected_frontend="claude"
+            )
+            self.assertTrue(errs, f"expected rejection for spoofed claude version {spoof_ver!r}")
+
+        probe_cx = valid_exec("probe", "codex", pid=4200, ppid=1001)
+        for spoof_ver in (
+            "codex-cli 0.178.0\ncodex-cli 0.179.0",
+            "codex-cli 0.178.00",
+            "0.178.0",
+        ):
+            sess = valid_exec("session", "codex", pid=4242, ppid=4201, version=spoof_ver)
+            errs = validate_exec_provenance(
+                [probe_cx, sess], expected_session_execs=1, expected_frontend="codex"
+            )
+            self.assertTrue(errs, f"expected rejection for spoofed codex version {spoof_ver!r}")
+
+    def test_b4_and_b6_m1_components_forced_failure_readiness_notices_and_ambient_probes(self) -> None:
+        # M1 missing component lists MUST fail.
+        m1_no_comp = valid_m1_row("A01:claude:fresh-canonical-default")
+        m1_no_comp.pop("real_components", None)
+        m1_errs = validate_m1_row(m1_no_comp, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256)
+        self.assertTrue(any("real_components" in e for e in m1_errs), m1_errs)
+
+        # M1 A03 forced-failure with spurious session exec MUST fail.
+        m1_forced = valid_m1_row("A03:claude:sms:forced-failure")
+        m1_forced["observed_execs"] = [
+            valid_exec("probe", "claude", pid=5000, ppid=1001),
+            valid_exec("session", "claude", pid=5102, ppid=5101),
+        ]
+        f_errs = validate_m1_row(m1_forced, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256)
+        self.assertTrue(any("forced-failure" in e or "session" in e for e in f_errs), f_errs)
+
+        # M2 missing/false/zero/bool readiness_evidence MUST fail.
+        for bad_ready in (
+            None,
+            {"checked": True, "ready_marker_verified": False, "verified_launch_count": 0},
+            {"checked": True, "ready_marker_verified": True, "verified_launch_count": True},
+        ):
+            r = valid_m2_row("P03:claude")
+            if bad_ready is None:
+                r.pop("readiness_evidence", None)
+            else:
+                r["readiness_evidence"] = bad_ready
+            errs = validate_m2_row(r, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256)
+            self.assertTrue(any("readiness_evidence" in e for e in errs), (bad_ready, errs))
+
+        # P10 nonzero notices, P11 fabricated notices=1, P14 zero notices MUST fail.
+        p10 = valid_m2_row("P10:claude:sms")
+        p10["delivery_evidence"]["notices"] = 1  # type: ignore[index]
+        self.assertTrue(validate_m2_row(p10, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
+
+        p11 = valid_m2_row("P11:claude:sms:key")
+        p11["delivery_evidence"]["notices"] = 1  # type: ignore[index]
+        self.assertTrue(validate_m2_row(p11, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
+
+        p14 = valid_m2_row("P14:claude:sms")
+        p14["delivery_evidence"]["notices"] = 0  # type: ignore[index]
+        self.assertTrue(validate_m2_row(p14, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
+
+        # P15 missing ambient 0.179.0 / 2.1.352 probes and P16:claude missing 2.1.352 probe MUST fail.
+        p15 = valid_m2_row("P15:codex:main")
+        p15["observed_execs"] = [
+            valid_exec("probe", "codex", pid=4200, ppid=1001),
+            valid_exec("session", "codex", pid=4242, ppid=4201),
+        ]
+        self.assertTrue(validate_m2_row(p15, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
+
+        p16_cl = valid_m2_row("P16:claude")
+        p16_cl["observed_execs"] = [
+            valid_exec("probe", "claude", pid=4200, ppid=1001),
+            valid_exec("session", "claude", pid=4242, ppid=4201),
+        ]
+        self.assertTrue(validate_m2_row(p16_cl, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
 
 
 if __name__ == "__main__":

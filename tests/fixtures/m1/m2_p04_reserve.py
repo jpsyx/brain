@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import pathlib
-import sqlite3
 import subprocess
 import time
 import uuid
@@ -12,13 +11,14 @@ if __package__:
     from .frames import ScreenHelper
     from .isolated import IsolatedContext, wrap_loopback_only
     from .m2_common import (
-        ALT_H, ALT_L, CTRL_D, CTRL_M_KITTY, CTRL_N, CTRL_P, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS,
+        ALT_H, ALT_L, CTRL_D, CTRL_M_KITTY, CTRL_N, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS,
         _hash_trust_files, _query_brain_sessions, _query_manual_sessions, build_m2_child_env,
         build_m2_record, collect_m2_execs, detect_brain_panel_side, query_locked_sessions,
         require_m2_screen, verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
     from .model import LoopbackModelServer, TurnSpec
+    from .receiver_e2e import find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
     from .runner import M1_API_KEY, _read_brain_logs
     from .terminal import observed_case_runs, reset_case_observations, run_pty
@@ -27,13 +27,14 @@ else:
     from frames import ScreenHelper
     from isolated import IsolatedContext, wrap_loopback_only
     from m2_common import (
-        ALT_H, ALT_L, CTRL_D, CTRL_M_KITTY, CTRL_N, CTRL_P, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS,
+        ALT_H, ALT_L, CTRL_D, CTRL_M_KITTY, CTRL_N, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS,
         _hash_trust_files, _query_brain_sessions, _query_manual_sessions, build_m2_child_env,
         build_m2_record, collect_m2_execs, detect_brain_panel_side, query_locked_sessions,
         require_m2_screen, verify_sessions_released,
     )
     from m2_matrix import register_row_handler
     from model import LoopbackModelServer, TurnSpec
+    from receiver_e2e import find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
     from runner import M1_API_KEY, _read_brain_logs
     from terminal import observed_case_runs, reset_case_observations, run_pty
@@ -41,9 +42,7 @@ else:
 
 
 def _clean_exit_bytes(frontend: str) -> bytes:
-    if frontend == "pi":
-        return CTRL_D
-    return b"/exit\r"
+    return CTRL_D if frontend == "pi" else b"/exit\r"
 
 
 def _handle_p04(
@@ -93,6 +92,9 @@ def _handle_p04(
             "sub": 0,
             "frames": 0,
             "max_seq": 0,
+            "ready_ids": set(),
+            "geom_open_seen": False,
+            "geom_hidden_seen": False,
             "initial_id": None,
             "rotated_id": None,
             "reopened_id": None,
@@ -109,9 +111,12 @@ def _handle_p04(
                 snap = scr.snapshot()
                 st["frames"] += 1
                 st["max_seq"] = max(st["max_seq"], snap.seq)
+                st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
                 now = time.monotonic()
                 dt = now - st["t"]
                 cur_side, _ = detect_brain_panel_side(snap)
+                if cur_side is not None:
+                    st["geom_open_seen"] = True
                 stage = st["stage"]
 
                 if stage == "wait_main":
@@ -125,10 +130,8 @@ def _handle_p04(
                     oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 4.5
                     if st["sub"] == 0 and not starting and oc_ready:
                         st["sub"] = 1; st["t"] = now; return ALT_L
-                    if st["sub"] == 1 and dt >= 0.7:
-                        st["sub"] = 2; st["t"] = now; return f"Reply to {n1}".encode()
-                    if st["sub"] == 2 and dt >= 0.8:
-                        st["sub"] = 3; st["t"] = now; return b"\r"
+                    if st["sub"] == 1 and dt >= 0.7: st["sub"] = 2; st["t"] = now; return f"Reply to {n1}".encode()
+                    if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; st["t"] = now; return b"\r"
                     if st["sub"] == 3 and dt >= 4.0 and model_srv.metrics().matched_requests == 0:
                         st["sub"] = 4; st["t"] = now; return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
@@ -145,8 +148,7 @@ def _handle_p04(
                         st["sub"] = 2; st["t"] = now; return b"\r"
                     if st["sub"] in (1, 2) and dt >= 2.5 and (frontend != "opencode" or "Ask anything" in text or dt >= 4.0):
                         st["sub"] = 3; st["t"] = now; return f"Reply to {n2}".encode()
-                    if st["sub"] == 3 and dt >= 0.8:
-                        st["sub"] = 4; st["t"] = now; return b"\r"
+                    if st["sub"] == 3 and dt >= 0.8: st["sub"] = 4; st["t"] = now; return b"\r"
                     if st["sub"] == 4 and dt >= 4.0 and model_srv.metrics().matched_requests < 2:
                         st["sub"] = 5; st["t"] = now; return b"\r"
                     if model_srv.metrics().matched_requests >= 2:
@@ -168,6 +170,7 @@ def _handle_p04(
                         st["sub"] = 1
                         return CTRL_D
                     if cur_side is None and dt >= 0.8:
+                        st["geom_hidden_seen"] = True
                         st["closed_ok"] = True
                         st["stage"], st["t"], st["sub"] = "reserved_check", now, 0
                     return None
@@ -177,7 +180,7 @@ def _handle_p04(
                         no_respawn = _read_brain_logs(home).count("manual session launch ok") == st["launches_before_close"]
                         locked = query_locked_sessions(state_db, frontend)
                         still_locked = any(sid == st["rotated_id"] for sid, _pid in locked)
-                        # Verify same-workspace alias singleton refuses concurrent launch while empty.
+                        # Verify same-workspace alias singleton refuses concurrent launch with exact refusal stderr.
                         ex, sargs = wrap_loopback_only(brain_bin.resolve(), ["-w", "m1-alias", flag, "--no-manual-sessions"])
                         dup_proc = subprocess.run(
                             [str(ex), *sargs],
@@ -189,18 +192,25 @@ def _handle_p04(
                             timeout=6.0,
                             check=False,
                         )
-                        st["singleton_refused"] = dup_proc.returncode != 0
+                        dup_stderr = (dup_proc.stderr + "\n" + dup_proc.stdout).lower()
+                        st["singleton_refused"] = dup_proc.returncode != 0 and "already running" in dup_stderr
                         st["reserved_ok"] = cur_side is None and no_respawn and still_locked and st["singleton_refused"]
                         st["stage"], st["t"], st["sub"] = "reopen", now, 0
                         return CTRL_M_KITTY
                     return None
 
                 if stage == "reopen":
+                    text = snap.text()
+                    starting = "Starting…" in text or "Starting..." in text
+                    oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 4.5
                     if st["sub"] == 0 and _read_brain_logs(home).count("manual session launch ok") > st["launches_before_close"] and cur_side is not None:
                         st["sub"] = 1; st["t"] = now; return None
-                    if st["sub"] == 1 and dt >= 1.4: st["sub"] = 2; return ALT_L
-                    if st["sub"] == 2 and dt >= 2.0: st["sub"] = 3; return f"Reply to {n3}".encode()
-                    if st["sub"] == 3 and dt >= 2.6: st["sub"] = 4; return b"\r"
+                    if st["sub"] == 1 and not starting and oc_ready and dt >= 0.8:
+                        st["sub"] = 2; st["t"] = now; return ALT_L
+                    if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; st["t"] = now; return f"Reply to {n3}".encode()
+                    if st["sub"] == 3 and dt >= 0.8: st["sub"] = 4; st["t"] = now; return b"\r"
+                    if st["sub"] == 4 and dt >= 4.0 and model_srv.metrics().matched_requests < 3:
+                        st["sub"] = 5; st["t"] = now; return b"\r"
                     if model_srv.metrics().matched_requests >= 3:
                         mrows = _query_manual_sessions(state_db, frontend)
                         st["reopened_id"] = mrows[0][2] if mrows else None
@@ -219,21 +229,30 @@ def _handle_p04(
                 ["-w", "m1-fixture", flag],
                 cwd=home,
                 env=env,
-                timeout_seconds=75.0,
+                timeout_seconds=80.0,
                 on_chunk=scr.feed,
                 step_send=step_send,
             )
 
+        st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+        ready_cnt = len(st["ready_ids"])
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend)
         execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
         subchecks = {
             "rotate_and_turn": {"ok": st["rotate_ok"], "measured": True, "detail": f"mode={mode} rotated={st['rotate_ok']}"},
             "close_or_exit": {"ok": st["closed_ok"], "measured": True, "detail": f"mode={mode} collapsed={st['closed_ok']}"},
-            "reserved_check": {"ok": st["reserved_ok"], "measured": True, "detail": f"locked_and_singleton_refused={st['reserved_ok']} singleton={st['singleton_refused']}"},
-            "reopen_resumed": {"ok": st["reopen_ok"], "measured": True, "detail": f"exact_rotated_resumed={st['reopen_ok']}"},
+            "reserved_check": {"ok": st["reserved_ok"], "measured": True, "detail": f"locked_and_singleton_refused={st['reserved_ok']} singleton_msg={st['singleton_refused']}"},
+            "reopen_resumed": {"ok": st["reopen_ok"] and ready_cnt >= 1, "measured": True, "detail": f"exact_rotated_resumed={st['reopen_ok']} ready={ready_cnt}"},
         }
-        ok = not res.timed_out and st["rotate_ok"] and st["closed_ok"] and st["reserved_ok"] and st["reopen_ok"]
+        ok = (
+            not res.timed_out
+            and st["rotate_ok"]
+            and st["closed_ok"]
+            and st["reserved_ok"]
+            and st["reopen_ok"]
+            and ready_cnt >= 1
+        )
         return build_m2_record(
             case_key=case_key,
             revision=revision,
@@ -245,11 +264,13 @@ def _handle_p04(
             session_execs=sess_cnt,
             frames_observed=st["frames"],
             max_seq=st["max_seq"],
-            geometry_checked=st["frames"] > 0,
+            geometry_checked=st["geom_open_seen"] and st["geom_hidden_seen"],
             trust_unchanged=trust_unchanged,
             child_exited=not res.timed_out,
             sessions_released=sessions_released,
-            reason=f"stage={st['stage']} rot={st['rotate_ok']} cls={st['closed_ok']} rsv={st['reserved_ok']} re={st['reopen_ok']}",
+            ready_launch_count=ready_cnt,
+            unauthorized_network=model_srv.metrics().unauthorized_requests > 0,
+            reason=f"stage={st['stage']} rot={st['rotate_ok']} cls={st['closed_ok']} rsv={st['reserved_ok']} re={st['reopen_ok']} ready={ready_cnt}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p04-main-{mode}-reservation"],
             simulated_components=["local-loopback-model", "loopback-npm-registry"],
         )

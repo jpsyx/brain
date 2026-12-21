@@ -10,12 +10,10 @@ from typing import Any
 if __package__:
     from .frames import ScreenHelper
     from .isolated import IsolatedContext
-    from .launcher import CompiledFixtureLauncher
     from .m2_common import (
-        ALT_H, ALT_L, CTRL_B, CTRL_P, CTRL_Q, CTRL_X, ESC, FRONTEND_CLI_FLAGS,
-        _hash_trust_files, build_m2_record, collect_m2_execs, detect_brain_panel_side,
-        detect_main_view, query_receiver_deliveries, query_receiver_jobs, require_m2_screen,
-        seed_panel_side_db, verify_sessions_released,
+        CTRL_B, CTRL_Q, FRONTEND_CLI_FLAGS, _hash_trust_files, build_m2_record, collect_m2_execs,
+        detect_brain_panel_side, detect_main_view, query_receiver_deliveries, query_receiver_jobs,
+        require_m2_screen, seed_panel_side_db, verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
     from .m2_rx_helpers import (
@@ -24,19 +22,17 @@ if __package__:
     )
     from .model import LoopbackModelServer, TurnSpec
     from .providers import LoopbackProviderServer
-    from .receiver_e2e import _read_server_port
+    from .receiver_e2e import _read_server_port, find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
-    from .runner import M1_API_KEY, _resolve_frontend_binary
+    from .runner import M1_API_KEY
     from .terminal import observed_case_runs, reset_case_observations, run_pty
 else:
     from frames import ScreenHelper
     from isolated import IsolatedContext
-    from launcher import CompiledFixtureLauncher
     from m2_common import (
-        ALT_H, ALT_L, CTRL_B, CTRL_P, CTRL_Q, CTRL_X, ESC, FRONTEND_CLI_FLAGS,
-        _hash_trust_files, build_m2_record, collect_m2_execs, detect_brain_panel_side,
-        detect_main_view, query_receiver_deliveries, query_receiver_jobs, require_m2_screen,
-        seed_panel_side_db, verify_sessions_released,
+        CTRL_B, CTRL_Q, FRONTEND_CLI_FLAGS, _hash_trust_files, build_m2_record, collect_m2_execs,
+        detect_brain_panel_side, detect_main_view, query_receiver_deliveries, query_receiver_jobs,
+        require_m2_screen, seed_panel_side_db, verify_sessions_released,
     )
     from m2_matrix import register_row_handler
     from m2_rx_helpers import (
@@ -45,9 +41,9 @@ else:
     )
     from model import LoopbackModelServer, TurnSpec
     from providers import LoopbackProviderServer
-    from receiver_e2e import _read_server_port
+    from receiver_e2e import _read_server_port, find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
-    from runner import M1_API_KEY, _resolve_frontend_binary
+    from runner import M1_API_KEY
     from terminal import observed_case_runs, reset_case_observations, run_pty
 
 
@@ -58,7 +54,7 @@ def _handle_p10(
     revision: str,
     binary_sha: str,
 ) -> dict[str, Any]:
-    """P10: zero manuals, saved side, 2 signed inbound turns with main-view focus preserved, final full width."""
+    """P10: zero manuals, saved side, 2 signed inbound turns resuming same conversation with main-view focus preserved, durable acks, 0 notices."""
     started = time.monotonic()
     _, frontend, channel = case_key.split(":")
     helper_path = require_m2_screen()
@@ -95,6 +91,7 @@ def _handle_p10(
             "sub": 0,
             "frames": 0,
             "max_seq": 0,
+            "ready_ids": set(),
             "suppressed_ok": False,
             "focus_preserved": False,
             "side_ok": False,
@@ -108,6 +105,7 @@ def _handle_p10(
                     snap = scr.snapshot()
                     st["frames"] += 1
                     st["max_seq"] = max(st["max_seq"], snap.seq)
+                    st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
                     now = time.monotonic()
                     dt = now - st["t"]
                     cur_side, _ = detect_brain_panel_side(snap)
@@ -116,9 +114,7 @@ def _handle_p10(
                     if stage == "wait_server":
                         port = _read_server_port(home)
                         if st["sub"] == 0 and detect_main_view(snap) is not None:
-                            st["sub"] = 1
-                            st["t"] = now
-                            return CTRL_B  # Switch to Brain Search view so typing proves main-view focus!
+                            st["sub"] = 1; st["t"] = now; return CTRL_B
                         if st["sub"] == 1 and port is not None and detect_main_view(snap) == "search" and dt >= 0.4:
                             st["suppressed_ok"] = cur_side is None
                             if try_send_signed_inbound(
@@ -137,10 +133,7 @@ def _handle_p10(
                         if cur_side == "right":
                             st["side_ok"] = True
                         if st["sub"] == 0 and model_srv.held_request_seen(n1):
-                            # Type controlled filter text while receiver is live — MUST affect Brain Search, NOT receiver!
-                            st["sub"] = 1
-                            st["t"] = now
-                            return b"m2-note"
+                            st["sub"] = 1; st["t"] = now; return b"m2-note"
                         if st["sub"] == 1 and dt >= 0.6:
                             st["focus_preserved"] = "m2-note" in snap.text() and cur_side == "right"
                             g1.set()
@@ -178,26 +171,50 @@ def _handle_p10(
                     ["--with-receiver", "-w", "m1-fixture", flag, "--no-manual-sessions"],
                     cwd=home,
                     env=env,
-                    timeout_seconds=80.0,
+                    timeout_seconds=85.0,
                     on_chunk=scr.feed,
                     step_send=step_send,
                 )
         finally:
             g1.set()
 
+        st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+        ready_cnt = len(st["ready_ids"])
         a1_cnt = count_matching_answers(provider, channel, a1)
         a2_cnt = count_matching_answers(provider, channel, a2)
+        cancel_cnt = count_cancel_notices(provider, channel)
         deliv_total = a1_cnt + a2_cnt
+
+        jobs = query_receiver_jobs(state_db)
+        delivs = [d for d in query_receiver_deliveries(state_db) if d.get("response_kind") == "final-answer"]
+        same_conv = (
+            len(jobs) == 2
+            and all(j.get("state") == "done" for j in jobs)
+            and bool(jobs[0].get("conversation_id"))
+            and jobs[0].get("conversation_id") == jobs[1].get("conversation_id")
+        )
+        durable_acks = len(delivs) == 2 and all(d.get("state") == "acknowledged" for d in delivs)
+        turn2_verified = st["turn2_ok"] and a2_cnt == 1 and same_conv and durable_acks and cancel_cnt == 0
+
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend)
         execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
         subchecks = {
             "suppressed_start": {"ok": st["suppressed_ok"], "measured": True, "detail": f"hidden_at_start={st['suppressed_ok']}"},
             "first_inbound_turn": {"ok": st["turn1_ok"] and a1_cnt == 1, "measured": True, "detail": f"side_right={st['side_ok']} focus_preserved={st['focus_preserved']} a1={a1_cnt}"},
-            "second_inbound_turn": {"ok": st["turn2_ok"] and a2_cnt == 1, "measured": True, "detail": f"a2={a2_cnt} matched={model_srv.metrics().matched_requests}"},
+            "second_inbound_turn": {"ok": turn2_verified, "measured": True, "detail": f"a2={a2_cnt} same_conv={same_conv} durable_acks={durable_acks} notices={cancel_cnt} ready={ready_cnt}"},
             "final_full_width": {"ok": st["final_full_ok"], "measured": True, "detail": f"collapsed_after_done={st['final_full_ok']}"},
         }
-        ok = not res.timed_out and st["suppressed_ok"] and st["turn1_ok"] and st["turn2_ok"] and st["final_full_ok"] and deliv_total == 2
+        ok = (
+            not res.timed_out
+            and st["suppressed_ok"]
+            and st["turn1_ok"]
+            and turn2_verified
+            and st["final_full_ok"]
+            and deliv_total == 2
+            and cancel_cnt == 0
+            and ready_cnt >= 1
+        )
         return build_m2_record(
             case_key=case_key,
             revision=revision,
@@ -209,15 +226,20 @@ def _handle_p10(
             session_execs=sess_cnt,
             frames_observed=st["frames"],
             max_seq=st["max_seq"],
-            geometry_checked=st["frames"] > 0,
+            geometry_checked=st["suppressed_ok"] and st["side_ok"] and st["final_full_ok"],
             trust_unchanged=trust_unchanged,
             child_exited=not res.timed_out,
             sessions_released=sessions_released,
-            reason=f"stage={st['stage']} a1={a1_cnt} a2={a2_cnt} focus={st['focus_preserved']} side={st['side_ok']}",
+            ready_launch_count=ready_cnt,
+            unauthorized_network=(
+                model_srv.metrics().unauthorized_requests > 0
+                or provider.metrics().unauthorized_requests > 0
+            ),
+            reason=f"stage={st['stage']} a1={a1_cnt} a2={a2_cnt} conv={same_conv} ack={durable_acks} notices={cancel_cnt} ready={ready_cnt}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p10-bg-receiver-{channel}"],
             simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry"],
             terminal_deliveries=deliv_total,
-            notices=0,
+            notices=cancel_cnt,
             is_receiver=True,
         )
 

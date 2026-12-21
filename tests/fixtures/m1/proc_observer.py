@@ -154,24 +154,52 @@ def match_frontend_descendants(
                 continue
             if root_tty and root_tty not in ("??", "?") and tty == root_tty:
                 continue
-        base = os.path.basename(comm.strip()).lower()
+        comm_str = comm.strip()
+        base = os.path.basename(comm_str).lower()
         if not base or base in _INFRA_COMMS:
             continue
-        if fe == "claude" and "claude" in base:
-            exact.append((pid, ppid, base))
-        elif fe == "opencode" and "opencode" in base:
-            exact.append((pid, ppid, base))
+        if fe == "claude" and (base == "claude" or base.startswith("claude.") or base.startswith("claude-")):
+            exact.append((pid, ppid, comm_str))
+        elif fe == "opencode" and (base == "opencode" or base.startswith("opencode.") or base.startswith("opencode-")):
+            exact.append((pid, ppid, comm_str))
         elif fe == "codex":
-            if "codex" in base:
-                exact.append((pid, ppid, base))
+            if base in ("codex", "codex-cli") or base.startswith("codex."):
+                exact.append((pid, ppid, comm_str))
             elif base in ("node", "nodejs"):
-                node_fallback.append((pid, ppid, base))
+                node_fallback.append((pid, ppid, comm_str))
         elif fe == "pi":
             if base == "pi" or base.startswith("pi-"):
-                exact.append((pid, ppid, base))
+                exact.append((pid, ppid, comm_str))
             elif base in ("node", "nodejs"):
-                node_fallback.append((pid, ppid, base))
+                node_fallback.append((pid, ppid, comm_str))
     return exact if exact else node_fallback
+
+
+def merge_observed_frontend_children(
+    observed: dict[int, tuple[int, int, str]],
+    sampled: list[tuple[int, int, str]],
+    frontend: str,
+) -> None:
+    """Merge live child samples and prune parent `node` launcher PIDs once real child spawns."""
+    for kpid, kppid, kcomm in sampled:
+        observed.setdefault(kpid, (kpid, kppid, kcomm))
+    if frontend.strip().lower() not in ("codex", "pi"):
+        return
+    non_node_ppids = {
+        kppid
+        for _kpid, kppid, kcomm in observed.values()
+        if os.path.basename(kcomm.strip()).lower() not in ("node", "nodejs")
+    }
+    if not non_node_ppids:
+        return
+    to_drop = [
+        kpid
+        for kpid, _kppid, kcomm in observed.values()
+        if os.path.basename(kcomm.strip()).lower() in ("node", "nodejs")
+        and kpid in non_node_ppids
+    ]
+    for kpid in to_drop:
+        observed.pop(kpid, None)
 
 
 def sample_frontend_children(

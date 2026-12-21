@@ -172,8 +172,12 @@ def run_brain_cli(
     real_home = pathlib.Path.home().resolve()
     if home.resolve() == real_home:
         raise RuntimeError("refusing to run M1 fixture against host HOME")
+    if __package__:
+        from .isolated import build_child_path
+    else:
+        from isolated import build_child_path
     env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": build_child_path(),
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_CACHE_HOME": str(home / ".cache"),

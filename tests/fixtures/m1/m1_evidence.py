@@ -87,6 +87,7 @@ def validate_m1_row(
 
     if not isinstance(row.get("frontend_version"), str) or not str(row.get("frontend_version")).strip():
         errors.append(f"{case_key}: missing frontend_version")
+    errors.extend(check_component_lists(row, case_key))
 
     counts = row.get("counts")
     if not isinstance(counts, dict) or not counts:
@@ -137,6 +138,10 @@ def validate_m1_row(
                 forbidden_sentinels=forbidden_sentinels,
             )
         )
+        if is_forced_failure and session_count > 0:
+            errors.append(
+                f"{case_key}: forced-failure case must not record positive session execs (got {session_count})"
+            )
         if row_id in ("A01", "A02", "A03", "A04", "A05", "A09") and not is_forced_failure and session_count < 1:
             errors.append(f"{case_key}: expected at least 1 observed session exec")
         if isinstance(counts, dict):

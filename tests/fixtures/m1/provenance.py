@@ -34,7 +34,7 @@ def probe_executable(
     tool_or_path: str,
     *,
     path_env: str | None = None,
-    timeout: float = 2.0,
+    timeout: float = 15.0,
 ) -> ExecutableProvenance:
     """Resolve one executable under the given PATH and read its single-line `--version`."""
     resolved = (

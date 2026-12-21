@@ -14,19 +14,17 @@ if __package__:
     from .isolated import IsolatedContext, build_child_path
     from .launcher import CompiledFixtureLauncher
     from .m2_common import (
-        ALT_1, ALT_9, ALT_H, ALT_L, ALT_LBRACKET, ALT_RBRACKET, CTRL_B, CTRL_L, CTRL_M_KITTY,
-        CTRL_N, CTRL_P, CTRL_Q, CTRL_SHIFT_M_KITTY, CTRL_T, CTRL_X, DOWN_ARROW, ESC,
-        FRONTEND_CLI_FLAGS, LEGACY_CR, _hash_trust_files, _query_brain_sessions,
-        atomic_symlink_swap, build_m2_child_env, build_m2_record, collect_m2_execs,
-        detect_brain_panel_side, detect_main_view, require_m2_screen, seed_tasks_csv,
-        seed_workspace_notes, verify_sessions_released,
+        ALT_1, ALT_3, ALT_9, ALT_H, ALT_L, ALT_LBRACKET, ALT_RBRACKET, CTRL_M_KITTY, CTRL_N, CTRL_P,
+        CTRL_Q, CTRL_X, DOWN_ARROW, ESC, FRONTEND_CLI_FLAGS, LEGACY_CR, _hash_trust_files,
+        _query_manual_sessions, build_m2_child_env, build_m2_record, collect_m2_execs,
+        detect_brain_panel_side, require_m2_screen, seed_tasks_csv, verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
     from .model import LoopbackModelServer, TurnSpec
     from .providers import LoopbackProviderServer
     from .receiver_e2e import (
         M1_MEMBER_PHONE, M1_PUBLIC_BASE_URL, M1_TWILIO_FROM, _install_curl_shim,
-        _post_signed_sms, _read_server_port,
+        _post_signed_sms, _read_server_port, find_verified_ready_launch_ids,
     )
     from .registry import LoopbackNpmRegistry
     from .runner import M1_API_KEY, _read_brain_logs, _resolve_frontend_binary
@@ -37,19 +35,17 @@ else:
     from isolated import IsolatedContext, build_child_path
     from launcher import CompiledFixtureLauncher
     from m2_common import (
-        ALT_1, ALT_9, ALT_H, ALT_L, ALT_LBRACKET, ALT_RBRACKET, CTRL_B, CTRL_L, CTRL_M_KITTY,
-        CTRL_N, CTRL_P, CTRL_Q, CTRL_SHIFT_M_KITTY, CTRL_T, CTRL_X, DOWN_ARROW, ESC,
-        FRONTEND_CLI_FLAGS, LEGACY_CR, _hash_trust_files, _query_brain_sessions,
-        atomic_symlink_swap, build_m2_child_env, build_m2_record, collect_m2_execs,
-        detect_brain_panel_side, detect_main_view, require_m2_screen, seed_tasks_csv,
-        seed_workspace_notes, verify_sessions_released,
+        ALT_1, ALT_3, ALT_9, ALT_H, ALT_L, ALT_LBRACKET, ALT_RBRACKET, CTRL_M_KITTY, CTRL_N, CTRL_P,
+        CTRL_Q, CTRL_X, DOWN_ARROW, ESC, FRONTEND_CLI_FLAGS, LEGACY_CR, _hash_trust_files,
+        _query_manual_sessions, build_m2_child_env, build_m2_record, collect_m2_execs,
+        detect_brain_panel_side, require_m2_screen, seed_tasks_csv, verify_sessions_released,
     )
     from m2_matrix import register_row_handler
     from model import LoopbackModelServer, TurnSpec
     from providers import LoopbackProviderServer
     from receiver_e2e import (
         M1_MEMBER_PHONE, M1_PUBLIC_BASE_URL, M1_TWILIO_FROM, _install_curl_shim,
-        _post_signed_sms, _read_server_port,
+        _post_signed_sms, _read_server_port, find_verified_ready_launch_ids,
     )
     from registry import LoopbackNpmRegistry
     from runner import M1_API_KEY, _read_brain_logs, _resolve_frontend_binary
@@ -81,7 +77,7 @@ def _handle_p06(
     revision: str,
     binary_sha: str,
 ) -> dict[str, Any]:
-    """P06: mix Main, Additional, Skill, Receiver; close selected/bg/stale picker; nav/digits/legacy Enter/Ctrl+M."""
+    """P06: mix Main, Additional, Skill, Receiver; close bg/selected & stale picker; verify nav, digits, Ctrl+N refusal, Ctrl+M, legacy Enter."""
     started = time.monotonic()
     _, frontend = case_key.split(":")
     helper_path = require_m2_screen()
@@ -151,21 +147,32 @@ def _handle_p06(
                 "sub": 0,
                 "frames": 0,
                 "max_seq": 0,
+                "ready_ids": set(),
+                "geom_open_seen": False,
+                "geom_hidden_seen": False,
                 "mixed_ok": False,
                 "stale_ok": False,
-                "close_ok": False,
+                "nav_checks": {},
                 "nav_ok": False,
+                "bg_close_ok": False,
+                "close_ok": False,
                 "rx_sent": False,
+                "hdr_main": "",
             }
             try:
-                with ScreenHelper(helper_path, rows=32, cols=120) as scr:
+                with ScreenHelper(helper_path, rows=32, cols=180) as scr:
                     def step_send() -> bytes | None:
                         snap = scr.snapshot()
                         st["frames"] += 1
                         st["max_seq"] = max(st["max_seq"], snap.seq)
+                        st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
                         now = time.monotonic()
                         dt = now - st["t"]
                         text = snap.text()
+                        hdr = snap.lines[0] if snap.lines else ""
+                        cur_side, _ = detect_brain_panel_side(snap)
+                        if cur_side is not None:
+                            st["geom_open_seen"] = True
                         stage = st["stage"]
 
                         if stage == "wait_main":
@@ -198,67 +205,91 @@ def _handle_p06(
                             if st["rx_sent"] and "Receiver · SMS" in text and "M2 Mix Skill" in text and "Brain" in text:
                                 st["mixed_ok"] = True
                                 st["stage"], st["t"], st["sub"] = "stale_picker", now, 0
-                                return ALT_H + CTRL_P
+                                return ALT_3
                             return None
 
                         if stage == "stale_picker":
-                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return b"Close a brain session"
-                            if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"\r"
-                            if st["sub"] == 2 and dt >= 1.2:
-                                # Close picker preselects active Skill tab; complete Skill out-of-band so selection becomes stale!
+                            if st["sub"] == 0 and dt >= 0.3: st["sub"] = 1; return ALT_H + CTRL_P
+                            if st["sub"] == 1 and dt >= 0.6: st["sub"] = 2; return b"Close a brain session"
+                            if st["sub"] == 2 and dt >= 1.0: st["sub"] = 3; return b"\r"
+                            if st["sub"] == 3 and "Close a brain session" in text:
                                 cb = launcher.skill_callback()
                                 if cb:
                                     _post_skill_done(cb[0], cb[1])
-                                st["sub"] = 3
+                                st["sub"] = 4; st["t"] = now
                                 return None
-                            if st["sub"] == 3 and dt >= 2.2:
-                                st["sub"] = 4
+                            if st["sub"] == 4 and ("m2 mix skill complete" in text.lower() or dt >= 4.0):
+                                st["sub"] = 5; st["t"] = now
                                 return b"\r"
-                            if st["sub"] == 4 and dt >= 2.8:
+                            if st["sub"] == 5 and ("already closed" in text.lower() or dt >= 3.0):
+                                # Strict stale-close assertion: exact flash AND zero collateral close of surviving tabs!
                                 st["stale_ok"] = (
                                     "already closed" in text.lower()
-                                    or ("Brain" in text and "M2 Mix Skill" not in text)
+                                    and "M2 Mix Skill" not in text
+                                    and "Brain" in text
+                                    and "Receiver · SMS" in text
+                                    and len(_query_manual_sessions(state_db, frontend)) == 2
                                 )
                                 st["stage"], st["t"], st["sub"] = "nav_and_legacy", now, 0
-                                return ESC + ALT_H
+                                return ALT_1
                             return None
 
                         if stage == "nav_and_legacy":
-                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return ALT_RBRACKET
-                            if st["sub"] == 1 and dt >= 0.7: st["sub"] = 2; return ALT_LBRACKET
-                            if st["sub"] == 2 and dt >= 1.0: st["sub"] = 3; return ALT_9 + ALT_1
-                            if st["sub"] == 3 and dt >= 1.3:
-                                # Focus Receiver tab (last tab) and verify Ctrl+N is refused on Receiver!
-                                st["sub"] = 4
-                                return ALT_LBRACKET + CTRL_N
-                            if st["sub"] == 4 and dt >= 1.8:
-                                # Ctrl+M from brain pane returns focus to Main; Alt+H + legacy CR opens task-actions modal (not Main).
-                                st["sub"] = 5
-                                return CTRL_M_KITTY
-                            if st["sub"] == 5 and dt >= 2.3:
-                                st["sub"] = 6
-                                return ALT_H + LEGACY_CR
-                            if st["sub"] == 6 and dt >= 2.9:
-                                st["nav_ok"] = detect_brain_panel_side(snap)[0] is not None
+                            nc = st["nav_checks"]
+                            if st["sub"] == 0 and (("Receiver · SMS" not in hdr and cur_side is not None) or dt >= 2.5):
+                                st["hdr_main"] = hdr
+                                nc["alt1_main"] = "Receiver · SMS" not in hdr and cur_side is not None
+                                st["sub"] = 1; st["t"] = now; return ALT_RBRACKET
+                            if st["sub"] == 1 and (hdr != st["hdr_main"] or dt >= 2.5):
+                                nc["alt_rbracket_moved"] = hdr != st["hdr_main"]
+                                st["sub"] = 2; st["t"] = now; return ALT_LBRACKET
+                            if st["sub"] == 2 and (hdr == st["hdr_main"] or dt >= 2.5):
+                                nc["alt_lbracket_returned"] = hdr == st["hdr_main"]
+                                st["sub"] = 3; st["t"] = now; return ALT_9 + ALT_1
+                            if st["sub"] == 3 and dt >= 0.6:
+                                nc["alt9_alt1_safe"] = hdr == st["hdr_main"]
+                                # Wrap from Main (slot 1) backwards to Receiver (last tab) and assert Ctrl+N refusal!
+                                st["sub"] = 4; st["t"] = now; return ALT_LBRACKET
+                            if st["sub"] == 4 and ("Receiver · SMS" in hdr or dt >= 2.5):
+                                nc["on_receiver"] = "Receiver · SMS" in hdr
+                                st["sub"] = 5; st["t"] = now; return CTRL_N
+                            if st["sub"] == 5 and ("cannot start a new conversation" in text.lower() or dt >= 2.5):
+                                nc["ctrl_n_refused"] = "cannot start a new conversation" in text.lower()
+                                st["sub"] = 6; st["t"] = now; return CTRL_M_KITTY
+                            if st["sub"] == 6 and (("Receiver · SMS" not in hdr and cur_side is not None) or dt >= 2.5):
+                                nc["ctrl_m_focus_main"] = "Receiver · SMS" not in hdr and cur_side is not None
+                                st["sub"] = 7; st["t"] = now; return ALT_H + LEGACY_CR
+                            if st["sub"] == 7 and (("actions" in text.lower() and "task" in text.lower()) or dt >= 2.5):
+                                nc["legacy_cr_task_actions"] = "actions" in text.lower() and "task" in text.lower()
+                                st["nav_ok"] = all(nc.values()) and len(nc) == 8
                                 st["stage"], st["t"], st["sub"] = "close_tabs", now, 0
                                 return ESC
                             return None
 
                         if stage == "close_tabs":
-                            # Release receiver so it completes cleanly, close Additional via Ctrl+X, then Main via Ctrl+X -> full width.
-                            if st["sub"] == 0:
+                            # Close NON-SELECTED background Additional tab via Close picker while Main stays focused!
+                            if st["sub"] == 0 and dt >= 0.3:
+                                st["sub"] = 1; st["t"] = now; return ALT_1
+                            if st["sub"] == 1 and dt >= 0.3:
+                                st["sub"] = 2; st["t"] = now; return ALT_H + CTRL_P
+                            if st["sub"] == 2 and dt >= 0.4: st["sub"] = 3; return b"Close a brain session"
+                            if st["sub"] == 3 and dt >= 0.8: st["sub"] = 4; return b"\r"
+                            if st["sub"] == 4 and "Close a brain session" in text:
+                                st["sub"] = 5; st["t"] = now; return DOWN_ARROW
+                            if st["sub"] == 5 and dt >= 0.3:
+                                st["sub"] = 6; st["t"] = now; return b"\r"
+                            if st["sub"] == 6 and dt >= 1.0:
+                                st["bg_close_ok"] = len(_query_manual_sessions(state_db, frontend)) == 1 and cur_side is not None
                                 rx_gate.set()
-                                st["sub"] = 1
-                                return ALT_1 + CTRL_X
-                            if st["sub"] == 1 and dt >= 1.0:
-                                st["sub"] = 2
-                                return CTRL_X
-                            if st["sub"] == 2 and dt >= 3.0:
-                                if detect_brain_panel_side(snap)[0] is None:
-                                    st["close_ok"] = True
-                                    st["stage"], st["t"], st["sub"] = "quit", now, 0
-                                elif dt >= 8.0:
-                                    st["stage"], st["t"], st["sub"] = "quit", now, 0
+                                st["sub"] = 7; st["t"] = now
+                                return None
+                            if st["sub"] == 7 and "Receiver · SMS" not in text and dt >= 1.0:
+                                st["sub"] = 8; st["t"] = now; return ALT_L + CTRL_X
+                            if st["sub"] == 8 and cur_side is None and dt >= 0.8:
+                                st["geom_hidden_seen"] = True
+                                st["close_ok"] = st["bg_close_ok"]
+                                st["stage"], st["t"], st["sub"] = "quit", now, 0
+                                return CTRL_Q
                             return None
 
                         if stage == "quit" and dt >= 0.4:
@@ -271,23 +302,35 @@ def _handle_p06(
                         ["--with-receiver", "-w", "m1-fixture", flag],
                         cwd=home,
                         env=env,
-                        timeout_seconds=70.0,
+                        timeout_seconds=75.0,
+                        rows=32,
+                        cols=180,
                         on_chunk=scr.feed,
                         step_send=step_send,
                     )
             finally:
                 rx_gate.set()
 
+            st["ready_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+            execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
+
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend)
-        execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
+        ready_cnt = len(st["ready_ids"])
         subchecks = {
-            "mixed_tabs": {"ok": st["mixed_ok"], "measured": True, "detail": f"all_four_kinds_visible={st['mixed_ok']}"},
-            "close_selected_and_bg": {"ok": st["close_ok"], "measured": True, "detail": f"closed_to_full_width={st['close_ok']}"},
-            "stale_picker": {"ok": st["stale_ok"], "measured": True, "detail": f"stale_close_safe={st['stale_ok']}"},
-            "navigation_and_legacy": {"ok": st["nav_ok"], "measured": True, "detail": f"nav_digits_legacy_ok={st['nav_ok']}"},
+            "mixed_tabs": {"ok": st["mixed_ok"], "measured": True, "detail": f"all_four_kinds_visible={st['mixed_ok']} ready={ready_cnt}"},
+            "close_selected_and_bg": {"ok": st["close_ok"], "measured": True, "detail": f"bg_picker_closed={st['bg_close_ok']} full_width={st['close_ok']}"},
+            "stale_picker": {"ok": st["stale_ok"], "measured": True, "detail": f"already_closed_no_collateral={st['stale_ok']}"},
+            "navigation_and_legacy": {"ok": st["nav_ok"], "measured": True, "detail": f"checks={st['nav_checks']}"},
         }
-        ok = not res.timed_out and st["mixed_ok"] and st["stale_ok"] and st["nav_ok"] and st["close_ok"]
+        ok = (
+            not res.timed_out
+            and st["mixed_ok"]
+            and st["stale_ok"]
+            and st["nav_ok"]
+            and st["close_ok"]
+            and ready_cnt >= 1
+        )
         return build_m2_record(
             case_key=case_key,
             revision=revision,
@@ -299,13 +342,18 @@ def _handle_p06(
             session_execs=sess_cnt,
             frames_observed=st["frames"],
             max_seq=st["max_seq"],
-            geometry_checked=st["frames"] > 0,
+            geometry_checked=st["geom_open_seen"] and st["geom_hidden_seen"],
             trust_unchanged=trust_unchanged,
             child_exited=not res.timed_out,
             sessions_released=sessions_released,
-            reason=f"stage={st['stage']} mix={st['mixed_ok']} stale={st['stale_ok']} nav={st['nav_ok']} cls={st['close_ok']}",
+            ready_launch_count=ready_cnt,
+            unauthorized_network=(
+                model_srv.metrics().unauthorized_requests > 0
+                or provider.metrics().unauthorized_requests > 0
+            ),
+            reason=f"stage={st['stage']} mix={st['mixed_ok']} stale={st['stale_ok']} nav={st['nav_checks']} cls={st['close_ok']}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", "p06-mixed-tabs-stale-picker"],
-            simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry"],
+            simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry", "disposable-compiled-launcher"],
         )
 
 

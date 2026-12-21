@@ -5,13 +5,46 @@ import os
 import pathlib
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
+import threading
 import urllib.parse
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_OUTBOUND_LOCK = threading.Lock()
+_OUTBOUND_VERIFIED: bool | None = None
+
+
+def verify_outbound_denied_once() -> bool:
+    """Confirm macOS sandbox-exec denies non-loopback egress with EPERM/EACCES (cached once)."""
+    global _OUTBOUND_VERIFIED
+    with _OUTBOUND_LOCK:
+        if _OUTBOUND_VERIFIED is not None:
+            return _OUTBOUND_VERIFIED
+        probe = (
+            "import errno, socket, sys\n"
+            "try:\n"
+            "    with socket.create_connection(('.'.join(('192', '0', '2', '1')), 443), timeout=1.0):\n"
+            "        sys.exit(2)\n"
+            "except OSError as exc:\n"
+            "    sys.exit(0 if exc.errno in (errno.EPERM, errno.EACCES) else 3)\n"
+        )
+        try:
+            exec_path, exec_args = wrap_loopback_only(sys.executable, ["-B", "-c", probe])
+            proc = subprocess.run(
+                [str(exec_path), *exec_args],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+            _OUTBOUND_VERIFIED = proc.returncode == 0
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            _OUTBOUND_VERIFIED = False
+        return _OUTBOUND_VERIFIED
 
 LOOPBACK_ONLY_SEATBELT_PROFILE = (
     "(version 1)"

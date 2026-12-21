@@ -225,6 +225,7 @@ class LoopbackModelServer:
     ) -> None:
         """Block the first request matching `nonce` on `gate` until released."""
         with self._lock:
+            self._held_seen.discard(nonce)
             self._held_gates[nonce] = (gate, abort_held)
 
     def held_request_seen(self, nonce: str) -> bool:
@@ -323,6 +324,10 @@ class LoopbackModelServer:
 def _is_auxiliary_request(payload: dict[str, Any]) -> bool:
     """Reject background helper prompts (e.g. title/session-summary generation) as unrelated."""
     markers = ("you are a title generator", "generate a brief title")
+    any_role_markers = (
+        "<tools-used-before-summary>",
+        "generate a concise, single-line task title",
+    )
     for field in ("input", "messages"):
         items = payload.get(field)
         if not isinstance(items, list):
@@ -331,7 +336,7 @@ def _is_auxiliary_request(payload: dict[str, Any]) -> bool:
             if not isinstance(item, dict):
                 continue
             content = str(item.get("content", "")).lower()
-            if "<tools-used-before-summary>" in content:
+            if any(m in content for m in any_role_markers):
                 return True
             if item.get("role") not in ("system", "developer"):
                 continue

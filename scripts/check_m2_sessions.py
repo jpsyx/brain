@@ -41,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--results", type=pathlib.Path, help="Exclusive output JSONL path")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--row", help="Run one M2 row (e.g. P01)")
+    group.add_argument("--cases", help="Run comma-separated M2 case keys (preflight subset)")
     group.add_argument("--matrix", choices=("all",), help="Run full 151-key M2 matrix")
 
     args = parser.parse_args(argv)
@@ -63,14 +64,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.brain or not args.supported_dir or not args.results:
         parser.error("run mode requires --brain, --supported-dir, and --results")
-    if not args.row and not args.matrix:
-        parser.error("run mode requires either --row Pnn or --matrix all")
+    if not args.row and not args.cases and not args.matrix:
+        parser.error("run mode requires either --row Pnn, --cases k1,k2, or --matrix all")
 
+    case_list = [c.strip() for c in args.cases.split(",") if c.strip()] if args.cases else None
     passed, failed = run_m2_matrix(
         brain_bin=args.brain,
         supported_dir=args.supported_dir,
         results_path=args.results,
         row=args.row,
+        cases=case_list,
         repo_root=REPO_ROOT,
     )
     print(f"M2 run complete: passed={passed} failed={failed} results={args.results}")

@@ -149,9 +149,19 @@ impl App {
                 _ => None,
             })
             .collect();
+        let saved_manual_ids: Option<std::collections::HashSet<_>> = self
+            .services
+            .manual_sessions(&self.manual_session_scope())
+            .ok()
+            .map(|records| records.into_iter().map(|record| record.id).collect());
         self.brain.failed_sessions_mut().retain(|entry| match &entry.target {
             FailedSessionTarget::Main => !main_admitted,
-            FailedSessionTarget::Additional(id) => !active_manual_ids.contains(id),
+            FailedSessionTarget::Additional(id) => {
+                !active_manual_ids.contains(id)
+                    && saved_manual_ids
+                        .as_ref()
+                        .is_none_or(|saved| saved.contains(id))
+            }
             FailedSessionTarget::Skill(key) => !active_skills.contains(key),
         });
         let entries = self.brain.failed_sessions().entries().to_vec();

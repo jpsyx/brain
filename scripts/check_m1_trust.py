@@ -20,6 +20,7 @@ from evidence import (  # noqa: E402
 )
 from matrix import run_matrix  # noqa: E402
 from opencode_native import run_opencode_native_controls  # noqa: E402
+from runner import ScopedSupportedDir  # noqa: E402
 
 
 def _run_fixture_tests() -> int:
@@ -100,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--brain", type=pathlib.Path, help="Path to the release `brain` executable.")
     parser.add_argument("--matrix", choices=("all",), help="Run all M1 acceptance rows (A01-A10).")
     parser.add_argument("--row", choices=ALL_ROWS, help="Run a single M1 acceptance row (e.g. A02).")
+    parser.add_argument(
+        "--supported-dir",
+        type=pathlib.Path,
+        help="Optional directory of supported Claude (2.1.345) / Codex (0.178.0) binaries scoped to child PATH.",
+    )
     parser.add_argument("--results", type=pathlib.Path, help="Exclusive 0600 JSONL output path outside the repo.")
     args = parser.parse_args(argv)
 
@@ -120,7 +126,11 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write("error: --brain <path> is required with --matrix or --row\n")
             return 2
         requested = ALL_ROWS if args.matrix == "all" else (args.row,)
-        rows = run_matrix(args.brain, REPO_ROOT, requested)
+        if args.supported_dir is not None:
+            with ScopedSupportedDir(args.supported_dir):
+                rows = run_matrix(args.brain, REPO_ROOT, requested)
+        else:
+            rows = run_matrix(args.brain, REPO_ROOT, requested)
         errors = validate_matrix_coverage(rows, requested)
         if args.results is not None:
             write_sanitized_jsonl(args.results, rows)

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import pathlib
 import time
+import unicodedata
 from typing import Any
 
 if __package__:
     from .frames import FrameSnapshot, default_m2_screen_path
+    from .isolated import verify_outbound_denied_once
     from .m2_cases import REQUIRED_PHASES
     from .m2_state import (
         atomic_symlink_swap,
@@ -23,8 +25,10 @@ if __package__:
     )
     from .manual import _hash_trust_files, _query_brain_sessions, _query_manual_sessions
     from .runner import FRONTEND_CLI_FLAGS
+    from .terminal import observed_case_runs
 else:
     from frames import FrameSnapshot, default_m2_screen_path
+    from isolated import verify_outbound_denied_once
     from m2_cases import REQUIRED_PHASES
     from m2_state import (
         atomic_symlink_swap,
@@ -41,6 +45,7 @@ else:
     )
     from manual import _hash_trust_files, _query_brain_sessions, _query_manual_sessions
     from runner import FRONTEND_CLI_FLAGS
+    from terminal import observed_case_runs
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -62,10 +67,11 @@ ALT_H = b"\x1bh"
 ALT_L = b"\x1bl"
 ALT_U = b"\x1bu"
 ALT_D = b"\x1bd"
-ALT_LBRACKET = b"\x1b["
-ALT_RBRACKET = b"\x1b]"
+ALT_LBRACKET = b"\x1b[91;3u"
+ALT_RBRACKET = b"\x1b[93;3u"
 ALT_1 = b"\x1b1"
 ALT_2 = b"\x1b2"
+ALT_3 = b"\x1b3"
 ALT_9 = b"\x1b9"
 PGDN = b"\x1b[6~"
 PGUP = b"\x1b[5~"
@@ -78,18 +84,38 @@ CANCEL_NOTICE_TEXT = (
 )
 
 
+def _display_width(ch: str) -> int:
+    if unicodedata.combining(ch) or unicodedata.category(ch) == "Cf":
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _char_at_display_col(line: str, target_col: int) -> str | None:
+    col = 0
+    for ch in line:
+        if col == target_col:
+            return ch
+        col += _display_width(ch)
+        if col > target_col:
+            return None
+    return None
+
+
 def detect_brain_panel_side(snap: FrameSnapshot) -> tuple[str | None, int | None]:
     """Detect rendered Brain panel side (`left`, `right`, or `None` when hidden)."""
     if len(snap.lines) < 10 or snap.cols < 20:
         return (None, None)
     top = snap.lines[0]
-    for corner_col, ch in enumerate(top):
+    col = 0
+    for ch in top:
+        corner_col = col
+        col += _display_width(ch)
         if ch not in ("┌", "╭", "┏"):
             continue
         border_rows = sum(
             1
             for row in snap.lines[1:9]
-            if corner_col < len(row) and row[corner_col] in ("│", "┃")
+            if _char_at_display_col(row, corner_col) in ("│", "┃")
         )
         if border_rows >= 6:
             if corner_col <= 2:
@@ -139,15 +165,24 @@ def build_m2_record(
     reason: str,
     real_components: list[str],
     simulated_components: list[str],
+    ready_launch_count: int = 0,
     terminal_deliveries: int = 0,
     notices: int = 0,
     is_receiver: bool = False,
     frame_extra: dict[str, Any] | None = None,
+    outbound_denied_verified: bool | None = None,
+    unauthorized_network: bool = False,
 ) -> dict[str, Any]:
     row_id = case_key.split(":", 1)[0]
     required = REQUIRED_PHASES[row_id]
     phases = [p for p in required if subchecks.get(p, {}).get("ok") is True]
     elapsed = max(0.001, round(time.monotonic() - started, 4))
+    runs = observed_case_runs()
+    eff_outbound_denied = (
+        outbound_denied_verified
+        if outbound_denied_verified is not None
+        else (verify_outbound_denied_once() and all(r.loopback_only for r in runs))
+    )
     frame_ev: dict[str, Any] = {
         "frames_observed": frames_observed,
         "max_seq": max_seq,
@@ -162,6 +197,9 @@ def build_m2_record(
         and child_exited
         and sessions_released
         and session_execs >= 1
+        and ready_launch_count >= 1
+        and eff_outbound_denied
+        and not unauthorized_network
     )
     return {
         "case_key": case_key,
@@ -176,8 +214,16 @@ def build_m2_record(
         "measured_session_exec_count": session_execs,
         "terminal_deliveries": terminal_deliveries,
         "frame_evidence": frame_ev,
+        "readiness_evidence": {
+            "checked": True,
+            "ready_marker_verified": ready_launch_count >= 1,
+            "verified_launch_count": ready_launch_count,
+        },
         "trust_evidence": {"checked": True, "persistent_trust_changed": not trust_unchanged},
-        "network_evidence": {"outbound_denied_verified": True, "unauthorized_network": False},
+        "network_evidence": {
+            "outbound_denied_verified": eff_outbound_denied,
+            "unauthorized_network": unauthorized_network,
+        },
         "delivery_evidence": {
             "checked": is_receiver,
             "terminal_deliveries": terminal_deliveries,
@@ -188,7 +234,7 @@ def build_m2_record(
             "child_exited": child_exited,
             "sessions_released": sessions_released,
         },
-        "unauthorized_network": False,
+        "unauthorized_network": unauthorized_network,
         "persistent_trust_changed": not trust_unchanged,
         "passed": passed,
         "reason": "ok" if passed else reason,

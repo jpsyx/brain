@@ -9,6 +9,7 @@ credentials and never forwards external traffic.
 from __future__ import annotations
 
 import base64
+import http.client
 import os
 import re
 import sys
@@ -151,6 +152,14 @@ def main(argv: list[str] | None = None) -> int:
     req = urllib.request.Request(target_url, data=body_bytes, headers=headers, method=method)
     status_code = 0
     resp_body = b""
+    def _emit_zero_status() -> None:
+        write_outs = options.get("write-out", [])
+        if write_outs:
+            sys.stdout.buffer.write(
+                write_outs[-1].replace("%{http_code}", "000").encode("utf-8")
+            )
+            sys.stdout.buffer.flush()
+
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             status_code = int(resp.status)
@@ -159,14 +168,32 @@ def main(argv: list[str] | None = None) -> int:
         status_code = int(err.code)
         resp_body = err.read()
         err.close()
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (http.client.HTTPException, ConnectionResetError, BrokenPipeError):
+        sys.stderr.write("curl_shim: provider dropped connection after request\n")
+        _emit_zero_status()
+        return 52
+    except TimeoutError:
+        sys.stderr.write("curl_shim: provider request timed out\n")
+        _emit_zero_status()
+        return 28
+    except urllib.error.URLError as err:
+        if isinstance(
+            err.reason,
+            (http.client.HTTPException, ConnectionResetError, BrokenPipeError),
+        ):
+            sys.stderr.write("curl_shim: provider dropped connection after request\n")
+            _emit_zero_status()
+            return 52
+        if isinstance(err.reason, TimeoutError):
+            sys.stderr.write("curl_shim: provider request timed out\n")
+            _emit_zero_status()
+            return 28
         sys.stderr.write("curl_shim: loopback provider connection failed\n")
-        write_outs = options.get("write-out", [])
-        if write_outs:
-            sys.stdout.buffer.write(
-                write_outs[-1].replace("%{http_code}", "000").encode("utf-8")
-            )
-            sys.stdout.buffer.flush()
+        _emit_zero_status()
+        return 7
+    except OSError:
+        sys.stderr.write("curl_shim: loopback provider connection failed\n")
+        _emit_zero_status()
         return 7
 
     if "fail" in flags and status_code >= 400:

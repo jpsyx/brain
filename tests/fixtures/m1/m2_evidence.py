@@ -7,7 +7,7 @@ from typing import Any
 
 if __package__:
     from .evidence import expected_case_keys
-    from .exec_observer import validate_exec_provenance
+    from .exec_observer import canonical_tool_name, validate_exec_provenance
     from .m1_evidence import (
         check_binary_digest,
         check_component_lists,
@@ -18,7 +18,7 @@ if __package__:
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
 else:
     from evidence import expected_case_keys
-    from exec_observer import validate_exec_provenance
+    from exec_observer import canonical_tool_name, validate_exec_provenance
     from m1_evidence import (
         check_binary_digest,
         check_component_lists,
@@ -157,6 +157,44 @@ def validate_m2_row(
                 forbidden_sentinels=forbidden_sentinels,
             )
         )
+        if row_id == "P15":
+            probes = [e for e in execs if isinstance(e, dict) and e.get("role") == "probe"]
+            has_amb_cx = any(
+                canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "codex"
+                and isinstance(e.get("version"), str)
+                and e.get("version") != "codex-cli 0.178.0"
+                for e in probes
+            )
+            has_amb_cl = any(
+                canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "claude"
+                and isinstance(e.get("version"), str)
+                and e.get("version") != "2.1.345 (Claude Code)"
+                for e in probes
+            )
+            if not has_amb_cx:
+                errors.append(f"{case_key}: P15 missing ambient unsupported codex rejection probe")
+            if not has_amb_cl:
+                errors.append(f"{case_key}: P15 missing ambient unsupported claude rejection probe")
+        elif row_id == "P16" and expected_frontend == "claude":
+            probes = [e for e in execs if isinstance(e, dict) and e.get("role") == "probe"]
+            has_amb_cl = any(
+                canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "claude"
+                and isinstance(e.get("version"), str)
+                and e.get("version") != "2.1.345 (Claude Code)"
+                for e in probes
+            )
+            if not has_amb_cl:
+                errors.append(f"{case_key}: P16:claude missing ambient unsupported claude rejection probe")
+
+    ready_ev = row.get("readiness_evidence")
+    if (
+        not isinstance(ready_ev, dict)
+        or ready_ev.get("checked") is not True
+        or ready_ev.get("ready_marker_verified") is not True
+        or not is_strict_int(ready_ev.get("verified_launch_count"))
+        or int(ready_ev["verified_launch_count"]) < 1
+    ):
+        errors.append(f"{case_key}: missing or failing readiness_evidence")
 
     trust_ev = row.get("trust_evidence")
     if (
@@ -224,11 +262,14 @@ def validate_m2_row(
             notices = deliv_ev.get("notices")
             if not is_strict_int(notices) or int(notices) < 0:
                 errors.append(f"{case_key}: invalid delivery_evidence.notices ({notices!r})")
-            if row_id == "P10" and deliveries != 2:
-                errors.append(f"{case_key}: P10 requires 2 healthy terminal deliveries (got {deliveries!r})")
+            if row_id == "P10":
+                if deliveries != 2:
+                    errors.append(f"{case_key}: P10 requires 2 healthy terminal deliveries (got {deliveries!r})")
+                if notices != 0:
+                    errors.append(f"{case_key}: P10 requires 0 cancellation notices (got {notices!r})")
             elif row_id == "P11":
-                if notices != 1:
-                    errors.append(f"{case_key}: P11 cancellation requires exactly 1 notice (got {notices!r})")
+                if notices != 2:
+                    errors.append(f"{case_key}: P11 cancellation requires exactly 2 notices (1 per canceled job, got {notices!r})")
                 if not is_strict_int(deliveries) or int(deliveries) < 1:
                     errors.append(f"{case_key}: P11 requires FIFO later job delivery >= 1 (got {deliveries!r})")
             elif row_id == "P12":
@@ -244,6 +285,8 @@ def validate_m2_row(
             elif row_id == "P14":
                 if not is_strict_int(deliveries) or int(deliveries) < 1:
                     errors.append(f"{case_key}: P14 requires retry-window delivery >= 1 (got {deliveries!r})")
+                if notices != 1:
+                    errors.append(f"{case_key}: P14 requires 1 cancellation-notice fault delivery (got {notices!r})")
 
     serialized = json.dumps(row, sort_keys=True)
     for sentinel in forbidden_sentinels:

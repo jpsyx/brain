@@ -27,6 +27,9 @@ class ObservedPtyRun:
     brain_pid: int
     frontend: str | None
     frontend_children: tuple[tuple[int, int, str], ...]
+    exit_code: int | None = None
+    timed_out: bool = False
+    loopback_only: bool = True
 
 
 def reset_case_observations() -> None:
@@ -67,9 +70,11 @@ def _infer_frontend_from_args(args: Sequence[str]) -> str | None:
 if __package__:
     from .exec_observer import sample_frontend_children
     from .isolated import wrap_loopback_only
+    from .proc_observer import merge_observed_frontend_children
 else:
     from exec_observer import sample_frontend_children
     from isolated import wrap_loopback_only
+    from proc_observer import merge_observed_frontend_children
 
 # Safe VT/ANSI terminal capability queries and their protocol-only responses.
 # None of these ever emit newlines, Enter, or approval characters.
@@ -102,16 +107,9 @@ class PtyResult:
 
 def assert_waitid_wnowait_available() -> None:
     """Abort before the first PTY if Python lacks waitid/P_PID/WEXITED/WNOWAIT."""
-    missing = [
-        name
-        for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
-        if not hasattr(os, name)
-    ]
+    missing = [n for n in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT") if not hasattr(os, n)]
     if missing:
-        raise RuntimeError(
-            "Python runtime lacks required PTY lifecycle primitives: "
-            + ", ".join(missing)
-        )
+        raise RuntimeError("Python runtime lacks required PTY lifecycle primitives: " + ", ".join(missing))
 
 
 def run_pty(
@@ -180,11 +178,7 @@ def run_pty(
     if on_start is not None:
         on_start(pid)
     try:
-        fcntl.ioctl(
-            master_fd,
-            termios.TIOCSWINSZ,
-            struct.pack("HHHH", rows, cols, 0, 0),
-        )
+        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         os.set_blocking(master_fd, False)
 
         while True:
@@ -194,8 +188,7 @@ def run_pty(
                 bpid, kids = sample_frontend_children(pid, eff_frontend)
                 if bpid > 0:
                     observed_brain_pid = bpid
-                for kpid, kppid, kcomm in kids:
-                    observed_children.setdefault(kpid, (kpid, kppid, kcomm))
+                merge_observed_frontend_children(observed_children, kids, eff_frontend)
             if stop_when is not None and stop_when():
                 stopped_early = True
                 break
@@ -203,11 +196,7 @@ def run_pty(
                 new_size = step_resize()
                 if new_size is not None:
                     new_rows, new_cols = new_size
-                    fcntl.ioctl(
-                        master_fd,
-                        termios.TIOCSWINSZ,
-                        struct.pack("HHHH", new_rows, new_cols, 0, 0),
-                    )
+                    fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", new_rows, new_cols, 0, 0))
             if step_send is not None:
                 payload = step_send()
                 if payload:
@@ -242,8 +231,7 @@ def run_pty(
             bpid, kids = sample_frontend_children(pid, eff_frontend)
             if bpid > 0:
                 observed_brain_pid = bpid
-            for kpid, kppid, kcomm in kids:
-                observed_children.setdefault(kpid, (kpid, kppid, kcomm))
+            merge_observed_frontend_children(observed_children, kids, eff_frontend)
         # Signal the process group while the leader PID/PGID is still pinned
         # (never call killpg after reaping, to avoid PID/PGID reuse races).
         reaped_code = _terminate_group(pid, leader_already_exited=exited)
@@ -269,6 +257,9 @@ def run_pty(
             brain_pid=observed_brain_pid,
             frontend=eff_frontend,
             frontend_children=children_tuple,
+            exit_code=exit_code,
+            timed_out=timed_out,
+            loopback_only=loopback_only,
         )
     )
 

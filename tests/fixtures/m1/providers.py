@@ -76,8 +76,8 @@ class _ProviderState:
         self.dropped_after_accept = 0
         self._hold_gates: list[threading.Event] = []
         self._hold_arrived = threading.Event()
-        self._fail_next_statuses: list[int] = []
-        self._drop_next_after_accept = 0
+        self._fail_next_statuses: list[tuple[int, str | None]] = []
+        self._drop_next_after_accept: list[str | None] = []
 
     def register_inbound_email(self, email_id: str, payload: dict[str, Any]) -> None:
         with self.lock:
@@ -107,13 +107,17 @@ class _ProviderState:
     def delivery_held_seen(self) -> bool:
         return self._hold_arrived.is_set()
 
-    def fail_next_deliveries(self, count: int, status: int = 500) -> None:
+    def fail_next_deliveries(
+        self, count: int, status: int = 500, *, match_substring: str | None = None
+    ) -> None:
         with self.lock:
-            self._fail_next_statuses.extend([status] * max(0, count))
+            self._fail_next_statuses.extend([(status, match_substring)] * max(0, count))
 
-    def drop_next_after_accept(self, count: int = 1) -> None:
+    def drop_next_after_accept(
+        self, count: int = 1, *, match_substring: str | None = None
+    ) -> None:
         with self.lock:
-            self._drop_next_after_accept += max(0, count)
+            self._drop_next_after_accept.extend([match_substring] * max(0, count))
 
     def pop_hold_gate(self) -> threading.Event | None:
         with self.lock:
@@ -122,20 +126,23 @@ class _ProviderState:
             self._hold_arrived.set()
             return self._hold_gates.pop(0)
 
-    def pop_failure_status(self) -> int | None:
+    def pop_failure_status(self, body_text: str = "") -> int | None:
         with self.lock:
-            if not self._fail_next_statuses:
-                return None
-            self.failed_attempts += 1
-            return self._fail_next_statuses.pop(0)
+            for idx, (status, needle) in enumerate(self._fail_next_statuses):
+                if needle is None or needle in body_text:
+                    self._fail_next_statuses.pop(idx)
+                    self.failed_attempts += 1
+                    return status
+            return None
 
-    def consume_drop_after_accept(self) -> bool:
+    def consume_drop_after_accept(self, body_text: str = "") -> bool:
         with self.lock:
-            if self._drop_next_after_accept <= 0:
-                return False
-            self._drop_next_after_accept -= 1
-            self.dropped_after_accept += 1
-            return True
+            for idx, needle in enumerate(self._drop_next_after_accept):
+                if needle is None or needle in body_text:
+                    self._drop_next_after_accept.pop(idx)
+                    self.dropped_after_accept += 1
+                    return True
+            return False
 
     def record(
         self,
@@ -237,7 +244,8 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                         }
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     pass
-                fail_status = state.pop_failure_status()
+                email_text = str(meta.get("text") or "")
+                fail_status = state.pop_failure_status(email_text)
                 if fail_status is not None:
                     self._send_json(fail_status, {"error": "simulated provider outage"})
                     return
@@ -245,7 +253,7 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                 if gate is not None:
                     gate.wait(timeout=30.0)
                 code, payload = state.record("email", idem_key, body, meta=meta)
-                if state.consume_drop_after_accept():
+                if state.consume_drop_after_accept(email_text):
                     self.close_connection = True
                     return
                 self._send_json(code, payload)
@@ -279,7 +287,8 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                             }
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         pass
-                fail_status = state.pop_failure_status()
+                sms_text = str(meta.get("body") or "")
+                fail_status = state.pop_failure_status(sms_text)
                 if fail_status is not None:
                     self._send_json(fail_status, {"error": "simulated provider outage"})
                     return
@@ -287,7 +296,7 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                 if gate is not None:
                     gate.wait(timeout=30.0)
                 code, payload = state.record("sms", idem_key, body, meta=meta)
-                if state.consume_drop_after_accept():
+                if state.consume_drop_after_accept(sms_text):
                     self.close_connection = True
                     return
                 self._send_json(code, payload)
@@ -350,11 +359,15 @@ class LoopbackProviderServer:
     def delivery_held_seen(self) -> bool:
         return self._state.delivery_held_seen()
 
-    def fail_next_deliveries(self, count: int, status: int = 500) -> None:
-        self._state.fail_next_deliveries(count, status=status)
+    def fail_next_deliveries(
+        self, count: int, status: int = 500, *, match_substring: str | None = None
+    ) -> None:
+        self._state.fail_next_deliveries(count, status=status, match_substring=match_substring)
 
-    def drop_next_after_accept(self, count: int = 1) -> None:
-        self._state.drop_next_after_accept(count)
+    def drop_next_after_accept(
+        self, count: int = 1, *, match_substring: str | None = None
+    ) -> None:
+        self._state.drop_next_after_accept(count, match_substring=match_substring)
 
     def fault_counts(self) -> tuple[int, int]:
         with self._state.lock:

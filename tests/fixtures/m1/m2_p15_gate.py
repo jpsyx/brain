@@ -11,7 +11,7 @@ if __package__:
     from .isolated import IsolatedContext, resolve_ambient_binary
     from .m2_common import (
         CTRL_Q, _query_brain_sessions, atomic_symlink_swap, build_m2_child_env, build_m2_record,
-        collect_m2_execs, require_m2_screen, run_doctor_isolated,
+        collect_m2_execs, require_m2_screen, run_doctor_isolated, verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
     from .m2_p15_roles import check_ambient_claude_2_1_352_rejected, run_p15_role_positive
@@ -22,7 +22,7 @@ else:
     from isolated import IsolatedContext, resolve_ambient_binary
     from m2_common import (
         CTRL_Q, _query_brain_sessions, atomic_symlink_swap, build_m2_child_env, build_m2_record,
-        collect_m2_execs, require_m2_screen, run_doctor_isolated,
+        collect_m2_execs, require_m2_screen, run_doctor_isolated, verify_sessions_released,
     )
     from m2_matrix import register_row_handler
     from m2_p15_roles import check_ambient_claude_2_1_352_rejected, run_p15_role_positive
@@ -85,7 +85,9 @@ def _handle_p15(
             and len(neg_pty.frontend_children) == 0
             and not neg_pty.timed_out
         )
-        claude_neg_ok, claude_probe = check_ambient_claude_2_1_352_rejected(brain_bin, ctx, supported_dir)
+        claude_neg_ok, claude_probe, claude_exited, claude_released = check_ambient_claude_2_1_352_rejected(
+            brain_bin, ctx, supported_dir
+        )
         if claude_probe:
             extra_probes.append(claude_probe)
         neg_ok = codex_neg_ok and claude_neg_ok
@@ -112,6 +114,7 @@ def _handle_p15(
             and ("0.178.0" in miss_text or "unavailable" in miss_text.lower() or "needs repair" in miss_text.lower())
             and len(_query_brain_sessions(gate_db, "codex")) == 0
             and len(miss_pty.frontend_children) == 0
+            and not miss_pty.timed_out
         )
 
         # 3. Positive supported 0.178.0 doctor + real role-specific turn!
@@ -123,16 +126,38 @@ def _handle_p15(
         pos_doc_ok = "Codex compatibility: ready (0.178.0)" in pos_text
 
         reset_case_observations()
-        role_ok, frames, max_seq, pos_env, trust_ok = run_p15_role_positive(
+        (
+            role_ok,
+            frames,
+            max_seq,
+            pos_env,
+            trust_ok,
+            ready_cnt,
+            geom_checked,
+            role_exited,
+            role_released,
+            role_unauth,
+        ) = run_p15_role_positive(
             brain_bin=brain_bin,
             role=role,
             stable_bin=stable_bin,
             supported_codex=supported_codex,
+            ambient_codex=ambient_codex,
             supported_dir=supported_dir,
             ctx=ctx,
             helper_path=helper_path,
         )
         pos_runs = observed_case_runs()
+        # Sample provenance WHILE stable_bin still points to supported 0.178.0 (zero tool_override bypass!).
+        is_recovery = role.endswith("-recovery")
+        role_by_child_index = ("session", "recovery") if is_recovery else None
+        execs, sess_cnt = collect_m2_execs(
+            "codex",
+            pos_runs,
+            probe_env=pos_env,
+            role_by_child_index=role_by_child_index,
+            extra_probes=extra_probes,
+        )
         pos_ok = pos_doc_ok and role_ok
 
         # 4. Reverse atomic swap back to ambient 0.179.0 rejects BOTH doctor and real PTY launch again!
@@ -154,22 +179,25 @@ def _handle_p15(
             and "0.179.0" in rev_text
             and len(_query_brain_sessions(gate_db, "codex")) == 0
             and len(rev_pty.frontend_children) == 0
+            and not rev_pty.timed_out
         )
+        gate_released = verify_sessions_released(gate_db, "codex")
 
-    execs, sess_cnt = collect_m2_execs(
-        "codex",
-        pos_runs,
-        probe_env=pos_env,
-        tool_override=str(supported_codex),
-        extra_probes=extra_probes,
+    child_exited = (
+        (not neg_pty.timed_out)
+        and (not miss_pty.timed_out)
+        and (not rev_pty.timed_out)
+        and claude_exited
+        and role_exited
     )
+    sessions_released = gate_released and claude_released and role_released
     subchecks = {
         "negative_ambient": {"ok": neg_ok, "measured": True, "detail": f"role={role} codex_0_179_rej={codex_neg_ok} claude_2_1_352_rej={claude_neg_ok}"},
         "missing_tool": {"ok": missing_ok, "measured": True, "detail": f"role={role} missing_rej={missing_ok}"},
-        "positive_supported": {"ok": pos_ok, "measured": True, "detail": f"role={role} doc_0_178={pos_doc_ok} role_turn={role_ok}"},
+        "positive_supported": {"ok": pos_ok, "measured": True, "detail": f"role={role} doc_0_178={pos_doc_ok} role_turn={role_ok} ready={ready_cnt}"},
         "reverse_swap": {"ok": rev_ok, "measured": True, "detail": f"role={role} reverse_0_179_rej={rev_ok}"},
     }
-    ok = neg_ok and missing_ok and pos_ok and rev_ok
+    ok = neg_ok and missing_ok and pos_ok and rev_ok and ready_cnt >= 1
     return build_m2_record(
         case_key=case_key,
         revision=revision,
@@ -181,11 +209,13 @@ def _handle_p15(
         session_execs=sess_cnt,
         frames_observed=frames,
         max_seq=max_seq,
-        geometry_checked=frames > 0,
+        geometry_checked=geom_checked,
         trust_unchanged=trust_ok,
-        child_exited=True,
-        sessions_released=True,
-        reason=f"neg={neg_ok}(cx={codex_neg_ok},cl={claude_neg_ok}) miss={missing_ok} pos={pos_ok} rev={rev_ok}",
+        child_exited=child_exited,
+        sessions_released=sessions_released,
+        ready_launch_count=ready_cnt,
+        unauthorized_network=role_unauth,
+        reason=f"neg={neg_ok}(cx={codex_neg_ok},cl={claude_neg_ok}) miss={missing_ok} pos={pos_ok} rev={rev_ok} ready={ready_cnt}",
         real_components=["brain-binary", "installed-codex-binary", "installed-claude-binary", "m2-screen-vt100", f"p15-gate-{role}"],
         simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry"],
     )

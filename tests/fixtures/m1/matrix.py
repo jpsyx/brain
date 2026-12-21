@@ -489,6 +489,13 @@ def _attach_per_case_provenance(
     target: str,
 ) -> dict[str, Any]:
     """Attach per-case binary digest, real child exec provenance, and network evidence."""
+    if __package__:
+        from .exec_observer import resolve_live_child_executable
+        from .isolated import verify_outbound_denied_once
+    else:
+        from exec_observer import resolve_live_child_executable
+        from isolated import verify_outbound_denied_once
+
     runs = observed_case_runs()
     observed: list[dict[str, object]] = []
     tools = (target,) if target in FRONTENDS else FRONTENDS
@@ -498,7 +505,8 @@ def _attach_per_case_provenance(
     for tool in tools:
         matching_runs = [r for r in runs if r.frontend == tool] or runs
         probe_env = matching_runs[0].child_env if matching_runs else dict(os.environ)
-        ev = probe_case_executable(tool, role="probe", env=probe_env)
+        probe_target = resolve_live_child_executable(tool, "", probe_env)
+        ev = probe_case_executable(probe_target, role="probe", env=probe_env)
         observed.append(ev.to_dict())
         if ev.version:
             per_case_versions.append(f"{tool}={ev.version}" if len(tools) > 1 else ev.version)
@@ -512,16 +520,19 @@ def _attach_per_case_provenance(
             and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09")
         ):
             for run in matching_runs:
-                for child_pid, child_ppid, _comm in run.frontend_children:
+                run_exit = run.exit_code if (run.exit_code is not None and not run.timed_out) else -1
+                for child_pid, child_ppid, child_comm in run.frontend_children:
                     if (tool, child_pid) in seen_child_pids:
                         continue
                     seen_child_pids.add((tool, child_pid))
+                    child_target = resolve_live_child_executable(tool, child_comm, run.child_env)
                     sess_ev = observe_session_exec(
-                        tool,
+                        child_target,
                         role="session",
                         env=run.child_env,
                         pid=child_pid,
                         ppid=child_ppid,
+                        exit_code=run_exit,
                     )
                     observed.append(sess_ev.to_dict())
     record["case_key"] = record.get("case_id", "")
@@ -531,8 +542,9 @@ def _attach_per_case_provenance(
     if isinstance(record.get("elapsed_ms"), (int, float)) and record["elapsed_ms"] <= 0:
         record["elapsed_ms"] = 1
     record["observed_execs"] = observed
+    outbound_ok = verify_outbound_denied_once() and all(r.loopback_only for r in runs)
     record["network_evidence"] = {
-        "outbound_denied_verified": True,
+        "outbound_denied_verified": outbound_ok,
         "unauthorized_network": False,
     }
     return record

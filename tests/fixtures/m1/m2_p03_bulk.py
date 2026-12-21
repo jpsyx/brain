@@ -2,38 +2,38 @@
 from __future__ import annotations
 
 import pathlib
-import sqlite3
-import subprocess
 import time
 import uuid
 from typing import Any
 
 if __package__:
     from .frames import ScreenHelper
-    from .isolated import IsolatedContext, wrap_loopback_only
+    from .isolated import IsolatedContext
     from .m2_common import (
-        ALT_H, ALT_L, CTRL_D, CTRL_M_KITTY, CTRL_N, CTRL_P, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS,
-        _hash_trust_files, _query_brain_sessions, _query_manual_sessions, build_m2_child_env,
-        build_m2_record, collect_m2_execs, detect_brain_panel_side, detect_main_view,
-        query_locked_sessions, require_m2_screen, verify_sessions_released,
+        ALT_H, ALT_L, CTRL_P, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS, _hash_trust_files,
+        _query_manual_sessions, build_m2_child_env, build_m2_record, collect_m2_execs,
+        detect_brain_panel_side, detect_main_view, query_locked_sessions, require_m2_screen,
+        verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
     from .model import LoopbackModelServer, TurnSpec
+    from .receiver_e2e import find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
     from .runner import M1_API_KEY, _read_brain_logs
     from .terminal import observed_case_runs, reset_case_observations, run_pty
     from .workspace import create_disposable_workspace
 else:
     from frames import ScreenHelper
-    from isolated import IsolatedContext, wrap_loopback_only
+    from isolated import IsolatedContext
     from m2_common import (
-        ALT_H, ALT_L, CTRL_D, CTRL_M_KITTY, CTRL_N, CTRL_P, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS,
-        _hash_trust_files, _query_brain_sessions, _query_manual_sessions, build_m2_child_env,
-        build_m2_record, collect_m2_execs, detect_brain_panel_side, detect_main_view,
-        query_locked_sessions, require_m2_screen, verify_sessions_released,
+        ALT_H, ALT_L, CTRL_P, CTRL_Q, CTRL_X, FRONTEND_CLI_FLAGS, _hash_trust_files,
+        _query_manual_sessions, build_m2_child_env, build_m2_record, collect_m2_execs,
+        detect_brain_panel_side, detect_main_view, query_locked_sessions, require_m2_screen,
+        verify_sessions_released,
     )
     from m2_matrix import register_row_handler
     from model import LoopbackModelServer, TurnSpec
+    from receiver_e2e import find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
     from runner import M1_API_KEY, _read_brain_logs
     from terminal import observed_case_runs, reset_case_observations, run_pty
@@ -82,8 +82,10 @@ def _handle_p03(
         before_trust = _hash_trust_files(home, frontend)
         total_frames = 0
         total_max_seq = 0
+        ready_ids: set[str] = set()
+        geom_open_seen = False
+        geom_hidden_seen = False
 
-        # Launch 1 (suppressed): Additional-first (no Main!) -> bulk preserve -> restore -> open 2nd Add -> individual delete 2nd Add -> quit.
         st: dict[str, Any] = {
             "stage": "add_first",
             "t": time.monotonic(),
@@ -96,27 +98,36 @@ def _handle_p03(
         }
         with ScreenHelper(helper_path, rows=32, cols=120) as scr1:
             def step1() -> bytes | None:
-                nonlocal total_frames, total_max_seq
+                nonlocal total_frames, total_max_seq, geom_open_seen, geom_hidden_seen
                 snap = scr1.snapshot()
                 total_frames += 1
                 total_max_seq = max(total_max_seq, snap.seq)
+                ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
                 now = time.monotonic()
                 dt = now - st["t"]
                 cur_side, _ = detect_brain_panel_side(snap)
+                if cur_side is not None:
+                    geom_open_seen = True
+                elif detect_main_view(snap) is not None:
+                    geom_hidden_seen = True
+                text = snap.text()
+                starting = "Starting…" in text or "Starting..." in text
+                oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                 stage = st["stage"]
 
                 if stage == "add_first":
                     if st["sub"] == 0 and detect_main_view(snap) is not None:
-                        st["sub"] = 1
-                        st["t"] = now
-                        return CTRL_P
+                        st["sub"] = 1; st["t"] = now; return CTRL_P
                     if st["sub"] == 1 and dt >= 0.4: st["sub"] = 2; return b"Start new brain session"
                     if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; return b"\r"
                     if st["sub"] == 3 and _read_brain_logs(home).count("manual session launch ok") >= 1 and cur_side is not None:
                         st["sub"] = 4; st["t"] = now; return None
-                    if st["sub"] == 4 and dt >= 1.2: st["sub"] = 5; return ALT_L
-                    if st["sub"] == 5 and dt >= 1.8: st["sub"] = 6; return f"Reply to {n1}".encode()
-                    if st["sub"] == 6 and dt >= 2.4: st["sub"] = 7; return b"\r"
+                    if st["sub"] == 4 and not starting and oc_ready and dt >= 0.8:
+                        st["sub"] = 5; st["t"] = now; return ALT_L
+                    if st["sub"] == 5 and dt >= 0.8: st["sub"] = 6; st["t"] = now; return f"Reply to {n1}".encode()
+                    if st["sub"] == 6 and dt >= 0.8: st["sub"] = 7; st["t"] = now; return b"\r"
+                    if st["sub"] == 7 and dt >= 4.0 and model_srv.metrics().matched_requests < 1:
+                        st["sub"] = 8; st["t"] = now; return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         mrows = _query_manual_sessions(state_db, frontend)
                         st["add_first_ok"] = len(mrows) == 1 and mrows[0][4] == "additional"
@@ -140,9 +151,12 @@ def _handle_p03(
                     if st["sub"] == 2 and dt >= 1.2: st["sub"] = 3; return b"\r"
                     if st["sub"] == 3 and _read_brain_logs(home).count("manual session launch ok") >= 3 and cur_side is not None:
                         st["sub"] = 4; st["t"] = now; return None
-                    if st["sub"] == 4 and dt >= 1.4: st["sub"] = 5; return ALT_L
-                    if st["sub"] == 5 and dt >= 2.0: st["sub"] = 6; return f"Reply to {n2}".encode()
-                    if st["sub"] == 6 and dt >= 2.6: st["sub"] = 7; return b"\r"
+                    if st["sub"] == 4 and not starting and oc_ready and dt >= 0.8:
+                        st["sub"] = 5; st["t"] = now; return ALT_L
+                    if st["sub"] == 5 and dt >= 0.8: st["sub"] = 6; st["t"] = now; return f"Reply to {n2}".encode()
+                    if st["sub"] == 6 and dt >= 0.8: st["sub"] = 7; st["t"] = now; return b"\r"
+                    if st["sub"] == 7 and dt >= 4.0 and model_srv.metrics().matched_requests < 2:
+                        st["sub"] = 8; st["t"] = now; return b"\r"
                     if model_srv.metrics().matched_requests >= 2:
                         mrows = _query_manual_sessions(state_db, frontend)
                         titles = [r[1] for r in mrows]
@@ -158,9 +172,12 @@ def _handle_p03(
                     if st["sub"] == 3 and dt >= 1.8: st["sub"] = 4; return b"\r"
                     if st["sub"] == 4 and _read_brain_logs(home).count("manual session launch ok") >= 4:
                         st["sub"] = 5; st["t"] = now; return None
-                    if st["sub"] == 5 and dt >= 1.2: st["sub"] = 6; return ALT_L
-                    if st["sub"] == 6 and dt >= 1.8: st["sub"] = 7; return f"Reply to {n3}".encode()
-                    if st["sub"] == 7 and dt >= 2.4: st["sub"] = 8; return b"\r"
+                    if st["sub"] == 5 and not starting and oc_ready and dt >= 0.8:
+                        st["sub"] = 6; st["t"] = now; return ALT_L
+                    if st["sub"] == 6 and dt >= 0.8: st["sub"] = 7; st["t"] = now; return f"Reply to {n3}".encode()
+                    if st["sub"] == 7 and dt >= 0.8: st["sub"] = 8; st["t"] = now; return b"\r"
+                    if st["sub"] == 8 and dt >= 4.0 and model_srv.metrics().matched_requests < 3:
+                        st["sub"] = 9; st["t"] = now; return b"\r"
                     if model_srv.metrics().matched_requests >= 3:
                         mrows = _query_manual_sessions(state_db, frontend)
                         if len(mrows) == 3:
@@ -186,11 +203,12 @@ def _handle_p03(
                 ["-w", "m1-fixture", flag, "--no-manual-sessions"],
                 cwd=home,
                 env=env,
-                timeout_seconds=85.0,
+                timeout_seconds=90.0,
                 on_chunk=scr1.feed,
                 step_send=step1,
             )
 
+        ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
         # Launch 2 (plain): verify only the individually closed Additional is gone and surviving 2 restore!
         before_l2 = _read_brain_logs(home).count("manual session launch ok")
         p2 = {"t": time.monotonic(), "quit": False}
@@ -200,6 +218,7 @@ def _handle_p03(
                 snap = scr2.snapshot()
                 total_frames += 1
                 total_max_seq = max(total_max_seq, snap.seq)
+                ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
                 if not p2["quit"] and _read_brain_logs(home).count("manual session launch ok") >= before_l2 + 2:
                     p2["quit"] = True
                     return ALT_H + CTRL_Q
@@ -218,6 +237,7 @@ def _handle_p03(
                 step_send=step2,
             )
 
+        ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
         final_rows = _query_manual_sessions(state_db, frontend)
         final_ids = [r[0] for r in final_rows]
         indiv_del_ok = (
@@ -233,9 +253,16 @@ def _handle_p03(
             "restore_zero": {"ok": st["restore_zero_ok"], "measured": True, "detail": f"restore_zero={st['restore_zero_ok']}"},
             "bulk_preserve": {"ok": st["bulk_preserve_ok"], "measured": True, "detail": f"bulk_preserve={st['bulk_preserve_ok']}"},
             "additional_first": {"ok": st["add_first_ok"], "measured": True, "detail": f"additional_first_no_main={st['add_first_ok']}"},
-            "individual_delete": {"ok": indiv_del_ok, "measured": True, "detail": f"final_count={len(final_ids)} deleted_absent={st['deleted_id'] not in final_ids}"},
+            "individual_delete": {"ok": indiv_del_ok, "measured": True, "detail": f"final_count={len(final_ids)} deleted_absent={st['deleted_id'] not in final_ids} ready={len(ready_ids)}"},
         }
-        ok = not res1.timed_out and st["add_first_ok"] and st["bulk_preserve_ok"] and st["restore_zero_ok"] and indiv_del_ok
+        ok = (
+            not res1.timed_out
+            and st["add_first_ok"]
+            and st["bulk_preserve_ok"]
+            and st["restore_zero_ok"]
+            and indiv_del_ok
+            and len(ready_ids) >= 1
+        )
         return build_m2_record(
             case_key=case_key,
             revision=revision,
@@ -247,11 +274,13 @@ def _handle_p03(
             session_execs=sess_cnt,
             frames_observed=total_frames,
             max_seq=total_max_seq,
-            geometry_checked=total_frames > 0,
+            geometry_checked=geom_open_seen and geom_hidden_seen,
             trust_unchanged=trust_unchanged,
             child_exited=not (res1.timed_out or res2.timed_out),
             sessions_released=sessions_released,
-            reason=f"stage={st['stage']} add1={st['add_first_ok']} bulk={st['bulk_preserve_ok']} rest={st['restore_zero_ok']} del={indiv_del_ok}",
+            ready_launch_count=len(ready_ids),
+            unauthorized_network=model_srv.metrics().unauthorized_requests > 0,
+            reason=f"stage={st['stage']} add1={st['add_first_ok']} bulk={st['bulk_preserve_ok']} rest={st['restore_zero_ok']} del={indiv_del_ok} ready={len(ready_ids)}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", "p03-bulk-preserve-and-delete"],
             simulated_components=["local-loopback-model", "loopback-npm-registry"],
         )

@@ -66,6 +66,13 @@ impl App {
         match settled.outcome {
             Ok(PendingLaunchOutcome::Manual(manual)) => {
                 let is_main = matches!(settled.target, PendingLaunchTarget::Main);
+                let additional_was_saved = match &settled.target {
+                    PendingLaunchTarget::Additional(id) => {
+                        crate::manual_session::ManualSessionId::parse(id)
+                            .is_some_and(|manual_id| self.is_saved_additional(&manual_id))
+                    }
+                    PendingLaunchTarget::Main | PendingLaunchTarget::Skill(_) => false,
+                };
                 match self.finish_prepared_manual_launch(*manual) {
                     Ok(_) => self.clear_failed_pending_launch(&settled.target),
                     Err(error) => {
@@ -74,7 +81,7 @@ impl App {
                             self.brain.record_interactive_session_launch_failed();
                             self.brain.clear_session();
                         }
-                        self.record_failed_pending_launch(&settled.target);
+                        self.record_failed_pending_launch(&settled.target, additional_was_saved);
                         self.rollback_failed_launch_admission(&settled.target);
                         self.report_manual_launch_error(&error);
                     }
@@ -104,14 +111,24 @@ impl App {
                 {
                     crate::skill_session::signal::clear(self.context.workspace(), &token);
                 }
-                self.record_failed_pending_launch(&settled.target);
+                self.record_failed_pending_launch(&settled.target, true);
                 self.rollback_failed_launch_admission(&settled.target);
                 self.report_manual_launch_error(&error.into());
             }
         }
     }
 
-    fn record_failed_pending_launch(&mut self, target: &PendingLaunchTarget) {
+    fn is_saved_additional(&self, manual_id: &crate::manual_session::ManualSessionId) -> bool {
+        self.services
+            .manual_sessions(&self.manual_session_scope())
+            .is_ok_and(|records| records.iter().any(|record| record.id == *manual_id))
+    }
+
+    fn record_failed_pending_launch(
+        &mut self,
+        target: &PendingLaunchTarget,
+        additional_was_saved: bool,
+    ) {
         match target {
             PendingLaunchTarget::Main => {
                 self.brain.failed_sessions_mut().record(
@@ -121,7 +138,12 @@ impl App {
                 );
             }
             PendingLaunchTarget::Additional(id) => {
-                if let Some(manual_id) = crate::manual_session::ManualSessionId::parse(id) {
+                if !additional_was_saved {
+                    return;
+                }
+                if let Some(manual_id) = crate::manual_session::ManualSessionId::parse(id)
+                    && self.is_saved_additional(&manual_id)
+                {
                     let title = self
                         .brain
                         .admissions()
