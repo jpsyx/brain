@@ -210,6 +210,115 @@ class TestM2ReceiverHandlers(unittest.TestCase):
             self.assertEqual(statuses, [201])
             self.assertEqual(provider.metrics().sms_deliveries, 2)
 
+    def test_d84_p10_durable_turn_settled_requires_done_jobs_and_acknowledged_finals(self) -> None:
+        import m2_p10_focus
+
+        settled = m2_p10_focus._durable_turn_settled
+        # Exact P10:codex:sms race: provider received SMS 2, panel collapsed, but SQLite still
+        # has job 2 and delivery 2 in `delivering` (not yet `done` / `acknowledged`).
+        jobs_in_flight = [
+            {"state": "done", "conversation_id": "conv-1"},
+            {"state": "delivering", "conversation_id": "conv-1"},
+        ]
+        delivs_in_flight = [
+            {"response_kind": "final-answer", "state": "acknowledged"},
+            {"response_kind": "start-notice", "state": "acknowledged"},
+            {"response_kind": "final-answer", "state": "delivering"},
+        ]
+        self.assertTrue(settled(jobs_in_flight, delivs_in_flight, 1))
+        self.assertFalse(settled(jobs_in_flight, delivs_in_flight, 2))
+
+        # Job marked done but final delivery still delivering -> not settled yet.
+        jobs_done = [
+            {"state": "done", "conversation_id": "conv-1"},
+            {"state": "done", "conversation_id": "conv-1"},
+        ]
+        self.assertFalse(settled(jobs_done, delivs_in_flight, 2))
+
+        # Both jobs done AND both final-answer deliveries acknowledged -> settled.
+        delivs_acked = [
+            {"response_kind": "final-answer", "state": "acknowledged"},
+            {"response_kind": "start-notice", "state": "acknowledged"},
+            {"response_kind": "final-answer", "state": "acknowledged"},
+        ]
+        self.assertTrue(settled(jobs_done, delivs_acked, 2))
+
+    def test_d84_a03_ready_hold_waits_for_verified_ready_marker_with_bounded_release(self) -> None:
+        import threading
+        import ready_gate
+        import receiver_recovery
+
+        gate = threading.Event()
+        # Before model request is held, gate stays unset and timestamp stays None.
+        since = ready_gate.advance_ready_hold(
+            gate=gate,
+            held_seen=False,
+            verified_ids=set(),
+            held_since=None,
+            now=10.0,
+            timeout_s=4.0,
+        )
+        self.assertIsNone(since)
+        self.assertFalse(gate.is_set())
+
+        # Once model request is held without verified ready IDs, gate stays unset under timeout.
+        since = ready_gate.advance_ready_hold(
+            gate=gate,
+            held_seen=True,
+            verified_ids=set(),
+            held_since=since,
+            now=11.0,
+            timeout_s=4.0,
+        )
+        self.assertEqual(since, 11.0)
+        self.assertFalse(gate.is_set())
+
+        since = ready_gate.advance_ready_hold(
+            gate=gate,
+            held_seen=True,
+            verified_ids=set(),
+            held_since=since,
+            now=13.5,
+            timeout_s=4.0,
+        )
+        self.assertEqual(since, 11.0)
+        self.assertFalse(gate.is_set())
+
+        # As soon as a real verified ready launch ID is observed, gate releases immediately.
+        since = ready_gate.advance_ready_hold(
+            gate=gate,
+            held_seen=True,
+            verified_ids={"launch-nonce-1"},
+            held_since=since,
+            now=13.6,
+            timeout_s=4.0,
+        )
+        self.assertTrue(gate.is_set())
+
+        # Bounded timeout releases gate if ready marker never appeared (so test fails cleanly, no hang).
+        gate2 = threading.Event()
+        since2 = ready_gate.advance_ready_hold(
+            gate=gate2,
+            held_seen=True,
+            verified_ids=set(),
+            held_since=None,
+            now=20.0,
+            timeout_s=4.0,
+        )
+        self.assertFalse(gate2.is_set())
+        ready_gate.advance_ready_hold(
+            gate=gate2,
+            held_seen=True,
+            verified_ids=set(),
+            held_since=since2,
+            now=24.0,
+            timeout_s=4.0,
+        )
+        self.assertTrue(gate2.is_set())
+
+        # Confirm receiver_recovery wires the helper into pre-accept-retry.
+        self.assertIs(receiver_recovery.advance_ready_hold, ready_gate.advance_ready_hold)
+
 
 if __name__ == "__main__":
     unittest.main()

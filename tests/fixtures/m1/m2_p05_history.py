@@ -46,6 +46,46 @@ else:
     from workspace import create_disposable_workspace
 
 
+def _exec_sql(state_db: pathlib.Path, statements: list[tuple[str, tuple[Any, ...]]]) -> None:
+    conn = sqlite3.connect(state_db)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        for sql, params in statements:
+            conn.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _seed_missing_main_mapping(
+    state_db: pathlib.Path, *, frontend: str, ws_id: str, manual_id: str, missing_native: str, now_s: int
+) -> None:
+    """Seed a saved Main mapping whose brain_sessions row owns `manual_id` (missing native history)."""
+    _exec_sql(state_db, [
+        (
+            "INSERT INTO brain_sessions "
+            "(agent_kind, agent_session_id, brain_instance_id, locked_pid, source, workspace_id, actor_id, channel, created_at, last_active_at) "
+            "VALUES (?, ?, ?, NULL, 'm2-seed', ?, 'member', 'interactive', ?, ?)",
+            (frontend, missing_native, manual_id, ws_id, now_s, now_s),
+        ),
+        (
+            "INSERT INTO manual_sessions "
+            "(manual_session_id, agent_kind, agent_session_id, workspace_id, actor_id, channel, title, position, role) "
+            "VALUES (?, ?, ?, ?, 'member', 'interactive', 'Brain', 0, 'main')",
+            (manual_id, frontend, missing_native, ws_id),
+        ),
+    ])
+
+
+def _phase2_conflict_settled(
+    *, main_view: str | None, cur_side: str | None, snap_text: str, logs_text: str
+) -> bool:
+    """Require rendered rollback (hidden panel + error banner) alongside the foreign-lock log."""
+    text_l = snap_text.lower()
+    banner_seen = "could not start" in text_l or "show brain logs" in text_l
+    return main_view is not None and cur_side is None and "already in use" in logs_text.lower() and banner_seen
+
+
 def _handle_p05(
     case_key: str,
     brain_bin: pathlib.Path,
@@ -102,25 +142,14 @@ def _handle_p05(
 
             manual_id = f"manual-p05-{uid}"
             missing_native = str(uuid.uuid4())
-            now_s = int(time.time())
-            conn = sqlite3.connect(state_db)
-            try:
-                conn.execute("PRAGMA foreign_keys = ON")
-                conn.execute(
-                    "INSERT INTO brain_sessions "
-                    "(agent_kind, agent_session_id, brain_instance_id, locked_pid, source, workspace_id, actor_id, channel, created_at, last_active_at) "
-                    "VALUES (?, ?, ?, NULL, 'm2-seed', ?, 'member', 'interactive', ?, ?)",
-                    (frontend, missing_native, f"inst-seed-{uid}", ws_id, now_s, now_s),
-                )
-                conn.execute(
-                    "INSERT INTO manual_sessions "
-                    "(manual_session_id, agent_kind, agent_session_id, workspace_id, actor_id, channel, title, position, role) "
-                    "VALUES (?, ?, ?, ?, 'member', 'interactive', 'Brain', 0, 'main')",
-                    (manual_id, frontend, missing_native, ws_id),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+            _seed_missing_main_mapping(
+                state_db,
+                frontend=frontend,
+                ws_id=ws_id,
+                manual_id=manual_id,
+                missing_native=missing_native,
+                now_s=int(time.time()),
+            )
 
             # Phase 1: Missing history opens fresh under the SAME manual_session_id with a NEW native ID!
             p1: dict[str, Any] = {"stage": "wait", "t": time.monotonic(), "sub": 0}
@@ -185,12 +214,9 @@ def _handle_p05(
                 ["/bin/sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             try:
-                conn = sqlite3.connect(state_db)
-                try:
-                    conn.execute("UPDATE brain_sessions SET locked_pid = ? WHERE agent_session_id = ?", (holder.pid, fresh_native))
-                    conn.commit()
-                finally:
-                    conn.close()
+                _exec_sql(state_db, [
+                    ("UPDATE brain_sessions SET locked_pid = ? WHERE agent_session_id = ?", (holder.pid, fresh_native)),
+                ])
 
                 p2: dict[str, Any] = {"t": time.monotonic(), "started_hidden": False, "error_reported": False, "quit": False}
                 with ScreenHelper(helper_path, rows=32, cols=120) as scr2:
@@ -201,18 +227,15 @@ def _handle_p05(
                         total_max_seq = max(total_max_seq, snap.seq)
                         now = time.monotonic()
                         cur_side, _ = detect_brain_panel_side(snap)
-                        text_l = snap.text().lower()
-                        logs_l = _read_brain_logs(home).lower()
-                        err_seen = (
-                            "already in use" in logs_l
-                            or "could not start" in text_l
-                            or "show brain logs" in text_l
-                        )
-                        if not p2["quit"] and detect_main_view(snap) is not None and err_seen:
-                            p2["started_hidden"] = cur_side is None
+                        if not p2["quit"] and _phase2_conflict_settled(
+                            main_view=detect_main_view(snap),
+                            cur_side=cur_side,
+                            snap_text=snap.text(),
+                            logs_text=_read_brain_logs(home),
+                        ):
+                            p2["started_hidden"] = True
                             p2["error_reported"] = True
-                            if cur_side is None:
-                                geom_hidden_seen = True
+                            geom_hidden_seen = True
                             p2["quit"] = True
                             p2["t"] = now
                             return CTRL_Q
@@ -244,13 +267,10 @@ def _handle_p05(
                 holder.wait(timeout=3.0)
 
             # Phase 3: Deterministic close-unbound during held probe -> empty DB -> reopen fresh with alert, ignoring `fresh_native`!
-            conn = sqlite3.connect(state_db)
-            try:
-                conn.execute("DELETE FROM manual_sessions WHERE agent_kind = ?", (frontend,))
-                conn.execute("UPDATE brain_sessions SET locked_pid = NULL WHERE agent_kind = ?", (frontend,))
-                conn.commit()
-            finally:
-                conn.close()
+            _exec_sql(state_db, [
+                ("DELETE FROM manual_sessions WHERE agent_kind = ?", (frontend,)),
+                ("UPDATE brain_sessions SET locked_pid = NULL WHERE agent_kind = ?", (frontend,)),
+            ])
 
             env_file = home / ".config" / "brain" / "env.json"
             doc = json.loads(env_file.read_text(encoding="utf-8"))
@@ -326,6 +346,8 @@ def _handle_p05(
                     )
             finally:
                 probe_gate.set()
+                doc["workspaces"]["m1-fixture"]["env"].pop(f"{frontend}_cmd", None)
+                env_file.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
             ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
             execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)

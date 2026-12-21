@@ -47,6 +47,19 @@ else:
     from terminal import observed_case_runs, reset_case_observations, run_pty
 
 
+def _durable_turn_settled(
+    jobs: list[dict[str, Any]], deliveries: list[dict[str, Any]], expected_count: int
+) -> bool:
+    """Return True iff SQLite committed `expected_count` done jobs and acknowledged final answers."""
+    done_jobs = sum(1 for j in jobs if j.get("state") == "done")
+    acked_finals = sum(
+        1
+        for d in deliveries
+        if d.get("response_kind") == "final-answer" and d.get("state") == "acknowledged"
+    )
+    return done_jobs >= expected_count and acked_finals >= expected_count
+
+
 def _receiver_conversation_lineage_ok(channel: str, jobs: list[dict[str, Any]]) -> bool:
     """SMS shares one stable conversation; Resend email uses EmailLineage::Uncertain (distinct IDs)."""
     if len(jobs) != 2 or not all(j.get("state") == "done" for j in jobs):
@@ -153,7 +166,15 @@ def _handle_p10(
                             st["focus_preserved"] = "m2-note" in snap.text() and cur_side == "right"
                             g1.set()
                             st["sub"] = 2
-                        if count_matching_answers(provider, channel, a1) == 1 and cur_side is None:
+                        if (
+                            count_matching_answers(provider, channel, a1) == 1
+                            and cur_side is None
+                            and _durable_turn_settled(
+                                query_receiver_jobs(state_db),
+                                query_receiver_deliveries(state_db),
+                                1,
+                            )
+                        ):
                             st["turn1_ok"] = st["side_ok"] and st["focus_preserved"]
                             port = _read_server_port(home)
                             if try_send_signed_inbound(
@@ -169,7 +190,15 @@ def _handle_p10(
                         return None
 
                     if stage == "turn2":
-                        if count_matching_answers(provider, channel, a2) == 1 and cur_side is None:
+                        if (
+                            count_matching_answers(provider, channel, a2) == 1
+                            and cur_side is None
+                            and _durable_turn_settled(
+                                query_receiver_jobs(state_db),
+                                query_receiver_deliveries(state_db),
+                                2,
+                            )
+                        ):
                             st["turn2_ok"] = True
                             st["final_full_ok"] = cur_side is None
                             st["stage"], st["t"], st["sub"] = "quit", now, 0

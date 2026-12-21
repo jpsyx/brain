@@ -41,8 +41,21 @@ else:
     from workspace import create_disposable_workspace
 
 
-def _clean_exit_bytes(frontend: str) -> bytes:
-    return CTRL_D if frontend == "pi" else b"/exit\r"
+def _clean_exit_step(
+    frontend: str, *, mode: str, sub: int, dt: float, cur_side: str | None
+) -> tuple[int, bytes | None]:
+    """Return `(next_sub, payload)` for explicit close or settled normal-exit input."""
+    if cur_side is None:
+        return (sub, None)
+    if mode == "close":
+        return (1, CTRL_X) if sub == 0 else (sub, None)
+    if frontend == "pi":
+        return (1, CTRL_D) if sub == 0 and dt >= 1.5 else (sub, None)
+    if sub == 0 and dt >= 1.5:
+        return (1, b"/exit")
+    if sub == 1 and dt >= 0.9:
+        return (2, b"\r")
+    return (sub, None)
 
 
 def _handle_p04(
@@ -162,17 +175,27 @@ def _handle_p04(
                             st["rotate_ok"] = bool(st["rotated_id"]) and st["rotated_id"] != st["initial_id"]
                             st["launches_before_close"] = _read_brain_logs(home).count("manual session launch ok")
                             st["stage"], st["t"], st["sub"] = "close_or_exit", now, 0
-                            return CTRL_X if mode == "close" else _clean_exit_bytes(frontend)
+                            return None
                     return None
 
                 if stage == "close_or_exit":
-                    if mode == "exit" and st["sub"] == 0 and dt >= 2.0 and cur_side is not None:
-                        st["sub"] = 1
-                        return CTRL_D
-                    if cur_side is None and dt >= 0.8:
-                        st["geom_hidden_seen"] = True
-                        st["closed_ok"] = True
-                        st["stage"], st["t"], st["sub"] = "reserved_check", now, 0
+                    if cur_side is None:
+                        if st["sub"] < 99:
+                            st["sub"] = 99
+                            st["t"] = now
+                            return None
+                        if dt >= 0.8:
+                            st["geom_hidden_seen"] = True
+                            st["closed_ok"] = True
+                            st["stage"], st["t"], st["sub"] = "reserved_check", now, 0
+                        return None
+                    next_sub, payload = _clean_exit_step(
+                        frontend, mode=mode, sub=st["sub"], dt=dt, cur_side=cur_side
+                    )
+                    if payload is not None:
+                        st["sub"] = next_sub
+                        st["t"] = now
+                        return payload
                     return None
 
                 if stage == "reserved_check":

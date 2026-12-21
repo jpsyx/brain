@@ -22,6 +22,7 @@ from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
 from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
+from ready_gate import advance_ready_hold
 from receiver_e2e import (
     M1_API_KEY,
     M1_MEMBER_EMAIL,
@@ -787,15 +788,25 @@ def run_a03_pre_acceptance_retry(
                     override_cmd=str(launcher.launcher_path),
                 )
                 state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+                ready_gate = threading.Event()
+                model_srv.hold_first_request(n1, ready_gate, abort_held=False)
                 st: dict[str, Any] = {
                     "sent": False,
                     "verified_ids": set(),
                     "max_regs": 0,
                     "done_at": None,
+                    "held_since": None,
                 }
 
                 def _stop() -> bool:
                     st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                    st["held_since"] = advance_ready_hold(
+                        gate=ready_gate,
+                        held_seen=model_srv.held_request_seen(n1),
+                        verified_ids=st["verified_ids"],
+                        held_since=st["held_since"],
+                        now=time.monotonic(),
+                    )
                     finals, _, regs = _query_deliveries_summary(state_db)
                     st["max_regs"] = max(st["max_regs"], regs)
                     jobs = _query_jobs(state_db)
@@ -828,16 +839,19 @@ def run_a03_pre_acceptance_retry(
                         return (time.monotonic() - st["done_at"]) >= 0.8
                     return False
 
-                pty_res = run_pty(
-                    brain_bin.resolve(),
-                    ["--with-receiver", "-w", "m1-fixture", flag],
-                    cwd=home,
-                    env=env,
-                    timeout_seconds=timeout_seconds,
-                    loopback_only=True,
-                    stop_when=_stop,
-                    step_send=None,
-                )
+                try:
+                    pty_res = run_pty(
+                        brain_bin.resolve(),
+                        ["--with-receiver", "-w", "m1-fixture", flag],
+                        cwd=home,
+                        env=env,
+                        timeout_seconds=timeout_seconds,
+                        loopback_only=True,
+                        stop_when=_stop,
+                        step_send=None,
+                    )
+                finally:
+                    ready_gate.set()
                 attempts = launcher.receiver_attempts()
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
