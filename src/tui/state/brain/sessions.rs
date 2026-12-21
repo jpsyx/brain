@@ -83,6 +83,7 @@ impl SessionPaletteEntry {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct RemovedManualSession {
     pub(crate) id: ManualSessionId,
 }

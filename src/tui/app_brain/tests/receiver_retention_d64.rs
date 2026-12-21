@@ -351,67 +351,72 @@ fn d64_recovery_spawn_error_with_failed_shutdown_retains_exact_recovery_run_on_e
 
 #[test]
 fn d66_b1_b2_atomic_terminalize_guards_and_shutdown_during_launch_cleanup() {
-    let temporary = tempfile::tempdir().expect("tempdir");
-    let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
-    app.receiver.record_intent(true);
-    let clock = ReceiverClock::new();
-    app.services
-        .replace_receiver_sync_runtime(Box::new(clock.clone()));
-    let db = Db::open(app.context.workspace()).expect("state DB");
-    let first = accept_channel_job(&app, &db, Channel::Email, "shutdown during cleanup", 100);
+    for channel in [Channel::Email, Channel::Sms] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        app.receiver.record_intent(true);
+        let clock = ReceiverClock::new();
+        app.services
+            .replace_receiver_sync_runtime(Box::new(clock.clone()));
+        let db = Db::open(app.context.workspace()).expect("state DB");
+        let first = accept_channel_job(&app, &db, channel, "shutdown during cleanup", 100);
 
-    let transport = TransportRecording::default();
-    transport.fail_next_spawn("simulated spawn error");
-    transport.fail_next_shutdown("simulated initial stuck child");
-    app.brain.replace_receiver_transport(transport.transport());
+        let transport = TransportRecording::default();
+        transport.fail_next_spawn("simulated spawn error");
+        transport.fail_next_shutdown("simulated initial stuck child");
+        app.brain.replace_receiver_transport(transport.transport());
 
-    app.tick_receiver();
-    assert_eq!(
-        count_active_receiver_registrations(app.context.state_db_path()),
-        1,
-        "registration must remain active in LaunchCleanupPending"
-    );
+        app.tick_receiver();
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            1,
+            "{channel:?}: registration must remain active in LaunchCleanupPending"
+        );
 
-    // Orderly shutdown while LaunchCleanupPending (next shutdown succeeds):
-    // must atomically release registration AND terminalize the job to AnswerReady.
-    app.shutdown_receiver_runtime();
-    assert_eq!(
-        count_active_receiver_registrations(app.context.state_db_path()),
-        0,
-        "shutdown_receiver_runtime must atomically release registration"
-    );
-    let settled = db
-        .receiver_job(first.job_id())
-        .expect("reload job")
-        .expect("job");
-    assert_eq!(
-        settled.state(),
-        ReceiverJobState::AnswerReady,
-        "shutdown_receiver_runtime must atomically terminalize LaunchCleanupPending to AnswerReady"
-    );
-    let notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
-        .expect("conn")
-        .query_row(
-            "SELECT COUNT(*) FROM receiver_deliveries
-             WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
-            [first.job_id().to_string()],
-            |row| row.get(0),
-        )
-        .expect("count notices");
-    assert_eq!(notices, 1, "exactly one ready unavailable-notice must exist");
-    // Reject empty owner in terminalize_uncertain_receiver_launch (D66-B1 guard).
-    assert!(
-        db.terminalize_uncertain_receiver_launch(
-            first.job_id(),
-            settled.token(),
-            "",
-            None,
-            clock.unix_ms(),
-        )
-        .is_err(),
-        "empty owner must be rejected by terminalize_uncertain_receiver_launch"
-    );
+        // Orderly shutdown while LaunchCleanupPending (next shutdown succeeds):
+        // must atomically release registration AND terminalize the job to AnswerReady.
+        app.shutdown_receiver_runtime();
+        assert_eq!(
+            count_active_receiver_registrations(app.context.state_db_path()),
+            0,
+            "{channel:?}: shutdown_receiver_runtime must atomically release registration"
+        );
+        let settled = db
+            .receiver_job(first.job_id())
+            .expect("reload job")
+            .expect("job");
+        assert_eq!(
+            settled.state(),
+            ReceiverJobState::AnswerReady,
+            "{channel:?}: shutdown_receiver_runtime must atomically terminalize LaunchCleanupPending to AnswerReady"
+        );
+        let notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+            .expect("conn")
+            .query_row(
+                "SELECT COUNT(*) FROM receiver_deliveries
+                 WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+                [first.job_id().to_string()],
+                |row| row.get(0),
+            )
+            .expect("count notices");
+        assert_eq!(
+            notices, 1,
+            "{channel:?}: exactly one ready unavailable-notice must exist"
+        );
+        // Reject empty owner in terminalize_uncertain_receiver_launch (D66-B1 guard).
+        assert!(
+            db.terminalize_uncertain_receiver_launch(
+                first.job_id(),
+                settled.token(),
+                "",
+                None,
+                clock.unix_ms(),
+            )
+            .is_err(),
+            "{channel:?}: empty owner must be rejected by terminalize_uncertain_receiver_launch"
+        );
+    }
 }
 
 #[test]
@@ -656,12 +661,40 @@ fn d66_b2_b4_dead_pid_restart_cleanup_and_recovery_attempt_guards() {
             .receiver_job(rec_job.job_id())
             .expect("load rec")
             .expect("rec");
+        let rec_actor = match channel {
+            Channel::Email => email_actor(),
+            Channel::Sms => sms_actor(),
+        };
+        let rec_scope = SessionScope::new(AgentKind::Claude, app.context.workspace().id(), rec_actor);
+        let rec_session =
+            AgentSession::new(uuid::Uuid::new_v4().to_string()).expect("rec guard session");
+        let rec_attribution = db
+            .register_receiver_session(
+                rec_job.conversation_id(),
+                &rec_session,
+                "owner-rec",
+                42,
+                &rec_scope,
+            )
+            .expect("register recovery guard attribution");
+        assert_eq!(
+            db.fence_uncertain_ordinary_launch(
+                rec_loaded.id(),
+                rec_loaded.token(),
+                "owner-rec",
+                &rec_attribution,
+                clock.unix_ms(),
+            )
+            .expect("fence recovery guard"),
+            None,
+            "{channel:?}: fence_uncertain_ordinary_launch must reject attempt_kind = 'recovery'"
+        );
         assert!(
             !db.terminalize_uncertain_receiver_launch(
                 rec_loaded.id(),
                 rec_loaded.token(),
                 "owner-rec",
-                None,
+                Some(&rec_attribution),
                 clock.unix_ms(),
             )
             .expect("terminalize recovery guard"),

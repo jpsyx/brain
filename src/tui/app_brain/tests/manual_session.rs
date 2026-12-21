@@ -15,6 +15,7 @@ mod rename;
 mod reopen;
 mod requests;
 mod restoration;
+mod retire_retention;
 
 fn test_clock(app: &mut App) -> ReceiverClock {
     let clock = ReceiverClock::new();

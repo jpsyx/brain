@@ -13,7 +13,8 @@ use crate::agent::{
 use crate::skill_session::{SkillSessionKey, SkillSessionSpec};
 use crate::tui::app_manual_session::ManualLaunchTarget;
 pub(crate) use retired::{
-    DeferredManualCleanup, ManualCleanupKind, RetainedFailedController, RetiredWorkers,
+    AdditionalRetireKind, DeferredAdditionalRetire, DeferredManualCleanup, ManualCleanupKind,
+    RetainedFailedController, RetiredWorkers,
 };
 
 /// Logical target for an in-flight background preparation.
@@ -78,6 +79,7 @@ pub(crate) struct PendingLaunchTable {
     retired_workers: RetiredWorkers,
     retained_failed: Vec<RetainedFailedController>,
     deferred_main_retire: Option<crate::tui::app_manual_session::MainRetireReason>,
+    deferred_additional_retires: BTreeMap<String, DeferredAdditionalRetire>,
     pending_skill_tokens: BTreeMap<SkillSessionKey, String>,
     #[cfg(test)]
     async_workers_for_test: bool,
@@ -111,10 +113,40 @@ impl PendingLaunchTable {
         self.deferred_main_retire = Some(reason);
     }
 
+    #[must_use]
+    pub(in crate::tui) const fn has_deferred_main_retire(&self) -> bool {
+        self.deferred_main_retire.is_some()
+    }
+
     pub(in crate::tui) const fn take_deferred_main_retire(
         &mut self,
     ) -> Option<crate::tui::app_manual_session::MainRetireReason> {
         self.deferred_main_retire.take()
+    }
+
+    pub(in crate::tui) fn set_deferred_additional_retire(
+        &mut self,
+        deferred: DeferredAdditionalRetire,
+    ) {
+        self.deferred_additional_retires
+            .insert(deferred.manual_id.as_str().to_owned(), deferred);
+    }
+
+    #[must_use]
+    pub(in crate::tui) fn has_deferred_additional_retire(&self, manual_id: &str) -> bool {
+        self.deferred_additional_retires.contains_key(manual_id)
+    }
+
+    pub(in crate::tui) fn take_deferred_additional_retire(
+        &mut self,
+        manual_id: &str,
+    ) -> Option<DeferredAdditionalRetire> {
+        self.deferred_additional_retires.remove(manual_id)
+    }
+
+    #[must_use]
+    pub(in crate::tui) fn deferred_additional_retire_keys(&self) -> Vec<String> {
+        self.deferred_additional_retires.keys().cloned().collect()
     }
     #[cfg(test)]
     pub(crate) const fn deterministic_drain(&self) -> bool {
@@ -135,7 +167,12 @@ impl PendingLaunchTable {
         target: &PendingLaunchTarget,
     ) -> Result<Option<u64>, AgentError> {
         self.retired_workers.drain_finished();
-        if self.has_retained_failed(target) {
+        let deferred_pending = match target {
+            PendingLaunchTarget::Main => self.deferred_main_retire.is_some(),
+            PendingLaunchTarget::Additional(id) => self.deferred_additional_retires.contains_key(id),
+            PendingLaunchTarget::Skill(_) => false,
+        };
+        if self.has_retained_failed(target) || deferred_pending {
             return Err(AgentError::Frontend(
                 "previous child cleanup is still pending; shut down the active child before spawning again"
                     .to_owned(),
@@ -232,7 +269,9 @@ impl PendingLaunchTable {
 
     #[must_use]
     pub(crate) fn has_retained_cleanups(&self) -> bool {
-        !self.retained_failed.is_empty() || self.deferred_main_retire.is_some()
+        !self.retained_failed.is_empty()
+            || self.deferred_main_retire.is_some()
+            || !self.deferred_additional_retires.is_empty()
     }
 
     pub(crate) fn track_readiness(

@@ -114,6 +114,8 @@ impl App {
             return errors;
         }
         let retained = self.brain.take_retained_failed_controllers();
+        let mut main_finalize_attempted = false;
+        let mut additional_attempted = std::collections::BTreeSet::new();
         for mut item in retained {
             let shutdown_err = item.controller.shutdown().err();
             if shutdown_err.is_some() || item.controller.has_pending_cleanup() {
@@ -130,16 +132,42 @@ impl App {
                 self.brain.retain_failed_controller(item);
                 continue;
             }
-            if item.manual_cleanup.is_none()
-                && matches!(item.target, PendingLaunchTarget::Main)
-            {
-                let old_handles = self.brain.projected_handles();
-                let reason = self
-                    .brain
-                    .take_deferred_main_retire()
-                    .unwrap_or(super::retire::MainRetireReason::StartupFailed);
-                self.finalize_main_retirement(reason, &old_handles);
-                continue;
+            if item.manual_cleanup.is_none() {
+                match &item.target {
+                    PendingLaunchTarget::Main => {
+                        main_finalize_attempted = true;
+                        let old_handles = self.brain.projected_handles();
+                        let reason = self
+                            .brain
+                            .take_deferred_main_retire()
+                            .unwrap_or(super::retire::MainRetireReason::StartupFailed);
+                        if !self.finalize_main_retirement(reason, &old_handles) {
+                            errors.push(crate::agent::AgentError::Frontend(
+                                "deferred main session retirement still pending after store error"
+                                    .to_owned(),
+                            ));
+                        }
+                        continue;
+                    }
+                    PendingLaunchTarget::Additional(manual_id_str) => {
+                        if let Some(deferred) =
+                            self.brain.take_deferred_additional_retire(manual_id_str)
+                        {
+                            additional_attempted.insert(manual_id_str.clone());
+                            if let Err(error) = self.finalize_additional_retirement(
+                                deferred.tab_id,
+                                &deferred.manual_id,
+                                deferred.kind,
+                            ) {
+                                errors.push(crate::agent::AgentError::Frontend(format!(
+                                    "deferred additional session cleanup still pending after store error: {error:#}"
+                                )));
+                            }
+                        }
+                        continue;
+                    }
+                    PendingLaunchTarget::Skill(_) => continue,
+                }
             }
             if let Some(ref cleanup) = item.manual_cleanup {
                 let result = match cleanup.kind {
@@ -194,9 +222,8 @@ impl App {
                 }
             }
         }
-        if !self
-            .brain
-            .has_retained_failed(&PendingLaunchTarget::Main)
+        if !main_finalize_attempted
+            && !self.brain.has_retained_failed(&PendingLaunchTarget::Main)
             && let Some(reason) = self.brain.take_deferred_main_retire()
         {
             let old_handles = self.brain.projected_handles();
@@ -204,6 +231,26 @@ impl App {
                 errors.push(crate::agent::AgentError::Frontend(
                     "deferred main session retirement still pending after store error".to_owned(),
                 ));
+            }
+        }
+        for key in self.brain.deferred_additional_retire_keys() {
+            if additional_attempted.contains(&key)
+                || self
+                    .brain
+                    .has_retained_failed(&PendingLaunchTarget::Additional(key.clone()))
+            {
+                continue;
+            }
+            if let Some(deferred) = self.brain.take_deferred_additional_retire(&key)
+                && let Err(error) = self.finalize_additional_retirement(
+                    deferred.tab_id,
+                    &deferred.manual_id,
+                    deferred.kind,
+                )
+            {
+                errors.push(crate::agent::AgentError::Frontend(format!(
+                    "deferred additional session cleanup still pending after store error: {error:#}"
+                )));
             }
         }
         errors

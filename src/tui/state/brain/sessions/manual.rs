@@ -3,9 +3,9 @@ use crate::manual_session::{ManualSessionId, ManualSessionRecord};
 use crate::tui::app_brain::launch::arrival::{ExitedPanel, SessionStartup};
 use crate::tui::model::SessionTabId;
 
-use super::{
-    ManualSessionObservation, ManualTabMetadata, RemovedManualSession, SessionTabKind, SessionTabs,
-};
+#[cfg(test)]
+use super::RemovedManualSession;
+use super::{ManualSessionObservation, ManualTabMetadata, SessionTabKind, SessionTabs};
 
 impl SessionTabs {
     pub(in crate::tui::state::brain) fn attach_manual_session(
@@ -27,6 +27,7 @@ impl SessionTabs {
         );
     }
 
+    #[cfg(test)]
     pub(in crate::tui::state::brain) fn remove_manual_session(
         &mut self,
         id: SessionTabId,
@@ -45,6 +46,21 @@ impl SessionTabs {
             unreachable!("the located tab was a manual session")
         };
         Some(RemovedManualSession { id: manual.id })
+    }
+
+    /// Detach the controller for a manual session tab without shutting it down
+    /// or touching `AdmissionRegistry`, so failed-shutdown retention or deferred
+    /// DB cleanup can keep the tab in `AdmissionPhase::Closing`.
+    pub(in crate::tui::state::brain) fn take_manual_controller_only(
+        &mut self,
+        id: SessionTabId,
+    ) -> Option<AgentController> {
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id == id && matches!(tab.metadata, SessionTabKind::Manual(_)))?;
+        let tab = self.tabs.remove(index);
+        Some(tab.controller)
     }
 
     pub(in crate::tui::state::brain) fn replace_manual_controller(

@@ -27,17 +27,19 @@ pub(crate) struct DeferredFocus {
 }
 
 pub(crate) use pending::{
-    DeferredManualCleanup, ManualCleanupKind, PendingLaunchOutcome, PendingLaunchTarget,
-    RetainedFailedController, SettledManualLaunch, SettledPendingLaunch, SettledSkillLaunch,
+    AdditionalRetireKind, DeferredAdditionalRetire, DeferredManualCleanup, ManualCleanupKind,
+    PendingLaunchOutcome, PendingLaunchTarget, RetainedFailedController, SettledManualLaunch,
+    SettledPendingLaunch, SettledSkillLaunch,
 };
 
 use sessions::SessionTabs;
+#[cfg(test)]
+pub(crate) use sessions::RemovedManualSession;
 pub(crate) use sessions::{
     CloseTarget, ManualSessionObservation, ManualSessionTabIdExhausted, RECEIVER_CLOSE_WARNING,
     ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError, ReceiverRunReservation,
-    ReceiverRunTabError, RemovedManualSession, RemovedReceiverRun, RemovedSkillSession,
-    SessionCloseEntry, SessionPaletteEntry, SessionRenameEntry, SkillSessionObservation,
-    SkillSessionTabIdExhausted,
+    ReceiverRunTabError, RemovedReceiverRun, RemovedSkillSession, SessionCloseEntry,
+    SessionPaletteEntry, SessionRenameEntry, SkillSessionObservation, SkillSessionTabIdExhausted,
 };
 
 pub(crate) struct BrainPanelStateInit {
@@ -505,10 +507,42 @@ impl BrainPanelState {
         self.pending_launches.set_deferred_main_retire(reason);
     }
 
+    #[must_use]
+    pub(in crate::tui) const fn has_deferred_main_retire(&self) -> bool {
+        self.pending_launches.has_deferred_main_retire()
+    }
+
     pub(in crate::tui) const fn take_deferred_main_retire(
         &mut self,
     ) -> Option<crate::tui::app_manual_session::MainRetireReason> {
         self.pending_launches.take_deferred_main_retire()
+    }
+
+    pub(in crate::tui) fn set_deferred_additional_retire(
+        &mut self,
+        deferred: DeferredAdditionalRetire,
+    ) {
+        self.pending_launches
+            .set_deferred_additional_retire(deferred);
+    }
+
+    #[must_use]
+    pub(in crate::tui) fn has_deferred_additional_retire(&self, manual_id: &str) -> bool {
+        self.pending_launches
+            .has_deferred_additional_retire(manual_id)
+    }
+
+    pub(in crate::tui) fn take_deferred_additional_retire(
+        &mut self,
+        manual_id: &str,
+    ) -> Option<DeferredAdditionalRetire> {
+        self.pending_launches
+            .take_deferred_additional_retire(manual_id)
+    }
+
+    #[must_use]
+    pub(in crate::tui) fn deferred_additional_retire_keys(&self) -> Vec<String> {
+        self.pending_launches.deferred_additional_retire_keys()
     }
 
     pub(crate) const fn mark_resume_submission_sent(&mut self) {
@@ -781,6 +815,7 @@ impl BrainPanelState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_manual_session(
         &mut self,
         id: SessionTabId,
@@ -794,6 +829,33 @@ impl BrainPanelState {
             self.admissions.remove(handle);
         }
         Some(removed)
+    }
+
+    /// Detach an Additional manual controller without removing its
+    /// `AdmissionPhase::Closing` entry so failed-shutdown or deferred DB
+    /// cleanup keeps sends blocked and retries cleanly.
+    pub(in crate::tui) fn take_manual_controller_only(
+        &mut self,
+        id: SessionTabId,
+    ) -> Option<AgentController> {
+        self.session_tabs.take_manual_controller_only(id)
+    }
+
+    /// Remove an admitted Additional tab once its closing/retirement DB
+    /// cleanup has settled cleanly.
+    pub(in crate::tui) fn finish_closing_manual_session(
+        &mut self,
+        id: SessionTabId,
+        manual_id: &ManualSessionId,
+    ) {
+        let _ = self.session_tabs.take_manual_controller_only(id);
+        self.pending_launches
+            .cancel_target(&pending::PendingLaunchTarget::Additional(
+                manual_id.as_str().to_owned(),
+            ));
+        if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
+            self.admissions.remove(handle);
+        }
     }
 
     pub(crate) fn replace_manual_controller(

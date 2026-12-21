@@ -177,11 +177,16 @@ fn search_close_shutdown_failure_is_rendered_and_keeps_the_session() {
         "injected shutdown failure",
     );
     assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
+    assert_eq!(
+        app.active_brain_phase(),
+        Some(crate::tui::state::AdmissionPhase::Closing)
+    );
+    let manual_id = app.brain.manual_session_id(tab).expect("manual id").clone();
     assert!(
-        app.active_brain_controller_mut()
-            .unwrap()
-            .is_alive()
-            .unwrap()
+        app.brain
+            .has_retained_failed(&crate::tui::state::PendingLaunchTarget::Additional(
+                manual_id.as_str().to_owned()
+            ))
     );
 }
 

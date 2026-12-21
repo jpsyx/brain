@@ -2,6 +2,7 @@
 //! job, freezing the terminal envelope and optional cleanup fence.
 
 use anyhow::Result;
+use rusqlite::OptionalExtension as _;
 
 use super::super::load::load_receiver_job;
 use super::super::terminal_intent::{ExistingTerminalIntent, inspect_terminal_intents};
@@ -98,21 +99,43 @@ impl Db {
             return Ok(CancelOutcome::Reobserve);
         }
 
+        let cleanup_required = request.spawned_locally
+            || job.observation_instance().is_some()
+            || job.recovery_cleanup_instance().is_some();
+
         let cleanup_instance = job
             .recovery_cleanup_instance()
             .map(str::to_owned)
             .or_else(|| job.observation_instance().map(str::to_owned))
             .or_else(|| request.instance.clone());
-        let cleanup_session_id = request
-            .actual_session_id
-            .clone()
+        let live_locked_session_id: Option<String> = if cleanup_required
+            && let Some(instance) = cleanup_instance.as_deref()
+        {
+            transaction
+                .query_row(
+                    "SELECT agent_session_id FROM brain_sessions
+                     WHERE workspace_id = ?1 AND agent_kind = ?2 AND actor_id = ?3
+                       AND channel = ?4 AND brain_instance_id = ?5 AND locked_pid IS NOT NULL
+                       AND COALESCE(source, '') != 'fork'
+                     ORDER BY last_active_at DESC LIMIT 1",
+                    rusqlite::params![
+                        self.workspace_id,
+                        request.agent_kind.as_str(),
+                        request.actor.user_id().as_str(),
+                        request.actor.channel().as_str(),
+                        instance,
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        let cleanup_session_id = live_locked_session_id
+            .or_else(|| request.actual_session_id.clone())
             .or_else(|| job.recovery_cleanup_session_id().map(str::to_owned))
             .or_else(|| job.observation_session_id().map(str::to_owned))
             .or_else(|| request.registered_session_id.clone());
-
-        let cleanup_required = request.spawned_locally
-            || job.observation_instance().is_some()
-            || job.recovery_cleanup_instance().is_some();
 
         let (persisted_cleanup_instance, persisted_cleanup_session_id, notice_state) =
             if cleanup_required {
@@ -344,6 +367,7 @@ impl Db {
                 "SELECT agent_session_id FROM brain_sessions
                  WHERE workspace_id = ?1 AND agent_kind = ?2 AND actor_id = ?3
                    AND channel = ?4 AND brain_instance_id = ?5 AND locked_pid IS NOT NULL
+                   AND COALESCE(source, '') != 'fork'
                  ORDER BY last_active_at DESC LIMIT 1",
                 rusqlite::params![
                     self.workspace_id,
@@ -354,7 +378,7 @@ impl Db {
                 ],
                 |row| row.get(0),
             )
-            .ok()
+            .optional()?
             .unwrap_or_else(|| registration.registered_session().as_str().to_owned());
         let notice_inserted = super::terminal::insert_unavailable_notice(
             &transaction,

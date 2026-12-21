@@ -244,6 +244,29 @@ impl App {
         mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
     ) {
         let now_ms = self.receiver_now_unix_ms();
+        if !pending.shutdown_complete {
+            let shutdown_ok = pending.controller.shutdown().is_ok()
+                && !pending.controller.has_pending_cleanup();
+            if !shutdown_ok {
+                if pending.fenced_session_id.is_none() {
+                    match self.services.fence_uncertain_ordinary_launch(
+                        pending.claimed.claim.job().id(),
+                        pending.claimed.claim.job().token(),
+                        pending.claimed.claim.claim().owner(),
+                        &pending.attribution,
+                        now_ms,
+                    ) {
+                        Ok(session_id) => pending.fenced_session_id = session_id,
+                        Err(error) => super::diag::failed("launch-cleanup-fence", error.as_ref()),
+                    }
+                }
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+            pending.shutdown_complete = true;
+        }
         if pending.fenced_session_id.is_none() {
             match self.services.fence_uncertain_ordinary_launch(
                 pending.claimed.claim.job().id(),
@@ -255,17 +278,6 @@ impl App {
                 Ok(session_id) => pending.fenced_session_id = session_id,
                 Err(error) => super::diag::failed("launch-cleanup-fence", error.as_ref()),
             }
-        }
-        if !pending.shutdown_complete {
-            let shutdown_ok = pending.controller.shutdown().is_ok()
-                && !pending.controller.has_pending_cleanup();
-            if !shutdown_ok {
-                pending.defer_once = true;
-                self.receiver
-                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
-                return;
-            }
-            pending.shutdown_complete = true;
         }
         if !pending.artifacts_removed {
             if self

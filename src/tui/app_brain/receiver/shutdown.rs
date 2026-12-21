@@ -93,6 +93,11 @@ impl App {
             DurableReceiverRun::LaunchCleanupPending(mut pending) => {
                 self.services.shutdown_receiver_attachments();
                 let now_ms = self.receiver_now_unix_ms();
+                // Shut down and revoke grant BEFORE retrying fencing so no
+                // post-fence pre-revoke_grant hook rotation can race it.
+                let shutdown_ok = pending.shutdown_complete
+                    || (pending.controller.shutdown().is_ok()
+                        && !pending.controller.has_pending_cleanup());
                 if pending.fenced_session_id.is_none() {
                     match self.services.fence_uncertain_ordinary_launch(
                         pending.claimed.claim.job().id(),
@@ -107,9 +112,6 @@ impl App {
                         }
                     }
                 }
-                let shutdown_ok = pending.shutdown_complete
-                    || (pending.controller.shutdown().is_ok()
-                        && !pending.controller.has_pending_cleanup());
                 if !shutdown_ok {
                     crate::logging::log(
                         "receiver shutdown preserved launch cleanup registration for restart",

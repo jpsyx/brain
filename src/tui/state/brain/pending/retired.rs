@@ -4,7 +4,8 @@
 use std::thread::JoinHandle;
 
 use crate::agent::{AgentController, SessionScope};
-use crate::manual_session::ManualSessionRecord;
+use crate::manual_session::{ManualSessionId, ManualSessionRecord};
+use crate::tui::model::SessionTabId;
 use crate::tui::state::PendingLaunchTarget;
 
 /// Maximum number of retired unfinished worker threads retained before applying
@@ -78,4 +79,23 @@ pub(crate) struct RetainedFailedController {
     pub(crate) target: PendingLaunchTarget,
     pub(crate) controller: AgentController,
     pub(crate) manual_cleanup: Option<DeferredManualCleanup>,
+}
+
+/// DB cleanup action to run once an Additional manual session's controller
+/// stops cleanly or when a transient SQLite failure clears on retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdditionalRetireKind {
+    /// Interactive explicit close / normal exit: delete mapping and unlock.
+    Close,
+    /// Bulk preserve or failed startup release: unlock while keeping mapping.
+    Release,
+}
+
+/// Deferred DB cleanup and closing-tab settlement for an Additional manual
+/// session whose shutdown or SQLite cleanup did not finish immediately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredAdditionalRetire {
+    pub(crate) tab_id: SessionTabId,
+    pub(crate) manual_id: ManualSessionId,
+    pub(crate) kind: AdditionalRetireKind,
 }

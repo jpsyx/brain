@@ -10,6 +10,7 @@ use crate::state::{
 use super::super::{diag, load::load_receiver_job, to_i64};
 
 mod fresh_conflict;
+mod rotated_stale;
 
 impl Db {
     /// Return whether an exact cleanup registration is owned by a dead process.
@@ -63,6 +64,7 @@ impl Db {
                    AND job.recovery_cleanup_instance = ?4
                    AND job.recovery_cleanup_session_id = ?5
                    AND registration.brain_instance_id = ?4
+                   AND COALESCE(session.source, '') != 'fork'
                    AND (
                      (
                        COALESCE(registration.actual_session_id,
@@ -73,8 +75,8 @@ impl Db {
                      OR (
                        job.state = 'failed' AND job.attempt_kind = 'ordinary'
                        AND registration.actual_session_id IS NULL
-                       AND (registration.registered_session_id = ?5
-                            OR session.agent_session_id = ?5)
+                       AND COALESCE(job.last_error, '') != 'recovery-native-session-unavailable'
+                       AND COALESCE(session.source, '') != 'fork'
                      )
                    )",
                 rusqlite::params![
@@ -88,19 +90,39 @@ impl Db {
             )
             .optional()?
             .flatten();
-        let locked_pid = if bound_locked_pid.is_some() {
-            bound_locked_pid
-        } else {
-            fresh_conflict::registration(
-                &self.conn,
-                &self.workspace_id,
-                effect.job_id(),
-                effect.token(),
-                instance,
-                session_id,
-            )?
-            .map(|registration| registration.locked_pid)
-        };
+        if let Some(pid) = bound_locked_pid {
+            let Ok(pid) = i32::try_from(pid) else {
+                diag::log_rejected("recovery-cleanup", "guard");
+                return Ok(false);
+            };
+            return Ok(pid > 0 && !(self.pid_alive)(pid));
+        }
+        let rotated_pids = rotated_stale::locked_pids(
+            &self.conn,
+            &self.workspace_id,
+            effect.job_id(),
+            effect.token(),
+            instance,
+            session_id,
+        )?;
+        if !rotated_pids.is_empty() {
+            let all_dead = rotated_pids
+                .into_iter()
+                .all(|pid| i32::try_from(pid).is_ok_and(|p| p > 0 && !(self.pid_alive)(p)));
+            if !all_dead {
+                diag::log_rejected("recovery-cleanup", "guard");
+            }
+            return Ok(all_dead);
+        }
+        let locked_pid = fresh_conflict::registration(
+            &self.conn,
+            &self.workspace_id,
+            effect.job_id(),
+            effect.token(),
+            instance,
+            session_id,
+        )?
+        .map(|registration| registration.locked_pid);
         let Some(pid) = locked_pid.and_then(|pid| i32::try_from(pid).ok()) else {
             diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
@@ -318,6 +340,7 @@ fn release_exact_cleanup_registration(
              AND registration.conversation_id = ?2
              AND registration.brain_instance_id = ?3
              AND session.agent_session_id = ?4
+             AND COALESCE(session.source, '') != 'fork'
              AND job.job_id = ?5 AND job.job_token = ?6
              AND (
                (
@@ -331,8 +354,8 @@ fn release_exact_cleanup_registration(
                OR (
                  job.state = 'failed' AND job.attempt_kind = 'ordinary'
                  AND registration.actual_session_id IS NULL
-                 AND (registration.registered_session_id = ?4
-                      OR session.agent_session_id = ?4)
+                 AND COALESCE(job.last_error, '') != 'recovery-native-session-unavailable'
+                 AND COALESCE(session.source, '') != 'fork'
                )
              )
          )",

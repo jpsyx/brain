@@ -89,6 +89,14 @@ impl AppServices {
         )
     }
 
+    pub(crate) fn locked_session_for_instance_checked(
+        &self,
+        instance: &str,
+        scope: &SessionScope,
+    ) -> Result<Option<String>> {
+        self.db.locked_session_for_instance_checked(instance, scope)
+    }
+
     #[must_use]
     pub(crate) fn locked_session_for_instance(
         &self,

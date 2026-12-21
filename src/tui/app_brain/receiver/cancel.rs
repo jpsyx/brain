@@ -250,10 +250,19 @@ impl App {
         was_exited: bool,
     ) -> ReceiverCloseOutcome {
         let _ = self.brain.admissions_mut().mark_closing(handle);
-        let actual_session_id = self.services.locked_session_for_instance(
+        let Ok(actual_session_id) = self.services.locked_session_for_instance_checked(
             active.attribution.instance(),
             active.attribution.scope(),
-        );
+        ) else {
+            let _ = self.brain.admissions_mut().mark_live(handle);
+            let restored = if was_exited {
+                DurableReceiverRun::Exited(active)
+            } else {
+                DurableReceiverRun::Active(active)
+            };
+            self.receiver.store_durable_run(restored);
+            return ReceiverCloseOutcome::DeferredError;
+        };
         let request = CancelRequest {
             workspace_id: self.context.workspace().id(),
             job_id: active.claim.job().id(),

@@ -212,6 +212,44 @@ fn expired_claim_during_successful_spawn_stops_before_tab_allocation() {
             .expect("poll ambiguous successful spawn")
             .is_none()
     );
+
+    // Tick 2 settles the fenced LaunchCleanupPending into AnswerReady with 1 ready notice,
+    // 0 registrations, cleared recovery_cleanup_instance, and 0 duplicate spawns past +125s.
+    app.tick_receiver();
+    let settled = db.receiver_job(accepted.job_id()).unwrap().unwrap();
+    assert_eq!(settled.state(), ReceiverJobState::AnswerReady);
+    assert_eq!(settled.recovery_cleanup_instance(), None);
+    let registrations_after: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("open state DB for registration count")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_session_registrations
+             WHERE workspace_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![
+                app.context.workspace().id().to_string(),
+                accepted.conversation_id().to_string(),
+            ],
+            |row| row.get(0),
+        )
+        .expect("count registrations after tick 2");
+    assert_eq!(registrations_after, 0);
+    let ready_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_deliveries
+             WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+            [accepted.job_id().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count ready notices");
+    assert_eq!(ready_notices, 1);
+
+    let extra_transport = TransportRecording::default();
+    app.brain
+        .replace_receiver_transport(extra_transport.transport());
+    clock.advance(std::time::Duration::from_secs(125));
+    app.tick_receiver();
+    assert_eq!(*spawns.lock().expect("spawn count"), 1);
+    assert_eq!(extra_transport.launch_specs().len(), 0);
 }
 
 #[test]
@@ -387,6 +425,48 @@ fn launch_commit_failure_after_successful_spawn_preserves_nonclaimable_correlati
             .expect("poll commit ambiguity")
             .is_none()
     );
+
+    // Drop the launch-commit trigger and verify tick 2 settles cleanly to AnswerReady,
+    // 1 ready notice, 0 registrations, cleared recovery_cleanup_instance, and 0 duplicate spawns past +125s.
+    rusqlite::Connection::open(app.context.state_db_path())
+        .expect("drop trigger")
+        .execute_batch("DROP TRIGGER fail_receiver_launch_commit;")
+        .expect("drop fail_receiver_launch_commit");
+    app.tick_receiver();
+    let settled = db.receiver_job(accepted.job_id()).unwrap().unwrap();
+    assert_eq!(settled.state(), ReceiverJobState::AnswerReady);
+    assert_eq!(settled.recovery_cleanup_instance(), None);
+    let registrations_after: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("open state DB")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_session_registrations
+             WHERE workspace_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![
+                app.context.workspace().id().to_string(),
+                accepted.conversation_id().to_string(),
+            ],
+            |row| row.get(0),
+        )
+        .expect("count registrations after tick 2");
+    assert_eq!(registrations_after, 0);
+    let ready_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_deliveries
+             WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+            [accepted.job_id().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count ready notices");
+    assert_eq!(ready_notices, 1);
+
+    let extra_transport = TransportRecording::default();
+    app.brain
+        .replace_receiver_transport(extra_transport.transport());
+    clock.advance(std::time::Duration::from_secs(125));
+    app.tick_receiver();
+    assert_eq!(transport.launch_specs().len(), 1);
+    assert_eq!(extra_transport.launch_specs().len(), 0);
 }
 
 #[test]

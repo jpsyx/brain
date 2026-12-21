@@ -55,6 +55,17 @@ impl App {
             return false;
         }
 
+        // If Main's controller already stopped cleanly earlier and only DB
+        // finalization is still pending, perform an idempotent retry of
+        // `finalize_main_retirement` instead of falling into the pre-controller
+        // branch (which would delete the Closing guard while leaving stale
+        // `deferred_main_retire` armed).
+        if self.brain.has_deferred_main_retire()
+            && let Some(deferred_reason) = self.brain.take_deferred_main_retire()
+        {
+            return self.finalize_main_retirement(deferred_reason, &old_handles);
+        }
+
         if self.brain.main_controller().is_none() {
             // Pending / starting Main closed before a live controller attached.
             if let Some(handle) = main_handle {
@@ -65,15 +76,11 @@ impl App {
             if matches!(
                 reason,
                 MainRetireReason::ExplicitClose | MainRetireReason::NormalExit
-            ) {
-                let has_saved_main = self
-                    .services
-                    .manual_sessions(&scope)
-                    .ok()
-                    .is_some_and(|rows| {
-                        rows.iter()
-                            .any(|row| row.id == *self.brain.main_manual_session_id())
-                    });
+            ) && let Ok(rows) = self.services.manual_sessions(&scope)
+            {
+                let has_saved_main = rows
+                    .iter()
+                    .any(|row| row.id == *self.brain.main_manual_session_id());
                 if !has_saved_main
                     && matches!(self.brain.main_history(), MainHistoryState::FirstAdoption)
                 {
@@ -95,6 +102,7 @@ impl App {
             let shutdown_err = controller.shutdown().err();
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
                 if let Some(failed_controller) = self.brain.take_main_controller_only() {
+                    self.brain.disarm_resume_arrival();
                     self.brain.set_deferred_main_retire(reason);
                     self.brain.retain_failed_controller(RetainedFailedController {
                         target: PendingLaunchTarget::Main,
@@ -109,6 +117,14 @@ impl App {
             }
         }
 
+        // Controller stopped cleanly with no pending cleanup: detach it and
+        // disarm startup refusal tracking BEFORE running SQLite finalization so
+        // Stage 1 of the next tick (`close_exited_brain_panel`) cannot observe
+        // the stopped controller and reclassify `ExplicitClose` into
+        // `StartupFailed`, and `shutdown_controllers()` cannot shut it down twice.
+        let _ = self.brain.take_main_controller_only();
+        self.brain.disarm_resume_arrival();
+
         self.finalize_main_retirement(reason, &old_handles)
     }
 
@@ -122,10 +138,21 @@ impl App {
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
 
         // Reconcile the winning native session binding (including any hook
-        // rotation that occurred while Main was alive).
-        let locked_native = self
+        // rotation that occurred while Main was alive), propagating SQLite
+        // errors instead of silently treating them as unbound.
+        let locked_native = match self
             .services
-            .locked_session_for_instance(self.brain.instance(), &scope);
+            .locked_session_for_instance_checked(self.brain.instance(), &scope)
+        {
+            Ok(session_id) => session_id,
+            Err(error) => {
+                crate::logging::log(format!(
+                    "main retirement locked_session_for_instance lookup failed (keeping Closing for retry): {error:#}"
+                ));
+                self.brain.set_deferred_main_retire(reason);
+                return false;
+            }
+        };
         if let Some(ref session_id) = locked_native {
             self.brain
                 .record_interactive_agent_session(session_id.clone());

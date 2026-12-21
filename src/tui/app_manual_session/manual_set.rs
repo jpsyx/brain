@@ -9,7 +9,10 @@
 use crate::manual_session::ManualSessionRole;
 use crate::tui::App;
 use crate::tui::model::BrainTab;
-use crate::tui::state::{AdmissionKind, AdmissionPhase, FailedSessionTarget, PendingLaunchTarget};
+use crate::tui::state::{
+    AdditionalRetireKind, AdmissionKind, AdmissionPhase, DeferredAdditionalRetire,
+    FailedSessionTarget, PendingLaunchTarget, RetainedFailedController,
+};
 
 use super::ManualLaunchTarget;
 
@@ -70,33 +73,84 @@ impl App {
                 }
                 Some(manual_id) => {
                     if let BrainTab::Session(tab_id) = handle.tab {
+                        let launch_target =
+                            PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
                         if self.brain.active_controller(handle.tab).is_none()
                             && current.phase == AdmissionPhase::Starting
                         {
-                            let launch_target =
-                                PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
                             self.brain.cancel_pending_launch(&launch_target);
                             let old_handles = self.brain.projected_handles();
                             let _ = self.brain.admissions_mut().remove(handle);
                             self.reconcile_brain_after_change(&old_handles);
                             continue;
                         }
-                        if let Some(controller) = self.brain.active_controller_mut(handle.tab)
-                            && let Err(error) = controller.shutdown()
-                        {
-                            failures.push(format!("{}: {error}", current.title));
+                        if self.brain.has_retained_failed(&launch_target) {
+                            if !self
+                                .brain
+                                .has_deferred_additional_retire(manual_id.as_str())
+                            {
+                                self.brain.set_deferred_additional_retire(
+                                    DeferredAdditionalRetire {
+                                        tab_id,
+                                        manual_id,
+                                        kind: AdditionalRetireKind::Release,
+                                    },
+                                );
+                            }
+                            failures.push(format!("{}: shutdown still pending", current.title));
                             continue;
                         }
-                        if let Err(error) = self
-                            .services
-                            .release_manual_session(&manual_id, &self.manual_session_scope())
+                        if let Some(deferred) = self
+                            .brain
+                            .take_deferred_additional_retire(manual_id.as_str())
                         {
-                            failures.push(format!("{}: {error}", current.title));
+                            if let Err(error) = self.finalize_additional_retirement(
+                                deferred.tab_id,
+                                &deferred.manual_id,
+                                deferred.kind,
+                            ) {
+                                failures.push(format!("{}: {error}", current.title));
+                            }
                             continue;
                         }
-                        let old_handles = self.brain.projected_handles();
-                        let _ = self.brain.remove_manual_session(tab_id);
-                        self.reconcile_brain_after_change(&old_handles);
+                        let _ = self.brain.admissions_mut().mark_closing(handle);
+                        if let Some(controller) = self.brain.active_controller_mut(handle.tab) {
+                            let shutdown_err = controller.shutdown().err();
+                            if shutdown_err.is_some() || controller.has_pending_cleanup() {
+                                let detail = shutdown_err.map_or_else(
+                                    || "session controller still has pending cleanup".to_owned(),
+                                    |error| error.to_string(),
+                                );
+                                if let Some(failed_controller) =
+                                    self.brain.take_manual_controller_only(tab_id)
+                                {
+                                    self.brain.set_deferred_additional_retire(
+                                        DeferredAdditionalRetire {
+                                            tab_id,
+                                            manual_id,
+                                            kind: AdditionalRetireKind::Release,
+                                        },
+                                    );
+                                    self.brain.retain_failed_controller(
+                                        RetainedFailedController {
+                                            target: launch_target,
+                                            controller: failed_controller,
+                                            manual_cleanup: None,
+                                        },
+                                    );
+                                }
+                                failures.push(format!("{}: {detail}", current.title));
+                                continue;
+                            }
+                        }
+                        let _ = self.brain.take_manual_controller_only(tab_id);
+                        if let Err(error) = self.finalize_additional_retirement(
+                            tab_id,
+                            &manual_id,
+                            AdditionalRetireKind::Release,
+                        ) {
+                            failures.push(format!("{}: {error}", current.title));
+                        }
                     }
                 }
             }

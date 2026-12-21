@@ -37,6 +37,32 @@ impl TuiRuntime {
         RuntimeBuilder::new(launch).start()
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(app: App, home: &std::path::Path) -> Result<Self> {
+        let workspace = app.context.workspace().clone();
+        let singleton = Guard::acquire(&workspace)?;
+        let live = LiveGuard::register_tui(home, workspace.id(), workspace.name().as_str())?;
+        let mut lifecycle = RuntimeLifecycle::new();
+        for stage in [
+            shutdown::AcquisitionStage::WorkspaceSingleton,
+            shutdown::AcquisitionStage::ServerLease,
+            shutdown::AcquisitionStage::Terminal,
+            shutdown::AcquisitionStage::Application,
+            shutdown::AcquisitionStage::BackgroundServices,
+        ] {
+            lifecycle.record_acquired(stage)?;
+        }
+        Ok(Self {
+            terminal: TerminalSession::noop_for_test(),
+            app,
+            server_lease: None,
+            legacy: LegacyServices::default(),
+            lifecycle,
+            _live: live,
+            singleton,
+        })
+    }
+
     /// Runs the TUI event loop until the user quits or requests an in-place restart.
     pub(crate) fn run(&mut self) -> Result<TuiExit> {
         crate::tui::event_loop::event_loop(self)

@@ -4,6 +4,9 @@ use crate::agent::SessionStore;
 use crate::tui::App;
 use crate::tui::app_brain::launch::arrival::ExitedPanel;
 use crate::tui::model::{BrainTab, SessionTabId};
+use crate::tui::state::{
+    AdditionalRetireKind, DeferredAdditionalRetire, PendingLaunchTarget, RetainedFailedController,
+};
 
 use super::ManualLaunchTarget;
 
@@ -41,26 +44,101 @@ impl App {
         let Some(manual_id) = self.brain.manual_session_id(id).cloned() else {
             return;
         };
-        if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(id))
-            && let Err(error) = controller.shutdown()
-        {
-            self.status
-                .set_error(format!("session could not close: {error}"));
+        let target = PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
+        self.brain.cancel_pending_target(&target);
+
+        if self.brain.has_retained_failed(&target) {
+            self.brain
+                .set_deferred_additional_retire(DeferredAdditionalRetire {
+                    tab_id: id,
+                    manual_id,
+                    kind: AdditionalRetireKind::Close,
+                });
             return;
         }
-        if let Err(error) = self
-            .services
-            .close_manual_session(&manual_id, &self.manual_session_scope())
+        if let Some(deferred) = self
+            .brain
+            .take_deferred_additional_retire(manual_id.as_str())
+        {
+            if let Err(error) = self.finalize_additional_retirement(
+                deferred.tab_id,
+                &deferred.manual_id,
+                AdditionalRetireKind::Close,
+            ) {
+                self.status
+                    .set_error(format!("session could not close: {error}"));
+            }
+            return;
+        }
+
+        if let Some(handle) = self.brain.admissions().handle_for_tab(BrainTab::Session(id)) {
+            let _ = self.brain.admissions_mut().mark_closing(handle);
+        }
+        if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(id)) {
+            let shutdown_err = controller.shutdown().err();
+            if shutdown_err.is_some() || controller.has_pending_cleanup() {
+                let detail = shutdown_err.map_or_else(
+                    || "session controller still has pending cleanup".to_owned(),
+                    |error| error.to_string(),
+                );
+                if let Some(failed_controller) = self.brain.take_manual_controller_only(id) {
+                    self.brain
+                        .set_deferred_additional_retire(DeferredAdditionalRetire {
+                            tab_id: id,
+                            manual_id,
+                            kind: AdditionalRetireKind::Close,
+                        });
+                    self.brain.retain_failed_controller(RetainedFailedController {
+                        target,
+                        controller: failed_controller,
+                        manual_cleanup: None,
+                    });
+                }
+                self.status
+                    .set_error(format!("session could not close: {detail}"));
+                return;
+            }
+        }
+        let _ = self.brain.take_manual_controller_only(id);
+
+        if let Err(error) =
+            self.finalize_additional_retirement(id, &manual_id, AdditionalRetireKind::Close)
         {
             self.status
                 .set_error(format!("session could not close: {error}"));
-            return;
+        }
+    }
+
+    pub(in crate::tui) fn finalize_additional_retirement(
+        &mut self,
+        tab_id: SessionTabId,
+        manual_id: &crate::manual_session::ManualSessionId,
+        kind: AdditionalRetireKind,
+    ) -> anyhow::Result<()> {
+        let scope = self.manual_session_scope();
+        let db_result = match kind {
+            AdditionalRetireKind::Close => self.services.close_manual_session(manual_id, &scope),
+            AdditionalRetireKind::Release => {
+                self.services.release_manual_session(manual_id, &scope)
+            }
+        };
+        if let Err(error) = db_result {
+            crate::logging::log(format!(
+                "additional manual session {kind:?} failed (keeping Closing for retry): {error:#}"
+            ));
+            self.brain
+                .set_deferred_additional_retire(DeferredAdditionalRetire {
+                    tab_id,
+                    manual_id: manual_id.clone(),
+                    kind,
+                });
+            return Err(error);
         }
         let old_handles = self.brain.projected_handles();
-        let removed = self.brain.remove_manual_session(id);
-        debug_assert!(removed.is_some_and(|removed| removed.id == manual_id));
+        self.brain.finish_closing_manual_session(tab_id, manual_id);
         self.reconcile_brain_after_change(&old_handles);
         self.reload_after_brain();
+        Ok(())
     }
 
     #[cfg(test)]
@@ -135,10 +213,55 @@ impl App {
         manual_id: &crate::manual_session::ManualSessionId,
     ) -> anyhow::Result<()> {
         if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(tab_id)) {
-            controller.shutdown()?;
+            let shutdown_err = controller.shutdown().err();
+            if shutdown_err.is_some() || controller.has_pending_cleanup() {
+                if let Some(handle) = self
+                    .brain
+                    .admissions()
+                    .handle_for_tab(BrainTab::Session(tab_id))
+                {
+                    let _ = self.brain.admissions_mut().mark_closing(handle);
+                }
+                if let Some(failed_controller) = self.brain.take_manual_controller_only(tab_id) {
+                    self.brain
+                        .set_deferred_additional_retire(DeferredAdditionalRetire {
+                            tab_id,
+                            manual_id: manual_id.clone(),
+                            kind: AdditionalRetireKind::Release,
+                        });
+                    self.brain.retain_failed_controller(RetainedFailedController {
+                        target: PendingLaunchTarget::Additional(manual_id.as_str().to_owned()),
+                        controller: failed_controller,
+                        manual_cleanup: None,
+                    });
+                }
+                return Err(shutdown_err.map_or_else(
+                    || anyhow::anyhow!("session controller still has pending cleanup"),
+                    Into::into,
+                ));
+            }
         }
-        self.services
+        if let Err(error) = self
+            .services
             .release_manual_session(manual_id, &self.manual_session_scope())
+        {
+            if let Some(handle) = self
+                .brain
+                .admissions()
+                .handle_for_tab(BrainTab::Session(tab_id))
+            {
+                let _ = self.brain.admissions_mut().mark_closing(handle);
+            }
+            let _ = self.brain.take_manual_controller_only(tab_id);
+            self.brain
+                .set_deferred_additional_retire(DeferredAdditionalRetire {
+                    tab_id,
+                    manual_id: manual_id.clone(),
+                    kind: AdditionalRetireKind::Release,
+                });
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn retry_manual_session(

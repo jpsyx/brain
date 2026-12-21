@@ -271,6 +271,16 @@ impl TerminalSession {
     pub(crate) fn restore(&mut self) -> Result<()> {
         self.managed.restore()
     }
+
+    #[cfg(test)]
+    pub(crate) fn noop_for_test() -> Self {
+        Self {
+            managed: ManagedTerminal {
+                ops: SystemTerminalOps::default(),
+                enabled: EnabledModes::default(),
+            },
+        }
+    }
 }
 
 #[cfg(test)]

@@ -296,48 +296,70 @@ fn group_a_b3_shutdown_retires_live_skill_slot() {
 
 #[test]
 fn group_a_b3_deferred_skill_autostart_preserves_focus_and_overlay() {
-    let temporary = tempfile::tempdir().expect("tempdir");
-    let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    for start_on_brain in [false, true] {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
 
-    // Keep focus on the main tasks view and open an overlay modal.
-    let initial_focus = app.shell.focus();
-    app.execute_command(crate::tui::palette::Command::Global(
-        crate::tui::action::GlobalAction::ShowShortcuts,
-    ));
-    assert!(app.overlay.is_some());
+        // Admit and attach an active Main tab so active tab preservation is verified.
+        let main_transport = TransportRecording::default();
+        app.brain.replace_brain_transport(main_transport.transport());
+        assert!(app.open_or_focus_brain(None));
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
+        if start_on_brain {
+            assert_eq!(app.shell.focus(), Panel::Brain);
+        } else {
+            app.focus_tasks();
+            assert_eq!(app.shell.focus(), Panel::Tasks);
+        }
 
-    let transport = TransportRecording::default();
-    let controller = AgentController::for_workspace_with_command(
-        std::sync::Arc::new(app.context.workspace().clone()),
-        AgentKind::Claude,
-        "claude".to_owned(),
-        email_actor(),
-        transport.transport(),
-    );
-    let key = SkillSessionKey::DailyTriage;
-    let _ = app
-        .brain
-        .admissions_mut()
-        .admit_session(crate::tui::state::AdmissionKind::Skill(key), "Daily Triage")
-        .expect("admit skill");
+        // Open a modal overlay while focus is on the expected panel.
+        let initial_focus = app.shell.focus();
+        app.execute_command(crate::tui::palette::Command::Global(
+            crate::tui::action::GlobalAction::ShowShortcuts,
+        ));
+        assert!(app.overlay.is_some());
 
-    app.attach_skill_controller(
-        key,
-        "Daily Triage".to_owned(),
-        "tok-deferred-focus".to_owned(),
-        controller,
-        false,
-    )
-    .expect("attach deferred skill");
+        // Queue a deferred skill start and drive the real tick_skill_sessions() ->
+        // open_skill_session_with_focus(..., false) -> admit_skill_launch_with_focus(..., false)
+        // -> finish_prepared_skill_launch -> attach_skill_controller(..., false) pipeline.
+        let spec = SkillSessionSpec {
+            key: SkillSessionKey::DailyTriage,
+            title: "Daily triage".to_owned(),
+            command_label: "Run daily triage".to_owned(),
+            prompt: "/daily-triage".to_owned(),
+        };
+        app.brain.defer_skill_start(&spec);
+        let skill_transport = TransportRecording::default();
+        app.brain
+            .replace_session_done_url("http://127.0.0.1:4773/session/done".to_owned());
+        app.brain
+            .replace_session_transport(skill_transport.transport());
 
-    assert_eq!(
-        app.shell.focus(),
-        initial_focus,
-        "deferred skill auto-start (focus=false) must NEVER steal focus from the main view"
-    );
-    assert!(
-        app.overlay.is_some(),
-        "deferred skill auto-start must preserve an open modal overlay"
-    );
+        app.tick_skill_sessions();
+
+        assert!(
+            app.brain.has_skill_session(spec.key),
+            "start_on_brain={start_on_brain}: deferred skill auto-start must launch and attach the skill tab"
+        );
+        assert_eq!(
+            skill_transport.launch_specs().len(),
+            1,
+            "start_on_brain={start_on_brain}: deferred skill must spawn exactly once"
+        );
+        assert_eq!(
+            app.shell.focus(),
+            initial_focus,
+            "start_on_brain={start_on_brain}: deferred skill auto-start must NEVER steal focus"
+        );
+        assert_eq!(
+            app.effective_brain_tab(),
+            Some(BrainTab::Main),
+            "start_on_brain={start_on_brain}: deferred skill auto-start must preserve the active brain tab"
+        );
+        assert!(
+            app.overlay.is_some(),
+            "start_on_brain={start_on_brain}: deferred skill auto-start must preserve an open modal overlay"
+        );
+    }
 }
