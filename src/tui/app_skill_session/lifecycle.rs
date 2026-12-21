@@ -298,6 +298,9 @@ impl App {
                     )));
                     return;
                 }
+                self.brain
+                    .failed_sessions_mut()
+                    .clear_target(&crate::tui::state::FailedSessionTarget::Skill(spec.key));
                 self.status.clear_alert();
                 crate::logging::log(format!(
                     "skill session opened title={} agent={}",
@@ -353,6 +356,11 @@ impl App {
                 crate::logging::log(format!("skill session start failed: {error}"));
                 forget_unmet_require(token);
                 crate::skill_session::signal::clear(self.context.workspace(), token);
+                self.brain.failed_sessions_mut().record(
+                    crate::tui::state::FailedSessionTarget::Skill(spec.key),
+                    spec.title.clone(),
+                    "Skill session could not start",
+                );
                 self.status.set_flash(FlashKind::Error(format!(
                     "{} could not start: {error}",
                     spec.title

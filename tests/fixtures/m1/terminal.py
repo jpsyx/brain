@@ -18,9 +18,26 @@ from typing import Callable, Sequence
 _THREAD_LOCAL = threading.local()
 
 
-def reset_last_observed_child_pid() -> None:
-    """Clear the thread-local child PID before starting a new case."""
+@dataclass(frozen=True)
+class ObservedPtyRun:
+    """Exact child env and live descendant frontend children sampled during one `run_pty` call."""
+
+    child_env: dict[str, str]
+    sandbox_pid: int
+    brain_pid: int
+    frontend: str | None
+    frontend_children: tuple[tuple[int, int, str], ...]
+
+
+def reset_case_observations() -> None:
+    """Clear per-case thread-local PTY provenance before starting a new case."""
     _THREAD_LOCAL.last_child_pid = None
+    _THREAD_LOCAL.case_pty_runs = []
+
+
+def reset_last_observed_child_pid() -> None:
+    """Clear the thread-local child PID and case runs before starting a new case."""
+    reset_case_observations()
 
 
 def last_observed_child_pid() -> int | None:
@@ -28,9 +45,30 @@ def last_observed_child_pid() -> int | None:
     val = getattr(_THREAD_LOCAL, "last_child_pid", None)
     return val if isinstance(val, int) and val > 0 else None
 
+
+def observed_case_runs() -> list[ObservedPtyRun]:
+    """Return all recorded `run_pty` provenance snapshots for the current case."""
+    runs = getattr(_THREAD_LOCAL, "case_pty_runs", None)
+    return list(runs) if isinstance(runs, list) else []
+
+
+def _infer_frontend_from_args(args: Sequence[str]) -> str | None:
+    for arg in args:
+        if arg in ("--claude", "-cl"):
+            return "claude"
+        if arg in ("--codex", "-cx"):
+            return "codex"
+        if arg in ("--open-code", "-oc"):
+            return "opencode"
+        if arg in ("--pi", "-pi"):
+            return "pi"
+    return None
+
 if __package__:
+    from .exec_observer import sample_frontend_children
     from .isolated import wrap_loopback_only
 else:
+    from exec_observer import sample_frontend_children
     from isolated import wrap_loopback_only
 
 # Safe VT/ANSI terminal capability queries and their protocol-only responses.
@@ -57,6 +95,9 @@ class PtyResult:
     elapsed_seconds: float
     protocol_responses_sent: int
     child_pid: int = 0
+    brain_pid: int = 0
+    frontend_children: tuple[tuple[int, int, str], ...] = ()
+    child_env: dict[str, str] | None = None
 
 
 def assert_waitid_wnowait_available() -> None:
@@ -89,6 +130,8 @@ def run_pty(
     on_chunk: Callable[[bytes], None] | None = None,
     step_resize: Callable[[], tuple[int, int] | None] | None = None,
     on_start: Callable[[int], None] | None = None,
+    observe_frontend: str | None = None,
+    inherit_supported_dir: bool = True,
 ) -> PtyResult:
     """Run a child inside a controlling PTY with no approval input."""
     assert_waitid_wnowait_available()
@@ -100,18 +143,20 @@ def run_pty(
     start = time.monotonic()
     deadline = start + timeout_seconds
     child_env = dict(env)
-    try:
-        if __package__:
-            from .runner import current_supported_dir
-        else:
-            from runner import current_supported_dir
-        sup_dir = current_supported_dir()
-        if sup_dir is not None:
-            cur_path = child_env.get("PATH", "")
-            if not cur_path.startswith(str(sup_dir) + os.pathsep):
-                child_env["PATH"] = str(sup_dir) + os.pathsep + cur_path
-    except ImportError:
-        pass
+    if inherit_supported_dir:
+        try:
+            if __package__:
+                from .runner import current_supported_dir
+            else:
+                from runner import current_supported_dir
+            sup_dir = current_supported_dir()
+            if sup_dir is not None:
+                cur_path = child_env.get("PATH", "")
+                if not cur_path.startswith(str(sup_dir) + os.pathsep):
+                    child_env["PATH"] = str(sup_dir) + os.pathsep + cur_path
+        except ImportError:
+            pass
+    eff_frontend = observe_frontend or _infer_frontend_from_args(args)
     pid, master_fd = pty.fork()
     if pid == 0:
         try:
@@ -128,6 +173,9 @@ def run_pty(
     timed_out = False
     stopped_early = False
     protocol_responses_sent = 0
+    observed_brain_pid = 0
+    observed_children: dict[int, tuple[int, int, str]] = {}
+    last_sample_at = 0.0
     _THREAD_LOCAL.last_child_pid = pid
     if on_start is not None:
         on_start(pid)
@@ -140,6 +188,14 @@ def run_pty(
         os.set_blocking(master_fd, False)
 
         while True:
+            now = time.monotonic()
+            if eff_frontend and (now - last_sample_at) >= 0.25:
+                last_sample_at = now
+                bpid, kids = sample_frontend_children(pid, eff_frontend)
+                if bpid > 0:
+                    observed_brain_pid = bpid
+                for kpid, kppid, kcomm in kids:
+                    observed_children.setdefault(kpid, (kpid, kppid, kcomm))
             if stop_when is not None and stop_when():
                 stopped_early = True
                 break
@@ -179,9 +235,15 @@ def run_pty(
                     )
             exited = _peek_exited(pid)
             if exited:
-                _drain_remaining(master_fd, buf, max_buffer_bytes)
+                _drain_remaining(master_fd, buf, max_buffer_bytes, on_chunk=on_chunk)
                 break
     finally:
+        if eff_frontend and not exited:
+            bpid, kids = sample_frontend_children(pid, eff_frontend)
+            if bpid > 0:
+                observed_brain_pid = bpid
+            for kpid, kppid, kcomm in kids:
+                observed_children.setdefault(kpid, (kpid, kppid, kcomm))
         # Signal the process group while the leader PID/PGID is still pinned
         # (never call killpg after reaping, to avoid PID/PGID reuse races).
         reaped_code = _terminate_group(pid, leader_already_exited=exited)
@@ -189,11 +251,26 @@ def run_pty(
             exit_code = reaped_code
         else:
             exit_code = _reap_bounded(pid, timeout_seconds=0.3)
-        _drain_remaining(master_fd, buf, max_buffer_bytes)
+        _drain_remaining(master_fd, buf, max_buffer_bytes, on_chunk=on_chunk)
         try:
             os.close(master_fd)
         except OSError:
             pass
+
+    children_tuple = tuple(observed_children.values())
+    runs = getattr(_THREAD_LOCAL, "case_pty_runs", None)
+    if not isinstance(runs, list):
+        runs = []
+        _THREAD_LOCAL.case_pty_runs = runs
+    runs.append(
+        ObservedPtyRun(
+            child_env=dict(child_env),
+            sandbox_pid=pid,
+            brain_pid=observed_brain_pid,
+            frontend=eff_frontend,
+            frontend_children=children_tuple,
+        )
+    )
 
     return PtyResult(
         exit_code=exit_code,
@@ -203,6 +280,9 @@ def run_pty(
         elapsed_seconds=time.monotonic() - start,
         protocol_responses_sent=protocol_responses_sent,
         child_pid=pid,
+        brain_pid=observed_brain_pid,
+        frontend_children=children_tuple,
+        child_env=dict(child_env),
     )
 
 
@@ -221,6 +301,7 @@ def _drain_remaining(
     max_buffer_bytes: int,
     *,
     max_drain_seconds: float = 0.25,
+    on_chunk: Callable[[bytes], None] | None = None,
 ) -> None:
     deadline = time.monotonic() + max_drain_seconds
     total_read = 0
@@ -229,6 +310,8 @@ def _drain_remaining(
         chunk = _read_nonblocking(fd)
         if not chunk:
             break
+        if on_chunk is not None:
+            on_chunk(chunk)
         total_read += len(chunk)
         buf.extend(chunk)
         if len(buf) > max_buffer_bytes:

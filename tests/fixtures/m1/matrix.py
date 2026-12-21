@@ -12,7 +12,7 @@ from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
 from exec_observer import observe_session_exec, probe_case_executable
 from m2_matrix import sha256_file
 from manual import run_a01_manual_variant, run_a01_restart_palette
-from terminal import last_observed_child_pid, reset_last_observed_child_pid
+from terminal import observed_case_runs, reset_case_observations
 from receiver_e2e import run_brain_receiver_webhook_e2e
 from receiver_recovery import (
     run_a03_forced_terminal_failure,
@@ -488,31 +488,42 @@ def _attach_per_case_provenance(
     binary_sha: str,
     target: str,
 ) -> dict[str, Any]:
-    """Attach per-case binary digest, observed exec provenance, and network evidence."""
-    env_snap = dict(os.environ)
+    """Attach per-case binary digest, real child exec provenance, and network evidence."""
+    runs = observed_case_runs()
     observed: list[dict[str, object]] = []
     tools = (target,) if target in FRONTENDS else FRONTENDS
     per_case_versions: list[str] = []
+    seen_child_pids: set[tuple[str, int]] = set()
+
     for tool in tools:
-        ev = probe_case_executable(tool, role="probe", env=env_snap)
+        matching_runs = [r for r in runs if r.frontend == tool] or runs
+        probe_env = matching_runs[0].child_env if matching_runs else dict(os.environ)
+        ev = probe_case_executable(tool, role="probe", env=probe_env)
         observed.append(ev.to_dict())
         if ev.version:
             per_case_versions.append(f"{tool}={ev.version}" if len(tools) > 1 else ev.version)
-        obs_pid = last_observed_child_pid()
+        is_forced_failure = (
+            record.get("row") == "A03"
+            and str(record.get("case_id", "")).endswith(":forced-failure")
+        )
         if (
             record.get("passed") is True
+            and not is_forced_failure
             and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09")
-            and obs_pid is not None
-            and obs_pid != os.getpid()
         ):
-            sess_ev = observe_session_exec(
-                tool,
-                role="session",
-                env=env_snap,
-                pid=obs_pid,
-                ppid=os.getpid(),
-            )
-            observed.append(sess_ev.to_dict())
+            for run in matching_runs:
+                for child_pid, child_ppid, _comm in run.frontend_children:
+                    if (tool, child_pid) in seen_child_pids:
+                        continue
+                    seen_child_pids.add((tool, child_pid))
+                    sess_ev = observe_session_exec(
+                        tool,
+                        role="session",
+                        env=run.child_env,
+                        pid=child_pid,
+                        ppid=child_ppid,
+                    )
+                    observed.append(sess_ev.to_dict())
     record["case_key"] = record.get("case_id", "")
     record["binary_sha256"] = binary_sha
     if per_case_versions:
@@ -553,7 +564,7 @@ def run_matrix(
     results_by_id: dict[str, dict[str, Any]] = {}
 
     def _run_one(cid: str) -> dict[str, Any]:
-        reset_last_observed_child_pid()
+        reset_case_observations()
         target = cid.split(":")[1]
         row = _execute_case(resolved_brain, revision, versions, cid)
         return _attach_per_case_provenance(

@@ -1030,9 +1030,11 @@ feature and schema probes, discovers resumable sessions for the exact selected
 root, and translates semantic controller actions to OpenCode's native input.
 Its compatibility probe runs version, TUI-option, session-list, generated-config,
 and plugin-load checks in disposable HOME/XDG roots. Claude's compatibility
-probe uses that same isolated runner to require Claude Code 2.1.345 or later
-(the floor required for narrow-trust launch and `prompt_id` hook parity),
-recognizing only one exact `major.minor.patch (Claude Code)` output record. `pi` builds its launch from a
+probe uses that same isolated runner to enforce both the `2.1.196` `prompt_id`
+observation floor and the exact characterized `2.1.345 (Claude Code)` build
+required for private-profile isolation (rejecting older and newer
+uncharacterized builds), recognizing only one exact
+`major.minor.patch (Claude Code)` output record. `pi` builds its launch from a
 caller-chosen session id, declines project-local trust, points pi at exactly the
 skills Brain selected, and loads its own lifecycle extension; its probe checks
 the version floor and the appended flags in a disposable root, then reads this
@@ -1640,9 +1642,17 @@ What changes is a row's wording (named when its target is in context, generic
 otherwise) and, for a generic row, that running it asks for the target first.
 The only rows a workspace can lack are the assignment controls, which turn on a
 workspace capability rather than on app state. Stable `SessionTabId` values flow
-through Show actions; receiver rows are excluded from that projection. Rename
-and Close build their own all-session snapshots at execution time, sort
-actionable entries first, and keep disabled entries last. The shared state owns
+through `BrainPanelState::all_open_session_rows()` into
+`GlobalAction::ShowSessionTab(id)` for every open non-Main tab (Additional
+Manual, Skill, and Receiver) with its occupied 1-based slot hint, while Main is
+represented by the static contextual `GlobalAction::ShowMainBrainSession` row
+(`Focus Main` when admitted, `Reopen Main` when absent). Rename builds an
+all-session snapshot at execution time, sorts actionable Additional Manual
+entries first, and keeps disabled Main, Skill, and Receiver entries last. Close
+builds a fresh snapshot via `close_session_rows()` listing every admitted tab
+(Main, Additional Manual, Skill, and Receiver) in projected order followed by
+waiting skill requests without slot numbers; every Close row is closeable with
+zero disabled entries. The shared state owns
 the filtered row indices and key handling (each row's matchable text includes
 its 1-based number) and returns `Continue`/`Confirm`/`Cancel`; `Cancel` (Esc)
 drops the overlay rather than exiting. Rendering for all four list surfaces goes
@@ -2280,9 +2290,11 @@ collection and counter unchanged. Main remains a dedicated optional controller s
 `AdmissionRegistry` whenever admitted.
 Manual metadata holds a durable `ManualSessionId` and the native ID used for
 resume, when present; the tab collection does not persist either value.
-`BrainPanelState::all_open_session_rows()` projects every open Manual, Skill,
-and Receiver tab (with 1-based slot hints) for the palette, while manual-only
-queries exclude Skill and Receiver. Every kind-specific removal checks the
+`BrainPanelState::all_open_session_rows()` projects every open non-Main tab
+(Additional Manual, Skill, and Receiver) as `SessionPaletteEntry { id: SessionTabId, title, slot: Option<usize> }` with 1-based projected slot hints for
+`GlobalAction::ShowSessionTab(id)`, while Main is projected by the static
+contextual `GlobalAction::ShowMainBrainSession` row (`Focus Main` /
+`Reopen Main`); manual-only queries exclude Skill and Receiver. Every kind-specific removal checks the
 stable handle/ID and metadata variant before removing a tab or shutting down
 its controller.
 The focused `sessions/{manual,skill,receiver}.rs` children own each kind's
@@ -2298,9 +2310,12 @@ The optional panel projects its tabs strictly from `AdmissionRegistry`: Main
 (`Brain`) renders first only when admitted, followed by Additional Manual,
 Skill, and Receiver tabs in stable admission order; when zero sessions are
 admitted, the panel hides and the active main view expands to full width.
-Receiver insertion
-and terminal removal preserve the
-current main view, effective tab, panel visibility, and keyboard focus. The
+Background receiver admission and terminal removal always preserve keyboard
+focus, active main view, modals/filters/scroll, and any existing tab selection:
+when admitted into an empty (hidden) panel, `reconcile_brain_after_change` opens
+the split on the saved side and selects the receiver as the sole visible tab
+while keeping keyboard focus on the main view, and terminal removal of a sole
+receiver collapses the panel back to full width. The
 `Overlay` owner and transitions live in
 `overlay/mod.rs`. The per-variant state
 structs (`ConfirmState`, `BrainInputState`,
@@ -2904,9 +2919,12 @@ claims the oldest ready durable row by `(received_at_unix_ms, job_id)`, plans
 through `AgentController`, and launches a new background receiver tab. One
 background staging generation holds that FIFO position, so later arrivals
 remain durable and unclaimed until the active run reaches a terminal
-outcome. Receiver insertion,
-completion, and removal preserve the active main view, tab, panel visibility,
-and keyboard focus. A second receiver-run insertion is rejected and its supplied
+outcome. Background receiver insertion, completion, and removal always preserve
+keyboard focus, the active main view, modals/filters/scroll, and any existing
+tab selection; when admitted into an empty panel, `reconcile_brain_after_change`
+opens the split on the saved side and selects the receiver as the sole visible
+tab (keeping keyboard focus on the main view), and removing a sole receiver
+collapses the panel back to full width. A second receiver-run insertion is rejected and its supplied
 controller is shut down without changing tab state or focus.
 The idle claim transaction holds SQLite's immediate writer reservation while
 it checks for a queued exact `/restart`. A ready restart refuses the ordinary
@@ -3610,4 +3628,4 @@ pending deletions and restore current authoritative rows on rejection.
 - **Reversible Migration & Epoch 2 (`0.121.0`):** `src/startup_migration/prompt_free.rs` is registered as migration #20 with `RUNTIME_COMPAT_EPOCH = 2`, atomically migrating all ready workspaces to `HookLayout::Private` + `.brain/hooks/opencode_brain_plugin.js` (retiring exact baseline `.opencode/plugins/brain.js`) and cleanly reversing on `down` using frozen assets under `src/startup_migration/assets/m1/`.
 - **M2 Session-Grant Fence & Epoch 3 (`0.122.0`):** `src/agent/controller/bundle/grant.rs` writes a revocable `0600` `<bundle>/lifecycle/grant.json` and exposes `BRAIN_LAUNCH_NONCE` (stripped from ambient env alongside `BRAIN_LIFECYCLE_DIR`) so the three Python bridges (`agent_session_start_hook.py`, `agent_session_stop_hook.py`, `receiver_observation_bridge.py`) authoritatively verify the non-symlink, single-link, owner-UID `0600` grant, live `owner.lock` kernel lock contention, `role <-> channel` consistency, exact scope/PID/instance/expected-native/mapping lineage (with `binding-receipt.pending.json` crash reconciliation), and nonce inside SQLite `BEGIN IMMEDIATE` (committing SQLite before renewing `BEGIN IMMEDIATE` authority to publish `binding-receipt.json` and `ready`), while the two delegated JS/TS bridges (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter via `grantIsCurrent` before dispatching to Python. `src/startup_migration/session_grant.rs` is registered as migration #21 (`0.122.0`, `RUNTIME_COMPAT_EPOCH = 3`) with frozen M1 rollback assets under `src/startup_migration/assets/m2/`, bumping `REGISTRY_SCHEMA_VERSION` to `5` (minimal reversible `4 <-> 5` fence preflighted before earlier hook-writing migrations), adding `minimum_settler_epoch` to `PendingMigration`, and advancing `CONTROL_PROTOCOL_VERSION` to `3` with a typed versioned wire envelope that keeps read-only `Snapshot` (including `background_leases` for active `brain habits` servers) cross-version while rejecting incompatible mutating/registration traffic.
 - **Change Log (2026-12-19):** Added M2 `0.122.0` revocable launch grants, epoch 3 / protocol v3 / registry schema v5 compatibility fence, and `PendingMigration.minimum_settler_epoch`.
-- **Change Log (2026-12-20, M2 Architecture Reconciliation):** Reconciled living architecture claims against the built `feat/multi-tui-m2` implementation: replaced remaining pre-M2 permanent-panel, Main auto-relaunch, `close_user_session`, and disabled Main/Receiver Close-picker descriptions with `AdmissionRegistry`-derived optional panel visibility, `MainHistoryState::Reserved`, single-boundary Main requests, `BrainPanelState::all_open_session_rows`, and shared typed `App::close_session_target(CloseTarget)`; documented `skill_session/signal/{mod,slot}.rs` TUI-only `0600` `.slot` registration, `O_NOFOLLOW` + exclusive `fs2` revalidation, `record_done_authorized` atomic no-replace publication, and cross-process `retire_slot`; documented deferred manual retirement cleanup (`deferred_main_retire`, `deferred_additional_retires`, `RetainedFailedController`, and `locked_session_for_instance_checked`); and documented D64/D66 durable receiver uncertain-launch retention and fencing (`DurableReceiverRun::LaunchCleanupPending`, `Db::fence_uncertain_ordinary_launch`, `Db::terminalize_uncertain_receiver_launch`, shutdown-before-fence ordering, `cleanup/rotated_stale.rs` post-fence `P -> N` dead-PID detection, and Branch 2 `'fork'` / `recovery-native-session-unavailable` isolation).
+- **Change Log (2026-12-20, M2 Architecture Reconciliation):** Reconciled living architecture claims against the built `feat/multi-tui-m2` implementation: replaced remaining pre-M2 permanent-panel, Main auto-relaunch, `close_user_session`, and disabled Main/Receiver Close-picker descriptions with `AdmissionRegistry`-derived optional panel visibility, `MainHistoryState::{FirstAdoption, ClosedUnbound, Reserved(MainReservation)}`, single-boundary Main requests, `BrainPanelState::all_open_session_rows` (non-Main `SessionTabId` rows alongside static `ShowMainBrainSession`), and shared typed `App::close_session_target(CloseTarget)`; documented `skill_session/signal/{mod,slot}.rs` TUI-only `0600` `.slot` registration, `O_NOFOLLOW` + exclusive `fs2` revalidation, `record_done_authorized` atomic no-replace publication, and cross-process `retire_slot`; documented deferred manual retirement cleanup (`deferred_main_retire`, `deferred_additional_retires: BTreeMap<String, DeferredAdditionalRetire>`, `RetainedFailedController`, and `locked_session_for_instance_checked`); reconciled background receiver split visibility when admitted into an empty panel and exact Claude `2.1.345 (Claude Code)` private-profile build gating; and documented D64/D66 durable receiver uncertain-launch retention and fencing (`DurableReceiverRun::LaunchCleanupPending`, `Db::fence_uncertain_ordinary_launch`, `Db::terminalize_uncertain_receiver_launch`, shutdown-before-fence ordering, `cleanup/rotated_stale.rs` post-fence `P -> N` dead-PID detection, and Branch 2 `'fork'` / `recovery-native-session-unavailable` isolation).

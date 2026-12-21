@@ -324,12 +324,35 @@ fn every_frontend_satisfies_the_current_characterization_contract() {
             "{} must let the paste land before the submit key",
             case.label
         );
+        let new_session = frontend
+            .input_for(AgentAction::StartNewSession)
+            .expect("new session");
         assert_eq!(
-            frontend.input_for(AgentAction::StartNewSession),
-            Ok(InputSequence::bytes(case.new_session)),
+            new_session.flattened(),
+            case.new_session.to_vec(),
             "{} new session",
             case.label
         );
+        if case.kind == AgentKind::OpenCode {
+            assert_eq!(
+                new_session.writes().len(),
+                2,
+                "OpenCode must pace /new and submit in separate writes so autocomplete settles"
+            );
+            assert_eq!(new_session.writes()[0].bytes, b"/new");
+            assert_eq!(new_session.writes()[1].bytes, b"\r");
+            assert!(
+                new_session.writes()[1].settle > std::time::Duration::ZERO,
+                "OpenCode must settle between /new and Enter"
+            );
+        } else {
+            assert_eq!(
+                new_session,
+                InputSequence::bytes(case.new_session),
+                "{} new session single write",
+                case.label
+            );
+        }
         assert_eq!(
             frontend
                 .launch_spec(&fresh("fresh-1"))

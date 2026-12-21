@@ -249,7 +249,7 @@ users in `skills/`.)
   extensions installed. When a run must hand core data an extension produced
   (e.g. "these output files must exist before the tab closes"), pass it as
   **runtime data the run supplies**, not an author-time assumption in core. The
-  daily-triage completion signal's `require` gate (`src/triage_signal.rs`,
+  daily-triage completion signal's `require` gate (`src/skill_session/signal/`,
   `docs/decisions.md`) is the reference implementation.
 - **No `unsafe`.** `[lints.rust] unsafe_code = "forbid"` enforces it.
 - **Keep clippy clean.** `pedantic` + `nursery` are on at `warn`; don't

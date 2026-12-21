@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from isolated import IsolatedContext
+from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
 from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
@@ -363,8 +363,8 @@ def run_brain_receiver_webhook_e2e(
                 "XDG_CACHE_HOME": str(home / ".cache"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "XDG_STATE_HOME": str(home / ".local" / "state"),
-                # Prepend private curl shim + pinned M1_OPENCODE_BIN_DIR ahead of host PATH.
-                "PATH": f"{shim_dir}:{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                # Prepend private curl shim + supported dir + pinned opencode dir ahead of host PATH.
+                "PATH": build_child_path(prepend_dirs=[shim_dir, oc_bin.parent]),
                 "M1_PROVIDER_BASE_URL": provider.base_url,
             }
         )

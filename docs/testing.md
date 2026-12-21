@@ -2245,16 +2245,6 @@ row and the status-line cancellation message.
   `instance_compatible_with`, and `decide_install_plan` across same-epoch,
   breaking-epoch, chained-pending (including `minimum_settler_epoch`), and
   downgrade inputs.
-
-### PTY acceptance harness runtime prerequisite
-
-- **Python `os.waitid` (`P_PID`, `WEXITED | WNOWAIT`) prerequisite:** The real
-  PTY acceptance harnesses require a Python 3 interpreter that exposes
-  `os.waitid`, `os.P_PID`, `os.WEXITED`, and `os.WNOWAIT` so child-exit
-  provenance and non-reaping liveness checks can inspect spawned agent/TUI
-  subprocesses without racing `waitpid`. On macOS, ensure a Python build with
-  `os.waitid` support (for example Python 3.14) is ahead of system Python on
-  `PATH` before running the PTY acceptance scripts.
 - **Live registry, metadata, and TUI update notice** (`startup_migration::{live,pending,live_updates,invocation,runner}`, `tui::update_notice`).
   Unit tests exercise kernel-locked `LiveGuard` registration, crash reaping,
   corrupt/legacy conservative epoch-`0` fallback, `stop_idle_background_server`,
@@ -2279,7 +2269,6 @@ row and the status-line cancellation message.
   - `sh scripts/check_opencode_compatibility.sh opencode` (isolated HOME/XDG + loopback 404 npm registry + explicit `file://` plugin URI + `ready` marker check).
   - `python3 -B scripts/check_m1_trust.py --native-controls opencode --results <outside-repo.jsonl>`
   - `python3 -B scripts/check_m1_trust.py --brain target/release/brain --matrix all --results <outside-repo.jsonl>`
-- **PTY harness Python prerequisite:** The real-PTY acceptance harnesses (`tests/fixtures/m1/` and `d42.py`) require a `python3` build that exposes `os.waitid` with `os.P_PID`, `os.WEXITED`, and `os.WNOWAIT` so the harness can observe exact child exit status without racing PID reuse (satisfied by Python 3.14+ on macOS).
 - **D42 / M1-F18 launch-compatibility gate (`tests/fixtures/m1/d42.py` & `src/tui/app_brain/tests/launch_compatibility.rs`):**
   - `python3 -B tests/fixtures/m1/d42.py --self-test` verifies 8 negative validator controls (`failed_exec`, `timeout`, `nonzero_exit`, `null_pty_exit`, `multiline_version`, `swap_failed_exec`, `absent_turn`, and `missing_ready`).
   - `python3 -B tests/fixtures/m1/d42.py --brain target/release/brain --supported-dir <codex-0.178.0-dir> --results <outside-repo.jsonl>` runs isolated loopback-only `doctor` and public-PTY end-to-end checks against real `codex-cli 0.178.0` and `0.179.0`: unsupported `0.179.0` refusal with zero spawns, unwrapped real `0.178.0` nonce-correlated `LoopbackModelServer` turn and `0600` ready marker, same-TUI swap from `0.179.0` to `0.178.0` followed by a real nonce-correlated turn, missing-calibration fail-closed refusal, and reverse-swap (`0.178.0` to `0.179.0`) fail-closed refusal.
@@ -2295,10 +2284,10 @@ row and the status-line cancellation message.
 ### M2 Optional-Panel & Session-Lifecycle Public Acceptance Harness
 
 - **Python PTY prerequisite:** The public PTY harness (`tests/fixtures/m1/terminal.py`) requires a Python runtime exposing `os.waitid`, `os.P_PID`, `os.WEXITED`, `os.WNOHANG`, and `os.WNOWAIT` so `_peek_exited` can observe child termination without prematurely reaping the process-group leader. `assert_waitid_wnowait_available()` aborts preflight before spawning the first PTY if any primitive is absent.
-- **Subprocess `PATH` setup:** Prepend the isolated supported `codex` directory (pinned `codex-cli 0.178.0`, per the supported Codex build boundary) alongside the isolated `opencode` and `python3` tool directories on child `PATH` without mutating global/user PATH or trust files.
+- **Subprocess `PATH` setup:** Prepend the isolated supported tool directory (`--supported-dir`, containing signed `claude 2.1.345` and `codex-cli 0.178.0`) alongside the isolated `opencode` and `python3` tool directories strictly on the child `PATH` passed to `run_pty` without mutating global/user `os.environ["PATH"]` or trust files.
 - **Current-frame vt100 parser (`m2_screen`):** `examples/m2_screen.rs` (including `tests/fixtures/m1/screen.rs`) wraps the locked `vt100` crate over private pipes (`tests/fixtures/m1/frames.py::ScreenHelper`), enforcing monotonic sequence numbers and asserting only current visible terminal cells (erased split panes, overwritten titles, split UTF-8, and resizes). Build before real PTY runs with `cargo build --release --locked --example m2_screen` and test offline with `cargo test --release --example m2_screen`.
-- **Per-case executable provenance:** `tests/fixtures/m1/exec_observer.py` probes each case's effective resolved binary, realpath, file identity (`dev`/`ino`/`size`/`mtime_ns`), and 2s-bounded `--version` without sampling raw argv or secrets into JSONL evidence.
+- **Per-case executable provenance:** `tests/fixtures/m1/exec_observer.py` probes each case's effective resolved binary strictly from the child `env` passed to `run_pty` (recording realpath, native realpath, file identity `dev`/`ino`/`size`/`mtime_ns`, and 2s-bounded `--version`) and binds session records to live descendant frontend child `(pid, ppid)` sampled from the running `brain` process (never `os.getpid()` / wrapper PIDs or raw argv/secrets).
 - **151-key M2 acceptance matrix & independent validator:**
-  - `scripts/check_m2_sessions.py --brain target/release/brain --supported-dir <codex-0.178.0-dir> --matrix all --results <outside-repo.jsonl>` (or `--row P01`..`P16`) executes the 151 unique M2 keys across `P01`–`P16` (24+32+4+8+4+4+4+4+8+8+16+8+8+8+7+4 = 151).
-  - `scripts/check_m2_sessions.py --validate <report.jsonl> --suite m1|m2 --revision <sha> --binary-sha256 <hex>` independently validates both 92-key M1 and 151-key M2 JSONL reports equally, rejecting empty files, duplicate JSON keys, missing/unexpected keys, wrong Git SHA, invalid or mismatched 64-hex `binary_sha256`, non-positive elapsed times, copied phase lists lacking measured per-phase `subchecks`, post-hoc probes labeled as sessions with null `pid`/`ppid`, exec-count mismatches, missing trust/network/frame/delivery/cleanup evidence, duplicate healthy terminal deliveries, unauthorized network, trust mutations, raw argv/PTY fields, and leaked sentinels.
+  - `scripts/check_m2_sessions.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>` (or `--row P01`..`P16`) executes the 151 unique M2 keys across `P01`–`P16` (24+32+4+8+4+4+4+4+8+8+16+8+8+8+7+4 = 151).
+  - `scripts/check_m2_sessions.py --validate <report.jsonl> --suite m1|m2 --revision <sha> --binary-sha256 <hex>` (all four flags required) independently validates both 92-key M1 and 151-key M2 JSONL reports equally, rejecting empty files, duplicate JSON keys, missing/unexpected keys, wrong Git SHA, invalid or mismatched 64-hex `binary_sha256`, non-positive elapsed times, copied phase lists lacking measured per-phase `subchecks`, post-hoc probes labeled as sessions with null or runner-matching `pid`/`ppid`, exec-count mismatches, missing `real_components`/`simulated_components`, missing trust/network/frame/delivery/cleanup evidence, same- or cross-frontend relabeling, duplicate healthy terminal deliveries, unauthorized network, trust mutations, raw argv/PTY fields, and leaked sentinels.
   - Offline mutation and harness verification: `cargo test --release --test m1_harness`, `cargo test --release --test m2_harness`, and `python3 -B -m unittest discover -s tests/fixtures/m1`.

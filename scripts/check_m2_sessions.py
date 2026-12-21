@@ -33,7 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parser.add_argument("--brain", type=pathlib.Path, help="Path to release brain binary")
-    parser.add_argument("--supported-dir", type=pathlib.Path, help="Directory of supported codex binary")
+    parser.add_argument(
+        "--supported-dir",
+        type=pathlib.Path,
+        help="Combined directory of supported Claude (2.1.345) and Codex (0.178.0) binaries",
+    )
     parser.add_argument("--results", type=pathlib.Path, help="Exclusive output JSONL path")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--row", help="Run one M2 row (e.g. P01)")

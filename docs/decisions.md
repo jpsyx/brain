@@ -792,27 +792,24 @@ found with session ID"*. Resume eligibility now requires at least one `user` or
 than disqualifying the transcript: Claude owns this format and may add records
 we don't know about.
 
-## Why a resume that dies on arrival reopens as a fresh session
+## Why a five-second startup guard never infers resume refusal from exit alone
 
-Three separate reasons a frontend can refuse a resume turned up in one
-afternoon, each leaving the user the same useless outcome: a dead panel, and a
-"Message brain" that had no session to reach. Enumerating refusal reasons is a
-losing game, so brain now also handles the general case. A resumed panel arms a
-five-second arrival window; if its agent exits inside that window, the frontend
-refused, so brain retires that id for the rest of the run and opens a fresh
-session in its place.
+A resumed manual launch arms a five-second live-observation startup guard to
+distinguish startup failure from an established manual exit, while keeping a
+confirmed clean Main exit closed into reservation. Under the M2 lifecycle
+contract, elapsed time or an unexpected child exit alone never infers resume
+refusal or triggers an exit-only fresh respawn: only pre-spawn missing history
+or a definite resume refusal with proof of no submitted turn permits at most one
+explained fresh replacement under the same manual identity.
 
-Three details keep this from misbehaving. Only *resumed* launches arm the window
-— a fresh session that dies just closes — so a refusal can never loop. The
-refused id goes into a per-run set the candidate walk skips, so the retry moves
-down the queue instead of picking the same conversation again. And the relaunch
-itself is available **once per run**: it costs a capability render and a
-frontend probe, and a panel that dies twice in a row is telling us about the
-environment (a missing binary, a broken command) rather than about one stale
-session id — retrying that on every tick just burns the machine. Five seconds
-is long enough to cover any refusal (they exit in well under a second) and
-short enough that a conversation the user deliberately ended loses nothing by
-reopening.
+Three details keep refusal handling safe. Only pre-spawn missing history or a
+proved no-turn resume refusal can authorize a single explained replacement — a
+fresh session or an ambiguous post-spawn failure closes cleanly with an explicit
+retry banner (`Reopen Main` / `Retry failed session`) rather than respawning
+behind the user's back. A refused native id goes into the per-run exclusion set
+so retry never re-selects the same broken conversation, and replacement never
+substitutes unrelated recency. An established Main exit closes into
+`MainHistoryState::Reserved` without auto-relaunching.
 
 ## Why the brain panel launch is frontend-aware
 
@@ -893,7 +890,10 @@ an acceptable fallback because a later unrelated turn can reuse that session.
 The registry therefore owns a Claude `--version` compatibility probe and the
 Claude adapter invokes it through `AgentController` before any frontend
 operation. Brain accepts one official version record shaped exactly as
-`major.minor.patch (Claude Code)` when its version is 2.1.196 or newer. It
+`major.minor.patch (Claude Code)`: the `prompt_id` observation floor requires
+`2.1.196` or newer, and full private-profile readiness (enforced identically by
+`brain tasks doctor` and launch per D42) requires exact characterized build
+`2.1.345 (Claude Code)`, rejecting both older and newer uncharacterized builds. It
 rejects older releases, identity-free numeric output, wrapper noise, multiple
 version records, and malformed output, and reports an unavailable configured
 command with exact upgrade and `claude_cmd` remediation. Claude and OpenCode
@@ -3603,24 +3603,31 @@ are a one-line predicate, and `TaskPalette` is the single snapshot of TUI state
 the predicates read, seeded at open time from the relevant `App` fields.
 
 Dynamic session rows instead come from one shared builder in both catalogs.
-Show rows carry stable tab IDs rather than skill keys or positions, so closing
-one tab cannot redirect a pending action to a neighbor or a later skill run.
+`BrainPanelState::all_open_session_rows()` projects every open non-Main tab
+(Additional Manual, Skill, and Receiver) with its stable `SessionTabId` and
+1-based projected slot hint into `Show <title> session` rows, while Main is
+represented by the static contextual **Focus Main** / **Reopen Main** row
+(`GlobalAction::ShowMainBrainSession`), so closing one tab cannot redirect a
+pending action to a neighbor or a later skill run.
 Start uses an immediate workspace-based random title so creating a tab has no
-naming step. Rename and Close take fresh all-session snapshots and sort enabled
-rows first. Rename enables only Additional Manual IDs; Close enables Additional
-Manual and Skill IDs. Main and Receiver stay visible for orientation but remain
-disabled. Rename validation covers manual titles, including the reserved Main
-title `Brain`; skill titles remain their configured display text. Receiver tabs
-retain lifecycle ownership and never contribute Show rows.
+naming step. Rename takes a fresh all-session snapshot, enables only Additional
+Manual IDs, and sorts enabled rows before disabled Main, Skill, and Receiver
+rows. Close takes a fresh snapshot (`close_session_rows()`) listing every
+admitted tab (Main, Additional Manual, Skill, and Receiver) in projected order
+plus any waiting skill requests without slot numbers; every Close row is
+closeable with zero disabled entries, and Receiver rows show the sender
+cancellation warning. Rename validation covers manual titles, including the
+reserved Main title `Brain`; skill titles remain their configured display text.
 
 **Why the tab-switch commands exist at all.** `Alt+1` / `Alt+<n>` are the intended
 tab switches, but terminal `Alt+digit` handling is unreliable — many terminals
 can't distinguish `Alt+1` from a bare `1`, and the encoding varies by terminal
 and keyboard layout. In a TUI where a focused brain panel forwards every key to
 the child agent, the *reliable* app-level surface is the command palette
-(`Ctrl+P` → filter → Enter), so **Show main brain session** and the per-tab
-**Show \<title\> session** rows are the works-anywhere path; the Alt chords remain
-as a bonus where the terminal supports them.
+(`Ctrl+P` → filter → Enter), so contextual **Focus Main** / **Reopen Main** and
+the per-tab **Show \<title\> session** rows (including open Receiver tabs) are
+the works-anywhere path; the Alt chords remain as a bonus where the terminal
+supports them.
 
 **Why palette rows became owned values.** The row list used to be
 `Vec<&'static PaletteCommand>` straight off the const table. A workspace's skill

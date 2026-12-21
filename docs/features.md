@@ -390,12 +390,15 @@ The "ask which one" step is a picker of its own:
 
 ### What's in it
 
-- **Brain sessions.** *Message brain* `[^M]` selects and focuses Main,
-  launching it if unavailable; *Start new brain session* immediately opens a
-  workspace-named Additional manual tab; *Rename session* and *Close a brain
-  session* `[^X]` open the all-session pickers; *Start a new conversation in
-  this session* `[^N]`; *Show main brain session*, each configured skill-session
-  **Run** row, and a **Show** row per open manual or skill tab.
+- **Brain sessions.** *Message brain* `[^M]` ensures and focuses Main;
+  *Start new brain session* immediately opens a workspace-named Additional
+  manual tab; contextual *Focus Main* / *Reopen Main* (`ShowMainBrainSession`);
+  *Close all manual sessions (keep saved)* / *Restore manual sessions*;
+  *Retry failed session*; *Rename session* and *Close a brain session* `[^X]`
+  open the all-session pickers (every admitted tab and waiting skill is
+  closeable in Close); *Start a new conversation in this session* `[^N]`; each
+  configured skill-session **Run** row; and a **Show** row per open non-Main tab
+  (Additional Manual, Skill, or Receiver) with its occupied 1-based slot hint.
 - **Tasks.** *Add task*, *Start*, *Mark as complete* `[^D]`, *Message brain
   about* `[^⇧M]`, *Expand / Collapse notes* `[l]`, *Open link* `[^O]`, *Remove*
   `[^⌫]`, *Reassign*, *Defer +1d / +7d / +14d*, *Filter by assignee*, *Search
@@ -1390,9 +1393,12 @@ session-start and session-stop bridge commands; bridge and plugin files must
 exactly match Brain's bundled bytes. OpenCode compatibility additionally checks
 the configured command's version, required TUI flags, JSON session listing,
 generated capability schema, and plugin load in disposable HOME/XDG roots.
-Claude compatibility requires a runnable Claude Code 2.1.196 or later whose
-version command returns one exact `major.minor.patch (Claude Code)` record,
-because receiver observation depends on its `prompt_id` hook field. Older,
+Claude compatibility checks both the `2.1.196` `prompt_id` observation floor
+(required by receiver progress observation) and the exact characterized
+`2.1.345 (Claude Code)` build required for private-profile isolation, accepting
+only one exact `major.minor.patch (Claude Code)` version record and rejecting
+both older and newer uncharacterized builds identically in `brain tasks doctor`
+and launch. Older, newer uncharacterized,
 malformed, identity-free numeric, noisy, ambiguous, or unavailable configured
 Claude commands are reported with an upgrade or `claude_cmd` remediation before
 Brain attempts a launch. It reports the rclone probe, and appends the same
@@ -1751,10 +1757,14 @@ dedicated `AgentController` and PTY, and leaves later arrivals durable and
 unclaimed. Claude, Codex, OpenCode, and pi use the same launch, lifecycle,
 completion, and shutdown facade. Fresh and native-resume prompts are passed in
 the isolated controller's initial launch request, never as interactive input to
-that controller or the selected main-panel controller. Receiver launch and terminal close never
-change the current main view, selected tab, panel visibility, or keyboard
-focus; ordinary interactive input remains available on the user's selected
-tab. There is no receiver socket, in-memory inbound queue, screen sampling,
+that controller or the selected main-panel controller. Background receiver
+admission and terminal close always preserve keyboard focus, the active main
+view, modals/filters/scroll, and any existing tab selection: when admitted into
+an empty (hidden) panel, `reconcile_brain_after_change` opens the split on the
+saved side and selects the receiver as the sole visible tab while keeping
+keyboard focus on the main view, and terminal removal of a sole receiver
+collapses the panel back to full width; ordinary interactive input remains
+available on the user's focused surface. There is no receiver socket, in-memory inbound queue, screen sampling,
 panel-activity wait, warm-panel lease, or local-input lock.
 
 Each active tick renews the exact claim, resolves the lifecycle-owned native
@@ -2533,10 +2543,14 @@ list.
   without a persistent config change; enabling it re-checks immediately, so an
   outstanding triage surfaces the modal at once. The palette also carries one
   **Run \<label\>** row per skill session the workspace offers (see "Skill
-  sessions" above), **Start new brain session**, **Rename session**, **Close a
-  brain session**, **Show main brain session**, and one **Show \<title\>
-  session** row per open manual or skill tab. Rename and Close list actionable
-  sessions first and disabled sessions last.
+  sessions" above), **Start new brain session**, contextual **Focus Main** /
+  **Reopen Main**, **Close all manual sessions (keep saved)** / **Restore manual
+  sessions**, **Retry failed session**, **Rename session**, **Close a brain
+  session**, and one **Show \<title\> session** row per open non-Main tab
+  (Additional Manual, Skill, or Receiver) with its 1-based slot hint. **Rename**
+  lists actionable Additional Manual sessions first and disabled sessions last;
+  **Close** lists every admitted session in projected order plus any waiting
+  skill requests with every row closeable and zero disabled rows.
 - **Cancel**: `Esc` / `Ctrl-c` exits with no action.
 
 See [keybindings.md](keybindings.md) for the complete key table including

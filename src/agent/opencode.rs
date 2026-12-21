@@ -378,7 +378,7 @@ impl AgentFrontend for OpenCodeFrontend {
             crate::agent::AgentAction::FollowUpAfterActiveTurn(text) => {
                 InputSequence::text_then_key(text, b"\r")
             }
-            crate::agent::AgentAction::StartNewSession => InputSequence::bytes(b"/new\r"),
+            crate::agent::AgentAction::StartNewSession => InputSequence::bytes_then_key(b"/new", b"\r"),
         })
     }
 

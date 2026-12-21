@@ -66,6 +66,7 @@ class LoopbackModelServer:
         self._start = time.monotonic()
         self._lock = threading.Lock()
         self._consumed_nonces: set[str] = set()
+        self._matched_order: list[str] = []
         self._tool_emitted_nonces: set[str] = set()
         self._matched = 0
         self._rejected = 0
@@ -244,6 +245,11 @@ class LoopbackModelServer:
                     return self._held_gates.pop(nonce)
         return None
 
+    def matched_nonce_order(self) -> list[str]:
+        """Return matched turn nonces in exact arrival/commit order."""
+        with self._lock:
+            return list(self._matched_order)
+
     def metrics(self) -> ModelMetrics:
         with self._lock:
             all_matched = all(t.nonce in self._consumed_nonces for t in self._turns)
@@ -297,6 +303,7 @@ class LoopbackModelServer:
                     self._tool_frames += 1
                     return "matched", turn, True
                 self._consumed_nonces.add(turn.nonce)
+                self._matched_order.append(turn.nonce)
                 self._matched += 1
                 self._text_frames += 1
                 return "matched", turn, False

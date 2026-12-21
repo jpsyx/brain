@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from isolated import IsolatedContext
+from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
 from receiver_e2e import find_verified_ready_launch_ids
@@ -272,7 +272,7 @@ def run_a01_manual_variant(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                 }
             )
             _configure_isolated_frontend_home(
@@ -345,17 +345,27 @@ def run_a01_manual_variant(
                     return None
 
                 if st == "send_main_turn":
+                    first_type = 2.8 if frontend == "opencode" else 2.0
                     if l1["substep"] == 0 and dt >= 1.2:
                         l1["substep"] = 1
                         return b"\x1bl"  # Alt+L focus right brain panel (daily triage prompt disabled)
-                    if l1["substep"] == 1 and dt >= 2.0:
+                    if l1["substep"] == 1 and dt >= first_type:
                         l1["substep"] = 2
                         return f"Reply concisely to {n_main}".encode("utf-8")
-                    if l1["substep"] == 2 and dt >= 2.6:
+                    if l1["substep"] == 2 and dt >= first_type + 0.7:
                         l1["substep"] = 3
                         return b"\r"
-                    if l1["substep"] == 3 and dt >= 6.0 and model_srv.metrics().matched_requests == 0:
+                    if l1["substep"] == 3 and dt >= first_type + 4.0 and model_srv.metrics().matched_requests == 0:
                         l1["substep"] = 4
+                        return b"\r"
+                    if l1["substep"] == 4 and dt >= first_type + 7.0 and model_srv.metrics().matched_requests == 0:
+                        l1["substep"] = 5
+                        return b"\x1bl"
+                    if l1["substep"] == 5 and dt >= first_type + 7.6 and model_srv.metrics().matched_requests == 0:
+                        l1["substep"] = 6
+                        return f"Reply concisely to {n_main}".encode("utf-8")
+                    if l1["substep"] == 6 and dt >= first_type + 8.3 and model_srv.metrics().matched_requests == 0:
+                        l1["substep"] = 7
                         return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         mrows = _query_manual_sessions(state_db, frontend)
@@ -398,14 +408,27 @@ def run_a01_manual_variant(
                     return None
 
                 if st == "send_additional_turn":
+                    add_type = 3.0 if frontend == "opencode" else 2.4
                     if l1["substep"] == 0 and dt >= 1.8:
                         l1["substep"] = 1
                         return b"\x1bl"  # Alt+L focus right brain panel (Additional tab)
-                    if l1["substep"] == 1 and dt >= 2.4:
+                    if l1["substep"] == 1 and dt >= add_type:
                         l1["substep"] = 2
                         return f"Reply concisely to {n_add}".encode("utf-8")
-                    if l1["substep"] == 2 and dt >= 2.9:
+                    if l1["substep"] == 2 and dt >= add_type + 0.7:
                         l1["substep"] = 3
+                        return b"\r"
+                    if l1["substep"] == 3 and dt >= add_type + 4.0 and model_srv.metrics().matched_requests < 2:
+                        l1["substep"] = 4
+                        return b"\r"
+                    if l1["substep"] == 4 and dt >= add_type + 7.0 and model_srv.metrics().matched_requests < 2:
+                        l1["substep"] = 5
+                        return b"\x1bl"
+                    if l1["substep"] == 5 and dt >= add_type + 7.6 and model_srv.metrics().matched_requests < 2:
+                        l1["substep"] = 6
+                        return f"Reply concisely to {n_add}".encode("utf-8")
+                    if l1["substep"] == 6 and dt >= add_type + 8.3 and model_srv.metrics().matched_requests < 2:
+                        l1["substep"] = 7
                         return b"\r"
                     if model_srv.metrics().matched_requests >= 2:
                         mrows = _query_manual_sessions(state_db, frontend)
@@ -506,14 +529,27 @@ def run_a01_manual_variant(
                         l2["substep"] = 0
                     return None
                 if st == "send_resumed_turn":
+                    res_type = 3.0 if frontend == "opencode" else 2.2
                     if l2["substep"] == 0 and dt >= 1.5:
                         l2["substep"] = 1
                         return b"\x1bl"  # Alt+L focus Main panel (daily triage prompt disabled)
-                    if l2["substep"] == 1 and dt >= 2.2:
+                    if l2["substep"] == 1 and dt >= res_type:
                         l2["substep"] = 2
                         return f"Reply concisely to {n_res}".encode("utf-8")
-                    if l2["substep"] == 2 and dt >= 2.8:
+                    if l2["substep"] == 2 and dt >= res_type + 0.7:
                         l2["substep"] = 3
+                        return b"\r"
+                    if l2["substep"] == 3 and dt >= res_type + 4.0 and model_srv.metrics().matched_requests < 4:
+                        l2["substep"] = 4
+                        return b"\r"
+                    if l2["substep"] == 4 and dt >= res_type + 7.0 and model_srv.metrics().matched_requests < 4:
+                        l2["substep"] = 5
+                        return b"\x1bl"
+                    if l2["substep"] == 5 and dt >= res_type + 7.6 and model_srv.metrics().matched_requests < 4:
+                        l2["substep"] = 6
+                        return f"Reply concisely to {n_res}".encode("utf-8")
+                    if l2["substep"] == 6 and dt >= res_type + 8.3 and model_srv.metrics().matched_requests < 4:
+                        l2["substep"] = 7
                         return b"\r"
                     return None
                 return None
@@ -660,7 +696,7 @@ def run_a01_restart_palette(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": f"{iso_bin_dir}:{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PATH": build_child_path(prepend_dirs=[iso_bin_dir, oc_bin.parent]),
                 }
             )
             _configure_isolated_frontend_home(

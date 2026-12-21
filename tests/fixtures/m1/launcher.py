@@ -90,7 +90,12 @@ static int is_probe_invocation(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    if (!is_probe_invocation(argc, argv)) {
+    if (is_probe_invocation(argc, argv)) {
+        char pbuf[128];
+        snprintf(pbuf, sizeof(pbuf), "PROBE\t%s\n", argc >= 2 ? argv[1] : "");
+        char preply[64];
+        (void)coordinate(pbuf, preply, sizeof(preply));
+    } else {
         const char *recv_tok = getenv("BRAIN_RECEIVER_JOB_TOKEN");
         const char *sess_tok = getenv("BRAIN_SESSION_TOKEN");
         if (recv_tok && recv_tok[0] != '\0') {
@@ -145,6 +150,12 @@ class CompiledFixtureLauncher:
         self._binary_name = binary_name
         self._out_dir = out_dir
         self._fail_attempts = set(fail_receiver_attempts or ())
+        self._probe_hold_gate: threading.Event | None = None
+        self._probe_hold_seen = threading.Event()
+        self._probe_hold_remaining = 0
+        self._receiver_hold_gate: threading.Event | None = None
+        self._receiver_hold_seen = threading.Event()
+        self._receiver_hold_remaining = 0
         self._sock_dir: pathlib.Path | None = None
         self._sock_path: pathlib.Path | None = None
         self._server_sock: socket.socket | None = None
@@ -217,54 +228,92 @@ class CompiledFixtureLauncher:
                 continue
             except OSError:
                 break
-            try:
-                conn.settimeout(2.0)
-                data = b""
-                while b"\n" not in data and len(data) < 4096:
-                    chunk = conn.recv(1024)
-                    if not chunk:
-                        break
-                    data += chunk
-                line = data.decode("utf-8", errors="replace").strip()
-                parts = line.split("\t")
+            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(2.0)
+            data = b""
+            while b"\n" not in data and len(data) < 4096:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                data += chunk
+            line = data.decode("utf-8", errors="replace").strip()
+            parts = line.split("\t")
+            reply = b"EXEC\n"
+            if parts and parts[0] == "PROBE":
+                gate: threading.Event | None = None
+                with self._lock:
+                    if self._probe_hold_remaining > 0 and self._probe_hold_gate is not None:
+                        self._probe_hold_remaining -= 1
+                        gate = self._probe_hold_gate
+                        self._probe_hold_seen.set()
+                if gate is not None:
+                    gate.wait(timeout=10.0)
                 reply = b"EXEC\n"
-                if parts and parts[0] == "RECEIVER" and len(parts) >= 3:
-                    job_token, inst_id = parts[1], parts[2]
+            elif parts and parts[0] == "RECEIVER" and len(parts) >= 3:
+                job_token, inst_id = parts[1], parts[2]
+                rgate: threading.Event | None = None
+                with self._lock:
+                    if self._receiver_hold_remaining > 0 and self._receiver_hold_gate is not None:
+                        self._receiver_hold_remaining -= 1
+                        rgate = self._receiver_hold_gate
+                        self._receiver_hold_seen.set()
+                    key = (job_token, inst_id)
+                    existing = self._attempt_by_key.get(key)
+                    if existing is not None:
+                        action = existing.action
+                    else:
+                        attempt_no = len(self._attempts) + 1
+                        action = "fail" if attempt_no in self._fail_attempts else "exec"
+                        rec = ReceiverAttempt(
+                            attempt_no=attempt_no,
+                            job_token=job_token,
+                            instance_id=inst_id,
+                            action=action,
+                        )
+                        self._attempt_by_key[key] = rec
+                        self._attempts.append(rec)
+                if rgate is not None:
+                    rgate.wait(timeout=15.0)
+                reply = b"FAIL\n" if action == "fail" else b"EXEC\n"
+            elif parts and parts[0] == "SKILL" and len(parts) >= 3:
+                done_url, sess_token = parts[1], parts[2]
+                if done_url and sess_token:
                     with self._lock:
-                        key = (job_token, inst_id)
-                        existing = self._attempt_by_key.get(key)
-                        if existing is not None:
-                            action = existing.action
-                        else:
-                            attempt_no = len(self._attempts) + 1
-                            action = "fail" if attempt_no in self._fail_attempts else "exec"
-                            rec = ReceiverAttempt(
-                                attempt_no=attempt_no,
-                                job_token=job_token,
-                                instance_id=inst_id,
-                                action=action,
-                            )
-                            self._attempt_by_key[key] = rec
-                            self._attempts.append(rec)
-                    reply = b"FAIL\n" if action == "fail" else b"EXEC\n"
-                elif parts and parts[0] == "SKILL" and len(parts) >= 3:
-                    done_url, sess_token = parts[1], parts[2]
-                    if done_url and sess_token:
-                        with self._lock:
-                            self._skill_callback = (done_url, sess_token)
-                    reply = b"EXEC\n"
-                conn.sendall(reply)
+                        self._skill_callback = (done_url, sess_token)
+                reply = b"EXEC\n"
+            conn.sendall(reply)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
             except OSError:
                 pass
-            finally:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
 
     def receiver_attempts(self) -> list[ReceiverAttempt]:
         with self._lock:
             return list(self._attempts)
+
+    def hold_next_probe(self, gate: threading.Event, count: int = 1) -> None:
+        with self._lock:
+            self._probe_hold_seen.clear()
+            self._probe_hold_gate = gate
+            self._probe_hold_remaining = count
+
+    def probe_held_seen(self) -> bool:
+        return self._probe_hold_seen.is_set()
+
+    def hold_next_receiver(self, gate: threading.Event, count: int = 1) -> None:
+        with self._lock:
+            self._receiver_hold_seen.clear()
+            self._receiver_hold_gate = gate
+            self._receiver_hold_remaining = count
+
+    def receiver_held_seen(self) -> bool:
+        return self._receiver_hold_seen.is_set()
 
     def skill_callback(self) -> tuple[str, str] | None:
         with self._lock:

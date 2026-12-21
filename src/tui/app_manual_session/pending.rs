@@ -5,7 +5,9 @@ use std::time::Instant;
 
 use crate::agent::{LaunchFailureStage, ReadinessState, classify_stage_failure};
 use crate::tui::App;
-use crate::tui::state::{PendingLaunchOutcome, PendingLaunchTarget};
+use crate::tui::state::{
+    AdmissionKind, FailedSessionTarget, PendingLaunchOutcome, PendingLaunchTarget,
+};
 
 impl App {
     /// Poll any completed background launch preparations and readiness markers
@@ -64,14 +66,18 @@ impl App {
         match settled.outcome {
             Ok(PendingLaunchOutcome::Manual(manual)) => {
                 let is_main = matches!(settled.target, PendingLaunchTarget::Main);
-                if let Err(error) = self.finish_prepared_manual_launch(*manual) {
-                    if is_main {
-                        let _ = self.brain.discard_main_requests();
-                        self.brain.record_interactive_session_launch_failed();
-                        self.brain.clear_session();
+                match self.finish_prepared_manual_launch(*manual) {
+                    Ok(_) => self.clear_failed_pending_launch(&settled.target),
+                    Err(error) => {
+                        if is_main {
+                            let _ = self.brain.discard_main_requests();
+                            self.brain.record_interactive_session_launch_failed();
+                            self.brain.clear_session();
+                        }
+                        self.record_failed_pending_launch(&settled.target);
+                        self.rollback_failed_launch_admission(&settled.target);
+                        self.report_manual_launch_error(&error);
                     }
-                    self.rollback_failed_launch_admission(&settled.target);
-                    self.report_manual_launch_error(&error);
                 }
             }
             Ok(PendingLaunchOutcome::Skill(skill)) => {
@@ -98,8 +104,69 @@ impl App {
                 {
                     crate::skill_session::signal::clear(self.context.workspace(), &token);
                 }
+                self.record_failed_pending_launch(&settled.target);
                 self.rollback_failed_launch_admission(&settled.target);
                 self.report_manual_launch_error(&error.into());
+            }
+        }
+    }
+
+    fn record_failed_pending_launch(&mut self, target: &PendingLaunchTarget) {
+        match target {
+            PendingLaunchTarget::Main => {
+                self.brain.failed_sessions_mut().record(
+                    FailedSessionTarget::Main,
+                    crate::manual_session::MAIN_SESSION_TITLE,
+                    "Main could not start",
+                );
+            }
+            PendingLaunchTarget::Additional(id) => {
+                if let Some(manual_id) = crate::manual_session::ManualSessionId::parse(id) {
+                    let title = self
+                        .brain
+                        .admissions()
+                        .find_by_kind(&AdmissionKind::Manual(manual_id.clone()))
+                        .map_or_else(|| "Session".to_owned(), |entry| entry.title.clone());
+                    self.brain.failed_sessions_mut().record(
+                        FailedSessionTarget::Additional(manual_id),
+                        title,
+                        "Session could not start",
+                    );
+                }
+            }
+            PendingLaunchTarget::Skill(key) => {
+                let title = self
+                    .brain
+                    .admissions()
+                    .find_by_kind(&AdmissionKind::Skill(*key))
+                    .map_or_else(|| "Skill".to_owned(), |entry| entry.title.clone());
+                self.brain.failed_sessions_mut().record(
+                    FailedSessionTarget::Skill(*key),
+                    title,
+                    "Skill session could not start",
+                );
+            }
+        }
+    }
+
+    fn clear_failed_pending_launch(&mut self, target: &PendingLaunchTarget) {
+        match target {
+            PendingLaunchTarget::Main => {
+                self.brain
+                    .failed_sessions_mut()
+                    .clear_target(&FailedSessionTarget::Main);
+            }
+            PendingLaunchTarget::Additional(id) => {
+                if let Some(manual_id) = crate::manual_session::ManualSessionId::parse(id) {
+                    self.brain
+                        .failed_sessions_mut()
+                        .clear_target(&FailedSessionTarget::Additional(manual_id));
+                }
+            }
+            PendingLaunchTarget::Skill(key) => {
+                self.brain
+                    .failed_sessions_mut()
+                    .clear_target(&FailedSessionTarget::Skill(*key));
             }
         }
     }

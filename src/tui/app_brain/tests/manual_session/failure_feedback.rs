@@ -296,3 +296,40 @@ fn interrupted_sync_explains_the_block_and_keeps_the_full_diagnostic_in_logs() {
         );
     }
 }
+
+#[test]
+fn async_main_launch_failure_is_recorded_and_retried_via_retry_failed_session() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut app = feedback_app(&temporary, AgentKind::Codex);
+    app.brain
+        .replace_brain_transport(Box::new(FailingSpawnTransport));
+
+    app.restore_manual_sessions();
+
+    assert!(
+        !app.brain.main_admitted(),
+        "failed async Main startup must not leave a live Main tab"
+    );
+    assert!(
+        app.brain
+            .failed_sessions()
+            .entries()
+            .iter()
+            .any(|entry| entry.target == crate::tui::state::FailedSessionTarget::Main),
+        "async Main launch failure must register Main in FailedSessionRegistry"
+    );
+
+    let repaired = TransportRecording::default();
+    app.brain.replace_brain_transport(repaired.transport());
+    app.retry_failed_session_command();
+
+    assert!(
+        app.brain.main_admitted(),
+        "Retry failed session must launch Main once repaired"
+    );
+    assert_eq!(repaired.launch_specs().len(), 1);
+    assert!(
+        app.brain.failed_sessions().entries().is_empty(),
+        "successful retry must clear Main from FailedSessionRegistry"
+    );
+}

@@ -139,12 +139,16 @@ highlighted task (only while the tasks view is showing), the highlighted entry
 (only while the brain-directory view is showing), the workspace's assignment
 capabilities, the receiver and daily-triage toggles, the panel side, the
 runnable skill sessions, and the `Vec<SessionPaletteEntry>` projection from
-`BrainPanelState::all_open_session_rows()`. Each session entry holds a
-`BrainTab` / handle identity, title, and occupied 1-based slot hint for every
-open Manual, Skill, or Receiver tab in projected admission order (`Brain` first
-when admitted, then additional tabs), and the catalog maps them to
-`GlobalAction::ShowMainBrainSession` / `GlobalAction::ShowSessionTab(id)`;
-display order and skill configuration indices never serve as action identities.
+`BrainPanelState::all_open_session_rows()`. Each `SessionPaletteEntry` holds
+`{ id: SessionTabId, title: String, slot: Option<usize> }`.
+`all_open_session_rows()` filters out `BrainTab::Main` and projects every open
+non-Main tab (Additional Manual, Skill, and Receiver) in projected strip order
+with its 1-based slot hint, and `palette::sessions::session_rows` maps each
+returned entry solely to `GlobalAction::ShowSessionTab(entry.id)`. Main is
+represented separately by the static contextual `GlobalAction::ShowMainBrainSession`
+command (`Focus Main` with `⌥1` when `context.main_admitted`, `Reopen Main`
+when absent); display order and skill configuration indices never serve as
+action identities.
 `GlobalAction::CloseSession` and `ShowMainBrainSession` are declared
 commands, always listed, whose pickers handle the empty-panel case.
 
@@ -2304,13 +2308,13 @@ kinds and never reuses an ID after removal. Panel visibility and projected tab
 order derive strictly from `AdmissionRegistry` (`tui/state/brain/admission.rs`),
 which assigns each admitted Main, Additional, Skill, or Receiver tab a checked
 `SessionHandle` and `AdmissionPhase` (`Starting`, `Live`, `Closing`); Main
-retains its durable `ManualSessionId` and `MainHistoryState` (`Unadopted`,
-`KnownMapping`, `ClosedUnbound`, `Reserved` in
-`tui/app_manual_session/history.rs`) independently of whether it is currently
+retains its durable `ManualSessionId` and `MainHistoryState` (`FirstAdoption`,
+`ClosedUnbound`, `Reserved(MainReservation)` in
+`tui/app_manual_session/history.rs`, driving `MainOpenPlan::{ReuseReserved, ResumeSaved, FirstAdoptionScan, FreshAfterClosedUnbound}`) independently of whether it is currently
 admitted, so the panel hides to full width when zero handles are admitted.
 `PendingLaunchTable` (`tui/state/brain/pending.rs`, `pending/retired.rs`) tracks
 in-flight workers alongside deferred retirement cleanup (`deferred_main_retire`,
-`deferred_additional_retires: Vec<DeferredAdditionalRetire>`, and
+`deferred_additional_retires: BTreeMap<String, DeferredAdditionalRetire>`, and
 `RetainedFailedController`) so failed shutdowns or transient SQLite errors stay
 in `AdmissionPhase::Closing` and retry per tick before any reuse; failed manual
 and skill launches record safe retry metadata in `FailedSessionRegistry`
@@ -2330,9 +2334,12 @@ Their shared semantic API owns launch, input, session, completion, terminal,
 and shutdown behavior; only frontend adapters translate those operations.
 Whole-shell teardown explicitly shuts down every controller before releasing
 the exact manual-session locks. The durable tick joins receiver state to this shared tab
-collection. It inserts and removes receiver tabs in the background, so the
-active main view, effective tab, panel visibility, and keyboard focus do not
-change at launch or terminal close.
+collection. Background receiver admission and terminal removal always preserve
+keyboard focus, active main view, modals/filters/scroll, and any existing tab
+selection; when admitted into an empty (hidden) panel,
+`reconcile_brain_after_change` opens the split on the saved side and selects the
+receiver as the sole visible tab (keeping keyboard focus on the main view), and
+terminal removal of a sole receiver collapses the panel back to full width.
 
 ## Skill sessions (`skill_session/`, `skill_sessions` env)
 
@@ -2477,7 +2484,7 @@ See [config.md](config.md) for migration and storage details.
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `markdown_to_pdf_path` | `String` | *(unset)* | Path to the `markdown-to-pdf` command on this machine. Auto-discovered and self-healed by the startup gate (`settings::markdown_pdf`). |
-| `default_tui_view` | `String` | `tasks` | Machine-global startup target: `tasks`, `brain_dir`, or `brain_llm`. The pure startup resolver substitutes brain directory on the main-view side whenever `tasks.csv` contains no tasks. |
+| `default_tui_view` | `String` | `tasks` | Machine-global startup target: `tasks`, `brain_dir`, or `brain_llm`. The pure startup resolver substitutes brain directory on the main-view side whenever `tasks.csv` contains no tasks, and `brain_llm` keeps focus on the resolved main view when `--no-manual-sessions` skips startup restore or Main fails to open. |
 | `agenda_markdown_dir` | `String` | `/tmp` | Directory holding the day's agenda markdown, `<YYYY-MM-DD>.md`. Tilde-expanded. Read by `tasks::agenda::resolve_targets`. |
 | `claude_cmd` | `String` | `claude --dangerously-skip-permissions` | Command used to launch the Claude brain-panel frontend on this machine. Resolved by `agent::configured_command`; blank falls back to the default, and a legacy portable config value is honored only when env is unset. |
 | `codex_cmd` | `String` | `codex` | Command used to launch the Codex brain-panel frontend on this machine. Resolved by `agent::configured_command`; blank falls back to `codex`. |

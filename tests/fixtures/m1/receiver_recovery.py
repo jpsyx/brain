@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from isolated import IsolatedContext
+from isolated import IsolatedContext, build_child_path
 from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
@@ -476,7 +476,7 @@ def _setup_receiver_workspace(
             "XDG_CACHE_HOME": str(home / ".cache"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_STATE_HOME": str(home / ".local" / "state"),
-            "PATH": f"{shim_dir}:{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "PATH": build_child_path(prepend_dirs=[shim_dir, oc_bin.parent]),
             "BRAIN_M1_PROVIDER_URL": provider_srv.base_url,
             "BRAIN_M1_CURL_SHIM_PROVIDER": provider_srv.base_url,
             "M1_PROVIDER_BASE_URL": provider_srv.base_url,

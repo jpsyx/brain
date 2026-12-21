@@ -672,7 +672,7 @@ Injected text is always delivered as one **bracketed paste**
 (`ESC[200~` … `ESC[201~`, DEC mode 2004, in `src/agent/input.rs`), exactly as a
 terminal hands over clipboard content: newlines become the `CR` a real paste
 carries, and only the semantic submit or queue key lands as an actual
-keystroke, after the paste closes. All three frontends enable mode 2004 and
+keystroke, after the paste closes. All four frontends enable mode 2004 and
 insert the payload literally, so this is the frontend-neutral way to inject a
 prompt. It is what makes injection safe when the composer is in vim mode: the
 `ESC CR` "literal newline" chord Brain used previously left insert mode, so the
@@ -691,7 +691,10 @@ has not reached yet, submitting nothing and leaving the prompt sitting there.
 delay) rather than one buffer, and `PtyPane`'s writer thread owns the wait so
 the event loop never blocks on it. The loss was measured on Claude; Codex and
 OpenCode submitted either way. Every frontend is paced regardless, and the
-adapter contract test asserts it for all of them.
+adapter contract test asserts it for all of them. OpenCode's `StartNewSession`
+(`/new` + `CR`) uses the same two-write pacing (`InputSequence::bytes_then_key`)
+so OpenCode's slash-command autocomplete popup settles before Enter executes
+`/new` instead of leaving `/new` sitting unsubmitted in the composer.
 
 The TUI separately tracks whether a prompt has actually been submitted.
 Opening the interactive panel is therefore not itself considered active work.
@@ -792,9 +795,13 @@ allocation rejected at counter exhaustion, or because the process already owns
 a receiver run, shuts down the supplied `AgentController` without inserting a
 tab or advancing the counter.
 The `BrainPanelState` receiver API performs insertion, observation, controller
-access, and removal without touching `ShellState`; therefore background
-operations preserve the current main view, effective tab, panel visibility, and
-keyboard focus.
+access, and removal without stealing focus; `reconcile_brain_after_change`
+reconciles panel visibility and selection so background receiver admission and
+removal always preserve keyboard focus, the active main view,
+modals/filters/scroll, and any existing tab selection, while admitting a
+receiver into an empty panel opens the split on the saved side with the receiver
+as the sole visible tab (keeping keyboard focus on the main view) and removing a
+sole receiver collapses the panel back to full width.
 The rename-picker projection keeps every entry visible. It marks only Manual
 metadata as renameable, while Main, Skill, and Receiver rows remain disabled.
 Renaming an Additional Manual entry persists its display title against the
@@ -808,7 +815,10 @@ admitted; closing the last tab collapses the layout to full-width main-view
 geometry. Durable FIFO claiming, launch registration, rollback, renewal,
 explicit single-job cancellation (`Db::cancel_receiver_run`), and exact terminal
 cleanup remain behind narrow `AppServices` operations. Background launch and
-close never select a tab, switch the main view, or move keyboard focus.
+close never switch the main view, move keyboard focus, or override an existing
+tab selection (only selecting the receiver as the sole visible tab when admitted
+into an empty panel, and collapsing back to full width when that sole receiver
+exits).
 Skill-session completion signals use exclusive `0600` slot registration
 (`O_NOFOLLOW` + advisory lock) and atomic no-replace `hard_link` publication so
 stale or unregistered tokens are retired across processes.

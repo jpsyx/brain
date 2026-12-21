@@ -62,6 +62,77 @@ def build_tool_path(extra_dirs: Sequence[pathlib.Path | str] = ()) -> str:
     return os.pathsep.join(candidates)
 
 
+def build_child_path(
+    *,
+    prepend_dirs: Sequence[pathlib.Path | str] = (),
+    base_path: str | None = None,
+    include_supported: bool = True,
+    exclude_dirs: Sequence[pathlib.Path | str] = (),
+) -> str:
+    """Assemble a per-child PATH preserving Node/system tools without mutating global PATH."""
+    excluded: set[str] = set()
+    for entry in exclude_dirs:
+        raw = str(entry).strip()
+        if raw:
+            excluded.add(os.path.realpath(raw) if os.path.exists(raw) else raw)
+            excluded.add(raw)
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(entry: pathlib.Path | str) -> None:
+        raw = str(entry).strip()
+        if not raw:
+            return
+        resolved = os.path.realpath(raw) if os.path.exists(raw) else raw
+        if raw in excluded or resolved in excluded:
+            return
+        if resolved not in seen and os.path.isdir(resolved):
+            seen.add(resolved)
+            ordered.append(resolved)
+
+    if include_supported:
+        try:
+            if __package__:
+                from .runner import current_supported_dir
+            else:
+                from runner import current_supported_dir
+            sup_dir = current_supported_dir()
+            if sup_dir is not None:
+                _add(sup_dir)
+        except ImportError:
+            pass
+
+    for entry in prepend_dirs:
+        _add(entry)
+
+    raw_base = base_path if base_path is not None else os.environ.get("PATH", "/usr/bin:/bin")
+    for entry in raw_base.split(os.pathsep):
+        _add(entry)
+
+    for standard in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        _add(standard)
+    return os.pathsep.join(ordered)
+
+
+def resolve_ambient_binary(
+    name: str,
+    *,
+    exclude_dirs: Sequence[pathlib.Path | str] = (),
+    base_path: str | None = None,
+) -> pathlib.Path:
+    """Resolve the ambient host binary strictly excluding any supported-tool override dirs."""
+    ambient_path = build_child_path(
+        base_path=base_path,
+        include_supported=False,
+        exclude_dirs=exclude_dirs,
+    )
+    found = shutil.which(name, path=ambient_path)
+    if not found:
+        raise FileNotFoundError(f"ambient binary `{name}` not found on filtered PATH")
+    return pathlib.Path(found)
+
+
 def resolve_tool_on_path(name: str, tool_path: str) -> pathlib.Path | None:
     """Resolve an executable strictly against an explicit PATH."""
     found = shutil.which(name, path=tool_path)

@@ -72,6 +72,12 @@ class _ProviderState:
         self.duplicate_deliveries_blocked = 0
         self.unauthorized_requests = 0
         self.inbound_email_fetches = 0
+        self.failed_attempts = 0
+        self.dropped_after_accept = 0
+        self._hold_gates: list[threading.Event] = []
+        self._hold_arrived = threading.Event()
+        self._fail_next_statuses: list[int] = []
+        self._drop_next_after_accept = 0
 
     def register_inbound_email(self, email_id: str, payload: dict[str, Any]) -> None:
         with self.lock:
@@ -92,6 +98,44 @@ class _ProviderState:
         if auth_header == f"Bearer {self.api_key}":
             return True
         return False
+
+    def hold_next_delivery(self, gate: threading.Event) -> None:
+        with self.lock:
+            self._hold_arrived.clear()
+            self._hold_gates.append(gate)
+
+    def delivery_held_seen(self) -> bool:
+        return self._hold_arrived.is_set()
+
+    def fail_next_deliveries(self, count: int, status: int = 500) -> None:
+        with self.lock:
+            self._fail_next_statuses.extend([status] * max(0, count))
+
+    def drop_next_after_accept(self, count: int = 1) -> None:
+        with self.lock:
+            self._drop_next_after_accept += max(0, count)
+
+    def pop_hold_gate(self) -> threading.Event | None:
+        with self.lock:
+            if not self._hold_gates:
+                return None
+            self._hold_arrived.set()
+            return self._hold_gates.pop(0)
+
+    def pop_failure_status(self) -> int | None:
+        with self.lock:
+            if not self._fail_next_statuses:
+                return None
+            self.failed_attempts += 1
+            return self._fail_next_statuses.pop(0)
+
+    def consume_drop_after_accept(self) -> bool:
+        with self.lock:
+            if self._drop_next_after_accept <= 0:
+                return False
+            self._drop_next_after_accept -= 1
+            self.dropped_after_accept += 1
+            return True
 
     def record(
         self,
@@ -193,7 +237,17 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                         }
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     pass
+                fail_status = state.pop_failure_status()
+                if fail_status is not None:
+                    self._send_json(fail_status, {"error": "simulated provider outage"})
+                    return
+                gate = state.pop_hold_gate()
+                if gate is not None:
+                    gate.wait(timeout=30.0)
                 code, payload = state.record("email", idem_key, body, meta=meta)
+                if state.consume_drop_after_accept():
+                    self.close_connection = True
+                    return
                 self._send_json(code, payload)
                 return
 
@@ -225,7 +279,17 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                             }
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         pass
+                fail_status = state.pop_failure_status()
+                if fail_status is not None:
+                    self._send_json(fail_status, {"error": "simulated provider outage"})
+                    return
+                gate = state.pop_hold_gate()
+                if gate is not None:
+                    gate.wait(timeout=30.0)
                 code, payload = state.record("sms", idem_key, body, meta=meta)
+                if state.consume_drop_after_accept():
+                    self.close_connection = True
+                    return
                 self._send_json(code, payload)
                 return
 
@@ -279,6 +343,22 @@ class LoopbackProviderServer:
 
     def deliveries(self) -> list[dict[str, Any]]:
         return self._state.deliveries_snapshot()
+
+    def hold_next_delivery(self, gate: threading.Event) -> None:
+        self._state.hold_next_delivery(gate)
+
+    def delivery_held_seen(self) -> bool:
+        return self._state.delivery_held_seen()
+
+    def fail_next_deliveries(self, count: int, status: int = 500) -> None:
+        self._state.fail_next_deliveries(count, status=status)
+
+    def drop_next_after_accept(self, count: int = 1) -> None:
+        self._state.drop_next_after_accept(count)
+
+    def fault_counts(self) -> tuple[int, int]:
+        with self._state.lock:
+            return (self._state.failed_attempts, self._state.dropped_after_accept)
 
     def start(self) -> None:
         if not self._started:

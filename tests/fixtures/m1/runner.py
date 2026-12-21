@@ -41,7 +41,7 @@ def current_supported_dir() -> pathlib.Path | None:
     val = getattr(_PATH_LOCAL, "supported_dir", None)
     return val if isinstance(val, pathlib.Path) else None
 
-from isolated import IsolatedContext, resolve_tool_on_path
+from isolated import IsolatedContext, build_child_path, resolve_tool_on_path
 from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import (
@@ -685,7 +685,7 @@ def run_positive_public_brain_row(
                         "XDG_CACHE_HOME": str(home / ".cache"),
                         "XDG_DATA_HOME": str(home / ".local" / "share"),
                         "XDG_STATE_HOME": str(home / ".local" / "state"),
-                        "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                        "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                     }
                 )
                 _configure_isolated_frontend_home(
@@ -906,7 +906,7 @@ def run_a04_private_integration_isolation(
                         "XDG_CACHE_HOME": str(home / ".cache"),
                         "XDG_DATA_HOME": str(home / ".local" / "share"),
                         "XDG_STATE_HOME": str(home / ".local" / "state"),
-                        "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                        "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                     }
                 )
                 _configure_isolated_frontend_home(
@@ -969,7 +969,7 @@ def run_a04_private_integration_isolation(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                 }
             )
             _configure_isolated_frontend_home(
@@ -1070,7 +1070,7 @@ def run_negative_control(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                 }
             )
             _configure_isolated_frontend_home(
@@ -1196,7 +1196,7 @@ def run_a09_claude_profile_isolation(brain_bin: pathlib.Path) -> dict[str, Any]:
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                 }
             )
 
@@ -1337,7 +1337,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "XDG_CACHE_HOME": str(hang_home / ".cache"),
                 "XDG_DATA_HOME": str(hang_home / ".local" / "share"),
                 "XDG_STATE_HOME": str(hang_home / ".local" / "state"),
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PATH": build_child_path(),
             }
         )
         t_hang = time.monotonic()
@@ -1387,7 +1387,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "XDG_CACHE_HOME": str(cancel_home / ".cache"),
                 "XDG_DATA_HOME": str(cancel_home / ".local" / "share"),
                 "XDG_STATE_HOME": str(cancel_home / ".local" / "state"),
-                "PATH": f"{resolve_opencode_binary().parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PATH": build_child_path(prepend_dirs=[resolve_opencode_binary().parent]),
             }
         )
         t_cancel = time.monotonic()
@@ -1471,7 +1471,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                     "XDG_CACHE_HOME": str(cw_home / ".cache"),
                     "XDG_DATA_HOME": str(cw_home / ".local" / "share"),
                     "XDG_STATE_HOME": str(cw_home / ".local" / "state"),
-                    "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
                     "NPM_CONFIG_REGISTRY": oc_reg.base_url,
                     "npm_config_registry": oc_reg.base_url,
                 }
@@ -1568,7 +1568,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "XDG_CACHE_HOME": str(flood_home / ".cache"),
                 "XDG_DATA_HOME": str(flood_home / ".local" / "share"),
                 "XDG_STATE_HOME": str(flood_home / ".local" / "state"),
-                "PATH": f"{oc_bin.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
             }
         )
         t_flood = time.monotonic()

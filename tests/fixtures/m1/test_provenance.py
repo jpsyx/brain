@@ -1,4 +1,4 @@
-"""Offline unit tests for per-case executable provenance validation."""
+"""Offline unit tests for per-case executable provenance, child PID sampling, and PATH isolation."""
 from __future__ import annotations
 
 import os
@@ -13,10 +13,14 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from exec_observer import (
+    canonical_tool_name,
+    match_frontend_descendants,
     observe_session_exec,
     probe_case_executable,
     validate_exec_provenance,
 )
+from isolated import build_child_path
+from runner import ScopedSupportedDir
 
 
 class TestProvenance(unittest.TestCase):
@@ -42,19 +46,23 @@ class TestProvenance(unittest.TestCase):
                 validate_exec_provenance([post_hoc.to_dict()], expected_session_execs=1)
             )
 
+            probe_a = probe_case_executable(
+                "fake-agent", role="probe", env={"PATH": str(dir_a)}
+            )
+            # Live descendant PID/PPID under brain (neither pid nor ppid equals runner probe pid).
             ev_a = observe_session_exec(
                 "fake-agent",
                 role="session",
                 env={"PATH": str(dir_a)},
-                pid=os.getpid(),
-                ppid=os.getppid(),
+                pid=91002,
+                ppid=91001,
             )
             ev_b = observe_session_exec(
                 "fake-agent",
                 role="session",
                 env={"PATH": str(dir_b)},
-                pid=os.getpid(),
-                ppid=os.getppid(),
+                pid=92002,
+                ppid=92001,
             )
 
             self.assertEqual(ev_a.version, "fake-agent 0.178.0")
@@ -62,9 +70,144 @@ class TestProvenance(unittest.TestCase):
             self.assertNotEqual(ev_a.realpath, ev_b.realpath)
             self.assertNotEqual(ev_a.identity, ev_b.identity)
             self.assertEqual(
-                validate_exec_provenance([ev_a.to_dict()], expected_session_execs=1),
+                validate_exec_provenance(
+                    [probe_a.to_dict(), ev_a.to_dict()],
+                    expected_session_execs=1,
+                ),
                 [],
             )
+
+    def test_validator_rejects_runner_pid_wrapper_ppid_null_exit_and_unsupported_builds(
+        self,
+    ) -> None:
+        probe = {
+            "role": "probe",
+            "tool": "claude",
+            "executable": "/opt/supported/claude",
+            "realpath": "/opt/supported/claude",
+            "native_realpath": "/opt/supported/claude",
+            "version": "2.1.345 (Claude Code)",
+            "identity": {"dev": 1, "ino": 2, "size": 3, "mtime_ns": 4},
+            "pid": 5000,
+            "ppid": 1000,
+            "exit_code": 0,
+            "error": None,
+        }
+        base_session = {
+            **probe,
+            "role": "session",
+            "pid": 5202,
+            "ppid": 5201,
+        }
+        self.assertEqual(
+            validate_exec_provenance(
+                [probe, base_session],
+                expected_session_execs=1,
+                expected_frontend="claude",
+            ),
+            [],
+        )
+
+        # Reject session.pid == probe.pid.
+        spoof_pid = {**base_session, "pid": 5000, "ppid": 5201}
+        errs = validate_exec_provenance([probe, spoof_pid], expected_session_execs=1)
+        self.assertTrue(any("matches probe pid" in e for e in errs), errs)
+
+        # Reject session.ppid == probe.pid (sandbox-exec wrapper directly parented by runner).
+        wrapper_ppid = {**base_session, "pid": 5100, "ppid": 5000}
+        errs = validate_exec_provenance([probe, wrapper_ppid], expected_session_execs=1)
+        self.assertTrue(any("wrapper" in e or "probe pid" in e for e in errs), errs)
+
+        # Reject exit_code=None or bool on positive session.
+        for bad_exit in (None, True, False, 1):
+            bad_ev = {**base_session, "exit_code": bad_exit}
+            errs = validate_exec_provenance([probe, bad_ev], expected_session_execs=1)
+            self.assertTrue(any("exit_code" in e for e in errs), (bad_exit, errs))
+
+        # Reject ambient unsupported Claude 2.1.352 and floor-only 2.1.196 on positive session.
+        for bad_ver in ("2.1.352 (Claude Code)", "2.1.196 (Claude Code)"):
+            bad_claude = {**base_session, "version": bad_ver}
+            errs = validate_exec_provenance(
+                [probe, bad_claude],
+                expected_session_execs=1,
+                expected_frontend="claude",
+            )
+            self.assertTrue(any("unsupported" in e or "2.1.345" in e for e in errs), (bad_ver, errs))
+
+    def test_match_frontend_descendants_selects_real_frontend_child_never_wrapper_or_brain(
+        self,
+    ) -> None:
+        tree_claude = [
+            (200, 100, "/usr/bin/sandbox-exec"),
+            (201, 200, "/repo/target/release/brain"),
+            (202, 201, "/bin/sh"),
+            (203, 202, "/opt/tools/claude"),
+            (204, 201, "/usr/bin/python3"),
+        ]
+        self.assertEqual(
+            match_frontend_descendants(200, tree_claude, "claude"),
+            [(203, 202, "claude")],
+        )
+
+        tree_codex = [
+            (300, 100, "/usr/bin/sandbox-exec"),
+            (301, 300, "/repo/target/release/brain"),
+            (302, 301, "/opt/node/bin/node"),
+            (303, 302, "/opt/codex/vendor/aarch64-apple-darwin/codex/codex"),
+        ]
+        self.assertEqual(
+            match_frontend_descendants(300, tree_codex, "codex"),
+            [(303, 302, "codex")],
+        )
+
+        # When sandbox-exec execs brain in place (root_pid == TUI brain) and `brain server run`
+        # is also a child of root_pid, children of root_pid must STILL be matched!
+        tree_with_shared_server = [
+            (401, 400, "/repo/target/release/brain"),  # brain server run
+            (402, 400, "/bin/sh"),
+            (403, 402, "/opt/tools/claude"),
+        ]
+        self.assertEqual(
+            match_frontend_descendants(400, tree_with_shared_server, "claude"),
+            [(403, 402, "claude")],
+        )
+        # Non-PTY (`??`) and same-TTY (`ttys005`) availability probes must NEVER
+        # be classified as live PTY session children; distinct slave-PTY children MUST match.
+        tree_with_tty = [
+            (501, 500, "/opt/homebrew/bin/claude", "ttys005"),  # --version probe on Brain's TTY
+            (502, 500, "/opt/homebrew/bin/claude", "??"),       # detached probe
+            (503, 500, "/opt/tools/claude", "ttys006"),         # real PtyPane session child
+        ]
+        self.assertEqual(
+            match_frontend_descendants(500, tree_with_tty, "claude", root_tty="ttys005"),
+            [(503, 500, "claude")],
+        )
+        self.assertEqual(
+            canonical_tool_name(
+                "/opt/node/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+            ),
+            "pi",
+        )
+
+    def test_build_child_path_propagates_supported_dir_without_global_mutation(self) -> None:
+        before_global = os.environ.get("PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sup = root / "sup"
+            oc = root / "oc"
+            sup.mkdir()
+            oc.mkdir()
+            with ScopedSupportedDir(sup):
+                pos = build_child_path(prepend_dirs=[oc], include_supported=True)
+                self.assertEqual(pos.split(os.pathsep)[0], str(sup.resolve()))
+                self.assertIn(str(oc.resolve()), pos.split(os.pathsep))
+                neg = build_child_path(
+                    prepend_dirs=[oc],
+                    include_supported=False,
+                    exclude_dirs=[sup],
+                )
+                self.assertNotIn(str(sup.resolve()), neg.split(os.pathsep))
+        self.assertEqual(os.environ.get("PATH"), before_global)
 
     def test_validator_rejects_zero_exec_and_leaked_sentinel(self) -> None:
         errs = validate_exec_provenance([], expected_session_execs=1)
@@ -77,6 +220,10 @@ class TestProvenance(unittest.TestCase):
             "realpath": "/tmp/codex",
             "version": "codex-cli 0.178.0",
             "identity": {"dev": 1, "ino": 2, "size": 3, "mtime_ns": 4},
+            "pid": 6002,
+            "ppid": 6001,
+            "exit_code": 0,
+            "error": None,
         }
         errs = validate_exec_provenance(
             [leaked],

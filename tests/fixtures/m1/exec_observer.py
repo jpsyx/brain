@@ -3,14 +3,41 @@ from __future__ import annotations
 
 import os
 import pathlib
-import shutil
-import subprocess
+import platform
+import sys
 from dataclasses import dataclass
 
 if __package__:
+    from .proc_observer import (
+        match_frontend_descendants,
+        observe_process_image,
+        sample_descendant_processes,
+        sample_frontend_children,
+    )
     from .provenance import ExecutableProvenance, probe_executable
 else:
+    from proc_observer import (
+        match_frontend_descendants,
+        observe_process_image,
+        sample_descendant_processes,
+        sample_frontend_children,
+    )
     from provenance import ExecutableProvenance, probe_executable
+
+__all__ = [
+    "FORBIDDEN_EXEC_KEYS",
+    "FileIdentity",
+    "ObservedExecEvent",
+    "canonical_tool_name",
+    "match_frontend_descendants",
+    "observe_process_image",
+    "observe_session_exec",
+    "probe_case_executable",
+    "sample_descendant_processes",
+    "sample_frontend_children",
+    "stat_file_identity",
+    "validate_exec_provenance",
+]
 
 FORBIDDEN_EXEC_KEYS: tuple[str, ...] = (
     "raw_argv",
@@ -83,23 +110,26 @@ def stat_file_identity(path: str) -> FileIdentity | None:
         st = os.stat(path)
     except OSError:
         return None
-    return FileIdentity(
-        dev=st.st_dev,
-        ino=st.st_ino,
-        size=st.st_size,
-        mtime_ns=st.st_mtime_ns,
-    )
+    return FileIdentity(dev=st.st_dev, ino=st.st_ino, size=st.st_size, mtime_ns=st.st_mtime_ns)
 
 
 def _resolve_native_realpath(tool: str, realpath: str) -> str:
-    """Resolve unwrapped native binary path (e.g. Codex vendor binary if JS wrapper)."""
+    """Resolve unwrapped native binary path matching host OS/arch."""
     if not realpath:
         return realpath
     p = pathlib.Path(realpath)
     if tool == "codex" and p.suffix == ".js":
         vendor_root = p.parent.parent / "node_modules"
         if vendor_root.is_dir():
-            for candidate in vendor_root.glob("@openai/codex-*/vendor/*/codex/codex"):
+            machine = platform.machine().lower()
+            arch_tokens = ("arm64", "aarch64") if machine in ("arm64", "aarch64") else ("x64", "x86_64")
+            os_token = "darwin" if sys.platform == "darwin" else sys.platform
+            candidates = sorted(vendor_root.glob("@openai/codex-*/vendor/*/codex/codex"))
+            for candidate in candidates:
+                lower = str(candidate).lower()
+                if candidate.is_file() and os_token in lower and any(a in lower for a in arch_tokens):
+                    return str(candidate.resolve())
+            for candidate in candidates:
                 if candidate.is_file():
                     return str(candidate.resolve())
     return realpath
@@ -116,9 +146,7 @@ def probe_case_executable(
 ) -> ObservedExecEvent:
     """Probe the exact executable resolved by `env['PATH']` with file identity."""
     path_env = env.get("PATH")
-    prov: ExecutableProvenance = probe_executable(
-        tool_or_path, path_env=path_env, timeout=timeout
-    )
+    prov: ExecutableProvenance = probe_executable(tool_or_path, path_env=path_env, timeout=timeout)
     identity = stat_file_identity(prov.realpath)
     native_real = _resolve_native_realpath(prov.tool, prov.realpath)
     eff_pid = pid if pid is not None else (os.getpid() if role == "probe" else None)
@@ -149,9 +177,9 @@ def observe_session_exec(
     timeout: float = 2.0,
 ) -> ObservedExecEvent:
     """Bind an actually executed session/retry/recovery child process to its binary identity."""
-    if not isinstance(pid, int) or pid <= 0:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         raise ValueError(f"session exec requires positive observed pid, got {pid!r}")
-    if not isinstance(ppid, int) or ppid <= 0:
+    if not isinstance(ppid, int) or isinstance(ppid, bool) or ppid <= 0:
         raise ValueError(f"session exec requires positive observed ppid, got {ppid!r}")
     ev = probe_case_executable(
         tool_or_path,
@@ -176,69 +204,6 @@ def observe_session_exec(
     )
 
 
-def observe_process_image(pid: int) -> tuple[int | None, str | None]:
-    """Return `(ppid, comm)` for a live PID without sampling raw argv."""
-    ps_bin = shutil.which("ps") or "/bin/ps"
-    try:
-        proc = subprocess.run(
-            [ps_bin, "-o", "ppid=,comm=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return (None, None)
-    line = proc.stdout.strip()
-    if not line:
-        return (None, None)
-    parts = line.split(None, 1)
-    if len(parts) != 2:
-        return (None, None)
-    try:
-        return (int(parts[0]), parts[1].strip())
-    except ValueError:
-        return (None, None)
-
-
-def sample_descendant_processes(root_pid: int) -> list[tuple[int, int, str]]:
-    """Return `(pid, ppid, comm)` for all live descendants of `root_pid` (no argv)."""
-    ps_bin = shutil.which("ps") or "/bin/ps"
-    try:
-        proc = subprocess.run(
-            [ps_bin, "-eo", "pid=,ppid=,comm="],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    by_ppid: dict[int, list[tuple[int, str]]] = {}
-    for raw in proc.stdout.splitlines():
-        parts = raw.strip().split(None, 2)
-        if len(parts) != 3:
-            continue
-        try:
-            pid = int(parts[0])
-            ppid = int(parts[1])
-        except ValueError:
-            continue
-        by_ppid.setdefault(ppid, []).append((pid, parts[2].strip()))
-    found: list[tuple[int, int, str]] = []
-    queue = [root_pid]
-    seen = {root_pid}
-    while queue:
-        cur = queue.pop(0)
-        for child_pid, comm in by_ppid.get(cur, ()):
-            if child_pid in seen:
-                continue
-            seen.add(child_pid)
-            found.append((child_pid, cur, comm))
-            queue.append(child_pid)
-    return found
-
-
 def _valid_identity_dict(identity: object) -> bool:
     if not isinstance(identity, dict):
         return False
@@ -254,10 +219,15 @@ def canonical_tool_name(tool: object, executable: object = None, realpath: objec
     for raw in (tool, executable, realpath):
         if not isinstance(raw, str) or not raw.strip():
             continue
-        base = os.path.basename(raw.strip()).lower()
+        cleaned = raw.strip().lower()
+        base = os.path.basename(cleaned)
         for stem in ("claude", "codex", "opencode", "pi"):
             if base == stem or base.startswith(f"{stem}.") or base.startswith(f"{stem}-"):
                 return stem
+        if "pi-coding-agent" in cleaned:
+            return "pi"
+        if "@openai/codex" in cleaned:
+            return "codex"
     return str(tool or "").strip().lower()
 
 
@@ -276,11 +246,12 @@ def validate_exec_provenance(
     probe_pids = {
         e.get("pid")
         for e in events
-        if isinstance(e, dict) and e.get("role") == "probe" and isinstance(e.get("pid"), int)
+        if isinstance(e, dict)
+        and e.get("role") == "probe"
+        and isinstance(e.get("pid"), int)
+        and not isinstance(e.get("pid"), bool)
     }
-    session_events = [
-        e for e in events if e.get("role") in ("session", "retry", "recovery")
-    ]
+    session_events = [e for e in events if e.get("role") in ("session", "retry", "recovery")]
     if len(session_events) != expected_session_execs:
         errors.append(
             f"session exec count mismatch: observed {len(session_events)}, expected {expected_session_execs}"
@@ -309,28 +280,33 @@ def validate_exec_provenance(
                 errors.append(
                     f"event[{idx}] {role} exec pid ({pid}) matches probe pid (runner PID spoofing)"
                 )
+            if isinstance(ppid, int) and ppid in probe_pids:
+                errors.append(
+                    f"event[{idx}] {role} exec ppid ({ppid}) matches probe pid (wrapper PID spoofing)"
+                )
             if event.get("error") is not None:
                 errors.append(
                     f"event[{idx}] positive {role} exec reported error={event.get('error')!r}"
                 )
             exit_code = event.get("exit_code")
-            if exit_code not in (None, 0):
+            if not isinstance(exit_code, int) or isinstance(exit_code, bool) or exit_code != 0:
                 errors.append(
-                    f"event[{idx}] positive {role} exec reported non-zero exit_code={exit_code!r}"
+                    f"event[{idx}] positive {role} exec requires integer exit_code=0 (got {exit_code!r})"
                 )
             if expected_frontend and canon_tool != expected_frontend:
                 errors.append(
                     f"event[{idx}] canonical tool {canon_tool!r} does not match case frontend {expected_frontend!r}"
                 )
-            if (
-                disallow_unsupported_positive
-                and canon_tool == "codex"
-                and isinstance(event.get("version"), str)
-                and ("0.178.0" not in str(event.get("version")) or "0.179.0" in str(event.get("version")))
-            ):
-                errors.append(
-                    f"event[{idx}] positive codex {role} exec has unsupported version ({event.get('version')!r})"
-                )
+            if disallow_unsupported_positive and isinstance(event.get("version"), str):
+                ver_str = str(event.get("version"))
+                if canon_tool == "codex" and ("0.178.0" not in ver_str or "0.179.0" in ver_str):
+                    errors.append(
+                        f"event[{idx}] positive codex {role} exec has unsupported version ({ver_str!r})"
+                    )
+                if canon_tool == "claude" and "2.1.345" not in ver_str:
+                    errors.append(
+                        f"event[{idx}] positive claude {role} exec has unsupported version ({ver_str!r}; requires 2.1.345)"
+                    )
         if event.get("error") == "not_found":
             if role in ("session", "retry", "recovery"):
                 errors.append(f"event[{idx}] {role} exec missing executable")
