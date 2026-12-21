@@ -5,9 +5,11 @@ search, and logs) and one app-level **brain panel** (the selected
 agent PTY: Claude by default, Codex with `--codex` / `-cx`, OpenCode with
 `--open-code` / `-oc`, or pi with `--pi` / `-pi`). The selected frontend owns
 its PTY input translation.
-See [glossary.md](glossary.md) for the vocabulary. Startup: the **tasks
-view** is showing, the **brain panel is open** (on the right) but unfocused, so
-`j`/`k` work immediately.
+See [glossary.md](glossary.md) for the vocabulary. Startup follows
+`default_tui_view` (the **tasks view** by default, or **brain directory** when
+the task store is empty); the optional **brain panel** opens when startup
+restores saved manual sessions (unfocused under `tasks`/`brain_dir` so `j`/`k`
+work immediately) and stays hidden at full width under `--no-manual-sessions`.
 
 ## The shortcut-parity invariant
 
@@ -38,7 +40,8 @@ Keys are resolved in this precedence (see `tui/event_loop/run.rs`):
    picker or input, link picker, or assignee filter) consumes the key before any
    panel accelerator.
 3. **App-level accelerators:** Esc dismisses a pending error banner before
-   reaching a panel. `Ctrl+X` closes the selected user session,
+   reaching a panel. `Ctrl+X` closes the selected admitted session (Main,
+   Additional, Skill, or Receiver),
    `Ctrl+N` starts a new conversation, `Alt+S` opens help, `Alt+H/L` moves focus,
    `Alt+[/]` and occupied `Alt+digit` slots switch tabs, and `Alt+U/D` scrolls.
    Main-view focus enables `Ctrl+H/L`, `Ctrl+T/B`, and contextual palette,
@@ -55,7 +58,7 @@ Keys are resolved in this precedence (see `tui/event_loop/run.rs`):
 | `Ctrl+T` | Jump to the **tasks** view | Main-panel focus only |
 | `Ctrl+B` | Jump to the **brain-directory** view, on its **search** sub-view | Main-panel focus only. Lands on search even from the tree, so it is the way back out; `Ctrl+E` is the jump that names the tree |
 | `Ctrl+E` | Jump to the **file explorer**: the brain-directory tree rooted at the brain root, everything collapsed | Main-panel focus only. Depends on no cursor and no scope, so it works from the tasks view as directly as from brain search |
-| `Alt+H` / `Alt+L` | Focus the **left** / **right** panel | Spatial: follows the layout when the brain panel is swapped sides. `Alt+H` from the brain panel is the reliable way back to the main view |
+| `Alt+H` / `Alt+L` | Focus the **main view** / **brain panel** | Logical on either saved panel side: `Alt+H` always focuses the active main view and `Alt+L` always focuses the brain panel when visible |
 | `Alt+U` / `Alt+D` | Scroll the focused panel a half-page up / down | Brain panel scrolls its scrollback; the main view pages. Fires while the selected agent has focus or a filter is active. Also accepts macOS Option-produced equivalents when richer keyboard reporting surfaces those instead of Alt-modified ASCII |
 | `Ctrl+M` | Open or focus Main from either pane (with no text) | Launches or reopens Main if closed, using its saved/reserved conversation when the frontend can reopen it. Needs the kitty protocol to stay distinct from Enter; on legacy terminals without Ctrl+M disambiguation, use `Alt+H`, `Ctrl+P`, and **Message brain** or **Reopen Main** |
 | `Ctrl+N` | Start a new conversation in the selected live user session | Runs the selected adapter's semantic new-session action (`/new` plus its native submit) in a live Manual or Skill tab, preserving its handle and title. Refuses Receiver, `Starting`, `Closing`, and empty states without opening Main |
@@ -66,8 +69,9 @@ Keys are resolved in this precedence (see `tui/event_loop/run.rs`):
 | `Ctrl+Q` | Quit brain | Intercepted before modals/panels; works from the brain panel or a modal, but waits while accepted task changes are saving. `0x11`, no kitty protocol needed. The palette's **Quit brain** row leaves through the same door |
 
 **Panel focus vs. view switching** are two different axes: `Alt+H/L` move
-*focus* between the main view and the brain panel; `Ctrl+H/L` change *which
-main view* is shown. Both read as "left/right" but mean different things.
+*focus* logically between the main view (`Alt+H`) and the brain panel (`Alt+L`)
+regardless of saved panel side; `Ctrl+H/L` step left/right to change *which
+main view* is shown.
 
 Main's saved resume candidate must retain its frontend evidence: Claude checks
 its transcript and live claims, Codex checks its exact on-disk rollout, and

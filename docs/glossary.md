@@ -51,7 +51,10 @@ sessions are open.
 | **sub-view** | A mode *inside* one main view, never a fourth entry in `MainView::CYCLE`. Two main views have them. The **tasks view**'s sub-views are its tabbed modes (`today`, `mit`, `past_due`, `week`, `habits`, `backlog`, `all`); these were called "views" in the old `tasks` project, and `Tab` / `Shift+Tab` cycle them. The **brain-directory view**'s sub-views are the fuzzy **search** picker and the directory **tree**; `Alt+Enter` switches to the tree on the highlighted entry, `Ctrl+E` switches to it at the brain root, and `Alt+Enter` or `Esc` returns. | tasks: `view::View` + `View::CYCLE` (`src/tasks/view/`); brain directory: `tui::state::BrainDirView` (`src/tui/state/shell.rs`) + `src/tree/` |
 | **tree sub-view** / **the tree** / **the file explorer** | The brain-directory view's directory tree: the entries the search picker already collected, nested under the current search scope, with a synthetic `../` row that re-roots one level up and never climbs above the brain root. "File explorer" is the same thing under the name its palette rows use — `Alt+Enter` opens it on the highlighted entry, `Ctrl+E` at the brain root with nothing expanded. | `tree::TreeView` (`src/tree/`); glue in `src/tui/tree_view.rs`; `EntryCommand::Explore`, `GlobalAction::OpenFileExplorer` |
 | **hidden row** | A tree row whose path has a dotted component below the walk root — the dotted name itself *and* anything inside it. Out of sight by default; `.` (or the palette's Show / Hide hidden files row) brings them in, dimmed, and writes the choice to the portable `show_hidden_files` config. The search picker never lists them. | `entry::hidden_below`, `entry::Hidden` (`src/entry.rs`); `TreeView::show_hidden`; `GlobalAction::ToggleHiddenFiles` |
-| **focus** | Which surface receives keystrokes: the active main view, or the brain panel. `Alt+H`/`Alt+L` move focus between the spatial left/right halves. | `tui::state::ShellState` |
+| **focus** | Which surface receives keystrokes: the active main view, or the brain panel. `Alt+H` focuses the active main view and `Alt+L` focuses the brain panel (logical routing on either saved side). | `tui::state::ShellState` |
+| **session handle / admission registry** | The authoritative runtime identity and lifecycle phase (`Starting`, `Live`, `Closing`) for every admitted tab. Visibility, projected tab order, and checked close revalidation derive strictly from admitted handles, distinct from a pending skill start waiting with no tab slot. | `tui::model::SessionHandle`; `tui::state::brain::admission::{AdmissionRegistry, AdmissionPhase}` |
+| **Main reservation** | Closed Main retaining its durable mapping and native `locked_pid` until TUI quit so `Ctrl+M` / **Reopen Main** resumes the exact conversation without auto-relaunching or adopting unrelated recency. | `tui::app_manual_session::history::MainHistoryState::Reserved` |
+| **detached cleanup** | Retained cleanup ownership for an unconfirmed controller shutdown, uncommitted manual store release, or fenced receiver launch/answer cleanup that occupies no tab slot once detached and retries until confirmed. | `RetainedFailedController`; `DeferredAdditionalRetire`; `LaunchCleanupPendingReceiverRun`; `ReceiverAnswerControllerCleanup` |
 
 ## Session taxonomy
 
@@ -72,7 +75,7 @@ These are deliberately distinct and use different modifiers:
 | --- | --- | --- | --- |
 | **cycle main views** | Change *which main view* is shown (tasks ↔ brain directory ↔ logs). | `Ctrl+H` (left) / `Ctrl+L` (right) | `main_view::ctrl_cycles_view` → `MainView::step` |
 | **jump to a main view** | Go straight to one named main view. | `Ctrl+T` (tasks) / `Ctrl+B` (brain directory) | `main_view::ctrl_jumps_view` |
-| **focus a panel** | Move keyboard focus between the main view and the brain panel (spatial left/right). | `Alt+H` / `Alt+L` | `ShellState::{focus_tasks,focus_brain}` with `App` coordination when task reload is required |
+| **focus a panel** | Move keyboard focus between the main view and the brain panel (logical: `Alt+H` always focuses the main view and `Alt+L` focuses the brain panel on either saved side). | `Alt+H` / `Alt+L` | `ShellState::{focus_tasks,focus_brain}` with `App` coordination when task reload is required |
 
 ## Modals and overlays
 
@@ -89,7 +92,7 @@ These are deliberately distinct and use different modifiers:
 | **session rename picker** | The captive all-session list opened by Rename session. Only Additional manual rows advance; Main, Skill, and Receiver rows are marked not renameable. | `SessionRenamePickerState`; `Overlay::SessionRenamePicker` |
 | **session rename modal** | The captive single-line title input opened from a renameable picker row. It starts prefilled and keeps validation errors inline until Enter succeeds or Esc/Ctrl+C cancels. | `ManualSessionRenameState`; `Overlay::ManualSessionRename` |
 | **error banner** | Persistent failure feedback below both panels in every main view. Typing and navigation preserve it; Esc dismisses it after any active modal has closed. | `StatusState::error`; `tui::draw::error` |
-| **session palette entry** | A snapshot of an open manual or skill tab's stable ID and title, spliced into the palette after the session block. Receiver tabs are excluded. | `SessionPaletteEntry`; `BrainPanelState::user_session_rows` |
+| **session palette entry** | A snapshot of any open admitted tab (Manual, Skill, or Receiver) carrying its stable handle/tab identity, title, and occupied slot hint, spliced into the palette after the session block. | `SessionPaletteEntry`; `BrainPanelState::all_open_session_rows` |
 | **link picker** | The numbered list of a task's openable links (`Ctrl+O`). | `LinkPickerState` |
 
 ## Infrastructure shared by both views

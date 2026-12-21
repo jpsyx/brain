@@ -139,12 +139,14 @@ highlighted task (only while the tasks view is showing), the highlighted entry
 (only while the brain-directory view is showing), the workspace's assignment
 capabilities, the receiver and daily-triage toggles, the panel side, the
 runnable skill sessions, and the `Vec<SessionPaletteEntry>` projection from
-`BrainPanelState::user_session_rows()`. Each session entry holds a
-`SessionTabId` and title for an open Manual or Skill tab, and the catalog maps
-them to `GlobalAction::ShowSessionTab(id)`; display order and skill
-configuration indices never serve as action identities. Receiver contributes no
-Show entry. `GlobalAction::CloseSession` and `ShowMainBrainSession` are declared
-commands, always listed, whose pickers handle the no-other-tab case.
+`BrainPanelState::all_open_session_rows()`. Each session entry holds a
+`BrainTab` / handle identity, title, and occupied 1-based slot hint for every
+open Manual, Skill, or Receiver tab in projected admission order (`Brain` first
+when admitted, then additional tabs), and the catalog maps them to
+`GlobalAction::ShowMainBrainSession` / `GlobalAction::ShowSessionTab(id)`;
+display order and skill configuration indices never serve as action identities.
+`GlobalAction::CloseSession` and `ShowMainBrainSession` are declared
+commands, always listed, whose pickers handle the empty-panel case.
 
 `PaletteContext::task_target(command)` and `entry_target(command)` are the
 prerequisite check: they return the in-context target only when the view that
@@ -154,12 +156,16 @@ answer is what turns a row generic and routes it through a target picker.
 
 `SessionRenameEntry` projects every rendered brain-panel tab into the rename
 picker as an optional stable `SessionTabId`, title, and renameable flag. Main
-has no runtime tab ID. Only Additional Manual metadata is renameable; Skill and
-Receiver entries remain visible but disabled. A stable enabled-first sort puts
-Additional Manual rows before those disabled entries. `SessionCloseEntry`
-similarly projects every tab into the close picker, marks Additional Manual and
-Skill metadata closeable, leaves Main and Receiver disabled, and stably places
-all closeable rows first. `ManualSessionRenameState` holds
+has no runtime tab ID. Only Additional Manual metadata is renameable; Main,
+Skill, and Receiver entries remain visible but disabled. A stable enabled-first
+sort puts Additional Manual rows before those disabled entries.
+`SessionCloseEntry` (produced by `BrainPanelState::close_session_rows()`)
+projects every admitted tab (Main, Additional Manual, Skill, and Receiver) in
+projected order, followed by any waiting skill requests without slot numbers;
+each entry carries a typed `CloseTarget` (`CloseTarget::Tab(SessionHandle)` or
+`CloseTarget::Waiting(u64)`), marks every row closeable, and attaches
+`RECEIVER_CLOSE_WARNING` (`"Cancel this request and notify the sender if
+unanswered"`) to Receiver rows. `ManualSessionRenameState` holds
 the selected stable ID, original title, prefilled single-line `buffer`, and
 optional inline `error` in `Overlay::ManualSessionRename`. Enter parses against
 `Brain` plus the other open manual titles, preserves invalid input, and updates
@@ -2206,15 +2212,27 @@ journal for recovery. There is no second success-stamp file or global done marke
   for the selected workspace and its machine-local user; existing locks,
   source, and timestamps are preserved. Schema v5 adds
   `completion_status`, defaulting every existing row to `active`.
-- Receiver runtime state holds one `DurableReceiverRun`: idle, ordinary
-  claimed while freshness completes, recovery claimed for exact native resume,
-  active with the exact claim and tab attribution, or cleanup pending with
-  successful-step proof. It never aliases the interactive main-panel session.
+- Receiver runtime state holds one `DurableReceiverRun`: `Idle`, ordinary
+  `Claimed` / `Probing` / `Preparing`, recovery `RecoveryClaimed` /
+  `RecoveryProbing` / `RecoveryPreparing` / `RecoveryPreSpawnCleanup` /
+  `RecoverySpawned`, `Active`, `Exited`, `AnswerCleanupPending`,
+  `CleanupPending`, or `LaunchCleanupPending` (D64/D66 uncertain ordinary launch
+  retention & fencing, storing the controller, attribution, optional
+  `fenced_session_id` written by `Db::fence_uncertain_ordinary_launch`, and
+  independent `shutdown_complete` / `artifacts_removed` flags until exact
+  cleanup acknowledgement or `Db::terminalize_uncertain_receiver_launch`
+  completes). It never aliases the interactive main-panel session. Post-fence
+  `P -> N` rotations with `P.locked_pid IS NULL` are proven dead on restart via
+  `cleanup/rotated_stale.rs` (excluding `'fork'` and
+  `recovery-native-session-unavailable` rows so `fresh_conflict` stays
+  isolated).
 - Manual teardown uses `Db::release_manual_session` with the immutable scope
   and manual ID to release only its mapped native session. Shell shutdown
-  shuts down all controllers first, then releases every manual mapping's lock
-  without deleting the mappings. Explicit Additional close removes only that
-  mapping and releases its native row; Main cannot be closed.
+  shuts down all controllers first, then releases every confirmed stopped manual
+  mapping's lock without deleting the mappings. Explicit Additional close
+  removes only that mapping and releases its native row; explicit Main close or
+  established Main exit transitions Main into `MainHistoryState::Reserved`,
+  retaining its mapping and exact `locked_pid` until TUI quit.
 - `SessionStore::reap_dead_locks` → on startup, free exact scoped rows whose PID is no
   longer alive (`kill -0`), so a crashed shell doesn't strand its session.
   Equal opaque IDs in other frontend/workspace/actor/channel scopes remain
@@ -2245,10 +2263,12 @@ The composite primary key is scope plus manual ID. Registration inserts the
 fresh native row and mapping in one immediate transaction; attaching an
 existing native row first proves its exact claimed manual owner. Replacement
 keeps identity, title, role, and position while atomically registering the new
-native row, repointing the mapping, and releasing the old row. Close refuses
-Main; for Additional it deletes one mapping, releases its exact native lock,
+native row, repointing the mapping, and releasing the old row. Closing Main
+retains its mapping and native lock in `MainHistoryState::Reserved` until TUI
+quit; for Additional, close deletes one mapping, releases its exact native lock,
 and compacts later positions without changing their IDs. Release alone keeps
-the mapping, making shell shutdown different from an explicit user Close.
+the mapping, making shell shutdown and bulk preserve different from an explicit
+individual Additional Close.
 Rename refuses Main and updates only an Additional mapping's `title`; its
 manual ID, native `agent_session_id`, role, position, and lock are unchanged.
 
@@ -2280,10 +2300,23 @@ the optional native ID used for resume, plus a shared startup state
 are both guarded generations; a failed generation cannot become a normal exit
 just because time passes. Manual liveness observations preserve probe errors
 as unknown rather than treating them as alive or exited. The single counter spans all three
-kinds and never reuses an ID after removal. Main remains outside this collection
-and owns a durable `ManualSessionId` even when its controller is unavailable.
-The panel therefore always remains visible. Ordered records travel through
-`AppInit` into one-shot startup restoration; a replacement native conversation
+kinds and never reuses an ID after removal. Panel visibility and projected tab
+order derive strictly from `AdmissionRegistry` (`tui/state/brain/admission.rs`),
+which assigns each admitted Main, Additional, Skill, or Receiver tab a checked
+`SessionHandle` and `AdmissionPhase` (`Starting`, `Live`, `Closing`); Main
+retains its durable `ManualSessionId` and `MainHistoryState` (`Unadopted`,
+`KnownMapping`, `ClosedUnbound`, `Reserved` in
+`tui/app_manual_session/history.rs`) independently of whether it is currently
+admitted, so the panel hides to full width when zero handles are admitted.
+`PendingLaunchTable` (`tui/state/brain/pending.rs`, `pending/retired.rs`) tracks
+in-flight workers alongside deferred retirement cleanup (`deferred_main_retire`,
+`deferred_additional_retires: Vec<DeferredAdditionalRetire>`, and
+`RetainedFailedController`) so failed shutdowns or transient SQLite errors stay
+in `AdmissionPhase::Closing` and retry per tick before any reuse; failed manual
+and skill launches record safe retry metadata in `FailedSessionRegistry`
+(`tui/state/brain/retry.rs`). Ordered records travel through
+`AppInit` into startup restoration (skipped for one run under
+`--no-manual-sessions`); a replacement native conversation
 retains the same manual ID, title, position, and live tab ID.
 Each receiver launch also owns a unique canonical UUID `BRAIN_INSTANCE_ID`,
 never the main TUI instance. A fresh launch registers a
@@ -2322,13 +2355,21 @@ here, and is offered only while the workspace's daily-triage check is enabled.
 Parsing (`skill_session::parse_configured`) and offering
 (`available` / `runnable`) are pure.
 
-## Skill-session completion signal (`skill_session/signal.rs`, `<workspace-cache>/skill-sessions/<token>.json`)
+## Skill-session completion signal (`skill_session/signal/{mod,slot}.rs`, `<workspace-cache>/skill-sessions/<token>.{slot,json}`)
 
-The cross-process signal that closes a skill-session tab. When a run finishes it
-POSTs `{"token": "<one-time-token>", "require": ["<path>", …]}` to the brain
+The cross-process signal that closes a skill-session tab. Before spawning a
+skill child, the TUI creates an exclusive `0600` slot file
+`<workspace-cache>/skill-sessions/<token>.slot` via `register_slot`
+(`O_NOFOLLOW`), storing `{workspace_id, token, generation, capability, retired}`.
+When a run finishes it POSTs `{"token": "<one-time-token>", "require": ["<path>", …]}` to the brain
 server's `POST /local/<exact-live-lease>/w/<selected-ingress>/session/done`; after
-live-lease and manifest resolution, the handler writes to only that workspace's
-UUID-scoped cache, one file per token:
+live-lease and manifest resolution, the handler calls `record_done_authorized`
+(`slot::publish_authorized`), which never creates directories or slots on POST,
+opens only the existing slot with `O_NOFOLLOW | O_NONBLOCK`, acquires an
+exclusive `fs2` lock, revalidates regular-file `0600` mode, inode identity,
+workspace ID, token, non-retired status, and optional capability, and publishes
+the first valid `<token>.json` via atomic no-replace `hard_link` + temp unlink
+(`PublishOutcome::{Recorded, Ignored, AlreadyRecorded}`):
 
 ```json
 { "token": "<one-time-token>", "require": ["/abs/path/one", "/abs/path/two"], "at": 1730000000 }
@@ -2341,16 +2382,19 @@ diagnostic. `require` is the set of **output paths this run declared must exist
 before its tab may close** — the fix for a premature signal closing a tab before
 the run's outputs were written. **Core declares none**, so `require` is empty
 unless the run was told otherwise (for daily triage, by an extension rendered in
-at the `triage:daily-required-outputs` hook); `signal.rs` and the TUI stay
+at the `triage:daily-required-outputs` hook); `skill_session/signal/` and the TUI stay
 completely ignorant of *what* the paths are. The TUI polls each open tab's own
 token each tick and closes that tab only when its signal arrives **and** every
 path in `require` exists on disk (an empty list closes immediately, so a fork with
-no extensions behaves as before). One file per token is what lets several sessions
-run concurrently without one's completion closing another's tab; a stale signal
-from an earlier run cannot close a fresh tab, and the shell clears every pending
-signal at startup. `parse_signal` and `ready_to_close` are pure; the file IO
-(`record_done` / `read_signal` / `clear` / `clear_all`) is a thin shell around
-them.
+no extensions behaves as before). Existing signal files (even malformed ones)
+are never overwritten, so a replay cannot weaken `require`. On completion,
+explicit close, failure, or contention, `clear` -> `retire_slot` marks
+`retired = true` inside the locked `.slot` before unlinking `<token>.json` and
+`<token>.slot`, so a concurrent or late POST cannot recreate a retired signal
+file or close a successor tab, and the shell clears every abandoned file on
+singleton-owned startup (`clear_all`). `parse_signal` and `ready_to_close` are
+pure; `register_slot` / `record_done_authorized` / `read_signal` / `clear` /
+`clear_all` form the cross-process file bridge around them.
 
 ## Personalization (`personalization/`, `<brain-root>/.config/personalization.json`)
 

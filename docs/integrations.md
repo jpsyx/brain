@@ -174,10 +174,13 @@ the same frontend-neutral launch path for Claude, Codex, OpenCode, and pi. Their
 Rename action opens a snapshot of every tab, but only an Additional Manual row
 can reach the prefilled title input. A successful rename changes Brain's scoped
 manual mapping and live tab title without sending a rename command to the
-frontend or changing its native session ID. A single Close action opens another
-all-session snapshot. Additional Manual and Skill rows carry stable runtime tab
-IDs and can close; Main and Receiver remain visible but disabled. Both pickers
-stably put actionable rows before disabled rows.
+frontend or changing its native session ID. A single Close action opens another all-session snapshot of all admitted
+sessions in projected order (Main, Additional Manual, Skill, and Receiver,
+preselecting the active tab) followed by any waiting skill requests without slot
+numbers; every row is closeable through typed `CloseTarget`, and Receiver rows
+carry the warning `Cancel this request and notify the sender if unanswered`.
+The Rename picker still stably places actionable Additional rows before
+disabled Main, Skill, and Receiver rows.
 
 ```text
 TuiRuntime
@@ -734,13 +737,21 @@ deliberate differences from the main panel:
   capability-protected local session-completion URL plus a one-time token into
   the session. When the run finishes it POSTs
   `{"token": "<token>", "require": ["<path>", …]}` to that URL. The process and
-  the TUI are separate processes, so the signal crosses on disk: the
-  `routes::session` handler records it to
-  `<workspace-cache>/skill-sessions/<token>.json` via
-  `crate::skill_session::signal::record_done`, and the TUI's per-tick
+  the TUI are separate processes, so the signal crosses on disk through a
+  TUI-only exclusive `0600` slot (`skill_session/signal/slot.rs`,
+  `register_slot` with `O_NOFOLLOW`): the `routes::session` handler calls
+  `crate::skill_session::signal::record_done_authorized`, which never creates
+  directories or slots on POST, revalidates the slot under an exclusive `fs2`
+  lock, and publishes the first valid
+  `<workspace-cache>/skill-sessions/<token>.json` via atomic no-replace
+  `hard_link` + temp unlink (ignoring unknown, stale, or retired tokens without
+  writing). The TUI's per-tick
   `App::tick_skill_sessions` asks `BrainPanelState` for each open tab's token
-  (`signal::read_signal`) and auto-closes that tab only when its token arrives
-  **and** every path in `require` exists (`signal::ready_to_close`). One file per
+  (`signal::read_signal`), auto-closes that tab only when its token arrives
+  **and** every path in `require` exists (`signal::ready_to_close`), and
+  retires the slot (`clear` -> `retire_slot`, marking `retired = true` under
+  the lock before unlinking) so late or duplicate POSTs cannot recreate a
+  retired signal file. One file per
   token is what lets several sessions run at once without one's completion
   closing another's tab; the token also means a stale signal from an earlier run
   can't close a freshly-opened tab, and the shell clears every pending signal at
@@ -767,7 +778,9 @@ with the ingress-scoped habits completion route.
 `BrainPanelState` stores Additional manual sessions, skill sessions, and
 receiver runs in one ordered `SessionTabs` collection, with distinct
 `SessionTabKind` metadata. A Manual entry owns its durable `ManualSessionId`
-and startup/resume state. Main remains a separate permanent controller slot.
+and startup/resume state. Main remains an optional controller slot projected
+first in `AdmissionRegistry` whenever admitted and retired into
+`MainHistoryState::Reserved` when closed.
 A skill entry
 owns its configured key and completion token. A receiver entry owns its durable
 `ReceiverJobId` and remote instance identity. It does not borrow a
@@ -1079,20 +1092,23 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    (`<timestamp>_<id>.jsonl` in that workspace root's encoded session
    directory) is on disk. If Brain claims a valid candidate it uses the adapter's
    resume shape; otherwise it
-   starts fresh and, if it skipped a stale candidate, shows a status-line alert:
-   *"couldn't find a session to resume; starting a new brain chat"*. Should a
-   frontend refuse a resume brain believed was good, the agent quits on arrival;
-   brain retires that id for the run, opens a fresh session in its place, and
-   says *"couldn't resume your last conversation; started a new brain chat"*.
-   Missing evidence or refusal replaces the native ID without changing the
-   manual identity, title, saved position, or live tab ID. A normal Additional
-   exit closes its mapping; a normal Main exit relaunches in place. Fresh and
-   resumed generations share one startup guard: only a live observation after
-   the five-second grace period establishes the conversation. Merely observing
-   a dead child late does not establish it. An early resumed exit gets one
-   fresh generation with its own guard; an early fresh exit preserves the
-   mapping and releases its lock without repeated launches. Main stays visible
-   with an unavailable status after synchronous or asynchronous startup failure.
+   starts fresh and, if it skipped a stale candidate, explains that Main's
+   saved conversation could not be reopened and starts a fresh conversation
+   under the same manual identity. Pre-spawn missing history or a definite
+   resume refusal with proof of no submitted turn permits at most one explained
+   fresh replacement under the same manual identity, without changing its
+   title, saved position, or adopting an unrelated recent conversation; elapsed
+   time or a dead child alone never triggers an exit-only fresh retry. A normal
+   established Additional exit closes its mapping; a normal established Main
+   exit retires Main into `MainHistoryState::Reserved` without auto-relaunching.
+   Fresh and resumed generations share one startup guard: only a live
+   observation after the five-second grace period establishes the conversation.
+   Merely observing a dead child late does not establish it. An early fresh or
+   ambiguous startup failure cleans up and closes the failed tab (preserving
+   its saved mapping, releasing only confirmed stopped locks, and recording
+   retry metadata in `FailedSessionRegistry` without repeated launches),
+   leaving the main view usable with a persistent error banner rather than a
+   permanent unavailable tab.
 2. brain passes the selected workspace's `BRAIN_WORKSPACE_ID`,
    `BRAIN_WORKSPACE`, `BRAIN_ROOT`, `BRAIN_ACTOR_ID`, `BRAIN_CHANNEL`, and
    `BRAIN_AGENT_KIND` plus
@@ -1932,6 +1948,28 @@ store failure keeps the controller and lock together. Neither local tab
 absence nor a live PID is restart proof, and no direct session release is
 allowed. After exact shutdown and acknowledgement, the next FIFO job is
 immediately independent of notice-provider outcome.
+Uncertain post-spawn ordinary launches follow an equivalent fail-closed
+contract through `DurableReceiverRun::LaunchCleanupPending`
+(`src/tui/receiver/run.rs`, `src/tui/app_brain/receiver/{dispatch,launch_effects,shutdown}.rs`):
+`Db::fence_uncertain_ordinary_launch` (`src/state/receiver/store/reconciliation/cancel.rs`)
+atomically moves the ordinary job to `state = 'failed'` with `claim_owner =
+NULL`, records `recovery_cleanup_instance` / `recovery_cleanup_session_id`
+(preferring the live non-fork locked session row for that instance), and inserts
+one `CleanupGated` unavailable-notice while refusing if `FinalAnswer` already
+committed so neither the 120 s launch expiry nor restart can trigger
+`RequeuePreAcceptance` duplicate work. Both `dispatch.rs` and `shutdown.rs`
+call `controller.shutdown()` (revoking the launch grant) before retrying
+fencing so a post-fence hook rotation cannot race; once shutdown and artifact
+removal are confirmed, `Db::terminalize_uncertain_receiver_launch` or exact
+cleanup acknowledgement releases the registration and promotes the notice. On
+restart after a post-fence / pre-revocation `P -> N` rotation where fenced
+placeholder `P` has `locked_pid IS NULL`,
+`src/state/receiver/store/reconciliation/cleanup/rotated_stale.rs` inspects all
+non-fork rotated `locked_pid` rows for the exact `(workspace_id,
+brain_instance_id, agent_kind, actor_id, channel)` tuple and requires at least
+one positive PID with every PID dead before `release_exact_cleanup_registration`
+unlocks both `P` and `N`; Branch 2 in `cleanup.rs` excludes both `'fork'` rows
+and `recovery-native-session-unavailable` so `fresh_conflict` stays isolated.
 The state reconciler now atomically converts the complete stale snapshot into a
 bounded retry, one ownerless due same-session recovery, or a terminal notice
 intent. An accepted-stall effect carries only the opaque job/token plus exact

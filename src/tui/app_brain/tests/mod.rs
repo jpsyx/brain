@@ -148,8 +148,6 @@ mod receiver_start_notice;
 
 mod receiver_early_exit;
 mod receiver_launch_identity;
-mod receiver_retention_d64;
-mod receiver_retention_d71;
-mod receiver_retention_d71_matrix;
+mod receiver_retention;
 mod review_catchup_fixes;
 mod selection_tests;

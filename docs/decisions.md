@@ -92,10 +92,11 @@ trait objects or erased callbacks.
 
 Direct key routes obey the same boundary as palette rows. Show tasks, Message
 brain, and Open agenda all enter `App::execute_global_action`; `Ctrl+X` and the
-Close picker's stable-ID selection share the kind-gated user-session close
-path. The global Close command carries no tab ID because its picker takes a
-fresh snapshot when opened. Main and Receiver remain visible but disabled in
-that snapshot. A structural test inventories these shortcut routes so adding a
+Close picker share the typed `App::close_session_target(CloseTarget)` path
+across every admitted session (Main, Additional, Skill, and Receiver) plus
+waiting skills. The global Close command carries no handle because its picker
+takes a fresh all-session snapshot when opened and revalidates the chosen
+target on execution. A structural test inventories these shortcut routes so adding a
 direct bypass cannot silently create a second executor.
 
 Both surfaces build the same reusable `PaletteRow<A>` and
@@ -593,8 +594,10 @@ The agent session should stay available while the user works, not launch per
 question and disappear. Bare `brain` is therefore a persistent shell with
 three main views beside a live frontend-neutral PTY (the "brain panel"), rooted
 in the selected workspace. Finding a note and thinking with an agent are
-complementary, not modal. Startup focuses the tasks view while leaving the
-panel open; `Alt+H` / `Alt+L` switch focus spatially and follow a layout swap.
+complementary, not modal. Startup focuses the resolved main view while leaving any restored panel open
+(unless `--no-manual-sessions` skips startup restore); `Alt+H` / `Alt+L` switch
+focus logically (`Alt+H` always focuses the main view; `Alt+L` always focuses
+the brain panel when visible) on either saved panel side.
 
 ## Why exiting or closing Main reserves it instead of auto-relaunching
 
@@ -1989,7 +1992,7 @@ passes finished — before an extension's printable/PDF was baked — so the tab
 died mid-bake and the output never landed. The tempting fix (have the code wait
 for the PDF) is exactly wrong here: the agenda, the markdown, and `~/Downloads`
 are all a *user extension's* concern (`triage:daily-merge`), and the core skill +
-`skill_session/signal.rs` must assume **nothing** about whether any such extension
+`skill_session/signal/` must assume **nothing** about whether any such extension
 exists or what files it writes. So the fix is a generic contract: the completion
 POST carries a `require` list of output paths *the run itself declared* (an
 extension supplies them at `triage:daily-required-outputs`; core supplies none),
@@ -3264,7 +3267,20 @@ Sync launch is intentionally at-least-once across a crash after launch but
 before row deletion; duplicate sync is safer than discarding cleanup authority.
 Cleanup authority is keyed by exact job, not Brain instance. Multiple pending
 rows for one instance are therefore independent, and an earlier artifact retry
-cannot make a later answer transaction fail or re-block FIFO. Fresh-App
+cannot make a later answer transaction fail or re-block FIFO. For ordinary
+launches that fail or lose ownership after crossing spawn, Brain similarly
+moves the controller into `LaunchCleanupPending` and durably fences the job via
+`Db::fence_uncertain_ordinary_launch` (or atomically releases and terminalizes
+once confirmed stopped via `Db::terminalize_uncertain_receiver_launch`) rather
+than leaving the job in `Claimed`/`Launching`/`Launched` where a 120 s deadline
+or restart could trigger duplicate `RequeuePreAcceptance` agent work. Shutting
+down the controller (revoking its launch grant) before retrying fencing closes
+the post-fence rotation window; if a post-fence `P -> N` rotation did happen
+before process crash, `cleanup/rotated_stale.rs` proves every non-fork rotated
+`locked_pid` for the exact scope tuple is dead before releasing both `P` and
+`N`, while Branch 2 keeps `'fork'` and `fresh_conflict`
+(`recovery-native-session-unavailable`) rows isolated so prior conversation
+bindings are never freed by mistake. Fresh-App
 discovery orders eligible rows by last attempt, creation time, and job ID. An
 incomplete row is durably moved behind the current eligible set before the next
 pass. This rotates persistent session, artifact, reload, and sync failures
@@ -5498,29 +5514,40 @@ would invent a transition the database never committed.
 
 ## Why Main is special and Additional session kinds are explicit
 
-Main is a Manual session with persistent identity, but its controller remains
-structurally separate from `SessionTabs`. This makes internal tab 0 permanent
-even during a failed launch and prevents ordinary collection removal from
-closing or reordering Main. Additional Manual, Skill, and Receiver entries
-share one checked, lifetime-monotonic `SessionTabId` order, while typed metadata
-keeps their close and persistence authority distinct.
+Main is a Manual session with persistent identity whose controller slot remains
+structurally separate from `SessionTabs` so Main always projects first in
+`AdmissionRegistry` whenever admitted and closes into
+`MainHistoryState::Reserved` (retaining its durable mapping and native lock
+until TUI quit) instead of deleting its mapping or auto-relaunching. Panel
+visibility itself is optional and derived strictly from `AdmissionRegistry`, so
+closing the last tab collapses the panel to full width. Additional Manual,
+Skill, and Receiver entries share one checked, lifetime-monotonic
+`SessionTabId` order, while typed metadata keeps their close, rename, and
+persistence authority distinct.
 
 Manual mappings record user intent: the same named conversations should return
-in the same order after quitting. Native `brain_sessions` history records
+in the same order after quitting (or after bulk preserve-close via **Close all
+manual sessions (keep saved)**). Native `brain_sessions` history records
 frontend conversations and locks. Keeping the stores separate lets `/new`,
 `/clear`, compaction, or refused resume change a native conversation without
 renaming or moving the user's tab. Once Main has a saved mapping, selecting it
 with `Ctrl+M` cannot choose a different conversation merely because that one is
 more recent. First adoption is the only Main launch that searches recency.
 
-An explicit Additional Close removes its mapping, while orderly shutdown only
-releases mapped locks. Skill sessions remain ephemeral single-prompt runs with
-their own completion signal and no mapping. Receiver sessions retain exact
-job-owned cleanup and never acquire user Close actions. Both palettes project
-the same Manual and Skill Show rows, using stable tab IDs rather than positions
-or skill-definition indices to prevent a stale action from targeting a
-neighbor. The shared Close command takes a fresh all-session snapshot, which
-includes Receiver only as a disabled row.
+An explicit Additional Close removes its mapping, while closing Main reserves
+its exact conversation and orderly shutdown only releases confirmed stopped
+mapped locks. Skill sessions remain ephemeral single-prompt runs with their own
+TUI-registered completion slot (`skill_session/signal/{mod,slot}.rs`) and no
+mapping. Receiver sessions retain exact job-owned cleanup; explicit Close
+(`Ctrl+X` or Close picker) routes through `App::close_session_target` into
+`Db::cancel_receiver_run` to atomically cancel only that unanswered job (with a
+cross-kind final-answer guard and `RECEIVER_CLOSE_WARNING` in the picker). Both
+palettes project all open tabs (`all_open_session_rows`, including Receiver
+tabs with occupied slot hints), using stable handle/tab identities rather than
+positions or skill-definition indices to prevent a stale action from targeting
+a neighbor. The shared Close picker takes a fresh all-session snapshot of every
+admitted tab plus waiting skills, marks every row closeable, and revalidates
+its captured `CloseTarget` on execution.
 An Additional rename updates only the mapping title and its live tab label.
 The stable manual ID, native frontend session ID, controller, order, and lock
 remain unchanged, so Brain's display choice cannot alter frontend conversation
@@ -5543,15 +5570,19 @@ be observed alive beyond that window. A delayed observation of a dead child, or
 an unavailable liveness probe, cannot establish a session merely because time
 passed. This is a liveness heuristic, not a frontend-specific readiness signal.
 
-An early resumed exit retires that native ID and permits one fresh replacement.
-The replacement starts with its own guard. An early fresh exit instead retains
-the manual mapping, shuts down the failed controller, and releases its exact
-lock. Main remains visibly unavailable and Additional retains its stable tab;
-neither restarts on subsequent ticks. Once a generation is established, normal
-Additional exit still closes its mapping and normal Main exit still relaunches
-in place. This prevents initialization failures from deleting saved chats or
-creating a process-spawn loop without weakening explicit close or orderly
-shutdown behavior.
+Elapsed time or an unexpected child exit alone never infers resume refusal or
+triggers an exit-only fresh respawn: only pre-spawn missing history or a
+definite resume refusal with proof of no submitted turn permits at most one
+explained fresh replacement under the same manual identity (with its own
+guard). An early fresh or ambiguous exit instead retains the saved manual
+mapping, shuts down the failed controller, releases only confirmed stopped
+locks, removes the failed tab (collapsing the panel to full width if empty),
+and records retry metadata in `FailedSessionRegistry` without passive respawn
+loops. Once a generation is established, normal Additional exit removes its
+mapping and normal Main exit retires Main into `MainHistoryState::Reserved`
+without auto-relaunching. This prevents initialization failures from deleting
+saved chats or creating a process-spawn loop without weakening explicit close
+or orderly shutdown behavior.
 
 ## Why Brain's pi launch declines project-local trust
 

@@ -235,8 +235,9 @@ first move is a failing test that reproduces it, *then* the fix.
   cursor movement, paging, scrolling, `Esc` on an error banner, and `Ctrl+P`
   itself — so widening it is a deliberate edit. A direct-shortcut architecture
   guard additionally requires each `GlobalAction` chord in the event loop to
-  enter `App::execute_global_action`; `Ctrl+X` uses the same kind-gated close
-  path as the close picker's stable-ID selection.
+  enter `App::execute_global_action`; `Ctrl+X` uses the same typed
+  `App::close_session_target(CloseTarget)` path as the close picker across
+  Main, Additional, Skill, Receiver, and waiting-skill targets.
 - **Contextual versus generic wording** (`palette/command/naming.rs` through the
   palette tests). A highlighted task names every task row; nothing highlighted
   makes each read generically; a habit leaves the tasks-only rows generic; the
@@ -557,8 +558,9 @@ first move is a failing test that reproduces it, *then* the fix.
   editor, quoting) and `iterm_new_tab_applescript` (embeds the command,
   escapes `"`/`\`).
 - **The brain shell's pure bits** (`tui/`). `startup_focus` (the shell
-  lands in the tasks view at startup), `focus_left`/`focus_right`
-  (focus follows the layout swap), `panel_borders` (the right panel owns the
+  lands in the tasks view at startup), `focus_tasks`/`focus_brain`
+  (logical `Alt+H` main-view / `Alt+L` brain-panel focus on either saved panel
+  side), `panel_borders` (the right panel owns the
   divider), and `key_to_bytes` (non-semantic key → terminal byte encoding).
   Recording frontend/transport tests under `tui/app_brain/tests/` cover
   `AgentController` and its App consumers: failed fresh registration prevents
@@ -581,7 +583,7 @@ first move is a failing test that reproduces it, *then* the fix.
   compaction, Main protection, foreign-key rollback, lock release without
   mapping deletion, and schema up/down preservation of native history.
   `tui::app_brain::tests::manual_session` composes real App and state-store code
-  with recording transports and an injected clock for all three frontends:
+  with recording transports and an injected clock for all four frontends:
   fresh launch, exact saved restore, first Main adoption, refusal replacement,
   early-exit guards, closable/reopenable Main with reservation, Additional close,
   shutdown persistence, workspace-based default naming, durable rename without

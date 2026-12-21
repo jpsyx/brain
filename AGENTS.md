@@ -17,15 +17,19 @@ that root's `tasks/{tasks,habits}.csv`.
 Bare `brain` (and `brain tasks …`) opens a **persistent shell** (`tui/`) with
 **three main views**: the **tasks view** (task management, agenda, triage; the
 startup default) and the **brain-directory search view** (fuzzy-pick over the
-selected root), plus the **logs view**, and one app-level **brain panel** (an
-interactive agent session in a PTY — plus a tab per running **skill session**,
-each a single-prompt ephemeral session that closes itself — running this machine's
+selected root), plus the **logs view**, and one optional app-level **brain
+panel** (interactive manual agent sessions — Main plus named Additional tabs —
+plus ephemeral **skill sessions**, each a single-prompt run that closes itself,
+and background **receiver runs**, running this machine's
 `default_agent_frontend` env value — Claude unless set — and overridden for one
-run by `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` / `-oc`, or `--pi` / `-pi`, open at
-startup and shared by all views). Switch views with
-`Ctrl+L`/`Ctrl+H` (cycle) or
-`Ctrl+T`/`Ctrl+B` (jump). Read [docs/glossary.md](docs/glossary.md) first for
-the main-view / sub-view / brain-panel vocabulary.
+run by `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` / `-oc`, or `--pi`
+/ `-pi`, shared by all views). Ordinary startup restores saved manual sessions
+into the panel; `--no-manual-sessions` starts at full width without opening
+manual sessions, and closing every admitted session collapses the panel to full
+width while reserving Main's exact conversation until TUI quit. Switch views
+with `Ctrl+L`/`Ctrl+H` (cycle) or `Ctrl+T`/`Ctrl+B` (jump). Read
+[docs/glossary.md](docs/glossary.md) first for the main-view / sub-view /
+brain-panel vocabulary.
 
 The short-lived command families include `brain tasks …` utilities,
 `brain config …`, `brain env …`, `brain workspace …`, sync, personalization,
@@ -44,9 +48,10 @@ UUID-scoped state
 (`~/.cache/brain/workspaces/<workspace-uuid>/state.db`, table
 `brain_sessions`) for frontend session locks, completion delivery, and panel
 layout. Claude validates transcripts and its live-session registry, OpenCode
-validates exact-root live sessions, and Codex validates its exact on-disk
-rollout; each resumes an eligible workspace-scoped session and starts fresh
-when its evidence is missing. All three use the same frontend-neutral state and completion schema
+validates exact-root live sessions, Codex validates its exact on-disk
+rollout, and pi validates its exact session file on disk; each resumes an
+eligible workspace-scoped session and starts fresh when its evidence is
+missing. All four use the same frontend-neutral state and completion schema
 through registry-declared lifecycle integrations.
 One machine-wide shared HTTP process exists only for the lifetime of live TUI
 leases and stops after the final orderly close or expired crashed lease.

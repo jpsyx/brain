@@ -49,18 +49,23 @@ shell.
 
 ## The brain panel and the search view
 
-`Alt+H` focuses the left panel and `Alt+L` the right (vim-style, spatial);
-the focused panel's border brightens and the unfocused one dims. The shell
-starts focused on the tasks view so task navigation works immediately; the
-brain panel is still spawned at startup with the selected frontend ready
-one `Alt+`-switch away. Main resumes its saved conversation in that workspace;
-only its first launch without a saved mapping scans recent conversations,
-skipping any the frontend can't reopen, including one that never got a real
-exchange, one another live agent is still in, and any belonging to a background
-agent you started from the panel. If a resume is refused anyway the agent quits
-at once, so brain opens a fresh session in its place and tells you *"couldn't
-resume your last conversation; started a new brain chat"*. A fresh startup
-failure leaves the permanent tab visible with an unavailable status.
+`Alt+H` focuses the active main view and `Alt+L` focuses the brain panel
+logically on either saved panel side; the focused panel's border brightens and
+the unfocused one dims. On ordinary startup, saved manual sessions restore into
+the panel unfocused under `tasks`/`brain_dir` so task navigation works
+immediately (while `--no-manual-sessions` skips startup restore and leaves the
+main view at full width until a session opens). Main resumes its saved
+conversation in that workspace; only its first launch without a saved mapping
+scans recent conversations, skipping any the frontend can't reopen, including
+one that never got a real exchange, one another live agent is still in, and any
+belonging to a background agent you started from the panel. When a saved
+candidate is definitely missing or refused before any turn is submitted, brain
+starts a fresh conversation under the same manual identity and explains that
+Main's saved conversation could not be reopened; elapsed time or a dead child
+alone does not trigger an exit-only fresh retry. An ambiguous or fresh startup
+failure cleans up and closes the failed tab (collapsing the panel to full width
+if no other tabs remain), leaves the main view usable with a persistent error
+banner, and records the target for **Retry failed session**.
 `Alt+U` / `Alt+D` scroll the focused panel a half-page
 up / down (the brain panel by half its visible rows, the search panel by a page
 of its match list): a keyboard-only alternative to the wheel that fires even
@@ -97,8 +102,9 @@ fresh native conversation under the same manual identity. A failed restore
 retains its saved record for the next restart, including a child that spawns
 successfully but exits during startup. Every manual launch must be observed
 alive after its five-second startup grace period before a later exit counts as
-normal. An early fresh exit leaves the saved session unavailable, without
-repeated respawns; Main remains visible. Closing an Additional manual
+normal. An early fresh or ambiguous exit closes the failed tab (retaining its
+saved mapping without repeated respawns) and records the failure for **Retry
+failed session**, collapsing the panel to full width if no other tabs remain. Closing an Additional manual
 session (including a normal agent exit) removes its saved mapping; quitting the
 shell preserves every mapping and releases each exact manual-session lock
 after shutting down all controllers.
@@ -146,7 +152,7 @@ Daily triage is the **builtin** one. Saying **Yes** to the startup "Today's
 triage isn't done. Run it now?" nudge no longer types `/triage` into your main
 session and blocks it for the whole pass; the panel grows a **Daily triage** tab
 holding a separate session seeded with `/triage`, and the pass runs there while
-tab 1 stays free. The builtin is offered only while the workspace's daily-triage
+Main stays free. The builtin is offered only while the workspace's daily-triage
 check is enabled (`brain config set enable_daily_triage_check=…`, or the
 palette's *Disable/Enable daily triage alert* row), and it is not editable or
 removable — unlike the ones you declare yourself.
@@ -223,7 +229,8 @@ resumed. Because a run can involve back-and-forth with you, "the agent stopped
 talking" is not a reliable done signal — instead brain appends a short completion
 protocol to the prompt it sends, and the run POSTs a one-time token to the local
 brain server once it truly finishes. brain then **auto-closes that tab**,
-dropping you back to tab 1 with a `✓ <title> complete` flash. The run may also
+repairing selection to the surviving neighbor (or collapsing the panel to full
+width if it was the only tab) with a `✓ <title> complete` flash. The run may also
 declare output files that must exist first, and brain holds the tab open until
 they do. Closing a tab yourself is `Ctrl+X` while on it (it ends only that
 session). If you quit `brain` mid-run the session is simply lost — nothing to
@@ -327,8 +334,9 @@ settings, while workspace-only startup validates the capability lists too.
 
 **Swap the layout.** The palette's "Move brain panel to the left/right"
 command flips which side the brain panel sits on; the choice is persisted
-(`<workspace-cache>/state.db`), so it sticks across runs. `Alt+H`/`Alt+L`
-follow the new layout (always left/right).
+(`<workspace-cache>/state.db`), so it sticks across runs (even while the panel
+is hidden, without opening a session). `Alt+H` / `Alt+L` keep their logical
+meaning (main view vs. brain panel) on either side.
 
 **Opening files never closes the shell.** Selecting a file in search opens
 it without tearing the shell down (see "The fuzzy picker" below): text files
@@ -470,7 +478,8 @@ management and reporting commands stay outside the persistent shell.
 
 | Command | Behavior |
 | --- | --- |
-| `brain` | Open the persistent shell on this machine's `default_tui_view` target (`tasks` unless set, with brain directory substituted when there are no tasks) and the brain panel on this machine's `default_agent_frontend` (Claude unless set). |
+| `brain` | Open the persistent shell on this machine's `default_tui_view` target (`tasks` unless set, with brain directory substituted when there are no tasks) and restore saved manual sessions into the optional brain panel on this machine's `default_agent_frontend` (Claude unless set). |
+| `brain --no-manual-sessions` | Start the persistent shell for one run without opening saved manual sessions (full-width main view; skills, triage, and enabled receivers remain eligible, and `Ctrl+M` / **Reopen Main** / **Restore manual sessions** can open sessions on demand). Rejected on non-TUI utility commands and `--no-tui`. |
 | `brain --claude` / `brain -cl` | Open the same shell with Claude in the brain panel, whatever this machine's `default_agent_frontend` says. |
 | `brain --codex` / `brain -cx` | Open the same shell with Codex in the brain panel. |
 | `brain --open-code` / `brain -oc` | Select the OpenCode brain-panel adapter. Brain launches OpenCode in the selected workspace, passes the initial prompt separately, tracks the OpenCode session ID, and delivers completion through the shared controller lifecycle. Selecting two frontends exits with `🔴 Choose one agent frontend: --claude, --codex, --open-code, or --pi.` |

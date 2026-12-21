@@ -111,8 +111,11 @@ fn extract_workspace_selectors(args: Vec<String>) -> Vec<String> {
                   brain and task system. Bare `brain` opens a persistent shell\n\
                   with three main views (tasks: management, agenda, triage, the\n\
                   startup default; search: fuzzy search over the selected workspace;\n\
-                  and logs: scrollable diagnostics), plus an\n\
-                  app-level brain panel running an interactive agent session.\n\
+                  and logs: scrollable diagnostics), plus an optional\n\
+                  app-level brain panel for interactive agent, skill, and\n\
+                  receiver sessions (restoring saved manual sessions on\n\
+                  startup unless `--no-manual-sessions` is passed, and\n\
+                  collapsing to full width when zero sessions are open).\n\
                   \n\
                   Subcommands:\n\
                   \n\
