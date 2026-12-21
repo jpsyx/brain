@@ -1,6 +1,7 @@
 //! Nonblocking TUI tick polling and shutdown cancellation for pending manual
 //! and skill launch preparations and post-spawn readiness tracking.
 
+#[cfg(test)]
 use std::time::Instant;
 
 use crate::agent::{LaunchFailureStage, ReadinessState, classify_stage_failure};
@@ -32,7 +33,8 @@ impl App {
                 self.dispatch_authorized_pending_launch(settled);
             }
         }
-        for (target, state) in self.brain.poll_launch_readiness(Instant::now()) {
+        let now = self.services.monotonic_now();
+        for (target, _generation, state) in self.brain.poll_launch_readiness(now) {
             match state {
                 ReadinessState::Ready => {
                     if matches!(target, PendingLaunchTarget::Main) {
@@ -46,7 +48,28 @@ impl App {
                         "launch readiness failed target={target:?} state={state:?} category={}",
                         category.code()
                     ));
-                    let err = anyhow::anyhow!("{}", category.remedy());
+                    if matches!(target, PendingLaunchTarget::Main) {
+                        let discarded = self.brain.discard_main_requests();
+                        if discarded > 0 {
+                            crate::logging::log(format!(
+                                "main readiness failure discarded unsent requests count={discarded}"
+                            ));
+                            self.status.set_flash(crate::tui::modal_state::FlashKind::Info(
+                                format!(
+                                    "Discarded {discarded} unsent request{}.",
+                                    if discarded == 1 { "" } else { "s" }
+                                ),
+                            ));
+                        }
+                        if matches!(state, ReadinessState::ExitedBeforeReady)
+                            && self.close_exited_brain_panel()
+                        {
+                            continue;
+                        }
+                    }
+                    let err = anyhow::Error::from(crate::agent::AgentError::Frontend(
+                        category.remedy().to_owned(),
+                    ));
                     self.report_manual_launch_error(&err);
                 }
             }

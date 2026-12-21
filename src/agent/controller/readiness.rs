@@ -92,6 +92,23 @@ pub(crate) const fn classify_stage_failure(stage: LaunchFailureStage) -> LaunchF
     }
 }
 
+/// Whether a newly spawned interactive launch publishes `lifecycle/ready`
+/// during startup without waiting for a first user turn.
+///
+/// - Claude and pi publish `lifecycle/ready` during startup.
+/// - Resumed OpenCode publishes `lifecycle/ready` at plugin load via
+///   `BRAIN_OPENCODE_RESUME_ID`.
+/// - Codex (`codex-cli 0.178.0`) and cold fresh OpenCode (`1.19.5`) publish
+///   `lifecycle/ready` only once their first turn begins.
+#[must_use]
+pub(crate) const fn launch_ready_before_first_turn(kind: AgentKind, resumed: bool) -> bool {
+    match kind {
+        AgentKind::Claude | AgentKind::Pi => true,
+        AgentKind::OpenCode => resumed,
+        AgentKind::Codex => false,
+    }
+}
+
 /// Pure helper checking whether an uninitialized child has exceeded 90 s.
 #[must_use]
 pub(crate) fn is_readiness_expired(started: Instant, now: Instant, ready: bool) -> bool {
@@ -101,7 +118,7 @@ pub(crate) fn is_readiness_expired(started: Instant, now: Instant, ready: bool) 
 /// Tracks one launch's private `lifecycle/ready` marker with strict owner,
 /// mode, type, and exact frontend-tag validation.
 pub(crate) struct ReadinessTracker {
-    started: Instant,
+    started: Option<Instant>,
     expected_kind: AgentKind,
     lifecycle_dir: PathBuf,
     ready: bool,
@@ -115,11 +132,29 @@ impl ReadinessTracker {
         lifecycle_dir: PathBuf,
     ) -> Self {
         Self {
-            started,
+            started: Some(started),
             expected_kind,
             lifecycle_dir,
             ready: false,
         }
+    }
+
+    /// Track `lifecycle/ready` without starting the 90 s timeout until a turn
+    /// actually begins (used for promptless launches on first-turn-ready
+    /// frontends such as Codex and cold fresh OpenCode).
+    #[must_use]
+    pub(crate) const fn new_deferred(expected_kind: AgentKind, lifecycle_dir: PathBuf) -> Self {
+        Self {
+            started: None,
+            expected_kind,
+            lifecycle_dir,
+            ready: false,
+        }
+    }
+
+    /// Start the 90 s readiness timeout clock once if it was deferred.
+    pub(crate) fn arm_timeout(&mut self, now: Instant) {
+        self.started.get_or_insert(now);
     }
 
     #[cfg(test)]
@@ -141,7 +176,10 @@ impl ReadinessTracker {
         if !child_alive {
             return ReadinessState::ExitedBeforeReady;
         }
-        if is_readiness_expired(self.started, now, false) {
+        if self
+            .started
+            .is_some_and(|started| is_readiness_expired(started, now, false))
+        {
             return ReadinessState::TimedOut;
         }
         ReadinessState::Pending

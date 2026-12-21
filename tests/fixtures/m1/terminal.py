@@ -190,7 +190,15 @@ def run_pty(
                 if bpid > 0:
                     observed_brain_pid = bpid
                 merge_observed_frontend_children(observed_children, kids, eff_frontend)
+            exited = _peek_exited(pid)
+            if exited:
+                _drain_remaining(master_fd, buf, max_buffer_bytes, on_chunk=on_chunk)
+                break
             if stop_when is not None and stop_when():
+                exited = _peek_exited(pid)
+                if exited:
+                    _drain_remaining(master_fd, buf, max_buffer_bytes, on_chunk=on_chunk)
+                    break
                 stopped_early = True
                 break
             if step_resize is not None:

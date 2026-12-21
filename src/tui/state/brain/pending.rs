@@ -68,6 +68,23 @@ pub(crate) struct SettledPendingLaunch {
     pub(crate) outcome: Result<PendingLaunchOutcome, AgentError>,
 }
 
+/// Explicit per-generation readiness disposition for Main's request queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MainReadiness {
+    #[default]
+    NotRequired,
+    Pending {
+        generation: u64,
+        before_first_turn: bool,
+    },
+    Ready {
+        generation: u64,
+    },
+    Failed {
+        generation: u64,
+    },
+}
+
 /// Holds at most one active `PendingLaunch` per target, fencing drained
 /// outcomes by exact generation and retaining canceled workers and failed-
 /// shutdown controllers without blocking the UI thread.
@@ -76,6 +93,7 @@ pub(crate) struct PendingLaunchTable {
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
     authorized: BTreeMap<PendingLaunchTarget, u64>,
     readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
+    main_readiness: MainReadiness,
     retired_workers: RetiredWorkers,
     retained_failed: Vec<RetainedFailedController>,
     deferred_main_retire: Option<crate::tui::app_manual_session::MainRetireReason>,
@@ -202,6 +220,9 @@ impl PendingLaunchTable {
         generation: u64,
         task: impl FnOnce(CancelToken) -> Result<PendingLaunchOutcome, AgentError> + Send + 'static,
     ) {
+        if target == PendingLaunchTarget::Main {
+            self.main_readiness = MainReadiness::NotRequired;
+        }
         self.readiness.remove(&target);
         self.authorized.insert(target.clone(), generation);
         let pending = PendingLaunch::spawn(generation, CancelToken::new(), task);
@@ -214,6 +235,9 @@ impl PendingLaunchTable {
     }
 
     pub(crate) fn cancel_target(&mut self, target: &PendingLaunchTarget) {
+        if *target == PendingLaunchTarget::Main {
+            self.main_readiness = MainReadiness::NotRequired;
+        }
         self.authorized.remove(target);
         if let Some(mut pending) = self.entries.remove(target) {
             pending.cancel();
@@ -226,6 +250,7 @@ impl PendingLaunchTable {
     }
 
     pub(crate) fn cancel_all(&mut self) {
+        self.main_readiness = MainReadiness::NotRequired;
         self.authorized.clear();
         for (_, mut pending) in std::mem::take(&mut self.entries) {
             pending.cancel();
@@ -274,32 +299,86 @@ impl PendingLaunchTable {
             || !self.deferred_additional_retires.is_empty()
     }
 
-    pub(crate) fn track_readiness(
-        &mut self,
-        target: PendingLaunchTarget,
-        tracker: ReadinessTracker,
-    ) {
-        let generation = self.authorized.get(&target).copied().unwrap_or(0);
-        self.readiness.insert(target, (generation, tracker));
+    #[must_use]
+    pub(crate) fn authorized_generation(&self, target: &PendingLaunchTarget) -> Option<u64> {
+        self.authorized.get(target).copied()
     }
 
     #[must_use]
-    pub(crate) fn is_awaiting_readiness(&self, target: &PendingLaunchTarget) -> bool {
-        self.readiness.contains_key(target)
+    pub(crate) const fn main_readiness(&self) -> MainReadiness {
+        self.main_readiness
+    }
+
+    pub(crate) const fn set_main_readiness(&mut self, disposition: MainReadiness) {
+        self.main_readiness = disposition;
+    }
+
+    pub(crate) fn track_main_readiness(
+        &mut self,
+        generation: u64,
+        before_first_turn: bool,
+        tracker: ReadinessTracker,
+    ) {
+        self.readiness
+            .insert(PendingLaunchTarget::Main, (generation, tracker));
+        self.main_readiness = MainReadiness::Pending {
+            generation,
+            before_first_turn,
+        };
+    }
+
+    pub(crate) fn track_readiness(
+        &mut self,
+        target: PendingLaunchTarget,
+        generation: u64,
+        tracker: ReadinessTracker,
+    ) {
+        self.readiness.insert(target, (generation, tracker));
+    }
+
+    pub(crate) fn clear_readiness(&mut self, target: &PendingLaunchTarget) {
+        if *target == PendingLaunchTarget::Main {
+            self.main_readiness = MainReadiness::NotRequired;
+        }
+        self.readiness.remove(target);
+    }
+
+    pub(crate) fn arm_readiness_timeout(
+        &mut self,
+        target: &PendingLaunchTarget,
+        generation: u64,
+        now: Instant,
+    ) {
+        if let Some((tracked_gen, tracker)) = self.readiness.get_mut(target)
+            && *tracked_gen == generation
+        {
+            tracker.arm_timeout(now);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_awaiting_readiness(
+        &self,
+        target: &PendingLaunchTarget,
+        generation: u64,
+    ) -> bool {
+        self.readiness
+            .get(target)
+            .is_some_and(|(tracked_gen, _)| *tracked_gen == generation)
     }
 
     pub(crate) fn poll_readiness(
         &mut self,
         now: Instant,
         mut is_alive: impl FnMut(&PendingLaunchTarget) -> bool,
-    ) -> Vec<(PendingLaunchTarget, ReadinessState)> {
+    ) -> Vec<(PendingLaunchTarget, u64, ReadinessState)> {
         let keys: Vec<PendingLaunchTarget> = self.readiness.keys().cloned().collect();
         let mut settled = Vec::new();
         for key in keys {
             let expected_gen = self.readiness.get(&key).map(|(g, _)| *g);
             let still_authorized = match (expected_gen, self.authorized.get(&key).copied()) {
                 (Some(g), Some(auth)) => g == auth,
-                (Some(_), None) => true,
+                (Some(0), None) => true,
                 _ => false,
             };
             if !still_authorized {
@@ -307,11 +386,12 @@ impl PendingLaunchTable {
                 continue;
             }
             let alive = is_alive(&key);
-            if let Some((_, tracker)) = self.readiness.get_mut(&key) {
+            if let Some((generation, tracker)) = self.readiness.get_mut(&key) {
+                let generation = *generation;
                 let state = tracker.poll(now, alive);
                 if state != ReadinessState::Pending {
                     self.readiness.remove(&key);
-                    settled.push((key, state));
+                    settled.push((key, generation, state));
                 }
             }
         }
@@ -386,6 +466,45 @@ mod tests {
             settled
                 .iter()
                 .all(|s| !matches!(s.target, PendingLaunchTarget::Skill(_)))
+        );
+    }
+
+    #[test]
+    fn readiness_tracking_fences_exact_generation_and_rejects_unauthorized_non_zero_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut table = PendingLaunchTable::default();
+        let now = Instant::now();
+
+        // Non-zero generation with no matching `authorized` entry must be fenced out.
+        table.track_readiness(
+            PendingLaunchTarget::Main,
+            7,
+            ReadinessTracker::new(now, crate::agent::AgentKind::Claude, tmp.path().to_path_buf()),
+        );
+        assert!(table.is_awaiting_readiness(&PendingLaunchTarget::Main, 7));
+        assert!(!table.is_awaiting_readiness(&PendingLaunchTarget::Main, 8));
+        assert!(
+            table
+                .poll_readiness(now + Duration::from_secs(91), |_| true)
+                .is_empty(),
+            "unauthorized non-zero generation must be pruned rather than settled"
+        );
+        assert!(!table.is_awaiting_readiness(&PendingLaunchTarget::Main, 7));
+
+        // Authorized generation settles with its exact generation ID.
+        table.schedule_with_generation(PendingLaunchTarget::Main, 9, |_| {
+            Ok(PendingLaunchOutcome::Unit)
+        });
+        table.track_readiness(
+            PendingLaunchTarget::Main,
+            9,
+            ReadinessTracker::new(now, crate::agent::AgentKind::Claude, tmp.path().to_path_buf()),
+        );
+        assert!(table.is_awaiting_readiness(&PendingLaunchTarget::Main, 9));
+        let settled = table.poll_readiness(now + Duration::from_secs(91), |_| true);
+        assert_eq!(
+            settled,
+            vec![(PendingLaunchTarget::Main, 9, ReadinessState::TimedOut)]
         );
     }
 }

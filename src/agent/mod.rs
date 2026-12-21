@@ -56,6 +56,7 @@ pub(crate) use controller::pending::PendingLaunch;
 pub(crate) use controller::preparation::PreparedLaunch;
 pub(crate) use controller::readiness::{
     LaunchFailureStage, ReadinessState, ReadinessTracker, classify_stage_failure,
+    launch_ready_before_first_turn,
 };
 #[cfg(test)]
 pub(crate) use codex::override_sessions_dir_for_test as override_codex_sessions_dir_for_test;

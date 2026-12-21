@@ -32,18 +32,23 @@ impl App {
         };
         let (pending_target, handle, generation, newly_admitted) = match target {
             ManualLaunchTarget::Main => {
-                if let Some(existing) = self
+                if self
                     .brain
                     .admissions()
                     .find_by_kind(&AdmissionKind::Main)
-                    .cloned()
+                    .is_some()
                 {
-                    let generation = self
+                    let handle = self
                         .brain
                         .admissions_mut()
-                        .allocate_generation()
+                        .advance_main_generation()
                         .map_err(|_| anyhow::anyhow!("launch generation exhausted"))?;
-                    (PendingLaunchTarget::Main, existing.handle, generation, false)
+                    (
+                        PendingLaunchTarget::Main,
+                        handle,
+                        handle.generation,
+                        false,
+                    )
                 } else {
                     let handle = self
                         .brain

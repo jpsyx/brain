@@ -26,11 +26,13 @@ impl App {
             .brain
             .take_deferred_focus(&PendingLaunchTarget::Main);
         let old_handles = self.brain.projected_handles();
+        let now = self.services.monotonic_now();
+        let resumed = resumed_session_id.is_some();
         self.brain
             .record_interactive_session_started(response_id, agent_session_id);
-        self.brain.install_main(controller);
         self.brain
-            .arm_main_startup(resumed_session_id, self.services.monotonic_now());
+            .install_main_with_readiness(controller, now, resumed, prompt_started_turn);
+        self.brain.arm_main_startup(resumed_session_id, now);
         if prompt_started_turn {
             self.mark_brain_turn_started();
         }
@@ -65,9 +67,10 @@ impl App {
         let pending_target = PendingLaunchTarget::Additional(record.id.as_str().to_owned());
         let deferred = self.brain.take_deferred_focus(&pending_target);
         let old_handles = self.brain.projected_handles();
+        let now = self.services.monotonic_now();
         let attached_id = if let Some(id) = tab_id {
             self.brain
-                .replace_manual_controller(id, &record, controller, resumed_session_id)
+                .replace_manual_controller_at(id, &record, controller, resumed_session_id, now)
                 .map(|()| id)?
         } else if let Some(handle) = self
             .brain
@@ -79,15 +82,14 @@ impl App {
                 anyhow::bail!("manual session admission missing SessionTabId");
             };
             self.brain
-                .attach_manual_session(id, handle, record, controller, resumed_session_id);
+                .attach_manual_session_at(id, handle, record, controller, resumed_session_id, now);
             id
         } else {
             self.brain
-                .add_manual_session(record, controller, resumed_session_id)
+                .add_manual_session_at(record, controller, resumed_session_id, now)
                 .map_err(anyhow::Error::from)?
         };
-        self.brain
-            .arm_manual_startup(attached_id, self.services.monotonic_now());
+        self.brain.arm_manual_startup(attached_id, now);
         let tab = BrainTab::Session(attached_id);
         let new_handles = self.brain.projected_handles();
         if select_on_ready {
@@ -118,22 +120,23 @@ impl App {
         let pending_target = PendingLaunchTarget::Skill(key);
         let deferred = self.brain.take_deferred_focus(&pending_target);
         let old_handles = self.brain.projected_handles();
+        let now = self.services.monotonic_now();
         let handle = if let Some(existing) = self
             .brain
             .admissions()
             .find_by_kind(&AdmissionKind::Skill(key))
             .map(|entry| entry.handle)
         {
-            let BrainTab::Session(id) = existing.tab else {
+            let BrainTab::Session(_) = existing.tab else {
                 anyhow::bail!("skill session admission missing SessionTabId");
             };
             self.brain
-                .attach_skill_session(id, existing, key, title, token, controller);
+                .attach_skill_session_at(existing, key, title, token, controller, now);
             existing
         } else {
             let id = self
                 .brain
-                .add_skill_session(key, title, token, controller)
+                .add_skill_session_at(key, title, token, controller, now)
                 .map_err(anyhow::Error::from)?;
             self.brain
                 .admissions()

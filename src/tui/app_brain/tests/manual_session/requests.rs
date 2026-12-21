@@ -1,7 +1,21 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::mpsc;
 
 use super::*;
 use crate::tui::action::GlobalAction;
+
+fn publish_claude_ready(app: &mut App) {
+    let lifecycle_dir = app
+        .brain
+        .main_controller()
+        .and_then(crate::agent::AgentController::active_lifecycle_dir)
+        .expect("real launch bundle must expose active_lifecycle_dir")
+        .to_path_buf();
+    let ready_path = lifecycle_dir.join("ready");
+    std::fs::write(&ready_path, "claude\n").unwrap();
+    std::fs::set_permissions(&ready_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    app.poll_pending_launches();
+}
 
 #[test]
 fn pending_main_queues_followup_requests_with_captured_text_and_drains_fifo() {
@@ -25,9 +39,15 @@ fn pending_main_queues_followup_requests_with_captured_text_and_drains_fifo() {
     app.execute_global_action(GlobalAction::AddTask);
     app.execute_global_action(GlobalAction::OpenAgenda);
 
-    // Drain async preparation and let Main attach and drain FIFO requests.
+    // Drain async preparation: Claude is pre-turn-ready, so queued requests wait
+    // until lifecycle/ready is published before draining in exact FIFO order.
     app.drain_pending_launches_for_test();
     app.tick_manual_sessions();
+    assert!(
+        recording.inputs().is_empty(),
+        "Claude promptless launch must wait for lifecycle/ready before draining queued requests"
+    );
+    publish_claude_ready(&mut app);
 
     // Launch itself was promptless (focus-only opening).
     let specs = recording.launch_specs();
@@ -80,6 +100,7 @@ fn close_while_starting_discards_queued_requests_without_replaying_on_reopen() {
     app.brain.replace_brain_transport(second.transport());
     assert!(app.open_or_focus_brain(None));
     app.drain_pending_launches_for_test();
+    publish_claude_ready(&mut app);
     app.tick_manual_sessions();
 
     for bytes in second.inputs() {
@@ -123,6 +144,7 @@ fn uncertain_send_failure_reports_notice_discards_queue_and_never_logs_prompt() 
     app.brain
         .replace_brain_transport(Box::new(FailingSendTransport));
     assert!(app.open_or_focus_brain(None));
+    publish_claude_ready(&mut app);
 
     let secret_prompt = "TOP-SECRET-PROMPT-NEVER-LOG-12345";
     let logs = crate::logging::capture_logs(|| {
@@ -141,8 +163,6 @@ fn uncertain_send_failure_reports_notice_discards_queue_and_never_logs_prompt() 
 
 #[test]
 fn queued_followup_after_prompted_launch_waits_for_main_readiness_before_sending() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
@@ -167,17 +187,7 @@ fn queued_followup_after_prompted_launch_waits_for_main_readiness_before_sending
     );
 
     // Publish a valid 0600 `claude\n` ready marker and poll readiness.
-    let lifecycle_dir = app
-        .brain
-        .main_controller()
-        .and_then(crate::agent::AgentController::active_lifecycle_dir)
-        .expect("real launch bundle must expose active_lifecycle_dir")
-        .to_path_buf();
-    let ready_path = lifecycle_dir.join("ready");
-    std::fs::write(&ready_path, "claude\n").unwrap();
-    std::fs::set_permissions(&ready_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-    app.poll_pending_launches();
+    publish_claude_ready(&mut app);
     let sent: Vec<String> = recording
         .inputs()
         .into_iter()

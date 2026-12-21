@@ -6,8 +6,10 @@ import re
 from typing import Any
 
 if __package__:
+    from .evidence import has_disallowed_personal_home_path
     from .exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
 else:
+    from evidence import has_disallowed_personal_home_path
     from exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -151,6 +153,9 @@ def validate_m1_row(
 
     if row.get("passed") is not True:
         errors.append(f"{case_key}: M1 outcome not passed ({row.get('reason', 'unknown')})")
+
+    if has_disallowed_personal_home_path(row):
+        errors.append(f"{case_key}: sanitized row must not contain personal home paths")
 
     serialized = json.dumps(row, sort_keys=True)
     for sentinel in forbidden_sentinels:

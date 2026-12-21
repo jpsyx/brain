@@ -6,7 +6,7 @@ import pathlib
 from typing import Any
 
 if __package__:
-    from .evidence import expected_case_keys
+    from .evidence import expected_case_keys, has_disallowed_personal_home_path
     from .exec_observer import canonical_tool_name, validate_exec_provenance
     from .m1_evidence import (
         check_binary_digest,
@@ -17,7 +17,7 @@ if __package__:
     )
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
 else:
-    from evidence import expected_case_keys
+    from evidence import expected_case_keys, has_disallowed_personal_home_path
     from exec_observer import canonical_tool_name, validate_exec_provenance
     from m1_evidence import (
         check_binary_digest,
@@ -287,6 +287,9 @@ def validate_m2_row(
                     errors.append(f"{case_key}: P14 requires retry-window delivery >= 1 (got {deliveries!r})")
                 if notices != 1:
                     errors.append(f"{case_key}: P14 requires 1 cancellation-notice fault delivery (got {notices!r})")
+
+    if has_disallowed_personal_home_path(row):
+        errors.append(f"{case_key}: sanitized row must not contain personal home paths")
 
     serialized = json.dumps(row, sort_keys=True)
     for sentinel in forbidden_sentinels:

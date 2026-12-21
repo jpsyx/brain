@@ -104,10 +104,19 @@ impl App {
         if entry.phase != AdmissionPhase::Live {
             return true;
         }
+        let generation = entry.handle.generation;
+        if self.brain.is_main_readiness_failed(generation) {
+            let discarded = self.brain.discard_main_requests();
+            if discarded > 0 {
+                crate::logging::log(format!(
+                    "main request drain refused after readiness failure discarded={discarded}"
+                ));
+            }
+            return false;
+        }
         if self.brain.should_wait_for_main_readiness() {
             return true;
         }
-        let generation = entry.handle.generation;
         if !self
             .brain
             .main_controller()
@@ -116,13 +125,18 @@ impl App {
             return false;
         }
         let mut all_ok = true;
-        while let Some(request) = self.brain.pop_next_main_request(generation) {
+        while !self.brain.should_wait_for_main_readiness() {
+            let Some(request) = self.brain.pop_next_main_request(generation) else {
+                break;
+            };
             let seq = request.sequence_id;
             let payload = request.into_payload();
             let result = self
                 .brain
                 .main_controller_mut()
-                .ok_or_else(|| crate::agent::AgentError::Transport("main controller absent".to_owned()))
+                .ok_or_else(|| {
+                    crate::agent::AgentError::Transport("main controller absent".to_owned())
+                })
                 .and_then(|controller| controller.queue_after_active_turn(&payload));
             // Mark submission attempted before handling outcome so a post-send
             // exit can never auto-retry fresh without positive no-submission proof.

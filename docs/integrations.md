@@ -660,13 +660,33 @@ They remain easy to bypass, are unsuitable for adversarial users or sensitive
 isolation, and do not replace an external OS, VM, machine, or container
 boundary.
 
-When ordinary interactive Brain behavior sends a prompt to an already-open
-main panel, the caller requests one
-semantic busy-turn follow-up from `AgentController`. The selected adapter owns
-the complete native sequence: Claude and OpenCode encode literal text followed
-by `Enter`; Codex encodes literal text followed by `Tab`, its native queue key.
-The controller does not expose or duplicate those keystrokes. Receiver runs
-never use this API: their initial prompt belongs to a new isolated launch.
+When ordinary interactive Brain behavior sends a prompt to Main, it crosses one
+boundary (`App::open_or_focus_brain`): a non-blank prompt opening a closed Main
+becomes `LaunchRequest::initial_prompt`, while any prompt arriving while Main
+is `Starting` or `Live` enters the generation-local FIFO `MainRequestQueue` and
+drains through `AgentController::queue_after_active_turn`. The selected adapter
+owns the complete native sequence: Claude and OpenCode encode literal text
+followed by `Enter`; Codex encodes literal text followed by `Tab`, its native
+queue key; pi encodes literal text followed by `Alt+Enter` (CSI u
+`\x1b[13;3u`). The controller does not expose or duplicate those keystrokes.
+Receiver runs never use this API: their initial prompt belongs to a new
+isolated launch.
+
+Queued Main payloads are gated by explicit per-generation `MainReadiness`:
+pre-turn-ready launches (Claude, pi, and resumed OpenCode) wait for verified
+`0600` `lifecycle/ready` before draining any queued payload, while
+first-turn-ready launches (Codex and cold fresh OpenCode) allow only the first
+submission when no turn is active and re-check readiness inside the drain loop
+so follow-ups wait for `lifecycle/ready` (with the 90 s readiness timeout
+deferred until that first turn begins). `poll_pending_launches()` drains
+immediately on `ReadinessState::Ready` and discards unsent requests (marking
+the generation failed and surfacing the `AbsentEvent` remedy, or settling once
+on concrete early exit) on `ReadinessState::TimedOut` or
+`ReadinessState::ExitedBeforeReady`. Because each payload is popped before
+calling `queue_after_active_turn`, a transport error never replays it: Brain
+records `Submission::Uncertain`, discards remaining queued requests, shows
+`Delivery uncertain. Check the conversation before sending again.`, and logs no
+prompt content.
 
 Injected text is always delivered as one **bracketed paste**
 (`ESC[200~` … `ESC[201~`, DEC mode 2004, in `src/agent/input.rs`), exactly as a

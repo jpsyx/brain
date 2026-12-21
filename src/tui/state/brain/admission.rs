@@ -197,6 +197,23 @@ impl AdmissionRegistry {
         Ok(handle)
     }
 
+    /// Advance the existing Main tab's generation atomically so the admitted
+    /// handle, authorized pending target, and Main request queue never diverge.
+    pub(crate) fn advance_main_generation(&mut self) -> Result<SessionHandle, AdmissionError> {
+        let generation = self.next_generation;
+        let next_gen = generation
+            .checked_add(1)
+            .ok_or(AdmissionError::GenerationExhausted)?;
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.kind == AdmissionKind::Main)
+            .ok_or(AdmissionError::MissingHandle)?;
+        self.next_generation = next_gen;
+        entry.handle.generation = generation;
+        Ok(entry.handle)
+    }
+
     pub(crate) fn mark_live(&mut self, handle: SessionHandle) -> Result<(), AdmissionError> {
         let entry = self
             .entries

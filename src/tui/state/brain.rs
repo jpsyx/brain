@@ -271,23 +271,51 @@ impl BrainPanelState {
     pub(crate) fn poll_launch_readiness(
         &mut self,
         now: std::time::Instant,
-    ) -> Vec<(pending::PendingLaunchTarget, crate::agent::ReadinessState)> {
+    ) -> Vec<(pending::PendingLaunchTarget, u64, crate::agent::ReadinessState)> {
         let main_alive = self
             .main
             .as_ref()
             .is_some_and(|controller| controller.is_alive().unwrap_or(false));
         let manual_obs = self.session_tabs.manual_session_observations();
         let skill_obs = self.session_tabs.skill_session_observations();
-        self.pending_launches.poll_readiness(now, |target| match target {
-            pending::PendingLaunchTarget::Main => main_alive,
-            pending::PendingLaunchTarget::Additional(id) => manual_obs.iter().any(|obs| {
-                obs.manual_session_id.as_str() == id
-                    && obs.exit_observation == crate::agent::ChildExitObservation::Running
-            }),
-            pending::PendingLaunchTarget::Skill(key) => skill_obs
-                .iter()
-                .any(|obs| obs.key == *key && !obs.exited),
-        })
+        let settled = self
+            .pending_launches
+            .poll_readiness(now, |target| match target {
+                pending::PendingLaunchTarget::Main => main_alive,
+                pending::PendingLaunchTarget::Additional(id) => manual_obs.iter().any(|obs| {
+                    obs.manual_session_id.as_str() == id
+                        && obs.exit_observation == crate::agent::ChildExitObservation::Running
+                }),
+                pending::PendingLaunchTarget::Skill(key) => skill_obs
+                    .iter()
+                    .any(|obs| obs.key == *key && !obs.exited),
+            });
+        let live_main_gen = self
+            .admissions
+            .handle_for_tab(BrainTab::Main)
+            .map(|handle| handle.generation);
+        let mut active = Vec::with_capacity(settled.len());
+        for (target, generation, state) in settled {
+            if target == pending::PendingLaunchTarget::Main {
+                if live_main_gen != Some(generation) {
+                    continue;
+                }
+                match state {
+                    crate::agent::ReadinessState::Ready => {
+                        self.pending_launches
+                            .set_main_readiness(pending::MainReadiness::Ready { generation });
+                    }
+                    crate::agent::ReadinessState::TimedOut
+                    | crate::agent::ReadinessState::ExitedBeforeReady => {
+                        self.pending_launches
+                            .set_main_readiness(pending::MainReadiness::Failed { generation });
+                    }
+                    crate::agent::ReadinessState::Pending => {}
+                }
+            }
+            active.push((target, generation, state));
+        }
+        active
     }
 
     pub(crate) fn cancel_pending_launch(&mut self, target: &pending::PendingLaunchTarget) {
@@ -298,23 +326,49 @@ impl BrainPanelState {
         self.pending_launches.cancel_all();
     }
 
+    #[cfg(test)]
     pub(crate) fn install_main(&mut self, controller: AgentController) {
-        let handle = if let Some(existing) = self.admissions.find_by_kind(&admission::AdmissionKind::Main) {
-            existing.handle
-        } else {
-            self.admissions
-                .admit_main("Brain")
-                .expect("main admission must succeed when installing controller")
-        };
+        self.install_main_with_readiness(controller, std::time::Instant::now(), false, false);
+    }
+
+    pub(crate) fn install_main_with_readiness(
+        &mut self,
+        controller: AgentController,
+        now: std::time::Instant,
+        resumed: bool,
+        prompt_started_turn: bool,
+    ) {
+        let handle =
+            if let Some(existing) = self.admissions.find_by_kind(&admission::AdmissionKind::Main) {
+                existing.handle
+            } else {
+                self.admissions
+                    .admit_main("Brain")
+                    .expect("main admission must succeed when installing controller")
+            };
         let _ = self.admissions.mark_live(handle);
         if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
-            let tracker = crate::agent::ReadinessTracker::new(
-                std::time::Instant::now(),
+            let before_first_turn = crate::agent::launch_ready_before_first_turn(
                 controller.frontend_kind(),
-                lifecycle_dir.to_path_buf(),
+                resumed,
             );
+            let tracker = if before_first_turn || prompt_started_turn {
+                crate::agent::ReadinessTracker::new(
+                    now,
+                    controller.frontend_kind(),
+                    lifecycle_dir.to_path_buf(),
+                )
+            } else {
+                crate::agent::ReadinessTracker::new_deferred(
+                    controller.frontend_kind(),
+                    lifecycle_dir.to_path_buf(),
+                )
+            };
             self.pending_launches
-                .track_readiness(pending::PendingLaunchTarget::Main, tracker);
+                .track_main_readiness(handle.generation, before_first_turn, tracker);
+        } else {
+            self.pending_launches
+                .clear_readiness(&pending::PendingLaunchTarget::Main);
         }
         self.session_actor = Some(controller.actor().clone());
         self.main = Some(controller);
@@ -347,10 +401,48 @@ impl BrainPanelState {
 
     #[must_use]
     pub(crate) fn should_wait_for_main_readiness(&self) -> bool {
-        self.brain_turn_active
-            && self
-                .pending_launches
-                .is_awaiting_readiness(&pending::PendingLaunchTarget::Main)
+        let Some(handle) = self.admissions.handle_for_tab(BrainTab::Main) else {
+            return false;
+        };
+        match self.pending_launches.main_readiness() {
+            pending::MainReadiness::Pending {
+                generation,
+                before_first_turn,
+            } if generation == handle.generation => {
+                (before_first_turn || self.brain_turn_active)
+                    && self
+                        .pending_launches
+                        .is_awaiting_readiness(&pending::PendingLaunchTarget::Main, generation)
+            }
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_main_readiness_failed(&self, generation: u64) -> bool {
+        self.pending_launches.main_readiness() == pending::MainReadiness::Failed { generation }
+    }
+
+    pub(crate) fn arm_main_readiness_timeout(&mut self, now: std::time::Instant) {
+        if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Main) {
+            self.pending_launches.arm_readiness_timeout(
+                &pending::PendingLaunchTarget::Main,
+                handle.generation,
+                now,
+            );
+        }
+    }
+
+    pub(crate) fn arm_manual_readiness_timeout(
+        &mut self,
+        manual_id: &ManualSessionId,
+        now: std::time::Instant,
+    ) {
+        let target = pending::PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
+        if let Some(generation) = self.pending_launches.authorized_generation(&target) {
+            self.pending_launches
+                .arm_readiness_timeout(&target, generation, now);
+        }
     }
 
     pub(crate) const fn mark_turn_started(&mut self) {
@@ -761,11 +853,12 @@ impl BrainPanelState {
         rows
     }
 
-    pub(crate) fn add_manual_session(
+    pub(crate) fn add_manual_session_at(
         &mut self,
         record: ManualSessionRecord,
         mut controller: AgentController,
         resumed_session_id: Option<String>,
+        now: std::time::Instant,
     ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
         let target_key = record.id.as_str().to_owned();
         let kind = admission::AdmissionKind::Manual(record.id.clone());
@@ -792,10 +885,21 @@ impl BrainPanelState {
         let BrainTab::Session(id) = handle.tab else {
             unreachable!("manual session admission always reserves a SessionTabId");
         };
-        self.attach_manual_session(id, handle, record, controller, resumed_session_id);
+        self.attach_manual_session_at(id, handle, record, controller, resumed_session_id, now);
         Ok(id)
     }
 
+    #[cfg(test)]
+    pub(crate) fn add_manual_session(
+        &mut self,
+        record: ManualSessionRecord,
+        controller: AgentController,
+        resumed_session_id: Option<String>,
+    ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
+        self.add_manual_session_at(record, controller, resumed_session_id, std::time::Instant::now())
+    }
+
+    #[cfg(test)]
     pub(crate) fn attach_manual_session(
         &mut self,
         id: SessionTabId,
@@ -804,22 +908,53 @@ impl BrainPanelState {
         controller: AgentController,
         resumed_session_id: Option<String>,
     ) {
-        let target_key = record.id.as_str().to_owned();
+        self.attach_manual_session_at(
+            id,
+            handle,
+            record,
+            controller,
+            resumed_session_id,
+            std::time::Instant::now(),
+        );
+    }
+
+    pub(crate) fn attach_manual_session_at(
+        &mut self,
+        id: SessionTabId,
+        handle: SessionHandle,
+        record: ManualSessionRecord,
+        controller: AgentController,
+        resumed_session_id: Option<String>,
+        now: std::time::Instant,
+    ) {
+        let target = pending::PendingLaunchTarget::Additional(record.id.as_str().to_owned());
+        let resumed = resumed_session_id.is_some();
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
-            crate::agent::ReadinessTracker::new(
-                std::time::Instant::now(),
-                controller.frontend_kind(),
-                lifecycle_dir.to_path_buf(),
-            )
+            if crate::agent::launch_ready_before_first_turn(controller.frontend_kind(), resumed) {
+                crate::agent::ReadinessTracker::new(
+                    now,
+                    controller.frontend_kind(),
+                    lifecycle_dir.to_path_buf(),
+                )
+            } else {
+                crate::agent::ReadinessTracker::new_deferred(
+                    controller.frontend_kind(),
+                    lifecycle_dir.to_path_buf(),
+                )
+            }
         });
         self.session_tabs
             .attach_manual_session(id, record, controller, resumed_session_id);
         let _ = self.admissions.mark_live(handle);
         if let Some(tracker) = readiness {
-            self.pending_launches.track_readiness(
-                pending::PendingLaunchTarget::Additional(target_key),
-                tracker,
-            );
+            let generation = self
+                .pending_launches
+                .authorized_generation(&target)
+                .unwrap_or(handle.generation);
+            self.pending_launches
+                .track_readiness(target, generation, tracker);
+        } else {
+            self.pending_launches.clear_readiness(&target);
         }
     }
 
@@ -866,27 +1001,41 @@ impl BrainPanelState {
         }
     }
 
-    pub(crate) fn replace_manual_controller(
+    pub(crate) fn replace_manual_controller_at(
         &mut self,
         id: SessionTabId,
         record: &ManualSessionRecord,
         controller: AgentController,
         resumed_session_id: Option<String>,
+        now: std::time::Instant,
     ) -> anyhow::Result<()> {
+        let target = pending::PendingLaunchTarget::Additional(record.id.as_str().to_owned());
+        let resumed = resumed_session_id.is_some();
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
-            crate::agent::ReadinessTracker::new(
-                std::time::Instant::now(),
-                controller.frontend_kind(),
-                lifecycle_dir.to_path_buf(),
-            )
+            if crate::agent::launch_ready_before_first_turn(controller.frontend_kind(), resumed) {
+                crate::agent::ReadinessTracker::new(
+                    now,
+                    controller.frontend_kind(),
+                    lifecycle_dir.to_path_buf(),
+                )
+            } else {
+                crate::agent::ReadinessTracker::new_deferred(
+                    controller.frontend_kind(),
+                    lifecycle_dir.to_path_buf(),
+                )
+            }
         });
         self.session_tabs
             .replace_manual_controller(id, record, controller, resumed_session_id)?;
         if let Some(tracker) = readiness {
-            self.pending_launches.track_readiness(
-                pending::PendingLaunchTarget::Additional(record.id.as_str().to_owned()),
-                tracker,
-            );
+            let generation = self
+                .pending_launches
+                .authorized_generation(&target)
+                .unwrap_or(0);
+            self.pending_launches
+                .track_readiness(target, generation, tracker);
+        } else {
+            self.pending_launches.clear_readiness(&target);
         }
         Ok(())
     }
@@ -995,12 +1144,13 @@ impl BrainPanelState {
         self.skill_session_id(key).is_some()
     }
 
-    pub(crate) fn add_skill_session(
+    pub(crate) fn add_skill_session_at(
         &mut self,
         key: SkillSessionKey,
         title: String,
         token: String,
         mut controller: AgentController,
+        now: std::time::Instant,
     ) -> Result<SessionTabId, SkillSessionTabIdExhausted> {
         let kind = admission::AdmissionKind::Skill(key);
         let handle = if let Some(existing) = self.admissions.find_by_kind(&kind) {
@@ -1023,22 +1173,37 @@ impl BrainPanelState {
         let BrainTab::Session(id) = handle.tab else {
             unreachable!("skill session admission always reserves a SessionTabId");
         };
-        self.attach_skill_session(id, handle, key, title, token, controller);
+        self.attach_skill_session_at(handle, key, title, token, controller, now);
         Ok(id)
     }
 
-    pub(crate) fn attach_skill_session(
+    #[cfg(test)]
+    pub(crate) fn add_skill_session(
         &mut self,
-        id: SessionTabId,
+        key: SkillSessionKey,
+        title: String,
+        token: String,
+        controller: AgentController,
+    ) -> Result<SessionTabId, SkillSessionTabIdExhausted> {
+        self.add_skill_session_at(key, title, token, controller, std::time::Instant::now())
+    }
+
+    pub(crate) fn attach_skill_session_at(
+        &mut self,
         handle: SessionHandle,
         key: SkillSessionKey,
         title: String,
         token: String,
         controller: AgentController,
+        now: std::time::Instant,
     ) {
+        let BrainTab::Session(id) = handle.tab else {
+            unreachable!("skill session admission always reserves a SessionTabId");
+        };
+        let target = pending::PendingLaunchTarget::Skill(key);
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
             crate::agent::ReadinessTracker::new(
-                std::time::Instant::now(),
+                now,
                 controller.frontend_kind(),
                 lifecycle_dir.to_path_buf(),
             )
@@ -1047,8 +1212,14 @@ impl BrainPanelState {
             .attach_skill_session(id, key, title, token, controller);
         let _ = self.admissions.mark_live(handle);
         if let Some(tracker) = readiness {
+            let generation = self
+                .pending_launches
+                .authorized_generation(&target)
+                .unwrap_or(handle.generation);
             self.pending_launches
-                .track_readiness(pending::PendingLaunchTarget::Skill(key), tracker);
+                .track_readiness(target, generation, tracker);
+        } else {
+            self.pending_launches.clear_readiness(&target);
         }
     }
 

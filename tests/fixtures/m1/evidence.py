@@ -79,6 +79,53 @@ def expected_case_keys(rows: tuple[str, ...] = ALL_ROWS) -> list[str]:
     return keys
 
 
+_OBSERVED_EXEC_PATH_FIELDS: frozenset[str] = frozenset(
+    {"executable", "realpath", "native_realpath"}
+)
+
+
+def _is_single_line_abs_path(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and os.path.isabs(value)
+        and "\n" not in value
+        and "\r" not in value
+    )
+
+
+def has_disallowed_personal_home_path(row: dict[str, Any]) -> bool:
+    """Return True if any non-exempt field in `row` leaks `/Users/` or `/home/`.
+
+    Only verified single-line absolute executable-path string fields
+    (`executable`, `realpath`, `native_realpath`) inside dict elements of a
+    list `observed_execs` are exempt; all other fields and non-list values are
+    scanned strictly.
+    """
+    scrubbed: dict[str, Any] = {}
+    for key, value in row.items():
+        if key == "observed_execs" and isinstance(value, list):
+            cleaned_events: list[Any] = []
+            for item in value:
+                if isinstance(item, dict):
+                    cleaned_events.append(
+                        {
+                            field: val
+                            for field, val in item.items()
+                            if not (
+                                field in _OBSERVED_EXEC_PATH_FIELDS
+                                and _is_single_line_abs_path(val)
+                            )
+                        }
+                    )
+                else:
+                    cleaned_events.append(item)
+            scrubbed[key] = cleaned_events
+        else:
+            scrubbed[key] = value
+    serialized = json.dumps(scrubbed, sort_keys=True)
+    return "/Users/" in serialized or "/home/" in serialized
+
+
 def validate_row(row: dict[str, Any]) -> list[str]:
     """Return a list of schema/integrity violations for one M1 evidence row."""
     errors: list[str] = []
@@ -194,11 +241,9 @@ def validate_row(row: dict[str, Any]) -> list[str]:
             if not checks.get("nonblocking_and_recovery_verified", False):
                 errors.append("A10 requires checks.nonblocking_and_recovery_verified == True")
 
-    # Never retain personal home paths in serialized evidence outside observed_execs
-    # (which exec_observer requires to hold real absolute binary paths for provenance).
-    non_exec = {k: v for k, v in row.items() if k != "observed_execs"}
-    serialized = json.dumps(non_exec, sort_keys=True)
-    if "/Users/" in serialized or "/home/" in serialized:
+    # Never retain personal home paths in serialized evidence outside verified
+    # executable-path fields inside observed_execs list elements.
+    if has_disallowed_personal_home_path(row):
         errors.append("sanitized row must not contain personal home paths")
     return errors
 

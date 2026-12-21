@@ -10,6 +10,7 @@ mod failure_feedback;
 mod launch_races;
 mod manual_set;
 mod palette;
+mod readiness_queue;
 mod recurring;
 mod rename;
 mod reopen;

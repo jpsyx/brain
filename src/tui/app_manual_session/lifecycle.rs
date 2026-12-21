@@ -288,10 +288,12 @@ impl App {
         Ok(())
     }
 
-    pub(in crate::tui) fn mark_manual_session_turn_started(&self, tab_id: SessionTabId) {
-        let Some(id) = self.brain.manual_session_id(tab_id) else {
+    pub(in crate::tui) fn mark_manual_session_turn_started(&mut self, tab_id: SessionTabId) {
+        let Some(id) = self.brain.manual_session_id(tab_id).cloned() else {
             return;
         };
+        let now = self.services.monotonic_now();
+        self.brain.arm_manual_readiness_timeout(&id, now);
         if let Err(error) =
             SessionStore::mark_active(&self.services, id.as_str(), &self.manual_session_scope())
         {

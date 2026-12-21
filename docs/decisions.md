@@ -1790,11 +1790,44 @@ new-session input sequence, so App contains no agent-kind key switch.
 
 Injected work for an already active turn still needs a small timing gap between
 text and the final queue action: frontends can coalesce a byte burst ending in
-a submit key into one paste. `AgentController::queue_after_active_turn` types
-the text and owns a two-event-loop-tick pending semantic action. Claude's
-adapter translates that action to `Enter`; Codex translates it to `Tab`.
-Shutdown cancels pending controller input, so a closed panel cannot receive a
-late submit.
+a submit key into one paste. `AgentController::queue_after_active_turn` encodes
+a paced `InputSequence` (bracketed paste followed after `PASTE_SETTLE` by the
+frontend's semantic queue key: `Enter` on Claude and OpenCode, `Tab` on Codex,
+`Alt+Enter` on pi), and `PtyPane`'s dedicated writer thread owns the settle
+delay so the TUI event loop never blocks on it. Shutdown cancels pending
+controller input, so a closed panel cannot receive a late submit.
+
+## Why queued Main follow-ups wait on `lifecycle/ready` (with a first-turn-ready exemption)
+
+When a user triggers a Main prompt while Main is still `Starting` or right
+after a prompted cold launch attaches, writing straight into the newly spawned
+PTY races frontend raw-mode TUI initialization and drops keystrokes before the
+composer is listening. `App::drain_main_requests()` therefore gates queued
+`MainRequestQueue` payloads on explicit per-generation `MainReadiness` backed
+by `lifecycle/ready`:
+
+- **Pre-turn-ready launches (Claude, pi, and resumed OpenCode):** these publish
+  `lifecycle/ready` during startup without needing a first prompt, so every
+  queued payload waits until `poll_pending_launches()` verifies the `0600`
+  `lifecycle/ready` marker and drains the queue immediately in FIFO order.
+- **First-turn-ready launches (Codex `0.178.0` and cold fresh OpenCode `1.19.5`):**
+  these emit their first `SessionStart` (`lifecycle/ready`) only once their
+  first thread/turn begins. On a promptless launch, gating request #1 on
+  `lifecycle/ready` would deadlock forever, and arming the 90 s timeout at
+  spawn would falsely fail an idle promptless tab. Brain therefore defers the
+  90 s timeout until the first turn begins (`ReadinessTracker::new_deferred`),
+  allows only request #1 before `lifecycle/ready`, and re-checks
+  `should_wait_for_main_readiness()` at the top of every iteration of the drain
+  loop so follow-ups #2+ wait for verified `lifecycle/ready`.
+- **Fail-closed on readiness loss or uncertainty:** on `ReadinessState::TimedOut`
+  or `ReadinessState::ExitedBeforeReady`, Brain records `MainReadiness::Failed`
+  for that exact generation, discards all unsent queued requests with a visible
+  count flash, surfaces the typed `AbsentEvent` remedy (or settles once with
+  `close_exited_brain_panel()` on a concrete early exit), and refuses later
+  ticks from draining into the unready generation. Each request is popped from
+  the queue before crossing `queue_after_active_turn`; any transport error
+  marks `Submission::Uncertain`, discards remaining queued requests, emits
+  `DELIVERY_UNCERTAIN`, and never logs prompt content.
 
 Codex's `Tab` was verified against its own source at the installed version
 (`rust-v0.154.0`, `codex-rs/tui/src/bottom_pane/chat_composer.rs`) rather than

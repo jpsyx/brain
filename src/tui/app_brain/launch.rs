@@ -176,6 +176,8 @@ impl App {
         }
         self.brain.mark_resume_submission_sent();
         self.brain.mark_turn_started();
+        self.brain
+            .arm_main_readiness_timeout(self.services.monotonic_now());
     }
     /// Send a prefilled prompt to the brain panel. Convenience wrapper that
     /// opens / focuses the panel (resuming the session) and seeds it with the

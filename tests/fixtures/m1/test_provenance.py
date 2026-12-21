@@ -327,19 +327,26 @@ class TestProvenance(unittest.TestCase):
             runs = observed_case_runs()
             self.assertEqual(len(runs), 1)
             self.assertTrue(runs[0].stopped_early)
-            self.assertEqual(effective_session_exit_code(runs[0]), 0)
+            # Without observed frontend_children evidence, SIGTERM/SIGHUP must NOT normalize to 0.
+            self.assertEqual(effective_session_exit_code(runs[0]), res.exit_code)
 
-        base = dict(child_env={}, sandbox_pid=100, brain_pid=101, frontend="claude", frontend_children=())
-        for exit_code, timed_out, stopped_early, expected in (
-            (sigterm, False, True, 0),
-            (sighup, False, True, 0),
-            (0, False, True, 0),
-            (sigterm, False, False, sigterm),
-            (sighup, False, False, sighup),
-            (sigterm, True, False, -1),
-            (1, False, True, 1),
+        kids = ((9102, 9101, "/opt/tools/claude"),)
+        base = dict(child_env={}, sandbox_pid=100, brain_pid=101, frontend="claude")
+        for children, exit_code, timed_out, stopped_early, expected in (
+            (kids, sigterm, False, True, 0),
+            (kids, sighup, False, True, 0),
+            ((), sigterm, False, True, sigterm),
+            ((), sighup, False, True, sighup),
+            ((), 0, False, True, 0),
+            (kids, sigterm, False, False, sigterm),
+            (kids, sighup, False, False, sighup),
+            (kids, sigterm, True, False, -1),
+            (kids, 1, False, True, 1),
         ):
-            run = ObservedPtyRun(**base, exit_code=exit_code, timed_out=timed_out, stopped_early=stopped_early)
+            run = ObservedPtyRun(
+                **base, frontend_children=children, exit_code=exit_code,
+                timed_out=timed_out, stopped_early=stopped_early,
+            )
             self.assertEqual(effective_session_exit_code(run), expected)
 
         with tempfile.TemporaryDirectory() as tmp:

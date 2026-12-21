@@ -32,33 +32,16 @@ else:
     from provenance import ExecutableProvenance, probe_executable
 
 __all__ = [
-    "FORBIDDEN_EXEC_KEYS",
-    "FileIdentity",
-    "ObservedExecEvent",
-    "canonical_tool_name",
-    "effective_session_exit_code",
-    "match_frontend_descendants",
-    "observe_process_image",
-    "observe_session_exec",
-    "probe_case_executable",
-    "resolve_live_child_executable",
-    "sample_descendant_processes",
-    "sample_frontend_children",
-    "stat_file_identity",
+    "FORBIDDEN_EXEC_KEYS", "FileIdentity", "ObservedExecEvent", "canonical_tool_name",
+    "effective_session_exit_code", "match_frontend_descendants", "observe_process_image",
+    "observe_session_exec", "probe_case_executable", "resolve_live_child_executable",
+    "sample_descendant_processes", "sample_frontend_children", "stat_file_identity",
     "validate_exec_provenance",
 ]
 
 FORBIDDEN_EXEC_KEYS: tuple[str, ...] = (
-    "raw_argv",
-    "argv",
-    "raw_pty",
-    "raw_output",
-    "prompt",
-    "prompt_text",
-    "token",
-    "secret",
-    "api_key",
-    "password",
+    "raw_argv", "argv", "raw_pty", "raw_output", "prompt",
+    "prompt_text", "token", "secret", "api_key", "password",
 )
 
 
@@ -127,7 +110,7 @@ def _resolve_native_realpath(tool: str, realpath: str) -> str:
     if not realpath:
         return realpath
     p = pathlib.Path(realpath)
-    if tool == "codex" and p.suffix == ".js":
+    if canonical_tool_name(tool, realpath=realpath) == "codex" and p.suffix == ".js":
         vendor_root = p.parent.parent / "node_modules"
         if vendor_root.is_dir():
             machine = platform.machine().lower()
@@ -185,12 +168,13 @@ def probe_case_executable(
     path_env = env.get("PATH")
     prov: ExecutableProvenance = probe_executable(tool_or_path, path_env=path_env, timeout=timeout)
     identity = stat_file_identity(prov.realpath)
-    native_real = _resolve_native_realpath(prov.tool, prov.realpath)
+    canon_tool = canonical_tool_name(prov.tool, prov.resolved_path, prov.realpath)
+    native_real = _resolve_native_realpath(canon_tool, prov.realpath)
     eff_pid = pid if pid is not None else (os.getpid() if role == "probe" else None)
     eff_ppid = ppid if ppid is not None else (os.getppid() if role == "probe" else None)
     return ObservedExecEvent(
         role=role,
-        tool=prov.tool,
+        tool=canon_tool,
         executable=prov.resolved_path,
         realpath=prov.realpath,
         native_realpath=native_real,
@@ -241,14 +225,32 @@ def observe_session_exec(
     )
 
 
+def _has_valid_frontend_children(children: object) -> bool:
+    if not isinstance(children, (tuple, list)):
+        return False
+    return any(
+        isinstance(e, (tuple, list)) and len(e) == 3
+        and isinstance(e[0], int) and not isinstance(e[0], bool) and e[0] > 0
+        and isinstance(e[1], int) and not isinstance(e[1], bool) and e[1] > 0
+        and e[0] != e[1] and isinstance(e[2], str) and bool(e[2].strip())
+        for e in children
+    )
+
+
 def effective_session_exit_code(run: object) -> int:
-    """Return 0 for clean exit or intentional `stop_when` SIGTERM/SIGHUP teardown; preserve crashes/timeouts."""
+    """Return 0 for clean exit or intentional `stop_when` SIGTERM/SIGHUP with child evidence."""
     exit_code = getattr(run, "exit_code", None)
     timed_out = bool(getattr(run, "timed_out", False))
     stopped_early = bool(getattr(run, "stopped_early", False))
     if timed_out or not isinstance(exit_code, int) or isinstance(exit_code, bool):
         return -1
-    if stopped_early and exit_code in (0, -int(signal.SIGTERM), -int(signal.SIGHUP)):
+    if exit_code == 0:
+        return 0
+    if (
+        stopped_early
+        and exit_code in (-int(signal.SIGTERM), -int(signal.SIGHUP))
+        and _has_valid_frontend_children(getattr(run, "frontend_children", ()))
+    ):
         return 0
     return exit_code
 
@@ -277,7 +279,8 @@ def canonical_tool_name(tool: object, executable: object = None, realpath: objec
             return "pi"
         if "@openai/codex" in cleaned:
             return "codex"
-    return str(tool or "").strip().lower()
+    fallback = str(tool or "").strip().lower()
+    return os.path.basename(fallback) if os.path.isabs(fallback) else fallback
 
 
 def validate_exec_provenance(
