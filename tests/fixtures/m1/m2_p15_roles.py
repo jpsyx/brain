@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import threading
 import time
 import urllib.request
 import uuid
@@ -17,17 +16,12 @@ if __package__:
     from .m2_common import (
         ALT_H, ALT_L, CTRL_M_KITTY, CTRL_P, CTRL_Q, _hash_trust_files, _query_brain_sessions,
         atomic_symlink_swap, build_m2_child_env, detect_brain_panel_side, detect_main_view,
-        query_receiver_jobs, run_doctor_isolated, verify_sessions_released,
+        run_doctor_isolated, verify_sessions_released,
     )
-    from .m2_rx_helpers import (
-        count_matching_answers, setup_m2_receiver_workspace, try_send_signed_inbound,
-    )
+    from .m2_p15_receiver_role import run_p15_receiver_role
     from .model import LoopbackModelServer, TurnSpec
     from .providers import LoopbackProviderServer
-    from .receiver_e2e import _read_server_port, find_verified_ready_launch_ids
-    from .receiver_recovery import (
-        _find_brain_pid, _find_receiver_child_pids, _kill_receiver_child, _new_brain_child_pids,
-    )
+    from .receiver_e2e import find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
     from .runner import M1_API_KEY, _read_brain_logs
     from .terminal import run_pty
@@ -40,17 +34,12 @@ else:
     from m2_common import (
         ALT_H, ALT_L, CTRL_M_KITTY, CTRL_P, CTRL_Q, _hash_trust_files, _query_brain_sessions,
         atomic_symlink_swap, build_m2_child_env, detect_brain_panel_side, detect_main_view,
-        query_receiver_jobs, run_doctor_isolated, verify_sessions_released,
+        run_doctor_isolated, verify_sessions_released,
     )
-    from m2_rx_helpers import (
-        count_matching_answers, setup_m2_receiver_workspace, try_send_signed_inbound,
-    )
+    from m2_p15_receiver_role import run_p15_receiver_role
     from model import LoopbackModelServer, TurnSpec
     from providers import LoopbackProviderServer
-    from receiver_e2e import _read_server_port, find_verified_ready_launch_ids
-    from receiver_recovery import (
-        _find_brain_pid, _find_receiver_child_pids, _kill_receiver_child, _new_brain_child_pids,
-    )
+    from receiver_e2e import find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
     from runner import M1_API_KEY, _read_brain_logs
     from terminal import run_pty
@@ -131,131 +120,20 @@ def run_p15_role_positive(
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         if role in ("email", "sms", "email-recovery", "sms-recovery"):
-            channel = "email" if role.startswith("email") else "sms"
-            is_recovery = role.endswith("-recovery")
-            atomic_symlink_swap(stable_bin, supported_codex)
-            home, _ws, ws_id, env = setup_m2_receiver_workspace(
-                ctx,
-                frontend="codex",
+            return run_p15_receiver_role(
+                brain_bin=brain_bin,
+                role=role,
+                uid=uid,
+                nonce=nonce,
+                ans=ans,
+                stable_bin=stable_bin,
+                supported_codex=supported_codex,
                 supported_dir=supported_dir,
+                ctx=ctx,
+                helper_path=helper_path,
                 model_srv=model_srv,
-                npm_reg=npm_reg,
                 provider=provider,
-                override_cmd=str(stable_bin),
-                include_supported=True,
-            )
-            state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
-            before_trust = _hash_trust_files(home, "codex")
-            gate = threading.Event()
-            if is_recovery:
-                model_srv.hold_first_request(nonce, gate, abort_held=True)
-            s2: dict[str, Any] = {
-                "sent": False,
-                "interrupted": not is_recovery,
-                "brain_pid": None,
-                "baseline_pids": set(),
-                "orig_conv_id": None,
-                "orig_instance": None,
-                "quit_sent": 0.0,
-            }
-            try:
-                with ScreenHelper(helper_path, rows=32, cols=120) as scr2:
-                    def step_r2() -> bytes | None:
-                        nonlocal frames, max_seq, geom_open_seen
-                        snap = scr2.snapshot()
-                        frames += 1
-                        max_seq = max(max_seq, snap.seq)
-                        ready_ids.update(find_verified_ready_launch_ids(home, ws_id, "codex"))
-                        cur_side, _ = detect_brain_panel_side(snap)
-                        if cur_side is not None:
-                            geom_open_seen = True
-                        port = _read_server_port(home)
-                        if not s2["sent"] and detect_main_view(snap) is not None and port is not None:
-                            if is_recovery and s2["brain_pid"] is None:
-                                bpid = _find_brain_pid(home)
-                                s2["brain_pid"] = bpid
-                                s2["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
-                            if try_send_signed_inbound(
-                                s2,
-                                port=port,
-                                channel=channel,
-                                provider=provider,
-                                msg_id_prefix=f"p15_{uid}",
-                                body_text=f"Reply to {nonce}",
-                            ):
-                                s2["sent"] = True
-                            return None
-                        if is_recovery and not s2["interrupted"]:
-                            jobs = query_receiver_jobs(state_db)
-                            job = jobs[0] if jobs else {}
-                            if (
-                                job.get("accepted_at_unix_ms") is not None
-                                and job.get("observation_session_id")
-                                and model_srv.held_request_seen(nonce)
-                            ):
-                                s2["orig_conv_id"] = job.get("conversation_id")
-                                s2["orig_instance"] = job.get("observation_instance")
-                                kids = _find_receiver_child_pids(
-                                    str(job["job_token"]),
-                                    instance_id=str(s2["orig_instance"]) if s2["orig_instance"] else None,
-                                )
-                                for epid in _new_brain_child_pids(s2["brain_pid"], s2["baseline_pids"]):
-                                    if all(p != epid for p, _ in kids):
-                                        kids.append((epid, s2["orig_instance"]))
-                                for kpid, _ in kids:
-                                    if _kill_receiver_child(kpid):
-                                        s2["interrupted"] = True
-                                if s2["interrupted"]:
-                                    gate.set()
-                            return None
-                        if (
-                            s2["interrupted"]
-                            and count_matching_answers(provider, channel, ans) == 1
-                            and cur_side is None
-                            and (time.monotonic() - s2["quit_sent"]) >= 0.5
-                        ):
-                            s2["quit_sent"] = time.monotonic()
-                            return CTRL_Q
-                        return None
-
-                    res2 = run_pty(
-                        brain_bin.resolve(),
-                        ["--with-receiver", "-w", "m1-fixture", "--codex", "--no-manual-sessions"],
-                        cwd=home,
-                        env=env,
-                        timeout_seconds=370.0 if is_recovery else 60.0,
-                        on_chunk=scr2.feed,
-                        step_send=step_r2,
-                    )
-            finally:
-                gate.set()
-            ready_ids.update(find_verified_ready_launch_ids(home, ws_id, "codex"))
-            jobs_final = query_receiver_jobs(state_db)
-            rec_verified = (
-                not is_recovery
-                or bool(
-                    jobs_final
-                    and jobs_final[0].get("attempt_kind") == "recovery"
-                    and jobs_final[0].get("conversation_id") == s2["orig_conv_id"]
-                )
-            )
-            child_exited = not res2.timed_out
-            released = verify_sessions_released(state_db, "codex")
-            unauth = (
-                model_srv.metrics().unauthorized_requests > 0
-                or provider.metrics().unauthorized_requests > 0
-            )
-            ok = (
-                child_exited
-                and s2["interrupted"]
-                and rec_verified
-                and count_matching_answers(provider, channel, ans) == 1
-                and released
-                and len(ready_ids) >= 1
-            )
-            return (
-                ok, frames, max_seq, env, before_trust == _hash_trust_files(home, "codex"),
-                len(ready_ids), geom_open_seen, child_exited, released, unauth,
+                npm_reg=npm_reg,
             )
 
         with CompiledFixtureLauncher(

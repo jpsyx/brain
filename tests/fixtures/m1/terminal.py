@@ -37,6 +37,7 @@ def reset_case_observations() -> None:
     """Clear per-case thread-local PTY provenance before starting a new case."""
     _THREAD_LOCAL.last_child_pid = None
     _THREAD_LOCAL.case_pty_runs = []
+    _THREAD_LOCAL.live_frontend_children = ()
 
 
 def reset_last_observed_child_pid() -> None:
@@ -48,6 +49,12 @@ def last_observed_child_pid() -> int | None:
     """Return the most recent real PTY child PID spawned on this thread."""
     val = getattr(_THREAD_LOCAL, "last_child_pid", None)
     return val if isinstance(val, int) and val > 0 else None
+
+
+def live_observed_frontend_children() -> tuple[tuple[int, int, str], ...]:
+    """Return the live real OS-sampled frontend children for the active `run_pty` call."""
+    live = getattr(_THREAD_LOCAL, "live_frontend_children", None)
+    return tuple(live) if isinstance(live, tuple) else ()
 
 
 def observed_case_runs() -> list[ObservedPtyRun]:
@@ -72,10 +79,12 @@ if __package__:
     from .exec_observer import sample_frontend_children
     from .isolated import wrap_loopback_only
     from .proc_observer import merge_observed_frontend_children
+    from .pty_reap import _decode_status, _peek_exited, _reap_bounded, _terminate_group
 else:
     from exec_observer import sample_frontend_children
     from isolated import wrap_loopback_only
     from proc_observer import merge_observed_frontend_children
+    from pty_reap import _decode_status, _peek_exited, _reap_bounded, _terminate_group
 
 # Safe VT/ANSI terminal capability queries and their protocol-only responses.
 # None of these ever emit newlines, Enter, or approval characters.
@@ -176,6 +185,7 @@ def run_pty(
     observed_children: dict[int, tuple[int, int, str]] = {}
     last_sample_at = 0.0
     _THREAD_LOCAL.last_child_pid = pid
+    _THREAD_LOCAL.live_frontend_children = ()
     if on_start is not None:
         on_start(pid)
     try:
@@ -190,6 +200,7 @@ def run_pty(
                 if bpid > 0:
                     observed_brain_pid = bpid
                 merge_observed_frontend_children(observed_children, kids, eff_frontend)
+                _THREAD_LOCAL.live_frontend_children = tuple(observed_children.values())
             exited = _peek_exited(pid)
             if exited:
                 _drain_remaining(master_fd, buf, max_buffer_bytes, on_chunk=on_chunk)
@@ -241,6 +252,7 @@ def run_pty(
             if bpid > 0:
                 observed_brain_pid = bpid
             merge_observed_frontend_children(observed_children, kids, eff_frontend)
+        _THREAD_LOCAL.live_frontend_children = ()
         master_closed = False
 
         def _close_master() -> None:
@@ -325,72 +337,3 @@ def _respond_to_queries(master_fd: int, tail: bytearray, chunk: bytes) -> int:
             if idx >= 0:
                 del tail[: idx + len(query)]
     return sent
-
-
-def _decode_status(status: int) -> int:
-    if os.WIFEXITED(status):
-        return os.WEXITSTATUS(status)
-    if os.WIFSIGNALED(status):
-        return -os.WTERMSIG(status)
-    return status
-
-
-def _peek_exited(pid: int) -> bool:
-    """Check whether `pid` has exited without reaping it (keeps PID/PGID pinned)."""
-    try:
-        info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-    except ChildProcessError:
-        return True
-    return info is not None and info.si_pid == pid
-
-
-def _reap_bounded(pid: int, *, timeout_seconds: float = 0.3) -> int | None:
-    end = time.monotonic() + timeout_seconds
-    while time.monotonic() < end:
-        try:
-            done, status = os.waitpid(pid, os.WNOHANG)
-            if done == pid:
-                return _decode_status(status)
-        except ChildProcessError:
-            return None
-        time.sleep(0.01)
-    try:
-        done, status = os.waitpid(pid, os.WNOHANG)
-        if done == pid:
-            return _decode_status(status)
-    except ChildProcessError:
-        return None
-    return None
-
-
-def _terminate_group(
-    pid: int,
-    *,
-    leader_already_exited: bool = False,
-    after_first_signal: Callable[[], None] | None = None,
-) -> int | None:
-    if leader_already_exited:
-        for sig, delay in ((signal.SIGTERM, 0.05), (signal.SIGKILL, 0.0)):
-            try:
-                os.killpg(pid, sig)
-            except (ProcessLookupError, OSError):
-                break
-            if delay > 0:
-                time.sleep(delay)
-        return _reap_bounded(pid, timeout_seconds=0.1)
-
-    for idx, (sig, grace) in enumerate(((signal.SIGTERM, 0.8), (signal.SIGKILL, 0.0))):
-        try:
-            os.killpg(pid, sig)
-        except OSError:
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
-        if idx == 0 and after_first_signal is not None:
-            after_first_signal()
-        if grace > 0:
-            reaped = _reap_bounded(pid, timeout_seconds=grace)
-            if reaped is not None:
-                return reaped
-    return _reap_bounded(pid, timeout_seconds=0.2)
