@@ -16,17 +16,23 @@ if __package__:
         query_receiver_deliveries, query_receiver_jobs, require_m2_screen, verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
+    from .m2_p14_launch1 import quit_p14_stage, run_p14_launch1
     from .m2_rx_helpers import (
         count_cancel_notices, count_matching_answers, setup_m2_receiver_workspace,
         try_send_signed_inbound,
     )
     from .model import LoopbackModelServer, TurnSpec
     from .providers import LoopbackProviderServer
-    from .ready_gate import advance_cancel_hold
+    from .ready_gate import (
+        advance_cancel_hold, attempt_observation_ready, launcher_comms_for_frontend,
+        runs_provenance_complete,
+    )
     from .receiver_e2e import _read_server_port, find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
     from .runner import M1_API_KEY
-    from .terminal import observed_case_runs, reset_case_observations, run_pty
+    from .terminal import (
+        live_observed_frontend_children, observed_case_runs, reset_case_observations, run_pty,
+    )
 else:
     from frames import ScreenHelper
     from isolated import IsolatedContext
@@ -36,26 +42,23 @@ else:
         query_receiver_deliveries, query_receiver_jobs, require_m2_screen, verify_sessions_released,
     )
     from m2_matrix import register_row_handler
+    from m2_p14_launch1 import quit_p14_stage, run_p14_launch1
     from m2_rx_helpers import (
         count_cancel_notices, count_matching_answers, setup_m2_receiver_workspace,
         try_send_signed_inbound,
     )
     from model import LoopbackModelServer, TurnSpec
     from providers import LoopbackProviderServer
-    from ready_gate import advance_cancel_hold
+    from ready_gate import (
+        advance_cancel_hold, attempt_observation_ready, launcher_comms_for_frontend,
+        runs_provenance_complete,
+    )
     from receiver_e2e import _read_server_port, find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
     from runner import M1_API_KEY
-    from terminal import observed_case_runs, reset_case_observations, run_pty
-
-
-def _quit_stage(state: dict[str, Any], now: float, *, outcome: str | None = None, gate: threading.Event | None = None) -> bytes:
-    if outcome is not None:
-        state["cancel_outcome"] = outcome
-    if gate is not None:
-        gate.set()
-    state["stage"], state["t"] = "quit", now
-    return CTRL_Q
+    from terminal import (
+        live_observed_frontend_children, observed_case_runs, reset_case_observations, run_pty,
+    )
 
 
 def _handle_p14(
@@ -70,6 +73,7 @@ def _handle_p14(
     _, frontend, channel = case_key.split(":")
     helper_path = require_m2_screen()
     flag = FRONTEND_CLI_FLAGS[frontend]
+    launcher_comms = launcher_comms_for_frontend(frontend)
     uid = uuid.uuid4().hex[:6]
     n1, a1 = f"m2p14ret{uid}", f"p14-retry-ok-{frontend}-{uid}"
     n2, a2 = f"m2p14amb{uid}", f"p14-ambig-{frontend}-{uid}"
@@ -98,117 +102,30 @@ def _handle_p14(
         )
         state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
         before_trust = _hash_trust_files(home, frontend)
-        total_frames = 0
-        total_max_seq = 0
         ready_ids: set[str] = set()
-        geom_open_seen = False
-        geom_hidden_seen = False
 
-        # HTTP 429 is classified as DefinitelyNotAccepted(TransportUnavailable) for BOTH Twilio & Resend -> 60s retry!
-        # Match on `a1` so SMS start notices pass through untouched and the 429 hits Job 1's actual final-answer!
-        provider.fail_next_deliveries(1, status=429, match_substring=a1)
+        res1, st, total_frames, total_max_seq, geom_open_seen, geom_hidden_seen = run_p14_launch1(
+            brain_bin=brain_bin,
+            home=home,
+            ws_id=ws_id,
+            frontend=frontend,
+            flag=flag,
+            channel=channel,
+            uid=uid,
+            n1=n1,
+            a1=a1,
+            n2=n2,
+            a2=a2,
+            expected_ambig_state=expected_ambig_state,
+            env=env,
+            helper_path=helper_path,
+            model_srv=model_srv,
+            provider=provider,
+            state_db=state_db,
+            ready_ids=ready_ids,
+        )
 
-        st: dict[str, Any] = {
-            "stage": "send1",
-            "t": time.monotonic(),
-            "d1_id": None,
-            "d2_id": None,
-            "def_fail_seen": False,
-            "retry_ok": False,
-            "ambig_l1_ok": False,
-        }
-        with ScreenHelper(helper_path, rows=32, cols=120) as scr1:
-            def step1() -> bytes | None:
-                nonlocal total_frames, total_max_seq, geom_open_seen, geom_hidden_seen
-                snap = scr1.snapshot()
-                total_frames += 1
-                total_max_seq = max(total_max_seq, snap.seq)
-                ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                now = time.monotonic()
-                dt = now - st["t"]
-                cur_side, _ = detect_brain_panel_side(snap)
-                if cur_side is not None:
-                    geom_open_seen = True
-                stage = st["stage"]
-
-                if stage == "send1":
-                    port = _read_server_port(home)
-                    if detect_main_view(snap) is not None and try_send_signed_inbound(
-                        st, port=port, channel=channel, provider=provider,
-                        msg_id_prefix=f"p14_1_{uid}", body_text=f"Reply concisely to {n1}",
-                        subject=f"M2 P14 Retry {uid}",
-                    ):
-                        st["stage"], st["t"] = "wait_retry", now
-                    elif dt >= 20.0:
-                        return _quit_stage(st, now)
-                    return None
-
-                if stage == "wait_retry":
-                    failed_att, _ = provider.fault_counts()
-                    delivs = [d for d in query_receiver_deliveries(state_db) if d.get("response_kind") == "final-answer"]
-                    if failed_att >= 1 and delivs:
-                        if st["d1_id"] is None:
-                            st["d1_id"] = delivs[0].get("delivery_id")
-                        if delivs[0].get("state") == "retrying" and delivs[0].get("retry_at_unix_ms") is not None:
-                            st["def_fail_seen"] = True
-                    if (
-                        st["def_fail_seen"]
-                        and count_matching_answers(provider, channel, a1) == 1
-                        and delivs
-                        and delivs[0].get("state") == "acknowledged"
-                        and delivs[0].get("delivery_id") == st["d1_id"]
-                        and int(delivs[0].get("attempt_count", 0)) >= 2
-                    ):
-                        st["retry_ok"] = True
-                        if not st.get("ambig_armed"):
-                            provider.drop_next_after_accept(1, match_substring=a2)
-                            st["ambig_armed"] = True
-                        if try_send_signed_inbound(
-                            st, port=_read_server_port(home), channel=channel, provider=provider,
-                            msg_id_prefix=f"p14_2_{uid}", body_text=f"Reply concisely to {n2}",
-                            subject=f"M2 P14 Ambig {uid}", peer=True,
-                        ):
-                            st["stage"], st["t"] = "wait_ambig", now
-                    elif dt >= 105.0:
-                        return _quit_stage(st, now)
-                    return None
-
-                if stage == "wait_ambig":
-                    _, dropped = provider.fault_counts()
-                    delivs = [d for d in query_receiver_deliveries(state_db) if d.get("response_kind") == "final-answer"]
-                    if dropped >= 1 and len(delivs) >= 2 and cur_side is None:
-                        geom_hidden_seen = True
-                        d2 = delivs[1]
-                        if d2.get("state") == expected_ambig_state:
-                            st["d2_id"] = d2.get("delivery_id")
-                            retry_check = (d2.get("retry_at_unix_ms") is None) if channel == "sms" else (d2.get("retry_at_unix_ms") is not None)
-                            st["ambig_l1_ok"] = (
-                                retry_check
-                                and int(d2.get("attempt_count", 0)) == 1
-                                and count_matching_answers(provider, channel, a2) == 1
-                                and count_cancel_notices(provider, channel) == 0
-                            )
-                            return _quit_stage(st, now)
-                    elif dt >= 30.0:
-                        return _quit_stage(st, now)
-                    return None
-
-                if stage == "quit" and dt >= 0.5:
-                    st["t"] = now
-                    return CTRL_Q
-                return None
-
-            res1 = run_pty(
-                brain_bin.resolve(),
-                ["--with-receiver", "-w", "m1-fixture", flag, "--no-manual-sessions"],
-                cwd=home,
-                env=env,
-                timeout_seconds=160.0,
-                on_chunk=scr1.feed,
-                step_send=step1,
-            )
-
-        ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
+        l1_ready_count = len(ready_ids)
         # Launch 2: Verify Job 2 ambiguous/retrying state survives restart + exercise cancellation-notice unknown-acceptance fault!
         g3 = threading.Event()
         model_srv.hold_first_request(n3, g3, abort_held=True)
@@ -217,6 +134,8 @@ def _handle_p14(
             "t": time.monotonic(),
             "sub": 0,
             "alt_l_seq": 0,
+            "n3_obs_since": None,
+            "n3_obs_state": "waiting",
             "cancel_sent_at": None,
             "cancel_outcome": "pending",
             "prior_job_ids": set(),
@@ -231,6 +150,7 @@ def _handle_p14(
                     total_frames += 1
                     total_max_seq = max(total_max_seq, snap.seq)
                     ready_ids.update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                    live_children = live_observed_frontend_children()
                     now = time.monotonic()
                     dt = now - st2["t"]
                     cur_side, _ = detect_brain_panel_side(snap)
@@ -257,17 +177,28 @@ def _handle_p14(
                                 subject=f"M2 P14 Cancel Fault {uid}",
                             ):
                                 st2["stage"], st2["t"], st2["sub"] = "cancel_for_notice_fault", now, 0
-                        elif dt >= 15.0:
-                            return _quit_stage(st2, now, outcome="restart_timeout", gate=g3)
+                        if st2["stage"] == "verify_restart" and dt >= 15.0:
+                            return quit_p14_stage(st2, now, outcome="restart_timeout", gate=g3)
                         return None
 
                     if stage == "cancel_for_notice_fault":
                         if st2["sub"] == 0:
                             if model_srv.held_request_seen(n3) and cur_side is not None:
-                                st2["sub"], st2["t"], st2["alt_l_seq"] = 1, now, snap.seq
-                                return ALT_L
+                                st2["n3_obs_since"], obs3 = attempt_observation_ready(
+                                    verified_ready_ids=ready_ids,
+                                    observed_children=live_children,
+                                    accepted_since=st2["n3_obs_since"],
+                                    now=now,
+                                    min_ready_count=max(3, l1_ready_count + 1),
+                                    exclude_launcher_comms=launcher_comms,
+                                    timeout_s=5.0,
+                                )
+                                st2["n3_obs_state"] = obs3
+                                if obs3 != "pending":
+                                    st2["sub"], st2["t"], st2["alt_l_seq"] = 1, now, snap.seq
+                                    return ALT_L
                             if dt >= 25.0:
-                                return _quit_stage(st2, now, outcome="hold_not_reached", gate=g3)
+                                return quit_p14_stage(st2, now, outcome="hold_not_reached", gate=g3)
                             return None
                         if st2["sub"] == 1 and (snap.seq > st2["alt_l_seq"] or dt >= 0.25):
                             st2["sub"], st2["t"], st2["cancel_sent_at"] = 2, now, now
@@ -283,7 +214,7 @@ def _handle_p14(
                             if outcome == "canceled":
                                 st2["cancel_outcome"], st2["sub"], st2["t"] = outcome, 3, now
                             elif outcome in ("answer_won", "timed_out"):
-                                return _quit_stage(st2, now, outcome=outcome)
+                                return quit_p14_stage(st2, now, outcome=outcome)
                             return None
                         if st2["sub"] == 3:
                             a3_cnt = count_matching_answers(provider, channel, a3)
@@ -294,9 +225,9 @@ def _handle_p14(
                                     and count_cancel_notices(provider, channel) == 1 and a3_cnt == 0
                                 ):
                                     st2["notice_fault_ok"] = True
-                                    return _quit_stage(st2, now)
+                                    return quit_p14_stage(st2, now)
                             if a3_cnt > 0 or dt >= 20.0:
-                                return _quit_stage(st2, now, outcome="answer_after_cancel" if a3_cnt > 0 else "notice_settle_timeout")
+                                return quit_p14_stage(st2, now, outcome="answer_after_cancel" if a3_cnt > 0 else "notice_settle_timeout")
                         return None
 
                     if stage == "quit" and dt >= 0.5:
@@ -309,7 +240,7 @@ def _handle_p14(
                     ["--with-receiver", "-w", "m1-fixture", flag, "--no-manual-sessions"],
                     cwd=home,
                     env=env,
-                    timeout_seconds=65.0,
+                    timeout_seconds=75.0,
                     on_chunk=scr2.feed,
                     step_send=step2,
                 )
@@ -328,11 +259,21 @@ def _handle_p14(
         ambig_all_ok = st["ambig_l1_ok"] and st2["restart_survived"] and st2["notice_fault_ok"] and cancel_cnt == 1
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend)
-        execs, sess_cnt = collect_m2_execs(frontend, observed_case_runs(), probe_env=env)
+        runs = observed_case_runs()
+        execs, sess_cnt = collect_m2_execs(frontend, runs, probe_env=env)
+        provenance_ok = runs_provenance_complete(
+            frontend=frontend,
+            runs=runs,
+            ready_cnt=ready_cnt,
+            sess_cnt=sess_cnt,
+            min_ready_count=3,
+            min_session_execs=3,
+            min_children_by_run=(2, 1),
+        )
         subchecks = {
-            "definite_failure": {"ok": st["def_fail_seen"], "measured": True, "detail": f"provider_429_count={failed_att}"},
+            "definite_failure": {"ok": st["def_fail_seen"], "measured": True, "detail": f"provider_429_count={failed_att} n1_obs={st['n1_obs_state']}"},
             "retry_window": {"ok": st["retry_ok"] and ack_cnt == 1, "measured": True, "detail": f"same_id_retried_ack={st['retry_ok']} ack_count={ack_cnt}"},
-            "ambiguous_preserved": {"ok": ambig_all_ok, "measured": True, "detail": f"state={expected_ambig_state} dropped={dropped} restart={st2['restart_survived']} notice_fault={st2['notice_fault_ok']} cancel={st2['cancel_outcome']} notices={cancel_cnt} ready={ready_cnt}"},
+            "ambiguous_preserved": {"ok": ambig_all_ok and provenance_ok, "measured": True, "detail": f"state={expected_ambig_state} dropped={dropped} restart={st2['restart_survived']} notice_fault={st2['notice_fault_ok']} cancel={st2['cancel_outcome']} notices={cancel_cnt} ready={ready_cnt} execs={sess_cnt} provenance={provenance_ok} n2_obs={st['n2_obs_state']} n3_obs={st2['n3_obs_state']}"},
         }
         ok = (
             not (res1.timed_out or res2.timed_out)
@@ -341,7 +282,9 @@ def _handle_p14(
             and ambig_all_ok
             and ack_cnt == 1
             and cancel_cnt == 1
-            and ready_cnt >= 1
+            and ready_cnt >= 3
+            and sess_cnt >= 3
+            and provenance_ok
         )
         return build_m2_record(
             case_key=case_key,
@@ -363,7 +306,7 @@ def _handle_p14(
                 model_srv.metrics().unauthorized_requests > 0
                 or provider.metrics().unauthorized_requests > 0
             ),
-            reason=f"stage={st['stage']}/{st2['stage']} cancel={st2['cancel_outcome']} fail={st['def_fail_seen']} retry={st['retry_ok']} ambig={ambig_all_ok} ack={ack_cnt} notices={cancel_cnt}",
+            reason=f"stage={st['stage']}/{st2['stage']} cancel={st2['cancel_outcome']} fail={st['def_fail_seen']} retry={st['retry_ok']} ambig={ambig_all_ok} ack={ack_cnt} notices={cancel_cnt} ready={ready_cnt} execs={sess_cnt} prov={provenance_ok} obs={st['n1_obs_state']}/{st['n2_obs_state']}/{st2['n3_obs_state']}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p14-delivery-faults-{channel}"],
             simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry"],
             terminal_deliveries=ack_cnt,

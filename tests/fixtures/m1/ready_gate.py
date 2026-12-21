@@ -25,6 +25,15 @@ def advance_ready_hold(
     return started
 
 
+def launcher_comms_for_frontend(frontend: str) -> tuple[str, ...]:
+    """Return transient launcher wrapper comms to exclude during live child sampling.
+
+    Only Codex spawns a `node` wrapper before execing its native binary; `pi` runs
+    directly inside `node` and must never exclude `node`/`nodejs`.
+    """
+    return ("node", "nodejs") if frontend.strip().lower() == "codex" else ()
+
+
 def filter_sampled_frontend_children(
     children: Sequence[tuple[int, int, str]],
     *,
@@ -173,3 +182,33 @@ def advance_cancel_hold(
         gate.set()
         return "timed_out"
     return "pending"
+
+
+def runs_provenance_complete(
+    *,
+    frontend: str,
+    runs: Sequence[Any],
+    ready_cnt: int,
+    sess_cnt: int,
+    min_ready_count: int,
+    min_session_execs: int,
+    min_children_by_run: Sequence[int],
+) -> bool:
+    """Return True iff readiness, session-exec count, and per-run real children meet floors."""
+    if ready_cnt < min_ready_count or sess_cnt < min_session_execs:
+        return False
+    if len(runs) != len(min_children_by_run):
+        return False
+    launcher_comms = launcher_comms_for_frontend(frontend)
+    all_pids: set[int] = set()
+    for run, min_children in zip(runs, min_children_by_run):
+        children = getattr(run, "frontend_children", ())
+        valid = filter_sampled_frontend_children(
+            children,
+            exclude_launcher_comms=launcher_comms,
+        )
+        run_pids = {c[0] for c in valid}
+        if len(run_pids) < min_children:
+            return False
+        all_pids.update(run_pids)
+    return len(all_pids) >= min_session_execs
