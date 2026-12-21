@@ -138,3 +138,54 @@ fn uncertain_send_failure_reports_notice_discards_queue_and_never_logs_prompt() 
         "prompt content must never appear in logs: {logs:?}"
     );
 }
+
+#[test]
+fn queued_followup_after_prompted_launch_waits_for_main_readiness_before_sending() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.brain.use_real_async_workers_for_test();
+
+    let recording = TransportRecording::default();
+    app.brain.replace_brain_transport(recording.transport());
+
+    // Launch Main cold with an initial prompt, then queue a follow-up while Starting.
+    assert!(app.open_or_focus_brain(Some("cold prompt n1")));
+    assert!(app.brain.has_pending_launches());
+    app.send_brain_prompt("queued followup n2");
+
+    // Attach Main: lifecycle/ready has NOT been written yet, so n2 must wait
+    // rather than racing TUI startup and being dropped during raw-mode init.
+    app.drain_pending_launches_for_test();
+    app.tick_manual_sessions();
+    assert!(
+        recording.inputs().is_empty(),
+        "queued follow-up must wait for Main lifecycle/ready before writing to PTY: {:?}",
+        recording.inputs()
+    );
+
+    // Publish a valid 0600 `claude\n` ready marker and poll readiness.
+    let lifecycle_dir = app
+        .brain
+        .main_controller()
+        .and_then(crate::agent::AgentController::active_lifecycle_dir)
+        .expect("real launch bundle must expose active_lifecycle_dir")
+        .to_path_buf();
+    let ready_path = lifecycle_dir.join("ready");
+    std::fs::write(&ready_path, "claude\n").unwrap();
+    std::fs::set_permissions(&ready_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    app.poll_pending_launches();
+    let sent: Vec<String> = recording
+        .inputs()
+        .into_iter()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect();
+    assert_eq!(
+        sent.iter().filter(|s| s.contains("queued followup n2")).count(),
+        1,
+        "queued follow-up must drain once Main lifecycle/ready is verified: {sent:?}"
+    );
+}

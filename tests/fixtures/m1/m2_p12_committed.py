@@ -47,6 +47,13 @@ else:
     from terminal import observed_case_runs, reset_case_observations, run_pty
 
 
+def _arm_committed_answer_hold(
+    provider: LoopbackProviderServer, io_gate: threading.Event, answer_token: str
+) -> None:
+    """Hold only the committed final answer so SMS start notices pass through untouched."""
+    provider.hold_next_delivery(io_gate, match_substring=answer_token)
+
+
 def _handle_p12(
     case_key: str,
     brain_bin: pathlib.Path,
@@ -82,7 +89,7 @@ def _handle_p12(
         gen_gate = threading.Event()
         io_gate = threading.Event()
         model_srv.hold_first_request(n1, gen_gate, abort_held=False)
-        provider.hold_next_delivery(io_gate)
+        _arm_committed_answer_hold(provider, io_gate, a1)
 
         st: dict[str, Any] = {
             "stage": "send_msg",

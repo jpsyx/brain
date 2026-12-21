@@ -18,6 +18,8 @@ import tempfile
 import threading
 from dataclasses import dataclass
 
+_VERSION_HELP_FLAGS: frozenset[str] = frozenset({"--version", "-V", "--help", "-h"})
+
 _C_SOURCE_TEMPLATE = r"""
 #include <errno.h>
 #include <stdio.h>
@@ -91,8 +93,14 @@ static int is_probe_invocation(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (is_probe_invocation(argc, argv)) {
-        char pbuf[128];
-        snprintf(pbuf, sizeof(pbuf), "PROBE\t%s\n", argc >= 2 ? argv[1] : "");
+        char pbuf[256];
+        snprintf(
+            pbuf,
+            sizeof(pbuf),
+            "PROBE\t%s\t%s\n",
+            argc >= 2 ? argv[1] : "",
+            argc >= 2 ? argv[argc - 1] : ""
+        );
         char preply[64];
         (void)coordinate(pbuf, preply, sizeof(preply));
     } else {
@@ -153,6 +161,7 @@ class CompiledFixtureLauncher:
         self._probe_hold_gate: threading.Event | None = None
         self._probe_hold_seen = threading.Event()
         self._probe_hold_remaining = 0
+        self._probe_skip_version_help = False
         self._receiver_hold_gate: threading.Event | None = None
         self._receiver_hold_seen = threading.Event()
         self._receiver_hold_remaining = 0
@@ -244,8 +253,14 @@ class CompiledFixtureLauncher:
             reply = b"EXEC\n"
             if parts and parts[0] == "PROBE":
                 gate: threading.Event | None = None
+                probe_args = {p for p in parts[1:3] if p}
+                is_version_help = bool(probe_args & _VERSION_HELP_FLAGS)
                 with self._lock:
-                    if self._probe_hold_remaining > 0 and self._probe_hold_gate is not None:
+                    if (
+                        self._probe_hold_remaining > 0
+                        and self._probe_hold_gate is not None
+                        and not (self._probe_skip_version_help and is_version_help)
+                    ):
                         self._probe_hold_remaining -= 1
                         gate = self._probe_hold_gate
                         self._probe_hold_seen.set()
@@ -297,11 +312,14 @@ class CompiledFixtureLauncher:
         with self._lock:
             return list(self._attempts)
 
-    def hold_next_probe(self, gate: threading.Event, count: int = 1) -> None:
+    def hold_next_probe(
+        self, gate: threading.Event, count: int = 1, *, skip_version_help: bool = False
+    ) -> None:
         with self._lock:
             self._probe_hold_seen.clear()
             self._probe_hold_gate = gate
             self._probe_hold_remaining = count
+            self._probe_skip_version_help = skip_version_help
 
     def probe_held_seen(self) -> bool:
         return self._probe_hold_seen.is_set()

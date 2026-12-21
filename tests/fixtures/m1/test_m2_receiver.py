@@ -114,6 +114,102 @@ class TestM2ReceiverHandlers(unittest.TestCase):
             self.assertEqual(metrics.duplicate_requests, 0)
             self.assertEqual(metrics.rejected_requests, 1)
 
+    def test_new_b3_p10_conversation_lineage_matches_sms_and_email_uncertain_contract(self) -> None:
+        import m2_p10_focus
+
+        sms_shared = [
+            {"state": "done", "conversation_id": "conv-sms-1"},
+            {"state": "done", "conversation_id": "conv-sms-1"},
+        ]
+        sms_split = [
+            {"state": "done", "conversation_id": "conv-sms-1"},
+            {"state": "done", "conversation_id": "conv-sms-2"},
+        ]
+        email_uncertain = [
+            {"state": "done", "conversation_id": "conv-em-1"},
+            {"state": "done", "conversation_id": "conv-em-2"},
+        ]
+        email_merged = [
+            {"state": "done", "conversation_id": "conv-em-1"},
+            {"state": "done", "conversation_id": "conv-em-1"},
+        ]
+        self.assertTrue(m2_p10_focus._receiver_conversation_lineage_ok("sms", sms_shared))
+        self.assertFalse(m2_p10_focus._receiver_conversation_lineage_ok("sms", sms_split))
+        self.assertTrue(m2_p10_focus._receiver_conversation_lineage_ok("email", email_uncertain))
+        self.assertFalse(m2_p10_focus._receiver_conversation_lineage_ok("email", email_merged))
+        self.assertFalse(
+            m2_p10_focus._receiver_conversation_lineage_ok(
+                "email",
+                [{"state": "done", "conversation_id": ""}, {"state": "done", "conversation_id": "c2"}],
+            )
+        )
+        self.assertFalse(
+            m2_p10_focus._receiver_conversation_lineage_ok(
+                "email",
+                [{"state": "running", "conversation_id": "c1"}, {"state": "done", "conversation_id": "c2"}],
+            )
+        )
+
+    def test_new_b4_provider_hold_next_delivery_match_substring_skips_sms_start_notice(self) -> None:
+        import base64
+        import threading
+        import urllib.parse
+        import urllib.request
+        import m2_p12_committed
+        from providers import LoopbackProviderServer
+
+        answer_token = "p12-committed-claude-abc123"
+        io_gate = threading.Event()
+        with LoopbackProviderServer() as provider:
+            m2_p12_committed._arm_committed_answer_hold(provider, io_gate, answer_token)
+            url = (
+                f"{provider.base_url}/2010-04-01/Accounts/"
+                f"{provider.twilio_account_sid}/Messages.json"
+            )
+            basic = base64.b64encode(
+                f"{provider.twilio_account_sid}:{provider.twilio_auth_token}".encode("utf-8")
+            ).decode("ascii")
+            headers = {
+                "Authorization": f"Basic {basic}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            }
+
+            def _post_sms(body_text: str) -> int:
+                data = urllib.parse.urlencode(
+                    {"To": "+15551234567", "From": "+15550001111", "Body": body_text}
+                ).encode("utf-8")
+                req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    return int(resp.status)
+
+            # 1. SMS start notice MUST NOT consume io_gate or set delivery_held_seen().
+            status_start = _post_sms("Started working on your request.")
+            self.assertEqual(status_start, 201)
+            self.assertFalse(
+                provider.delivery_held_seen(),
+                "start notice must not consume the final-answer hold gate",
+            )
+
+            # 2. Final answer containing answer_token MUST be held until io_gate releases.
+            statuses: list[int] = []
+            th = threading.Thread(
+                target=lambda: statuses.append(_post_sms(f"Here is your reply: {answer_token}"))
+            )
+            th.start()
+            try:
+                waiter = threading.Event()
+                for _ in range(40):
+                    if provider.delivery_held_seen():
+                        break
+                    waiter.wait(0.05)
+                self.assertTrue(provider.delivery_held_seen(), "final answer must be held in-flight")
+                self.assertTrue(th.is_alive(), "final answer request must stay blocked on io_gate")
+            finally:
+                io_gate.set()
+                th.join(timeout=5.0)
+            self.assertEqual(statuses, [201])
+            self.assertEqual(provider.metrics().sms_deliveries, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

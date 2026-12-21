@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
-from exec_observer import observe_session_exec, probe_case_executable
+from exec_observer import effective_session_exit_code, observe_session_exec, probe_case_executable
 from m2_matrix import sha256_file
 from manual import run_a01_manual_variant, run_a01_restart_palette
 from terminal import observed_case_runs, reset_case_observations
@@ -520,7 +520,7 @@ def _attach_per_case_provenance(
             and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09")
         ):
             for run in matching_runs:
-                run_exit = run.exit_code if (run.exit_code is not None and not run.timed_out) else -1
+                run_exit = effective_session_exit_code(run)
                 for child_pid, child_ppid, child_comm in run.frontend_children:
                     if (tool, child_pid) in seen_child_pids:
                         continue

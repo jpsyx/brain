@@ -43,6 +43,12 @@ else:
     from workspace import create_disposable_workspace
 
 
+HOLD_STEP_S = 0.12
+HOLD_SETTLE_S = 0.18
+DISCARD_HOLD_TOTAL_S = (3 * HOLD_STEP_S) + HOLD_SETTLE_S
+START_QUEUE_HOLD_TOTAL_S = (6 * HOLD_STEP_S) + HOLD_SETTLE_S
+
+
 def _handle_p07(
     case_key: str,
     brain_bin: pathlib.Path,
@@ -96,7 +102,7 @@ def _handle_p07(
                 npm_reg=npm_reg,
             )
             before_trust = _hash_trust_files(home, frontend)
-            launcher.hold_next_probe(discard_gate, count=1)
+            launcher.hold_next_probe(discard_gate, count=1, skip_version_help=True)
 
             st: dict[str, Any] = {
                 "stage": "discard_starting",
@@ -127,43 +133,43 @@ def _handle_p07(
                         stage = st["stage"]
 
                         if stage == "discard_starting":
-                            # Open Main via task prompt -> hold in Starting -> queue 2nd prompt -> close Main (discards both!).
+                            # Open Main via task prompt -> hold long probe in Starting -> queue 2nd prompt -> close Main (discards both!).
                             if st["sub"] == 0 and detect_main_view(snap) is not None:
                                 st["sub"] = 1; st["t"] = now; return CTRL_SHIFT_M_KITTY
                             if st["sub"] == 1 and dt >= 0.4: st["sub"] = 2; return f"Discard {n_disc1}".encode()
                             if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; return b"\r"
                             if st["sub"] == 3 and launcher.probe_held_seen():
                                 st["sub"] = 4; st["t"] = now; return ALT_H + CTRL_SHIFT_M_KITTY
-                            if st["sub"] == 4 and dt >= 0.4: st["sub"] = 5; return f"Discard {n_disc2}".encode()
-                            if st["sub"] == 5 and dt >= 0.8: st["sub"] = 6; return b"\r"
-                            if st["sub"] == 6 and dt >= 1.2:
+                            if st["sub"] == 4 and dt >= HOLD_STEP_S: st["sub"] = 5; return f"Discard {n_disc2}".encode()
+                            if st["sub"] == 5 and dt >= 2 * HOLD_STEP_S: st["sub"] = 6; return b"\r"
+                            if st["sub"] == 6 and dt >= 3 * HOLD_STEP_S:
                                 st["sub"] = 7; st["t"] = now; return CTRL_X
-                            if st["sub"] == 7 and dt >= 0.5:
+                            if st["sub"] == 7 and dt >= HOLD_SETTLE_S:
                                 discard_gate.set()
                                 st["sub"] = 8; st["t"] = now
                                 return None
                             if st["sub"] == 8 and cur_side is None and dt >= 0.6:
                                 st["geom_hidden_seen"] = True
                                 st["discard_ok"] = model_srv.metrics().matched_requests == 0
-                                launcher.hold_next_probe(start_gate, count=1)
+                                launcher.hold_next_probe(start_gate, count=1, skip_version_help=True)
                                 st["stage"], st["t"], st["sub"] = "cold_and_starting_queue", now, 0
                                 return CTRL_SHIFT_M_KITTY
                             return None
 
                         if stage == "cold_and_starting_queue":
-                            # Submit n1 (cold), hold in Starting, cancel modal + Ctrl+M + queue n2 while STILL Starting!
+                            # Submit n1 (cold), hold long probe in Starting, cancel modal + Ctrl+M + queue n2 while STILL Starting!
                             if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return f"Cold task prompt {n1}".encode()
                             if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"\r"
                             if st["sub"] == 2 and launcher.probe_held_seen():
                                 st["sub"] = 3; st["t"] = now; return ALT_H + CTRL_SHIFT_M_KITTY
-                            if st["sub"] == 3 and dt >= 0.4: st["sub"] = 4; return f"Canceled {n_cancel}".encode()
-                            if st["sub"] == 4 and dt >= 0.8: st["sub"] = 5; return ESC
-                            if st["sub"] == 5 and dt >= 1.2: st["sub"] = 6; return CTRL_M_KITTY
-                            if st["sub"] == 6 and dt >= 1.6: st["sub"] = 7; return ALT_H + CTRL_SHIFT_M_KITTY
-                            if st["sub"] == 7 and dt >= 2.0: st["sub"] = 8; return f"Queued task prompt {n2}".encode()
-                            if st["sub"] == 8 and dt >= 2.4:
+                            if st["sub"] == 3 and dt >= HOLD_STEP_S: st["sub"] = 4; return f"Canceled {n_cancel}".encode()
+                            if st["sub"] == 4 and dt >= 2 * HOLD_STEP_S: st["sub"] = 5; return ESC
+                            if st["sub"] == 5 and dt >= 3 * HOLD_STEP_S: st["sub"] = 6; return CTRL_M_KITTY
+                            if st["sub"] == 6 and dt >= 4 * HOLD_STEP_S: st["sub"] = 7; return ALT_H + CTRL_SHIFT_M_KITTY
+                            if st["sub"] == 7 and dt >= 5 * HOLD_STEP_S: st["sub"] = 8; return f"Queued task prompt {n2}".encode()
+                            if st["sub"] == 8 and dt >= 6 * HOLD_STEP_S:
                                 st["sub"] = 9; st["t"] = now; return b"\r"
-                            if st["sub"] == 9 and dt >= 0.6:
+                            if st["sub"] == 9 and dt >= HOLD_SETTLE_S:
                                 st["queued_during_starting"] = True
                                 start_gate.set()
                                 st["stage"], st["t"], st["sub"] = "wait_ordered", now, 0

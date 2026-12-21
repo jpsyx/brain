@@ -13,27 +13,14 @@ from dataclasses import dataclass
 from typing import Any
 
 
-def sign_twilio_webhook(
-    auth_token: str,
-    public_url: str,
-    fields: dict[str, str],
-) -> str:
+def sign_twilio_webhook(auth_token: str, public_url: str, fields: dict[str, str]) -> str:
     """Compute Twilio `X-Twilio-Signature` matching `src/server/security.rs`."""
     message = public_url + "".join(f"{k}{fields[k]}" for k in sorted(fields))
-    digest = hmac.new(
-        auth_token.encode("utf-8"),
-        message.encode("utf-8"),
-        hashlib.sha1,
-    ).digest()
+    digest = hmac.new(auth_token.encode("utf-8"), message.encode("utf-8"), hashlib.sha1).digest()
     return base64.b64encode(digest).decode("ascii")
 
 
-def sign_resend_webhook(
-    signing_secret: str,
-    webhook_id: str,
-    timestamp: str,
-    raw_body: bytes,
-) -> str:
+def sign_resend_webhook(signing_secret: str, webhook_id: str, timestamp: str, raw_body: bytes) -> str:
     """Compute Resend/Svix `svix-signature` matching `src/server/security.rs`."""
     secret_b64 = signing_secret[6:] if signing_secret.startswith("whsec_") else signing_secret
     key = base64.b64decode(secret_b64)
@@ -74,7 +61,7 @@ class _ProviderState:
         self.inbound_email_fetches = 0
         self.failed_attempts = 0
         self.dropped_after_accept = 0
-        self._hold_gates: list[threading.Event] = []
+        self._hold_gates: list[tuple[threading.Event, str | None]] = []
         self._hold_arrived = threading.Event()
         self._fail_next_statuses: list[tuple[int, str | None]] = []
         self._drop_next_after_accept: list[str | None] = []
@@ -99,32 +86,30 @@ class _ProviderState:
             return True
         return False
 
-    def hold_next_delivery(self, gate: threading.Event) -> None:
+    def hold_next_delivery(self, gate: threading.Event, *, match_substring: str | None = None) -> None:
         with self.lock:
             self._hold_arrived.clear()
-            self._hold_gates.append(gate)
+            self._hold_gates.append((gate, match_substring))
 
     def delivery_held_seen(self) -> bool:
         return self._hold_arrived.is_set()
 
-    def fail_next_deliveries(
-        self, count: int, status: int = 500, *, match_substring: str | None = None
-    ) -> None:
+    def fail_next_deliveries(self, count: int, status: int = 500, *, match_substring: str | None = None) -> None:
         with self.lock:
             self._fail_next_statuses.extend([(status, match_substring)] * max(0, count))
 
-    def drop_next_after_accept(
-        self, count: int = 1, *, match_substring: str | None = None
-    ) -> None:
+    def drop_next_after_accept(self, count: int = 1, *, match_substring: str | None = None) -> None:
         with self.lock:
             self._drop_next_after_accept.extend([match_substring] * max(0, count))
 
-    def pop_hold_gate(self) -> threading.Event | None:
+    def pop_hold_gate(self, body_text: str = "") -> threading.Event | None:
         with self.lock:
-            if not self._hold_gates:
-                return None
-            self._hold_arrived.set()
-            return self._hold_gates.pop(0)
+            for idx, (gate, needle) in enumerate(self._hold_gates):
+                if needle is None or needle in body_text:
+                    self._hold_gates.pop(idx)
+                    self._hold_arrived.set()
+                    return gate
+            return None
 
     def pop_failure_status(self, body_text: str = "") -> int | None:
         with self.lock:
@@ -249,7 +234,7 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                 if fail_status is not None:
                     self._send_json(fail_status, {"error": "simulated provider outage"})
                     return
-                gate = state.pop_hold_gate()
+                gate = state.pop_hold_gate(email_text)
                 if gate is not None:
                     gate.wait(timeout=30.0)
                 code, payload = state.record("email", idem_key, body, meta=meta)
@@ -292,7 +277,7 @@ def _make_handler(state: _ProviderState) -> type[http.server.BaseHTTPRequestHand
                 if fail_status is not None:
                     self._send_json(fail_status, {"error": "simulated provider outage"})
                     return
-                gate = state.pop_hold_gate()
+                gate = state.pop_hold_gate(sms_text)
                 if gate is not None:
                     gate.wait(timeout=30.0)
                 code, payload = state.record("sms", idem_key, body, meta=meta)
@@ -353,8 +338,8 @@ class LoopbackProviderServer:
     def deliveries(self) -> list[dict[str, Any]]:
         return self._state.deliveries_snapshot()
 
-    def hold_next_delivery(self, gate: threading.Event) -> None:
-        self._state.hold_next_delivery(gate)
+    def hold_next_delivery(self, gate: threading.Event, *, match_substring: str | None = None) -> None:
+        self._state.hold_next_delivery(gate, match_substring=match_substring)
 
     def delivery_held_seen(self) -> bool:
         return self._state.delivery_held_seen()

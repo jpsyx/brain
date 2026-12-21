@@ -48,6 +48,26 @@ def _expected_startup_view(startup_pref: str, task_pop: str) -> str:
     return "tasks" if task_pop == "populated" else "search"
 
 
+def _expected_delegated_view(startup_pref: str, task_pop: str) -> str:
+    """`brain tasks --no-manual-sessions` resolves through the same startup_destination rule."""
+    return _expected_startup_view(startup_pref, task_pop)
+
+
+def _focus_fallback_step(
+    expected_view: str, snap_text: str, panel_hidden: bool, sub: int, dt: float
+) -> tuple[str, int, bytes | None, bool | None]:
+    """Verify focus fallback and advance to Restart without sending ESC in BrainSearch (where ESC quits)."""
+    if sub == 0 and dt >= 0.6:
+        needle = "m2-note" if expected_view == "search" else "Fixture"
+        fb_ok = needle in snap_text and panel_hidden
+        if expected_view == "search":
+            return ("restart", 0, CTRL_P, fb_ok)
+        return ("check_focus_fallback", 1, ESC, fb_ok)
+    if sub == 1 and dt >= 0.4:
+        return ("restart", 0, CTRL_P, None)
+    return ("check_focus_fallback", sub, None, None)
+
+
 def _handle_p02(
     case_key: str,
     brain_bin: pathlib.Path,
@@ -206,15 +226,14 @@ def _handle_p02(
                         return CTRL_P
                     return None
                 if p2["stage"] == "check_focus_fallback":
-                    if p2["sub"] == 0 and dt >= 0.6:
-                        needle = "m2-note" if expected_view == "search" else "Fixture"
-                        p2["focus_fallback_ok"] = needle in snap.text() and cur_side is None
-                        p2["sub"] = 1
-                        p2["t"] = now
-                        return ESC
-                    if p2["sub"] == 1 and dt >= 0.4:
-                        p2["stage"], p2["t"], p2["sub"] = "restart", now, 0
-                        return CTRL_P
+                    next_stage, next_sub, payload, fb_ok = _focus_fallback_step(
+                        expected_view, snap.text(), cur_side is None, p2["sub"], dt
+                    )
+                    if fb_ok is not None:
+                        p2["focus_fallback_ok"] = fb_ok
+                    if payload is not None:
+                        p2["stage"], p2["t"], p2["sub"] = next_stage, now, next_sub
+                        return payload
                     return None
                 if p2["stage"] == "restart":
                     if p2["sub"] == 0 and dt >= 0.4: p2["sub"] = 1; return b"Restart brain"
@@ -250,7 +269,8 @@ def _handle_p02(
             and _query_manual_sessions(state_db, frontend) == seeded_rows
         )
 
-        # Phase 3: Suppressed delegated (`brain tasks --no-manual-sessions`) must render Tasks view!
+        # Phase 3: Suppressed delegated (`brain tasks --no-manual-sessions`) resolves startup_destination.
+        expected_delegated = _expected_delegated_view(startup_pref, task_pop)
         p3: dict[str, Any] = {"t": time.monotonic(), "view": None, "hidden": False, "quit": False}
         with ScreenHelper(helper_path, rows=32, cols=120) as scr3:
             def step3() -> bytes | None:
@@ -276,7 +296,7 @@ def _handle_p02(
         delegated_ok = (
             bare_ok
             and not res3.timed_out
-            and p3["view"] == "tasks"
+            and p3["view"] == expected_delegated
             and p3["hidden"]
             and _read_brain_logs(home).count("manual session launch ok") == before_logs_bare
             and _query_manual_sessions(state_db, frontend) == seeded_rows

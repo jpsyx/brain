@@ -29,6 +29,7 @@ class ObservedPtyRun:
     frontend_children: tuple[tuple[int, int, str], ...]
     exit_code: int | None = None
     timed_out: bool = False
+    stopped_early: bool = False
     loopback_only: bool = True
 
 
@@ -55,16 +56,16 @@ def observed_case_runs() -> list[ObservedPtyRun]:
     return list(runs) if isinstance(runs, list) else []
 
 
+_ARG_FRONTENDS: dict[str, str] = {
+    "--claude": "claude", "-cl": "claude", "--codex": "codex", "-cx": "codex",
+    "--open-code": "opencode", "-oc": "opencode", "--pi": "pi", "-pi": "pi",
+}
+
+
 def _infer_frontend_from_args(args: Sequence[str]) -> str | None:
     for arg in args:
-        if arg in ("--claude", "-cl"):
-            return "claude"
-        if arg in ("--codex", "-cx"):
-            return "codex"
-        if arg in ("--open-code", "-oc"):
-            return "opencode"
-        if arg in ("--pi", "-pi"):
-            return "pi"
+        if arg in _ARG_FRONTENDS:
+            return _ARG_FRONTENDS[arg]
     return None
 
 if __package__:
@@ -232,47 +233,37 @@ def run_pty(
             if bpid > 0:
                 observed_brain_pid = bpid
             merge_observed_frontend_children(observed_children, kids, eff_frontend)
-        # Signal the process group while the leader PID/PGID is still pinned
-        # (never call killpg after reaping, to avoid PID/PGID reuse races).
-        reaped_code = _terminate_group(pid, leader_already_exited=exited)
-        if reaped_code is not None:
-            exit_code = reaped_code
-        else:
-            exit_code = _reap_bounded(pid, timeout_seconds=0.3)
+        master_closed = False
+
+        def _close_master() -> None:
+            nonlocal master_closed
+            if not master_closed:
+                master_closed = True
+                try:
+                    os.close(master_fd)
+                except OSError:
+                    pass
+
         _drain_remaining(master_fd, buf, max_buffer_bytes, on_chunk=on_chunk)
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
+        reaped_code = _terminate_group(pid, leader_already_exited=exited, after_first_signal=_close_master)
+        _close_master()
+        exit_code = reaped_code if reaped_code is not None else _reap_bounded(pid, timeout_seconds=0.3)
 
     children_tuple = tuple(observed_children.values())
     runs = getattr(_THREAD_LOCAL, "case_pty_runs", None)
     if not isinstance(runs, list):
         runs = []
         _THREAD_LOCAL.case_pty_runs = runs
-    runs.append(
-        ObservedPtyRun(
-            child_env=dict(child_env),
-            sandbox_pid=pid,
-            brain_pid=observed_brain_pid,
-            frontend=eff_frontend,
-            frontend_children=children_tuple,
-            exit_code=exit_code,
-            timed_out=timed_out,
-            loopback_only=loopback_only,
-        )
-    )
-
+    runs.append(ObservedPtyRun(
+        child_env=dict(child_env), sandbox_pid=pid, brain_pid=observed_brain_pid,
+        frontend=eff_frontend, frontend_children=children_tuple, exit_code=exit_code,
+        timed_out=timed_out, stopped_early=stopped_early, loopback_only=loopback_only,
+    ))
     return PtyResult(
-        exit_code=exit_code,
-        timed_out=timed_out,
-        stopped_early=stopped_early,
-        output=bytes(buf),
-        elapsed_seconds=time.monotonic() - start,
-        protocol_responses_sent=protocol_responses_sent,
-        child_pid=pid,
-        brain_pid=observed_brain_pid,
-        frontend_children=children_tuple,
+        exit_code=exit_code, timed_out=timed_out, stopped_early=stopped_early,
+        output=bytes(buf), elapsed_seconds=time.monotonic() - start,
+        protocol_responses_sent=protocol_responses_sent, child_pid=pid,
+        brain_pid=observed_brain_pid, frontend_children=children_tuple,
         child_env=dict(child_env),
     )
 
@@ -364,10 +355,13 @@ def _reap_bounded(pid: int, *, timeout_seconds: float = 0.3) -> int | None:
     return None
 
 
-def _terminate_group(pid: int, *, leader_already_exited: bool = False) -> int | None:
+def _terminate_group(
+    pid: int,
+    *,
+    leader_already_exited: bool = False,
+    after_first_signal: Callable[[], None] | None = None,
+) -> int | None:
     if leader_already_exited:
-        # Leader is a zombie pinning the PGID: terminate any lingering descendants
-        # before reaping the leader so the OS cannot recycle the PGID in between.
         for sig, delay in ((signal.SIGTERM, 0.05), (signal.SIGKILL, 0.0)):
             try:
                 os.killpg(pid, sig)
@@ -377,15 +371,18 @@ def _terminate_group(pid: int, *, leader_already_exited: bool = False) -> int | 
                 time.sleep(delay)
         return _reap_bounded(pid, timeout_seconds=0.1)
 
-    for sig, grace in ((signal.SIGTERM, 0.3), (signal.SIGKILL, 0.0)):
+    for idx, (sig, grace) in enumerate(((signal.SIGTERM, 0.8), (signal.SIGKILL, 0.0))):
         try:
             os.killpg(pid, sig)
-        except ProcessLookupError:
-            return None
         except OSError:
-            pass
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        if idx == 0 and after_first_signal is not None:
+            after_first_signal()
         if grace > 0:
             reaped = _reap_bounded(pid, timeout_seconds=grace)
             if reaped is not None:
                 return reaped
-    return _reap_bounded(pid, timeout_seconds=0.1)
+    return _reap_bounded(pid, timeout_seconds=0.2)

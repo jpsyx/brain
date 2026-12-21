@@ -104,6 +104,9 @@ impl App {
         if entry.phase != AdmissionPhase::Live {
             return true;
         }
+        if self.brain.should_wait_for_main_readiness() {
+            return true;
+        }
         let generation = entry.handle.generation;
         if !self
             .brain

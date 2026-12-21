@@ -194,8 +194,10 @@ def validate_row(row: dict[str, Any]) -> list[str]:
             if not checks.get("nonblocking_and_recovery_verified", False):
                 errors.append("A10 requires checks.nonblocking_and_recovery_verified == True")
 
-    # Never retain personal home paths in serialized evidence.
-    serialized = json.dumps(row, sort_keys=True)
+    # Never retain personal home paths in serialized evidence outside observed_execs
+    # (which exec_observer requires to hold real absolute binary paths for provenance).
+    non_exec = {k: v for k, v in row.items() if k != "observed_execs"}
+    serialized = json.dumps(non_exec, sort_keys=True)
     if "/Users/" in serialized or "/home/" in serialized:
         errors.append("sanitized row must not contain personal home paths")
     return errors

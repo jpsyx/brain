@@ -283,6 +283,11 @@ impl PendingLaunchTable {
         self.readiness.insert(target, (generation, tracker));
     }
 
+    #[must_use]
+    pub(crate) fn is_awaiting_readiness(&self, target: &PendingLaunchTarget) -> bool {
+        self.readiness.contains_key(target)
+    }
+
     pub(crate) fn poll_readiness(
         &mut self,
         now: Instant,

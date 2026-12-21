@@ -6,6 +6,7 @@ import os
 import pathlib
 import platform
 import re
+import signal
 import sys
 from dataclasses import dataclass
 
@@ -35,6 +36,7 @@ __all__ = [
     "FileIdentity",
     "ObservedExecEvent",
     "canonical_tool_name",
+    "effective_session_exit_code",
     "match_frontend_descendants",
     "observe_process_image",
     "observe_session_exec",
@@ -237,6 +239,18 @@ def observe_session_exec(
         exit_code=exit_code,
         error=ev.error,
     )
+
+
+def effective_session_exit_code(run: object) -> int:
+    """Return 0 for clean exit or intentional `stop_when` SIGTERM/SIGHUP teardown; preserve crashes/timeouts."""
+    exit_code = getattr(run, "exit_code", None)
+    timed_out = bool(getattr(run, "timed_out", False))
+    stopped_early = bool(getattr(run, "stopped_early", False))
+    if timed_out or not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        return -1
+    if stopped_early and exit_code in (0, -int(signal.SIGTERM), -int(signal.SIGHUP)):
+        return 0
+    return exit_code
 
 
 def _valid_identity_dict(identity: object) -> bool:

@@ -34,7 +34,12 @@ impl App {
         }
         for (target, state) in self.brain.poll_launch_readiness(Instant::now()) {
             match state {
-                ReadinessState::Ready | ReadinessState::Pending => {}
+                ReadinessState::Ready => {
+                    if matches!(target, PendingLaunchTarget::Main) {
+                        let _ = self.drain_main_requests();
+                    }
+                }
+                ReadinessState::Pending => {}
                 ReadinessState::TimedOut | ReadinessState::ExitedBeforeReady => {
                     let category = classify_stage_failure(LaunchFailureStage::ReadinessTimeout);
                     crate::logging::log(format!(

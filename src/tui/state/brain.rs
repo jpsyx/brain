@@ -345,6 +345,14 @@ impl BrainPanelState {
         self.brain_turn_active
     }
 
+    #[must_use]
+    pub(crate) fn should_wait_for_main_readiness(&self) -> bool {
+        self.brain_turn_active
+            && self
+                .pending_launches
+                .is_awaiting_readiness(&pending::PendingLaunchTarget::Main)
+    }
+
     pub(crate) const fn mark_turn_started(&mut self) {
         self.brain_turn_active = true;
     }

@@ -47,6 +47,21 @@ else:
     from terminal import observed_case_runs, reset_case_observations, run_pty
 
 
+def _receiver_conversation_lineage_ok(channel: str, jobs: list[dict[str, Any]]) -> bool:
+    """SMS shares one stable conversation; Resend email uses EmailLineage::Uncertain (distinct IDs)."""
+    if len(jobs) != 2 or not all(j.get("state") == "done" for j in jobs):
+        return False
+    conv0 = jobs[0].get("conversation_id")
+    conv1 = jobs[1].get("conversation_id")
+    if not isinstance(conv0, str) or not conv0 or not isinstance(conv1, str) or not conv1:
+        return False
+    if channel == "sms":
+        return conv0 == conv1
+    if channel == "email":
+        return conv0 != conv1
+    return False
+
+
 def _handle_p10(
     case_key: str,
     brain_bin: pathlib.Path,
@@ -54,7 +69,7 @@ def _handle_p10(
     revision: str,
     binary_sha: str,
 ) -> dict[str, Any]:
-    """P10: zero manuals, saved side, 2 signed inbound turns resuming same conversation with main-view focus preserved, durable acks, 0 notices."""
+    """P10: zero manuals, saved side, 2 signed inbound turns with main-view focus preserved, channel-exact conversation lineage, durable acks, 0 notices."""
     started = time.monotonic()
     _, frontend, channel = case_key.split(":")
     helper_path = require_m2_screen()
@@ -187,14 +202,9 @@ def _handle_p10(
 
         jobs = query_receiver_jobs(state_db)
         delivs = [d for d in query_receiver_deliveries(state_db) if d.get("response_kind") == "final-answer"]
-        same_conv = (
-            len(jobs) == 2
-            and all(j.get("state") == "done" for j in jobs)
-            and bool(jobs[0].get("conversation_id"))
-            and jobs[0].get("conversation_id") == jobs[1].get("conversation_id")
-        )
+        conv_ok = _receiver_conversation_lineage_ok(channel, jobs)
         durable_acks = len(delivs) == 2 and all(d.get("state") == "acknowledged" for d in delivs)
-        turn2_verified = st["turn2_ok"] and a2_cnt == 1 and same_conv and durable_acks and cancel_cnt == 0
+        turn2_verified = st["turn2_ok"] and a2_cnt == 1 and conv_ok and durable_acks and cancel_cnt == 0
 
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend)
@@ -202,7 +212,7 @@ def _handle_p10(
         subchecks = {
             "suppressed_start": {"ok": st["suppressed_ok"], "measured": True, "detail": f"hidden_at_start={st['suppressed_ok']}"},
             "first_inbound_turn": {"ok": st["turn1_ok"] and a1_cnt == 1, "measured": True, "detail": f"side_right={st['side_ok']} focus_preserved={st['focus_preserved']} a1={a1_cnt}"},
-            "second_inbound_turn": {"ok": turn2_verified, "measured": True, "detail": f"a2={a2_cnt} same_conv={same_conv} durable_acks={durable_acks} notices={cancel_cnt} ready={ready_cnt}"},
+            "second_inbound_turn": {"ok": turn2_verified, "measured": True, "detail": f"a2={a2_cnt} conv_lineage={conv_ok} durable_acks={durable_acks} notices={cancel_cnt} ready={ready_cnt}"},
             "final_full_width": {"ok": st["final_full_ok"], "measured": True, "detail": f"collapsed_after_done={st['final_full_ok']}"},
         }
         ok = (
@@ -235,7 +245,7 @@ def _handle_p10(
                 model_srv.metrics().unauthorized_requests > 0
                 or provider.metrics().unauthorized_requests > 0
             ),
-            reason=f"stage={st['stage']} a1={a1_cnt} a2={a2_cnt} conv={same_conv} ack={durable_acks} notices={cancel_cnt} ready={ready_cnt}",
+            reason=f"stage={st['stage']} a1={a1_cnt} a2={a2_cnt} conv={conv_ok} ack={durable_acks} notices={cancel_cnt} ready={ready_cnt}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p10-bg-receiver-{channel}"],
             simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry"],
             terminal_deliveries=deliv_total,

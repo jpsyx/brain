@@ -306,6 +306,84 @@ class TestProvenance(unittest.TestCase):
         )
         self.assertTrue(any("leaked" in e for e in errs))
 
+    def test_new_b5_stop_when_sigterm_maps_to_clean_exit_while_crashes_and_timeouts_fail(self) -> None:
+        import signal
+        from exec_observer import effective_session_exit_code
+        from m1_evidence import validate_m1_row
+        from m2_evidence_fixtures import VALID_SHA256, valid_m1_row
+        from matrix import _attach_per_case_provenance
+        from terminal import ObservedPtyRun, _THREAD_LOCAL, observed_case_runs, reset_case_observations, run_pty
+
+        sigterm = -int(signal.SIGTERM)
+        sighup = -int(signal.SIGHUP)
+        with tempfile.TemporaryDirectory() as tmp:
+            reset_case_observations()
+            res = run_pty(
+                "/bin/sleep", ["30"], cwd=pathlib.Path(tmp), env=dict(os.environ),
+                timeout_seconds=5.0, loopback_only=False, stop_when=lambda: True,
+            )
+            self.assertTrue(res.stopped_early)
+            self.assertIn(res.exit_code, (sigterm, sighup))
+            runs = observed_case_runs()
+            self.assertEqual(len(runs), 1)
+            self.assertTrue(runs[0].stopped_early)
+            self.assertEqual(effective_session_exit_code(runs[0]), 0)
+
+        base = dict(child_env={}, sandbox_pid=100, brain_pid=101, frontend="claude", frontend_children=())
+        for exit_code, timed_out, stopped_early, expected in (
+            (sigterm, False, True, 0),
+            (sighup, False, True, 0),
+            (0, False, True, 0),
+            (sigterm, False, False, sigterm),
+            (sighup, False, False, sighup),
+            (sigterm, True, False, -1),
+            (1, False, True, 1),
+        ):
+            run = ObservedPtyRun(**base, exit_code=exit_code, timed_out=timed_out, stopped_early=stopped_early)
+            self.assertEqual(effective_session_exit_code(run), expected)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = pathlib.Path(tmp) / "claude"
+            fake_bin.write_text("#!/bin/sh\necho '2.1.345 (Claude Code)'\n", encoding="utf-8")
+            fake_bin.chmod(stat.S_IRWXU)
+            child_env = {"PATH": f"{tmp}:/usr/bin:/bin"}
+            for stopped_early, expect_ok in ((True, True), (False, False)):
+                reset_case_observations()
+                _THREAD_LOCAL.case_pty_runs = [
+                    ObservedPtyRun(
+                        child_env=child_env, sandbox_pid=9100, brain_pid=9101, frontend="claude",
+                        frontend_children=((9102, 9101, str(fake_bin)),), exit_code=sigterm,
+                        timed_out=False, stopped_early=stopped_early, loopback_only=True,
+                    )
+                ]
+                row = valid_m1_row("A02:claude")
+                row["case_id"] = "A02:claude"
+                row["row"] = "A02"
+                attached = _attach_per_case_provenance(
+                    row, brain_bin=fake_bin, binary_sha=VALID_SHA256, target="claude"
+                )
+                errs = validate_m1_row(attached, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256)
+                if expect_ok:
+                    self.assertEqual(errs, [], errs)
+                else:
+                    self.assertTrue(any("exit_code=0" in e for e in errs), errs)
+
+        # evidence.validate_row must allow real absolute provenance paths inside observed_execs
+        # while still rejecting personal home paths leaked in non-exec fields (e.g. reason).
+        from evidence import validate_row
+        row_with_exec = valid_m1_row("A02:claude")
+        row_with_exec["case_id"] = "A02:claude"
+        row_with_exec["row"] = "A02"
+        row_with_exec["checks"].update({
+            "real_model_turn_observed": True, "invalid_signal_rejected": True,
+            "valid_signal_closed_once": True, "replay_signal_ignored": True,
+        })
+        row_with_exec["observed_execs"][0]["executable"] = "/Users/example/.local/bin/claude"
+        row_with_exec["observed_execs"][0]["realpath"] = "/Users/example/.local/bin/claude"
+        self.assertEqual(validate_row(row_with_exec), [])
+        leaked_reason = dict(row_with_exec, reason="failed at /Users/example/secret")
+        self.assertTrue(any("personal home paths" in e for e in validate_row(leaked_reason)))
+
 
 if __name__ == "__main__":
     unittest.main()
