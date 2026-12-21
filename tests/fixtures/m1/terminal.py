@@ -5,9 +5,7 @@ import errno
 import fcntl
 import os
 import pathlib
-import pty
 import select
-import signal
 import struct
 import termios
 import threading
@@ -80,11 +78,13 @@ if __package__:
     from .isolated import wrap_loopback_only
     from .proc_observer import merge_observed_frontend_children
     from .pty_reap import _decode_status, _peek_exited, _reap_bounded, _terminate_group
+    from .pty_spawn import spawn_pty
 else:
     from exec_observer import sample_frontend_children
     from isolated import wrap_loopback_only
     from proc_observer import merge_observed_frontend_children
     from pty_reap import _decode_status, _peek_exited, _reap_bounded, _terminate_group
+    from pty_spawn import spawn_pty
 
 # Safe VT/ANSI terminal capability queries and their protocol-only responses.
 # None of these ever emit newlines, Enter, or approval characters.
@@ -165,14 +165,14 @@ def run_pty(
         except ImportError:
             pass
     eff_frontend = observe_frontend or _infer_frontend_from_args(args)
-    pid, master_fd = pty.fork()
-    if pid == 0:
-        try:
-            os.chdir(cwd)
-            os.umask(0o077)
-            os.execve(str(exec_path), [str(exec_path), *exec_args], child_env)
-        except BaseException:
-            os._exit(127)
+    pid, master_fd = spawn_pty(
+        exec_path,
+        exec_args,
+        cwd=cwd,
+        env=child_env,
+        rows=rows,
+        cols=cols,
+    )
 
     buf = bytearray()
     query_tail = bytearray()

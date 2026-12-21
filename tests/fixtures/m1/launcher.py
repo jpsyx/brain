@@ -92,6 +92,10 @@ static int is_probe_invocation(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    const char *warmup = getenv("_BRAIN_M1_LAUNCHER_WARMUP");
+    if (warmup && strcmp(warmup, "1") == 0) {
+        _exit(0);
+    }
     if (is_probe_invocation(argc, argv)) {
         char pbuf[256];
         snprintf(
@@ -174,6 +178,7 @@ class CompiledFixtureLauncher:
         self._attempts: list[ReceiverAttempt] = []
         self._attempt_by_key: dict[tuple[str, str], ReceiverAttempt] = {}
         self._skill_callback: tuple[str, str] | None = None
+        self._warmed = False
         self.launcher_path: pathlib.Path = out_dir / binary_name
 
     def __enter__(self) -> CompiledFixtureLauncher:
@@ -206,6 +211,18 @@ class CompiledFixtureLauncher:
         )
         os.chmod(self.launcher_path, 0o700)
         src_path.unlink(missing_ok=True)
+        # Warm the freshly compiled Mach-O inode once before Brain runs so macOS
+        # syspolicyd evaluation happens outside Brain's 2.0s VersionHelp probe budget.
+        subprocess.run(
+            [str(self.launcher_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "_BRAIN_M1_LAUNCHER_WARMUP": "1"},
+            check=True,
+            timeout=15.0,
+        )
+        self._warmed = True
 
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()

@@ -48,6 +48,10 @@ const NO_MODELS: &str = "pi is not configured: no model's provider credentials r
 /// Timeout and limit for the model catalog, which reads the user's providers
 /// rather than printing a fixed string.
 const CATALOG_STAGE: ProbeStage = ProbeStage::Inventory;
+const ISOLATED_PI_PROBE_ENV: [(&str, &str); 2] = [
+    ("PI_OFFLINE", "1"),
+    ("PI_SKIP_VERSION_CHECK", "1"),
+];
 
 static BUILD_CACHE: OnceLock<CapabilityCache<String>> = OnceLock::new();
 
@@ -102,7 +106,11 @@ fn inspect_build(preflight: &Preflight) -> Result<String, AgentError> {
     // The configured command string never reaches the log.
     let started = std::time::Instant::now();
     let version = preflight
-        .run_isolated_stage(ProbeStage::VersionHelp, &["--version"])
+        .run_isolated_stage_with_env(
+            ProbeStage::VersionHelp,
+            &["--version"],
+            &ISOLATED_PI_PROBE_ENV,
+        )
         .map_err(|error| {
             crate::logging::log(format!(
                 "pi probe failed stage=version elapsed_ms={} error={}",
@@ -129,7 +137,11 @@ fn inspect_build(preflight: &Preflight) -> Result<String, AgentError> {
         return Err(incompatible_version(Some(&label)));
     }
     let help = preflight
-        .run_isolated_stage(ProbeStage::VersionHelp, &["--help"])
+        .run_isolated_stage_with_env(
+            ProbeStage::VersionHelp,
+            &["--help"],
+            &ISOLATED_PI_PROBE_ENV,
+        )
         .map_err(|error| {
             crate::logging::log(format!(
                 "pi probe failed stage=help elapsed_ms={} error={}",
@@ -222,7 +234,9 @@ fn run_catalog(preflight: &Preflight) -> Result<ProbeOutput, ProbeRunError> {
     for (name, value) in &preflight.command().assignments {
         set_env(&mut environment, name.clone(), value.clone());
     }
-    set_env(&mut environment, "PI_OFFLINE".to_owned(), "1".to_owned());
+    for (name, value) in ISOLATED_PI_PROBE_ENV {
+        set_env(&mut environment, name.to_owned(), value.to_owned());
+    }
     let mut argv = safe_args;
     argv.push("--list-models".to_owned());
     let result = ShellProbeRunner::for_stage(CATALOG_STAGE)

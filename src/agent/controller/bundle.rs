@@ -4,10 +4,13 @@ pub(crate) mod grant;
 pub(crate) mod owner;
 
 use std::{
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use fs2::FileExt as _;
@@ -22,6 +25,8 @@ use owner::{
 const LIFECYCLE_SUBDIR: &str = "lifecycle";
 const RECOGNIZED_SUBDIRS: [&str; 5] = [LIFECYCLE_SUBDIR, "claude", "codex", "opencode", "pi"];
 const RECOGNIZED_FILES: [&str; 3] = [OWNER_LEASE_NAME, OWNER_RECORD_FILE, OWNER_RECORD_TMP];
+const CLEANUP_RETRY_ATTEMPTS: usize = 12;
+const CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 /// One private per-launch snapshot directory with exclusive kernel ownership.
 pub(crate) struct LaunchBundle {
@@ -291,10 +296,15 @@ fn write_private_file(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), Ag
 }
 
 /// Remove ONLY recognized bundle entries without ever descending into symlinks.
+///
+/// Retries boundedly on `DirectoryNotEmpty` ONLY when every remaining top-level
+/// entry is a recognized bundle subdirectory or file (for example when a dying
+/// child or hook finishes writing inside `claude/` or `lifecycle/` during
+/// teardown). Unrecognized top-level entries fail closed immediately.
 fn remove_bundle_safely(bundle_root: &Path) -> Result<(), AgentError> {
     let meta = match fs::symlink_metadata(bundle_root) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             return Err(AgentError::Frontend(format!(
                 "inspect bundle for cleanup: {error}"
@@ -307,6 +317,32 @@ fn remove_bundle_safely(bundle_root: &Path) -> Result<(), AgentError> {
         ));
     }
 
+    for attempt in 0..CLEANUP_RETRY_ATTEMPTS {
+        sweep_recognized_entries(bundle_root);
+        match fs::remove_dir(bundle_root) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error)
+                if attempt + 1 < CLEANUP_RETRY_ATTEMPTS
+                    && is_directory_not_empty(&error)
+                    && bundle_has_only_recognized_entries(bundle_root) =>
+            {
+                thread::sleep(CLEANUP_RETRY_DELAY);
+            }
+            Err(error) => {
+                return Err(AgentError::Frontend(format!(
+                    "remove launch bundle dir: {error}"
+                )));
+            }
+        }
+    }
+
+    Err(AgentError::Frontend(
+        "remove launch bundle dir: retries exhausted".to_owned(),
+    ))
+}
+
+fn sweep_recognized_entries(bundle_root: &Path) {
     for subdir_name in RECOGNIZED_SUBDIRS {
         let sub = bundle_root.join(subdir_name);
         let Ok(sub_meta) = fs::symlink_metadata(&sub) else {
@@ -326,9 +362,31 @@ fn remove_bundle_safely(bundle_root: &Path) -> Result<(), AgentError> {
             let _ = fs::remove_file(&path);
         }
     }
+}
 
-    fs::remove_dir(bundle_root)
-        .map_err(|error| AgentError::Frontend(format!("remove launch bundle dir: {error}")))
+fn is_directory_not_empty(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::DirectoryNotEmpty || error.raw_os_error() == Some(nix::libc::ENOTEMPTY)
+}
+
+fn is_recognized_top_level_entry(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|text| {
+        RECOGNIZED_SUBDIRS.contains(&text) || RECOGNIZED_FILES.contains(&text)
+    })
+}
+
+fn bundle_has_only_recognized_entries(bundle_root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(bundle_root) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        if !is_recognized_top_level_entry(&entry.file_name()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn remove_flat_recognized_dir(dir: &Path) {

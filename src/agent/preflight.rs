@@ -319,6 +319,17 @@ impl Preflight {
         stage: ProbeStage,
         extra_args: &[&str],
     ) -> Result<ProbeOutput, ProbeRunError> {
+        self.run_isolated_stage_with_env(stage, extra_args, &[])
+    }
+
+    /// Execute one bounded probe stage in a fresh `0o700` empty `cwd` and `HOME`/`XDG`,
+    /// layering extra stage-specific environment variables after configured assignments.
+    pub(super) fn run_isolated_stage_with_env(
+        &self,
+        stage: ProbeStage,
+        extra_args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> Result<ProbeOutput, ProbeRunError> {
         let safe_args = self
             .isolated_probe_args()
             .map_err(|_| ProbeRunError::Start)?;
@@ -326,6 +337,9 @@ impl Preflight {
         let mut environment = isolated_environment(&directory);
         for (name, value) in &self.command.assignments {
             set_env(&mut environment, name.clone(), value.clone());
+        }
+        for &(name, value) in extra_env {
+            set_env(&mut environment, name.to_owned(), value.to_owned());
         }
         let mut argv = safe_args;
         argv.extend(extra_args.iter().map(|arg| (*arg).to_owned()));

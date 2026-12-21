@@ -136,6 +136,14 @@ pub(super) fn revoke_grant_serialized(
     state_db: Option<&Path>,
     lifecycle_dir: &Path,
 ) -> Result<(), AgentError> {
+    if state_db.is_none()
+        && matches!(
+            fs::symlink_metadata(lifecycle_dir),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    {
+        return Ok(());
+    }
     with_grant_boundary(state_db, lifecycle_dir, || {
         revoke_grant_atomic(lifecycle_dir)
     })

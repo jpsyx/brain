@@ -170,3 +170,28 @@ fn version_parsing_accepts_the_shapes_pi_prints_and_nothing_else() {
         assert_eq!(parse_version(rejected), None, "{rejected:?}");
     }
 }
+
+#[test]
+fn build_probes_run_offline_and_skip_version_check() {
+    let directory = tempfile::tempdir().expect("temporary pi command");
+    let version_file = directory.path().join("version.txt");
+    let help_file = directory.path().join("help.txt");
+    let models_file = directory.path().join("models.txt");
+    std::fs::write(&version_file, "0.85.1\n").expect("write fake pi version");
+    std::fs::write(&help_file, FULL_HELP).expect("write fake pi help");
+    std::fs::write(&models_file, HEALTHY_MODELS).expect("write fake pi models");
+    let cfg = format!(
+        "REQUIRE_ENV:PI_OFFLINE=1\nREQUIRE_ENV:PI_SKIP_VERSION_CHECK=1\nVERSION_FILE={}\nHELP_FILE={}\nMODELS_FILE={}\nMODELS_EXIT=0\n",
+        version_file.display(),
+        help_file.display(),
+        models_file.display(),
+    );
+    let binary = crate::agent::compiled_fixture::install_fixture(directory.path(), "fake-pi", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
+
+    assert_eq!(
+        compatibility(&command),
+        Ok(Some("0.85.1".to_owned())),
+        "pi --version, --help, and --list-models probes must set PI_OFFLINE=1 and PI_SKIP_VERSION_CHECK=1"
+    );
+}

@@ -73,4 +73,4 @@ def _terminate_group(
             reaped = _reap_bounded(pid, timeout_seconds=grace)
             if reaped is not None:
                 return reaped
-    return _reap_bounded(pid, timeout_seconds=0.2)
+    return _reap_bounded(pid, timeout_seconds=1.0)

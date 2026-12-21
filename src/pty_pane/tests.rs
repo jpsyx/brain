@@ -367,3 +367,66 @@ fn pty_answers_safe_vt_capability_queries_without_emitting_newlines() {
         "terminal query replies must never emit Enter/newlines: {text:?}"
     );
 }
+
+#[test]
+fn shutdown_escalates_and_terminates_child_that_ignores_sighup() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let command = format!(
+        "trap '' HUP; touch {}; sleep 30",
+        crate::agent::frontend::shell_quote(&ready.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&ready);
+
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must escalate past SIGHUP and confirm child exit");
+    assert!(!AgentTransport::is_alive(&pty));
+}
+
+#[test]
+fn shutdown_escalates_to_sigkill_when_child_ignores_sighup_and_sigterm() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let command = format!(
+        "trap '' HUP TERM; touch {}; sleep 30",
+        crate::agent::frontend::shell_quote(&ready.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&ready);
+
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must escalate to SIGKILL and confirm child exit");
+    assert!(!AgentTransport::is_alive(&pty));
+}
+
+#[test]
+fn shutdown_terminates_descendant_in_pty_process_group() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let heartbeat = temporary.path().join("descendant_heartbeat");
+    let command = format!(
+        "(trap '' HUP; while :; do printf x >> {}; sleep 0.02; done) & sleep 30",
+        crate::agent::frontend::shell_quote(&heartbeat.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&heartbeat);
+
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must terminate both leader and PTY process-group descendants");
+    assert!(!AgentTransport::is_alive(&pty));
+    thread::sleep(Duration::from_millis(80));
+    let settled_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    thread::sleep(Duration::from_millis(200));
+    let final_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    assert_eq!(
+        final_size, settled_size,
+        "descendant in PTY process group kept writing after shutdown"
+    );
+}

@@ -325,8 +325,10 @@ release carrying every surface Brain depends on: caller-chosen `--session-id`
 warning (0.80.4), and the auth-readiness surfaces (0.84.1). `pi --help` must
 advertise every flag Brain appends (`--session-id`, `--append-system-prompt`,
 `--extension`, `--skill`, `--no-skills`, `--no-approve`). Those two run with a
-disposable HOME and XDG root. The third asks whether *this machine's* pi could
-run a turn at all: `PI_OFFLINE=1 pi --list-models` must print its table header
+disposable HOME and XDG root and set `PI_OFFLINE=1` plus
+`PI_SKIP_VERSION_CHECK=1`. The third asks whether *this machine's* pi could
+run a turn at all: `PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 pi --list-models` must
+print its table header
 and at least one model, which pi lists only for providers whose credentials
 resolve. That one reads the real configuration, because that is the question,
 but it is offline, read-only, and bounded. Each failure names its own fix:
@@ -484,6 +486,16 @@ child environment by each functional adapter. The separate hook slot retained
 on `LaunchSpec` is reserved and empty; the PTY transport does not interpret it.
 When the shell exits, Brain explicitly shuts down both live controllers before
 releasing the session lock, so teardown does not depend on `PtyPane::drop`.
+`PtyPane::shutdown` (`src/pty_pane/shutdown.rs`) terminates the PTY child's
+entire `setsid` process group within the 2-second shutdown budget using bounded
+escalation (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL` 1000 ms), waiting
+for both leader exit and process-group drain so children that ignore `SIGHUP`
+or lingering hook descendants cannot hold the panel or launch bundle open.
+`LaunchBundle::confirm_exit_and_cleanup` retries `DirectoryNotEmpty` boundedly
+only when every remaining top-level entry is a recognized bundle subdirectory
+or file (failing closed immediately on any unrecognized entry), and untracked
+grant revocation treats an already-removed `lifecycle/` directory as already
+revoked so retained bundles remain retryable.
 
 Every `LaunchRequest` carries an immutable access-policy snapshot built from the
 selected workspace, resolved actor, and portable config. Before frontend probes,

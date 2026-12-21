@@ -26,12 +26,16 @@ use std::{
 
 use anyhow::{Context, Result};
 use portable_pty::{
-    ChildKiller, CommandBuilder, ExitStatus, MasterPty, NativePtySystem, PtySize, PtySystem,
+    ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem,
 };
 
 use crate::agent::{
     AgentError, AgentTransport, ChildExitObservation, InputSequence, InputWrite, LaunchSpec,
 };
+
+mod shutdown;
+
+use shutdown::ExitState;
 
 /// Rows of scrollback the vt100 parser retains for the brain panel, so the
 /// user can mouse-wheel back through the agent's output. The panel has no
@@ -39,9 +43,7 @@ use crate::agent::{
 /// so this is the only history available; ~10k rows is plenty for a long
 /// brain run and costs little memory at the panel's width.
 const SCROLLBACK_LEN: usize = 10_000;
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const QUERY_TAIL_MAX_BYTES: usize = 16;
-type ExitState = (Mutex<Option<ExitStatus>>, Condvar);
 
 /// Match safe VT/ANSI terminal capability queries from a PTY byte stream and
 /// return the protocol-only replies (`vt100::Parser` is a passive screen
@@ -434,31 +436,6 @@ impl PtyPane {
                 }
             })
     }
-
-    // The condition-variable wait consumes and returns the same guard, so it
-    // cannot be dropped between the lock and bounded wait as Clippy suggests.
-    #[allow(clippy::significant_drop_tightening)]
-    fn wait_for_exit(&self) -> Result<(), AgentError> {
-        let Some(exit_status) = self.exit_status.as_ref() else {
-            return Ok(());
-        };
-        let (slot, exited) = &**exit_status;
-        let waiting_status = slot
-            .lock()
-            .map_err(|_| AgentError::Transport("PTY exit state is unavailable".to_owned()))?;
-        let (confirmed_status, _) = exited
-            .wait_timeout_while(waiting_status, SHUTDOWN_WAIT, |status| status.is_none())
-            .map_err(|_| AgentError::Transport("PTY exit state is unavailable".to_owned()))?;
-        let exited = confirmed_status.is_some();
-        drop(confirmed_status);
-        if exited {
-            Ok(())
-        } else {
-            Err(AgentError::Transport(
-                "PTY child remained running after termination".to_owned(),
-            ))
-        }
-    }
 }
 
 impl AgentTransport for PtyPane {
@@ -504,20 +481,20 @@ impl AgentTransport for PtyPane {
 
     fn shutdown(&mut self) -> Result<(), AgentError> {
         if !self.is_alive() {
+            self.writer_tx = None;
+            self.master = None;
             return Ok(());
         }
         crate::logging::log("pty shutdown killing child");
         let started = std::time::Instant::now();
-        let killer = self.killer.as_mut().ok_or_else(|| {
-            crate::logging::log("pty shutdown failed error=terminator unavailable");
-            AgentError::Transport("PTY child terminator is unavailable".to_owned())
-        })?;
-        killer.kill().map_err(|error| {
-            crate::logging::log(format!("pty shutdown kill failed error={error}"));
-            AgentError::Transport("PTY child termination failed".to_owned())
-        })?;
-        match self.wait_for_exit() {
+        self.writer_tx = None;
+        match shutdown::terminate_and_wait(
+            self.exit_status.as_deref(),
+            self.child_pid,
+            self.killer.as_mut(),
+        ) {
             Ok(()) => {
+                self.master = None;
                 crate::logging::log(format!(
                     "pty shutdown ok elapsed_ms={}",
                     started.elapsed().as_millis()
@@ -565,10 +542,10 @@ impl AgentTransport for PtyPane {
 
 impl Drop for PtyPane {
     fn drop(&mut self) {
-        // Best-effort: signal the child if it's still alive so the reader /
-        // writer threads can wind down.
-        if let Some(killer) = self.killer.as_mut() {
-            let _ = killer.kill();
+        // Best-effort: signal the child process group only if still running so
+        // the reader/writer threads wind down without touching recycled PIDs.
+        if self.is_alive() {
+            shutdown::best_effort_sighup(self.child_pid, self.killer.as_mut());
         }
     }
 }

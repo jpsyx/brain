@@ -217,3 +217,77 @@ fn failed_grant_revocation_retains_bundle_and_owner_lock_until_writable_retry() 
         .expect("retry cleanup succeeds");
     assert!(!bundle_root.exists());
 }
+
+#[test]
+fn confirm_exit_and_cleanup_refuses_unrecognized_entry_and_remains_retryable() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    std::fs::create_dir_all(&launches).expect("mkdir launches");
+
+    // Unrecognized file directly under bundle_root must fail closed immediately,
+    // and retrying cleanup after the file is removed must succeed even though
+    // `lifecycle/` was already cleaned up on the first pass.
+    let bundle_unrec = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+    let unrec_root = bundle_unrec.root().to_path_buf();
+    std::fs::write(unrec_root.join("unexpected.txt"), b"keep").expect("write unexpected");
+    let (retained, err) = *bundle_unrec
+        .confirm_exit_and_cleanup()
+        .expect_err("unrecognized entry must fail closed");
+    assert!(
+        err.to_string().contains("remove launch bundle dir"),
+        "unexpected error: {err}"
+    );
+    assert!(unrec_root.join("unexpected.txt").exists());
+    std::fs::remove_file(unrec_root.join("unexpected.txt")).expect("remove unexpected");
+    retained
+        .confirm_exit_and_cleanup()
+        .map_err(|boxed| boxed.1)
+        .expect("cleanup succeeds once unexpected file removed");
+    assert!(!unrec_root.exists());
+}
+
+#[test]
+fn confirm_exit_and_cleanup_retries_transient_recognized_subdir_write() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    std::fs::create_dir_all(&launches).expect("mkdir launches");
+
+    // Transient concurrent file writes inside a recognized subdir (e.g. a dying
+    // child/hook finishing inside `claude/` or `lifecycle/`) must retry cleanly.
+    let bundle_race = LaunchBundle::create(&launches, &[("hook.py", b"v2")]).expect("bundle");
+    let race_root = bundle_race.root().to_path_buf();
+    let claude_dir = race_root.join("claude");
+    std::fs::create_dir_all(&claude_dir).expect("mkdir claude");
+    for i in 0..120 {
+        let sub = claude_dir.join(format!("d{i:03}"));
+        std::fs::create_dir_all(&sub).expect("mkdir sub");
+        std::fs::write(sub.join("f"), b"x").expect("write f");
+    }
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let writer_barrier = std::sync::Arc::clone(&barrier);
+    let writer_dir = claude_dir;
+    let writer = std::thread::spawn(move || {
+        writer_barrier.wait();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(60);
+        let mut seq = 0_u32;
+        while std::time::Instant::now() < deadline {
+            // Single-level `create_dir` only recreates `claude/` while `bundle_root`
+            // still exists; once `confirm_exit_and_cleanup` removes `bundle_root`, it
+            // fails with `ENOENT` instead of resurrecting the removed bundle dir.
+            if std::fs::create_dir(&writer_dir).is_err() && !writer_dir.is_dir() {
+                break;
+            }
+            let _ = std::fs::write(writer_dir.join(format!("late-{seq}.tmp")), b"y");
+            seq += 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+
+    barrier.wait();
+    let result = bundle_race.confirm_exit_and_cleanup();
+    writer.join().expect("join writer");
+    result
+        .map_err(|boxed| boxed.1)
+        .expect("transient recognized-subdir writes must settle cleanly on retry");
+    assert!(!race_root.exists(), "bundle root should be removed");
+}
