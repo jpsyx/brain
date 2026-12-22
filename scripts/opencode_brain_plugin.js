@@ -300,6 +300,23 @@ export const BrainPlugin = async ({ client, directory }) => {
   // after verifying grant.json, BRAIN_LAUNCH_NONCE, live owner.lock flock,
   // and accepted root session start. Never write ready on plugin load.
   const rootSessions = new Map();
+  const pendingReadySessions = new Map();
+  const isFreshInteractive = () =>
+    process.env.BRAIN_CHANNEL === "interactive" && !process.env.BRAIN_OPENCODE_RESUME_ID;
+  const publishDeferredReady = async (sessionID) => {
+    if (!sessionID || pendingReadySessions.get(sessionID) !== true) return;
+    if (rootSessions.get(sessionID) !== true) {
+      pendingReadySessions.delete(sessionID);
+      return;
+    }
+    const ok = await invokeHook(
+      client,
+      "session_start_bridge",
+      hookPath("agent_session_start_hook.py"),
+      { session_id: sessionID, source: "startup" },
+    );
+    if (ok) pendingReadySessions.delete(sessionID);
+  };
   const resumeSeed = process.env.BRAIN_OPENCODE_RESUME_ID;
   if (typeof resumeSeed === "string" && resumeSeed.trim().length > 0) {
     const resumedId = resumeSeed.trim();
@@ -342,16 +359,30 @@ export const BrainPlugin = async ({ client, directory }) => {
       const root = isRootSession(event.properties?.info);
       boundedSet(rootSessions, sessionID, root);
       if (!root) {
+        pendingReadySessions.delete(sessionID);
         acceptedSessions.delete(sessionID);
         currentUserMessages.delete(sessionID);
         return;
+      }
+      const deferReady = isFreshInteractive();
+      if (deferReady) {
+        boundedSet(pendingReadySessions, sessionID, true);
       }
       await invokeHook(
         client,
         "session_start_bridge",
         hookPath("agent_session_start_hook.py"),
-        { session_id: sessionID, source: "startup" },
+        deferReady
+          ? { session_id: sessionID, source: "startup", ready: false }
+          : { session_id: sessionID, source: "startup" },
       );
+      return;
+    }
+
+    if (event.type === "session.status") {
+      if (sessionID && event.properties?.status?.type === "busy") {
+        await publishDeferredReady(sessionID);
+      }
       return;
     }
 
@@ -361,6 +392,7 @@ export const BrainPlugin = async ({ client, directory }) => {
       const root = isRootSession(info);
       boundedSet(rootSessions, sessionID, root);
       if (!root) {
+        pendingReadySessions.delete(sessionID);
         acceptedSessions.delete(sessionID);
         currentUserMessages.delete(sessionID);
       }
@@ -390,14 +422,18 @@ export const BrainPlugin = async ({ client, directory }) => {
         info?.role === "assistant" &&
         typeof info.id === "string" &&
         typeof info.sessionID === "string" &&
-        typeof info.parentID === "string" &&
-        rootSessions.get(info.sessionID) === true &&
-        userMessages.get(info.parentID) === info.sessionID
+        rootSessions.get(info.sessionID) === true
       ) {
-        boundedSet(assistantMessages, info.id, {
-          sessionID: info.sessionID,
-          userMessageID: info.parentID,
-        });
+        if (
+          typeof info.parentID === "string" &&
+          userMessages.get(info.parentID) === info.sessionID
+        ) {
+          boundedSet(assistantMessages, info.id, {
+            sessionID: info.sessionID,
+            userMessageID: info.parentID,
+          });
+        }
+        await publishDeferredReady(info.sessionID);
       }
       return;
     }
@@ -434,6 +470,7 @@ export const BrainPlugin = async ({ client, directory }) => {
     }
 
     if (event.type === "session.idle" && sessionID) {
+      await publishDeferredReady(sessionID);
       await handleIdle(client, directory, sessionID, acceptedSessions, publishedReceiverTurns);
     }
   };

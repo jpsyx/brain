@@ -475,3 +475,133 @@ fn plugin_rejects_delayed_callback_across_revoke_and_reopen() {
     assert!(!lifecycle2.join("ready").exists());
     assert!(!response_dir.join("job-7.json").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn interactive_fresh_opencode_binds_on_created_and_publishes_ready_on_busy() {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let runtimes = available_runtimes();
+    assert!(!runtimes.is_empty());
+
+    for trigger in ["busy", "idle"] {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("interactive-ws");
+        let state_db = temporary.path().join("state.db");
+        let response_dir = temporary.path().join("responses");
+        let bundle = temporary.path().join("bundle");
+        let lifecycle = bundle.join("lifecycle");
+        std::fs::create_dir_all(&lifecycle).unwrap();
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for name in [
+            "agent_session_start_hook.py",
+            "agent_session_stop_hook.py",
+            "receiver_observation_bridge.py",
+        ] {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts").join(name),
+                lifecycle.join(name),
+            )
+            .unwrap();
+        }
+        drop(brain::state::Db::open_path(&state_db).unwrap());
+        {
+            let conn = rusqlite::Connection::open(&state_db).unwrap();
+            conn.execute(
+                "INSERT INTO brain_sessions
+                   (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+                    workspace_id, actor_id, channel, created_at, last_active_at)
+                 VALUES ('opencode', 'pending-interactive', 'manual-1', 42, 'test',
+                         ?1, 'member', 'interactive', 1, 1)",
+                [WORKSPACE_ID],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO manual_sessions
+                   (manual_session_id, agent_kind, agent_session_id, workspace_id,
+                    actor_id, channel, title, position, role)
+                 VALUES ('manual-1', 'opencode', 'pending-interactive', ?1,
+                         'member', 'interactive', 'Brain', 0, 'main')",
+                [WORKSPACE_ID],
+            )
+            .unwrap();
+        }
+        let lock_path = bundle.join("owner.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock_exclusive().unwrap();
+        let lock_meta = std::fs::metadata(&lock_path).unwrap();
+        let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let grant = serde_json::json!({
+            "schema_version": 1,
+            "launch_nonce": nonce,
+            "generation": 1,
+            "role": "manual",
+            "owner_lock_id": lock_id,
+            "workspace_id": WORKSPACE_ID,
+            "actor_id": "member",
+            "channel": "interactive",
+            "frontend": "opencode",
+            "instance_id": "manual-1",
+            "pid": 42,
+            "expected_native_id": "pending-interactive",
+        });
+        let grant_path = lifecycle.join("grant.json");
+        std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let output = Command::new(runtimes[0])
+            .arg(harness_path())
+            .arg(plugin_path())
+            .arg("interactive_deferred_ready")
+            .env("BRAIN_WORKSPACE_ID", WORKSPACE_ID)
+            .env("BRAIN_WORKSPACE", "interactive-ws")
+            .env("BRAIN_ROOT", &root)
+            .env("BRAIN_ACTOR_ID", "member")
+            .env("BRAIN_CHANNEL", "interactive")
+            .env("BRAIN_AGENT_KIND", "opencode")
+            .env("BRAIN_INSTANCE_ID", "manual-1")
+            .env("BRAIN_PID", "42")
+            .env("BRAIN_STATE_DB", &state_db)
+            .env("BRAIN_RESPONSE_DIR", &response_dir)
+            .env("BRAIN_RESPONSE_ID", "resp-1")
+            .env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+            .env("BRAIN_LAUNCH_NONCE", &nonce)
+            .env("TEST_READY_TRIGGER", trigger)
+            .output()
+            .expect("run interactive_deferred_ready");
+        assert!(
+            output.status.success(),
+            "interactive_deferred_ready ({trigger}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let conn = rusqlite::Connection::open(&state_db).unwrap();
+        let mapped: String = conn
+            .query_row(
+                "SELECT agent_session_id FROM manual_sessions WHERE manual_session_id = 'manual-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(mapped, "root-interactive");
+        let locked: Option<i64> = conn
+            .query_row(
+                "SELECT locked_pid FROM brain_sessions WHERE agent_session_id = 'root-interactive'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(locked, Some(42));
+        drop(lock);
+    }
+}

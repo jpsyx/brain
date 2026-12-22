@@ -219,8 +219,8 @@ The OpenCode adapter
 launches `opencode` with the named Brain agent, translates semantic input to
 OpenCode control sequences, and supplies the trusted Brain policy through
 `OPENCODE_CONFIG_CONTENT`. The installed `.brain/hooks/opencode_brain_plugin.js` bridge (loaded explicitly via RFC 8089 `file://` URI; pre-`0.121.0` `.opencode/plugins/brain.js` is retired on upgrade)
-maps OpenCode root-session, incremental user-message part, post-tool, and idle
-events into Brain's generic lifecycle bridges. The pi adapter launches `pi` with
+maps OpenCode root-session, session-status, incremental user-message part, post-tool, and idle
+events into Brain's generic lifecycle bridges (for fresh interactive sessions, `session.created` binds the session in SQLite immediately with `"ready": false` and defers `lifecycle/ready` publication until `session.status` reports `busy` or the assistant turn begins so queued PTY follow-ups never land during OpenCode's Home-to-session navigation transition). The pi adapter launches `pi` with
 Brain's chosen session id, its own workspace extension, and Brain's rendered
 skills, and the installed `.brain/hooks/pi_brain_extension.ts` maps pi's
 `session_start`, `input`, `tool_execution_end`, `message_end`, and

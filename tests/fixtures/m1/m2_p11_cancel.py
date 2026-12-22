@@ -23,6 +23,7 @@ if __package__:
     )
     from .model import LoopbackModelServer, TurnSpec
     from .providers import LoopbackProviderServer
+    from .ready_gate import advance_cancel_hold
     from .receiver_e2e import _read_server_port, find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
     from .runner import M1_API_KEY, _resolve_frontend_binary
@@ -43,14 +44,15 @@ else:
     )
     from model import LoopbackModelServer, TurnSpec
     from providers import LoopbackProviderServer
+    from ready_gate import advance_cancel_hold
     from receiver_e2e import _read_server_port, find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
     from runner import M1_API_KEY, _resolve_frontend_binary
     from terminal import observed_case_runs, reset_case_observations, run_pty
 
 
-def _send_close_sequence(trigger: str, sub: int, dt: float) -> tuple[int, bytes | None]:
-    """Emit either direct `Alt+L -> Ctrl+X` (`key`) or `Ctrl+P -> Close a brain session -> Enter -> Enter` (`picker`)."""
+def _send_close_sequence(trigger: str, sub: int, dt: float, snap_text: str = "") -> tuple[int, bytes | None]:
+    """Emit either direct `Alt+L -> Ctrl+X` (`key`) or screen-synced `Ctrl+P -> Close a brain session -> Enter -> Enter` (`picker`)."""
     if trigger == "key":
         if sub == 0:
             return 1, ALT_L
@@ -59,11 +61,11 @@ def _send_close_sequence(trigger: str, sub: int, dt: float) -> tuple[int, bytes 
         return sub, None
     if sub == 0:
         return 1, ALT_H + CTRL_P
-    if sub == 1 and dt >= 0.4:
+    if sub == 1 and "Command palette" in snap_text:
         return 2, b"Close a brain session"
-    if sub == 2 and dt >= 0.8:
+    if sub == 2 and "> Close a brain session" in snap_text:
         return 3, b"\r"
-    if sub == 3 and dt >= 1.2:
+    if sub == 3 and "Select a session to close" in snap_text:
         return 4, b"\r"
     return sub, None
 
@@ -131,11 +133,12 @@ def _handle_p11(
                 "close_t": 0.0,
                 "closing": False,
                 "gen_msg_id": f"p11_gen_{uid}",
+                "prior_job_ids": set(),
                 "prep_probe_held": False,
                 "prep_ok": False,
                 "gen_ok": False,
             }
-            launcher.hold_next_probe(prep_gate, count=1)
+            launcher.hold_next_probe(prep_gate, count=1, skip_version_help=True)
             try:
                 with ScreenHelper(helper_path, rows=32, cols=120) as scr1:
                     def step1() -> bytes | None:
@@ -171,7 +174,7 @@ def _handle_p11(
                                 st["closing"] = True
                                 st["close_t"] = now
                             if st["closing"]:
-                                new_sub, payload = _send_close_sequence(trigger, st["close_sub"], now - st["close_t"])
+                                new_sub, payload = _send_close_sequence(trigger, st["close_sub"], now - st["close_t"], snap.text())
                                 st["close_sub"] = new_sub
                                 done = (trigger == "key" and new_sub >= 2) or (trigger == "picker" and new_sub >= 4)
                                 if done:
@@ -181,7 +184,7 @@ def _handle_p11(
                             return None
 
                         if stage == "prep_release":
-                            if dt >= 0.4:
+                            if cur_side is None or count_cancel_notices(provider, channel) >= 1 or dt >= 3.5:
                                 prep_gate.set()
                                 st["stage"], st["t"] = "prep_wait_notice", now
                             return None
@@ -194,6 +197,9 @@ def _handle_p11(
                                     and count_matching_answers(provider, channel, a_prep) == 0
                                     and n_prep not in model_srv.matched_nonce_order()
                                 )
+                                st["prior_job_ids"] = {
+                                    str(d["job_id"]) for d in query_receiver_deliveries(state_db) if d.get("job_id")
+                                }
                                 port = _read_server_port(home)
                                 if try_send_signed_inbound(
                                     st,
@@ -213,7 +219,7 @@ def _handle_p11(
                                 st["closing"] = True
                                 st["close_t"] = now
                             if st["closing"]:
-                                new_sub, payload = _send_close_sequence(trigger, st["close_sub"], now - st["close_t"])
+                                new_sub, payload = _send_close_sequence(trigger, st["close_sub"], now - st["close_t"], snap.text())
                                 st["close_sub"] = new_sub
                                 done = (trigger == "key" and new_sub >= 2) or (trigger == "picker" and new_sub >= 4)
                                 if done:
@@ -223,9 +229,16 @@ def _handle_p11(
                             return None
 
                         if stage == "gen_release":
-                            # Release held model gate AFTER close bytes were transmitted and processed!
-                            if dt >= 0.4:
-                                gen_gate.set()
+                            outcome = advance_cancel_hold(
+                                gate=gen_gate,
+                                cancel_sent_at=st["t"],
+                                now=now,
+                                deliveries=query_receiver_deliveries(state_db),
+                                prior_job_ids=st["prior_job_ids"],
+                                unexpected_answer_count=count_matching_answers(provider, channel, a_gen),
+                                hold_timeout_s=10.0,
+                            )
+                            if outcome != "pending":
                                 st["stage"], st["t"] = "gen_wait_notice", now
                             return None
 

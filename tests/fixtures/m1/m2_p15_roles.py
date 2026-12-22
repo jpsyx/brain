@@ -49,6 +49,24 @@ else:
     from workspace import create_disposable_workspace
 
 
+def _same_tui_reverse_rejected(
+    *,
+    snap_text: str,
+    logs_text: str,
+    launches_before_swap: int,
+) -> bool:
+    """Return True only when Brain genuinely rejected the swapped 0.179.0 launch."""
+    text_l = snap_text.lower()
+    return (
+        logs_text.count("manual session launch ok") == launches_before_swap
+        and (
+            "manual session launch failed" in logs_text
+            or "pending launch failed" in logs_text
+        )
+        and ("could not start" in text_l or "show brain logs" in text_l)
+    )
+
+
 def check_ambient_claude_2_1_352_rejected(
     brain_bin: pathlib.Path,
     ctx: IsolatedContext,
@@ -265,17 +283,23 @@ def run_p15_role_positive(
                                 return ALT_H + CTRL_P
                             return None
                         if st["stage"] == "same_tui_reverse":
-                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return b"Start new brain session"
-                            if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; st["t"] = now; return b"\r"
-                            if st["sub"] == 2 and dt >= 2.0:
-                                text_l = snap.text().lower()
-                                st["same_tui_rev_ok"] = (
-                                    _read_brain_logs(home).count("manual session launch ok") == st["launches_before_swap"]
-                                    and ("could not start" in text_l or "0.178.0" in text_l or "show brain logs" in text_l)
+                            txt = snap.text()
+                            if st["sub"] == 0 and ("Command palette" in txt or dt >= 2.0):
+                                st["sub"] = 1; st["t"] = now; return b"Start new brain session"
+                            if st["sub"] == 1 and ("> Start new brain session" in txt or dt >= 2.0):
+                                st["sub"] = 2; st["t"] = now; return b"\r"
+                            if st["sub"] == 2:
+                                logs_now = _read_brain_logs(home)
+                                rejected = _same_tui_reverse_rejected(
+                                    snap_text=txt,
+                                    logs_text=logs_now,
+                                    launches_before_swap=st["launches_before_swap"],
                                 )
-                                atomic_symlink_swap(stable_bin, supported_codex)
-                                st["stage"], st["t"], st["sub"] = "quit", now, 0
-                                return CTRL_Q
+                                if rejected or dt >= 15.0:
+                                    st["same_tui_rev_ok"] = rejected
+                                    atomic_symlink_swap(stable_bin, supported_codex)
+                                    st["stage"], st["t"], st["sub"] = "quit", now, 0
+                                    return CTRL_Q
                             return None
                         if st["stage"] == "quit" and dt >= 0.6:
                             st["t"] = now

@@ -851,6 +851,7 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
 };
 
 const earlyMarkerScenario = require("./early_marker.js");
+const interactiveDeferredReadyScenario = require("./interactive_deferred_ready.js");
 
 (async () => {
   const BrainPlugin = await loadPlugin();
@@ -860,6 +861,7 @@ const earlyMarkerScenario = require("./early_marker.js");
     records,
     sdk,
     dispatch,
+    created,
     updated,
     messageUpdated,
     partUpdated,
@@ -876,6 +878,7 @@ const earlyMarkerScenario = require("./early_marker.js");
     observations: observationScenario,
     resumed_observations: resumedObservationScenario,
     early_marker: (plugin) => earlyMarkerScenario(plugin, helpers),
+    interactive_deferred_ready: (plugin) => interactiveDeferredReadyScenario(plugin, helpers),
     external_observation: externalObservationScenario,
     external_observation_stage: externalObservationStageScenario,
     external_observation_privacy: externalObservationPrivacyScenario,

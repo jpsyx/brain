@@ -53,6 +53,18 @@ else:
     from workspace import create_disposable_workspace
 
 
+def _palette_ready(text: str, query: str | None = None) -> bool:
+    if "Command palette" not in text:
+        return False
+    return True if query is None else f"> {query}" in text
+
+
+def _close_picker_ready(text: str, *, expect_row: str | None = None) -> bool:
+    if "Select a session to close" not in text:
+        return False
+    return True if expect_row is None else expect_row in text
+
+
 def _post_skill_done(done_url: str, token: str, require: list[str] | None = None) -> int:
     body_obj: dict[str, Any] = {"token": token}
     if require is not None:
@@ -181,17 +193,17 @@ def _handle_p06(
                             return None
 
                         if stage == "open_add":
-                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return ALT_H + CTRL_P
-                            if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"Start new brain session"
-                            if st["sub"] == 2 and dt >= 1.2: st["sub"] = 3; return b"\r"
+                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; st["t"] = now; return ALT_H + CTRL_P
+                            if st["sub"] == 1 and _palette_ready(text): st["sub"] = 2; st["t"] = now; return b"Start new brain session"
+                            if st["sub"] == 2 and _palette_ready(text, "Start new brain session"): st["sub"] = 3; st["t"] = now; return b"\r"
                             if st["sub"] == 3 and _read_brain_logs(home).count("manual session launch ok") >= 2:
                                 st["stage"], st["t"], st["sub"] = "open_skill_and_rx", now, 0
                             return None
 
                         if stage == "open_skill_and_rx":
-                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return ALT_H + CTRL_P
-                            if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"Run M2 Mix Skill"
-                            if st["sub"] == 2 and dt >= 1.2: st["sub"] = 3; return b"\r"
+                            if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; st["t"] = now; return ALT_H + CTRL_P
+                            if st["sub"] == 1 and _palette_ready(text): st["sub"] = 2; st["t"] = now; return b"Run M2 Mix Skill"
+                            if st["sub"] == 2 and _palette_ready(text, "Run M2 Mix Skill"): st["sub"] = 3; st["t"] = now; return b"\r"
                             if st["sub"] == 3 and not st["rx_sent"]:
                                 port = _read_server_port(home)
                                 if port and launcher.skill_callback() is not None:
@@ -209,10 +221,10 @@ def _handle_p06(
                             return None
 
                         if stage == "stale_picker":
-                            if st["sub"] == 0 and dt >= 0.3: st["sub"] = 1; return ALT_H + CTRL_P
-                            if st["sub"] == 1 and dt >= 0.6: st["sub"] = 2; return b"Close a brain session"
-                            if st["sub"] == 2 and dt >= 1.0: st["sub"] = 3; return b"\r"
-                            if st["sub"] == 3 and "Close a brain session" in text:
+                            if st["sub"] == 0 and dt >= 0.3: st["sub"] = 1; st["t"] = now; return ALT_H + CTRL_P
+                            if st["sub"] == 1 and _palette_ready(text): st["sub"] = 2; st["t"] = now; return b"Close a brain session"
+                            if st["sub"] == 2 and _palette_ready(text, "Close a brain session"): st["sub"] = 3; st["t"] = now; return b"\r"
+                            if st["sub"] == 3 and _close_picker_ready(text, expect_row="M2 Mix Skill"):
                                 cb = launcher.skill_callback()
                                 if cb:
                                     _post_skill_done(cb[0], cb[1])
@@ -272,13 +284,13 @@ def _handle_p06(
                                 st["sub"] = 1; st["t"] = now; return ALT_1
                             if st["sub"] == 1 and dt >= 0.3:
                                 st["sub"] = 2; st["t"] = now; return ALT_H + CTRL_P
-                            if st["sub"] == 2 and dt >= 0.4: st["sub"] = 3; return b"Close a brain session"
-                            if st["sub"] == 3 and dt >= 0.8: st["sub"] = 4; return b"\r"
-                            if st["sub"] == 4 and "Close a brain session" in text:
+                            if st["sub"] == 2 and _palette_ready(text): st["sub"] = 3; st["t"] = now; return b"Close a brain session"
+                            if st["sub"] == 3 and _palette_ready(text, "Close a brain session"): st["sub"] = 4; st["t"] = now; return b"\r"
+                            if st["sub"] == 4 and _close_picker_ready(text):
                                 st["sub"] = 5; st["t"] = now; return DOWN_ARROW
                             if st["sub"] == 5 and dt >= 0.3:
                                 st["sub"] = 6; st["t"] = now; return b"\r"
-                            if st["sub"] == 6 and dt >= 1.0:
+                            if st["sub"] == 6 and ((len(_query_manual_sessions(state_db, frontend)) == 1 and cur_side is not None) or dt >= 4.0):
                                 st["bg_close_ok"] = len(_query_manual_sessions(state_db, frontend)) == 1 and cur_side is not None
                                 rx_gate.set()
                                 st["sub"] = 7; st["t"] = now

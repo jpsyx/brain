@@ -186,3 +186,107 @@ fn release_manual_session_locks_releases_only_owned_sessions_not_foreign_locks()
         "shutdown lock release must never release foreign-owned sessions"
     );
 }
+
+#[test]
+fn release_manual_session_locks_skips_starting_admissions_while_releasing_live_and_reserved_locks() {
+    // 1. Live Main + in-flight fresh Starting Additional: orderly quit must
+    //    release live Main without failing with MappingNotFound on the
+    //    never-registered Starting Additional ID (P15:codex:main exit_code=1).
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Codex);
+        let scope = interactive_scope(&app);
+
+        let main_transport = TransportRecording::default();
+        app.brain.replace_brain_transport(main_transport.transport());
+        assert!(app.open_or_focus_brain(None));
+        assert!(
+            app.services
+                .locked_session_for_instance(app.brain.instance(), &scope)
+                .is_some()
+        );
+
+        // Admit a fresh Additional session in AdmissionPhase::Starting (no SQLite row yet).
+        let starting_add_id = crate::manual_session::ManualSessionId::new();
+        app.brain
+            .admissions_mut()
+            .admit_session(
+                crate::tui::state::AdmissionKind::Manual(starting_add_id.clone()),
+                "Starting Additional",
+            )
+            .expect("admit starting additional");
+
+        assert!(
+            !app.brain.owned_manual_session_ids().contains(&starting_add_id),
+            "AdmissionPhase::Starting Additional must not be reported as owning a SQLite lock"
+        );
+        assert_eq!(app.shutdown_agent_controllers().len(), 0);
+        app.release_manual_session_locks()
+            .expect("orderly shutdown with a Starting Additional must release live Main cleanly");
+        assert_eq!(
+            app.services
+                .locked_session_for_instance(app.brain.instance(), &scope),
+            None
+        );
+    }
+
+    // 2. Fresh Starting Main with no prior reservation: orderly quit must not
+    //    fail trying to release an unregistered Main ID.
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Codex);
+
+        app.brain
+            .admissions_mut()
+            .admit_main("Brain")
+            .expect("admit starting main");
+
+        assert!(
+            app.brain.owned_manual_session_ids().is_empty(),
+            "fresh Starting Main without a reservation must not be reported as owning a SQLite lock"
+        );
+        app.release_manual_session_locks()
+            .expect("orderly shutdown during fresh Starting Main must succeed");
+    }
+
+    // 3. Reserved closed Main reopening in AdmissionPhase::Starting: its
+    //    existing reservation lock MUST still be released on shutdown.
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Codex);
+        let scope = interactive_scope(&app);
+
+        let main_transport = TransportRecording::default();
+        app.brain.replace_brain_transport(main_transport.transport());
+        assert!(app.open_or_focus_brain(None));
+        assert!(app.close_main_session());
+        assert!(
+            app.services
+                .locked_session_for_instance(app.brain.instance(), &scope)
+                .is_some(),
+            "closed Main keeps its reservation lock"
+        );
+
+        // Simulate reopening reserved Main (currently in AdmissionPhase::Starting).
+        app.brain
+            .admissions_mut()
+            .admit_main("Brain")
+            .expect("admit reopening main");
+        assert!(
+            app.brain
+                .owned_manual_session_ids()
+                .contains(app.brain.main_manual_session_id()),
+            "reopening a Reserved Main must still release its reservation lock on shutdown"
+        );
+        app.release_manual_session_locks()
+            .expect("orderly shutdown during reserved Main reopen must release reservation");
+        assert_eq!(
+            app.services
+                .locked_session_for_instance(app.brain.instance(), &scope),
+            None
+        );
+    }
+}

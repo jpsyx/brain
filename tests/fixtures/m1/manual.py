@@ -219,6 +219,46 @@ def _compatible_custom_command(frontend: str, model_id: str) -> str:
     raise ValueError(f"unsupported frontend: {frontend}")
 
 
+def _step_interactive_turn_submit(
+    state: dict[str, Any],
+    *,
+    now: float,
+    prompt: str,
+    matched_requests: int,
+    target_matches: int,
+    initial_focus_delay: float = 1.2,
+    initial_type_delay: float = 2.0,
+    max_attempts: int = 8,
+) -> bytes | None:
+    """Focus panel, type prompt, submit Enter, and retry periodically until matched."""
+    if matched_requests >= target_matches:
+        return None
+    dt = now - float(state["t"])
+    sub = int(state["sub"])
+    attempts = int(state.get("attempts", 0))
+    if sub == 0 and dt >= initial_focus_delay:
+        state["sub"] = 1
+        return b"\x1bl"
+    if sub == 1 and dt >= initial_type_delay:
+        state["sub"] = 2
+        state["t"] = now
+        return prompt.encode("utf-8")
+    if sub == 2 and dt >= 0.7:
+        state["sub"] = 3
+        state["t"] = now
+        state["attempts"] = attempts + 1
+        return b"\r"
+    if sub == 3 and dt >= 3.3:
+        state["sub"] = 4
+        state["t"] = now
+        return b"\r"
+    if sub == 4 and dt >= 3.0 and attempts < max_attempts:
+        state["sub"] = 2
+        state["t"] = now
+        return b"\x1bl\x15" + prompt.encode("utf-8")
+    return None
+
+
 def run_a01_manual_variant(
     *,
     brain_bin: pathlib.Path,
@@ -342,31 +382,11 @@ def run_a01_manual_variant(
                         l1["stage"] = "send_main_turn"
                         l1["t_stage"] = now
                         l1["substep"] = 0
+                        l1["turn"] = {"sub": 0, "t": now, "attempts": 0}
                     return None
 
                 if st == "send_main_turn":
                     first_type = 2.8 if frontend == "opencode" else 2.0
-                    if l1["substep"] == 0 and dt >= 1.2:
-                        l1["substep"] = 1
-                        return b"\x1bl"  # Alt+L focus right brain panel (daily triage prompt disabled)
-                    if l1["substep"] == 1 and dt >= first_type:
-                        l1["substep"] = 2
-                        return f"Reply concisely to {n_main}".encode("utf-8")
-                    if l1["substep"] == 2 and dt >= first_type + 0.7:
-                        l1["substep"] = 3
-                        return b"\r"
-                    if l1["substep"] == 3 and dt >= first_type + 4.0 and model_srv.metrics().matched_requests == 0:
-                        l1["substep"] = 4
-                        return b"\r"
-                    if l1["substep"] == 4 and dt >= first_type + 7.0 and model_srv.metrics().matched_requests == 0:
-                        l1["substep"] = 5
-                        return b"\x1bl"
-                    if l1["substep"] == 5 and dt >= first_type + 7.6 and model_srv.metrics().matched_requests == 0:
-                        l1["substep"] = 6
-                        return f"Reply concisely to {n_main}".encode("utf-8")
-                    if l1["substep"] == 6 and dt >= first_type + 8.3 and model_srv.metrics().matched_requests == 0:
-                        l1["substep"] = 7
-                        return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         mrows = _query_manual_sessions(state_db, frontend)
                         if mrows:
@@ -378,7 +398,16 @@ def run_a01_manual_variant(
                         l1["stage"] = "open_additional"
                         l1["t_stage"] = now
                         l1["substep"] = 0
-                    return None
+                        return None
+                    return _step_interactive_turn_submit(
+                        l1["turn"],
+                        now=now,
+                        prompt=f"Reply concisely to {n_main}",
+                        matched_requests=model_srv.metrics().matched_requests,
+                        target_matches=1,
+                        initial_focus_delay=1.2,
+                        initial_type_delay=first_type,
+                    )
 
                 if st == "open_additional":
                     if l1["substep"] == 0 and dt >= 0.8:
@@ -405,31 +434,11 @@ def run_a01_manual_variant(
                             l1["stage"] = "send_additional_turn"
                             l1["t_stage"] = now
                             l1["substep"] = 0
+                            l1["turn"] = {"sub": 0, "t": now, "attempts": 0}
                     return None
 
                 if st == "send_additional_turn":
                     add_type = 3.0 if frontend == "opencode" else 2.4
-                    if l1["substep"] == 0 and dt >= 1.8:
-                        l1["substep"] = 1
-                        return b"\x1bl"  # Alt+L focus right brain panel (Additional tab)
-                    if l1["substep"] == 1 and dt >= add_type:
-                        l1["substep"] = 2
-                        return f"Reply concisely to {n_add}".encode("utf-8")
-                    if l1["substep"] == 2 and dt >= add_type + 0.7:
-                        l1["substep"] = 3
-                        return b"\r"
-                    if l1["substep"] == 3 and dt >= add_type + 4.0 and model_srv.metrics().matched_requests < 2:
-                        l1["substep"] = 4
-                        return b"\r"
-                    if l1["substep"] == 4 and dt >= add_type + 7.0 and model_srv.metrics().matched_requests < 2:
-                        l1["substep"] = 5
-                        return b"\x1bl"
-                    if l1["substep"] == 5 and dt >= add_type + 7.6 and model_srv.metrics().matched_requests < 2:
-                        l1["substep"] = 6
-                        return f"Reply concisely to {n_add}".encode("utf-8")
-                    if l1["substep"] == 6 and dt >= add_type + 8.3 and model_srv.metrics().matched_requests < 2:
-                        l1["substep"] = 7
-                        return b"\r"
                     if model_srv.metrics().matched_requests >= 2:
                         mrows = _query_manual_sessions(state_db, frontend)
                         if len(mrows) >= 2:
@@ -437,9 +446,23 @@ def run_a01_manual_variant(
                         l1["stage"] = "rotate_ctrl_n"
                         l1["t_stage"] = now
                         l1["substep"] = 0
-                    return None
+                        return None
+                    return _step_interactive_turn_submit(
+                        l1["turn"],
+                        now=now,
+                        prompt=f"Reply concisely to {n_add}",
+                        matched_requests=model_srv.metrics().matched_requests,
+                        target_matches=2,
+                        initial_focus_delay=1.8,
+                        initial_type_delay=add_type,
+                    )
 
                 if st == "rotate_ctrl_n":
+                    if model_srv.metrics().matched_requests >= 3:
+                        l1["stage"] = "quit"
+                        l1["t_stage"] = now
+                        l1["substep"] = 0
+                        return None
                     if l1["substep"] == 0 and dt >= 1.5:
                         l1["substep"] = 1
                         return b"\x0e"  # Ctrl+N rotate conversation in selected Additional tab
@@ -448,23 +471,18 @@ def run_a01_manual_variant(
                         return b"\r"  # Codex StartNewSession sends /new\t; confirm slash command
                     if l1["substep"] in (1, 2) and dt >= 4.2:
                         l1["substep"] = 3
-                        return f"Reply concisely to {n_rot}".encode("utf-8")
-                    if l1["substep"] == 3 and dt >= 4.9:
-                        l1["substep"] = 4
-                        return b"\r"
-                    if l1["substep"] == 4 and dt >= 8.0 and model_srv.metrics().matched_requests < 3:
-                        l1["substep"] = 5
-                        return b"\r"
-                    if l1["substep"] == 5 and dt >= 11.0 and model_srv.metrics().matched_requests < 3:
-                        l1["substep"] = 6
-                        return f"Reply concisely to {n_rot}".encode("utf-8")
-                    if l1["substep"] == 6 and dt >= 11.8 and model_srv.metrics().matched_requests < 3:
-                        l1["substep"] = 7
-                        return b"\r"
-                    if model_srv.metrics().matched_requests >= 3:
-                        l1["stage"] = "quit"
-                        l1["t_stage"] = now
-                        l1["substep"] = 0
+                        l1["turn"] = {"sub": 1, "t": now, "attempts": 0}
+                        return None
+                    if l1["substep"] == 3:
+                        return _step_interactive_turn_submit(
+                            l1["turn"],
+                            now=now,
+                            prompt=f"Reply concisely to {n_rot}",
+                            matched_requests=model_srv.metrics().matched_requests,
+                            target_matches=3,
+                            initial_focus_delay=0.0,
+                            initial_type_delay=0.0,
+                        )
                     return None
 
                 if st == "quit":
@@ -527,31 +545,19 @@ def run_a01_manual_variant(
                         l2["stage"] = "send_resumed_turn"
                         l2["t_stage"] = now
                         l2["substep"] = 0
+                        l2["turn"] = {"sub": 0, "t": now, "attempts": 0}
                     return None
                 if st == "send_resumed_turn":
                     res_type = 3.0 if frontend == "opencode" else 2.2
-                    if l2["substep"] == 0 and dt >= 1.5:
-                        l2["substep"] = 1
-                        return b"\x1bl"  # Alt+L focus Main panel (daily triage prompt disabled)
-                    if l2["substep"] == 1 and dt >= res_type:
-                        l2["substep"] = 2
-                        return f"Reply concisely to {n_res}".encode("utf-8")
-                    if l2["substep"] == 2 and dt >= res_type + 0.7:
-                        l2["substep"] = 3
-                        return b"\r"
-                    if l2["substep"] == 3 and dt >= res_type + 4.0 and model_srv.metrics().matched_requests < 4:
-                        l2["substep"] = 4
-                        return b"\r"
-                    if l2["substep"] == 4 and dt >= res_type + 7.0 and model_srv.metrics().matched_requests < 4:
-                        l2["substep"] = 5
-                        return b"\x1bl"
-                    if l2["substep"] == 5 and dt >= res_type + 7.6 and model_srv.metrics().matched_requests < 4:
-                        l2["substep"] = 6
-                        return f"Reply concisely to {n_res}".encode("utf-8")
-                    if l2["substep"] == 6 and dt >= res_type + 8.3 and model_srv.metrics().matched_requests < 4:
-                        l2["substep"] = 7
-                        return b"\r"
-                    return None
+                    return _step_interactive_turn_submit(
+                        l2["turn"],
+                        now=now,
+                        prompt=f"Reply concisely to {n_res}",
+                        matched_requests=model_srv.metrics().matched_requests,
+                        target_matches=4,
+                        initial_focus_delay=1.5,
+                        initial_type_delay=res_type,
+                    )
                 return None
 
             def _l2_stop() -> bool:
@@ -734,18 +740,10 @@ def run_a01_restart_palette(
                         st["stage"] = "send_pre_restart_turn"
                         st["t_stage"] = now
                         st["substep"] = 0
+                        st["turn"] = {"sub": 0, "t": now, "attempts": 0}
                     return None
 
                 if cur == "send_pre_restart_turn":
-                    if st["substep"] == 0 and dt >= 1.2:
-                        st["substep"] = 1
-                        return b"\x1bl"
-                    if st["substep"] == 1 and dt >= 2.0:
-                        st["substep"] = 2
-                        return f"Reply concisely to {n_before}".encode("utf-8")
-                    if st["substep"] == 2 and dt >= 2.6:
-                        st["substep"] = 3
-                        return b"\r"
                     if model_srv.metrics().matched_requests >= 1:
                         st["before_ids"] = set(find_verified_ready_launch_ids(home, ws_id, frontend))
                         st["before_ok"] = _read_brain_logs(home).count("manual session launch ok")
@@ -755,7 +753,16 @@ def run_a01_restart_palette(
                         st["stage"] = "trigger_restart"
                         st["t_stage"] = now
                         st["substep"] = 0
-                    return None
+                        return None
+                    return _step_interactive_turn_submit(
+                        st["turn"],
+                        now=now,
+                        prompt=f"Reply concisely to {n_before}",
+                        matched_requests=model_srv.metrics().matched_requests,
+                        target_matches=1,
+                        initial_focus_delay=1.2,
+                        initial_type_delay=2.8 if frontend == "opencode" else 2.0,
+                    )
 
                 if cur == "trigger_restart":
                     if st["substep"] == 0 and dt >= 1.0:
@@ -782,19 +789,19 @@ def run_a01_restart_palette(
                             st["stage"] = "send_post_restart_turn"
                             st["t_stage"] = now
                             st["substep"] = 0
+                            st["turn"] = {"sub": 0, "t": now, "attempts": 0}
                     return None
 
                 if cur == "send_post_restart_turn":
-                    if st["substep"] == 0 and dt >= 1.5:
-                        st["substep"] = 1
-                        return b"\x1bl"  # Alt+L focus right brain panel
-                    if st["substep"] == 1 and dt >= 2.2:
-                        st["substep"] = 2
-                        return f"Reply concisely to {n_after}".encode("utf-8")
-                    if st["substep"] == 2 and dt >= 2.8:
-                        st["substep"] = 3
-                        return b"\r"
-                    return None
+                    return _step_interactive_turn_submit(
+                        st["turn"],
+                        now=now,
+                        prompt=f"Reply concisely to {n_after}",
+                        matched_requests=model_srv.metrics().matched_requests,
+                        target_matches=2,
+                        initial_focus_delay=1.5,
+                        initial_type_delay=3.0 if frontend == "opencode" else 2.2,
+                    )
 
                 return None
 
