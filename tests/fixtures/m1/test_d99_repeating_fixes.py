@@ -1,20 +1,89 @@
-"""Focused offline RED/GREEN unit tests for D99/v0.122.61 fixes (P15, P06, P11, A01)."""
+"""Focused offline RED/GREEN unit tests for D99/v0.122.61-62 fixes (P15, P06, P11, A01)."""
 from __future__ import annotations
 
 import pathlib
 import sys
+import unicodedata
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from frames import FrameSnapshot
 import m2_common
 import m2_p06_mixed
 import m2_p11_cancel
 import m2_p15_roles
 import manual
 import ready_gate
+
+
+def _display_width(text: str) -> int:
+    total = 0
+    for ch in text:
+        if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return total
+
+
+def _pad_display(text: str, width: int) -> str:
+    pad = width - _display_width(text)
+    if pad < 0:
+        raise ValueError(f"text width {_display_width(text)} exceeds {width}: {text!r}")
+    return text + (" " * pad)
+
+
+def _make_split_brain_search_frame(
+    *,
+    left_rows: dict[int, str] | None = None,
+    right_rows: dict[int, str] | None = None,
+    panel_side: str = "right",
+    agent_label: str = "Codex",
+    footer_right: str = " Alt+H tasks",
+    rows: int = 32,
+    cols: int = 120,
+    seq: int = 1,
+) -> FrameSnapshot:
+    """Build a realistic 32x120 BrainSearch + Brain panel snapshot matching `m2_screen`."""
+    half = cols // 2
+    default_left = {
+        0: " BRAIN · search · 0 of 0",
+        1: " ›  ",  # Exact U+203A prompt from src/render/mod.rs:91
+        2: "─" * half,
+        3: "  No entries found in this workspace.",
+        rows - 1: " type filter   ↑↓ / C-k C-n move   C-p palette   Esc quit",
+    }
+    if left_rows:
+        default_left.update(left_rows)
+
+    title = f"┌ m1-fixture · {agent_label} "
+    panel_top = title + ("─" * max(0, half - _display_width(title)))
+    default_panel: dict[int, str] = {rows - 1: footer_right}
+    if right_rows:
+        default_panel.update(right_rows)
+
+    lines: list[str] = []
+    for row_idx in range(rows):
+        if panel_side == "right":
+            if row_idx == 0:
+                left = _pad_display(default_left.get(0, ""), half)
+                line = (left + panel_top).rstrip()
+            else:
+                left = _pad_display(default_left.get(row_idx, ""), half)
+                inner = default_panel.get(row_idx, "")
+                line = (left + "│" + inner).rstrip()
+        elif panel_side == "left":
+            if row_idx == 0:
+                line = (panel_top + default_left.get(0, "")).rstrip()
+            else:
+                panel_cell = _pad_display("│" + default_panel.get(row_idx, ""), half)
+                line = (panel_cell + default_left.get(row_idx, "")).rstrip()
+        else:
+            raise ValueError(f"unsupported panel_side: {panel_side}")
+        lines.append(line)
+    return FrameSnapshot(seq=seq, rows=rows, cols=cols, cursor=(0, 0), lines=tuple(lines))
 
 
 class TestD99RepeatingFixes(unittest.TestCase):
@@ -324,6 +393,253 @@ class TestD99RepeatingFixes(unittest.TestCase):
                 allow_startup_retries=True,
             )
         )
+
+    def test_a01_screen_checks_ignore_left_pane_brain_search_prompt_in_split_text(self) -> None:
+        # V61-HARN-B1 regression: BrainSearch unconditionally draws ` › ` (U+203A) on row 1
+        # of the left pane (src/render/mod.rs:91). A blank right-side Codex pane must NOT
+        # match composer readiness at elapsed=0.0, even when passed as split-pane text.
+        blank_codex = _make_split_brain_search_frame()
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", blank_codex.text(), elapsed=0.0),
+            "left-pane BrainSearch U+203A prompt must NOT trigger Codex composer readiness",
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", blank_codex.text(), elapsed=18.0),
+            "blank Codex right pane must stay not-ready before the fallback ceiling",
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", blank_codex.text(), elapsed=20.0),
+            "Codex fallback ceiling must still release after 20s",
+        )
+
+        # Left-pane notes/search text mentioning Codex/OpenCode markers or in-flight status
+        # must never satisfy right-pane readiness or in-flight checks.
+        left_poisoned = _make_split_brain_search_frame(
+            left_rows={
+                1: " › OpenAI Codex for shortcuts Ask anything ctrl+p",
+                4: "  Working (2s • esc to interrupt) esc interrupt",
+            }
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", left_poisoned.text(), elapsed=0.0)
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("opencode", left_poisoned.text(), elapsed=0.0)
+        )
+        self.assertFalse(
+            manual._turn_in_flight_from_screen("codex", left_poisoned.text())
+        )
+        self.assertFalse(
+            manual._turn_in_flight_from_screen("opencode", left_poisoned.text())
+        )
+
+        # Right-side Codex composer prompt (U+203A) and in-flight status MUST match.
+        mounted_codex = _make_split_brain_search_frame(
+            right_rows={10: " › Ask Codex anything"}
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", mounted_codex.text(), elapsed=0.0)
+        )
+        codex_working = _make_split_brain_search_frame(
+            right_rows={12: " • Working (3s • esc to interrupt)"}
+        )
+        self.assertTrue(
+            manual._turn_in_flight_from_screen("codex", codex_working.text())
+        )
+
+    def test_a01_screen_checks_scope_frame_snapshots_to_brain_panel_columns(self) -> None:
+        # 1. Right-side blank Codex pane with BrainSearch left-pane U+203A -> not ready.
+        blank_codex = _make_split_brain_search_frame()
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", blank_codex, elapsed=0.0)
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", blank_codex, elapsed=18.0)
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", blank_codex, elapsed=20.0)
+        )
+        self.assertFalse(manual._turn_in_flight_from_screen("codex", blank_codex))
+
+        # 2. Right-side Codex composer prompt, banner, and shortcuts markers -> ready.
+        for marker_row in (
+            " › ",
+            " >_ OpenAI Codex (v0.178.0)",
+            " ? for shortcuts",
+        ):
+            mounted = _make_split_brain_search_frame(right_rows={8: marker_row})
+            self.assertTrue(
+                manual._composer_ready_from_screen("codex", mounted, elapsed=0.0),
+                f"right-pane Codex marker {marker_row!r} must trigger ready",
+            )
+
+        # 3. Right-side Starting… blocks readiness even past fallback; left-pane Starting… does not.
+        right_starting = _make_split_brain_search_frame(
+            right_rows={1: " Starting… (Codex)"},
+            footer_right=" Starting…",
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", right_starting, elapsed=25.0)
+        )
+        left_starting_right_ready = _make_split_brain_search_frame(
+            left_rows={1: " › Starting…", 4: "  Starting..."},
+            right_rows={8: " › Ask Codex anything"},
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen(
+                "codex", left_starting_right_ready, elapsed=0.0
+            )
+        )
+
+        # 4. Additional-tab strip in right pane with blank PTY stays not-ready until prompt appears.
+        add_tab_blank = _make_split_brain_search_frame(
+            right_rows={1: " 1 Brain   2 Additional "},
+            footer_right=" Alt+H tasks   Alt+[ ] brain   ^X close tab",
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", add_tab_blank, elapsed=0.0)
+        )
+        add_tab_mounted = _make_split_brain_search_frame(
+            right_rows={1: " 1 Brain   2 Additional ", 12: " › "},
+            footer_right=" Alt+H tasks   Alt+[ ] brain   ^X close tab",
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", add_tab_mounted, elapsed=0.0)
+        )
+
+        # 5. OpenCode readiness and in-flight detection stay scoped to the Brain panel.
+        blank_oc = _make_split_brain_search_frame(
+            agent_label="OpenCode",
+            left_rows={1: " › Ask anything ctrl+p esc interrupt"},
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("opencode", blank_oc, elapsed=0.0)
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("opencode", blank_oc, elapsed=10.0)
+        )
+        self.assertFalse(manual._turn_in_flight_from_screen("opencode", blank_oc))
+
+        mounted_oc = _make_split_brain_search_frame(
+            agent_label="OpenCode",
+            right_rows={14: " Ask anything...  ctrl+p commands"},
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("opencode", mounted_oc, elapsed=0.0)
+        )
+        oc_working = _make_split_brain_search_frame(
+            agent_label="OpenCode",
+            right_rows={16: " esc interrupt"},
+        )
+        self.assertTrue(manual._turn_in_flight_from_screen("opencode", oc_working))
+        self.assertFalse(manual._turn_in_flight_from_screen("codex", oc_working))
+
+        codex_working = _make_split_brain_search_frame(
+            right_rows={16: " Working (4s • esc to interrupt)"},
+        )
+        self.assertTrue(manual._turn_in_flight_from_screen("codex", codex_working))
+        self.assertFalse(manual._turn_in_flight_from_screen("opencode", codex_working))
+
+        # 6. PanelSide::Left (Brain panel on left, BrainSearch with U+203A on right).
+        left_panel_blank = _make_split_brain_search_frame(
+            panel_side="left",
+            left_rows={1: " ›  Working (2s • esc to interrupt)"},
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", left_panel_blank, elapsed=0.0)
+        )
+        self.assertFalse(manual._turn_in_flight_from_screen("codex", left_panel_blank))
+
+        left_panel_mounted = _make_split_brain_search_frame(
+            panel_side="left",
+            right_rows={9: " › Ask Codex", 10: " Working (1s • esc to interrupt)"},
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", left_panel_mounted, elapsed=0.0)
+        )
+        self.assertTrue(manual._turn_in_flight_from_screen("codex", left_panel_mounted))
+
+        # 7. Wide CJK glyphs in left pane shift str index vs display col 60; column slicing stays exact.
+        cjk_blank_right = _make_split_brain_search_frame(
+            left_rows={1: " › 中文笔记搜索"},
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", cjk_blank_right, elapsed=0.0)
+        )
+        cjk_mounted_right = _make_split_brain_search_frame(
+            left_rows={1: " › 中文笔记搜索"},
+            right_rows={1: " › Ask Codex"},
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", cjk_mounted_right, elapsed=0.0)
+        )
+
+        # 8. Unsplit / blank / full-width BrainSearch frames (no Brain panel border) stay not-ready
+        #    until fallback, while `None` (no ScreenHelper) preserves legacy non-blocking fallback.
+        blank_screen = FrameSnapshot(
+            seq=1, rows=32, cols=120, cursor=(0, 0), lines=("",) * 32
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", blank_screen, elapsed=0.0)
+        )
+        self.assertTrue(
+            manual._composer_ready_from_screen("codex", blank_screen, elapsed=20.0)
+        )
+        full_search = FrameSnapshot(
+            seq=2,
+            rows=32,
+            cols=120,
+            cursor=(1, 3),
+            lines=(
+                " BRAIN · search · 0 of 0",
+                " ›  ",
+                "─" * 120,
+                "  No entries found in this workspace.",
+            )
+            + ("",) * 28,
+        )
+        self.assertFalse(
+            manual._composer_ready_from_screen("codex", full_search, elapsed=0.0)
+        )
+        self.assertFalse(manual._turn_in_flight_from_screen("codex", full_search))
+        self.assertTrue(manual._composer_ready_from_screen("codex", None, elapsed=0.0))
+        self.assertFalse(manual._turn_in_flight_from_screen("codex", None))
+
+        # 9. End-to-end turn submit wired directly to _composer_ready_from_screen and
+        #    _turn_in_flight_from_screen on real split frames: zero sends while Codex right pane
+        #    is blank for 18s (despite left-pane U+203A), single clean send on mount, zero
+        #    duplicate retries while right pane displays in-flight status.
+        prompt = "Reply concisely to m1a01codexsplit"
+        state = {"sub": 0, "t": 0.0, "attempts": 0, "composer_dirty": False}
+        mounted_right = _make_split_brain_search_frame(right_rows={10: " › "})
+        emitted: list[tuple[float, bytes]] = []
+        for step_idx in range(300):
+            now = step_idx * 0.1
+            if now < 18.0:
+                frame = blank_codex
+            elif state["attempts"] >= 1:
+                frame = codex_working
+            else:
+                frame = mounted_right
+            payload = manual._step_interactive_turn_submit(
+                state,
+                now=now,
+                prompt=prompt,
+                matched_requests=0,
+                target_matches=1,
+                allow_startup_retries=True,
+                composer_ready=manual._composer_ready_from_screen(
+                    "codex", frame, elapsed=now
+                ),
+                turn_in_flight=manual._turn_in_flight_from_screen("codex", frame),
+                initial_focus_delay=1.2,
+                initial_type_delay=2.0,
+            )
+            if payload is not None:
+                emitted.append((round(now, 2), payload))
+        self.assertEqual([b for _, b in emitted], [b"\x1bl", prompt.encode("utf-8"), b"\r"])
+        self.assertTrue(all(t >= 18.0 for t, _ in emitted), f"premature send: {emitted}")
+        self.assertEqual(state["attempts"], 1)
 
     def test_a01_verdict_enforces_zero_duplicates_zero_rejections_and_rotation_id_change(self) -> None:
         base_kwargs = dict(

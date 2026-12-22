@@ -9,11 +9,12 @@ import pathlib
 import shutil
 import sqlite3
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from frames import ScreenHelper, default_m2_screen_path
+from frames import FrameSnapshot, ScreenHelper, default_m2_screen_path
 from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
@@ -234,31 +235,174 @@ def _allows_startup_turn_retry(frontend: str, *, pre_turn_ready: bool) -> bool:
     return (not pre_turn_ready) and frontend in ("codex", "opencode")
 
 
-def _composer_ready_from_screen(frontend: str, snap_text: str, *, elapsed: float) -> bool:
-    if not snap_text:
+_CODEX_COMPOSER_READY_FALLBACK_SECONDS = 20.0
+_OPENCODE_COMPOSER_READY_FALLBACK_SECONDS = 10.0
+
+
+def _display_width(ch: str) -> int:
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _line_display_width(line: str) -> int:
+    return sum(_display_width(ch) for ch in line)
+
+
+def _char_at_display_col(line: str, target_col: int) -> str | None:
+    col = 0
+    for ch in line:
+        w = _display_width(ch)
+        if w == 0:
+            continue
+        if col == target_col:
+            return ch
+        col += w
+        if col > target_col:
+            return None
+    return None
+
+
+def _slice_display_cols(line: str, start_col: int, end_col: int | None = None) -> str:
+    col = 0
+    out: list[str] = []
+    for ch in line:
+        w = _display_width(ch)
+        if w == 0:
+            if out and (end_col is None or col <= end_col):
+                out.append(ch)
+            continue
+        char_start = col
+        char_end = col + w
+        col = char_end
+        if char_end <= start_col:
+            continue
+        if end_col is not None and char_start >= end_col:
+            break
+        if char_start >= start_col and (end_col is None or char_end <= end_col):
+            out.append(ch)
+    return "".join(out)
+
+
+def _last_top_border_col(line: str, *, start_col: int) -> int | None:
+    col = 0
+    last_border: int | None = None
+    for ch in line:
+        w = _display_width(ch)
+        if w == 0:
+            continue
+        if col >= start_col and ch in ("─", "━"):
+            last_border = col
+        col += w
+    return last_border
+
+
+def _detect_brain_panel_bounds(
+    lines: tuple[str, ...],
+    cols: int,
+    *,
+    explicit_cols: bool,
+) -> tuple[int, int, int | None] | None:
+    """Locate Brain panel vertical border and inner column slice `(border_col, start_col, end_col)`."""
+    if len(lines) < 3 or cols < 20:
+        return None
+    top = lines[0]
+    check_rows = lines[1:9]
+    min_border_rows = 6 if len(check_rows) >= 8 else max(2, len(check_rows) - 1)
+    col = 0
+    for ch in top:
+        w = _display_width(ch)
+        if w == 0:
+            continue
+        corner_col = col
+        col += w
+        if ch not in ("┌", "╭", "┏"):
+            continue
+        border_rows = sum(
+            1
+            for row in check_rows
+            if _char_at_display_col(row, corner_col) in ("│", "┃")
+        )
+        if border_rows < min_border_rows:
+            continue
+        if corner_col >= (cols // 2) - 4:
+            return (corner_col, corner_col + 1, None)
+        if corner_col <= 2:
+            if explicit_cols:
+                end_col = cols // 2
+            else:
+                last_h = _last_top_border_col(top, start_col=corner_col + 1)
+                end_col = (last_h + 1) if last_h is not None else (cols // 2)
+            return (corner_col, corner_col + 1, end_col)
+    return None
+
+
+def _extract_brain_panel_text(screen: FrameSnapshot | str) -> str | None:
+    """Return only the Brain panel's inner columns (excluding left-pane BrainSearch/Tasks/Logs)."""
+    if isinstance(screen, str):
+        lines = tuple(screen.splitlines())
+        cols = max((_line_display_width(line) for line in lines), default=0)
+        explicit_cols = False
+    else:
+        lines = tuple(screen.lines)
+        cols = int(screen.cols)
+        explicit_cols = True
+    bounds = _detect_brain_panel_bounds(lines, cols, explicit_cols=explicit_cols)
+    if bounds is None:
+        return None
+    corner_col, start_col, end_col = bounds
+    panel_lines = [
+        _slice_display_cols(row, start_col, end_col)
+        for row in lines[1:]
+        if _char_at_display_col(row, corner_col) in ("│", "┃")
+    ]
+    return "\n".join(panel_lines)
+
+
+def _composer_ready_from_screen(
+    frontend: str,
+    screen: FrameSnapshot | str | None,
+    *,
+    elapsed: float,
+) -> bool:
+    if screen is None or screen == "":
         return True
-    if "Starting…" in snap_text or "Starting..." in snap_text:
+    panel_text = _extract_brain_panel_text(screen)
+    if panel_text is None:
+        if frontend == "codex":
+            return elapsed >= _CODEX_COMPOSER_READY_FALLBACK_SECONDS
+        if frontend == "opencode":
+            return elapsed >= _OPENCODE_COMPOSER_READY_FALLBACK_SECONDS
+        full_text = screen if isinstance(screen, str) else screen.text()
+        return "Starting…" not in full_text and "Starting..." not in full_text
+    if "Starting…" in panel_text or "Starting..." in panel_text:
         return False
     if frontend == "codex":
         return (
-            "OpenAI Codex" in snap_text
-            or "›" in snap_text
-            or "for shortcuts" in snap_text
-            or elapsed >= 12.0
+            "OpenAI Codex" in panel_text
+            or "›" in panel_text
+            or "for shortcuts" in panel_text
+            or elapsed >= _CODEX_COMPOSER_READY_FALLBACK_SECONDS
         )
     if frontend == "opencode":
         return (
-            "Ask anything" in snap_text
-            or "ctrl+p" in snap_text.lower()
-            or elapsed >= 10.0
+            "Ask anything" in panel_text
+            or "ctrl+p" in panel_text.lower()
+            or elapsed >= _OPENCODE_COMPOSER_READY_FALLBACK_SECONDS
         )
     return True
 
 
-def _turn_in_flight_from_screen(frontend: str, snap_text: str) -> bool:
-    if not snap_text:
+def _turn_in_flight_from_screen(
+    frontend: str,
+    screen: FrameSnapshot | str | None,
+) -> bool:
+    if screen is None or screen == "":
         return False
-    text_l = snap_text.lower()
+    panel_text = _extract_brain_panel_text(screen)
+    if not panel_text:
+        return False
+    text_l = panel_text.lower()
     if frontend == "codex":
         return "esc to interrupt" in text_l or "working (" in text_l
     if frontend == "opencode":
@@ -518,7 +662,7 @@ def run_a01_manual_variant(
                     now = time.monotonic()
                     dt = now - l1["t_stage"]
                     st = l1["stage"]
-                    snap_text = scr1.snapshot().text() if scr1 is not None else ""
+                    snap = scr1.snapshot() if scr1 is not None else None
 
                     if st == "wait_main_ready":
                         l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
@@ -565,8 +709,8 @@ def run_a01_manual_variant(
                             matched_requests=model_srv.metrics().matched_requests,
                             target_matches=1,
                             allow_startup_retries=allow_retry_l1,
-                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
-                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.2,
                             initial_type_delay=first_type,
                         )
@@ -631,8 +775,8 @@ def run_a01_manual_variant(
                             matched_requests=model_srv.metrics().matched_requests,
                             target_matches=2,
                             allow_startup_retries=allow_retry_l1,
-                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
-                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.8,
                             initial_type_delay=add_type,
                         )
@@ -677,8 +821,8 @@ def run_a01_manual_variant(
                                 matched_requests=model_srv.metrics().matched_requests,
                                 target_matches=3,
                                 allow_startup_retries=allow_retry_l1,
-                                composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
-                                turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                                composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
+                                turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                                 initial_focus_delay=0.0,
                                 initial_type_delay=0.0,
                             )
@@ -738,7 +882,7 @@ def run_a01_manual_variant(
                     now = time.monotonic()
                     dt = now - l2["t_stage"]
                     st = l2["stage"]
-                    snap_text = scr2.snapshot().text() if scr2 is not None else ""
+                    snap = scr2.snapshot() if scr2 is not None else None
                     if st == "wait_resumed_ready":
                         l2["new_ids"].update(
                             find_verified_ready_launch_ids(home, ws_id, frontend) - before_ids
@@ -763,8 +907,8 @@ def run_a01_manual_variant(
                             matched_requests=model_srv.metrics().matched_requests,
                             target_matches=4,
                             allow_startup_retries=allow_retry_l2,
-                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
-                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.5,
                             initial_type_delay=res_type,
                         )
@@ -966,7 +1110,7 @@ def run_a01_restart_palette(
                     now = time.monotonic()
                     dt = now - st["t_stage"]
                     cur = st["stage"]
-                    snap_text = scr_rst.snapshot().text() if scr_rst is not None else ""
+                    snap = scr_rst.snapshot() if scr_rst is not None else None
 
                     if cur == "wait_initial_ready":
                         ids = find_verified_ready_launch_ids(home, ws_id, frontend)
@@ -1008,8 +1152,8 @@ def run_a01_restart_palette(
                             matched_requests=model_srv.metrics().matched_requests,
                             target_matches=1,
                             allow_startup_retries=allow_retry_rst,
-                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
-                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.2,
                             initial_type_delay=2.8 if frontend == "opencode" else 2.0,
                         )
@@ -1050,8 +1194,8 @@ def run_a01_restart_palette(
                             matched_requests=model_srv.metrics().matched_requests,
                             target_matches=2,
                             allow_startup_retries=allow_retry_rst,
-                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
-                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.5,
                             initial_type_delay=3.0 if frontend == "opencode" else 2.2,
                         )
