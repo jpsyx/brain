@@ -53,17 +53,31 @@ def _same_tui_reverse_rejected(
     *,
     snap_text: str,
     logs_text: str,
+    logs_before_swap: str,
     launches_before_swap: int,
 ) -> bool:
-    """Return True only when Brain genuinely rejected the swapped 0.179.0 launch."""
+    """Return True only when Brain genuinely rejected the swapped 0.179.0 launch as incompatible."""
     text_l = snap_text.lower()
+    if logs_text.startswith(logs_before_swap):
+        log_delta = logs_text[len(logs_before_swap):]
+    else:
+        prior_lines = set(logs_before_swap.splitlines())
+        log_delta = "\n".join(
+            line for line in logs_text.splitlines() if line not in prior_lines
+        )
+    delta_l = log_delta.lower()
+    has_launch_failed = (
+        "manual session launch failed" in delta_l
+        or "pending launch failed" in delta_l
+    )
+    has_version_incompat = "0.179.0" in delta_l and (
+        "not supported" in delta_l or "incompatible" in delta_l
+    )
     return (
         logs_text.count("manual session launch ok") == launches_before_swap
-        and (
-            "manual session launch failed" in logs_text
-            or "pending launch failed" in logs_text
-        )
-        and ("could not start" in text_l or "show brain logs" in text_l)
+        and has_launch_failed
+        and has_version_incompat
+        and "could not start" in text_l
     )
 
 
@@ -278,7 +292,9 @@ def run_p15_role_positive(
                             if model_srv.metrics().matched_requests >= 1:
                                 # Same-TUI reverse swap: flip stable_bin -> 0.179.0 while live and verify new launch is rejected!
                                 atomic_symlink_swap(stable_bin, ambient_codex)
-                                st["launches_before_swap"] = _read_brain_logs(home).count("manual session launch ok")
+                                logs_before = _read_brain_logs(home)
+                                st["logs_before_swap"] = logs_before
+                                st["launches_before_swap"] = logs_before.count("manual session launch ok")
                                 st["stage"], st["t"], st["sub"] = "same_tui_reverse", now, 0
                                 return ALT_H + CTRL_P
                             return None
@@ -293,6 +309,7 @@ def run_p15_role_positive(
                                 rejected = _same_tui_reverse_rejected(
                                     snap_text=txt,
                                     logs_text=logs_now,
+                                    logs_before_swap=st["logs_before_swap"],
                                     launches_before_swap=st["launches_before_swap"],
                                 )
                                 if rejected or dt >= 15.0:

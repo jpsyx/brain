@@ -48,6 +48,12 @@ class ModelMetrics:
     text_frames_sent: int
     elapsed_seconds: float
     all_turns_matched: bool
+    auxiliary_rejected_requests: int = 0
+
+    @property
+    def non_auxiliary_rejected_requests(self) -> int:
+        """Rejected requests excluding known frontend background auxiliary prompts."""
+        return max(0, self.rejected_requests - self.auxiliary_rejected_requests)
 
 
 class LoopbackModelServer:
@@ -70,6 +76,7 @@ class LoopbackModelServer:
         self._tool_emitted_nonces: set[str] = set()
         self._matched = 0
         self._rejected = 0
+        self._auxiliary_rejected = 0
         self._unauthorized = 0
         self._duplicate = 0
         self._tool_frames = 0
@@ -263,6 +270,7 @@ class LoopbackModelServer:
                 text_frames_sent=self._text_frames,
                 elapsed_seconds=time.monotonic() - self._start,
                 all_turns_matched=all_matched,
+                auxiliary_rejected_requests=self._auxiliary_rejected,
             )
 
     def _authorized(self, headers: http.client.HTTPMessage) -> bool:
@@ -284,6 +292,7 @@ class LoopbackModelServer:
         if _is_auxiliary_request(payload):
             with self._lock:
                 self._rejected += 1
+                self._auxiliary_rejected += 1
             return "rejected", None, False
         serialized = json.dumps(payload, sort_keys=True)
         with self._lock:

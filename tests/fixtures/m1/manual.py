@@ -1,6 +1,7 @@
 """Real public-Brain A01 manual lifecycle driver (Main, Additional, Ctrl+N, Ctrl+Q relaunch, Restart brain)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from frames import ScreenHelper, default_m2_screen_path
 from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
@@ -20,6 +22,7 @@ from registry import LoopbackNpmRegistry
 from runner import (
     FRONTEND_CLI_FLAGS,
     M1_API_KEY,
+    REPO_ROOT,
     _configure_isolated_frontend_home,
     _read_brain_logs,
     _resolve_frontend_binary,
@@ -219,6 +222,50 @@ def _compatible_custom_command(frontend: str, model_id: str) -> str:
     raise ValueError(f"unsupported frontend: {frontend}")
 
 
+def _open_optional_screen(stack: contextlib.ExitStack) -> ScreenHelper | None:
+    helper = default_m2_screen_path(REPO_ROOT)
+    if not helper.is_file():
+        return None
+    return stack.enter_context(ScreenHelper(helper, rows=32, cols=120))
+
+
+def _allows_startup_turn_retry(frontend: str, *, pre_turn_ready: bool) -> bool:
+    """Permit bounded startup-only retries ONLY for frontends without pre-turn lifecycle/ready."""
+    return (not pre_turn_ready) and frontend in ("codex", "opencode")
+
+
+def _composer_ready_from_screen(frontend: str, snap_text: str, *, elapsed: float) -> bool:
+    if not snap_text:
+        return True
+    if "Starting…" in snap_text or "Starting..." in snap_text:
+        return False
+    if frontend == "codex":
+        return (
+            "OpenAI Codex" in snap_text
+            or "›" in snap_text
+            or "for shortcuts" in snap_text
+            or elapsed >= 12.0
+        )
+    if frontend == "opencode":
+        return (
+            "Ask anything" in snap_text
+            or "ctrl+p" in snap_text.lower()
+            or elapsed >= 10.0
+        )
+    return True
+
+
+def _turn_in_flight_from_screen(frontend: str, snap_text: str) -> bool:
+    if not snap_text:
+        return False
+    text_l = snap_text.lower()
+    if frontend == "codex":
+        return "esc to interrupt" in text_l or "working (" in text_l
+    if frontend == "opencode":
+        return "esc interrupt" in text_l
+    return False
+
+
 def _step_interactive_turn_submit(
     state: dict[str, Any],
     *,
@@ -226,37 +273,129 @@ def _step_interactive_turn_submit(
     prompt: str,
     matched_requests: int,
     target_matches: int,
+    allow_startup_retries: bool = False,
+    composer_ready: bool = True,
+    turn_in_flight: bool = False,
     initial_focus_delay: float = 1.2,
     initial_type_delay: float = 2.0,
-    max_attempts: int = 8,
+    retry_wait_seconds: float = 6.0,
+    max_attempts: int = 3,
 ) -> bytes | None:
-    """Focus panel, type prompt, submit Enter, and retry periodically until matched."""
+    """Focus panel, type prompt, and submit Enter; retry only when permitted for startup-only frontends."""
     if matched_requests >= target_matches:
+        if state.get("composer_dirty"):
+            state["composer_dirty"] = False
+            state["sub"] = 4
+            state["t"] = now
+            return b"\x1bl\x15"
         return None
     dt = now - float(state["t"])
     sub = int(state["sub"])
     attempts = int(state.get("attempts", 0))
-    if sub == 0 and dt >= initial_focus_delay:
-        state["sub"] = 1
-        return b"\x1bl"
-    if sub == 1 and dt >= initial_type_delay:
-        state["sub"] = 2
-        state["t"] = now
-        return prompt.encode("utf-8")
+    effective_max_attempts = max(1, max_attempts) if allow_startup_retries else 1
+    type_settle = max(0.0, initial_type_delay - initial_focus_delay)
+    if sub == 0:
+        if composer_ready and dt >= initial_focus_delay:
+            state["sub"] = 1
+            state["t"] = now
+            return b"\x1bl"
+        return None
+    if sub == 1:
+        if composer_ready and dt >= type_settle:
+            state["sub"] = 2
+            state["t"] = now
+            state["composer_dirty"] = True
+            return prompt.encode("utf-8")
+        return None
     if sub == 2 and dt >= 0.7:
         state["sub"] = 3
         state["t"] = now
         state["attempts"] = attempts + 1
+        state["composer_dirty"] = False
         return b"\r"
-    if sub == 3 and dt >= 3.3:
-        state["sub"] = 4
-        state["t"] = now
-        return b"\r"
-    if sub == 4 and dt >= 3.0 and attempts < max_attempts:
+    if (
+        sub == 3
+        and allow_startup_retries
+        and composer_ready
+        and not turn_in_flight
+        and attempts < effective_max_attempts
+        and dt >= retry_wait_seconds
+    ):
         state["sub"] = 2
         state["t"] = now
+        state["composer_dirty"] = True
         return b"\x1bl\x15" + prompt.encode("utf-8")
     return None
+
+
+def _a01_manual_variant_passed(
+    *,
+    frontend: str,
+    main_ok: bool,
+    add_ok: bool,
+    matched_requests: int,
+    text_frames_sent: int,
+    duplicate_requests: int,
+    rejected_requests: int,
+    add_session_id_before_rotate: str | None,
+    add_session_id_after_rotate: str | None,
+    relaunch_ok: bool,
+    native_id_preserved: bool,
+    mapping_verified: bool,
+    ready_verified: bool,
+    trusted_seed_verified: bool,
+    source_trust_unchanged: bool,
+    trust_seen: bool,
+    post_ready_retries: int,
+) -> bool:
+    rot_id_changed = (
+        bool(add_session_id_before_rotate)
+        and bool(add_session_id_after_rotate)
+        and add_session_id_after_rotate != add_session_id_before_rotate
+    )
+    post_ready_ok = (frontend not in ("claude", "pi")) or (post_ready_retries == 0)
+    return (
+        main_ok
+        and add_ok
+        and matched_requests >= 3
+        and rot_id_changed
+        and relaunch_ok
+        and native_id_preserved
+        and mapping_verified
+        and ready_verified
+        and trusted_seed_verified
+        and source_trust_unchanged
+        and not trust_seen
+        and text_frames_sent == 4
+        and duplicate_requests == 0
+        and rejected_requests == 0
+        and post_ready_ok
+    )
+
+
+def _a01_restart_palette_passed(
+    *,
+    frontend: str,
+    restart_ok: bool,
+    native_id_preserved: bool,
+    mapping_verified: bool,
+    source_trust_unchanged: bool,
+    trust_seen: bool,
+    duplicate_requests: int,
+    rejected_requests: int,
+    post_ready_retries: int,
+) -> bool:
+    post_ready_ok = (frontend not in ("claude", "pi")) or (post_ready_retries == 0)
+    return (
+        restart_ok
+        and native_id_preserved
+        and mapping_verified
+        and source_trust_unchanged
+        and not trust_seen
+        and duplicate_requests == 0
+        and rejected_requests == 0
+        and post_ready_ok
+    )
 
 
 def run_a01_manual_variant(
@@ -364,153 +503,214 @@ def run_a01_manual_variant(
                 "add_session_id": None,
                 "quit_sent_at": None,
                 "substep": 0,
+                "turn": {"sub": 0, "t": time.monotonic(), "attempts": 0, "composer_dirty": False},
+                "turn_retries": 0,
+                "cleared_at": None,
+                "rot_matched_at": None,
             }
+            pre_turn_ready_l1 = frontend not in ("codex", "opencode")
+            allow_retry_l1 = _allows_startup_turn_retry(frontend, pre_turn_ready=pre_turn_ready_l1)
 
-            def _l1_step() -> bytes | None:
-                now = time.monotonic()
-                dt = now - l1["t_stage"]
-                st = l1["stage"]
+            with contextlib.ExitStack() as l1_stack:
+                scr1 = _open_optional_screen(l1_stack)
 
-                if st == "wait_main_ready":
-                    l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                    ready_ok = True if frontend in ("codex", "opencode") else bool(l1["verified_ids"])
-                    if (
-                        ready_ok
-                        and _read_brain_logs(home).count("manual session launch ok") >= 1
-                        and len(_query_brain_sessions(state_db, frontend)) >= 1
-                    ):
-                        l1["stage"] = "send_main_turn"
-                        l1["t_stage"] = now
-                        l1["substep"] = 0
-                        l1["turn"] = {"sub": 0, "t": now, "attempts": 0}
-                    return None
+                def _l1_step() -> bytes | None:
+                    now = time.monotonic()
+                    dt = now - l1["t_stage"]
+                    st = l1["stage"]
+                    snap_text = scr1.snapshot().text() if scr1 is not None else ""
 
-                if st == "send_main_turn":
-                    first_type = 2.8 if frontend == "opencode" else 2.0
-                    if model_srv.metrics().matched_requests >= 1:
-                        mrows = _query_manual_sessions(state_db, frontend)
-                        if mrows:
-                            l1["main_session_id"] = mrows[0][2]
-                        else:
-                            brows = _query_brain_sessions(state_db, frontend)
-                            if brows:
-                                l1["main_session_id"] = brows[0][0]
-                        l1["stage"] = "open_additional"
-                        l1["t_stage"] = now
-                        l1["substep"] = 0
-                        return None
-                    return _step_interactive_turn_submit(
-                        l1["turn"],
-                        now=now,
-                        prompt=f"Reply concisely to {n_main}",
-                        matched_requests=model_srv.metrics().matched_requests,
-                        target_matches=1,
-                        initial_focus_delay=1.2,
-                        initial_type_delay=first_type,
-                    )
-
-                if st == "open_additional":
-                    if l1["substep"] == 0 and dt >= 0.8:
-                        l1["substep"] = 1
-                        return b"\x1bh"  # Alt+H return focus to left view
-                    if l1["substep"] == 1 and dt >= 1.2:
-                        l1["substep"] = 2
-                        return b"\x10"  # Ctrl+P palette
-                    if l1["substep"] == 2 and dt >= 1.6:
-                        l1["substep"] = 3
-                        return b"Start new brain session"
-                    if l1["substep"] == 3 and dt >= 2.0:
-                        l1["substep"] = 4
-                        return b"\r"
-                    if l1["substep"] == 4:
-                        l1["verified_ids"].update(
-                            find_verified_ready_launch_ids(home, ws_id, frontend)
-                        )
-                        ready_ok = True if frontend in ("codex", "opencode") else (len(l1["verified_ids"]) >= 2)
+                    if st == "wait_main_ready":
+                        l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                        ready_ok = True if frontend in ("codex", "opencode") else bool(l1["verified_ids"])
                         if (
                             ready_ok
-                            and _read_brain_logs(home).count("manual session launch ok") >= 2
+                            and _read_brain_logs(home).count("manual session launch ok") >= 1
+                            and len(_query_brain_sessions(state_db, frontend)) >= 1
                         ):
-                            l1["stage"] = "send_additional_turn"
+                            l1["stage"] = "send_main_turn"
                             l1["t_stage"] = now
                             l1["substep"] = 0
-                            l1["turn"] = {"sub": 0, "t": now, "attempts": 0}
-                    return None
+                            l1["turn"] = {"sub": 0, "t": now, "attempts": 0, "composer_dirty": False}
+                        return None
 
-                if st == "send_additional_turn":
-                    add_type = 3.0 if frontend == "opencode" else 2.4
-                    if model_srv.metrics().matched_requests >= 2:
-                        mrows = _query_manual_sessions(state_db, frontend)
-                        if len(mrows) >= 2:
-                            l1["add_session_id"] = mrows[1][2]
-                        l1["stage"] = "rotate_ctrl_n"
-                        l1["t_stage"] = now
-                        l1["substep"] = 0
-                        return None
-                    return _step_interactive_turn_submit(
-                        l1["turn"],
-                        now=now,
-                        prompt=f"Reply concisely to {n_add}",
-                        matched_requests=model_srv.metrics().matched_requests,
-                        target_matches=2,
-                        initial_focus_delay=1.8,
-                        initial_type_delay=add_type,
-                    )
-
-                if st == "rotate_ctrl_n":
-                    if model_srv.metrics().matched_requests >= 3:
-                        l1["stage"] = "quit"
-                        l1["t_stage"] = now
-                        l1["substep"] = 0
-                        return None
-                    if l1["substep"] == 0 and dt >= 1.5:
-                        l1["substep"] = 1
-                        return b"\x0e"  # Ctrl+N rotate conversation in selected Additional tab
-                    if frontend == "codex" and l1["substep"] == 1 and dt >= 2.1:
-                        l1["substep"] = 2
-                        return b"\r"  # Codex StartNewSession sends /new\t; confirm slash command
-                    if l1["substep"] in (1, 2) and dt >= 4.2:
-                        l1["substep"] = 3
-                        l1["turn"] = {"sub": 1, "t": now, "attempts": 0}
-                        return None
-                    if l1["substep"] == 3:
+                    if st == "send_main_turn":
+                        first_type = 2.8 if frontend == "opencode" else 2.0
+                        if model_srv.metrics().matched_requests >= 1:
+                            if l1["turn"].get("composer_dirty"):
+                                return _step_interactive_turn_submit(
+                                    l1["turn"],
+                                    now=now,
+                                    prompt=f"Reply concisely to {n_main}",
+                                    matched_requests=model_srv.metrics().matched_requests,
+                                    target_matches=1,
+                                    allow_startup_retries=allow_retry_l1,
+                                )
+                            l1["turn_retries"] += max(0, int(l1["turn"].get("attempts", 0)) - 1)
+                            mrows = _query_manual_sessions(state_db, frontend)
+                            if mrows:
+                                l1["main_session_id"] = mrows[0][2]
+                            else:
+                                brows = _query_brain_sessions(state_db, frontend)
+                                if brows:
+                                    l1["main_session_id"] = brows[0][0]
+                            l1["stage"] = "open_additional"
+                            l1["t_stage"] = now
+                            l1["substep"] = 0
+                            return None
                         return _step_interactive_turn_submit(
                             l1["turn"],
                             now=now,
-                            prompt=f"Reply concisely to {n_rot}",
+                            prompt=f"Reply concisely to {n_main}",
                             matched_requests=model_srv.metrics().matched_requests,
-                            target_matches=3,
-                            initial_focus_delay=0.0,
-                            initial_type_delay=0.0,
+                            target_matches=1,
+                            allow_startup_retries=allow_retry_l1,
+                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            initial_focus_delay=1.2,
+                            initial_type_delay=first_type,
                         )
+
+                    if st == "open_additional":
+                        if l1["substep"] == 0 and dt >= 0.8:
+                            l1["substep"] = 1
+                            return b"\x1bh"  # Alt+H return focus to left view
+                        if l1["substep"] == 1 and dt >= 1.2:
+                            l1["substep"] = 2
+                            return b"\x10"  # Ctrl+P palette
+                        if l1["substep"] == 2 and dt >= 1.6:
+                            l1["substep"] = 3
+                            return b"Start new brain session"
+                        if l1["substep"] == 3 and dt >= 2.0:
+                            l1["substep"] = 4
+                            return b"\r"
+                        if l1["substep"] == 4:
+                            l1["verified_ids"].update(
+                                find_verified_ready_launch_ids(home, ws_id, frontend)
+                            )
+                            ready_ok = True if frontend in ("codex", "opencode") else (len(l1["verified_ids"]) >= 2)
+                            if (
+                                ready_ok
+                                and _read_brain_logs(home).count("manual session launch ok") >= 2
+                            ):
+                                l1["stage"] = "send_additional_turn"
+                                l1["t_stage"] = now
+                                l1["substep"] = 0
+                                l1["cleared_at"] = None
+                                l1["turn"] = {"sub": 0, "t": now, "attempts": 0, "composer_dirty": False}
+                        return None
+
+                    if st == "send_additional_turn":
+                        add_type = 3.0 if frontend == "opencode" else 2.4
+                        if model_srv.metrics().matched_requests >= 2:
+                            if l1["turn"].get("composer_dirty"):
+                                l1["cleared_at"] = now
+                                return _step_interactive_turn_submit(
+                                    l1["turn"],
+                                    now=now,
+                                    prompt=f"Reply concisely to {n_add}",
+                                    matched_requests=model_srv.metrics().matched_requests,
+                                    target_matches=2,
+                                    allow_startup_retries=allow_retry_l1,
+                                )
+                            if l1["cleared_at"] is not None and (now - l1["cleared_at"]) < 0.3:
+                                return None
+                            l1["turn_retries"] += max(0, int(l1["turn"].get("attempts", 0)) - 1)
+                            mrows = _query_manual_sessions(state_db, frontend)
+                            if len(mrows) >= 2:
+                                l1["add_session_id"] = mrows[1][2]
+                            l1["stage"] = "rotate_ctrl_n"
+                            l1["t_stage"] = now
+                            l1["substep"] = 0
+                            l1["rot_matched_at"] = None
+                            return None
+                        return _step_interactive_turn_submit(
+                            l1["turn"],
+                            now=now,
+                            prompt=f"Reply concisely to {n_add}",
+                            matched_requests=model_srv.metrics().matched_requests,
+                            target_matches=2,
+                            allow_startup_retries=allow_retry_l1,
+                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            initial_focus_delay=1.8,
+                            initial_type_delay=add_type,
+                        )
+
+                    if st == "rotate_ctrl_n":
+                        if model_srv.metrics().matched_requests >= 3:
+                            if l1["turn"].get("composer_dirty"):
+                                return _step_interactive_turn_submit(
+                                    l1["turn"],
+                                    now=now,
+                                    prompt=f"Reply concisely to {n_rot}",
+                                    matched_requests=model_srv.metrics().matched_requests,
+                                    target_matches=3,
+                                    allow_startup_retries=allow_retry_l1,
+                                )
+                            if l1["rot_matched_at"] is None:
+                                l1["rot_matched_at"] = now
+                            mrows = _query_manual_sessions(state_db, frontend)
+                            cur_add_id = mrows[1][2] if len(mrows) >= 2 else None
+                            rotated = bool(cur_add_id) and cur_add_id != l1["add_session_id"]
+                            if rotated or (now - l1["rot_matched_at"]) >= 3.0:
+                                l1["turn_retries"] += max(0, int(l1["turn"].get("attempts", 0)) - 1)
+                                l1["stage"] = "quit"
+                                l1["t_stage"] = now
+                                l1["substep"] = 0
+                            return None
+                        if l1["substep"] == 0 and dt >= 1.5:
+                            l1["substep"] = 1
+                            return b"\x0e"  # Ctrl+N rotate conversation in selected Additional tab
+                        if frontend == "codex" and l1["substep"] == 1 and dt >= 2.1:
+                            l1["substep"] = 2
+                            return b"\r"  # Codex StartNewSession sends /new\t; confirm slash command
+                        if l1["substep"] in (1, 2) and dt >= 4.2:
+                            l1["substep"] = 3
+                            l1["turn"] = {"sub": 1, "t": now, "attempts": 0, "composer_dirty": False}
+                            return None
+                        if l1["substep"] == 3:
+                            return _step_interactive_turn_submit(
+                                l1["turn"],
+                                now=now,
+                                prompt=f"Reply concisely to {n_rot}",
+                                matched_requests=model_srv.metrics().matched_requests,
+                                target_matches=3,
+                                allow_startup_retries=allow_retry_l1,
+                                composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
+                                turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                                initial_focus_delay=0.0,
+                                initial_type_delay=0.0,
+                            )
+                        return None
+
+                    if st == "quit":
+                        if l1["substep"] == 0 and dt >= 0.8:
+                            l1["substep"] = 1
+                            return b"\x1bh"
+                        if l1["substep"] >= 1 and dt >= 1.2:
+                            if l1["quit_sent_at"] is None or (now - l1["quit_sent_at"]) >= 1.0:
+                                l1["quit_sent_at"] = now
+                                return b"\x11"  # Ctrl+Q orderly shutdown
+                        return None
+
                     return None
 
-                if st == "quit":
-                    if l1["substep"] == 0 and dt >= 0.8:
-                        l1["substep"] = 1
-                        return b"\x1bh"
-                    if l1["substep"] >= 1 and dt >= 1.2:
-                        if l1["quit_sent_at"] is None or (now - l1["quit_sent_at"]) >= 1.0:
-                            l1["quit_sent_at"] = now
-                            return b"\x11"  # Ctrl+Q orderly shutdown
-                    return None
+                def _l1_stop() -> bool:
+                    l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                    return False  # Wait for Ctrl+Q clean exit
 
-                return None
-
-            def _l1_stop() -> bool:
-                l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                return False  # Wait for Ctrl+Q clean exit
-
-            pty1 = run_pty(
-                brain_bin.resolve(),
-                ["-w", workspace_selector, flag],
-                cwd=home,
-                env=env,
-                timeout_seconds=75.0,
-                loopback_only=True,
-                stop_when=_l1_stop,
-                step_send=_l1_step,
-            )
+                pty1 = run_pty(
+                    brain_bin.resolve(),
+                    ["-w", workspace_selector, flag],
+                    cwd=home,
+                    env=env,
+                    timeout_seconds=75.0,
+                    loopback_only=True,
+                    on_chunk=scr1.feed if scr1 is not None else None,
+                    stop_when=_l1_stop,
+                    step_send=_l1_step,
+                )
 
             before_ids = set(l1["verified_ids"]) | find_verified_ready_launch_ids(
                 home, ws_id, frontend
@@ -526,60 +726,71 @@ def run_a01_manual_variant(
                 "new_ids": set(),
                 "substep": 0,
                 "matched_at": None,
+                "turn": {"sub": 0, "t": time.monotonic(), "attempts": 0, "composer_dirty": False},
             }
+            pre_turn_ready_l2 = frontend not in ("codex", "opencode")
+            allow_retry_l2 = _allows_startup_turn_retry(frontend, pre_turn_ready=pre_turn_ready_l2)
 
-            def _l2_step() -> bytes | None:
-                now = time.monotonic()
-                dt = now - l2["t_stage"]
-                st = l2["stage"]
-                if st == "wait_resumed_ready":
+            with contextlib.ExitStack() as l2_stack:
+                scr2 = _open_optional_screen(l2_stack)
+
+                def _l2_step() -> bytes | None:
+                    now = time.monotonic()
+                    dt = now - l2["t_stage"]
+                    st = l2["stage"]
+                    snap_text = scr2.snapshot().text() if scr2 is not None else ""
+                    if st == "wait_resumed_ready":
+                        l2["new_ids"].update(
+                            find_verified_ready_launch_ids(home, ws_id, frontend) - before_ids
+                        )
+                        ready_ok = True if frontend in ("codex", "opencode") else (len(l2["new_ids"]) >= 2)
+                        if (
+                            ready_ok
+                            and _read_brain_logs(home).count("manual session launch ok")
+                            >= before_ok_count + 2
+                        ):
+                            l2["stage"] = "send_resumed_turn"
+                            l2["t_stage"] = now
+                            l2["substep"] = 0
+                            l2["turn"] = {"sub": 0, "t": now, "attempts": 0, "composer_dirty": False}
+                        return None
+                    if st == "send_resumed_turn":
+                        res_type = 3.0 if frontend == "opencode" else 2.2
+                        return _step_interactive_turn_submit(
+                            l2["turn"],
+                            now=now,
+                            prompt=f"Reply concisely to {n_res}",
+                            matched_requests=model_srv.metrics().matched_requests,
+                            target_matches=4,
+                            allow_startup_retries=allow_retry_l2,
+                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            initial_focus_delay=1.5,
+                            initial_type_delay=res_type,
+                        )
+                    return None
+
+                def _l2_stop() -> bool:
                     l2["new_ids"].update(
                         find_verified_ready_launch_ids(home, ws_id, frontend) - before_ids
                     )
-                    ready_ok = True if frontend in ("codex", "opencode") else (len(l2["new_ids"]) >= 2)
-                    if (
-                        ready_ok
-                        and _read_brain_logs(home).count("manual session launch ok")
-                        >= before_ok_count + 2
-                    ):
-                        l2["stage"] = "send_resumed_turn"
-                        l2["t_stage"] = now
-                        l2["substep"] = 0
-                        l2["turn"] = {"sub": 0, "t": now, "attempts": 0}
-                    return None
-                if st == "send_resumed_turn":
-                    res_type = 3.0 if frontend == "opencode" else 2.2
-                    return _step_interactive_turn_submit(
-                        l2["turn"],
-                        now=now,
-                        prompt=f"Reply concisely to {n_res}",
-                        matched_requests=model_srv.metrics().matched_requests,
-                        target_matches=4,
-                        initial_focus_delay=1.5,
-                        initial_type_delay=res_type,
-                    )
-                return None
+                    if model_srv.metrics().matched_requests >= 4 and bool(l2["new_ids"]):
+                        if l2["matched_at"] is None:
+                            l2["matched_at"] = time.monotonic()
+                        return (time.monotonic() - l2["matched_at"]) >= 1.0
+                    return False
 
-            def _l2_stop() -> bool:
-                l2["new_ids"].update(
-                    find_verified_ready_launch_ids(home, ws_id, frontend) - before_ids
+                pty2 = run_pty(
+                    brain_bin.resolve(),
+                    ["-w", workspace_selector, flag],
+                    cwd=home,
+                    env=env,
+                    timeout_seconds=75.0,
+                    loopback_only=True,
+                    on_chunk=scr2.feed if scr2 is not None else None,
+                    stop_when=_l2_stop,
+                    step_send=_l2_step,
                 )
-                if model_srv.metrics().matched_requests >= 4 and bool(l2["new_ids"]):
-                    if l2["matched_at"] is None:
-                        l2["matched_at"] = time.monotonic()
-                    return (time.monotonic() - l2["matched_at"]) >= 1.0
-                return False
-
-            pty2 = run_pty(
-                brain_bin.resolve(),
-                ["-w", workspace_selector, flag],
-                cwd=home,
-                env=env,
-                timeout_seconds=75.0,
-                loopback_only=True,
-                stop_when=_l2_stop,
-                step_send=_l2_step,
-            )
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             after_hashes = _hash_trust_files(home, frontend)
@@ -590,11 +801,19 @@ def run_a01_manual_variant(
             main_id_l2 = mrows_after_l2[0][2] if mrows_after_l2 else None
             add_id_l1 = mrows_after_l1[1][2] if len(mrows_after_l1) >= 2 else None
             add_id_l2 = mrows_after_l2[1][2] if len(mrows_after_l2) >= 2 else None
+            post_ready_retries = int(l1["turn_retries"]) + max(
+                0, int(l2["turn"].get("attempts", 0)) - 1
+            )
 
             metrics = model_srv.metrics()
             main_ok = metrics.matched_requests >= 1
             add_ok = metrics.matched_requests >= 2 and len(mrows_after_l1) >= 2
-            rot_ok = metrics.matched_requests >= 3
+            rot_id_changed = (
+                bool(l1["add_session_id"])
+                and bool(add_id_l1)
+                and add_id_l1 != l1["add_session_id"]
+            )
+            rot_ok = metrics.matched_requests >= 3 and rot_id_changed
             relaunch_ok = (
                 metrics.matched_requests >= 4
                 and bool(l2["new_ids"])
@@ -617,25 +836,34 @@ def run_a01_manual_variant(
             ready_verified = len(before_ids) >= 2 and bool(l2["new_ids"])
             trust_seen = has_trust_banner(pty1.output) or has_trust_banner(pty2.output)
 
-            passed = (
-                main_ok
-                and add_ok
-                and rot_ok
-                and relaunch_ok
-                and native_id_preserved
-                and mapping_verified
-                and ready_verified
-                and trusted_seed_verified
-                and source_trust_unchanged
-                and not trust_seen
-                and metrics.text_frames_sent == 4
+            passed = _a01_manual_variant_passed(
+                frontend=frontend,
+                main_ok=main_ok,
+                add_ok=add_ok,
+                matched_requests=metrics.matched_requests,
+                text_frames_sent=metrics.text_frames_sent,
+                duplicate_requests=metrics.duplicate_requests,
+                rejected_requests=metrics.non_auxiliary_rejected_requests,
+                add_session_id_before_rotate=l1["add_session_id"],
+                add_session_id_after_rotate=add_id_l1,
+                relaunch_ok=relaunch_ok,
+                native_id_preserved=native_id_preserved,
+                mapping_verified=mapping_verified,
+                ready_verified=ready_verified,
+                trusted_seed_verified=trusted_seed_verified,
+                source_trust_unchanged=source_trust_unchanged,
+                trust_seen=trust_seen,
+                post_ready_retries=post_ready_retries,
             )
             reason = (
                 "ok"
                 if passed
                 else (
                     f"stage={l1['stage']}/{l2['stage']},matched={metrics.matched_requests},"
+                    f"dup={metrics.duplicate_requests},rej={metrics.non_auxiliary_rejected_requests},"
+                    f"aux_rej={metrics.auxiliary_rejected_requests},"
                     f"m1={len(mrows_after_l1)},m2={len(mrows_after_l2)},"
+                    f"rot_id={rot_id_changed},retries={post_ready_retries},"
                     f"id_same={native_id_preserved},resumed={'resumed=true' in logs},"
                     f"new_ids={len(l2['new_ids'])},map={mapping_verified},"
                     f"trust_hash={source_trust_unchanged},trust_ui={trust_seen}"
@@ -724,108 +952,134 @@ def run_a01_restart_palette(
                 "after_ids": set(),
                 "substep": 0,
                 "matched_at": None,
+                "turn": {"sub": 0, "t": time.monotonic(), "attempts": 0, "composer_dirty": False},
+                "turn_retries": 0,
             }
+            allow_retry_rst = _allows_startup_turn_retry(
+                frontend, pre_turn_ready=(frontend not in ("codex", "opencode"))
+            )
 
-            def _step() -> bytes | None:
-                now = time.monotonic()
-                dt = now - st["t_stage"]
-                cur = st["stage"]
+            with contextlib.ExitStack() as rst_stack:
+                scr_rst = _open_optional_screen(rst_stack)
 
-                if cur == "wait_initial_ready":
-                    ids = find_verified_ready_launch_ids(home, ws_id, frontend)
-                    ok_cnt = _read_brain_logs(home).count("manual session launch ok")
-                    brows = _query_brain_sessions(state_db, frontend)
-                    ready_ok = True if frontend in ("codex", "opencode") else bool(ids)
-                    if ready_ok and ok_cnt >= 1 and brows:
-                        st["stage"] = "send_pre_restart_turn"
-                        st["t_stage"] = now
-                        st["substep"] = 0
-                        st["turn"] = {"sub": 0, "t": now, "attempts": 0}
-                    return None
+                def _step() -> bytes | None:
+                    now = time.monotonic()
+                    dt = now - st["t_stage"]
+                    cur = st["stage"]
+                    snap_text = scr_rst.snapshot().text() if scr_rst is not None else ""
 
-                if cur == "send_pre_restart_turn":
-                    if model_srv.metrics().matched_requests >= 1:
-                        st["before_ids"] = set(find_verified_ready_launch_ids(home, ws_id, frontend))
-                        st["before_ok"] = _read_brain_logs(home).count("manual session launch ok")
-                        mrows = _query_manual_sessions(state_db, frontend)
-                        brows = _query_brain_sessions(state_db, frontend)
-                        st["before_main_id"] = mrows[0][2] if mrows else (brows[0][0] if brows else None)
-                        st["stage"] = "trigger_restart"
-                        st["t_stage"] = now
-                        st["substep"] = 0
-                        return None
-                    return _step_interactive_turn_submit(
-                        st["turn"],
-                        now=now,
-                        prompt=f"Reply concisely to {n_before}",
-                        matched_requests=model_srv.metrics().matched_requests,
-                        target_matches=1,
-                        initial_focus_delay=1.2,
-                        initial_type_delay=2.8 if frontend == "opencode" else 2.0,
-                    )
-
-                if cur == "trigger_restart":
-                    if st["substep"] == 0 and dt >= 1.0:
-                        st["substep"] = 1
-                        return b"\x1bh"  # Alt+H return focus to left view
-                    if st["substep"] == 1 and dt >= 1.4:
-                        st["substep"] = 2
-                        return b"\x10"  # Ctrl+P command palette
-                    if st["substep"] == 2 and dt >= 1.8:
-                        st["substep"] = 3
-                        return b"Restart brain"
-                    if st["substep"] == 3 and dt >= 2.2:
-                        st["substep"] = 4
-                        return b"\r"
-                    if st["substep"] == 4:
-                        new_ids = (
-                            find_verified_ready_launch_ids(home, ws_id, frontend)
-                            - st["before_ids"]
-                        )
+                    if cur == "wait_initial_ready":
+                        ids = find_verified_ready_launch_ids(home, ws_id, frontend)
                         ok_cnt = _read_brain_logs(home).count("manual session launch ok")
-                        ready_ok = True if frontend in ("codex", "opencode") else bool(new_ids)
-                        if ready_ok and ok_cnt > st["before_ok"]:
-                            st["after_ids"].update(new_ids)
-                            st["stage"] = "send_post_restart_turn"
+                        brows = _query_brain_sessions(state_db, frontend)
+                        ready_ok = True if frontend in ("codex", "opencode") else bool(ids)
+                        if ready_ok and ok_cnt >= 1 and brows:
+                            st["stage"] = "send_pre_restart_turn"
                             st["t_stage"] = now
                             st["substep"] = 0
-                            st["turn"] = {"sub": 0, "t": now, "attempts": 0}
+                            st["turn"] = {"sub": 0, "t": now, "attempts": 0, "composer_dirty": False}
+                        return None
+
+                    if cur == "send_pre_restart_turn":
+                        if model_srv.metrics().matched_requests >= 1:
+                            if st["turn"].get("composer_dirty"):
+                                return _step_interactive_turn_submit(
+                                    st["turn"],
+                                    now=now,
+                                    prompt=f"Reply concisely to {n_before}",
+                                    matched_requests=model_srv.metrics().matched_requests,
+                                    target_matches=1,
+                                    allow_startup_retries=allow_retry_rst,
+                                )
+                            st["turn_retries"] += max(0, int(st["turn"].get("attempts", 0)) - 1)
+                            st["before_ids"] = set(find_verified_ready_launch_ids(home, ws_id, frontend))
+                            st["before_ok"] = _read_brain_logs(home).count("manual session launch ok")
+                            mrows = _query_manual_sessions(state_db, frontend)
+                            brows = _query_brain_sessions(state_db, frontend)
+                            st["before_main_id"] = mrows[0][2] if mrows else (brows[0][0] if brows else None)
+                            st["stage"] = "trigger_restart"
+                            st["t_stage"] = now
+                            st["substep"] = 0
+                            return None
+                        return _step_interactive_turn_submit(
+                            st["turn"],
+                            now=now,
+                            prompt=f"Reply concisely to {n_before}",
+                            matched_requests=model_srv.metrics().matched_requests,
+                            target_matches=1,
+                            allow_startup_retries=allow_retry_rst,
+                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            initial_focus_delay=1.2,
+                            initial_type_delay=2.8 if frontend == "opencode" else 2.0,
+                        )
+
+                    if cur == "trigger_restart":
+                        if st["substep"] == 0 and dt >= 1.0:
+                            st["substep"] = 1
+                            return b"\x1bh"  # Alt+H return focus to left view
+                        if st["substep"] == 1 and dt >= 1.4:
+                            st["substep"] = 2
+                            return b"\x10"  # Ctrl+P command palette
+                        if st["substep"] == 2 and dt >= 1.8:
+                            st["substep"] = 3
+                            return b"Restart brain"
+                        if st["substep"] == 3 and dt >= 2.2:
+                            st["substep"] = 4
+                            return b"\r"
+                        if st["substep"] == 4:
+                            new_ids = (
+                                find_verified_ready_launch_ids(home, ws_id, frontend)
+                                - st["before_ids"]
+                            )
+                            ok_cnt = _read_brain_logs(home).count("manual session launch ok")
+                            ready_ok = True if frontend in ("codex", "opencode") else bool(new_ids)
+                            if ready_ok and ok_cnt > st["before_ok"]:
+                                st["after_ids"].update(new_ids)
+                                st["stage"] = "send_post_restart_turn"
+                                st["t_stage"] = now
+                                st["substep"] = 0
+                                st["turn"] = {"sub": 0, "t": now, "attempts": 0, "composer_dirty": False}
+                        return None
+
+                    if cur == "send_post_restart_turn":
+                        return _step_interactive_turn_submit(
+                            st["turn"],
+                            now=now,
+                            prompt=f"Reply concisely to {n_after}",
+                            matched_requests=model_srv.metrics().matched_requests,
+                            target_matches=2,
+                            allow_startup_retries=allow_retry_rst,
+                            composer_ready=_composer_ready_from_screen(frontend, snap_text, elapsed=dt),
+                            turn_in_flight=_turn_in_flight_from_screen(frontend, snap_text),
+                            initial_focus_delay=1.5,
+                            initial_type_delay=3.0 if frontend == "opencode" else 2.2,
+                        )
+
                     return None
 
-                if cur == "send_post_restart_turn":
-                    return _step_interactive_turn_submit(
-                        st["turn"],
-                        now=now,
-                        prompt=f"Reply concisely to {n_after}",
-                        matched_requests=model_srv.metrics().matched_requests,
-                        target_matches=2,
-                        initial_focus_delay=1.5,
-                        initial_type_delay=3.0 if frontend == "opencode" else 2.2,
-                    )
+                def _stop() -> bool:
+                    if st["stage"] == "send_post_restart_turn":
+                        st["after_ids"].update(
+                            find_verified_ready_launch_ids(home, ws_id, frontend) - st["before_ids"]
+                        )
+                        if model_srv.metrics().matched_requests >= 2 and bool(st["after_ids"]):
+                            if st["matched_at"] is None:
+                                st["matched_at"] = time.monotonic()
+                            return (time.monotonic() - st["matched_at"]) >= 1.0
+                    return False
 
-                return None
-
-            def _stop() -> bool:
-                if st["stage"] == "send_post_restart_turn":
-                    st["after_ids"].update(
-                        find_verified_ready_launch_ids(home, ws_id, frontend) - st["before_ids"]
-                    )
-                    if model_srv.metrics().matched_requests >= 2 and bool(st["after_ids"]):
-                        if st["matched_at"] is None:
-                            st["matched_at"] = time.monotonic()
-                        return (time.monotonic() - st["matched_at"]) >= 1.0
-                return False
-
-            pty_res = run_pty(
-                iso_brain,
-                ["-w", "m1-fixture", flag],
-                cwd=home,
-                env=env,
-                timeout_seconds=60.0,
-                loopback_only=True,
-                stop_when=_stop,
-                step_send=_step,
-            )
+                pty_res = run_pty(
+                    iso_brain,
+                    ["-w", "m1-fixture", flag],
+                    cwd=home,
+                    env=env,
+                    timeout_seconds=60.0,
+                    loopback_only=True,
+                    on_chunk=scr_rst.feed if scr_rst is not None else None,
+                    stop_when=_stop,
+                    step_send=_step,
+                )
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             after_hashes = _hash_trust_files(home, frontend)
@@ -835,6 +1089,9 @@ def run_a01_restart_palette(
             brows = _query_brain_sessions(state_db, frontend)
             after_main_id = mrows[0][2] if mrows else (brows[0][0] if brows else None)
             metrics = model_srv.metrics()
+            post_ready_retries = int(st["turn_retries"]) + max(
+                0, int(st["turn"].get("attempts", 0)) - 1
+            )
 
             restart_ok = (
                 bool(st["before_ids"])
@@ -848,18 +1105,25 @@ def run_a01_restart_palette(
                 r[1] == ws_id and r[2] == expected_actor and r[3] == "interactive" for r in brows
             )
             trust_seen = has_trust_banner(pty_res.output)
-            passed = (
-                restart_ok
-                and native_id_preserved
-                and mapping_verified
-                and source_trust_unchanged
-                and not trust_seen
+            passed = _a01_restart_palette_passed(
+                frontend=frontend,
+                restart_ok=restart_ok,
+                native_id_preserved=native_id_preserved,
+                mapping_verified=mapping_verified,
+                source_trust_unchanged=source_trust_unchanged,
+                trust_seen=trust_seen,
+                duplicate_requests=metrics.duplicate_requests,
+                rejected_requests=metrics.non_auxiliary_rejected_requests,
+                post_ready_retries=post_ready_retries,
             )
             reason = (
                 "ok"
                 if passed
                 else (
                     f"stage={st['stage']},matched={metrics.matched_requests},"
+                    f"dup={metrics.duplicate_requests},rej={metrics.non_auxiliary_rejected_requests},"
+                    f"aux_rej={metrics.auxiliary_rejected_requests},"
+                    f"retries={post_ready_retries},"
                     f"before_ids={len(st['before_ids'])},after_ids={len(st['after_ids'])},"
                     f"id_same={native_id_preserved},map={mapping_verified},"
                     f"trust_hash={source_trust_unchanged},trust_ui={trust_seen}"

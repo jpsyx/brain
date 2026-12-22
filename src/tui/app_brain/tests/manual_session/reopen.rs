@@ -289,4 +289,47 @@ fn release_manual_session_locks_skips_starting_admissions_while_releasing_live_a
             None
         );
     }
+
+    // 4. Restored saved Additional still in AdmissionPhase::Starting whose DB
+    //    row is locked by another PID (or unlocked): orderly quit must not
+    //    release or disturb that DB row and must not fail with NativeSessionNotClaimed.
+    {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Codex);
+        let scope = interactive_scope(&app);
+
+        let db = Db::open(app.context.workspace()).unwrap();
+        let saved_add_id = crate::manual_session::ManualSessionId::new();
+        let saved_record = crate::manual_session::ManualSessionRecord::additional(
+            saved_add_id.clone(),
+            AgentSession::new("foreign-saved-additional").unwrap(),
+            name("Saved Starting"),
+            1,
+        );
+        db.register_fresh_manual_session(&saved_record, 999_999, &scope)
+            .unwrap();
+
+        // Admit the saved Additional as Starting (not yet claimed by this PID).
+        app.brain
+            .admissions_mut()
+            .admit_session(
+                crate::tui::state::AdmissionKind::Manual(saved_add_id.clone()),
+                "Saved Starting",
+            )
+            .expect("admit restored starting additional");
+
+        assert!(
+            !app.brain.owned_manual_session_ids().contains(&saved_add_id),
+            "restored saved Additional in AdmissionPhase::Starting must not be reported as owned"
+        );
+        app.release_manual_session_locks()
+            .expect("orderly shutdown with a restored Starting Additional must succeed");
+        assert_eq!(
+            app.services
+                .locked_session_for_instance(saved_add_id.as_str(), &scope),
+            Some("foreign-saved-additional".to_owned()),
+            "foreign PID lock on a restored Starting Additional must remain untouched"
+        );
+    }
 }

@@ -9,7 +9,12 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
+use super::recognized_digests::{
+    OPENCODE_PLUGIN_PRIOR_SHA256, PI_EXTENSION_PRIOR_SHA256, RECEIVER_BRIDGE_PRIOR_SHA256,
+    START_HOOK_PRIOR_SHA256, STOP_HOOK_PRIOR_SHA256,
+};
 use crate::agent::{
     HookCommandStyle, HookLayout, ManagedEvent, render_hook_command, repair_managed_commands,
 };
@@ -19,6 +24,7 @@ struct ManagedAsset {
     m1_baseline: &'static [u8],
     m2_predecessor: &'static [u8],
     current: &'static [u8],
+    prior_sha256: &'static [&'static str],
     executable: bool,
 }
 
@@ -28,6 +34,7 @@ const SHARED_ASSETS: [ManagedAsset; 4] = [
         m1_baseline: include_bytes!("../assets/m1/agent_session_start_hook.py"),
         m2_predecessor: include_bytes!("../assets/m2/agent_session_start_hook.py"),
         current: include_bytes!("../../../scripts/agent_session_start_hook.py"),
+        prior_sha256: START_HOOK_PRIOR_SHA256,
         executable: true,
     },
     ManagedAsset {
@@ -35,6 +42,7 @@ const SHARED_ASSETS: [ManagedAsset; 4] = [
         m1_baseline: include_bytes!("../assets/m1/agent_session_stop_hook.py"),
         m2_predecessor: include_bytes!("../assets/m2/agent_session_stop_hook.py"),
         current: include_bytes!("../../../scripts/agent_session_stop_hook.py"),
+        prior_sha256: STOP_HOOK_PRIOR_SHA256,
         executable: true,
     },
     ManagedAsset {
@@ -42,6 +50,7 @@ const SHARED_ASSETS: [ManagedAsset; 4] = [
         m1_baseline: include_bytes!("../assets/m1/receiver_observation_bridge.py"),
         m2_predecessor: include_bytes!("../assets/m2/receiver_observation_bridge.py"),
         current: include_bytes!("../../../scripts/receiver_observation_bridge.py"),
+        prior_sha256: RECEIVER_BRIDGE_PRIOR_SHA256,
         executable: true,
     },
     ManagedAsset {
@@ -49,6 +58,7 @@ const SHARED_ASSETS: [ManagedAsset; 4] = [
         m1_baseline: include_bytes!("../assets/m1/pi_brain_extension.ts"),
         m2_predecessor: include_bytes!("../assets/m2/pi_brain_extension.ts"),
         current: include_bytes!("../../../scripts/pi_brain_extension.ts"),
+        prior_sha256: PI_EXTENSION_PRIOR_SHA256,
         executable: false,
     },
 ];
@@ -68,19 +78,27 @@ pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> 
     }
     for asset in &SHARED_ASSETS {
         let path = root.join(".brain/hooks").join(asset.name);
-        verify_recognized_file(&path, asset.m1_baseline, asset.m2_predecessor, asset.current)?;
+        verify_recognized_file(
+            &path,
+            asset.m1_baseline,
+            asset.m2_predecessor,
+            asset.current,
+            asset.prior_sha256,
+        )?;
     }
     verify_recognized_file(
         &root.join(".brain/hooks/opencode_brain_plugin.js"),
         OPENCODE_M1_BASELINE,
         OPENCODE_M2_PREDECESSOR,
         OPENCODE_CURRENT,
+        OPENCODE_PLUGIN_PRIOR_SHA256,
     )?;
     verify_recognized_file(
         &root.join(".opencode/plugins/brain.js"),
         OPENCODE_M1_BASELINE,
         OPENCODE_M2_PREDECESSOR,
         OPENCODE_CURRENT,
+        OPENCODE_PLUGIN_PRIOR_SHA256,
     )?;
     for (rel_json, style) in [
         (".claude/settings.json", HookCommandStyle::ClaudeProjectDir),
@@ -129,10 +147,13 @@ pub(in crate::startup_migration) fn apply_up(root: &Path) -> Result<()> {
     let legacy_plugin = root.join(".opencode/plugins/brain.js");
     if legacy_plugin.exists() {
         let bytes = fs::read(&legacy_plugin)?;
-        if bytes == OPENCODE_M1_BASELINE
-            || bytes == OPENCODE_M2_PREDECESSOR
-            || bytes == OPENCODE_CURRENT
-        {
+        if is_recognized_bytes(
+            &bytes,
+            OPENCODE_M1_BASELINE,
+            OPENCODE_M2_PREDECESSOR,
+            OPENCODE_CURRENT,
+            OPENCODE_PLUGIN_PRIOR_SHA256,
+        ) {
             fs::remove_file(&legacy_plugin)?;
         }
     }
@@ -202,10 +223,13 @@ pub(in crate::startup_migration) fn apply_down(root: &Path) -> Result<()> {
     let new_plugin = hooks_dir.join("opencode_brain_plugin.js");
     if new_plugin.exists() {
         let bytes = fs::read(&new_plugin)?;
-        if bytes == OPENCODE_CURRENT
-            || bytes == OPENCODE_M2_PREDECESSOR
-            || bytes == OPENCODE_M1_BASELINE
-        {
+        if is_recognized_bytes(
+            &bytes,
+            OPENCODE_M1_BASELINE,
+            OPENCODE_M2_PREDECESSOR,
+            OPENCODE_CURRENT,
+            OPENCODE_PLUGIN_PRIOR_SHA256,
+        ) {
             fs::remove_file(&new_plugin)?;
         }
     }
@@ -250,11 +274,29 @@ fn read_regular_confined_file(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn is_recognized_bytes(
+    bytes: &[u8],
+    m1_baseline: &[u8],
+    m2_predecessor: &[u8],
+    current: &[u8],
+    prior_sha256: &[&str],
+) -> bool {
+    if bytes == m1_baseline || bytes == m2_predecessor || bytes == current {
+        return true;
+    }
+    if prior_sha256.is_empty() {
+        return false;
+    }
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    prior_sha256.contains(&digest.as_str())
+}
+
 fn verify_recognized_file(
     path: &Path,
     m1_baseline: &[u8],
     m2_predecessor: &[u8],
     current: &[u8],
+    prior_sha256: &[&str],
 ) -> Result<()> {
     reject_symlink(path)?;
     match fs::symlink_metadata(path) {
@@ -263,7 +305,7 @@ fn verify_recognized_file(
         Ok(_) => {}
     }
     let bytes = read_regular_confined_file(path)?;
-    if bytes == m1_baseline || bytes == m2_predecessor || bytes == current {
+    if is_recognized_bytes(&bytes, m1_baseline, m2_predecessor, current, prior_sha256) {
         Ok(())
     } else {
         bail!(

@@ -346,3 +346,124 @@ fn d53_xdg_precedence_schema3_hoist_unknown_fields_and_malformed_refusal() {
         assert_eq!(after_sym["schema_version"], json!(4));
     }
 }
+
+#[test]
+fn session_grant_patch_upgrade_from_0_122_59_and_0_122_60_reconciles_while_refusing_edits_and_symlinks()
+{
+    let fixture = Fixture::new();
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    // First upgrade the fixture to current v5 layout cleanly.
+    let initial = fixture.run(&["workspace", "list"]);
+    assert!(
+        initial.status.success(),
+        "initial setup failed: {}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+
+    let hooks_dir = fixture.family.join(".brain/hooks");
+    let stamp_path = fixture.xdg_config.join("brain/migrations/version");
+    let current_start =
+        std::fs::read(manifest_dir.join("scripts/agent_session_start_hook.py")).unwrap();
+    let current_opencode =
+        std::fs::read(manifest_dir.join("scripts/opencode_brain_plugin.js")).unwrap();
+    let v59_start = std::fs::read(
+        manifest_dir.join("tests/fixtures/startup_migration/v0_122_59/agent_session_start_hook.py"),
+    )
+    .unwrap();
+    let v59_opencode = std::fs::read(
+        manifest_dir.join("tests/fixtures/startup_migration/v0_122_59/opencode_brain_plugin.js"),
+    )
+    .unwrap();
+    let v60_opencode = std::fs::read(
+        manifest_dir.join("tests/fixtures/startup_migration/v0_122_60/opencode_brain_plugin.js"),
+    )
+    .unwrap();
+
+    // 1. Existing 0.122.59 workspace upgrades cleanly to current managed scripts.
+    std::fs::write(hooks_dir.join("agent_session_start_hook.py"), &v59_start).unwrap();
+    std::fs::write(hooks_dir.join("opencode_brain_plugin.js"), &v59_opencode).unwrap();
+    std::fs::write(&stamp_path, "0.122.59\n").unwrap();
+
+    let up_59 = fixture.run(&["workspace", "list"]);
+    assert!(
+        up_59.status.success(),
+        "0.122.59 -> current upgrade must succeed: {}",
+        String::from_utf8_lossy(&up_59.stderr)
+    );
+    assert_eq!(
+        std::fs::read(hooks_dir.join("agent_session_start_hook.py")).unwrap(),
+        current_start
+    );
+    assert_eq!(
+        std::fs::read(hooks_dir.join("opencode_brain_plugin.js")).unwrap(),
+        current_opencode
+    );
+
+    // 2. Existing 0.122.60 workspace upgrades cleanly to current managed scripts.
+    std::fs::write(hooks_dir.join("opencode_brain_plugin.js"), &v60_opencode).unwrap();
+    std::fs::write(&stamp_path, "0.122.60\n").unwrap();
+
+    let up_60 = fixture.run(&["workspace", "list"]);
+    assert!(
+        up_60.status.success(),
+        "0.122.60 -> current upgrade must succeed: {}",
+        String::from_utf8_lossy(&up_60.stderr)
+    );
+    assert_eq!(
+        std::fs::read(hooks_dir.join("opencode_brain_plugin.js")).unwrap(),
+        current_opencode
+    );
+
+    // 3. Unrecognized user edits still fail closed without overwriting the file.
+    let mut edited_start = v59_start;
+    edited_start.extend_from_slice(b"\n# user local customization\n");
+    std::fs::write(hooks_dir.join("agent_session_start_hook.py"), &edited_start).unwrap();
+    std::fs::write(&stamp_path, "0.122.59\n").unwrap();
+
+    let rejected_edit = fixture.run(&["workspace", "list"]);
+    assert!(
+        !rejected_edit.status.success(),
+        "unrecognized user edit must fail closed"
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected_edit.stderr)
+            .contains("refusing to overwrite modified managed file"),
+        "expected modified-file refusal, got: {}",
+        String::from_utf8_lossy(&rejected_edit.stderr)
+    );
+    assert_eq!(
+        std::fs::read(hooks_dir.join("agent_session_start_hook.py")).unwrap(),
+        edited_start
+    );
+
+    // Restore valid start hook, then verify symlinked plugin pointing at valid bytes still fails closed.
+    std::fs::write(hooks_dir.join("agent_session_start_hook.py"), &current_start).unwrap();
+    #[cfg(unix)]
+    {
+        let external = fixture.home.join("recognized-target-plugin.js");
+        std::fs::write(&external, &v59_opencode).unwrap();
+        let plugin_path = hooks_dir.join("opencode_brain_plugin.js");
+        std::fs::remove_file(&plugin_path).unwrap();
+        std::os::unix::fs::symlink(&external, &plugin_path).unwrap();
+        std::fs::write(&stamp_path, "0.122.59\n").unwrap();
+
+        let rejected_symlink = fixture.run(&["workspace", "list"]);
+        assert!(
+            !rejected_symlink.status.success(),
+            "symlinked managed plugin must fail closed even when target bytes are recognized"
+        );
+        assert!(
+            String::from_utf8_lossy(&rejected_symlink.stderr)
+                .contains("refusing symlinked managed lifecycle path"),
+            "expected symlink refusal, got: {}",
+            String::from_utf8_lossy(&rejected_symlink.stderr)
+        );
+        assert!(
+            std::fs::symlink_metadata(&plugin_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+}

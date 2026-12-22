@@ -301,32 +301,70 @@ export const BrainPlugin = async ({ client, directory }) => {
   // and accepted root session start. Never write ready on plugin load.
   const rootSessions = new Map();
   const pendingReadySessions = new Map();
+  const resumeSeed =
+    typeof process.env.BRAIN_OPENCODE_RESUME_ID === "string"
+      ? process.env.BRAIN_OPENCODE_RESUME_ID.trim()
+      : "";
+  let currentRootSessionID = resumeSeed.length > 0 ? resumeSeed : null;
+  let readyPublished = false;
+  let startHookChain = Promise.resolve();
+
+  const serializeStartHook = (task) => {
+    const next = startHookChain.catch(() => {}).then(task);
+    startHookChain = next;
+    return next;
+  };
+
   const isFreshInteractive = () =>
-    process.env.BRAIN_CHANNEL === "interactive" && !process.env.BRAIN_OPENCODE_RESUME_ID;
+    process.env.BRAIN_CHANNEL === "interactive" && resumeSeed.length === 0;
+
   const publishDeferredReady = async (sessionID) => {
-    if (!sessionID || pendingReadySessions.get(sessionID) !== true) return;
+    if (
+      !sessionID ||
+      readyPublished ||
+      sessionID !== currentRootSessionID ||
+      pendingReadySessions.get(sessionID) !== true
+    ) {
+      return;
+    }
     if (rootSessions.get(sessionID) !== true) {
       pendingReadySessions.delete(sessionID);
       return;
     }
-    const ok = await invokeHook(
-      client,
-      "session_start_bridge",
-      hookPath("agent_session_start_hook.py"),
-      { session_id: sessionID, source: "startup" },
-    );
-    if (ok) pendingReadySessions.delete(sessionID);
+    await serializeStartHook(async () => {
+      if (
+        readyPublished ||
+        sessionID !== currentRootSessionID ||
+        pendingReadySessions.get(sessionID) !== true ||
+        rootSessions.get(sessionID) !== true
+      ) {
+        return;
+      }
+      const ok = await invokeHook(
+        client,
+        "session_start_bridge",
+        hookPath("agent_session_start_hook.py"),
+        { session_id: sessionID, source: "startup" },
+      );
+      if (ok) {
+        readyPublished = true;
+        pendingReadySessions.clear();
+      }
+    });
   };
-  const resumeSeed = process.env.BRAIN_OPENCODE_RESUME_ID;
-  if (typeof resumeSeed === "string" && resumeSeed.trim().length > 0) {
-    const resumedId = resumeSeed.trim();
-    boundedSet(rootSessions, resumedId, true);
-    await invokeHook(
-      client,
-      "session_start_bridge",
-      hookPath("agent_session_start_hook.py"),
-      { session_id: resumedId, source: "resume" },
+  if (resumeSeed.length > 0) {
+    boundedSet(rootSessions, resumeSeed, true);
+    const ok = await serializeStartHook(() =>
+      invokeHook(
+        client,
+        "session_start_bridge",
+        hookPath("agent_session_start_hook.py"),
+        { session_id: resumeSeed, source: "resume" },
+      ),
     );
+    if (ok) {
+      readyPublished = true;
+    }
   }
   const userMessages = new Map();
   const seenUserMessages = new Map();
@@ -364,18 +402,30 @@ export const BrainPlugin = async ({ client, directory }) => {
         currentUserMessages.delete(sessionID);
         return;
       }
-      const deferReady = isFreshInteractive();
+      currentRootSessionID = sessionID;
+      pendingReadySessions.clear();
+      const deferReady = isFreshInteractive() && !readyPublished;
       if (deferReady) {
         boundedSet(pendingReadySessions, sessionID, true);
       }
-      await invokeHook(
-        client,
-        "session_start_bridge",
-        hookPath("agent_session_start_hook.py"),
-        deferReady
-          ? { session_id: sessionID, source: "startup", ready: false }
-          : { session_id: sessionID, source: "startup" },
-      );
+      await serializeStartHook(async () => {
+        if (sessionID !== currentRootSessionID || rootSessions.get(sessionID) !== true) {
+          return;
+        }
+        const effectiveDefer = isFreshInteractive() && !readyPublished;
+        const ok = await invokeHook(
+          client,
+          "session_start_bridge",
+          hookPath("agent_session_start_hook.py"),
+          effectiveDefer
+            ? { session_id: sessionID, source: "startup", ready: false }
+            : { session_id: sessionID, source: "startup" },
+        );
+        if (ok && !effectiveDefer) {
+          readyPublished = true;
+          pendingReadySessions.clear();
+        }
+      });
       return;
     }
 
@@ -393,6 +443,9 @@ export const BrainPlugin = async ({ client, directory }) => {
       boundedSet(rootSessions, sessionID, root);
       if (!root) {
         pendingReadySessions.delete(sessionID);
+        if (currentRootSessionID === sessionID) {
+          currentRootSessionID = null;
+        }
         acceptedSessions.delete(sessionID);
         currentUserMessages.delete(sessionID);
       }

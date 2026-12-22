@@ -1818,7 +1818,18 @@ by `lifecycle/ready`:
   90 s timeout until the first turn begins (`ReadinessTracker::new_deferred`),
   allows only request #1 before `lifecycle/ready`, and re-checks
   `should_wait_for_main_readiness()` at the top of every iteration of the drain
-  loop so follow-ups #2+ wait for verified `lifecycle/ready`.
+  loop so follow-ups #2+ wait for verified `lifecycle/ready`. For cold fresh
+  interactive OpenCode specifically, OpenCode emits `session.created` on its
+  Home `/` route *before* clearing the Home composer and navigating to
+  `/session/<id>`, so publishing `lifecycle/ready` on `session.created` raced
+  the route transition and dropped queued PTY follow-ups. The OpenCode plugin
+  therefore binds SQLite and `binding-receipt.json` immediately on root
+  `session.created` with `"ready": false`, defers one-shot launch-level
+  `lifecycle/ready` until `session.status` (`busy`) (with assistant
+  `message.updated` and pre-stop `session.idle` fallbacks) confirms the session
+  view is mounted, and clears stale deferred entries while serializing root
+  start-hook calls across `/new` rotations so abandoned sessions can never
+  rotate SQLite or `binding-receipt.json` backwards.
 - **Fail-closed on readiness loss or uncertainty:** on `ReadinessState::TimedOut`
   or `ReadinessState::ExitedBeforeReady`, Brain records `MainReadiness::Failed`
   for that exact generation, discards all unsent queued requests with a visible

@@ -1320,10 +1320,15 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    `binding-receipt.json`/`ready` and stages `binding-receipt.pending.json`
    before SQLite `COMMIT`, and then re-acquires `BEGIN IMMEDIATE` to renew
    grant and DB authority before atomically publishing `binding-receipt.json`
-   and `ready` (with compensating rollback on gap receipt failure). Start, stop,
-   observation, and readiness publication serialize inside SQLite `BEGIN IMMEDIATE`
-   (or `grant.lock` for untracked skills) against `revoke_grant_serialized`, so an
-   orphaned or retiring child can never publish before commit or after retirement. The shared
+   and `ready` (with compensating rollback on gap receipt failure). Callers may
+   pass `"ready": false` in stdin JSON to bind SQLite and publish
+   `binding-receipt.json` (or validate an untracked skill grant under
+   `grant.lock` without writing `ready`) while deferring `lifecycle/ready`
+   publication until a subsequent start-bridge call without `"ready": false`.
+   Start, stop, observation, and readiness publication serialize inside SQLite
+   `BEGIN IMMEDIATE` (or `grant.lock` for untracked skills) against
+   `revoke_grant_serialized`, so an orphaned or retiring child can never publish
+   before commit or after retirement. The shared
    HTTP server control socket advances to `CONTROL_PROTOCOL_VERSION = 3` with a
    typed versioned wire envelope (`ControlWireRequest`) that keeps read-only
    `Snapshot` (including `background_leases` so active `brain habits` servers
@@ -1580,8 +1585,7 @@ it also means a user who adds unrelated enabled project hooks should review
 those hooks before launching that workspace through Brain.
 
 OpenCode installs one exact workspace plugin at
-`<brain-root>/.brain/hooks/opencode_brain_plugin.js` (loaded via explicit RFC 8089 `file://` URI; pre-`0.121.0` installations used `.opencode/plugins/brain.js`). On a root `session.created`, the
-plugin sends `{session_id, source}` to the generic session-start bridge. When
+`<brain-root>/.brain/hooks/opencode_brain_plugin.js` (loaded via explicit RFC 8089 `file://` URI; pre-`0.121.0` installations used `.opencode/plugins/brain.js`). On a root `session.created`, receiver and resumed sessions send `{session_id, source: "startup"}` to the generic session-start bridge immediately, while fresh interactive launches (`BRAIN_CHANNEL === "interactive"` with no trimmed `BRAIN_OPENCODE_RESUME_ID`) send `{session_id, source: "startup", ready: false}` to bind SQLite and `binding-receipt.json` immediately while deferring one-shot `lifecycle/ready` publication until `session.status` (`status.type === "busy"`), assistant `message.updated`, or pre-stop `session.idle` confirms OpenCode has left its Home `/` route for `/session/<id>`. The plugin tracks a single `currentRootSessionID`, clears deferred-ready entries on each new root `session.created`, stops deferring once one-shot `readyPublished` succeeds, and serializes root start-hook invocations across session IDs so `/new` rotations cannot race or rotate SQLite/receipts backwards to an abandoned session. When
 Brain launches a validated resumed native session (`BRAIN_OPENCODE_RESUME_ID`),
 plugin load seeds that root session ID and invokes the session-start bridge
 with `{session_id, source: "resume"}` so the active instance registers before

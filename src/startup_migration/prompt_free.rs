@@ -4,6 +4,7 @@
 //! then atomically transitions managed scripts, hook commands, and OpenCode
 //! plugin location between the frozen baseline and the prompt-free target.
 
+mod recognized_digests;
 pub(super) mod transition;
 
 use std::collections::BTreeSet;
