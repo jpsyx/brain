@@ -610,10 +610,10 @@ pub(super) fn process_group_has_live_members(pgid: Pid) -> bool {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let Ok(pid) = name.parse::<i32>() else {
+        let Ok(entry_pid) = name.parse::<i32>() else {
             continue;
         };
-        if pid == leader_raw {
+        if entry_pid == leader_raw {
             continue;
         }
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
