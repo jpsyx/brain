@@ -18,12 +18,11 @@ use std::{
 use anyhow::Context as _;
 use nix::{
     errno::Errno,
-    sys::{
-        signal::{Signal, killpg},
-        wait::WaitStatus,
-    },
+    sys::signal::{Signal, killpg},
     unistd::Pid,
 };
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+use nix::sys::wait::WaitStatus;
 use portable_pty::{Child, ChildKiller, ExitStatus};
 
 use crate::agent::AgentError;
@@ -46,6 +45,20 @@ impl From<ExitStatus> for LeaderExit {
 
 pub(super) type ExitState = (Mutex<Option<LeaderExit>>, Condvar);
 
+/// Shared handoff slot between `PtyPane::drop` and the running non-reaping
+/// leader-exit observer thread.
+///
+/// When `Drop`'s bounded `try_wait()` grace (`DROP_REAP_GRACE`) expires while
+/// the leader is still running, `Drop` moves `child` here so the already-running
+/// observer reaps it immediately after `kevent`/`waitid` returns.
+#[derive(Default)]
+pub(super) struct ReapHandoff {
+    observer_exited: bool,
+    pending_child: Option<Box<dyn Child + Send + Sync>>,
+}
+
+pub(super) type ReapHandoffSlot = Arc<Mutex<ReapHandoff>>;
+
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const SIGHUP_GRACE: Duration = Duration::from_millis(400);
 const SIGTERM_GRACE: Duration = Duration::from_millis(600);
@@ -63,10 +76,23 @@ pub(super) const DEFAULT_SHUTDOWN_STAGES: [(Signal, Duration); 3] = [
 /// Outcome of attaching the non-reaping leader-exit observer at spawn time.
 pub(super) enum ObserverOutcome {
     /// Leader remains unreaped in `PtyPane::child`, pinning PID and PGID in the kernel.
-    Pinned { pgid: Pid },
+    Pinned {
+        pgid: Pid,
+        reap_handoff: Option<ReapHandoffSlot>,
+    },
     /// Fast-exit race where the leader had already exited with zero live group
     /// members before observer attach; the leader has been reaped and the group
     /// is already drained.
+    #[cfg_attr(
+        not(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )),
+        allow(dead_code)
+    )]
     AlreadyDrainedAndReaped,
 }
 
@@ -108,6 +134,7 @@ pub(super) fn ensure_leader_exit_recorded(exit_status: &ExitState, exit: LeaderE
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
 fn leader_exit_from_wait_status(status: WaitStatus) -> LeaderExit {
     match status {
         WaitStatus::Exited(_, code) => LeaderExit {
@@ -122,6 +149,53 @@ fn leader_exit_from_wait_status(status: WaitStatus) -> LeaderExit {
             exit_code: 1,
             success: false,
         },
+    }
+}
+
+fn reap_handed_off_child(child: &mut dyn Child, exit_status: Option<&ExitState>) {
+    match child.wait() {
+        Ok(status) => {
+            if let Some(state) = exit_status {
+                ensure_leader_exit_recorded(state, LeaderExit::from(status));
+            }
+        }
+        Err(error) => {
+            crate::logging::log(format!("pty async drop reap error={error}"));
+        }
+    }
+}
+
+/// Mark the leader-exit observer as exited and reap any `child` handed off by
+/// `PtyPane::drop` before the observer finished.
+pub(super) fn finish_observer_and_reap_handoff(
+    reap_handoff: &Mutex<ReapHandoff>,
+    exit_status: &ExitState,
+) {
+    let handed_off_child = {
+        let mut state = reap_handoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.observer_exited = true;
+        state.pending_child.take()
+    };
+    if let Some(mut child) = handed_off_child {
+        reap_handed_off_child(child.as_mut(), Some(exit_status));
+    }
+}
+
+fn spawn_fallback_reaper(
+    mut child: Box<dyn Child + Send + Sync>,
+    exit_status: Option<Arc<ExitState>>,
+) {
+    let spawn_result = thread::Builder::new()
+        .name("pty-drop-reaper".to_owned())
+        .spawn(move || {
+            reap_handed_off_child(child.as_mut(), exit_status.as_deref());
+        });
+    if let Err(error) = spawn_result {
+        crate::logging::log(format!(
+            "pty drop fallback reaper spawn failed error={error}"
+        ));
     }
 }
 
@@ -172,24 +246,33 @@ pub(super) fn start_leader_exit_observer(
 
     match ready {
         Ok(0) => {
-            thread::spawn(move || {
-                let mut out = [change];
-                loop {
-                    match kq.kevent(&[], &mut out, None) {
-                        Ok(0) | Err(Errno::EINTR) => {}
-                        Ok(_) => {
-                            let exit = decode_kevent_exit(pgid, &out[0]);
-                            record_leader_exit(&exit_status, exit);
-                            return;
-                        }
-                        Err(error) => {
-                            crate::logging::log(format!("pty leader kqueue wait error={error}"));
-                            return;
+            let reap_handoff = Arc::new(Mutex::new(ReapHandoff::default()));
+            let observer_handoff = Arc::clone(&reap_handoff);
+            thread::Builder::new()
+                .name("pty-leader-observer".to_owned())
+                .spawn(move || {
+                    let mut out = [change];
+                    loop {
+                        match kq.kevent(&[], &mut out, None) {
+                            Ok(0) | Err(Errno::EINTR) => {}
+                            Ok(_) => {
+                                let exit = decode_kevent_exit(pgid, &out[0]);
+                                record_leader_exit(&exit_status, exit);
+                                break;
+                            }
+                            Err(error) => {
+                                crate::logging::log(format!("pty leader kqueue wait error={error}"));
+                                break;
+                            }
                         }
                     }
-                }
-            });
-            Ok(ObserverOutcome::Pinned { pgid })
+                    finish_observer_and_reap_handoff(&observer_handoff, &exit_status);
+                })
+                .context("spawn PTY leader observer thread")?;
+            Ok(ObserverOutcome::Pinned {
+                pgid,
+                reap_handoff: Some(reap_handoff),
+            })
         }
         Ok(_) => {
             let ev = &events[0];
@@ -201,7 +284,10 @@ pub(super) fn start_leader_exit_observer(
             }
             let exit = decode_kevent_exit(pgid, ev);
             record_leader_exit(&exit_status, exit);
-            Ok(ObserverOutcome::Pinned { pgid })
+            Ok(ObserverOutcome::Pinned {
+                pgid,
+                reap_handoff: None,
+            })
         }
         Err(Errno::ESRCH) => handle_fast_exit_before_attach(pgid, &exit_status, child),
         Err(error) => Err(anyhow::anyhow!(
@@ -271,7 +357,10 @@ fn handle_fast_exit_before_attach(
             success: false,
         },
     );
-    Ok(ObserverOutcome::Pinned { pgid })
+    Ok(ObserverOutcome::Pinned {
+        pgid,
+        reap_handoff: None,
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -282,21 +371,32 @@ pub(super) fn start_leader_exit_observer(
 ) -> anyhow::Result<ObserverOutcome> {
     use nix::sys::wait::{Id, WaitPidFlag, waitid};
 
-    thread::spawn(move || loop {
-        match waitid(Id::Pid(pgid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT) {
-            Ok(status) => {
-                record_leader_exit(&exit_status, leader_exit_from_wait_status(status));
-                return;
+    let reap_handoff = Arc::new(Mutex::new(ReapHandoff::default()));
+    let observer_handoff = Arc::clone(&reap_handoff);
+    thread::Builder::new()
+        .name("pty-leader-observer".to_owned())
+        .spawn(move || {
+            loop {
+                match waitid(Id::Pid(pgid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT) {
+                    Ok(status) => {
+                        record_leader_exit(&exit_status, leader_exit_from_wait_status(status));
+                        break;
+                    }
+                    Err(Errno::EINTR) => {}
+                    Err(Errno::ECHILD) => break,
+                    Err(error) => {
+                        crate::logging::log(format!("pty leader waitid error={error}"));
+                        break;
+                    }
+                }
             }
-            Err(Errno::EINTR) => {}
-            Err(Errno::ECHILD) => return,
-            Err(error) => {
-                crate::logging::log(format!("pty leader waitid error={error}"));
-                return;
-            }
-        }
-    });
-    Ok(ObserverOutcome::Pinned { pgid })
+            finish_observer_and_reap_handoff(&observer_handoff, &exit_status);
+        })
+        .context("spawn PTY leader observer thread")?;
+    Ok(ObserverOutcome::Pinned {
+        pgid,
+        reap_handoff: Some(reap_handoff),
+    })
 }
 
 /// Best-effort `SIGHUP` used from `Drop` while the leader is still unreaped
@@ -314,13 +414,20 @@ pub(super) fn best_effort_sighup(
     }
 }
 
-/// Best-effort bounded leader reap for `Drop` after signaling.
+/// Bounded leader reap for `Drop` after signaling and clearing `pinned_pgid`.
+///
+/// Polls `try_wait()` for up to `DROP_REAP_GRACE` (50 ms) for fast-exiting or
+/// already-zombie children. If the grace expires with `Ok(None)`, hands `child`
+/// ownership to the running observer thread's handoff slot (or a fallback
+/// detached reaper thread if the observer already exited) so `Drop` stays
+/// strictly bounded and the child is still eventually reaped.
 pub(super) fn reap_after_drop(
-    child: &mut Box<dyn Child + Send + Sync>,
-    exit_status: Option<&ExitState>,
+    mut child: Box<dyn Child + Send + Sync>,
+    exit_status: Option<Arc<ExitState>>,
+    reap_handoff: Option<ReapHandoffSlot>,
 ) {
     if let Ok(Some(status)) = child.try_wait() {
-        if let Some(state) = exit_status {
+        if let Some(state) = exit_status.as_deref() {
             ensure_leader_exit_recorded(state, LeaderExit::from(status));
         }
         return;
@@ -329,7 +436,7 @@ pub(super) fn reap_after_drop(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                if let Some(state) = exit_status {
+                if let Some(state) = exit_status.as_deref() {
                     ensure_leader_exit_recorded(state, LeaderExit::from(status));
                 }
                 return;
@@ -337,12 +444,34 @@ pub(super) fn reap_after_drop(
             Ok(None) => {
                 let now = Instant::now();
                 if now >= deadline {
-                    return;
+                    break;
                 }
                 thread::sleep(DROP_REAP_SLICE.min(deadline.saturating_duration_since(now)));
             }
             Err(_) => return,
         }
+    }
+
+    if let Some(handoff) = reap_handoff {
+        let mut state = handoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.observer_exited {
+            state.pending_child = Some(child);
+            drop(state);
+            return;
+        }
+        drop(state);
+    }
+
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            if let Some(state) = exit_status.as_deref() {
+                ensure_leader_exit_recorded(state, LeaderExit::from(status));
+            }
+        }
+        Ok(None) => spawn_fallback_reaper(child, exit_status),
+        Err(_) => {}
     }
 }
 

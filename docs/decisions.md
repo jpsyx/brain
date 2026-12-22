@@ -7716,7 +7716,7 @@ inside the exclusive lock (deferring with `minimum_settler_epoch: 3` and exit
 running), and publish schema v5 FIRST (preserving the v2/v3/v4 hoist chain and
 single active XDG registry path) before mutating the first workspace hook.
 
-## Why PTY teardown pins the leader unreaped and tracks explicit process-group drain (`0.122.56`)
+## Why PTY teardown pins the leader unreaped and tracks explicit process-group drain (`0.122.56`-`0.122.57`)
 
 **Why `PtyPane` observes leader exit without reaping and keeps the leader as a
 zombie until drain completes.**
@@ -7730,9 +7730,10 @@ short-circuited on `!self.is_alive()`, which stranded live process-group
 descendants whenever the leader exited early or died during Attempt 1 of a
 timed-out shutdown retry.
 
-`src/pty_pane/shutdown.rs` now retains `child` on `PtyPane` and observes leader
-exit non-destructively (`kqueue` `EVFILT_PROC` + `NOTE_EXIT`/`NOTE_EXITSTATUS`
-on macOS/BSD, `waitid(WEXITED | WNOWAIT)` on Linux), updating `exit_status` and
+`src/pty_pane/shutdown.rs` retains `child` on `PtyPane` and attaches a
+non-reaping leader-exit observer immediately after `spawn_command` (`kqueue`
+`EVFILT_PROC` with `NOTE_EXIT | NOTE_EXITSTATUS` on macOS, `NOTE_EXIT` on other
+BSDs, and `waitid(WEXITED | WNOWAIT)` on Linux), updating `exit_status` and
 notifying the condition variable BEFORE emitting any log line. Keeping the
 leader unreaped pins both PID and PGID in the kernel throughout the bounded
 2-second 3-stage escalation (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL`
@@ -7741,11 +7742,28 @@ leader unreaped pins both PID and PGID in the kernel throughout the bounded
 remains in `pgid` and `EPERM` when only the pinned zombie leader remains; on
 Linux, where `killpg(pgid, 0)` succeeds on a zombie leader, `/proc/<pid>/stat`
 checks for non-leader live members in `pgid`. `PtyPane` reaps the leader only
-after both leader exit and group drain succeed (or after best-effort
-`killpg(pgid, SIGHUP)` in `Drop`, which never falls back to `kill(pgid, ...)`
-on `ESRCH`), then clears `child_pid` / `pinned_pgid` and latches
-`group_drained = true` so subsequent `shutdown()` calls and `Drop` become
-idempotent no-ops that can never signal a recycled PID or PGID.
+after both leader exit and group drain succeed, then clears `child_pid` /
+`pinned_pgid` and latches `group_drained = true` so subsequent `shutdown()`
+calls and `Drop` become idempotent no-ops that can never signal a recycled PID
+or PGID.
+
+**Why `Drop` uses bounded synchronous reaping plus observer-thread handoff for slow exits (`0.122.57`).**
+On an undrained `PtyPane`, `Drop` sends best-effort `killpg(pgid, SIGHUP)`
+(never falling back to `kill(pgid, ...)` on `ESRCH`), clears `pinned_pgid` /
+`child_pid` / `killer` so nothing can ever signal the group again, and polls
+`child.try_wait()` for up to `DROP_REAP_GRACE` (50 ms) to reap already-exited
+or fast-exiting leaders synchronously. Simply dropping `Box<dyn Child>` when
+that 50 ms grace expires would discard the PID without calling `waitpid`,
+permanently leaking a `<defunct>` zombie for the rest of the TUI's lifetime
+whenever a child takes > 50 ms to exit after `SIGHUP`. Instead, `reap_after_drop`
+takes `child` by value and publishes it into a mutex-protected `ReapHandoff`
+slot shared with the already-running leader-exit observer thread; once
+`kevent`/`waitid` returns, the observer marks itself exited and calls
+`child.wait()` (avoiding extra threads and avoiding any Linux `waitid`-vs-`waitpid`
+race). If the observer already exited before `Drop` acquires the handoff lock
+(or no observer thread was spawned), `Drop` retries one non-blocking
+`try_wait()` and falls back to a detached reaper thread on `Ok(None)`, keeping
+`Drop` strictly bounded while guaranteeing eventual reaping.
 
 ## Why launch bundle cleanup and grants pin `(dev, ino, uid)` via descriptor-confined `openat` (`0.122.56`)
 

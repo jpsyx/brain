@@ -171,3 +171,104 @@ fn shutdown_timeout_retry_kills_leader_that_survived_attempt_1() {
     let raw_leader = Pid::from_raw(i32::try_from(leader_pid).expect("pid fits i32"));
     assert_eq!(kill(raw_leader, None), Err(Errno::ESRCH));
 }
+
+#[test]
+fn dropping_undrained_transport_bounds_drop_and_eventually_reaps_slow_child() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let release = temporary.path().join("release");
+    // Ignore SIGHUP so the child stays alive well past DROP_REAP_GRACE (50 ms)
+    // until the test writes `release` (bounded to 4 s so a failing test never
+    // leaves a runaway process).
+    let command = format!(
+        "trap '' HUP; touch {}; i=0; while [ ! -f {} ] && [ \"$i\" -lt 200 ]; do sleep 0.02; i=$((i+1)); done; exit 0",
+        crate::agent::frontend::shell_quote(&ready.display().to_string()),
+        crate::agent::frontend::shell_quote(&release.display().to_string()),
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    let leader_pid = AgentTransport::child_pid(&pty).expect("spawned leader pid");
+    wait_for_file(&ready);
+    let raw_leader = Pid::from_raw(i32::try_from(leader_pid).expect("pid fits i32"));
+
+    let drop_started = Instant::now();
+    drop(pty);
+    let drop_elapsed = drop_started.elapsed();
+    assert!(
+        drop_elapsed < Duration::from_millis(500),
+        "Drop must stay bounded near DROP_REAP_GRACE (50 ms), took {drop_elapsed:?}"
+    );
+    assert_eq!(
+        kill(raw_leader, None),
+        Ok(()),
+        "slow child should still be running when bounded Drop returns"
+    );
+
+    // Let the child remain alive past DROP_REAP_GRACE (~150-200 ms total), then
+    // release it and confirm the async reaper eventually reaps the zombie.
+    thread::sleep(Duration::from_millis(120));
+    std::fs::write(&release, b"exit\n").expect("write release marker");
+
+    let reap_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if kill(raw_leader, None) == Err(Errno::ESRCH) {
+            return;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "leader PID {leader_pid} remained an unreaped zombie after slow exit following Drop"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn dropping_undrained_transport_reaps_slow_child_even_if_observer_already_exited() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let release = temporary.path().join("release");
+    let command = format!(
+        "trap '' HUP; touch {}; i=0; while [ ! -f {} ] && [ \"$i\" -lt 200 ]; do sleep 0.02; i=$((i+1)); done; exit 0",
+        crate::agent::frontend::shell_quote(&ready.display().to_string()),
+        crate::agent::frontend::shell_quote(&release.display().to_string()),
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    let leader_pid = AgentTransport::child_pid(&pty).expect("spawned leader pid");
+    wait_for_file(&ready);
+    let raw_leader = Pid::from_raw(i32::try_from(leader_pid).expect("pid fits i32"));
+
+    // Simulate the boundary race where the observer exits just before Drop
+    // publishes `child` into the shared handoff slot.
+    let handoff = pty.reap_handoff.as_ref().expect("observer handoff slot");
+    let exit_state = pty.exit_status.as_ref().expect("exit state");
+    shutdown::finish_observer_and_reap_handoff(handoff, exit_state);
+
+    let drop_started = Instant::now();
+    drop(pty);
+    let drop_elapsed = drop_started.elapsed();
+    assert!(
+        drop_elapsed < Duration::from_millis(500),
+        "Drop fallback must stay bounded near DROP_REAP_GRACE (50 ms), took {drop_elapsed:?}"
+    );
+    assert_eq!(
+        kill(raw_leader, None),
+        Ok(()),
+        "slow child should still be running when bounded Drop returns"
+    );
+
+    thread::sleep(Duration::from_millis(120));
+    std::fs::write(&release, b"exit\n").expect("write release marker");
+
+    let reap_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if kill(raw_leader, None) == Err(Errno::ESRCH) {
+            return;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "leader PID {leader_pid} remained an unreaped zombie in observer-exited fallback path"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}

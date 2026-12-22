@@ -2574,12 +2574,14 @@ streams its bytes through a `vt100` parser, and exposes the screen for
 rendering. Reader / writer / non-reaping leader-observer threads; `send` /
 `resize` / `scroll_*` / `is_alive`. `src/pty_pane/shutdown.rs` owns the
 non-reaping leader-exit observer (`kqueue` `EVFILT_PROC` on macOS/BSD,
-`waitid(WEXITED | WNOWAIT)` on Linux) that keeps the leader unreaped as a
-zombie pinning PID and PGID in the kernel until `shutdown()` drains the
-`setsid` process group (with bounded 3-stage escalation `SIGHUP` 400 ms ->
-`SIGTERM` 600 ms -> `SIGKILL` 1000 ms, explicit `group_drained` tracking across
-early-leader-exit and timeout retries, post-drain leader reaping, and safe
-`Drop` signaling without `kill(pgid, ...)` fallback on `ESRCH`). It applies the
+`waitid(WEXITED | WNOWAIT)` on Linux), attached immediately after
+`spawn_command`, that keeps the leader unreaped as a zombie pinning PID and
+PGID in the kernel until `shutdown()` drains the `setsid` process group (with
+bounded 3-stage escalation `SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL`
+1000 ms, explicit `group_drained` tracking across early-leader-exit and timeout
+retries, post-drain leader reaping, and safe `Drop` signaling without
+`kill(pgid, ...)` fallback on `ESRCH` plus bounded 50 ms reaping with
+asynchronous observer-thread handoff for slow exits). It applies the
 spec's selected workspace cwd before
 the child starts and has no frontend-specific command or input knowledge. It
 clears the inherited process environment, then applies only the launch spec's
@@ -3658,3 +3660,4 @@ pending deletions and restore current authoritative rows on rejection.
 - **Change Log (2026-12-20, M2 Architecture Reconciliation):** Reconciled living architecture claims against the built `feat/multi-tui-m2` implementation: replaced remaining pre-M2 permanent-panel, Main auto-relaunch, `close_user_session`, and disabled Main/Receiver Close-picker descriptions with `AdmissionRegistry`-derived optional panel visibility, `MainHistoryState::{FirstAdoption, ClosedUnbound, Reserved(MainReservation)}`, single-boundary Main requests, `BrainPanelState::all_open_session_rows` (non-Main `SessionTabId` rows alongside static `ShowMainBrainSession`), and shared typed `App::close_session_target(CloseTarget)`; documented `skill_session/signal/{mod,slot}.rs` TUI-only `0600` `.slot` registration, `O_NOFOLLOW` + exclusive `fs2` revalidation, `record_done_authorized` atomic no-replace publication, and cross-process `retire_slot`; documented deferred manual retirement cleanup (`deferred_main_retire`, `deferred_additional_retires: BTreeMap<String, DeferredAdditionalRetire>`, `RetainedFailedController`, and `locked_session_for_instance_checked`); reconciled background receiver split visibility when admitted into an empty panel and exact Claude `2.1.345 (Claude Code)` private-profile build gating; and documented D64/D66 durable receiver uncertain-launch retention and fencing (`DurableReceiverRun::LaunchCleanupPending`, `Db::fence_uncertain_ordinary_launch`, `Db::terminalize_uncertain_receiver_launch`, shutdown-before-fence ordering, `cleanup/rotated_stale.rs` post-fence `P -> N` dead-PID detection, and Branch 2 `'fork'` / `recovery-native-session-unavailable` isolation).
 - **Change Log (2026-12-21, M2 v0.122.50 Final Polish):** Added explicit per-generation `MainReadiness` gating in `BrainPanelState` / `PendingLaunchTable`, intra-loop readiness re-checks in `App::drain_main_requests()`, deferred 90 s readiness timeout arming for idle promptless Codex and cold fresh OpenCode launches (`ReadinessTracker::new_deferred` + `arm_timeout`), deterministic `services.monotonic_now()` readiness polling, immediate `main_requests` discard and `AgentError::Frontend` remedy reporting on `ReadinessState::{TimedOut, ExitedBeforeReady}` (with single-pass settlement on concrete exit), and `AdmissionRegistry::advance_main_generation` to keep reused Main handles generation-aligned.
 - **Change Log (2026-12-21, M2 v0.122.56 Hardening):** Documented `src/pty_pane/shutdown.rs` (non-reaping leader-exit observation via `kqueue` / `waitid(WNOWAIT)`, zombie PID/PGID pinning, explicit `group_drained` tracking across early-leader-exit and timeout retries, post-drain reaping, and safe `Drop`) and `src/agent/controller/bundle/{fd,cleanup}.rs` (descriptor-confined `(dev, ino, uid)`-pinned cleanup, owner, and grant boundaries using zero-`unsafe` `openat(O_NOFOLLOW)`, `fstat`, `nix::dir::Dir`, and `unlinkat`).
+- **Change Log (2026-12-21, M2 v0.122.57 PTY Drop Reaping & Linux Clippy):** Updated `src/pty_pane/shutdown.rs` and `src/pty_pane.rs` so `PtyPane::drop()` clears `pinned_pgid` / `child_pid` / `killer` after signaling and hands slow-exiting leaders (> 50 ms `DROP_REAP_GRACE`) by value to the running observer thread's `ReapHandoff` slot (with a post-publish check and detached fallback reaper if the observer already exited), attached the non-reaping observer immediately after `spawn_command`, and resolved Linux `clippy -D warnings` lints in `shutdown.rs`.

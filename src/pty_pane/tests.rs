@@ -491,9 +491,19 @@ fn shutdown_drains_live_descendant_after_leader_already_exited() {
 
 #[test]
 fn leader_stays_pinned_unreaped_until_shutdown_drains_and_reaps_then_shutdown_is_idempotent() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let release = temporary.path().join("release");
+    let command = format!(
+        "touch {}; i=0; while [ ! -f {} ] && [ \"$i\" -lt 300 ]; do sleep 0.01; i=$((i+1)); done; exit 0",
+        crate::agent::frontend::shell_quote(&ready.display().to_string()),
+        crate::agent::frontend::shell_quote(&release.display().to_string()),
+    );
     let mut pty = PtyPane::new(5, 80);
-    AgentTransport::spawn(&mut pty, &spec("exit 0", Path::new("."))).expect("spawn child");
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&ready);
     let pid = AgentTransport::child_pid(&pty).expect("spawned leader pid");
+    std::fs::write(&release, b"go\n").expect("release leader");
     wait_until_stopped(&pty);
     assert_eq!(
         AgentTransport::exit_observation(&pty),
@@ -535,10 +545,11 @@ fn dropping_transport_after_leader_exit_signals_live_descendant() {
     let py = format!(
         "import os, signal, time; \
          signal.signal(signal.SIGHUP, signal.SIG_IGN); \
+         orig_ppid = os.getpid(); \
          pid = os.fork(); \
          os._exit(0) if pid > 0 else None; \
          deadline = time.monotonic() + 5.0; \
-         (lambda: [time.sleep(0.01) for _ in iter(lambda: os.getppid() != 1 and time.monotonic() < deadline, False)])(); \
+         (lambda: [time.sleep(0.01) for _ in iter(lambda: os.getppid() == orig_ppid and time.monotonic() < deadline, False)])(); \
          signal.signal(signal.SIGHUP, signal.SIG_DFL); \
          p = {:?}; \
          [open(p, 'ab').write(b'x') and time.sleep(0.02) for _ in iter(lambda: time.monotonic() < deadline, False)]",

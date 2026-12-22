@@ -3,9 +3,10 @@
 //! buffer for `tui-term` to render.
 //!
 //! Lifetime:
-//!   - `spawn()` creates the PTY, kicks off two threads (reader → parser,
-//!     writer ← channel), and a third that waits on the child and records
-//!     the exit status into `exit_status`.
+//!   - `spawn()` creates the PTY, attaches a non-reaping leader-exit observer
+//!     that records the exit status into `exit_status` while keeping the leader
+//!     pinned until drain/reap, and kicks off two I/O threads (reader → parser,
+//!     writer ← channel).
 //!   - `send()` pushes bytes from the host's key handler into the writer
 //!     channel (and thus the child's stdin).
 //!   - `resize()` resizes both the kernel-side winsize and the parser grid
@@ -35,7 +36,7 @@ use crate::agent::{
 
 mod shutdown;
 
-use shutdown::{ExitState, ObserverOutcome};
+use shutdown::{ExitState, ObserverOutcome, ReapHandoffSlot};
 
 /// Rows of scrollback the vt100 parser retains for the brain panel, so the
 /// user can mouse-wheel back through the agent's output. The panel has no
@@ -115,6 +116,7 @@ pub struct PtyPane {
     pinned_pgid: Option<nix::unistd::Pid>,
     child_pid: Option<u32>,
     exit_status: Option<Arc<ExitState>>,
+    reap_handoff: Option<ReapHandoffSlot>,
     group_drained: bool,
     pub rows: u16,
     pub cols: u16,
@@ -133,6 +135,7 @@ impl PtyPane {
             pinned_pgid: None,
             child_pid: None,
             exit_status: None,
+            reap_handoff: None,
             group_drained: true,
             rows,
             cols,
@@ -207,34 +210,82 @@ impl PtyPane {
             })
             .map_err(|e| anyhow::anyhow!("openpty failed: {e}"))?;
 
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| anyhow::anyhow!("spawn_command failed: {e}"))?;
-        let spawned_pid = child.process_id();
-        crate::logging::log(format!(
-            "pty child spawned pid={}",
-            spawned_pid.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
-        ));
-        // Keep `slave` alive only long enough to spawn; dropping it lets the
-        // child see EOF on its controlling tty when it exits.
-        drop(pair.slave);
-
-        let killer = child.clone_killer();
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .context("try_clone_reader failed")?;
+        let mut writer = pair.master.take_writer().context("take_writer failed")?;
         let parser = Arc::new(RwLock::new(vt100::Parser::new(
             self.rows,
             self.cols,
             SCROLLBACK_LEN,
         )));
         let exit_status: Arc<ExitState> = Arc::new((Mutex::new(None), Condvar::new()));
-
         let (writer_tx, writer_rx) = mpsc::channel::<InputWrite>();
 
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| anyhow::anyhow!("spawn_command failed: {e}"))?;
+        let spawned_pid = child.process_id();
+
+        // Non-reaping leader observer: attach immediately after `spawn_command`
+        // (before logging or spawning I/O threads) to minimize the fast-exit
+        // attach window while keeping the leader unreaped as a zombie pinning
+        // both PID and PGID in the kernel until `shutdown()` drains the group
+        // (or `Drop` signals and reaps/hands off).
+        let (retained_child, killer, pinned_pgid, live_child_pid, reap_handoff, group_drained) =
+            if let Some(pgid) = spawned_pid.and_then(shutdown::safe_pgid) {
+                match shutdown::start_leader_exit_observer(
+                    pgid,
+                    Arc::clone(&exit_status),
+                    &mut child,
+                ) {
+                    Ok(ObserverOutcome::Pinned { pgid, reap_handoff }) => {
+                        let killer = child.clone_killer();
+                        (
+                            Some(child),
+                            Some(killer),
+                            Some(pgid),
+                            spawned_pid,
+                            reap_handoff,
+                            false,
+                        )
+                    }
+                    Ok(ObserverOutcome::AlreadyDrainedAndReaped) => {
+                        (None, None, None, None, None, true)
+                    }
+                    Err(error) => {
+                        drop(pair.slave);
+                        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                }
+            } else {
+                let killer = child.clone_killer();
+                let exit_status = Arc::clone(&exit_status);
+                thread::spawn(move || match child.wait() {
+                    Ok(status) => {
+                        shutdown::record_leader_exit(&exit_status, status.into());
+                    }
+                    Err(error) => {
+                        crate::logging::log(format!("pty child wait error={error}"));
+                    }
+                });
+                (None, Some(killer), None, spawned_pid, None, false)
+            };
+
+        // Keep `slave` alive only long enough to spawn; dropping it lets the
+        // reader see EOF on the master once the child closes its controlling tty.
+        drop(pair.slave);
+
+        crate::logging::log(format!(
+            "pty child spawned pid={}",
+            spawned_pid.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
+        ));
+
         // Reader: PTY master → vt100 parser (plus safe VT capability query replies).
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .context("try_clone_reader failed")?;
         {
             let parser = Arc::clone(&parser);
             let query_tx = writer_tx.clone();
@@ -280,7 +331,6 @@ impl PtyPane {
         // until the child has had time to act on the one before it, so the
         // wait happens here rather than on the UI thread that queued it.
         {
-            let mut writer = pair.master.take_writer().context("take_writer failed")?;
             thread::spawn(move || {
                 while let Ok(write) = writer_rx.recv() {
                     if !write.settle.is_zero() {
@@ -301,47 +351,15 @@ impl PtyPane {
             });
         }
 
-        // Non-reaping leader observer: keeps the leader unreaped as a zombie
-        // pinning both PID and PGID in the kernel until `shutdown()` drains
-        // the process group (or `Drop` signals and reaps).
-        let (retained_child, pinned_pgid, live_child_pid, group_drained) =
-            if let Some(pgid) = spawned_pid.and_then(shutdown::safe_pgid) {
-                match shutdown::start_leader_exit_observer(
-                    pgid,
-                    Arc::clone(&exit_status),
-                    &mut child,
-                ) {
-                    Ok(ObserverOutcome::Pinned { pgid }) => {
-                        (Some(child), Some(pgid), spawned_pid, false)
-                    }
-                    Ok(ObserverOutcome::AlreadyDrainedAndReaped) => (None, None, None, true),
-                    Err(error) => {
-                        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
-                        let _ = child.wait();
-                        return Err(error);
-                    }
-                }
-            } else {
-                let exit_status = Arc::clone(&exit_status);
-                thread::spawn(move || match child.wait() {
-                    Ok(status) => {
-                        shutdown::record_leader_exit(&exit_status, status.into());
-                    }
-                    Err(error) => {
-                        crate::logging::log(format!("pty child wait error={error}"));
-                    }
-                });
-                (None, None, spawned_pid, false)
-            };
-
         self.parser = parser;
         self.writer_tx = Some(writer_tx);
         self.master = Some(pair.master);
         self.child = retained_child;
-        self.killer = if group_drained { None } else { Some(killer) };
+        self.killer = killer;
         self.pinned_pgid = pinned_pgid;
         self.child_pid = live_child_pid;
         self.exit_status = Some(exit_status);
+        self.reap_handoff = reap_handoff;
         self.group_drained = group_drained;
         Ok(())
     }
@@ -456,6 +474,7 @@ impl PtyPane {
     }
 
     fn reap_and_mark_drained(&mut self) {
+        self.reap_handoff = None;
         if let Some(mut child) = self.child.take() {
             match child.wait() {
                 Ok(status) => {
@@ -612,13 +631,19 @@ impl Drop for PtyPane {
         } else if self.is_alive() {
             shutdown::best_effort_sighup(None, self.killer.as_mut());
         }
-        if let Some(mut child) = self.child.take() {
-            shutdown::reap_after_drop(&mut child, self.exit_status.as_deref());
-        }
+        // All `killpg` / killer signaling is finished; clear PID/PGID handles
+        // before bounded synchronous reaping or asynchronous observer handoff.
         self.pinned_pgid = None;
         self.child_pid = None;
         self.killer = None;
         self.group_drained = true;
+        if let Some(child) = self.child.take() {
+            shutdown::reap_after_drop(
+                child,
+                self.exit_status.clone(),
+                self.reap_handoff.take(),
+            );
+        }
     }
 }
 

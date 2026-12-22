@@ -486,8 +486,9 @@ child environment by each functional adapter. The separate hook slot retained
 on `LaunchSpec` is reserved and empty; the PTY transport does not interpret it.
 When the shell exits, Brain explicitly shuts down both live controllers before
 releasing the session lock, so teardown does not depend on `PtyPane::drop`.
-`PtyPane::shutdown` (`src/pty_pane/shutdown.rs`) observes leader exit without
-reaping (`kqueue` `EVFILT_PROC` + `NOTE_EXIT`/`NOTE_EXITSTATUS` on macOS/BSD,
+`PtyPane::shutdown` (`src/pty_pane/shutdown.rs`) attaches a non-reaping
+leader-exit observer immediately after `spawn_command` (`kqueue` `EVFILT_PROC`
+with `NOTE_EXIT | NOTE_EXITSTATUS` on macOS, `NOTE_EXIT` on other BSDs, and
 `waitid(WEXITED | WNOWAIT)` on Linux) and records leader exit before logging,
 keeping the leader unreaped as a zombie to pin both PID and PGID in the kernel
 until process-group drain completes. Teardown terminates the PTY child's entire
@@ -499,9 +500,14 @@ shutdown timeout (whether the leader exited on Attempt 1 or stayed alive). Once
 leader exit and group drain are both confirmed, `PtyPane` reaps the leader,
 clears `child_pid` / `pinned_pgid`, and marks `group_drained = true` so later
 `shutdown()` calls and `Drop` are idempotent no-ops that never re-signal a
-recycled PID or PGID; `Drop` on an undrained pane sends best-effort
-`killpg(pgid, SIGHUP)` (never falling back to `kill(pgid, ...)` on `ESRCH`)
-before a bounded leader reap.
+recycled PID or PGID. `Drop` on an undrained pane sends best-effort
+`killpg(pgid, SIGHUP)` (never falling back to `kill(pgid, ...)` on `ESRCH`),
+clears `pinned_pgid` / `child_pid` / `killer`, and attempts a bounded 50 ms
+synchronous `try_wait()` reap; if the leader is still running when that grace
+expires, `Drop` hands `child` ownership to the running leader-exit observer
+thread's shared handoff slot (with a post-publish check and detached fallback
+reaper if the observer already exited) so `Drop` stays strictly bounded while
+every child is eventually reaped without leaking a `<defunct>` zombie.
 Descriptor-confined bundle cleanup (`src/agent/controller/bundle/{fd,cleanup}.rs`)
 pins `(dev, ino, uid == geteuid())` of `bundle_root` and `lifecycle/` at
 `LaunchBundle::create` and in `try_claim_for_reap_at` before opening
