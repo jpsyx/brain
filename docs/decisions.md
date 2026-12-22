@@ -7715,3 +7715,67 @@ inside the exclusive lock (deferring with `minimum_settler_epoch: 3` and exit
 `75` when incompatible TUIs or servers including active habits servers are
 running), and publish schema v5 FIRST (preserving the v2/v3/v4 hoist chain and
 single active XDG registry path) before mutating the first workspace hook.
+
+## Why PTY teardown pins the leader unreaped and tracks explicit process-group drain (`0.122.56`)
+
+**Why `PtyPane` observes leader exit without reaping and keeps the leader as a
+zombie until drain completes.**
+`portable-pty` launches every child via `setsid()` in `pre_exec`, making the
+spawned PID both leader PID and process-group ID (`pgid == pid`). Previously, a
+detached waiter thread called `child.wait()` immediately on leader exit (and
+logged before updating `exit_status`), which released the PID/PGID back to the
+OS while `shutdown()` and `Drop` could still issue `killpg(pgid, ...)` or
+`kill(pgid, ...)` against a recycled process group. Worse, `PtyPane::shutdown()`
+short-circuited on `!self.is_alive()`, which stranded live process-group
+descendants whenever the leader exited early or died during Attempt 1 of a
+timed-out shutdown retry.
+
+`src/pty_pane/shutdown.rs` now retains `child` on `PtyPane` and observes leader
+exit non-destructively (`kqueue` `EVFILT_PROC` + `NOTE_EXIT`/`NOTE_EXITSTATUS`
+on macOS/BSD, `waitid(WEXITED | WNOWAIT)` on Linux), updating `exit_status` and
+notifying the condition variable BEFORE emitting any log line. Keeping the
+leader unreaped pins both PID and PGID in the kernel throughout the bounded
+2-second 3-stage escalation (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL`
+1000 ms) and across any retained-controller timeout retries. On macOS XNU,
+`killpg(pgid, 0)` returns `Ok(())` iff at least one live non-zombie member
+remains in `pgid` and `EPERM` when only the pinned zombie leader remains; on
+Linux, where `killpg(pgid, 0)` succeeds on a zombie leader, `/proc/<pid>/stat`
+checks for non-leader live members in `pgid`. `PtyPane` reaps the leader only
+after both leader exit and group drain succeed (or after best-effort
+`killpg(pgid, SIGHUP)` in `Drop`, which never falls back to `kill(pgid, ...)`
+on `ESRCH`), then clears `child_pid` / `pinned_pgid` and latches
+`group_drained = true` so subsequent `shutdown()` calls and `Drop` become
+idempotent no-ops that can never signal a recycled PID or PGID.
+
+## Why launch bundle cleanup and grants pin `(dev, ino, uid)` via descriptor-confined `openat` (`0.122.56`)
+
+**Why path-based bundle removal and grant boundaries fail under multi-iteration retries.**
+A dying agent or hook can briefly race bundle removal with late writes inside
+recognized subdirectories (`claude/`, `lifecycle/`, `codex/`, `opencode/`,
+`pi/`), so cleanup uses bounded `DirectoryNotEmpty` retries (12 attempts x 25 ms).
+However, checking `symlink_metadata(bundle_root)` once before a retry loop and
+then removing paths via `bundle_root.join(...)` / `fs::read_dir` leaves a TOCTOU
+window where swapping `bundle_root` or a subdirectory to a symlink or an
+unrelated replacement directory between retries (or before `grant.rs` opens
+`grant.lock` / unlinks `grant.json` / `fsync`s `lifecycle/`) could traverse the
+symlink or delete an unrelated tree.
+
+`LaunchBundle::create` and `try_claim_for_reap_at` now pin `(dev, ino, uid == geteuid())`
+for `bundle_root` (and `lifecycle/` on `LaunchBundle`) before opening
+`owner.lock` via `openat`. All four bundle removal paths
+(`confirm_exit_and_cleanup`, `cleanup_before_spawn`, `create` rollback, and
+`reap_stale_bundles`) route through `src/agent/controller/bundle/{fd,cleanup}.rs`
+using `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, `fstat`
+identity re-verification on every retry iteration and immediately before
+`unlinkat(launches_fd, name, RemoveDir)`, `nix::dir::Dir` enumeration, and
+`unlinkat` (zero `unsafe`). Non-regular entries (FIFOs, sockets, symlinks) inside
+recognized subdirectories are unlinked via `unlinkat(NoRemoveDir)` without ever
+descending into symlinks. `owner.json` and `owner.lock` are unlinked ONLY after
+all recognized subdirectories are empty and zero unrecognized entries remain, so
+retry exhaustion or fail-closed unrecognized entries keep the bundle safely
+reapable after a crash, while an externally removed `bundle_root` (`ENOENT`)
+converges cleanly to `Ok(())` instead of trapping retained controllers in
+retries. `grant.rs` and `owner.rs` use the same `openat(O_NOFOLLOW)` descriptor
+anchoring, `fstat`-verify `grant.lock` (`S_IFREG`, owner UID, `nlink == 1`, no
+group/other bits), and perform private file writes through a two-step exclusive
+`openat(O_EXCL)` + `(dev, ino)`-verified reopen with zero `unsafe`.

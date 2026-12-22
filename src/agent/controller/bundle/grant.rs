@@ -1,30 +1,61 @@
 //! Private, revocable per-launch grant persisted at `<bundle>/lifecycle/grant.json`.
 //!
 //! Grant creation and revocation are serialized under the workspace `state.db`
-//! SQLite `BEGIN IMMEDIATE` write lock (when `state.db` exists) so bridge
-//! processes (`agent_session_start_hook.py`, `agent_session_stop_hook.py`,
+//! SQLite `BEGIN IMMEDIATE` write lock (when `state.db` exists) or a private
+//! `0600` `grant.lock` flock inside a descriptor-confined `lifecycle/` fd, so
+//! bridge processes (`agent_session_start_hook.py`, `agent_session_stop_hook.py`,
 //! `receiver_observation_bridge.py`, and delegated JS/TS bridges) can never
-//! observe or publish past a revocation boundary.
+//! observe or publish past a revocation boundary and symlinked bundle/lifecycle
+//! paths can never be traversed.
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::Write as _,
-    os::unix::fs::OpenOptionsExt as _,
+    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
-use fs2::FileExt as _;
+use nix::{
+    errno::Errno,
+    fcntl::{OFlag, openat},
+    sys::stat::{Mode, fstat},
+    unistd::{UnlinkatFlags, fsync, unlinkat},
+};
 use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::agent::AgentError;
 
+use super::{
+    LIFECYCLE_SUBDIR,
+    fd::{
+        DirIdentity, OwnedFd, OwnedLockedFd, current_euid, has_group_or_other_perms,
+        is_regular_mode, open_verified_bundle_path, open_verified_dir_at,
+        write_private_file_in_dir,
+    },
+};
+
 pub(super) const GRANT_FILE_NAME: &str = "grant.json";
 const UNTRACKED_GUARD_NAME: &str = "grant.lock";
 const GRANT_SCHEMA_VERSION: u32 = 1;
 static NEXT_GRANT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Pinned descriptor anchor for grant creation and revocation.
+pub(super) struct BundleGrantTarget<'a> {
+    pub(super) bundle_root: &'a Path,
+    pub(super) bundle_id: DirIdentity,
+    pub(super) lifecycle_id: DirIdentity,
+}
+
+impl BundleGrantTarget<'_> {
+    fn lifecycle_path(&self) -> PathBuf {
+        self.bundle_root.join(LIFECYCLE_SUBDIR)
+    }
+
+    fn grant_path(&self) -> PathBuf {
+        self.lifecycle_path().join(GRANT_FILE_NAME)
+    }
+}
 
 /// Allocate the next monotonic per-process launch-grant generation.
 #[must_use]
@@ -112,20 +143,19 @@ impl LaunchGrant {
     }
 }
 
-pub(super) fn grant_path(lifecycle_dir: &Path) -> PathBuf {
-    lifecycle_dir.join(GRANT_FILE_NAME)
-}
-
 /// Write `grant.json` exclusively (`0600`, `O_NOFOLLOW | O_CLOEXEC`), serialized
 /// under `state_db`'s SQLite `BEGIN IMMEDIATE` write lock when `state_db` exists,
 /// or under `<lifecycle_dir>/grant.lock` (`flock`) for untracked skill launches.
 pub(super) fn write_grant_serialized(
     state_db: Option<&Path>,
-    lifecycle_dir: &Path,
+    target: &BundleGrantTarget<'_>,
     grant: &LaunchGrant,
 ) -> Result<(), AgentError> {
-    with_grant_boundary(state_db, lifecycle_dir, || {
-        write_grant_exclusive(lifecycle_dir, grant)
+    let lifecycle_fd = open_verified_lifecycle_dir(target)?.ok_or_else(|| {
+        AgentError::Frontend("lifecycle directory missing for launch grant write".to_owned())
+    })?;
+    with_grant_boundary(state_db, &lifecycle_fd, || {
+        write_grant_exclusive(target, &lifecycle_fd, grant)
     })
 }
 
@@ -134,24 +164,38 @@ pub(super) fn write_grant_serialized(
 /// `<lifecycle_dir>/grant.lock` (`flock`) for untracked skill launches.
 pub(super) fn revoke_grant_serialized(
     state_db: Option<&Path>,
-    lifecycle_dir: &Path,
+    target: &BundleGrantTarget<'_>,
 ) -> Result<(), AgentError> {
-    if state_db.is_none()
-        && matches!(
-            fs::symlink_metadata(lifecycle_dir),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        )
-    {
+    // Verify bundle_root and lifecycle_dir identities via openat(O_NOFOLLOW).
+    // Returns Ok(None) ONLY when bundle_root or lifecycle/ is genuinely absent
+    // (ENOENT), while failing closed on any symlink swap or identity change.
+    let Some(lifecycle_fd) = open_verified_lifecycle_dir(target)? else {
         return Ok(());
-    }
-    with_grant_boundary(state_db, lifecycle_dir, || {
-        revoke_grant_atomic(lifecycle_dir)
+    };
+    with_grant_boundary(state_db, &lifecycle_fd, || {
+        revoke_grant_atomic(target, &lifecycle_fd)
     })
+}
+
+fn open_verified_lifecycle_dir(
+    target: &BundleGrantTarget<'_>,
+) -> Result<Option<OwnedFd>, AgentError> {
+    let Some((_launches_fd, bundle_fd, _bundle_name)) =
+        open_verified_bundle_path(target.bundle_root, target.bundle_id)?
+    else {
+        return Ok(None);
+    };
+    open_verified_dir_at(
+        bundle_fd.raw(),
+        std::ffi::OsStr::new(LIFECYCLE_SUBDIR),
+        target.lifecycle_id,
+        "launch lifecycle dir",
+    )
 }
 
 fn with_grant_boundary<T>(
     state_db: Option<&Path>,
-    lifecycle_dir: &Path,
+    lifecycle_fd: &OwnedFd,
     operation: impl FnOnce() -> Result<T, AgentError>,
 ) -> Result<T, AgentError> {
     if let Some(db_path) = state_db {
@@ -196,70 +240,68 @@ fn with_grant_boundary<T>(
 
     // Untracked skill launches have no `BRAIN_STATE_DB`: serialize grant
     // write/revoke against `agent_session_start_hook.py`'s `ready` publication
-    // using a private `0600` `grant.lock` flock inside `lifecycle_dir`.
-    let lock_path = lifecycle_dir.join(UNTRACKED_GUARD_NAME);
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
-        .open(&lock_path)
-        .map_err(|error| {
-            AgentError::Frontend(format!(
-                "open untracked grant lock {}: {error}",
-                lock_path.display()
-            ))
-        })?;
-    lock_file.lock_exclusive().map_err(|error| {
-        AgentError::Frontend(format!(
-            "lock untracked grant {}: {error}",
-            lock_path.display()
-        ))
-    })?;
-    let result = operation();
-    let _ = fs2::FileExt::unlock(&lock_file);
-    result
+    // using a private `0600` `grant.lock` flock opened relative to `lifecycle_fd`.
+    let lock_flags = OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let lock_fd = openat(
+        Some(lifecycle_fd.raw()),
+        Path::new(UNTRACKED_GUARD_NAME),
+        lock_flags,
+        Mode::from_bits_truncate(0o600),
+    )
+    .map(OwnedFd::from_raw)
+    .map_err(|error| AgentError::Frontend(format!("open untracked grant lock: {error}")))?;
+    let lock_stat = fstat(lock_fd.raw())
+        .map_err(|error| AgentError::Frontend(format!("inspect untracked grant lock: {error}")))?;
+    if !is_regular_mode(lock_stat.st_mode)
+        || lock_stat.st_uid != current_euid()
+        || u64::from(lock_stat.st_nlink) != 1
+        || has_group_or_other_perms(lock_stat.st_mode)
+    {
+        return Err(AgentError::Frontend(
+            "refusing untrusted untracked grant lock".to_owned(),
+        ));
+    }
+    let _guard = OwnedLockedFd::lock_exclusive(lock_fd)
+        .map_err(|(_fd, error)| AgentError::Frontend(format!("lock untracked grant: {error}")))?;
+    operation()
 }
 
-fn write_grant_exclusive(lifecycle_dir: &Path, grant: &LaunchGrant) -> Result<(), AgentError> {
-    let path = grant_path(lifecycle_dir);
+fn write_grant_exclusive(
+    target: &BundleGrantTarget<'_>,
+    lifecycle_fd: &OwnedFd,
+    grant: &LaunchGrant,
+) -> Result<(), AgentError> {
     let bytes = serde_json::to_vec(grant)
         .map_err(|error| AgentError::Frontend(format!("serialize launch grant: {error}")))?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
-        .open(&path)
-        .map_err(|error| AgentError::Frontend(format!("create launch grant: {error}")))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| AgentError::Frontend(format!("write launch grant: {error}")))?;
-    sync_directory(lifecycle_dir)?;
-    Ok(())
+    write_private_file_in_dir(
+        &target.lifecycle_path(),
+        lifecycle_fd,
+        GRANT_FILE_NAME,
+        &bytes,
+        true,
+        "launch grant",
+    )
 }
 
-fn revoke_grant_atomic(lifecycle_dir: &Path) -> Result<(), AgentError> {
-    let path = grant_path(lifecycle_dir);
-    match fs::remove_file(&path) {
-        Ok(()) => {
-            sync_directory(lifecycle_dir)?;
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+fn revoke_grant_atomic(
+    target: &BundleGrantTarget<'_>,
+    lifecycle_fd: &OwnedFd,
+) -> Result<(), AgentError> {
+    match unlinkat(
+        Some(lifecycle_fd.raw()),
+        Path::new(GRANT_FILE_NAME),
+        UnlinkatFlags::NoRemoveDir,
+    ) {
+        Ok(()) => sync_directory(lifecycle_fd),
+        Err(Errno::ENOENT) => Ok(()),
         Err(error) => Err(AgentError::Frontend(format!(
             "revoke launch grant {}: {error}",
-            path.display()
+            target.grant_path().display()
         ))),
     }
 }
 
-fn sync_directory(dir: &Path) -> Result<(), AgentError> {
-    let handle = File::open(dir)
-        .map_err(|error| AgentError::Frontend(format!("open lifecycle dir for sync: {error}")))?;
-    handle
-        .sync_all()
+fn sync_directory(lifecycle_fd: &OwnedFd) -> Result<(), AgentError> {
+    fsync(lifecycle_fd.raw())
         .map_err(|error| AgentError::Frontend(format!("sync lifecycle dir: {error}")))
 }

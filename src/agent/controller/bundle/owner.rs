@@ -1,23 +1,30 @@
 //! Process ownership records and conservative reaping policy for launch bundles.
 
-use std::{
-    fs::{self, OpenOptions},
-    io::{Read as _, Write as _},
-    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
-    path::Path,
-};
+use std::{ffi::OsStr, os::fd::RawFd, path::Path};
 
-use fs2::FileExt as _;
-use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+use nix::{
+    errno::Errno,
+    fcntl::{OFlag, openat, renameat},
+    sys::{
+        signal::kill,
+        stat::{Mode, fstat},
+    },
+    unistd::{Pid, UnlinkatFlags, fsync, read, unlinkat},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentError;
+
+use super::fd::{
+    DirIdentity, OwnedFd, OwnedLockedFd, current_euid, dir_flags, fstat_owned_dir,
+    is_regular_mode, open_verified_bundle_path, write_private_file_in_dir,
+};
 
 pub(super) const OWNER_SCHEMA_VERSION: u32 = 1;
 pub(super) const OWNER_LEASE_NAME: &str = "owner.lock";
 pub(super) const OWNER_RECORD_FILE: &str = "owner.json";
 pub(super) const OWNER_RECORD_TMP: &str = ".owner.json.tmp";
-const MAX_OWNER_RECORD_BYTES: u64 = 16 * 1_024;
+const MAX_OWNER_RECORD_BYTES: usize = 16 * 1_024;
 
 /// Observed liveness of an owner or child process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,30 +62,70 @@ pub(crate) struct OwnerRecord {
     pub(crate) spawn: SpawnState,
 }
 
-pub(super) fn write_owner_record_atomic(
+/// Claimed stale bundle holding its pinned `(dev, ino, uid)` and exclusive
+/// kernel `owner.lock` guard across descriptor-confined removal.
+pub(super) struct ClaimedReapBundle {
+    pub(super) bundle_id: DirIdentity,
+    _lock: OwnedLockedFd,
+}
+
+/// Atomically write and rename `owner.json` inside an already-verified `bundle_fd`.
+pub(super) fn write_owner_record_in_dir(
     bundle_root: &Path,
+    bundle_fd: &OwnedFd,
     record: &OwnerRecord,
 ) -> Result<(), AgentError> {
     let bytes = serde_json::to_vec(record)
         .map_err(|error| AgentError::Frontend(format!("serialize launch owner record: {error}")))?;
-    let tmp_path = bundle_root.join(OWNER_RECORD_TMP);
-    let final_path = bundle_root.join(OWNER_RECORD_FILE);
-    let _ = fs::remove_file(&tmp_path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
-        .open(&tmp_path)
-        .map_err(|error| AgentError::Frontend(format!("create launch owner temp file: {error}")))?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| AgentError::Frontend(format!("write launch owner record: {error}")))?;
-    drop(file);
-    fs::rename(&tmp_path, &final_path)
-        .map_err(|error| AgentError::Frontend(format!("commit launch owner record: {error}")))?;
-    let _ = fs::set_permissions(&final_path, fs::Permissions::from_mode(0o600));
+    let _ = unlinkat(
+        Some(bundle_fd.raw()),
+        Path::new(OWNER_RECORD_TMP),
+        UnlinkatFlags::NoRemoveDir,
+    );
+    write_private_file_in_dir(
+        bundle_root,
+        bundle_fd,
+        OWNER_RECORD_TMP,
+        &bytes,
+        false,
+        "launch owner temp file",
+    )?;
+    if let Err(error) = renameat(
+        Some(bundle_fd.raw()),
+        Path::new(OWNER_RECORD_TMP),
+        Some(bundle_fd.raw()),
+        Path::new(OWNER_RECORD_FILE),
+    ) {
+        let _ = unlinkat(
+            Some(bundle_fd.raw()),
+            Path::new(OWNER_RECORD_TMP),
+            UnlinkatFlags::NoRemoveDir,
+        );
+        return Err(AgentError::Frontend(format!(
+            "commit launch owner record: {error}"
+        )));
+    }
+    let _ = fsync(bundle_fd.raw());
     Ok(())
+}
+
+/// Verify `bundle_root`'s pinned `(dev, ino, uid)` via `openat(O_NOFOLLOW)`
+/// and atomically update `owner.json`.
+///
+/// Returns `Ok(true)` when updated, `Ok(false)` when `bundle_root` is genuinely
+/// absent (`ENOENT`), and `Err` on symlink swap, identity mismatch, or I/O error.
+pub(super) fn write_owner_record_verified(
+    bundle_root: &Path,
+    expected_id: DirIdentity,
+    record: &OwnerRecord,
+) -> Result<bool, AgentError> {
+    let Some((_launches_fd, bundle_fd, _bundle_name)) =
+        open_verified_bundle_path(bundle_root, expected_id)?
+    else {
+        return Ok(false);
+    };
+    write_owner_record_in_dir(bundle_root, &bundle_fd, record)?;
+    Ok(true)
 }
 
 /// Inspect whether `pid` is still alive. If `recorded_start_secs` is present and
@@ -106,60 +153,65 @@ pub(super) fn inspect_process_life(pid: u32, recorded_start_secs: Option<u64>) -
     }
 }
 
-/// Evaluate whether `bundle_dir` is strictly safe to reap.
+/// Evaluate whether `launches_fd / bundle_name` is strictly safe to reap.
 ///
-/// Holds an exclusive lock on `owner.lock` while checking and returns the lock
-/// file on `Some(lock_file)` so callers can reap while still holding the lock.
-pub(super) fn try_claim_for_reap(bundle_dir: &Path) -> Option<fs::File> {
-    let lock_path = bundle_dir.join(OWNER_LEASE_NAME);
-    let lock_meta = fs::symlink_metadata(&lock_path).ok()?;
-    if !lock_meta.is_file() || lock_meta.file_type().is_symlink() {
-        return None;
-    }
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(
-            (nix::fcntl::OFlag::O_NOFOLLOW
-                | nix::fcntl::OFlag::O_NONBLOCK
-                | nix::fcntl::OFlag::O_CLOEXEC)
-                .bits(),
-        )
-        .open(&lock_path)
-        .ok()?;
-    if lock_file.try_lock_exclusive().is_err() {
-        return None;
-    }
+/// Pins `(dev, ino, uid == geteuid())` of the bundle directory BEFORE opening
+/// `owner.lock` via `openat`, acquires a non-blocking exclusive `flock`, and
+/// returns both the pinned identity and held lock guard on `Some(...)`.
+pub(super) fn try_claim_for_reap_at(
+    launches_fd: RawFd,
+    bundle_name: &OsStr,
+) -> Option<ClaimedReapBundle> {
+    let bundle_dir_fd = openat(
+        Some(launches_fd),
+        Path::new(bundle_name),
+        dir_flags(),
+        Mode::empty(),
+    )
+    .map(OwnedFd::from_raw)
+    .ok()?;
+    let bundle_id = fstat_owned_dir(bundle_dir_fd.raw(), "stale bundle root").ok()?;
+    let expected_euid = current_euid();
 
-    let record_path = bundle_dir.join(OWNER_RECORD_FILE);
-    let record_meta = fs::symlink_metadata(&record_path).ok()?;
-    if !record_meta.is_file()
-        || record_meta.file_type().is_symlink()
-        || record_meta.len() > MAX_OWNER_RECORD_BYTES
+    let lock_flags = OFlag::O_RDWR | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+    let lock_fd = openat(
+        Some(bundle_dir_fd.raw()),
+        Path::new(OWNER_LEASE_NAME),
+        lock_flags,
+        Mode::empty(),
+    )
+    .map(OwnedFd::from_raw)
+    .ok()?;
+    let lock_stat = fstat(lock_fd.raw()).ok()?;
+    if !is_regular_mode(lock_stat.st_mode)
+        || lock_stat.st_uid != expected_euid
+        || u64::from(lock_stat.st_nlink) != 1
     {
         return None;
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(
-            (nix::fcntl::OFlag::O_NOFOLLOW
-                | nix::fcntl::OFlag::O_NONBLOCK
-                | nix::fcntl::OFlag::O_CLOEXEC)
-                .bits(),
-        )
-        .open(&record_path)
-        .ok()?;
-    let mut bytes = Vec::new();
-    std::io::Read::by_ref(&mut file)
-        .take(MAX_OWNER_RECORD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_OWNER_RECORD_BYTES {
+    let locked = OwnedLockedFd::try_lock_exclusive(lock_fd).ok()?;
+
+    let record_flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+    let record_fd = openat(
+        Some(bundle_dir_fd.raw()),
+        Path::new(OWNER_RECORD_FILE),
+        record_flags,
+        Mode::empty(),
+    )
+    .map(OwnedFd::from_raw)
+    .ok()?;
+    let record_stat = fstat(record_fd.raw()).ok()?;
+    if !is_regular_mode(record_stat.st_mode)
+        || record_stat.st_uid != expected_euid
+        || u64::from(record_stat.st_nlink) != 1
+        || record_stat.st_size < 0
+        || usize::try_from(record_stat.st_size).ok()? > MAX_OWNER_RECORD_BYTES
+    {
         return None;
     }
-    let Ok(record) = serde_json::from_slice::<OwnerRecord>(&bytes) else {
-        return None;
-    };
+
+    let bytes = read_bounded_fd(record_fd.raw(), MAX_OWNER_RECORD_BYTES)?;
+    let record = serde_json::from_slice::<OwnerRecord>(&bytes).ok()?;
     if record.schema_version != OWNER_SCHEMA_VERSION {
         return None;
     }
@@ -175,5 +227,26 @@ pub(super) fn try_claim_for_reap(bundle_dir: &Path) -> Option<fs::File> {
             child_start_secs,
         } => inspect_process_life(pid, child_start_secs),
     };
-    may_reap(false, owner_life, child_life).then_some(lock_file)
+    may_reap(false, owner_life, child_life).then_some(ClaimedReapBundle {
+        bundle_id,
+        _lock: locked,
+    })
+}
+
+fn read_bounded_fd(fd: RawFd, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match read(fd, &mut chunk) {
+            Ok(0) => return Some(out),
+            Ok(n) => {
+                if out.len().saturating_add(n) > max_bytes {
+                    return None;
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(Errno::EINTR) => {}
+            Err(_) => return None,
+        }
+    }
 }

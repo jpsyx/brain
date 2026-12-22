@@ -291,3 +291,251 @@ fn confirm_exit_and_cleanup_retries_transient_recognized_subdir_write() {
         .expect("transient recognized-subdir writes must settle cleanly on retry");
     assert!(!race_root.exists(), "bundle root should be removed");
 }
+
+fn sample_grant(bundle: &LaunchBundle) -> super::grant::LaunchGrant {
+    super::grant::LaunchGrant::new(super::grant::LaunchGrantIdentity {
+        launch_nonce: bundle.launch_nonce().to_owned(),
+        generation: super::grant::next_generation(),
+        role: "manual".to_owned(),
+        workspace_id: "11111111-2222-4333-8444-555555555555".to_owned(),
+        actor_id: "pablo".to_owned(),
+        channel: "interactive".to_owned(),
+        frontend: "claude".to_owned(),
+        owner_lock_id: bundle.owner_lock_id().to_owned(),
+    })
+    .with_instance_id(Some("m1".to_owned()))
+    .with_pid(Some(std::process::id()))
+}
+
+fn init_test_state_db(path: &std::path::Path) {
+    let conn = rusqlite::Connection::open(path).expect("open sqlite db");
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY);")
+        .expect("init sqlite db");
+}
+
+#[test]
+fn confirm_exit_and_cleanup_refuses_swapped_bundle_root_symlink_without_touching_target() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let mut bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+    let grant = sample_grant(&bundle);
+    bundle.write_grant(None, &grant).expect("write grant");
+
+    let external_target = temp.path().join("external-victim");
+    std::fs::create_dir_all(external_target.join("claude")).expect("mkdir external claude");
+    std::fs::create_dir_all(external_target.join("lifecycle")).expect("mkdir external lifecycle");
+    let ext_claude_file = external_target.join("claude/keep.txt");
+    let ext_grant_file = external_target.join("lifecycle/grant.json");
+    let ext_owner_file = external_target.join("owner.json");
+    std::fs::write(&ext_claude_file, b"keep-claude").expect("write external claude");
+    std::fs::write(&ext_grant_file, b"external-grant").expect("write external grant");
+    std::fs::write(&ext_owner_file, b"external-owner").expect("write external owner");
+
+    let root = bundle.root().to_path_buf();
+    let aside = temp.path().join("aside-bundle");
+    std::fs::rename(&root, &aside).expect("move bundle aside");
+    std::os::unix::fs::symlink(&external_target, &root).expect("swap bundle_root with symlink");
+
+    let result = bundle.confirm_exit_and_cleanup();
+    assert!(
+        result.is_err(),
+        "cleanup must refuse symlink-swapped bundle_root"
+    );
+    assert_eq!(
+        std::fs::read(&ext_grant_file).expect("external grant must remain intact"),
+        b"external-grant"
+    );
+    assert!(
+        !external_target.join("lifecycle/grant.lock").exists(),
+        "grant boundary must not create grant.lock inside symlink target"
+    );
+    assert_eq!(
+        std::fs::read(&ext_owner_file).expect("external owner must remain intact"),
+        b"external-owner"
+    );
+    assert!(
+        ext_claude_file.exists(),
+        "external target files must never be removed"
+    );
+    assert!(
+        std::fs::symlink_metadata(&root)
+            .expect("symlink remains untouched")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn confirm_exit_and_cleanup_refuses_replacement_bundle_root_directory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+    let root = bundle.root().to_path_buf();
+    let aside = temp.path().join("aside-orig");
+    std::fs::rename(&root, &aside).expect("move original bundle aside");
+
+    // Create an unrelated replacement directory at the exact same path (different dev/ino).
+    std::fs::create_dir_all(root.join("claude")).expect("mkdir replacement claude");
+    std::fs::create_dir_all(root.join("lifecycle")).expect("mkdir replacement lifecycle");
+    let victim = root.join("claude/victim.txt");
+    std::fs::write(&victim, b"do-not-delete").expect("write victim");
+
+    let result = bundle.confirm_exit_and_cleanup();
+    assert!(
+        result.is_err(),
+        "cleanup must fail closed when bundle_root (dev, ino) changed"
+    );
+    assert!(
+        victim.exists(),
+        "unrelated replacement tree must never be swept or deleted"
+    );
+}
+
+#[test]
+fn cleanup_before_spawn_refuses_replacement_bundle_root_directory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+    let root = bundle.root().to_path_buf();
+    let aside = temp.path().join("aside-orig-prespawn");
+    std::fs::rename(&root, &aside).expect("move original bundle aside");
+
+    std::fs::create_dir_all(root.join("claude")).expect("mkdir replacement claude");
+    let victim = root.join("claude/victim.txt");
+    std::fs::write(&victim, b"do-not-delete").expect("write victim");
+
+    let result = bundle.cleanup_before_spawn();
+    assert!(
+        result.is_err(),
+        "cleanup_before_spawn must fail closed when bundle_root (dev, ino) changed"
+    );
+    assert!(
+        victim.exists(),
+        "unrelated replacement tree must never be deleted by cleanup_before_spawn"
+    );
+}
+
+#[test]
+fn revoke_grant_refuses_symlinked_lifecycle_dir_for_tracked_and_untracked() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let state_db = temp.path().join("state.db");
+    init_test_state_db(&state_db);
+
+    for db_opt in [None, Some(state_db.as_path())] {
+        let mut bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+        let grant = sample_grant(&bundle);
+        bundle.write_grant(db_opt, &grant).expect("write grant");
+
+        let external_lifecycle = temp.path().join(if db_opt.is_some() {
+            "ext-lifecycle-tracked"
+        } else {
+            "ext-lifecycle-untracked"
+        });
+        std::fs::create_dir_all(&external_lifecycle).expect("mkdir ext lifecycle");
+        let ext_grant = external_lifecycle.join("grant.json");
+        std::fs::write(&ext_grant, b"external-grant").expect("write ext grant");
+
+        let lifecycle = bundle.lifecycle_dir().to_path_buf();
+        let aside = temp.path().join(if db_opt.is_some() {
+            "aside-lifecycle-tracked"
+        } else {
+            "aside-lifecycle-untracked"
+        });
+        std::fs::rename(&lifecycle, &aside).expect("move lifecycle aside");
+        std::os::unix::fs::symlink(&external_lifecycle, &lifecycle)
+            .expect("replace lifecycle with symlink");
+
+        let err = bundle
+            .revoke_grant()
+            .expect_err("revoke_grant must refuse symlinked lifecycle_dir");
+        assert!(
+            !err.to_string().is_empty(),
+            "error must report refused symlink"
+        );
+        assert_eq!(
+            std::fs::read(&ext_grant).expect("external grant.json must remain intact"),
+            b"external-grant"
+        );
+        assert!(
+            !external_lifecycle.join("grant.lock").exists(),
+            "grant.lock must not be created inside external symlink target"
+        );
+    }
+}
+
+#[test]
+fn confirm_exit_and_cleanup_preserves_owner_files_on_unrecognized_entry_for_tracked_and_untracked_grants() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let state_db = temp.path().join("state.db");
+    init_test_state_db(&state_db);
+
+    for db_opt in [None, Some(state_db.as_path())] {
+        let mut bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+        let grant = sample_grant(&bundle);
+        bundle.write_grant(db_opt, &grant).expect("write grant");
+        let root = bundle.root().to_path_buf();
+        let unexpected = root.join("unexpected.txt");
+        std::fs::write(&unexpected, b"keep").expect("write unexpected");
+
+        let (retained, err) = *bundle
+            .confirm_exit_and_cleanup()
+            .expect_err("unrecognized entry must fail closed");
+        assert!(
+            err.to_string().contains("remove launch bundle dir"),
+            "unexpected error: {err}"
+        );
+        assert!(unexpected.exists(), "unexpected entry remains");
+        assert!(
+            root.join("owner.lock").exists(),
+            "owner.lock must remain intact when cleanup fails closed (PROD-N1)"
+        );
+        assert!(
+            root.join("owner.json").exists(),
+            "owner.json must remain intact when cleanup fails closed (PROD-N1)"
+        );
+        assert_eq!(reap_stale_bundles(&launches), 0);
+
+        std::fs::remove_file(&unexpected).expect("remove unexpected");
+        retained
+            .confirm_exit_and_cleanup()
+            .map_err(|boxed| boxed.1)
+            .expect("retry cleanup must succeed for both tracked and untracked grants");
+        assert!(!root.exists(), "bundle root removed on retry");
+    }
+}
+
+#[test]
+fn confirm_exit_and_cleanup_converges_when_bundle_root_externally_removed() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let mut bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+    let grant = sample_grant(&bundle);
+    bundle.write_grant(None, &grant).expect("write grant");
+    std::fs::remove_dir_all(bundle.root()).expect("externally remove bundle root");
+
+    bundle
+        .confirm_exit_and_cleanup()
+        .map_err(|boxed| boxed.1)
+        .expect("externally removed bundle_root must converge cleanly to Ok(())");
+}
+
+#[test]
+fn confirm_exit_and_cleanup_removes_fifo_inside_recognized_subdir() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    let bundle = LaunchBundle::create(&launches, &[("hook.py", b"v1")]).expect("bundle");
+    let root = bundle.root().to_path_buf();
+    let claude_dir = root.join("claude");
+    std::fs::create_dir_all(&claude_dir).expect("mkdir claude");
+    let fifo = claude_dir.join("hook.fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600))
+        .expect("mkfifo");
+
+    bundle
+        .confirm_exit_and_cleanup()
+        .map_err(|boxed| boxed.1)
+        .expect("FIFO inside recognized subdir must be removed cleanly (PROD-N2)");
+    assert!(!root.exists(), "bundle root removed after FIFO cleanup");
+}

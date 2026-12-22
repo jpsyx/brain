@@ -1,34 +1,74 @@
-//! Bounded PTY process-group shutdown with signal escalation.
+//! Bounded PTY process-group shutdown with signal escalation and leader pinning.
 //!
-//! `portable-pty` launches each child via `setsid()`, so the spawned child PID
-//! is also the session and process-group leader (`pgid == pid`). Sending only a
-//! single `SIGHUP` to the leader PID leaves children that catch/ignore `SIGHUP`
-//! running past the shutdown window and allows descendant hooks or helper
-//! processes in the same process group to keep writing into the launch bundle
-//! after the leader exits.
+//! `portable-pty` launches each child via `setsid()` in `pre_exec` (which
+//! completes before `spawn_command` returns), so the spawned child PID is
+//! permanently the session and process-group leader (`pgid == pid`).
+//!
+//! Keeping the leader process unreaped as a zombie until `shutdown()` drains
+//! the process group (or `Drop` finishes signaling) pins BOTH its PID and its
+//! PGID in the kernel so the OS cannot recycle them while descendants are being
+//! signaled and drained.
 
 use std::{
-    sync::{Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
+use anyhow::Context as _;
 use nix::{
     errno::Errno,
-    sys::signal::{Signal, kill, killpg},
+    sys::{
+        signal::{Signal, killpg},
+        wait::WaitStatus,
+    },
     unistd::Pid,
 };
-use portable_pty::{ChildKiller, ExitStatus};
+use portable_pty::{Child, ChildKiller, ExitStatus};
 
 use crate::agent::AgentError;
 
-pub(super) type ExitState = (Mutex<Option<ExitStatus>>, Condvar);
+/// Observed exit result of the PTY session leader, recorded before reaping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LeaderExit {
+    pub(super) exit_code: u32,
+    pub(super) success: bool,
+}
+
+impl From<ExitStatus> for LeaderExit {
+    fn from(status: ExitStatus) -> Self {
+        Self {
+            exit_code: status.exit_code(),
+            success: status.success(),
+        }
+    }
+}
+
+pub(super) type ExitState = (Mutex<Option<LeaderExit>>, Condvar);
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const SIGHUP_GRACE: Duration = Duration::from_millis(400);
 const SIGTERM_GRACE: Duration = Duration::from_millis(600);
 const SIGKILL_WAIT: Duration = Duration::from_secs(1);
 const GROUP_POLL_SLICE: Duration = Duration::from_millis(15);
+const DROP_REAP_GRACE: Duration = Duration::from_millis(50);
+const DROP_REAP_SLICE: Duration = Duration::from_millis(5);
+
+pub(super) const DEFAULT_SHUTDOWN_STAGES: [(Signal, Duration); 3] = [
+    (Signal::SIGHUP, SIGHUP_GRACE),
+    (Signal::SIGTERM, SIGTERM_GRACE),
+    (Signal::SIGKILL, SIGKILL_WAIT),
+];
+
+/// Outcome of attaching the non-reaping leader-exit observer at spawn time.
+pub(super) enum ObserverOutcome {
+    /// Leader remains unreaped in `PtyPane::child`, pinning PID and PGID in the kernel.
+    Pinned { pgid: Pid },
+    /// Fast-exit race where the leader had already exited with zero live group
+    /// members before observer attach; the leader has been reaped and the group
+    /// is already drained.
+    AlreadyDrainedAndReaped,
+}
 
 /// Convert a spawned child PID into a safe positive process-group ID (`> 1`),
 /// refusing `0` (our own group) and `1` (init).
@@ -39,15 +79,234 @@ pub(super) fn safe_pgid(pid: u32) -> Option<Pid> {
         .map(Pid::from_raw)
 }
 
-/// Best-effort `SIGHUP` used from `Drop` when a PTY child is still running.
+/// Record leader exit status BEFORE emitting any log line so callers and
+/// teardown paths observe exit immediately without waiting on log I/O.
+pub(super) fn record_leader_exit(exit_status: &ExitState, exit: LeaderExit) {
+    let (slot, exited) = exit_status;
+    let recorded = slot.lock().is_ok_and(|mut guard| {
+        *guard = Some(exit);
+        exited.notify_all();
+        true
+    });
+    if recorded {
+        crate::logging::log(format!(
+            "pty child exited exit_code={} success={}",
+            exit.exit_code, exit.success
+        ));
+    } else {
+        crate::logging::log("pty child exit state lock unavailable");
+    }
+}
+
+/// Ensure `exit_status` records a leader exit (or upgrades an imprecise fast-exit
+/// fallback once `child.wait()` yields the exact kernel status).
+pub(super) fn ensure_leader_exit_recorded(exit_status: &ExitState, exit: LeaderExit) {
+    let (slot, exited) = exit_status;
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(exit);
+        exited.notify_all();
+    }
+}
+
+fn leader_exit_from_wait_status(status: WaitStatus) -> LeaderExit {
+    match status {
+        WaitStatus::Exited(_, code) => LeaderExit {
+            exit_code: u32::try_from(code).unwrap_or(1),
+            success: code == 0,
+        },
+        WaitStatus::Signaled(_, signal, _) => LeaderExit {
+            exit_code: 128_u32.saturating_add(u32::try_from(signal as i32).unwrap_or(1)),
+            success: false,
+        },
+        _ => LeaderExit {
+            exit_code: 1,
+            success: false,
+        },
+    }
+}
+
+/// Attach a non-reaping leader-exit observer so `exit_status` updates as soon
+/// as the leader exits while the leader remains an unreaped zombie pinning its
+/// PID and PGID in the kernel until `shutdown()` or `Drop`.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+pub(super) fn start_leader_exit_observer(
+    pgid: Pid,
+    exit_status: Arc<ExitState>,
+    child: &mut Box<dyn Child + Send + Sync>,
+) -> anyhow::Result<ObserverOutcome> {
+    use nix::sys::event::{EventFilter, EventFlag, FilterFlag, KEvent, Kqueue};
+
+    let kq = Kqueue::new().context("create kqueue for PTY leader observer")?;
+    let ident = usize::try_from(pgid.as_raw()).context("invalid PTY leader pid")?;
+    #[cfg(target_os = "macos")]
+    let fflags = FilterFlag::NOTE_EXIT | FilterFlag::NOTE_EXITSTATUS;
+    #[cfg(not(target_os = "macos"))]
+    let fflags = FilterFlag::NOTE_EXIT;
+
+    let change = KEvent::new(
+        ident,
+        EventFilter::EVFILT_PROC,
+        EventFlag::EV_ADD | EventFlag::EV_ONESHOT,
+        fflags,
+        0,
+        0,
+    );
+    let zero_timeout = nix::libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let mut events = [change];
+    let ready = loop {
+        match kq.kevent(&[change], &mut events, Some(zero_timeout)) {
+            Ok(n) => break Ok(n),
+            Err(Errno::EINTR) => {}
+            Err(err) => break Err(err),
+        }
+    };
+
+    match ready {
+        Ok(0) => {
+            thread::spawn(move || {
+                let mut out = [change];
+                loop {
+                    match kq.kevent(&[], &mut out, None) {
+                        Ok(0) | Err(Errno::EINTR) => {}
+                        Ok(_) => {
+                            let exit = decode_kevent_exit(pgid, &out[0]);
+                            record_leader_exit(&exit_status, exit);
+                            return;
+                        }
+                        Err(error) => {
+                            crate::logging::log(format!("pty leader kqueue wait error={error}"));
+                            return;
+                        }
+                    }
+                }
+            });
+            Ok(ObserverOutcome::Pinned { pgid })
+        }
+        Ok(_) => {
+            let ev = &events[0];
+            if ev.flags().contains(EventFlag::EV_ERROR) {
+                if ev.data() == Errno::ESRCH as isize {
+                    return handle_fast_exit_before_attach(pgid, &exit_status, child);
+                }
+                anyhow::bail!("kqueue EVFILT_PROC attach failed errno={}", ev.data());
+            }
+            let exit = decode_kevent_exit(pgid, ev);
+            record_leader_exit(&exit_status, exit);
+            Ok(ObserverOutcome::Pinned { pgid })
+        }
+        Err(Errno::ESRCH) => handle_fast_exit_before_attach(pgid, &exit_status, child),
+        Err(error) => Err(anyhow::anyhow!(
+            "kqueue EVFILT_PROC registration failed: {error}"
+        )),
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn decode_kevent_exit(pgid: Pid, event: &nix::sys::event::KEvent) -> LeaderExit {
+    #[cfg(target_os = "macos")]
+    {
+        i32::try_from(event.data())
+            .ok()
+            .and_then(|raw| WaitStatus::from_raw(pgid, raw).ok())
+            .map_or(
+                LeaderExit {
+                    exit_code: 1,
+                    success: false,
+                },
+                leader_exit_from_wait_status,
+            )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pgid, event);
+        LeaderExit {
+            exit_code: 0,
+            success: true,
+        }
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn handle_fast_exit_before_attach(
+    pgid: Pid,
+    exit_status: &ExitState,
+    child: &mut Box<dyn Child + Send + Sync>,
+) -> anyhow::Result<ObserverOutcome> {
+    if !process_group_has_live_members(pgid) {
+        // Leader is already a zombie and ZERO live descendants remain in pgid:
+        // reaping immediately recovers exact exit status with zero reuse risk.
+        let status = child
+            .wait()
+            .map_err(|error| anyhow::anyhow!("reap fast-exited PTY child: {error}"))?;
+        record_leader_exit(exit_status, LeaderExit::from(status));
+        return Ok(ObserverOutcome::AlreadyDrainedAndReaped);
+    }
+    // Descendants are still live in pgid: keep the leader unreaped to pin
+    // PID/PGID until shutdown() drains the process group and reaps it.
+    record_leader_exit(
+        exit_status,
+        LeaderExit {
+            exit_code: 1,
+            success: false,
+        },
+    );
+    Ok(ObserverOutcome::Pinned { pgid })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn start_leader_exit_observer(
+    pgid: Pid,
+    exit_status: Arc<ExitState>,
+    _child: &mut Box<dyn Child + Send + Sync>,
+) -> anyhow::Result<ObserverOutcome> {
+    use nix::sys::wait::{Id, WaitPidFlag, waitid};
+
+    thread::spawn(move || loop {
+        match waitid(Id::Pid(pgid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT) {
+            Ok(status) => {
+                record_leader_exit(&exit_status, leader_exit_from_wait_status(status));
+                return;
+            }
+            Err(Errno::EINTR) => {}
+            Err(Errno::ECHILD) => return,
+            Err(error) => {
+                crate::logging::log(format!("pty leader waitid error={error}"));
+                return;
+            }
+        }
+    });
+    Ok(ObserverOutcome::Pinned { pgid })
+}
+
+/// Best-effort `SIGHUP` used from `Drop` while the leader is still unreaped
+/// (pinning `pgid`). Never falls back to `kill(pgid, ...)` on `ESRCH`.
 pub(super) fn best_effort_sighup(
-    child_pid: Option<u32>,
+    pinned_pgid: Option<Pid>,
     killer: Option<&mut Box<dyn ChildKiller + Send + Sync>>,
 ) {
-    if let Some(pgid) = child_pid.and_then(safe_pgid) {
-        if killpg(pgid, Signal::SIGHUP) == Err(Errno::ESRCH) {
-            let _ = kill(pgid, Signal::SIGHUP);
-        }
+    if let Some(pgid) = pinned_pgid {
+        let _ = killpg(pgid, Signal::SIGHUP);
         return;
     }
     if let Some(killer) = killer {
@@ -55,26 +314,62 @@ pub(super) fn best_effort_sighup(
     }
 }
 
+/// Best-effort bounded leader reap for `Drop` after signaling.
+pub(super) fn reap_after_drop(
+    child: &mut Box<dyn Child + Send + Sync>,
+    exit_status: Option<&ExitState>,
+) {
+    if let Ok(Some(status)) = child.try_wait() {
+        if let Some(state) = exit_status {
+            ensure_leader_exit_recorded(state, LeaderExit::from(status));
+        }
+        return;
+    }
+    let deadline = Instant::now() + DROP_REAP_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if let Some(state) = exit_status {
+                    ensure_leader_exit_recorded(state, LeaderExit::from(status));
+                }
+                return;
+            }
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return;
+                }
+                thread::sleep(DROP_REAP_SLICE.min(deadline.saturating_duration_since(now)));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 /// Terminate the PTY child and its process group with bounded escalation
 /// (`SIGHUP` -> `SIGTERM` -> `SIGKILL`) within the 2-second total budget.
-pub(super) fn terminate_and_wait(
+pub(super) fn terminate_and_wait_with_stages(
     exit_status: Option<&ExitState>,
-    child_pid: Option<u32>,
+    pinned_pgid: Option<Pid>,
     killer: Option<&mut Box<dyn ChildKiller + Send + Sync>>,
+    stages: &[(Signal, Duration)],
 ) -> Result<(), AgentError> {
     let Some(exit_status) = exit_status else {
         return Ok(());
     };
-    let Some(pgid) = child_pid.and_then(safe_pgid) else {
+    let Some(pgid) = pinned_pgid else {
         return terminate_via_fallback_killer(exit_status, killer);
     };
 
-    for (signal, budget) in [
-        (Signal::SIGHUP, SIGHUP_GRACE),
-        (Signal::SIGTERM, SIGTERM_GRACE),
-        (Signal::SIGKILL, SIGKILL_WAIT),
-    ] {
-        signal_group_or_leader(pgid, signal, exit_status)?;
+    if exit_recorded(exit_status)? && !process_group_has_live_members(pgid) {
+        return Ok(());
+    }
+
+    for &(signal, budget) in stages {
+        if exit_recorded(exit_status)? && !process_group_has_live_members(pgid) {
+            return Ok(());
+        }
+        signal_pinned_group(pgid, signal)?;
         if wait_for_group_drain(exit_status, pgid, budget, signal == Signal::SIGKILL)? {
             return Ok(());
         }
@@ -89,6 +384,9 @@ fn terminate_via_fallback_killer(
     exit_status: &ExitState,
     killer: Option<&mut Box<dyn ChildKiller + Send + Sync>>,
 ) -> Result<(), AgentError> {
+    if exit_recorded(exit_status)? {
+        return Ok(());
+    }
     let killer = killer.ok_or_else(|| {
         crate::logging::log("pty shutdown failed error=terminator unavailable");
         AgentError::Transport("PTY child terminator is unavailable".to_owned())
@@ -111,29 +409,21 @@ fn terminate_via_fallback_killer(
     }
 }
 
-fn signal_group_or_leader(
-    pgid: Pid,
-    signal: Signal,
-    exit_status: &ExitState,
-) -> Result<(), AgentError> {
+fn signal_pinned_group(pgid: Pid, signal: Signal) -> Result<(), AgentError> {
     match killpg(pgid, signal) {
-        Ok(()) => Ok(()),
-        Err(Errno::ESRCH) => {
-            if exit_recorded(exit_status)? {
-                return Ok(());
-            }
-            match kill(pgid, signal) {
-                Ok(()) | Err(Errno::ESRCH) => Ok(()),
-                Err(error) => {
-                    crate::logging::log(format!(
-                        "pty shutdown kill failed signal={signal:?} error={error}"
-                    ));
-                    Err(AgentError::Transport(
-                        "PTY child termination failed".to_owned(),
-                    ))
-                }
-            }
-        }
+        Ok(()) | Err(Errno::ESRCH) => Ok(()),
+        // On macOS/BSD, XNU `killpg` skips zombie members and returns `EPERM`
+        // when only the unreaped zombie leader remains in `pgid`. Letting
+        // `wait_for_group_drain` verify both leader exit and zero live members
+        // still fails closed if anything remains running.
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        Err(Errno::EPERM) => Ok(()),
         Err(error) => {
             crate::logging::log(format!(
                 "pty shutdown killpg failed signal={signal:?} error={error}"
@@ -169,8 +459,60 @@ fn wait_for_leader_exit(exit_status: &ExitState, timeout: Duration) -> Result<bo
     Ok(done)
 }
 
-fn process_group_alive(pgid: Pid) -> bool {
-    matches!(killpg(pgid, None), Ok(()) | Err(Errno::EPERM))
+/// Whether `pgid` still contains at least one live (non-zombie) process while
+/// the session leader remains pinned unreaped.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(super) fn process_group_has_live_members(pgid: Pid) -> bool {
+    // On macOS/BSD, `killpg(pgid, None)` returns `Ok(())` iff at least one live
+    // non-zombie process belongs to `pgid`, and `Err(EPERM)` when only the
+    // unreaped zombie leader remains.
+    killpg(pgid, None).is_ok()
+}
+
+/// Whether `pgid` still contains at least one live non-leader member on Linux
+/// (where `killpg(pgid, 0)` returns `Ok(())` even for an unreaped zombie leader).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn process_group_has_live_members(pgid: Pid) -> bool {
+    let leader_raw = pgid.as_raw();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return matches!(killpg(pgid, None), Ok(()) | Err(Errno::EPERM));
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<i32>() else {
+            continue;
+        };
+        if pid == leader_raw {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if proc_stat_matches_live_pgid(&stat, leader_raw) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Pure parser for Linux `/proc/<pid>/stat` checking whether a process is live
+/// (not zombie/dead) and belongs to `target_pgid`.
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
+pub(super) fn proc_stat_matches_live_pgid(stat: &str, target_pgid: i32) -> bool {
+    let Some(after_comm) = stat.rsplit_once(')').map(|(_, rest)| rest) else {
+        return false;
+    };
+    let mut fields = after_comm.split_ascii_whitespace();
+    let Some(state) = fields.next() else {
+        return false;
+    };
+    let _ppid = fields.next();
+    let Some(pgrp) = fields.next().and_then(|val| val.parse::<i32>().ok()) else {
+        return false;
+    };
+    pgrp == target_pgid && !matches!(state, "Z" | "X" | "x")
 }
 
 fn wait_for_group_drain(
@@ -183,7 +525,7 @@ fn wait_for_group_drain(
     if !wait_for_leader_exit(exit_status, budget)? {
         return Ok(false);
     }
-    while process_group_alive(pgid) {
+    while process_group_has_live_members(pgid) {
         if repeat_sigkill {
             let _ = killpg(pgid, Signal::SIGKILL);
         }

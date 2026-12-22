@@ -1,41 +1,53 @@
 //! Process-owned private launch snapshot bundles under `WorkspacePaths::launches_dir()`.
 
+mod cleanup;
+mod fd;
 pub(crate) mod grant;
 pub(crate) mod owner;
 
 use std::{
-    ffi::OsStr,
-    fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write as _},
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    ffi::{OsStr, OsString},
+    fs,
+    os::{
+        fd::AsRawFd as _,
+        unix::{ffi::OsStrExt as _, fs::DirBuilderExt as _},
+    },
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
 
-use fs2::FileExt as _;
+use nix::{
+    dir::Dir,
+    errno::Errno,
+    fcntl::{OFlag, open, openat},
+    sys::stat::{Mode, fchmod, fstat, mkdirat},
+};
 use uuid::Uuid;
 
 use crate::agent::AgentError;
+use cleanup::{remove_bundle_safely, remove_bundle_safely_at};
+use fd::{
+    DirIdentity, OwnedFd, OwnedLockedFd, current_euid, dir_flags, fstat_owned_dir,
+    is_regular_mode, write_private_file_in_dir,
+};
+use grant::BundleGrantTarget;
 use owner::{
-    OWNER_LEASE_NAME, OWNER_RECORD_FILE, OWNER_RECORD_TMP, OWNER_SCHEMA_VERSION, OwnerRecord,
-    SpawnState, try_claim_for_reap, write_owner_record_atomic,
+    OWNER_LEASE_NAME, OWNER_SCHEMA_VERSION, OwnerRecord, SpawnState, try_claim_for_reap_at,
+    write_owner_record_in_dir, write_owner_record_verified,
 };
 
-const LIFECYCLE_SUBDIR: &str = "lifecycle";
-const RECOGNIZED_SUBDIRS: [&str; 5] = [LIFECYCLE_SUBDIR, "claude", "codex", "opencode", "pi"];
-const RECOGNIZED_FILES: [&str; 3] = [OWNER_LEASE_NAME, OWNER_RECORD_FILE, OWNER_RECORD_TMP];
-const CLEANUP_RETRY_ATTEMPTS: usize = 12;
-const CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(25);
+pub(super) const LIFECYCLE_SUBDIR: &str = "lifecycle";
 
-/// One private per-launch snapshot directory with exclusive kernel ownership.
+/// One private per-launch snapshot directory with exclusive kernel ownership
+/// and pinned `(dev, ino, uid)` identities.
 pub(crate) struct LaunchBundle {
     root: PathBuf,
     lifecycle_dir: PathBuf,
+    bundle_id: DirIdentity,
+    lifecycle_id: DirIdentity,
     record: OwnerRecord,
     owner_lock_id: String,
     state_db: Option<PathBuf>,
-    _owner_lock: File,
+    _owner_lock: OwnedLockedFd,
     cleanup_pending: bool,
 }
 
@@ -46,49 +58,130 @@ impl LaunchBundle {
         launches_dir: &Path,
         lifecycle_files: &[(&str, &[u8])],
     ) -> Result<Self, AgentError> {
-        ensure_private_dir(launches_dir)?;
+        let launches_fd = ensure_private_launches_dir(launches_dir)?;
         let launch_nonce = Uuid::new_v4().to_string();
         let root = launches_dir.join(&launch_nonce);
-        create_exclusive_dir(&root)?;
-        let lifecycle_dir = root.join(LIFECYCLE_SUBDIR);
-        if let Err(error) = create_exclusive_dir(&lifecycle_dir) {
-            let _ = remove_bundle_safely(&root);
-            return Err(error);
+
+        mkdirat(
+            Some(launches_fd.raw()),
+            Path::new(&launch_nonce),
+            Mode::from_bits_truncate(0o700),
+        )
+        .map_err(|error| AgentError::Frontend(format!("create private bundle dir: {error}")))?;
+
+        let bundle_dir_fd = openat(
+            Some(launches_fd.raw()),
+            Path::new(&launch_nonce),
+            dir_flags(),
+            Mode::empty(),
+        )
+        .map(OwnedFd::from_raw)
+        .map_err(|error| AgentError::Frontend(format!("open private bundle dir: {error}")))?;
+        let bundle_id = fstat_owned_dir(bundle_dir_fd.raw(), "launch bundle root")?;
+        if let Err(error) = fchmod(bundle_dir_fd.raw(), Mode::from_bits_truncate(0o700)) {
+            let _ = remove_bundle_safely(&root, bundle_id);
+            return Err(AgentError::Frontend(format!(
+                "chmod private bundle dir: {error}"
+            )));
         }
 
-        let lock_path = root.join(OWNER_LEASE_NAME);
-        let owner_lock = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
-            .open(&lock_path)
-        {
-            Ok(file) => file,
+        let lifecycle_dir = root.join(LIFECYCLE_SUBDIR);
+        if let Err(error) = mkdirat(
+            Some(bundle_dir_fd.raw()),
+            Path::new(LIFECYCLE_SUBDIR),
+            Mode::from_bits_truncate(0o700),
+        ) {
+            let _ = remove_bundle_safely(&root, bundle_id);
+            return Err(AgentError::Frontend(format!(
+                "create private lifecycle dir: {error}"
+            )));
+        }
+        let lifecycle_dir_fd = match openat(
+            Some(bundle_dir_fd.raw()),
+            Path::new(LIFECYCLE_SUBDIR),
+            dir_flags(),
+            Mode::empty(),
+        ) {
+            Ok(raw) => OwnedFd::from_raw(raw),
             Err(error) => {
-                let _ = remove_bundle_safely(&root);
+                let _ = remove_bundle_safely(&root, bundle_id);
+                return Err(AgentError::Frontend(format!(
+                    "open private lifecycle dir: {error}"
+                )));
+            }
+        };
+        let lifecycle_id = match fstat_owned_dir(lifecycle_dir_fd.raw(), "launch lifecycle dir") {
+            Ok(id) => id,
+            Err(error) => {
+                let _ = remove_bundle_safely(&root, bundle_id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = fchmod(lifecycle_dir_fd.raw(), Mode::from_bits_truncate(0o700)) {
+            let _ = remove_bundle_safely(&root, bundle_id);
+            return Err(AgentError::Frontend(format!(
+                "chmod private lifecycle dir: {error}"
+            )));
+        }
+
+        let lock_flags = OFlag::O_RDWR
+            | OFlag::O_CREAT
+            | OFlag::O_EXCL
+            | OFlag::O_NOFOLLOW
+            | OFlag::O_CLOEXEC;
+        let lock_fd = match openat(
+            Some(bundle_dir_fd.raw()),
+            Path::new(OWNER_LEASE_NAME),
+            lock_flags,
+            Mode::from_bits_truncate(0o600),
+        ) {
+            Ok(raw) => OwnedFd::from_raw(raw),
+            Err(error) => {
+                let _ = remove_bundle_safely(&root, bundle_id);
                 return Err(AgentError::Frontend(format!(
                     "create launch owner lock: {error}"
                 )));
             }
         };
-        if let Err(error) = owner_lock.try_lock_exclusive() {
-            let _ = remove_bundle_safely(&root);
+        if let Err(error) = fchmod(lock_fd.raw(), Mode::from_bits_truncate(0o600)) {
+            drop(lock_fd);
+            let _ = remove_bundle_safely(&root, bundle_id);
             return Err(AgentError::Frontend(format!(
-                "lock launch bundle: {error}"
+                "chmod launch owner lock: {error}"
             )));
         }
-        let owner_lock_meta = match owner_lock.metadata() {
-            Ok(meta) => meta,
+        let owner_lock = match OwnedLockedFd::try_lock_exclusive(lock_fd) {
+            Ok(locked) => locked,
+            Err((_fd, error)) => {
+                let _ = remove_bundle_safely(&root, bundle_id);
+                return Err(AgentError::Frontend(format!(
+                    "lock launch bundle: {error}"
+                )));
+            }
+        };
+        let lock_stat = match fstat(owner_lock.raw()) {
+            Ok(stat) => stat,
             Err(error) => {
-                let _ = remove_bundle_safely(&root);
+                drop(owner_lock);
+                let _ = remove_bundle_safely(&root, bundle_id);
                 return Err(AgentError::Frontend(format!(
                     "inspect launch owner lock: {error}"
                 )));
             }
         };
-        let owner_lock_id = format!("{}:{}", owner_lock_meta.dev(), owner_lock_meta.ino());
+        let lock_dev = match u64::try_from(lock_stat.st_dev) {
+            Ok(dev) if is_regular_mode(lock_stat.st_mode) && lock_stat.st_uid == current_euid() => {
+                dev
+            }
+            _ => {
+                drop(owner_lock);
+                let _ = remove_bundle_safely(&root, bundle_id);
+                return Err(AgentError::Frontend(
+                    "untrusted launch owner lock metadata".to_owned(),
+                ));
+            }
+        };
+        let owner_lock_id = format!("{lock_dev}:{}", lock_stat.st_ino);
 
         let record = OwnerRecord {
             schema_version: OWNER_SCHEMA_VERSION,
@@ -97,14 +190,23 @@ impl LaunchBundle {
             owner_start_secs: None,
             spawn: SpawnState::Preparing,
         };
-        if let Err(error) = write_owner_record_atomic(&root, &record) {
-            let _ = remove_bundle_safely(&root);
+        if let Err(error) = write_owner_record_in_dir(&root, &bundle_dir_fd, &record) {
+            drop(owner_lock);
+            let _ = remove_bundle_safely(&root, bundle_id);
             return Err(error);
         }
 
         for &(name, bytes) in lifecycle_files {
-            if let Err(error) = write_private_file(&lifecycle_dir, name, bytes) {
-                let _ = remove_bundle_safely(&root);
+            if let Err(error) = write_private_file_in_dir(
+                &lifecycle_dir,
+                &lifecycle_dir_fd,
+                name,
+                bytes,
+                false,
+                "private bundle file",
+            ) {
+                drop(owner_lock);
+                let _ = remove_bundle_safely(&root, bundle_id);
                 return Err(error);
             }
         }
@@ -112,6 +214,8 @@ impl LaunchBundle {
         Ok(Self {
             root,
             lifecycle_dir,
+            bundle_id,
+            lifecycle_id,
             record,
             owner_lock_id,
             state_db: None,
@@ -148,6 +252,19 @@ impl LaunchBundle {
         &self.record.launch_nonce
     }
 
+    #[cfg(test)]
+    const fn bundle_id(&self) -> DirIdentity {
+        self.bundle_id
+    }
+
+    fn grant_target(&self) -> BundleGrantTarget<'_> {
+        BundleGrantTarget {
+            bundle_root: &self.root,
+            bundle_id: self.bundle_id,
+            lifecycle_id: self.lifecycle_id,
+        }
+    }
+
     /// Write the private `0600` per-launch grant inside `lifecycle/grant.json`,
     /// serialized under `state_db`'s SQLite `BEGIN IMMEDIATE` write lock when present.
     pub(crate) fn write_grant(
@@ -156,19 +273,24 @@ impl LaunchBundle {
         grant: &grant::LaunchGrant,
     ) -> Result<(), AgentError> {
         self.state_db = state_db.map(Path::to_path_buf);
-        grant::write_grant_serialized(state_db, &self.lifecycle_dir, grant)
+        grant::write_grant_serialized(state_db, &self.grant_target(), grant)
     }
 
     /// Atomically unlink `lifecycle/grant.json` inside `state_db`'s SQLite
     /// `BEGIN IMMEDIATE` boundary before bundle cleanup or reuse.
     pub(crate) fn revoke_grant(&self) -> Result<(), AgentError> {
-        grant::revoke_grant_serialized(self.state_db.as_deref(), &self.lifecycle_dir)
+        grant::revoke_grant_serialized(self.state_db.as_deref(), &self.grant_target())
     }
 
     /// Record entry into the uncertain spawn window before calling `transport.spawn`.
     pub(crate) fn mark_spawning(&mut self) -> Result<(), AgentError> {
         self.record.spawn = SpawnState::Spawning;
-        write_owner_record_atomic(&self.root, &self.record)
+        if !write_owner_record_verified(&self.root, self.bundle_id, &self.record)? {
+            return Err(AgentError::Frontend(
+                "launch bundle disappeared before spawn".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Record the spawned child's PID after `transport.spawn` succeeds.
@@ -177,7 +299,12 @@ impl LaunchBundle {
             child_pid,
             child_start_secs: None,
         };
-        write_owner_record_atomic(&self.root, &self.record)
+        if !write_owner_record_verified(&self.root, self.bundle_id, &self.record)? {
+            return Err(AgentError::Frontend(
+                "launch bundle disappeared after spawn".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Revoke the grant, mark the child as confirmed exited, and remove the
@@ -188,10 +315,13 @@ impl LaunchBundle {
             return Err(Box::new((self, error)));
         }
         self.record.spawn = SpawnState::Exited;
-        if let Err(error) = write_owner_record_atomic(&self.root, &self.record) {
-            return Err(Box::new((self, error)));
+        match write_owner_record_verified(&self.root, self.bundle_id, &self.record) {
+            Ok(true) => {}
+            // Externally removed bundle_root converges cleanly (PROD-N1).
+            Ok(false) => return Ok(()),
+            Err(error) => return Err(Box::new((self, error))),
         }
-        if let Err(error) = remove_bundle_safely(&self.root) {
+        if let Err(error) = remove_bundle_safely(&self.root, self.bundle_id) {
             return Err(Box::new((self, error)));
         }
         Ok(())
@@ -200,33 +330,32 @@ impl LaunchBundle {
     /// Clean up a bundle that never entered spawn (e.g., pre-spawn failure/cancel).
     pub(crate) fn cleanup_before_spawn(self) -> Result<(), AgentError> {
         let _ = self.revoke_grant();
-        remove_bundle_safely(&self.root)
+        remove_bundle_safely(&self.root, self.bundle_id)
     }
 }
 
 /// Conservatively reap stale launch bundles under `launches_dir` whose owner
 /// lock is free and whose owner and child processes are both confirmed `Gone`.
 pub(crate) fn reap_stale_bundles(launches_dir: &Path) -> usize {
-    let Ok(meta) = fs::symlink_metadata(launches_dir) else {
+    let Ok(mut dir) = Dir::open(launches_dir, dir_flags(), Mode::empty()) else {
         return 0;
     };
-    if !meta.is_dir() || meta.file_type().is_symlink() {
+    if fstat_owned_dir(dir.as_raw_fd(), "launches directory").is_err() {
         return 0;
     }
-    let Ok(entries) = fs::read_dir(launches_dir) else {
-        return 0;
-    };
-    let mut reaped = 0_usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(entry_meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !entry_meta.is_dir() || entry_meta.file_type().is_symlink() {
+    let mut names: Vec<OsString> = Vec::new();
+    for entry in dir.iter().flatten() {
+        let bytes = entry.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
             continue;
         }
-        if let Some(_lock) = try_claim_for_reap(&path)
-            && remove_bundle_safely(&path).is_ok()
+        names.push(OsStr::from_bytes(bytes).to_os_string());
+    }
+    let launches_fd = dir.as_raw_fd();
+    let mut reaped = 0_usize;
+    for name in &names {
+        if let Some(claimed) = try_claim_for_reap_at(launches_fd, name)
+            && remove_bundle_safely_at(launches_fd, name, claimed.bundle_id).is_ok()
         {
             reaped += 1;
         }
@@ -234,176 +363,39 @@ pub(crate) fn reap_stale_bundles(launches_dir: &Path) -> usize {
     reaped
 }
 
-fn ensure_private_dir(path: &Path) -> Result<(), AgentError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(AgentError::Frontend(
-                    "launch cache directory is not a regular directory".to_owned(),
-                ));
-            }
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-            Ok(())
+fn ensure_private_launches_dir(path: &Path) -> Result<OwnedFd, AgentError> {
+    match open(path, dir_flags(), Mode::empty()) {
+        Ok(raw) => {
+            let fd = OwnedFd::from_raw(raw);
+            let _ = fstat_owned_dir(fd.raw(), "launches directory")?;
+            let _ = fchmod(fd.raw(), Mode::from_bits_truncate(0o700));
+            Ok(fd)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(Errno::ENOENT) => {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true).mode(0o700);
             builder
                 .create(path)
                 .map_err(|err| AgentError::Frontend(format!("create launches directory: {err}")))?;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-            Ok(())
+            let fd = open(path, dir_flags(), Mode::empty())
+                .map(OwnedFd::from_raw)
+                .map_err(|error| {
+                    AgentError::Frontend(format!("open launches directory: {error}"))
+                })?;
+            let _ = fstat_owned_dir(fd.raw(), "launches directory")?;
+            let _ = fchmod(fd.raw(), Mode::from_bits_truncate(0o700));
+            Ok(fd)
         }
+        Err(Errno::ELOOP | Errno::ENOTDIR) => Err(AgentError::Frontend(
+            "launch cache directory is not a regular directory".to_owned(),
+        )),
         Err(error) => Err(AgentError::Frontend(format!(
             "inspect launches directory: {error}"
         ))),
     }
 }
 
-fn create_exclusive_dir(path: &Path) -> Result<(), AgentError> {
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(0o700);
-    builder
-        .create(path)
-        .map_err(|error| AgentError::Frontend(format!("create private bundle dir: {error}")))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-        .map_err(|error| AgentError::Frontend(format!("chmod private bundle dir: {error}")))
-}
-
-fn write_private_file(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), AgentError> {
-    if filename.is_empty()
-        || filename.contains('/')
-        || filename.contains('\\')
-        || filename == "."
-        || filename == ".."
-    {
-        return Err(AgentError::Frontend(
-            "invalid filename for private launch bundle".to_owned(),
-        ));
-    }
-    let path = dir.join(filename);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_CLOEXEC).bits())
-        .open(&path)
-        .map_err(|error| AgentError::Frontend(format!("create private bundle file: {error}")))?;
-    file.write_all(bytes)
-        .map_err(|error| AgentError::Frontend(format!("write private bundle file: {error}")))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| AgentError::Frontend(format!("chmod private bundle file: {error}")))
-}
-
-/// Remove ONLY recognized bundle entries without ever descending into symlinks.
-///
-/// Retries boundedly on `DirectoryNotEmpty` ONLY when every remaining top-level
-/// entry is a recognized bundle subdirectory or file (for example when a dying
-/// child or hook finishes writing inside `claude/` or `lifecycle/` during
-/// teardown). Unrecognized top-level entries fail closed immediately.
-fn remove_bundle_safely(bundle_root: &Path) -> Result<(), AgentError> {
-    let meta = match fs::symlink_metadata(bundle_root) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(AgentError::Frontend(format!(
-                "inspect bundle for cleanup: {error}"
-            )));
-        }
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(AgentError::Frontend(
-            "refusing to clean up non-directory bundle path".to_owned(),
-        ));
-    }
-
-    for attempt in 0..CLEANUP_RETRY_ATTEMPTS {
-        sweep_recognized_entries(bundle_root);
-        match fs::remove_dir(bundle_root) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error)
-                if attempt + 1 < CLEANUP_RETRY_ATTEMPTS
-                    && is_directory_not_empty(&error)
-                    && bundle_has_only_recognized_entries(bundle_root) =>
-            {
-                thread::sleep(CLEANUP_RETRY_DELAY);
-            }
-            Err(error) => {
-                return Err(AgentError::Frontend(format!(
-                    "remove launch bundle dir: {error}"
-                )));
-            }
-        }
-    }
-
-    Err(AgentError::Frontend(
-        "remove launch bundle dir: retries exhausted".to_owned(),
-    ))
-}
-
-fn sweep_recognized_entries(bundle_root: &Path) {
-    for subdir_name in RECOGNIZED_SUBDIRS {
-        let sub = bundle_root.join(subdir_name);
-        let Ok(sub_meta) = fs::symlink_metadata(&sub) else {
-            continue;
-        };
-        if sub_meta.file_type().is_symlink() || sub_meta.is_file() {
-            // Unlink symlink as a link; never descend into its target.
-            let _ = fs::remove_file(&sub);
-        } else if sub_meta.is_dir() {
-            remove_flat_recognized_dir(&sub);
-        }
-    }
-
-    for file_name in RECOGNIZED_FILES {
-        let path = bundle_root.join(file_name);
-        if fs::symlink_metadata(&path).is_ok() {
-            let _ = fs::remove_file(&path);
-        }
-    }
-}
-
-fn is_directory_not_empty(error: &std::io::Error) -> bool {
-    error.kind() == ErrorKind::DirectoryNotEmpty || error.raw_os_error() == Some(nix::libc::ENOTEMPTY)
-}
-
-fn is_recognized_top_level_entry(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|text| {
-        RECOGNIZED_SUBDIRS.contains(&text) || RECOGNIZED_FILES.contains(&text)
-    })
-}
-
-fn bundle_has_only_recognized_entries(bundle_root: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(bundle_root) else {
-        return false;
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        if !is_recognized_top_level_entry(&entry.file_name()) {
-            return false;
-        }
-    }
-    true
-}
-
-fn remove_flat_recognized_dir(dir: &Path) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Ok(meta) = fs::symlink_metadata(&path) {
-                if meta.file_type().is_symlink() || meta.is_file() {
-                    let _ = fs::remove_file(&path);
-                } else if meta.is_dir() {
-                    remove_flat_recognized_dir(&path);
-                }
-            }
-        }
-    }
-    let _ = fs::remove_dir(dir);
-}
-
+#[cfg(test)]
+mod cleanup_tests;
 #[cfg(test)]
 mod tests;

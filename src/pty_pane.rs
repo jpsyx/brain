@@ -26,7 +26,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use portable_pty::{
-    ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem,
+    Child, ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem,
 };
 
 use crate::agent::{
@@ -35,7 +35,7 @@ use crate::agent::{
 
 mod shutdown;
 
-use shutdown::ExitState;
+use shutdown::{ExitState, ObserverOutcome};
 
 /// Rows of scrollback the vt100 parser retains for the brain panel, so the
 /// user can mouse-wheel back through the agent's output. The panel has no
@@ -110,9 +110,12 @@ pub struct PtyPane {
     pub parser: Arc<RwLock<vt100::Parser>>,
     writer_tx: Option<mpsc::Sender<InputWrite>>,
     master: Option<Box<dyn MasterPty + Send>>,
+    child: Option<Box<dyn Child + Send + Sync>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    pinned_pgid: Option<nix::unistd::Pid>,
     child_pid: Option<u32>,
     exit_status: Option<Arc<ExitState>>,
+    group_drained: bool,
     pub rows: u16,
     pub cols: u16,
 }
@@ -125,9 +128,12 @@ impl PtyPane {
             parser: Arc::new(RwLock::new(vt100::Parser::new(rows, cols, SCROLLBACK_LEN))),
             writer_tx: None,
             master: None,
+            child: None,
             killer: None,
+            pinned_pgid: None,
             child_pid: None,
             exit_status: None,
+            group_drained: true,
             rows,
             cols,
         }
@@ -295,36 +301,48 @@ impl PtyPane {
             });
         }
 
-        // Waiter: child.wait() → exit_status.
-        {
-            let exit_status = Arc::clone(&exit_status);
-            thread::spawn(move || match child.wait() {
-                Ok(status) => {
-                    crate::logging::log(format!(
-                        "pty child exited exit_code={} success={}",
-                        status.exit_code(),
-                        status.success()
-                    ));
-                    let (slot, exited) = &*exit_status;
-                    if let Ok(mut slot) = slot.lock() {
-                        *slot = Some(status);
-                        exited.notify_all();
-                    } else {
-                        crate::logging::log("pty child exit state lock unavailable");
+        // Non-reaping leader observer: keeps the leader unreaped as a zombie
+        // pinning both PID and PGID in the kernel until `shutdown()` drains
+        // the process group (or `Drop` signals and reaps).
+        let (retained_child, pinned_pgid, live_child_pid, group_drained) =
+            if let Some(pgid) = spawned_pid.and_then(shutdown::safe_pgid) {
+                match shutdown::start_leader_exit_observer(
+                    pgid,
+                    Arc::clone(&exit_status),
+                    &mut child,
+                ) {
+                    Ok(ObserverOutcome::Pinned { pgid }) => {
+                        (Some(child), Some(pgid), spawned_pid, false)
+                    }
+                    Ok(ObserverOutcome::AlreadyDrainedAndReaped) => (None, None, None, true),
+                    Err(error) => {
+                        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+                        let _ = child.wait();
+                        return Err(error);
                     }
                 }
-                Err(error) => {
-                    crate::logging::log(format!("pty child wait error={error}"));
-                }
-            });
-        }
+            } else {
+                let exit_status = Arc::clone(&exit_status);
+                thread::spawn(move || match child.wait() {
+                    Ok(status) => {
+                        shutdown::record_leader_exit(&exit_status, status.into());
+                    }
+                    Err(error) => {
+                        crate::logging::log(format!("pty child wait error={error}"));
+                    }
+                });
+                (None, None, spawned_pid, false)
+            };
 
         self.parser = parser;
         self.writer_tx = Some(writer_tx);
         self.master = Some(pair.master);
-        self.killer = Some(killer);
-        self.child_pid = spawned_pid;
+        self.child = retained_child;
+        self.killer = if group_drained { None } else { Some(killer) };
+        self.pinned_pgid = pinned_pgid;
+        self.child_pid = live_child_pid;
         self.exit_status = Some(exit_status);
+        self.group_drained = group_drained;
         Ok(())
     }
 
@@ -432,9 +450,65 @@ impl PtyPane {
             .as_ref()
             .map_or(ChildExitObservation::Running, |exit| {
                 ChildExitObservation::Exited {
-                    success: exit.success(),
+                    success: exit.success,
                 }
             })
+    }
+
+    fn reap_and_mark_drained(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            match child.wait() {
+                Ok(status) => {
+                    if let Some(exit_state) = self.exit_status.as_deref() {
+                        shutdown::ensure_leader_exit_recorded(exit_state, status.into());
+                    }
+                }
+                Err(error) => {
+                    crate::logging::log(format!("pty child reap error={error}"));
+                }
+            }
+        }
+        self.pinned_pgid = None;
+        self.child_pid = None;
+        self.killer = None;
+        self.master = None;
+        self.group_drained = true;
+    }
+
+    fn shutdown_with_stages(
+        &mut self,
+        stages: &[(nix::sys::signal::Signal, Duration)],
+    ) -> Result<(), AgentError> {
+        if self.group_drained || self.exit_status.is_none() {
+            self.writer_tx = None;
+            self.master = None;
+            return Ok(());
+        }
+        crate::logging::log("pty shutdown draining process group");
+        let started = std::time::Instant::now();
+        self.writer_tx = None;
+        match shutdown::terminate_and_wait_with_stages(
+            self.exit_status.as_deref(),
+            self.pinned_pgid,
+            self.killer.as_mut(),
+            stages,
+        ) {
+            Ok(()) => {
+                self.reap_and_mark_drained();
+                crate::logging::log(format!(
+                    "pty shutdown ok elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "pty shutdown timed out elapsed_ms={} error={error}",
+                    started.elapsed().as_millis()
+                ));
+                Err(error)
+            }
+        }
     }
 }
 
@@ -444,6 +518,17 @@ impl AgentTransport for PtyPane {
             return Err(AgentError::Transport(
                 "cannot replace a running PTY child".to_owned(),
             ));
+        }
+        if !self.group_drained && self.child.is_some() {
+            if self
+                .pinned_pgid
+                .is_some_and(shutdown::process_group_has_live_members)
+            {
+                return Err(AgentError::Transport(
+                    "cannot replace a PTY child with live process-group descendants".to_owned(),
+                ));
+            }
+            self.reap_and_mark_drained();
         }
         self.start_shell_command(&spec.command, &spec.environment, &spec.cwd)
             .map_err(|error| AgentError::Transport(format!("{error:#}")))
@@ -480,35 +565,7 @@ impl AgentTransport for PtyPane {
     }
 
     fn shutdown(&mut self) -> Result<(), AgentError> {
-        if !self.is_alive() {
-            self.writer_tx = None;
-            self.master = None;
-            return Ok(());
-        }
-        crate::logging::log("pty shutdown killing child");
-        let started = std::time::Instant::now();
-        self.writer_tx = None;
-        match shutdown::terminate_and_wait(
-            self.exit_status.as_deref(),
-            self.child_pid,
-            self.killer.as_mut(),
-        ) {
-            Ok(()) => {
-                self.master = None;
-                crate::logging::log(format!(
-                    "pty shutdown ok elapsed_ms={}",
-                    started.elapsed().as_millis()
-                ));
-                Ok(())
-            }
-            Err(error) => {
-                crate::logging::log(format!(
-                    "pty shutdown timed out elapsed_ms={} error={error}",
-                    started.elapsed().as_millis()
-                ));
-                Err(error)
-            }
-        }
+        self.shutdown_with_stages(&shutdown::DEFAULT_SHUTDOWN_STAGES)
     }
 
     fn terminal_screen(&self) -> Option<Arc<RwLock<vt100::Parser>>> {
@@ -542,13 +599,30 @@ impl AgentTransport for PtyPane {
 
 impl Drop for PtyPane {
     fn drop(&mut self) {
-        // Best-effort: signal the child process group only if still running so
-        // the reader/writer threads wind down without touching recycled PIDs.
-        if self.is_alive() {
-            shutdown::best_effort_sighup(self.child_pid, self.killer.as_mut());
+        // Never touch PID/PGID once the process group is already drained and reaped.
+        if self.group_drained || self.exit_status.is_none() {
+            return;
         }
+        self.writer_tx = None;
+        self.master = None;
+        if let Some(pgid) = self.pinned_pgid {
+            if self.is_alive() || shutdown::process_group_has_live_members(pgid) {
+                shutdown::best_effort_sighup(Some(pgid), self.killer.as_mut());
+            }
+        } else if self.is_alive() {
+            shutdown::best_effort_sighup(None, self.killer.as_mut());
+        }
+        if let Some(mut child) = self.child.take() {
+            shutdown::reap_after_drop(&mut child, self.exit_status.as_deref());
+        }
+        self.pinned_pgid = None;
+        self.child_pid = None;
+        self.killer = None;
+        self.group_drained = true;
     }
 }
 
+#[cfg(test)]
+mod shutdown_tests;
 #[cfg(test)]
 mod tests;

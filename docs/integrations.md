@@ -486,16 +486,43 @@ child environment by each functional adapter. The separate hook slot retained
 on `LaunchSpec` is reserved and empty; the PTY transport does not interpret it.
 When the shell exits, Brain explicitly shuts down both live controllers before
 releasing the session lock, so teardown does not depend on `PtyPane::drop`.
-`PtyPane::shutdown` (`src/pty_pane/shutdown.rs`) terminates the PTY child's
-entire `setsid` process group within the 2-second shutdown budget using bounded
-escalation (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL` 1000 ms), waiting
-for both leader exit and process-group drain so children that ignore `SIGHUP`
-or lingering hook descendants cannot hold the panel or launch bundle open.
-`LaunchBundle::confirm_exit_and_cleanup` retries `DirectoryNotEmpty` boundedly
-only when every remaining top-level entry is a recognized bundle subdirectory
-or file (failing closed immediately on any unrecognized entry), and untracked
-grant revocation treats an already-removed `lifecycle/` directory as already
-revoked so retained bundles remain retryable.
+`PtyPane::shutdown` (`src/pty_pane/shutdown.rs`) observes leader exit without
+reaping (`kqueue` `EVFILT_PROC` + `NOTE_EXIT`/`NOTE_EXITSTATUS` on macOS/BSD,
+`waitid(WEXITED | WNOWAIT)` on Linux) and records leader exit before logging,
+keeping the leader unreaped as a zombie to pin both PID and PGID in the kernel
+until process-group drain completes. Teardown terminates the PTY child's entire
+`setsid` process group within the bounded 2-second budget (`SIGHUP` 400 ms ->
+`SIGTERM` 600 ms -> `SIGKILL` 1000 ms) and tracks explicit `group_drained`
+state so lingering descendants are still drained when the leader has already
+exited (`is_alive() == false`) and across retained-controller retries after a
+shutdown timeout (whether the leader exited on Attempt 1 or stayed alive). Once
+leader exit and group drain are both confirmed, `PtyPane` reaps the leader,
+clears `child_pid` / `pinned_pgid`, and marks `group_drained = true` so later
+`shutdown()` calls and `Drop` are idempotent no-ops that never re-signal a
+recycled PID or PGID; `Drop` on an undrained pane sends best-effort
+`killpg(pgid, SIGHUP)` (never falling back to `kill(pgid, ...)` on `ESRCH`)
+before a bounded leader reap.
+Descriptor-confined bundle cleanup (`src/agent/controller/bundle/{fd,cleanup}.rs`)
+pins `(dev, ino, uid == geteuid())` of `bundle_root` and `lifecycle/` at
+`LaunchBundle::create` and in `try_claim_for_reap_at` before opening
+`owner.lock` via `openat`, and governs all four bundle removal paths
+(`confirm_exit_and_cleanup`, `cleanup_before_spawn`, `create` rollback, and
+`reap_stale_bundles`). Every cleanup iteration re-opens `bundle_root` via
+`openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, re-verifies
+`(dev, ino, uid)` via `fstat`, sweeps recognized subdirectories recursively via
+`nix::dir::Dir` and `unlinkat` (unlinking symlinks, regular files, FIFOs, and
+sockets without ever traversing symlinks), retries `DirectoryNotEmpty`
+boundedly only while recognized subdirectories remain, fails closed immediately
+on unrecognized entries or identity/symlink swaps, unlinks `owner.json` and
+`owner.lock` only after all recognized subdirectories are gone and zero
+unrecognized entries remain, re-verifies `(dev, ino, uid)` before
+`unlinkat(launches_fd, name, RemoveDir)`, and converges cleanly to `Ok(())`
+when `bundle_root` was already removed externally (`ENOENT`). `grant.rs` and
+`owner.rs` likewise anchor every `grant.lock`, `grant.json`, `owner.json`, and
+directory `fsync` operation to `openat(O_NOFOLLOW)`-verified descriptors (with
+`fstat` checks on `grant.lock` owner/mode/nlink), treating an already-removed
+`lifecycle/` directory as already revoked on retry while refusing symlinked or
+replaced `bundle_root` / `lifecycle/` directories.
 
 Every `LaunchRequest` carries an immutable access-policy snapshot built from the
 selected workspace, resolved actor, and portable config. Before frontend probes,
