@@ -316,8 +316,15 @@ class TestM2ReceiverHandlers(unittest.TestCase):
         )
         self.assertTrue(gate2.is_set())
 
-        # Confirm receiver_recovery wires the helper into pre-accept-retry.
-        self.assertIs(receiver_recovery.advance_ready_hold, ready_gate.advance_ready_hold)
+        # Confirm receiver_recovery wires the stronger readiness + child-observation helpers.
+        self.assertIs(
+            receiver_recovery.advance_turn_observation_hold,
+            ready_gate.advance_turn_observation_hold,
+        )
+        self.assertIs(
+            receiver_recovery.attempt_observation_ready,
+            ready_gate.attempt_observation_ready,
+        )
 
 
 if __name__ == "__main__":

@@ -22,7 +22,11 @@ from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
 from opencode_workspace import has_trust_banner, resolve_opencode_binary
 from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
-from ready_gate import advance_ready_hold
+from ready_gate import (
+    advance_turn_observation_hold,
+    attempt_observation_ready,
+    launcher_comms_for_frontend,
+)
 from receiver_e2e import (
     M1_API_KEY,
     M1_MEMBER_EMAIL,
@@ -37,7 +41,7 @@ from receiver_e2e import (
 )
 from registry import LoopbackNpmRegistry
 from runner import _resolve_frontend_binary
-from terminal import run_pty
+from terminal import live_observed_frontend_children, run_pty
 from workspace import create_disposable_workspace
 
 M1_PEER_PHONE = "+15550100099"
@@ -94,7 +98,7 @@ def _query_jobs(state_db: pathlib.Path) -> list[dict[str, Any]]:
             if "receiver_jobs" not in tables:
                 return []
             rows = conn.execute(
-                "SELECT job_id, job_token, conversation_id, state, retry_count, "
+                "SELECT job_id, job_token, conversation_id, state, retry_count, attempt_kind, "
                 "accepted_at_unix_ms, completed_at_unix_ms, observation_instance, observation_session_id "
                 "FROM receiver_jobs ORDER BY received_at_unix_ms ASC"
             ).fetchall()
@@ -517,12 +521,19 @@ def run_a03_fresh_followup_dup_unrelated(
     ]
     oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
+    launcher_comms = launcher_comms_for_frontend(frontend)
+    g1 = threading.Event()
+    g2 = threading.Event()
+    g3 = threading.Event()
 
     with (
         LoopbackModelServer(turns, api_key=M1_API_KEY) as model_srv,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
         LoopbackProviderServer(api_key=M1_API_KEY) as provider_srv,
     ):
+        model_srv.hold_first_request(n1, g1, abort_held=False)
+        model_srv.hold_first_request(n2, g2, abort_held=False)
+        model_srv.hold_first_request(n3, g3, abort_held=False)
         with IsolatedContext.create(
             extra_path_dirs=[oc_bin.parent],
             registry_url=npm_reg.base_url,
@@ -541,6 +552,15 @@ def run_a03_fresh_followup_dup_unrelated(
                 "port": None,
                 "max_regs": 0,
                 "verified_ids": set(),
+                "baseline_ready_count": 0,
+                "baseline_child_pids": set(),
+                "n1_obs_since": None,
+                "n1_child_pids": set(),
+                "n1_ready_count": 0,
+                "n2_obs_since": None,
+                "n2_child_pids": set(),
+                "n2_ready_count": 0,
+                "n3_obs_since": None,
                 "s1": 0,
                 "sdup": 0,
                 "jdup": 0,
@@ -552,6 +572,8 @@ def run_a03_fresh_followup_dup_unrelated(
 
             def _stop() -> bool:
                 st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                live_children = live_observed_frontend_children()
+                now = time.monotonic()
                 finals, _, regs = _query_deliveries_summary(state_db)
                 st["max_regs"] = max(st["max_regs"], regs)
                 jobs = _query_jobs(state_db)
@@ -562,6 +584,8 @@ def run_a03_fresh_followup_dup_unrelated(
                 if st["stage"] == "wait_ready":
                     ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
                     if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
+                        st["baseline_ready_count"] = len(st["verified_ids"])
+                        st["baseline_child_pids"] = {c[0] for c in live_children}
                         st["s1"] = _send_inbound(
                             port,
                             channel=channel,
@@ -585,7 +609,25 @@ def run_a03_fresh_followup_dup_unrelated(
                     return False
 
                 if st["stage"] == "wait_job1":
+                    if not g1.is_set():
+                        st["n1_obs_since"], obs1 = advance_turn_observation_hold(
+                            gate=g1,
+                            held_seen=model_srv.held_request_seen(n1),
+                            verified_ready_ids=st["verified_ids"],
+                            observed_children=live_children,
+                            held_since=st["n1_obs_since"],
+                            now=now,
+                            min_ready_count=max(1, int(st["baseline_ready_count"]) + 1),
+                            exclude_child_pids=st["baseline_child_pids"],
+                            exclude_launcher_comms=launcher_comms,
+                            timeout_s=5.0,
+                        )
+                        if obs1 in ("observed", "timed_out"):
+                            st["n1_child_pids"] = {c[0] for c in live_children}
+                            st["n1_ready_count"] = len(st["verified_ids"])
                     if finals >= 1 and len([j for j in jobs if j["state"] == "done"]) >= 1:
+                        st["n1_child_pids"].update(c[0] for c in live_children)
+                        st["n1_ready_count"] = max(int(st["n1_ready_count"]), len(st["verified_ids"]))
                         m2_id = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
                         st["s2"] = _send_inbound(
                             port,
@@ -600,7 +642,25 @@ def run_a03_fresh_followup_dup_unrelated(
                     return False
 
                 if st["stage"] == "wait_job2":
+                    if not g2.is_set():
+                        st["n2_obs_since"], obs2 = advance_turn_observation_hold(
+                            gate=g2,
+                            held_seen=model_srv.held_request_seen(n2),
+                            verified_ready_ids=st["verified_ids"],
+                            observed_children=live_children,
+                            held_since=st["n2_obs_since"],
+                            now=now,
+                            min_ready_count=max(2, int(st["n1_ready_count"]) + 1),
+                            exclude_child_pids=st["n1_child_pids"],
+                            exclude_launcher_comms=launcher_comms,
+                            timeout_s=5.0,
+                        )
+                        if obs2 in ("observed", "timed_out"):
+                            st["n2_child_pids"] = {c[0] for c in live_children}
+                            st["n2_ready_count"] = len(st["verified_ids"])
                     if finals >= 2 and len([j for j in jobs if j["state"] == "done"]) >= 2:
+                        st["n2_child_pids"].update(c[0] for c in live_children)
+                        st["n2_ready_count"] = max(int(st["n2_ready_count"]), len(st["verified_ids"]))
                         m3_id = f"SM{uuid.uuid4().hex}" if channel == "sms" else f"em-{uuid.uuid4().hex[:12]}"
                         st["s3"] = _send_inbound(
                             port,
@@ -616,6 +676,19 @@ def run_a03_fresh_followup_dup_unrelated(
                     return False
 
                 if st["stage"] == "wait_job3":
+                    if not g3.is_set():
+                        st["n3_obs_since"], _ = advance_turn_observation_hold(
+                            gate=g3,
+                            held_seen=model_srv.held_request_seen(n3),
+                            verified_ready_ids=st["verified_ids"],
+                            observed_children=live_children,
+                            held_since=st["n3_obs_since"],
+                            now=now,
+                            min_ready_count=max(3, int(st["n2_ready_count"]) + 1),
+                            exclude_child_pids=st["n2_child_pids"],
+                            exclude_launcher_comms=launcher_comms,
+                            timeout_s=5.0,
+                        )
                     if finals >= 3 and len([j for j in jobs if j["state"] == "done"]) >= 3:
                         if st["done_at"] is None:
                             st["done_at"] = time.monotonic()
@@ -623,16 +696,21 @@ def run_a03_fresh_followup_dup_unrelated(
                     return False
                 return False
 
-            pty_res = run_pty(
-                brain_bin.resolve(),
-                ["--with-receiver", "-w", "m1-fixture", flag],
-                cwd=home,
-                env=env,
-                timeout_seconds=timeout_seconds,
-                loopback_only=True,
-                stop_when=_stop,
-                step_send=None,  # ZERO keyboard input
-            )
+            try:
+                pty_res = run_pty(
+                    brain_bin.resolve(),
+                    ["--with-receiver", "-w", "m1-fixture", flag],
+                    cwd=home,
+                    env=env,
+                    timeout_seconds=timeout_seconds,
+                    loopback_only=True,
+                    stop_when=_stop,
+                    step_send=None,  # ZERO keyboard input
+                )
+            finally:
+                g1.set()
+                g2.set()
+                g3.set()
             elapsed_ms = int((time.monotonic() - started) * 1000)
             jobs = _query_jobs(state_db)
             convs = _query_conversations(state_db)
@@ -717,7 +795,7 @@ def run_a03_fresh_followup_dup_unrelated(
                     f"stage={st['stage']},jobs={len(jobs)},jdup={st['jdup']},finals={finals},"
                     f"prov={prov_finals},per_ans={per_ans_ok},same_conv={same_conv},"
                     f"same_native={same_native},new_inst={new_inst},unrel={unrelated_ok},"
-                    f"regs={st['max_regs']},trust={trust_seen}"
+                    f"regs={st['max_regs']},ready={bool(st['verified_ids'])},trust={trust_seen}"
                 )
             )
             return ReceiverCaseResult(
@@ -788,11 +866,14 @@ def run_a03_pre_acceptance_retry(
                     override_cmd=str(launcher.launcher_path),
                 )
                 state_db = home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
+                launcher_comms = launcher_comms_for_frontend(frontend)
                 ready_gate = threading.Event()
                 model_srv.hold_first_request(n1, ready_gate, abort_held=False)
                 st: dict[str, Any] = {
                     "sent": False,
                     "verified_ids": set(),
+                    "baseline_ready_count": 0,
+                    "baseline_child_pids": set(),
                     "max_regs": 0,
                     "done_at": None,
                     "held_since": None,
@@ -800,13 +881,21 @@ def run_a03_pre_acceptance_retry(
 
                 def _stop() -> bool:
                     st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                    st["held_since"] = advance_ready_hold(
-                        gate=ready_gate,
-                        held_seen=model_srv.held_request_seen(n1),
-                        verified_ids=st["verified_ids"],
-                        held_since=st["held_since"],
-                        now=time.monotonic(),
-                    )
+                    live_children = live_observed_frontend_children()
+                    now = time.monotonic()
+                    if st["sent"] and not ready_gate.is_set():
+                        st["held_since"], _ = advance_turn_observation_hold(
+                            gate=ready_gate,
+                            held_seen=model_srv.held_request_seen(n1),
+                            verified_ready_ids=st["verified_ids"],
+                            observed_children=live_children,
+                            held_since=st["held_since"],
+                            now=now,
+                            min_ready_count=max(1, int(st["baseline_ready_count"]) + 1),
+                            exclude_child_pids=st["baseline_child_pids"],
+                            exclude_launcher_comms=launcher_comms,
+                            timeout_s=5.0,
+                        )
                     finals, _, regs = _query_deliveries_summary(state_db)
                     st["max_regs"] = max(st["max_regs"], regs)
                     jobs = _query_jobs(state_db)
@@ -830,6 +919,8 @@ def run_a03_pre_acceptance_retry(
                                 text=f"Reply concisely to {n1}",
                             )
                             if code in (200, 202):
+                                st["baseline_ready_count"] = len(st["verified_ids"])
+                                st["baseline_child_pids"] = {c[0] for c in live_children}
                                 st["sent"] = True
                         return False
 
@@ -912,7 +1003,7 @@ def run_a03_pre_acceptance_retry(
                 else (
                     f"sent={st['sent']},attempts={len(attempts)},injected={injected_pre_accept},"
                     f"retry_cnt={job.get('retry_count')},new_inst={new_inst},"
-                    f"finals={finals},per_ans={per_ans},trust={trust_seen}"
+                    f"finals={finals},per_ans={per_ans},ready={bool(st['verified_ids'])},trust={trust_seen}"
                 )
             )
             return ReceiverCaseResult(
@@ -956,8 +1047,10 @@ def run_a03_interrupted_accepted_recovery(
     a1 = f"ansrec-{frontend}-{channel}-{uuid.uuid4().hex[:5]}"
     turns = [TurnSpec(nonce=n1, answer_text=a1)]
     gate = threading.Event()
+    gate2 = threading.Event()
     oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
+    launcher_comms = launcher_comms_for_frontend(frontend)
 
     with (
         LoopbackModelServer(turns, api_key=M1_API_KEY) as model_srv,
@@ -981,6 +1074,12 @@ def run_a03_interrupted_accepted_recovery(
             st: dict[str, Any] = {
                 "stage": "wait_ready",
                 "verified_ids": set(),
+                "baseline_ready_count": 0,
+                "baseline_child_pids": set(),
+                "att1_obs_since": None,
+                "att1_child_pids": set(),
+                "att1_ready_count": 0,
+                "att2_obs_since": None,
                 "max_regs": 0,
                 "orig_conv_id": None,
                 "orig_session_id": None,
@@ -993,6 +1092,8 @@ def run_a03_interrupted_accepted_recovery(
 
             def _stop() -> bool:
                 st["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
+                live_children = live_observed_frontend_children()
+                now = time.monotonic()
                 finals, _, regs = _query_deliveries_summary(state_db)
                 st["max_regs"] = max(st["max_regs"], regs)
                 jobs = _query_jobs(state_db)
@@ -1002,6 +1103,8 @@ def run_a03_interrupted_accepted_recovery(
                 if st["stage"] == "wait_ready":
                     ready_ok = True if frontend in ("codex", "opencode") else bool(st["verified_ids"])
                     if port is not None and _count_sessions(state_db, frontend) > 0 and ready_ok:
+                        st["baseline_ready_count"] = len(st["verified_ids"])
+                        st["baseline_child_pids"] = {c[0] for c in live_children}
                         bpid = _find_brain_pid(home)
                         st["brain_pid"] = bpid
                         st["baseline_pids"] = set(_new_brain_child_pids(bpid, set()))
@@ -1027,6 +1130,20 @@ def run_a03_interrupted_accepted_recovery(
                             and job.get("observation_session_id")
                             and model_srv.held_request_seen(n1)
                         ):
+                            st["att1_obs_since"], obs_state = attempt_observation_ready(
+                                verified_ready_ids=st["verified_ids"],
+                                observed_children=live_children,
+                                accepted_since=st["att1_obs_since"],
+                                now=now,
+                                min_ready_count=max(1, int(st["baseline_ready_count"]) + 1),
+                                exclude_child_pids=st["baseline_child_pids"],
+                                exclude_launcher_comms=launcher_comms,
+                                timeout_s=5.0,
+                            )
+                            if obs_state == "pending":
+                                return False
+                            st["att1_child_pids"] = {c[0] for c in live_children}
+                            st["att1_ready_count"] = len(st["verified_ids"])
                             st["orig_conv_id"] = job["conversation_id"]
                             st["orig_session_id"] = job["observation_session_id"]
                             st["attempt1_inst"] = job["observation_instance"]
@@ -1045,11 +1162,27 @@ def run_a03_interrupted_accepted_recovery(
                                 if _kill_receiver_child(pid):
                                     st["interrupted"] = True
                             if st["interrupted"]:
+                                # Re-arm non-aborting hold for Recovery Attempt 2 BEFORE releasing gate.
+                                model_srv.hold_first_request(n1, gate2, abort_held=False)
                                 gate.set()
                                 st["stage"] = "wait_recovery_done"
                     return False
 
                 if st["stage"] == "wait_recovery_done":
+                    if not gate2.is_set():
+                        rec_active = bool(jobs and jobs[0].get("attempt_kind") == "recovery")
+                        st["att2_obs_since"], _ = advance_turn_observation_hold(
+                            gate=gate2,
+                            held_seen=(rec_active and model_srv.held_request_seen(n1)),
+                            verified_ready_ids=st["verified_ids"],
+                            observed_children=live_children,
+                            held_since=st["att2_obs_since"],
+                            now=now,
+                            min_ready_count=max(2, int(st["att1_ready_count"]) + 1),
+                            exclude_child_pids=st["att1_child_pids"],
+                            exclude_launcher_comms=launcher_comms,
+                            timeout_s=5.0,
+                        )
                     if finals >= 1 and jobs and jobs[0]["state"] == "done":
                         if st["done_at"] is None:
                             st["done_at"] = time.monotonic()
@@ -1070,6 +1203,7 @@ def run_a03_interrupted_accepted_recovery(
                 )
             finally:
                 gate.set()
+                gate2.set()
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             jobs = _query_jobs(state_db)
@@ -1116,7 +1250,7 @@ def run_a03_interrupted_accepted_recovery(
                     f"stage={st['stage']},interrupted={st['interrupted']},"
                     f"state={job.get('state')},same_conv={same_conv},"
                     f"same_native={same_native},new_inst={new_inst},"
-                    f"finals={finals},per_ans={per_ans},trust={trust_seen}"
+                    f"finals={finals},per_ans={per_ans},ready={bool(st['verified_ids'])},trust={trust_seen}"
                 )
             )
             return ReceiverCaseResult(
