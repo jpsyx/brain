@@ -38,12 +38,16 @@ _REASONS = frozenset(
     receipt-reconcile-error receipt-write-error recorded recorded-deferred-ready
     rejected-transition revoked session-start-no-session settled-incomplete skill-ready
     skill-ready-deferred target-conflict timeout untrusted-auth untrusted-snapshot
-    write-failed
+    write-failed session_lookup session_lookup_response message_lookup
+    message_lookup_response accepted progressing completed
     """.split()
 )
 # Reasons ending in an exception type or exit status keep only their family.
 _FAMILIES = ("bad-stdin", "db-connect", "db-lock", "post-commit-error", "error", "exit")
-_BRIDGE_RE = re.compile(r"(session_start_bridge|session_stop_bridge|observation_bridge)(?:-(.*))?")
+_BRIDGE_RE = re.compile(
+    r"(session_start_bridge|session_stop_bridge|receiver_acceptance_bridge|receiver_progress_bridge)"
+    r"(?:-(.*))?"
+)
 
 
 def _reason(reason: str) -> str:

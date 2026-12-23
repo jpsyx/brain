@@ -71,6 +71,21 @@ class LaunchDiagnosticsTests(unittest.TestCase):
             "|pi:session_stop_bridge-error=1|session-start:db-connect=1|stop-bridge:exit=1]",
         )
 
+    def test_every_plugin_lookup_and_receiver_reason_is_named(self) -> None:
+        reasons = (
+            "session_lookup",
+            "session_lookup_response",
+            "message_lookup",
+            "message_lookup_response",
+            "receiver_acceptance_bridge-ok",
+            "receiver_progress_bridge-failed",
+            "accepted",
+            "progressing",
+            "completed",
+        )
+        logs = "".join(f"t hook event=opencode reason={r} frontend=opencode\n" for r in reasons)
+        self.assertNotIn("other", launch_diagnostics(logs))
+
     def test_oversized_restore_numbers_are_not_reported(self) -> None:
         report = launch_diagnostics(
             "t manual session restore complete restored=15551234567 failed=4111111111111111\n"

@@ -16,6 +16,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from evidence import validate_row
+from pty_reap import _peek_exited
 from exec_observer import (
     _resolve_native_realpath,
     effective_session_exit_code,
@@ -226,6 +227,15 @@ class TestV49Hardening(unittest.TestCase):
         self,
     ) -> None:
         sigterm = -int(signal.SIGTERM)
+        child: list[int] = []
+
+        def _wait_until_exited() -> None:
+            # Order by observed child exit, never by sleeps a loaded host can outrun.
+            deadline = time.monotonic() + 4.0
+            while not _peek_exited(child[-1]):
+                self.assertLess(time.monotonic(), deadline, "child never exited")
+                time.sleep(0.01)
+
         with tempfile.TemporaryDirectory() as tmp:
             # 1. Child dies from SIGTERM while/before stop_when returns True -> stopped_early MUST be False.
             reset_case_observations()
@@ -236,7 +246,8 @@ class TestV49Hardening(unittest.TestCase):
                 env=dict(os.environ),
                 timeout_seconds=5.0,
                 loopback_only=False,
-                stop_when=lambda: (time.sleep(0.08) or True),
+                on_start=child.append,
+                stop_when=lambda: (_wait_until_exited() or True),
             )
             self.assertFalse(
                 res.stopped_early,
@@ -254,17 +265,22 @@ class TestV49Hardening(unittest.TestCase):
 
             def _delayed_stop() -> bool:
                 calls["n"] += 1
-                return calls["n"] >= 2
+                if calls["n"] == 1:
+                    _wait_until_exited()
+                    return False
+                return True
 
             res2 = run_pty(
                 "/bin/sh",
-                ["-c", "sleep 0.02; kill -TERM $$"],
+                ["-c", "sleep 0.3; kill -TERM $$"],
                 cwd=pathlib.Path(tmp),
                 env=dict(os.environ),
                 timeout_seconds=5.0,
                 loopback_only=False,
+                on_start=child.append,
                 stop_when=_delayed_stop,
             )
+            self.assertLessEqual(calls["n"], 1, "an exited child must not be asked to stop")
             self.assertFalse(res2.stopped_early)
             self.assertEqual(res2.exit_code, sigterm)
             runs2 = observed_case_runs()
