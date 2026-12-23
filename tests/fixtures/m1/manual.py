@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from diagnostics import launch_diagnostics
 from frames import FrameSnapshot, ScreenHelper, default_m2_screen_path
 from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
@@ -1010,7 +1011,8 @@ def run_a01_manual_variant(
                     f"rot_id={rot_id_changed},retries={post_ready_retries},"
                     f"id_same={native_id_preserved},resumed={'resumed=true' in logs},"
                     f"new_ids={len(l2['new_ids'])},map={mapping_verified},"
-                    f"trust_hash={source_trust_unchanged},trust_ui={trust_seen}"
+                    f"trust_hash={source_trust_unchanged},trust_ui={trust_seen},"
+                    f"diag={launch_diagnostics(_read_brain_logs(home))}"
                 )
             )
             return ManualLifecycleResult(
@@ -1270,7 +1272,8 @@ def run_a01_restart_palette(
                     f"retries={post_ready_retries},"
                     f"before_ids={len(st['before_ids'])},after_ids={len(st['after_ids'])},"
                     f"id_same={native_id_preserved},map={mapping_verified},"
-                    f"trust_hash={source_trust_unchanged},trust_ui={trust_seen}"
+                    f"trust_hash={source_trust_unchanged},trust_ui={trust_seen},"
+                    f"diag={launch_diagnostics(_read_brain_logs(home))}"
                 )
             )
             return ManualLifecycleResult(
