@@ -102,11 +102,18 @@ printf '%s\n' "$config_help" | grep -F -- '--pure' >/dev/null
 pure_resolved=$(run_probe "$@" debug config --pure)
 printf '%s' "$pure_resolved" | python3 -c 'import json,sys; value=json.load(sys.stdin); assert isinstance(value, dict)'
 
-resolved=$(run_probe "$@" debug config)
+# A resume ID makes the plugin call its session bridge while it loads. The probe
+# holds no launch grant, so the bridge must refuse and nothing may report ready.
+resolved=$(BRAIN_OPENCODE_RESUME_ID=brain-compatibility-probe run_probe "$@" debug config)
 printf '%s' "$resolved" | python3 -c 'import json,sys; value=json.load(sys.stdin); assert isinstance(value, dict)'
 
-if [ ! -f "$probe_lifecycle/ready" ]; then
-    printf 'OpenCode plugin initialization marker missing at %s/ready\n' "$probe_lifecycle" >&2
+if ! grep -qs 'event=opencode reason=session_start_bridge-grant-revoked' \
+    "$probe_home"/.cache/brain/logs/*__hook__*.log; then
+    printf 'OpenCode did not initialize the Brain plugin: its bridge refusal was not logged\n' >&2
+    exit 1
+fi
+if [ -e "$probe_lifecycle/ready" ]; then
+    printf 'Brain OpenCode plugin reported ready without a launch grant\n' >&2
     exit 1
 fi
 

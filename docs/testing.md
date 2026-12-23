@@ -2272,7 +2272,7 @@ row and the status-line cancellation message.
 
 - **Offline release test (`tests/m1_harness.rs`):** Runs `python3 -B -m unittest discover -s tests/fixtures/m1` with null stdin and zero network or installed frontend requirements. Verifies forged-row rejection (zero turns, leaked sentinel, duplicate delivery, completion-only snapshot, missing/duplicate keys, and repo-local output path refusal).
 - **Real-binary compatibility & matrix scripts:**
-  - `sh scripts/check_opencode_compatibility.sh opencode` (isolated HOME/XDG + loopback 404 npm registry + explicit `file://` plugin URI + `ready` marker check).
+  - `sh scripts/check_opencode_compatibility.sh opencode` (isolated HOME/XDG + loopback 404 npm registry + explicit `file://` plugin URI; requires the plugin's logged `grant-revoked` bridge refusal and no `ready` marker, because an ungranted load must not claim readiness).
   - `python3 -B scripts/check_m1_trust.py --native-controls opencode --results <outside-repo.jsonl>`
   - `python3 -B scripts/check_m1_trust.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>`
 - **D42 / M1-F18 launch-compatibility gate (`tests/fixtures/m1/d42.py` & `src/tui/app_brain/tests/launch_compatibility.rs`):**

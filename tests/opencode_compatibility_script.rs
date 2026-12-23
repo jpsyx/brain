@@ -53,23 +53,38 @@ fn local_compatibility_script_runs_all_non_provider_probes_in_isolation() {
     );
 }
 
-#[test]
-fn local_compatibility_script_fails_when_plugin_initialization_marker_is_missing() {
+fn run_script_with(variable: &str) -> std::process::Output {
     let fake =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/fake_opencode.sh");
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check_opencode_compatibility.sh");
 
-    let output = Command::new("/bin/sh")
+    Command::new("/bin/sh")
         .arg(script)
         .arg(&fake)
-        .env("FAKE_OPENCODE_SKIP_READY", "1")
+        .env(variable, "1")
         .output()
-        .expect("run local OpenCode compatibility script");
+        .expect("run local OpenCode compatibility script")
+}
+
+#[test]
+fn local_compatibility_script_fails_when_the_plugin_never_loads() {
+    let output = run_script_with("FAKE_OPENCODE_SKIP_PLUGIN");
 
     assert!(
         !output.status.success(),
-        "script must fail when plugin initialization marker is missing; stdout:\n{}",
+        "script must fail when the plugin never initializes; stdout:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn local_compatibility_script_fails_when_an_ungranted_load_reports_ready() {
+    let output = run_script_with("FAKE_OPENCODE_UNGRANTED_READY");
+
+    assert!(
+        !output.status.success(),
+        "script must fail when a load without a grant publishes ready; stdout:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
 }

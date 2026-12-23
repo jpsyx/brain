@@ -35,7 +35,17 @@ case "$*" in
         printf '{}\n'
         ;;
     "debug config")
-        if [ -n "${BRAIN_LIFECYCLE_DIR:-}" ] && [ "${FAKE_OPENCODE_SKIP_READY:-0}" != "1" ]; then
+        if [ "${BRAIN_OPENCODE_RESUME_ID:-}" = "brain-compatibility-probe" ]; then
+            # The real plugin logs this refusal when it loads without a grant.
+            if [ "${FAKE_OPENCODE_SKIP_PLUGIN:-0}" != "1" ]; then
+                mkdir -p "$HOME/.cache/brain/logs"
+                printf 't hook event=opencode reason=session_start_bridge-grant-revoked frontend=opencode\n' \
+                    >> "$HOME/.cache/brain/logs/t__hook__global__daily.log"
+            fi
+            if [ "${FAKE_OPENCODE_UNGRANTED_READY:-0}" = "1" ]; then
+                printf 'opencode\n' > "$BRAIN_LIFECYCLE_DIR/ready"
+            fi
+        elif [ -n "${BRAIN_LIFECYCLE_DIR:-}" ] && [ "${FAKE_OPENCODE_SKIP_READY:-0}" != "1" ]; then
             printf 'opencode\n' > "$BRAIN_LIFECYCLE_DIR/ready"
         fi
         printf '{}\n'
