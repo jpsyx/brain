@@ -1012,7 +1012,7 @@ def run_a01_manual_variant(
                     f"id_same={native_id_preserved},resumed={'resumed=true' in logs},"
                     f"new_ids={len(l2['new_ids'])},map={mapping_verified},"
                     f"trust_hash={source_trust_unchanged},trust_ui={trust_seen},"
-                    f"diag={launch_diagnostics(_read_brain_logs(home))}"
+                    f"diag={launch_diagnostics(logs)}"
                 )
             )
             return ManualLifecycleResult(
@@ -1273,7 +1273,7 @@ def run_a01_restart_palette(
                     f"before_ids={len(st['before_ids'])},after_ids={len(st['after_ids'])},"
                     f"id_same={native_id_preserved},map={mapping_verified},"
                     f"trust_hash={source_trust_unchanged},trust_ui={trust_seen},"
-                    f"diag={launch_diagnostics(_read_brain_logs(home))}"
+                    f"diag={launch_diagnostics(logs)}"
                 )
             )
             return ManualLifecycleResult(
