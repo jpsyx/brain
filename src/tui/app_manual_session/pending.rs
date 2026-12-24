@@ -288,6 +288,7 @@ impl App {
             }
             if let Some(ref cleanup) = item.manual_cleanup {
                 let result = match cleanup.kind {
+                    crate::tui::state::ManualCleanupKind::ReservedReuse => Ok(()),
                     crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced => self
                         .services
                         .release_manual_session(&cleanup.record.id, &cleanup.scope),

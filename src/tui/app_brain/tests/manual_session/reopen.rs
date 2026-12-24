@@ -56,6 +56,59 @@ fn explicit_main_close_retains_reservation_and_reopen_reuses_exact_session() {
 }
 
 #[test]
+fn failed_reserved_main_reopen_keeps_reservation_lock_until_quit() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let scope = interactive_scope(&app);
+    let first = TransportRecording::default();
+    app.brain.replace_brain_transport(first.transport());
+    assert!(app.open_or_focus_brain(None));
+    let bound = app
+        .services
+        .locked_session_for_instance(app.brain.instance(), &scope)
+        .expect("bound main native session");
+    let _transcript = ClaudeTranscript::create(app.context.workspace().root(), &bound);
+    app.close_main_session();
+
+    // A reserved reopen that fails at spawn reuses the reservation without
+    // claiming anything, so it must not release the reservation's native lock.
+    let failing = TransportRecording::default();
+    failing.fail_next_spawn("simulated spawn error");
+    app.brain.replace_brain_transport(failing.transport());
+    let _ = app.open_or_focus_brain(None);
+    assert!(app.brain.main_controller().is_none());
+    assert!(matches!(
+        app.brain.main_history(),
+        crate::tui::app_manual_session::MainHistoryState::Reserved(_)
+    ));
+    assert_eq!(
+        app.services
+            .locked_session_for_instance(app.brain.instance(), &scope),
+        Some(bound.clone()),
+        "a failed reserved reopen must keep the reservation lock until TUI quit"
+    );
+
+    // A later reopen reuses the surviving reservation and resumes the same session.
+    let second = TransportRecording::default();
+    app.brain.replace_brain_transport(second.transport());
+    assert!(app.open_or_focus_brain(None));
+    let specs = second.launch_specs();
+    assert_eq!(specs.len(), 1);
+    assert!(specs[0].command.contains(&bound));
+
+    // Quit releases the reserved lock without a checked-release failure.
+    app.close_main_session();
+    app.release_manual_session_locks()
+        .expect("quit must release the reserved lock");
+    assert_eq!(
+        app.services
+            .locked_session_for_instance(app.brain.instance(), &scope),
+        None
+    );
+}
+
+#[test]
 fn reopen_main_with_missing_saved_history_explains_and_starts_fresh_without_alternate() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);

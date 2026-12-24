@@ -409,7 +409,9 @@ impl App {
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
         if let Err(error) = controller.spawn_prepared(prepared) {
-            let cleanup_kind = if saved {
+            let cleanup_kind = if reserved_main.is_some() && resumed_session_id.is_some() {
+                crate::tui::state::ManualCleanupKind::ReservedReuse
+            } else if saved {
                 crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced
             } else if resumed_session_id.is_some() {
                 crate::tui::state::ManualCleanupKind::AttachedResumed
@@ -445,6 +447,7 @@ impl App {
                 return Err(error.into());
             }
             let cleanup = match cleanup_kind {
+                crate::tui::state::ManualCleanupKind::ReservedReuse => Ok(()),
                 crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced => {
                     self.services.release_manual_session(&record.id, &scope)
                 }

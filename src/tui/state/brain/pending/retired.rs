@@ -61,6 +61,9 @@ pub(crate) enum ManualCleanupKind {
     FreshAdditional,
     AttachedResumed,
     SavedClaimedOrReplaced,
+    /// Reserved Main reopened through its existing reservation. The attempt
+    /// claimed nothing, so the reservation's native lock stays until TUI quit.
+    ReservedReuse,
 }
 
 /// Deferred DB cleanup for a manual launch whose post-spawn `recheck_fast`
