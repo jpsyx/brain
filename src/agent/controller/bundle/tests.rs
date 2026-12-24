@@ -544,22 +544,12 @@ fn confirm_exit_and_cleanup_removes_fifo_inside_recognized_subdir() {
 /// bundle's `owner.lock` for a moment between its creation and its lock.
 #[test]
 fn creating_a_bundle_survives_a_concurrent_reaper() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let temp = tempfile::tempdir().expect("tempdir");
     let launches = temp.path().join("launches");
     drop(LaunchBundle::create(&launches, &[]).expect("create launches directory"));
-    let done = AtomicBool::new(false);
 
-    let failures: Vec<String> = std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while !done.load(Ordering::Relaxed) {
-                    reap_stale_bundles(&launches);
-                }
-            });
-        }
-        let failures = (0..200)
+    let failures: Vec<String> = with_concurrent_reapers(&launches, || {
+        (0..200)
             .filter_map(|_| match LaunchBundle::create(&launches, &[]) {
                 Ok(bundle) => {
                     bundle.cleanup_before_spawn().expect("cleanup");
@@ -567,10 +557,54 @@ fn creating_a_bundle_survives_a_concurrent_reaper() {
                 }
                 Err(error) => Some(error.to_string()),
             })
-            .collect();
-        done.store(true, Ordering::Relaxed);
-        failures
+            .collect()
     });
 
     assert_eq!(failures, Vec::<String>::new());
+}
+
+#[test]
+fn a_panicking_attempt_does_not_hang_on_concurrent_reapers() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    drop(LaunchBundle::create(&launches, &[]).expect("create launches directory"));
+    let (outcome, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_concurrent_reapers(&launches, || -> Vec<String> { panic!("attempt failed") })
+        }))
+        .is_err();
+        let _ = outcome.send(panicked);
+    });
+    let panicked = received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a panicking attempt must release the reapers instead of hanging the scope");
+    assert!(panicked, "the attempt's panic must propagate");
+}
+
+/// Runs `body` while four threads reap `launches`. The reapers stop even when
+/// `body` panics, so the scope can join them instead of hanging.
+fn with_concurrent_reapers<T>(launches: &std::path::Path, body: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct StopReapers<'a>(&'a AtomicBool);
+
+    impl Drop for StopReapers<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    reap_stale_bundles(launches);
+                }
+            });
+        }
+        let _stop = StopReapers(&done);
+        body()
+    })
 }
