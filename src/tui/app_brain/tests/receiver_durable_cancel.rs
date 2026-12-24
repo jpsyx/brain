@@ -170,3 +170,36 @@ fn repeated_close_during_cleanup_pending_retains_authority_until_shutdown_succee
     assert!(job.recovery_cleanup_instance().is_none());
     assert!(job.recovery_cleanup_session_id().is_none());
 }
+
+/// The final Close completes cleanup and removes the last receiver tab while
+/// focus sits on the brain panel. The panel is empty afterwards, so focus must
+/// leave it, or the next key is swallowed.
+#[test]
+fn final_close_after_cleanup_moves_focus_off_the_emptied_brain_panel() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.receiver.record_intent(true);
+    let clock = ReceiverClock::new();
+    app.services.replace_receiver_sync_runtime(Box::new(clock));
+    let db = Db::open(app.context.workspace()).unwrap();
+    super::receiver_durable_support::accept_sms_job(&app, &db, "close the last receiver tab", 100);
+
+    let transport = TransportRecording::default();
+    transport.fail_next_shutdown("simulated pty teardown busy");
+    app.brain.replace_receiver_transport(transport.transport());
+    app.tick_receiver();
+    let handle = app.brain.projected_handles()[0];
+    app.shell.focus_brain();
+
+    assert_eq!(
+        app.close_receiver_tab(handle),
+        crate::tui::app_brain::receiver::ReceiverCloseOutcome::CleanupRetrying
+    );
+    assert_eq!(
+        app.close_receiver_tab(handle),
+        crate::tui::app_brain::receiver::ReceiverCloseOutcome::Canceled
+    );
+    assert!(app.brain.projected_handles().is_empty());
+    assert_eq!(app.shell.focus(), Panel::Tasks);
+}

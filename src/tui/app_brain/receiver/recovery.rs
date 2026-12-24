@@ -310,15 +310,14 @@ impl App {
                 }
             }
         }
-        if self
-            .brain
-            .remove_shutdown_receiver_run(
-                pending.active.tab_id,
-                pending.effect.job_id(),
-                pending.active.attribution.instance(),
-            )
-            .is_none()
-        {
+        let old_handles = self.brain.projected_handles();
+        let removed = self.brain.remove_shutdown_receiver_run(
+            pending.active.tab_id,
+            pending.effect.job_id(),
+            pending.active.attribution.instance(),
+        );
+        self.reconcile_brain_after_change(&old_handles);
+        if removed.is_none() {
             self.defer_receiver_cleanup(pending);
         }
     }
