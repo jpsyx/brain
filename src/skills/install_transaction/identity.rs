@@ -286,7 +286,7 @@ impl LockedInstall {
         identity.validate()?;
         Ok(Self {
             identity: identity.clone(),
-            _lock: lock,
+            lock,
         })
     }
 }

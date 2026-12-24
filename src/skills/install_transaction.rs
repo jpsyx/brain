@@ -98,7 +98,15 @@ pub(crate) struct RecoveredInstall {
 
 pub(crate) struct LockedInstall {
     identity: InstallIdentity,
-    _lock: fs::File,
+    lock: fs::File,
+}
+
+impl Drop for LockedInstall {
+    fn drop(&mut self) {
+        // Closing alone is not enough: a subprocess spawning on another thread
+        // holds a copy of the descriptor until it execs, keeping the lock taken.
+        let _ = fs2::FileExt::unlock(&self.lock);
+    }
 }
 pub(crate) fn read_source_file(path: &std::path::Path) -> Result<Option<Vec<u8>>> {
     snapshot::read_optional_file(path)

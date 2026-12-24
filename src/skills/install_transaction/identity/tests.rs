@@ -71,3 +71,18 @@ fn a_v2_identity_never_reads_the_legacy_lock_or_journal() {
     v2.clear_receive().unwrap();
     assert!(v2.sync_lock().is_dir() && v2.receive_journal().is_dir());
 }
+
+/// A subprocess spawned on another thread holds a copy of every descriptor
+/// until it execs, so closing ours alone would leave the lock taken.
+#[test]
+fn a_released_install_lock_is_free_while_a_descriptor_copy_is_still_open() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let identity = InstallIdentity::sandbox_with_cache(root.path(), cache.path()).unwrap();
+    let held = LockedInstall::acquire(&identity).unwrap();
+    let inherited = held.lock.try_clone().unwrap();
+    drop(held);
+
+    LockedInstall::acquire(&identity).expect("a released lock must be free");
+    drop(inherited);
+}
