@@ -25,7 +25,7 @@ from m2_evidence_fixtures import (
 
 
 class TestM2EvidenceValidator(unittest.TestCase):
-    def test_valid_151_key_m2_report_passes_and_mutations_fail_closed(self) -> None:
+    def test_valid_115_key_m2_report_passes_and_mutations_fail_closed(self) -> None:
         keys = expected_m2_keys()
         self.assertEqual(len(keys), 115)
         with tempfile.TemporaryDirectory() as tmp:

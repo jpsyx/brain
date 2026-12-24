@@ -1,5 +1,9 @@
 # Multi-TUI M2 Close Every Session and Reopen Main Implementation Plan
 
+> **2026-12-23 scope change:** OpenCode was dropped from testing (BR-44). Its test
+> files and compatibility script are gone, M1 is 68 cases and M2 is 115; the
+> OpenCode steps and the 92/151 counts below are historical.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Keep Brain usable at zero tabs, reopen the right Main conversation on demand, submit each request once and let an intentional receiver close cancel only its unanswered job.

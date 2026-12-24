@@ -1276,7 +1276,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "XDG_CACHE_HOME": str(cancel_home / ".cache"),
                 "XDG_DATA_HOME": str(cancel_home / ".local" / "share"),
                 "XDG_STATE_HOME": str(cancel_home / ".local" / "state"),
-                "PATH": build_child_path(prepend_dirs=[resolve_opencode_binary().parent]),
+                "PATH": build_child_path(),
             }
         )
         t_cancel = time.monotonic()

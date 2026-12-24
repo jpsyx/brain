@@ -7814,5 +7814,5 @@ group/other bits), and perform private file writes through a two-step exclusive
 The M2 closeout stopped on real OpenCode startup probes exceeding the 2-second
 limit on a busy machine. The owner chose to drop OpenCode rather than tune for
 it: its dedicated tests, its M1/M2 acceptance cases and its compatibility script
-are gone (M1 is 68 cases, M2 is 115). The adapter still ships, untested, until
+are gone (M1 is 68 cases, M2 is 115). The adapter still ships, covered only by shared tests, until
 BR-44 removes the frontend.

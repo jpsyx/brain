@@ -1,4 +1,4 @@
-"""M1 public Brain acceptance matrix runner (A01-A10) driving real `target/release/brain`."""
+"""M1 public Brain acceptance matrix runner (A01-A04, A06-A10) driving real `target/release/brain`."""
 from __future__ import annotations
 
 import concurrent.futures
