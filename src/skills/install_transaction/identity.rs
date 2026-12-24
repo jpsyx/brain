@@ -256,6 +256,12 @@ impl LockedInstall {
         &self.identity
     }
     pub(crate) fn acquire(identity: &InstallIdentity) -> Result<Self> {
+        Self::acquire_observed(identity, |_| {})
+    }
+    fn acquire_observed(
+        identity: &InstallIdentity,
+        observed: impl FnOnce(&fs::File),
+    ) -> Result<Self> {
         identity.validate()?;
         identity.prepare_cache()?;
         let lock_path = identity.cache.join("install.lock");
@@ -283,11 +289,15 @@ impl LockedInstall {
                     error.into()
                 }
             })?;
-        identity.validate()?;
-        Ok(Self {
+        observed(&lock);
+        // Own the lock before the second validation so its Drop unlocks it
+        // explicitly on that early return too.
+        let locked = Self {
             identity: identity.clone(),
             lock,
-        })
+        };
+        identity.validate()?;
+        Ok(locked)
     }
 }
 

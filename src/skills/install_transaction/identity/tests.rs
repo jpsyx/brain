@@ -86,3 +86,26 @@ fn a_released_install_lock_is_free_while_a_descriptor_copy_is_still_open() {
     LockedInstall::acquire(&identity).expect("a released lock must be free");
     drop(inherited);
 }
+
+/// A second validation that fails after the lock is taken must still free it
+/// while a copy of the descriptor is open: closing our own descriptor alone
+/// would keep the lock taken.
+#[test]
+fn a_failed_revalidation_after_locking_releases_the_install_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let identity = InstallIdentity::sandbox_with_cache(root.path(), cache.path()).unwrap();
+    let manifest = WorkspaceManifest::path(root.path());
+    let mut inherited = None;
+    let revalidated = LockedInstall::acquire_observed(&identity, |lock| {
+        inherited = Some(lock.try_clone().unwrap());
+        // The workspace becomes portable after the first validation, so the
+        // second one refuses the sandbox identity.
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(&manifest, b"{}").unwrap();
+    });
+    assert!(revalidated.is_err());
+    fs::remove_file(&manifest).unwrap();
+    LockedInstall::acquire(&identity).expect("a failed acquisition must release the install lock");
+    drop(inherited);
+}
