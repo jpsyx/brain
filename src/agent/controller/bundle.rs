@@ -150,7 +150,9 @@ impl LaunchBundle {
                 "chmod launch owner lock: {error}"
             )));
         }
-        let owner_lock = match OwnedLockedFd::try_lock_exclusive(lock_fd) {
+        // Wait rather than fail: another launch's reaper can take this lock between
+        // its creation and here. It releases at once, finding no owner record.
+        let owner_lock = match OwnedLockedFd::lock_exclusive(lock_fd) {
             Ok(locked) => locked,
             Err((_fd, error)) => {
                 let _ = remove_bundle_safely(&root, bundle_id);

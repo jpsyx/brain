@@ -539,3 +539,38 @@ fn confirm_exit_and_cleanup_removes_fifo_inside_recognized_subdir() {
         .expect("FIFO inside recognized subdir must be removed cleanly (PROD-N2)");
     assert!(!root.exists(), "bundle root removed after FIFO cleanup");
 }
+
+/// Every preparation reaps first, so a concurrent launch's reaper may hold a new
+/// bundle's `owner.lock` for a moment between its creation and its lock.
+#[test]
+fn creating_a_bundle_survives_a_concurrent_reaper() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let launches = temp.path().join("launches");
+    drop(LaunchBundle::create(&launches, &[]).expect("create launches directory"));
+    let done = AtomicBool::new(false);
+
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    reap_stale_bundles(&launches);
+                }
+            });
+        }
+        let failures = (0..200)
+            .filter_map(|_| match LaunchBundle::create(&launches, &[]) {
+                Ok(bundle) => {
+                    bundle.cleanup_before_spawn().expect("cleanup");
+                    None
+                }
+                Err(error) => Some(error.to_string()),
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        failures
+    });
+
+    assert_eq!(failures, Vec::<String>::new());
+}
