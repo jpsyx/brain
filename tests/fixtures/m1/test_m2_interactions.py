@@ -88,7 +88,7 @@ class TestM2Interactions(unittest.TestCase):
     def test_d84_p04_clean_exit_waits_to_settle_and_splits_slash_exit_from_cr(self) -> None:
         # Must exist as a staged helper (never single-burst b"/exit\r" at dt=0).
         step = m2_p04_reserve._clean_exit_step
-        for fe in ("claude", "codex", "opencode"):
+        for fe in ("claude", "codex"):
             # Before post-turn settle window, emit nothing.
             self.assertEqual(step(fe, mode="exit", sub=0, dt=0.5, cur_side="right"), (0, None))
             # After settle window, send b"/exit" WITHOUT carriage return so autocomplete/TUI never eats CR.

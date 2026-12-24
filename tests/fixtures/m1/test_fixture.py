@@ -359,23 +359,6 @@ class M1FixtureTest(unittest.TestCase):
             self.assertEqual(ctx_err.exception.code, 409)
             ctx_err.exception.close()
 
-    def test_opencode_turn_summary_sanitizes_raw_output_and_session_id(self) -> None:
-        from opencode_native import _sanitize_turn_summary
-
-        raw = {
-            "new_requests": 0,
-            "accepted_before_stop": False,
-            "raw_output": b"secret-pty-bytes",
-            "recorded_session_id": "ses_12345",
-        }
-        sanitized = _sanitize_turn_summary(raw)
-        self.assertNotIn("raw_output", sanitized)
-        self.assertNotIn("recorded_session_id", sanitized)
-        self.assertTrue(sanitized["session_id_recorded"])
-        # Original dict is not mutated unexpectedly if caller still inspects it.
-        self.assertIn("raw_output", raw)
-
-
 class EvidenceValidationTests(unittest.TestCase):
     def _valid_a03_row(self) -> dict[str, object]:
         return {
@@ -773,18 +756,15 @@ class EvidenceValidationTests(unittest.TestCase):
         from evidence import expected_case_keys, validate_row
 
         keys = expected_case_keys()
-        self.assertEqual(len(keys), 92)
-        self.assertEqual(len(set(keys)), 92)
+        self.assertEqual(len(keys), 68)
+        self.assertEqual(len(set(keys)), 68)
         self.assertIn("A01:claude:fresh-canonical-default", keys)
         self.assertIn("A01:claude:fresh-alias-custom", keys)
         self.assertIn("A01:codex:trusted-canonical-default", keys)
         self.assertIn("A01:pi:trusted-alias-custom", keys)
         self.assertIn("A01:codex:restart-palette", keys)
-        self.assertIn("A03:opencode:sms:pre-accept-retry", keys)
         self.assertIn("A03:claude:email:interrupted-recovery", keys)
         self.assertIn("A03:pi:email:forced-failure", keys)
-        self.assertIn("A05:opencode:sms", keys)
-        self.assertIn("A05:opencode:email", keys)
 
         # A01 requires native_id_preserved, source_trust_unchanged, mapping_verified.
         a01_bad = dict(
@@ -890,7 +870,7 @@ class EvidenceValidationTests(unittest.TestCase):
                 self.assertEqual(resp2.status, 200)
                 self.assertIn("held-recovered-answer", resp2.read().decode("utf-8"))
 
-    def test_seed_pretrusted_root_changes_trust_hashes_for_all_four_frontends(self) -> None:
+    def test_seed_pretrusted_root_changes_trust_hashes_for_all_tested_frontends(self) -> None:
         import pathlib
         import tempfile
         from manual import _hash_trust_files, _seed_pretrusted_root
@@ -900,7 +880,7 @@ class EvidenceValidationTests(unittest.TestCase):
             LoopbackModelServer([], api_key="k-seed") as ms,
             LoopbackNpmRegistry(mode="fast_404") as reg,
         ):
-            for fe in ("claude", "codex", "opencode", "pi"):
+            for fe in ("claude", "codex", "pi"):
                 with tempfile.TemporaryDirectory() as td:
                     base = pathlib.Path(td)
                     home = base / "home"
@@ -919,8 +899,6 @@ class EvidenceValidationTests(unittest.TestCase):
                     _seed_pretrusted_root(home, ws, fe)
                     after = _hash_trust_files(home, fe)
                     self.assertNotEqual(before, after, f"{fe} trust seed did not change trust hashes")
-                    if fe == "opencode":
-                        self.assertTrue((home / ".config" / "opencode" / "opencode.json").is_file())
                     if fe == "pi":
                         trust_doc = json.loads((home / ".pi" / "agent" / "trust.json").read_text(encoding="utf-8"))
                         self.assertTrue(trust_doc.get(str(ws.resolve())))

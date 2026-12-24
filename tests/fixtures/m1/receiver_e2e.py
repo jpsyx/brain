@@ -23,7 +23,7 @@ from typing import Any
 
 from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
-from opencode_workspace import has_trust_banner, resolve_opencode_binary
+from workspace_trust import has_trust_banner
 from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
 from registry import LoopbackNpmRegistry
 from terminal import run_pty
@@ -40,7 +40,6 @@ M1_RESEND_WEBHOOK_SECRET = "whsec_dGVzdC1tMS1yZWNlaXZlci1zZWNyZXQ="
 FRONTEND_CLI_FLAGS: dict[str, str] = {
     "claude": "--claude",
     "codex": "--codex",
-    "opencode": "--open-code",
     "pi": "--pi",
 }
 
@@ -300,14 +299,13 @@ def run_brain_receiver_webhook_e2e(
     turns = [TurnSpec(nonce=nonce1, answer_text=answer1)]
     if send_followup:
         turns.append(TurnSpec(nonce=nonce2, answer_text=answer2))
-    oc_bin = resolve_opencode_binary()
 
     with (
         LoopbackModelServer(turns, api_key=M1_API_KEY) as model_srv,
         LoopbackProviderServer() as provider,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
         IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx,
     ):
@@ -364,7 +362,7 @@ def run_brain_receiver_webhook_e2e(
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "XDG_STATE_HOME": str(home / ".local" / "state"),
                 # Prepend private curl shim + supported dir + pinned opencode dir ahead of host PATH.
-                "PATH": build_child_path(prepend_dirs=[shim_dir, oc_bin.parent]),
+                "PATH": build_child_path(prepend_dirs=[shim_dir]),
                 "M1_PROVIDER_BASE_URL": provider.base_url,
             }
         )

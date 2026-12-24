@@ -27,7 +27,7 @@ from m2_evidence_fixtures import (
 class TestM2EvidenceValidator(unittest.TestCase):
     def test_valid_151_key_m2_report_passes_and_mutations_fail_closed(self) -> None:
         keys = expected_m2_keys()
-        self.assertEqual(len(keys), 151)
+        self.assertEqual(len(keys), 115)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             valid = write_rows(root / "valid.jsonl", [valid_m2_row(k) for k in keys])
@@ -80,8 +80,8 @@ class TestM2EvidenceValidator(unittest.TestCase):
     def test_d62_and_b3_negative_controls_for_m1_and_m2_fail_closed(self) -> None:
         m1_keys = expected_case_keys()
         m2_keys = expected_m2_keys()
-        self.assertEqual(len(m1_keys), 92)
-        self.assertEqual(len(m2_keys), 151)
+        self.assertEqual(len(m1_keys), 68)
+        self.assertEqual(len(m2_keys), 115)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
 

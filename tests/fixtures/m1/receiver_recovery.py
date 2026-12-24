@@ -20,7 +20,7 @@ from typing import Any, Callable
 from isolated import IsolatedContext, build_child_path
 from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
-from opencode_workspace import has_trust_banner, resolve_opencode_binary
+from workspace_trust import has_trust_banner
 from providers import LoopbackProviderServer, sign_resend_webhook, sign_twilio_webhook
 from ready_gate import (
     advance_turn_observation_hold,
@@ -50,7 +50,6 @@ M1_PEER_EMAIL = "peer-m1@example.test"
 FRONTEND_CLI_FLAGS: dict[str, str] = {
     "claude": "--claude",
     "codex": "--codex",
-    "opencode": "--open-code",
     "pi": "--pi",
 }
 
@@ -442,7 +441,6 @@ def _setup_receiver_workspace(
     configure_home_fn: Callable[..., None],
     override_cmd: str | None = None,
 ) -> tuple[pathlib.Path, pathlib.Path, str, dict[str, str]]:
-    oc_bin = resolve_opencode_binary()
     shim_dir = _install_curl_shim(ctx.base / "curl-shim")
     extra_env: dict[str, Any] = {
         "twilio_account_sid": provider_srv.twilio_account_sid,
@@ -481,7 +479,7 @@ def _setup_receiver_workspace(
             "XDG_CACHE_HOME": str(home / ".cache"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_STATE_HOME": str(home / ".local" / "state"),
-            "PATH": build_child_path(prepend_dirs=[shim_dir, oc_bin.parent]),
+            "PATH": build_child_path(prepend_dirs=[shim_dir]),
             "BRAIN_M1_PROVIDER_URL": provider_srv.base_url,
             "BRAIN_M1_CURL_SHIM_PROVIDER": provider_srv.base_url,
             "M1_PROVIDER_BASE_URL": provider_srv.base_url,
@@ -519,7 +517,6 @@ def run_a03_fresh_followup_dup_unrelated(
         TurnSpec(nonce=n2, answer_text=a2),
         TurnSpec(nonce=n3, answer_text=a3),
     ]
-    oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
     launcher_comms = launcher_comms_for_frontend(frontend)
     g1 = threading.Event()
@@ -535,7 +532,7 @@ def run_a03_fresh_followup_dup_unrelated(
         model_srv.hold_first_request(n2, g2, abort_held=False)
         model_srv.hold_first_request(n3, g3, abort_held=False)
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             home, _, ws_id, env = _setup_receiver_workspace(
@@ -838,7 +835,6 @@ def run_a03_pre_acceptance_retry(
     n1 = f"m1pre{frontend}{channel}{uuid.uuid4().hex[:6]}"
     a1 = f"anspre-{frontend}-{channel}-{uuid.uuid4().hex[:5]}"
     turns = [TurnSpec(nonce=n1, answer_text=a1)]
-    oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
 
     with (
@@ -847,7 +843,7 @@ def run_a03_pre_acceptance_retry(
         LoopbackProviderServer(api_key=M1_API_KEY) as provider_srv,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             with CompiledFixtureLauncher(
@@ -1048,7 +1044,6 @@ def run_a03_interrupted_accepted_recovery(
     turns = [TurnSpec(nonce=n1, answer_text=a1)]
     gate = threading.Event()
     gate2 = threading.Event()
-    oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
     launcher_comms = launcher_comms_for_frontend(frontend)
 
@@ -1059,7 +1054,7 @@ def run_a03_interrupted_accepted_recovery(
     ):
         model_srv.hold_first_request(n1, gate, abort_held=True)
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             home, _, ws_id, env = _setup_receiver_workspace(
@@ -1291,7 +1286,6 @@ def run_a03_forced_terminal_failure(
     """Per-case A03: fail all 3 receiver attempts pre-acceptance via compiled launcher; verify exact 1 unavailable-notice."""
     started = time.monotonic()
     n1 = f"m1fail{frontend}{channel}{uuid.uuid4().hex[:6]}"
-    oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
 
     with (
@@ -1300,7 +1294,7 @@ def run_a03_forced_terminal_failure(
         LoopbackProviderServer(api_key=M1_API_KEY) as provider_srv,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             with CompiledFixtureLauncher(

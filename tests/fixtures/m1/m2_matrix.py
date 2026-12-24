@@ -101,7 +101,7 @@ def run_m2_matrix(
     cases: Sequence[str] | None = None,
     repo_root: pathlib.Path | None = None,
 ) -> tuple[int, int]:
-    """Execute selected M2 cases, row, or full 151-key matrix, writing exclusive JSONL."""
+    """Execute selected M2 cases, row, or full 115-key matrix, writing exclusive JSONL."""
     if results_path.exists():
         raise FileExistsError(f"results file already exists: {results_path}")
     if not brain_bin.is_file():

@@ -7,8 +7,8 @@ import pathlib
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
-ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11))
-FRONTENDS: tuple[str, ...] = ("claude", "codex", "opencode", "pi")
+ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11) if i != 5)
+FRONTENDS: tuple[str, ...] = ("claude", "codex", "pi")
 A01_VARIANTS: tuple[str, ...] = (
     "fresh-canonical-default",
     "fresh-canonical-custom",
@@ -27,10 +27,9 @@ A03_SCENARIOS: tuple[str, ...] = (
     "interrupted-recovery",
     "forced-failure",
 )
-A05_CHANNELS: tuple[str, ...] = ("sms", "email")
 
-POSITIVE_TURN_ROWS: frozenset[str] = frozenset({"A01", "A02", "A03", "A04", "A05"})
-RECEIVER_DELIVERY_ROWS: frozenset[str] = frozenset({"A03", "A05"})
+POSITIVE_TURN_ROWS: frozenset[str] = frozenset({"A01", "A02", "A03", "A04"})
+RECEIVER_DELIVERY_ROWS: frozenset[str] = frozenset({"A03"})
 NEGATIVE_CONTROL_ROWS: frozenset[str] = frozenset({"A06", "A07", "A08"})
 
 REQUIRED_ROW_FIELDS: frozenset[str] = frozenset(
@@ -67,9 +66,6 @@ def expected_case_keys(rows: tuple[str, ...] = ALL_ROWS) -> list[str]:
         elif row in ("A02", "A04", "A06", "A07", "A08"):
             for frontend in FRONTENDS:
                 keys.append(f"{row}:{frontend}")
-        elif row == "A05":
-            for channel in A05_CHANNELS:
-                keys.append(f"A05:opencode:{channel}")
         elif row == "A09":
             keys.append("A09:claude")
         elif row == "A10":

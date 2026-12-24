@@ -54,7 +54,7 @@ def _execute_case(
     frontend_ver = (
         versions.for_frontend(target)
         if target in FRONTENDS
-        else f"claude={versions.claude};codex={versions.codex};opencode={versions.opencode};pi={versions.pi}"
+        else f"claude={versions.claude};codex={versions.codex};pi={versions.pi}"
     )
     started = time.monotonic()
 
@@ -289,72 +289,6 @@ def _execute_case(
             "reason": res.reason,
         }
 
-    if row_id == "A05":
-        channel = parts[2]
-        res = run_brain_receiver_webhook_e2e(
-            brain_bin=brain_bin,
-            frontend="opencode",
-            channel=channel,
-            configure_home_fn=_configure_isolated_frontend_home,
-            send_followup=True,
-            timeout_seconds=120.0,
-        )
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        passed = (
-            res.reason == "ok"
-            and res.registration_rows_count >= 1
-            and res.durable_delivered_state
-            and res.accepted_before_stop
-            and not res.trust_prompt_seen
-            and res.model_matched_requests == 2
-            and res.durable_final_answers_count == 2
-            and res.provider_matched_final_deliveries == 2
-        )
-        return {
-            "case_id": case_id,
-            "row": row_id,
-            "revision": revision,
-            "frontend": "opencode",
-            "frontend_version": frontend_ver,
-            "real_components": [
-                "brain-binary",
-                "brain-with-receiver-shared-server",
-                "installed-opencode-binary",
-                "brain-opencode-fresh-and-resumed-receiver-turns",
-                f"signed-{channel}-webhook",
-                "brain-production-curl-delivery-client",
-            ],
-            "simulated_components": [
-                "local-loopback-model",
-                "fixture-path-curl-shim",
-                "local-loopback-provider",
-                "loopback-npm-registry",
-            ],
-            "elapsed_ms": elapsed_ms,
-            "counts": {
-                "brain_sessions_recorded": res.brain_sessions_recorded,
-                "receiver_registrations": res.registration_rows_count,
-                "frontend_turns": res.durable_final_answers_count,
-                "model_matched_requests": res.model_matched_requests,
-                "final_deliveries": res.durable_final_answers_count,
-                "provider_deliveries": res.provider_matched_final_deliveries,
-                "provider_total_requests": res.provider_deliveries_total,
-                "duplicate_deliveries_blocked": int(res.duplicate_webhook_blocked),
-            },
-            "checks": {
-                "sentinel_triggered": False,
-                "trust_prompt_seen": res.trust_prompt_seen,
-                "frontend_launched": res.brain_sessions_recorded >= 1,
-                "real_model_turn_observed": res.model_matched_requests == 2
-                and res.provider_matched_final_deliveries == 2,
-                "ready_marker_verified": res.ready_marker_verified,
-                "accepted_before_stop": res.accepted_before_stop,
-                "durable_observation_verified": res.durable_delivered_state,
-            },
-            "passed": passed,
-            "reason": res.reason,
-        }
-
     if row_id in ("A06", "A07", "A08"):
         rejected, sentinel_hit, sessions_count, reason = run_negative_control(
             brain_bin, row_id, target
@@ -455,7 +389,6 @@ def _execute_case(
                 "brain-bounded-hung-probe-timeout",
                 "brain-mid-probe-cancellation",
                 "brain-bounded-pipe-flood",
-                "brain-opencode-cold-and-warm-launch",
                 "disposable-home-schema4-migration-and-version-gate",
             ],
             "simulated_components": [
@@ -517,7 +450,7 @@ def _attach_per_case_provenance(
         if (
             record.get("passed") is True
             and not is_forced_failure
-            and record.get("row") in ("A01", "A02", "A03", "A04", "A05", "A09")
+            and record.get("row") in ("A01", "A02", "A03", "A04", "A09")
         ):
             for run in matching_runs:
                 run_exit = effective_session_exit_code(run)

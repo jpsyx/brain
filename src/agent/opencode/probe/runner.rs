@@ -1,20 +1,12 @@
-#[cfg(test)]
-use std::time::Duration;
-
 use crate::agent::{
     AgentError, AgentKind,
     command_probe::{self, ProbeStage},
     preflight::{Admission, Preflight, prepare_context_probe_with},
 };
 
-#[cfg(test)]
-pub(super) use crate::agent::command_probe::terminate_process_group;
 pub(super) use crate::agent::command_probe::{ProbeOutput, ProbeRunError};
 
 pub(super) trait ProbeRunner {
-    #[cfg(test)]
-    fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError>;
-
     fn run_isolated(&self, command: &str, arguments: &[&str])
     -> Result<ProbeOutput, ProbeRunError>;
 
@@ -39,12 +31,6 @@ impl<'a> PreflightProbeRunner<'a> {
 }
 
 impl ProbeRunner for PreflightProbeRunner<'_> {
-    #[cfg(test)]
-    fn run(&self, _command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError> {
-        self.preflight
-            .run_isolated_stage(ProbeStage::VersionHelp, arguments)
-    }
-
     fn run_isolated(
         &self,
         _command: &str,
@@ -92,18 +78,21 @@ impl ProbeRunner for PreflightProbeRunner<'_> {
                     .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
                     && let Ok(mut parsed) =
                         serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw_cfg)
-                    && super::super::plugin::merge_explicit_plugin(&mut parsed, &plugin_file).is_ok()
+                    && super::super::plugin::merge_explicit_plugin(&mut parsed, &plugin_file)
+                        .is_ok()
                     && let Ok(serialized) = serde_json::to_string(&parsed)
                 {
                     *raw_cfg = serialized;
                 }
-                super::fixture::Loopback404Registry::start().ok().inspect(|registry| {
-                    command_probe::set_env(
-                        &mut environment,
-                        "npm_config_registry".to_owned(),
-                        registry.url(),
-                    );
-                })
+                super::fixture::Loopback404Registry::start()
+                    .ok()
+                    .inspect(|registry| {
+                        command_probe::set_env(
+                            &mut environment,
+                            "npm_config_registry".to_owned(),
+                            registry.url(),
+                        );
+                    })
             } else {
                 None
             };
@@ -168,64 +157,6 @@ fn config_probe_environment(
     Ok(environment)
 }
 
-#[cfg(test)]
-pub(super) struct ShellProbeRunner {
-    shared: command_probe::ShellProbeRunner,
-    config_output_limit: usize,
-}
-
-#[cfg(test)]
-impl ShellProbeRunner {
-    pub(super) const fn with_limits(timeout: Duration, output_limit: usize) -> Self {
-        Self {
-            shared: command_probe::ShellProbeRunner::with_limits(timeout, output_limit),
-            config_output_limit: output_limit,
-        }
-    }
-}
-
-#[cfg(test)]
-impl ProbeRunner for ShellProbeRunner {
-    fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError> {
-        command_probe::ProbeRunner::run(&self.shared, command, arguments)
-    }
-
-    fn run_isolated(
-        &self,
-        command: &str,
-        arguments: &[&str],
-    ) -> Result<ProbeOutput, ProbeRunError> {
-        command_probe::ProbeRunner::run_isolated(&self.shared, command, arguments)
-    }
-
-    fn run_config(&self, command: &str, load_plugin: bool) -> Result<ProbeOutput, ProbeRunError> {
-        let directory = command_probe::create_private_probe_dir("brain-opencode-config-probe")?;
-        let result = (|| {
-            if load_plugin {
-                write_bundled_plugin(&directory)?;
-            }
-            let environment = config_probe_environment(&directory)?;
-            let arguments = if load_plugin {
-                &["debug", "config"][..]
-            } else {
-                &["debug", "config", "--pure"][..]
-            };
-            command_probe::ShellProbeRunner::with_limits(
-                ProbeStage::OpenCodeConfig.timeout(),
-                self.config_output_limit,
-            )
-            .run_at_with_environment(
-                command,
-                arguments,
-                Some(&directory),
-                Some(&environment),
-            )
-        })();
-        let _ = std::fs::remove_dir_all(directory);
-        result
-    }
-}
-
 struct ReadOnlyScratchDir {
     root: std::path::PathBuf,
 }
@@ -234,10 +165,8 @@ impl ReadOnlyScratchDir {
     fn create() -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt as _;
 
-        let root = std::env::temp_dir().join(format!(
-            "brain-opencode-ro-probe-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("brain-opencode-ro-probe-{}", uuid::Uuid::new_v4()));
         let mut builder = std::fs::DirBuilder::new();
         builder.mode(0o700);
         builder.create(&root)?;

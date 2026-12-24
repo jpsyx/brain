@@ -17,7 +17,6 @@ from evidence import FRONTENDS
 class ToolVersions:
     claude: str
     codex: str
-    opencode: str
     pi: str
 
     def for_frontend(self, frontend: str) -> str:
@@ -47,7 +46,6 @@ def probe_installed_versions(env: dict[str, str] | None = None) -> ToolVersions:
     return ToolVersions(
         claude=versions["claude"],
         codex=versions["codex"],
-        opencode=versions["opencode"],
         pi=versions["pi"],
     )
 

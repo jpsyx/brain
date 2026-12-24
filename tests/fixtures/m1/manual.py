@@ -18,7 +18,7 @@ from diagnostics import launch_diagnostics
 from frames import FrameSnapshot, ScreenHelper, default_m2_screen_path
 from isolated import IsolatedContext, build_child_path
 from model import LoopbackModelServer, TurnSpec
-from opencode_workspace import has_trust_banner, resolve_opencode_binary
+from workspace_trust import has_trust_banner
 from receiver_e2e import find_verified_ready_launch_ids
 from registry import LoopbackNpmRegistry
 from runner import (
@@ -568,7 +568,6 @@ def run_a01_manual_variant(
         TurnSpec(nonce=n_rot, answer_text=f"ans-rot-{frontend}"),
         TurnSpec(nonce=n_res, answer_text=f"ans-res-{frontend}"),
     ]
-    oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
 
     with (
@@ -576,7 +575,7 @@ def run_a01_manual_variant(
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             extra_env: dict[str, Any] = {}
@@ -596,7 +595,7 @@ def run_a01_manual_variant(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
+                    "PATH": build_child_path(prepend_dirs=[]),
                 }
             )
             _configure_isolated_frontend_home(
@@ -1049,7 +1048,6 @@ def run_a01_restart_palette(
         TurnSpec(nonce=n_before, answer_text=f"ans-pre-{frontend}"),
         TurnSpec(nonce=n_after, answer_text=f"ans-rst-{frontend}"),
     ]
-    oc_bin = resolve_opencode_binary()
     flag = FRONTEND_CLI_FLAGS[frontend]
 
     with (
@@ -1057,7 +1055,7 @@ def run_a01_restart_palette(
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             # Isolated copy of target/release/brain inside temp dir (never touches host install).
@@ -1076,7 +1074,7 @@ def run_a01_restart_palette(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": build_child_path(prepend_dirs=[iso_bin_dir, oc_bin.parent]),
+                    "PATH": build_child_path(prepend_dirs=[iso_bin_dir]),
                 }
             )
             _configure_isolated_frontend_home(

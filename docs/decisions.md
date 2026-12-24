@@ -7808,3 +7808,11 @@ retries. `grant.rs` and `owner.rs` use the same `openat(O_NOFOLLOW)` descriptor
 anchoring, `fstat`-verify `grant.lock` (`S_IFREG`, owner UID, `nlink == 1`, no
 group/other bits), and perform private file writes through a two-step exclusive
 `openat(O_EXCL)` + `(dev, ino)`-verified reopen with zero `unsafe`.
+
+## OpenCode leaves the test suite before it leaves the product (2026-12-23)
+
+The M2 closeout stopped on real OpenCode startup probes exceeding the 2-second
+limit on a busy machine. The owner chose to drop OpenCode rather than tune for
+it: its dedicated tests, its M1/M2 acceptance cases and its compatibility script
+are gone (M1 is 68 cases, M2 is 115). The adapter still ships, untested, until
+BR-44 removes the frontend.

@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--row", help="Run one M2 row (e.g. P01)")
     group.add_argument("--cases", help="Run comma-separated M2 case keys (preflight subset)")
-    group.add_argument("--matrix", choices=("all",), help="Run full 151-key M2 matrix")
+    group.add_argument("--matrix", choices=("all",), help="Run full 115-key M2 matrix")
 
     args = parser.parse_args(argv)
 

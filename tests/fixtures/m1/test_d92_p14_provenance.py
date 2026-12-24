@@ -23,7 +23,6 @@ class TestD92P14PerExecProvenance(unittest.TestCase):
         self.assertEqual(ready_gate.launcher_comms_for_frontend("CODEX"), ("node", "nodejs"))
         self.assertEqual(ready_gate.launcher_comms_for_frontend("pi"), ())
         self.assertEqual(ready_gate.launcher_comms_for_frontend("claude"), ())
-        self.assertEqual(ready_gate.launcher_comms_for_frontend("opencode"), ())
 
         # Codex MUST NOT release on a transient `node` wrapper; only native `codex` releases.
         codex_gate = threading.Event()

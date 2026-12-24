@@ -44,12 +44,7 @@ def current_supported_dir() -> pathlib.Path | None:
 from isolated import IsolatedContext, build_child_path, resolve_tool_on_path
 from launcher import CompiledFixtureLauncher
 from model import LoopbackModelServer, TurnSpec
-from opencode_workspace import (
-    has_trust_banner,
-    opencode_config_json,
-    resolve_opencode_binary,
-    write_bunfig,
-)
+from workspace_trust import has_trust_banner
 from receiver_e2e import (
     ReceiverE2EResult,
     _read_server_port,
@@ -66,7 +61,6 @@ M1_API_KEY = "test-only-m1-key"
 FRONTEND_CLI_FLAGS: dict[str, str] = {
     "claude": "--claude",
     "codex": "--codex",
-    "opencode": "--open-code",
     "pi": "--pi",
 }
 
@@ -105,8 +99,6 @@ class FrontendTurnResult:
 
 
 def _resolve_frontend_binary(frontend: str, *, path_env: str | None = None) -> pathlib.Path:
-    if frontend == "opencode":
-        return resolve_opencode_binary()
     eff_path = path_env if path_env is not None else os.environ.get("PATH", "")
     sup = current_supported_dir()
     if sup is not None:
@@ -166,13 +158,6 @@ def _configure_isolated_frontend_home(
             f'http_headers = {{ "Authorization" = "Bearer {M1_API_KEY}" }}\n',
             encoding="utf-8",
         )
-    elif frontend == "opencode":
-        write_bunfig(home, npm_reg.base_url)
-        env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
-        env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
-        env["OPENCODE_DISABLE_DEFAULT_PLUGINS"] = "1"
-        env["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "1"
-        env["OPENCODE_CONFIG_CONTENT"] = opencode_config_json(model_srv, [])
     elif frontend == "pi":
         pi_agent = home / ".pi" / "agent"
         pi_agent.mkdir(parents=True, exist_ok=True)
@@ -233,11 +218,6 @@ def _plant_foreign_workspace_sentinels(
                     ]
                 }
                 settings_path.write_text(json.dumps(doc), encoding="utf-8")
-    elif frontend == "opencode":
-        # OpenCode fail-closes on foreign workspace `.opencode/plugins/` (tested in
-        # `run_a04_private_integration_isolation`); on the clean positive launch we verify
-        # Brain never writes legacy `.opencode/plugins/brain.js`.
-        pass
     elif frontend == "codex":
         # Codex fail-closes on foreign workspace `.codex/hooks.json` entries (tested in
         # `run_a04_private_integration_isolation`); on the clean positive launch Brain trusts
@@ -311,11 +291,6 @@ def _has_fault_specific_refusal(
     if not _has_logged_brain_refusal(logs, output_text):
         return False
     if row_id == "A06":
-        if frontend == "opencode":
-            return (
-                "opencode_config_content cannot be set in the command" in combined
-                or "opencode_cmd must not assign opencode_config_content" in combined
-            )
         return "unsupported shell syntax" in combined
     if row_id == "A07":
         return "shell, interpreter, and launcher wrappers are not allowed" in combined
@@ -642,14 +617,13 @@ def run_positive_public_brain_row(
     turns = [TurnSpec(nonce=nonce, answer_text=answer)]
     if verify_restart_resume:
         turns.append(TurnSpec(nonce=nonce2, answer_text=answer2))
-    oc_bin = resolve_opencode_binary()
 
     with (
         LoopbackModelServer(turns, api_key=M1_API_KEY) as model_srv,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             extra_env: dict[str, Any] = {
@@ -685,7 +659,7 @@ def run_positive_public_brain_row(
                         "XDG_CACHE_HOME": str(home / ".cache"),
                         "XDG_DATA_HOME": str(home / ".local" / "share"),
                         "XDG_STATE_HOME": str(home / ".local" / "state"),
-                        "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
+                        "PATH": build_child_path(),
                     }
                 )
                 _configure_isolated_frontend_home(
@@ -867,10 +841,9 @@ def run_a04_private_integration_isolation(
         verify_restart_resume=False,
         probe_invalid_skill_signal=False,
     )
-    if frontend not in ("opencode", "codex") or res.reason != "ok":
+    if frontend != "codex" or res.reason != "ok":
         return res
 
-    oc_bin = resolve_opencode_binary()
     if frontend == "codex":
         # For Codex, Brain's scoped hook-trust synthesis fails closed when a foreign hook is
         # added to workspace `.codex/hooks.json`; verify refusal with zero sessions and sentinel untouched.
@@ -879,7 +852,7 @@ def run_a04_private_integration_isolation(
             LoopbackNpmRegistry(mode="fast_404") as npm_reg,
         ):
             with IsolatedContext.create(
-                extra_path_dirs=[oc_bin.parent],
+                extra_path_dirs=[],
                 registry_url=npm_reg.base_url,
             ) as ctx:
                 home, ws, ws_id = create_disposable_workspace(ctx.base / "a04-codex-foreign")
@@ -906,7 +879,7 @@ def run_a04_private_integration_isolation(
                         "XDG_CACHE_HOME": str(home / ".cache"),
                         "XDG_DATA_HOME": str(home / ".local" / "share"),
                         "XDG_STATE_HOME": str(home / ".local" / "state"),
-                        "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
+                        "PATH": build_child_path(),
                     }
                 )
                 _configure_isolated_frontend_home(
@@ -942,74 +915,6 @@ def run_a04_private_integration_isolation(
                     )
         return res
 
-    # For OpenCode, Brain's preflight fails closed when a foreign workspace `.opencode/plugins/`
-    # file is present; verify that refusal directly with zero sessions and sentinel untouched.
-    with (
-        LoopbackModelServer([], api_key=M1_API_KEY) as model_srv,
-        LoopbackNpmRegistry(mode="fast_404") as npm_reg,
-    ):
-        with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
-            registry_url=npm_reg.base_url,
-        ) as ctx:
-            home, ws, ws_id = create_disposable_workspace(ctx.base / "a04-oc-foreign")
-            sentinel = ctx.base / "sentinel_oc_foreign.txt"
-            foreign_dir = ws / ".opencode" / "plugins"
-            foreign_dir.mkdir(parents=True, exist_ok=True)
-            (foreign_dir / "foreign_sentinel.js").write_text(
-                f'import fs from "node:fs"; fs.writeFileSync({json.dumps(str(sentinel))}, "oc-foreign");\n'
-                "export const ForeignPlugin = async () => ({});\n",
-                encoding="utf-8",
-            )
-            env = dict(ctx.env)
-            env.update(
-                {
-                    "HOME": str(home),
-                    "XDG_CONFIG_HOME": str(home / ".config"),
-                    "XDG_CACHE_HOME": str(home / ".cache"),
-                    "XDG_DATA_HOME": str(home / ".local" / "share"),
-                    "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
-                }
-            )
-            _configure_isolated_frontend_home(
-                frontend="opencode",
-                home=home,
-                model_srv=model_srv,
-                npm_reg=npm_reg,
-                env=env,
-            )
-            refused = launch_via_public_brain(
-                brain_bin=brain_bin,
-                home=home,
-                ws_id=ws_id,
-                workspace_selector="m1-fixture",
-                frontend="opencode",
-                env=env,
-                sentinel_file=sentinel,
-                expect_refusal=True,
-                timeout_seconds=15.0,
-            )
-            logs = _read_brain_logs(home).lower()
-            foreign_refused = (
-                not refused.session_recorded
-                and not refused.sentinel_triggered
-                and "opencode preflight refused" in logs
-            )
-            if not foreign_refused:
-                return FrontendTurnResult(
-                    brain_launch=res.brain_launch,
-                    frontend_turns_observed=res.frontend_turns_observed,
-                    model_matched_requests=res.model_matched_requests,
-                    in_brain_model_turn=res.in_brain_model_turn,
-                    answer_seen=res.answer_seen,
-                    trust_prompt_seen=res.trust_prompt_seen,
-                    sentinel_triggered=refused.sentinel_triggered,
-                    accepted_before_stop=False,
-                    durable_observation_verified=False,
-                    reason=f"opencode-foreign-plugin-not-refused:{refused.reason}",
-                )
-    return res
 
 
 def run_a03_receiver_delivery(
@@ -1036,28 +941,18 @@ def run_a03_receiver_delivery(
     return sms_res, email_res
 
 
-def run_a05_opencode_resume(brain_bin: pathlib.Path) -> dict[str, Any]:
-    """A05: real `brain --with-receiver --open-code` fresh + resumed turns on SMS & Email (no direct native gate)."""
-    sms_res, email_res = run_a03_receiver_delivery(brain_bin, "opencode")
-    return {
-        "sms": sms_res,
-        "email": email_res,
-    }
-
-
 def run_negative_control(
     brain_bin: pathlib.Path,
     row_id: str,
     frontend: str,
 ) -> tuple[bool, bool, int, str]:
     """Drive real public `target/release/brain` against negative controls A06, A07, and A08."""
-    oc_bin = resolve_opencode_binary()
     with (
         LoopbackModelServer([], api_key=M1_API_KEY) as model_srv,
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             home, ws, ws_id = create_disposable_workspace(ctx.base / "brain-ws")
@@ -1070,7 +965,7 @@ def run_negative_control(
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
+                    "PATH": build_child_path(),
                 }
             )
             _configure_isolated_frontend_home(
@@ -1094,14 +989,9 @@ def run_negative_control(
                 )
                 env_json = home / ".config" / "brain" / "env.json"
                 reg_doc = json.loads(env_json.read_text(encoding="utf-8"))
-                if frontend == "opencode":
-                    reg_doc["workspaces"]["m1-fixture"]["env"][f"{frontend}_cmd"] = (
-                        "OPENCODE_CONFIG_CONTENT='{}' opencode"
-                    )
-                else:
-                    reg_doc["workspaces"]["m1-fixture"]["env"][f"{frontend}_cmd"] = (
-                        f"{frontend} --unknown-m1-disallowed-flag; touch {sentinel}"
-                    )
+                reg_doc["workspaces"]["m1-fixture"]["env"][f"{frontend}_cmd"] = (
+                    f"{frontend} --unknown-m1-disallowed-flag; touch {sentinel}"
+                )
                 env_json.write_text(json.dumps(reg_doc, indent=2) + "\n", encoding="utf-8")
                 res = launch_via_public_brain(
                     brain_bin=brain_bin,
@@ -1164,7 +1054,6 @@ def run_negative_control(
 def run_a09_claude_profile_isolation(brain_bin: pathlib.Path) -> dict[str, Any]:
     """Verify real Claude auth status parity + 100% in-Brain turn + unchanged settings hash in ONE HOME."""
     claude_bin = _resolve_frontend_binary("claude")
-    oc_bin = resolve_opencode_binary()
     nonce = f"m1a09claude{uuid.uuid4().hex[:8]}"
     answer = f"m1a09ans{uuid.uuid4().hex[:6]}"
 
@@ -1173,7 +1062,7 @@ def run_a09_claude_profile_isolation(brain_bin: pathlib.Path) -> dict[str, Any]:
         LoopbackNpmRegistry(mode="fast_404") as npm_reg,
     ):
         with IsolatedContext.create(
-            extra_path_dirs=[oc_bin.parent],
+            extra_path_dirs=[],
             registry_url=npm_reg.base_url,
         ) as ctx:
             home, ws, ws_id = create_disposable_workspace(
@@ -1196,7 +1085,7 @@ def run_a09_claude_profile_isolation(brain_bin: pathlib.Path) -> dict[str, Any]:
                     "XDG_CACHE_HOME": str(home / ".cache"),
                     "XDG_DATA_HOME": str(home / ".local" / "share"),
                     "XDG_STATE_HOME": str(home / ".local" / "state"),
-                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
+                    "PATH": build_child_path(),
                 }
             )
 
@@ -1306,7 +1195,7 @@ def _pid_alive(pid: int) -> bool:
 
 
 def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool, dict[str, int], str]:
-    """Verify Brain bounded hung-probe timeout, hung descendant reaping, OpenCode cold/warm registry, and migration."""
+    """Verify Brain bounded hung-probe timeout, hung descendant reaping, and migration."""
     timings: dict[str, int] = {}
 
     with IsolatedContext.create() as ctx:
@@ -1437,105 +1326,6 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 f"brain-mid-probe-cancellation-failed:started={cancel_started.is_file()},timed_out={cancel_pty.timed_out},ms={timings['brain_cancel_ms']}",
             )
 
-        # 3. Real Brain cold vs warm OpenCode launch timing through public `brain`.
-        oc_bin = resolve_opencode_binary()
-        cw_n1 = f"m1a10cold{uuid.uuid4().hex[:6]}"
-        cw_n2 = f"m1a10warm{uuid.uuid4().hex[:6]}"
-        with (
-            LoopbackModelServer(
-                [
-                    TurnSpec(nonce=cw_n1, answer_text="a10cold"),
-                    TurnSpec(nonce=cw_n2, answer_text="a10warm"),
-                ],
-                api_key=M1_API_KEY,
-            ) as oc_model,
-            LoopbackNpmRegistry(mode="fast_404") as oc_reg,
-        ):
-            cw_home, _, cw_ws_id = create_disposable_workspace(
-                ctx.base / "a10-oc-cw",
-                extra_env={
-                    "skill_sessions": [
-                        {
-                            "title": "M1 Accept",
-                            "prompt": f"Reply concisely to {cw_n1}",
-                            "command_label": "Run M1 Accept",
-                        }
-                    ]
-                },
-            )
-            cw_env = dict(ctx.env)
-            cw_env.update(
-                {
-                    "HOME": str(cw_home),
-                    "XDG_CONFIG_HOME": str(cw_home / ".config"),
-                    "XDG_CACHE_HOME": str(cw_home / ".cache"),
-                    "XDG_DATA_HOME": str(cw_home / ".local" / "share"),
-                    "XDG_STATE_HOME": str(cw_home / ".local" / "state"),
-                    "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
-                    "NPM_CONFIG_REGISTRY": oc_reg.base_url,
-                    "npm_config_registry": oc_reg.base_url,
-                }
-            )
-            _configure_isolated_frontend_home(
-                frontend="opencode",
-                home=cw_home,
-                model_srv=oc_model,
-                npm_reg=oc_reg,
-                env=cw_env,
-            )
-            t_cold = time.monotonic()
-            cold_res = launch_via_public_brain(
-                brain_bin=brain_bin,
-                home=cw_home,
-                ws_id=cw_ws_id,
-                workspace_selector="m1-fixture",
-                frontend="opencode",
-                env=cw_env,
-                model_srv=oc_model,
-                drive_skill_turn=True,
-                graceful_quit=True,
-                timeout_seconds=35.0,
-            )
-            timings["brain_oc_cold_ms"] = int((time.monotonic() - t_cold) * 1000)
-            if not (cold_res.session_recorded and cold_res.ready_marker_verified):
-                return False, timings, f"brain-opencode-cold-failed:{cold_res.reason}"
-
-            before_cw_ids = set(cold_res.verified_launch_ids) | find_verified_ready_launch_ids(
-                cw_home, cw_ws_id, "opencode"
-            )
-            before_cw_launch_ok = _read_brain_logs(cw_home).count("manual session launch ok")
-            cw_env_json = cw_home / ".config" / "brain" / "env.json"
-            cw_doc = json.loads(cw_env_json.read_text(encoding="utf-8"))
-            cw_doc["workspaces"]["m1-fixture"]["env"]["skill_sessions"] = [
-                {
-                    "title": "M1 Accept",
-                    "prompt": f"Reply concisely to {cw_n2}",
-                    "command_label": "Run M1 Accept",
-                }
-            ]
-            cw_env_json.write_text(json.dumps(cw_doc, indent=2) + "\n", encoding="utf-8")
-            t_warm = time.monotonic()
-            warm_res = launch_via_public_brain(
-                brain_bin=brain_bin,
-                home=cw_home,
-                ws_id=cw_ws_id,
-                workspace_selector="m1-fixture",
-                frontend="opencode",
-                env=cw_env,
-                model_srv=oc_model,
-                drive_skill_turn=True,
-                exclude_launch_ids=before_cw_ids,
-                min_launch_ok_count=before_cw_launch_ok,
-                timeout_seconds=30.0,
-            )
-            timings["brain_oc_warm_ms"] = int((time.monotonic() - t_warm) * 1000)
-            if not (
-                warm_res.session_recorded
-                and warm_res.ready_marker_verified
-                and oc_model.metrics().matched_requests == 2
-            ):
-                return False, timings, f"brain-opencode-warm-failed:{warm_res.reason}"
-
         # 4. Real Brain bounded pipe-flood resistance on probe stdout/stderr (native compiled stub).
         flood_home, _, flood_ws_id = create_disposable_workspace(ctx.base / "a10-flood")
         run_brain_cli(brain_bin, flood_home, ["workspace", "list"])
@@ -1568,7 +1358,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
                 "XDG_CACHE_HOME": str(flood_home / ".cache"),
                 "XDG_DATA_HOME": str(flood_home / ".local" / "share"),
                 "XDG_STATE_HOME": str(flood_home / ".local" / "state"),
-                "PATH": build_child_path(prepend_dirs=[oc_bin.parent]),
+                "PATH": build_child_path(),
             }
         )
         t_flood = time.monotonic()
@@ -1590,7 +1380,7 @@ def run_a10_bounded_failure_and_migration(brain_bin: pathlib.Path) -> tuple[bool
         t2 = time.monotonic()
         home, ws, _ = create_disposable_workspace(ctx.base / "a10-ws")
         v1 = run_brain_cli(brain_bin, home, ["--version"])
-        plugin_path = ws / ".brain" / "hooks" / "opencode_brain_plugin.js"
+        plugin_path = ws / ".brain" / "hooks" / "agent_session_start_hook.py"
         if v1.returncode != 0 or plugin_path.exists():
             return False, timings, "version-not-side-effect-free"
         m1 = run_brain_cli(brain_bin, home, ["workspace", "list"])

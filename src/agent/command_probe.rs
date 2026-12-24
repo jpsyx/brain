@@ -46,15 +46,6 @@ pub(in crate::agent) struct ProbeOutput {
 }
 
 impl ProbeOutput {
-    #[cfg(test)]
-    pub(super) fn success(stdout: &str) -> Self {
-        Self {
-            success: true,
-            stdout: stdout.to_owned(),
-            stderr: String::new(),
-        }
-    }
-
     pub(in crate::agent) fn combined_output(&self) -> String {
         format!("{}\n{}", self.stdout, self.stderr)
     }
@@ -84,14 +75,6 @@ pub(in crate::agent) const fn probe_run_error_label(error: ProbeRunError) -> &'s
 #[cfg(test)]
 pub(super) trait ProbeRunner {
     fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError>;
-
-    fn run_isolated(
-        &self,
-        command: &str,
-        arguments: &[&str],
-    ) -> Result<ProbeOutput, ProbeRunError> {
-        self.run(command, arguments)
-    }
 }
 
 pub(super) struct ShellProbeRunner {
@@ -291,22 +274,6 @@ pub(super) fn set_env(env: &mut Vec<(String, String)>, name: String, value: Stri
 }
 
 #[cfg(test)]
-pub(super) fn terminate_process_group(child: &mut std::process::Child) {
-    let Ok(pid) = i32::try_from(child.id()) else {
-        let _ = child.kill();
-        return;
-    };
-    if nix::sys::signal::killpg(
-        nix::unistd::Pid::from_raw(pid),
-        nix::sys::signal::Signal::SIGKILL,
-    )
-    .is_err()
-    {
-        let _ = child.kill();
-    }
-}
-
-#[cfg(test)]
 impl Default for ShellProbeRunner {
     fn default() -> Self {
         Self::for_stage(ProbeStage::VersionHelp)
@@ -317,19 +284,6 @@ impl Default for ShellProbeRunner {
 impl ProbeRunner for ShellProbeRunner {
     fn run(&self, command: &str, arguments: &[&str]) -> Result<ProbeOutput, ProbeRunError> {
         self.run_at(command, arguments, None)
-    }
-
-    fn run_isolated(
-        &self,
-        command: &str,
-        arguments: &[&str],
-    ) -> Result<ProbeOutput, ProbeRunError> {
-        let directory = create_private_probe_dir("brain-agent-probe")?;
-        let environment = isolated_environment(&directory);
-        let result =
-            self.run_at_with_environment(command, arguments, Some(&directory), Some(&environment));
-        let _ = std::fs::remove_dir_all(directory);
-        result
     }
 }
 

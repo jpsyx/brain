@@ -65,8 +65,6 @@ mod input;
 mod launch;
 mod lifecycle;
 mod manual_session;
-mod opencode_launch;
-mod opencode_receiver;
 mod overlay_draw;
 mod panel_geometry;
 mod receiver;

@@ -1,4 +1,4 @@
-"""Immutable 151-key M2 public acceptance matrix generator and phase contracts."""
+"""Immutable 115-key M2 public acceptance matrix generator and phase contracts."""
 from __future__ import annotations
 
 from itertools import product
@@ -64,6 +64,6 @@ def expected_m2_keys(rows: tuple[str, ...] | list[str] | None = None) -> list[st
 
 
 assert [len(expected_m2_keys([r])) for r in AXES] == [
-    24, 32, 4, 8, 4, 4, 4, 4, 8, 8, 16, 8, 8, 8, 7, 4,
+    18, 24, 3, 6, 3, 3, 3, 3, 6, 6, 12, 6, 6, 6, 7, 3,
 ]
-assert len(set(expected_m2_keys())) == 151
+assert len(set(expected_m2_keys())) == 115

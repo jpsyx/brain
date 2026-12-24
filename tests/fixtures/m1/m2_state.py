@@ -16,7 +16,6 @@ if __package__:
     )
     from .isolated import build_child_path, wrap_loopback_only
     from .manual import _connect_ro
-    from .opencode_workspace import resolve_opencode_binary
     from .runner import _configure_isolated_frontend_home
     from .terminal import ObservedPtyRun
 else:
@@ -27,7 +26,6 @@ else:
     )
     from isolated import build_child_path, wrap_loopback_only
     from manual import _connect_ro
-    from opencode_workspace import resolve_opencode_binary
     from runner import _configure_isolated_frontend_home
     from terminal import ObservedPtyRun
 
@@ -167,11 +165,9 @@ def build_m2_child_env(
     extra_vars: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Construct exact isolated child env preserving Node & tool resolution without global PATH mutation."""
-    oc_bin = resolve_opencode_binary()
     prepend: list[pathlib.Path | str] = list(extra_prepend)
     if include_supported:
         prepend.append(supported_dir)
-    prepend.append(oc_bin.parent)
     exclude = () if include_supported else (supported_dir,)
     env = dict(ctx_env)
     env.update(

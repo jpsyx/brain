@@ -45,8 +45,6 @@ mod runner;
 
 pub(super) use runner::read_only_output_with;
 use runner::{PreflightProbeRunner, ProbeOutput, ProbeRunError, ProbeRunner};
-#[cfg(test)]
-use runner::{ShellProbeRunner, terminate_process_group};
 
 static PROBE_CACHE: OnceLock<CapabilityCache<CompatibilityReport>> = OnceLock::new();
 
@@ -265,6 +263,3 @@ fn parse_version(output: &str) -> Option<String> {
         .then(|| candidate.to_owned())
     })
 }
-
-#[cfg(test)]
-mod tests;

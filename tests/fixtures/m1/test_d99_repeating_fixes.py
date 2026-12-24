@@ -272,8 +272,6 @@ class TestD99RepeatingFixes(unittest.TestCase):
         self.assertFalse(manual._allows_startup_turn_retry("claude", pre_turn_ready=True))
         self.assertFalse(manual._allows_startup_turn_retry("pi", pre_turn_ready=True))
         self.assertTrue(manual._allows_startup_turn_retry("codex", pre_turn_ready=False))
-        self.assertTrue(manual._allows_startup_turn_retry("opencode", pre_turn_ready=False))
-        self.assertFalse(manual._allows_startup_turn_retry("opencode", pre_turn_ready=True))
 
         prompt = "Reply concisely to m1a01claude123"
         state = {"sub": 0, "t": 0.0, "attempts": 0, "composer_dirty": False}
@@ -412,7 +410,7 @@ class TestD99RepeatingFixes(unittest.TestCase):
             "Codex fallback ceiling must still release after 20s",
         )
 
-        # Left-pane notes/search text mentioning Codex/OpenCode markers or in-flight status
+        # Left-pane notes/search text mentioning Codex markers or in-flight status
         # must never satisfy right-pane readiness or in-flight checks.
         left_poisoned = _make_split_brain_search_frame(
             left_rows={
@@ -424,13 +422,7 @@ class TestD99RepeatingFixes(unittest.TestCase):
             manual._composer_ready_from_screen("codex", left_poisoned.text(), elapsed=0.0)
         )
         self.assertFalse(
-            manual._composer_ready_from_screen("opencode", left_poisoned.text(), elapsed=0.0)
-        )
-        self.assertFalse(
             manual._turn_in_flight_from_screen("codex", left_poisoned.text())
-        )
-        self.assertFalse(
-            manual._turn_in_flight_from_screen("opencode", left_poisoned.text())
         )
 
         # Right-side Codex composer prompt (U+203A) and in-flight status MUST match.
@@ -507,40 +499,12 @@ class TestD99RepeatingFixes(unittest.TestCase):
             manual._composer_ready_from_screen("codex", add_tab_mounted, elapsed=0.0)
         )
 
-        # 5. OpenCode readiness and in-flight detection stay scoped to the Brain panel.
-        blank_oc = _make_split_brain_search_frame(
-            agent_label="OpenCode",
-            left_rows={1: " › Ask anything ctrl+p esc interrupt"},
-        )
-        self.assertFalse(
-            manual._composer_ready_from_screen("opencode", blank_oc, elapsed=0.0)
-        )
-        self.assertTrue(
-            manual._composer_ready_from_screen("opencode", blank_oc, elapsed=10.0)
-        )
-        self.assertFalse(manual._turn_in_flight_from_screen("opencode", blank_oc))
-
-        mounted_oc = _make_split_brain_search_frame(
-            agent_label="OpenCode",
-            right_rows={14: " Ask anything...  ctrl+p commands"},
-        )
-        self.assertTrue(
-            manual._composer_ready_from_screen("opencode", mounted_oc, elapsed=0.0)
-        )
-        oc_working = _make_split_brain_search_frame(
-            agent_label="OpenCode",
-            right_rows={16: " esc interrupt"},
-        )
-        self.assertTrue(manual._turn_in_flight_from_screen("opencode", oc_working))
-        self.assertFalse(manual._turn_in_flight_from_screen("codex", oc_working))
-
         codex_working = _make_split_brain_search_frame(
             right_rows={16: " Working (4s • esc to interrupt)"},
         )
         self.assertTrue(manual._turn_in_flight_from_screen("codex", codex_working))
-        self.assertFalse(manual._turn_in_flight_from_screen("opencode", codex_working))
 
-        # 6. PanelSide::Left (Brain panel on left, BrainSearch with U+203A on right).
+        # 5. PanelSide::Left (Brain panel on left, BrainSearch with U+203A on right).
         left_panel_blank = _make_split_brain_search_frame(
             panel_side="left",
             left_rows={1: " ›  Working (2s • esc to interrupt)"},
