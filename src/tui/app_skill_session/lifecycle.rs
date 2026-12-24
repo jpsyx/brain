@@ -390,16 +390,19 @@ impl App {
             }
             return;
         };
-        let shutdown_failed = match removed.controller.shutdown() {
-            Ok(()) => removed.controller.has_pending_cleanup(),
+        let shutdown_failure = match removed.controller.shutdown() {
+            Ok(()) if removed.controller.has_pending_cleanup() => {
+                Some("session controller still has pending cleanup".to_owned())
+            }
+            Ok(()) => None,
             Err(error) => {
                 crate::logging::log(format!(
                     "skill session tab close shutdown failed error={error}"
                 ));
-                true
+                Some(error.to_string())
             }
         };
-        if shutdown_failed {
+        if shutdown_failure.is_some() {
             self.brain.retain_failed_controller(
                 crate::tui::state::RetainedFailedController {
                     target: crate::tui::state::PendingLaunchTarget::Skill(removed.key),
@@ -413,6 +416,10 @@ impl App {
         crate::skill_session::signal::clear(self.context.workspace(), &removed.token);
         self.reconcile_brain_after_change(&old_handles);
         self.reload_after_brain();
+        if let Some(detail) = shutdown_failure {
+            self.status
+                .set_error(format!("session could not close: {detail}"));
+        }
     }
 
     /// Attach an already-built controller as a skill-session tab (tests only).
