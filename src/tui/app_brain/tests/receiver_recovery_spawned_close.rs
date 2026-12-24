@@ -104,7 +104,7 @@ fn close_visible_recovery_tab_during_owner_loss_cleanup_retries_fenced_shutdown(
     // The job is no longer ours, so there is nothing to cancel. Close must
     // retry the fenced shutdown rather than report the live tab as closed.
     let outcome = fixture.app.close_receiver_tab(handle);
-    assert_ne!(outcome, ReceiverCloseOutcome::AlreadyClosed);
+    assert_eq!(outcome, ReceiverCloseOutcome::Canceled);
     assert_eq!(
         transport.shutdowns(),
         1,

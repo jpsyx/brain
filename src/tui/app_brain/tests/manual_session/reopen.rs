@@ -155,6 +155,66 @@ fn failed_reopen_after_replacing_missing_reserved_main_releases_cleanly_on_quit(
 }
 
 #[test]
+fn retained_reserved_reuse_cleanup_drains_without_releasing_the_reservation() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let scope = interactive_scope(&app);
+    let first = TransportRecording::default();
+    app.brain.replace_brain_transport(first.transport());
+    assert!(app.open_or_focus_brain(None));
+    let bound = app
+        .services
+        .locked_session_for_instance(app.brain.instance(), &scope)
+        .expect("bound main native session");
+    let _transcript = ClaudeTranscript::create(app.context.workspace().root(), &bound);
+    app.close_main_session();
+
+    // The reserved reopen fails at spawn and its child also refuses to stop, so
+    // the controller is retained with a ReservedReuse cleanup.
+    let stuck = TransportRecording::default();
+    stuck.fail_next_spawn("simulated spawn error");
+    stuck.fail_next_shutdown("simulated stuck reserved child");
+    app.brain.replace_brain_transport(stuck.transport());
+    // Real workers leave the launch pending until polled. The deterministic test
+    // drain would retire the failed launch and drain its controller in one call.
+    app.brain.use_real_async_workers_for_test();
+    let _ = app.open_or_focus_brain(None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !app.brain.has_retained_cleanups()
+        && app.brain.has_pending_launches()
+        && std::time::Instant::now() < deadline
+    {
+        app.poll_pending_launches();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        app.brain.has_retained_cleanups(),
+        "the stuck controller must be retained"
+    );
+
+    // Once the child exits, the deferred drain shuts the controller down and
+    // drops it without touching the store, so the reservation keeps its lock.
+    let errors = app.drain_retained_failed_controllers();
+    assert!(errors.is_empty(), "drain must settle cleanly: {errors:?}");
+    assert!(!app.brain.has_retained_cleanups());
+    assert_eq!(
+        app.services
+            .locked_session_for_instance(app.brain.instance(), &scope),
+        Some(bound),
+        "a ReservedReuse drain must keep the reservation lock until TUI quit"
+    );
+
+    app.release_manual_session_locks()
+        .expect("quit must release the reserved lock");
+    assert_eq!(
+        app.services
+            .locked_session_for_instance(app.brain.instance(), &scope),
+        None
+    );
+}
+
+#[test]
 fn reopen_main_with_missing_saved_history_explains_and_starts_fresh_without_alternate() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
