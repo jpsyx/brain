@@ -126,3 +126,33 @@ fn competing_requeue_retires_the_stopped_tab_without_blocking_the_next_attempt()
     app.tick_receiver();
     assert_eq!(retry.launch_specs().len(), 1);
 }
+
+/// Losing cleanup authority removes the exited tab. When it was the last tab
+/// and focus sits on the brain panel, focus must leave the emptied panel.
+#[test]
+fn removing_the_last_exited_tab_moves_focus_off_the_emptied_brain_panel() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    app.receiver.record_intent(true);
+    let clock = ReceiverClock::new();
+    app.services
+        .replace_receiver_sync_runtime(Box::new(clock.clone()));
+    let db = Db::open(app.context.workspace()).expect("state DB");
+    super::receiver_durable_support::accept_email_job(&app, &db, "Early exit", 100);
+    let transport = TransportRecording::default();
+    app.brain.replace_receiver_transport(transport.transport());
+    app.tick_receiver();
+    transport.set_alive(false);
+    app.tick_receiver();
+    clock.advance(std::time::Duration::from_secs(90));
+    db.reconcile_next_receiver_job(clock.unix_ms())
+        .expect("competing reconciler")
+        .expect("retry effect");
+    app.shell.focus_brain();
+
+    app.tick_receiver();
+
+    assert!(app.brain.projected_handles().is_empty());
+    assert_eq!(app.shell.focus(), Panel::Tasks);
+}

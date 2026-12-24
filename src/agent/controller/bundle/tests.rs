@@ -597,6 +597,8 @@ fn with_concurrent_reapers<T>(launches: &std::path::Path, body: impl FnOnce() ->
 
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Armed before the first spawn, so a failing spawn also stops the others.
+        let _stop = StopReapers(&done);
         for _ in 0..4 {
             scope.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
@@ -604,7 +606,6 @@ fn with_concurrent_reapers<T>(launches: &std::path::Path, body: impl FnOnce() ->
                 }
             });
         }
-        let _stop = StopReapers(&done);
         body()
     })
 }

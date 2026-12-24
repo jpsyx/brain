@@ -1900,7 +1900,7 @@ until it becomes `Active`, finishes shutdown-first cleanup, or an explicit Close
 whose store cancellation returns a cleanup effect moves it to `CleanupPending`.
 That shape keeps the tab and the exact effect until shutdown, artifact removal,
 and acknowledgement complete. An ambiguous
-launch-commit error retains this shape and compares the exact job token,
+launch-commit error retains `RecoverySpawned` and compares the exact job token,
 attempt, instance, and registered session on a later tick instead of guessing
 whether the durable write occurred.
 

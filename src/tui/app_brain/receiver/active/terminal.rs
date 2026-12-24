@@ -165,11 +165,13 @@ impl App {
             Ok(false)
         ) {
             super::super::diag::note("terminal", "cleanup-authority-gone");
+            let old_handles = self.brain.projected_handles();
             let _ = self.brain.remove_shutdown_receiver_run(
                 active.tab_id,
                 active.claim.job().id(),
                 active.attribution.instance(),
             );
+            self.reconcile_brain_after_change(&old_handles);
             return;
         }
         self.receiver

@@ -316,7 +316,7 @@ impl App {
                 let _ = self.begin_receiver_answer_cleanup(active);
                 ReceiverCloseOutcome::AnswerPreserved
             }
-            // A stale or terminal attempt keeps its live tab and child, so the run
+            // A stale or terminal attempt keeps its retained tab, so the run
             // stays owned and the owner check decides later. Close must not report
             // AlreadyClosed for a tab that is still alive.
             Ok(
