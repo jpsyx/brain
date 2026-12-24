@@ -125,6 +125,10 @@ pub(crate) enum SpawnedRecoveryStage {
     PostAllocationOwner(SessionTabId),
     CleanupDetached(AgentController),
     CleanupTabbed(SessionTabId),
+    /// The tab was removed after its shutdown was confirmed. Keeping
+    /// `PostAllocationOwner` here would re-run the owner check for a tab that
+    /// no longer exists.
+    CleanupTabRemoved,
 }
 
 pub(crate) struct SpawnedRecoveryRun {

@@ -131,12 +131,15 @@ impl App {
     }
 }
 
-/// The tab a spawned run keeps on screen. Before allocation there is none.
+/// The tab a spawned run keeps on screen. Before allocation and after removal
+/// there is none.
 fn visible_tab(stage: &SpawnedRecoveryStage) -> Option<SessionTabId> {
     match stage {
         SpawnedRecoveryStage::PostAllocationOwner(tab_id)
         | SpawnedRecoveryStage::CleanupTabbed(tab_id) => Some(*tab_id),
-        SpawnedRecoveryStage::PostSpawnOwner(_) | SpawnedRecoveryStage::CleanupDetached(_) => None,
+        SpawnedRecoveryStage::PostSpawnOwner(_)
+        | SpawnedRecoveryStage::CleanupDetached(_)
+        | SpawnedRecoveryStage::CleanupTabRemoved => None,
     }
 }
 

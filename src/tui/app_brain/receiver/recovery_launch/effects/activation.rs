@@ -39,6 +39,10 @@ impl App {
                 run.stage = SpawnedRecoveryStage::CleanupTabbed(tab_id);
                 self.continue_spawned_recovery_cleanup(run);
             }
+            SpawnedRecoveryStage::CleanupTabRemoved => {
+                run.stage = SpawnedRecoveryStage::CleanupTabRemoved;
+                self.continue_spawned_recovery_cleanup(run);
+            }
         }
     }
 

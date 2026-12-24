@@ -29,6 +29,7 @@ impl App {
                     run.claimed.claim.job().id(),
                     run.attribution.instance(),
                 ),
+                SpawnedRecoveryStage::CleanupTabRemoved => Ok(true),
                 SpawnedRecoveryStage::PostSpawnOwner(_)
                 | SpawnedRecoveryStage::PostAllocationOwner(_) => Ok(false),
             };
@@ -55,7 +56,7 @@ impl App {
                 return;
             }
             self.reconcile_brain_after_change(&old_handles);
-            run.stage = SpawnedRecoveryStage::PostAllocationOwner(tab_id);
+            run.stage = SpawnedRecoveryStage::CleanupTabRemoved;
         }
 
         if !run.artifacts_removed {

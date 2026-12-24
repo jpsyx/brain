@@ -194,6 +194,7 @@ impl App {
                     spawned.claimed.claim.job().id(),
                     spawned.attribution.instance(),
                 ),
+                SpawnedRecoveryStage::CleanupTabRemoved => Ok(true),
             }
         };
         if shutdown != Ok(true) {

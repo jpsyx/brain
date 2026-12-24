@@ -122,6 +122,7 @@ mod receiver_recovery_restart;
 mod receiver_recovery_shutdown_fence;
 mod receiver_recovery_spawn_authority;
 mod receiver_recovery_spawned_close;
+mod receiver_recovery_tabbed_cleanup;
 mod receiver_sync;
 mod receiver_sync_engine;
 mod receiver_tab;
