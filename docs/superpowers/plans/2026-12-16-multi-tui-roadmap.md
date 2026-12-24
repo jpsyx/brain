@@ -10,7 +10,7 @@
 | ID | Milestone | Source Issues | Depends On | Parallelizable With | Status |
 | --- | --- | --- | --- | --- | --- |
 | M1 | Prompt-free workspace and hook trust | - | None | M2, M3, M4 | [Verified on the milestone branch and integrated locally](#m1-verification) |
-| M2 | Close every session and reopen Main | - | None | M1, M3 | Pending |
+| M2 | Close every session and reopen Main | - | None | M1, M3 | [Verified on the milestone branch and integrated locally](#m2-verification) |
 | M3 | Live ownership on the shared server | - | None | M1, M2 | Pending |
 | M4 | Concurrent TUIs in one workspace | - | M2, M3 | M1 | Pending |
 | M5 | Automatic receiver takeover | - | M1, M4 | None | Pending |
@@ -28,6 +28,25 @@ cover the launch contract and recovery rules.
 | [Public entry tests](../../testing.md#m1-prompt-free-trust-acceptance-harness) | All 92 cases passed with real Claude, Codex, OpenCode and pi processes and local model and delivery simulations |
 | [Receiver recovery](../../../tests/fixtures/m1/receiver_recovery.py) | All eight interrupted turns resumed their original conversations. The retry and terminal failure cases used a test launcher to fail selected attempts before frontend startup. |
 | Code review | Approved with no outstanding findings |
+
+### M2 verification
+
+On December 24, 2026, local integration advanced to the reviewed M2 revision
+`65b43b8c` (Brain 0.122.84). The [design](../specs/2026-12-19-multi-tui-m2-close-sessions-reopen-main-design.md)
+and [implementation plan](2026-12-19-multi-tui-m2-close-sessions-reopen-main.md)
+cover the close and reopen rules.
+
+| Check on the reviewed revision | Result |
+| --- | --- |
+| Release suite and strict Clippy | 6,043 passed, 32 ignored, no failures or lint warnings |
+| M1 public entry matrix | All 68 cases passed |
+| M2 session matrix | All 115 cases passed |
+| Code review | Full-branch review found defects; the fixes were approved on re-review |
+
+Both matrices ran on macOS with real Claude Code 2.1.345, Codex 0.178.0 and
+pi 1.11.0 processes and local model and delivery simulations. Linux behavior is
+simulated only. OpenCode cases were removed from both matrices because OpenCode
+is to be dropped as a frontend, so M2 makes no verified claim for it.
 
 ## Dependency Flow
 
