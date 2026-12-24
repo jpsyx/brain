@@ -2,7 +2,7 @@ use super::*;
 use super::receiver_durable_support::{ReceiverClock, accept_email_job};
 use crate::state::{CANCELED_NOTICE_BODY, ReceiverJobState};
 
-fn delivery_rows(
+pub(super) fn delivery_rows(
     app: &App,
     job_id: crate::state::ReceiverJobId,
 ) -> Vec<(String, String, String)> {

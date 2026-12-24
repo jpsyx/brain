@@ -403,6 +403,11 @@ impl ReceiverRuntime {
     }
 
     #[must_use]
+    pub(crate) const fn is_spawned_recovery_pending(&self) -> bool {
+        matches!(self.durable_run, DurableReceiverRun::RecoverySpawned(_))
+    }
+
+    #[must_use]
     pub(crate) const fn is_enabled(&self) -> bool {
         self.enabled
     }

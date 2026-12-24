@@ -6,6 +6,7 @@ mod answer_cleanup;
 mod artifact;
 mod attachment_dispatch;
 mod cancel;
+mod cancel_spawned_recovery;
 mod cleanup;
 
 #[allow(unused_imports)] // Wired into key/palette Close in Task 19.

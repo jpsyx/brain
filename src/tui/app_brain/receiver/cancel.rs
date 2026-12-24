@@ -234,6 +234,9 @@ impl App {
                     ReceiverCloseOutcome::Canceled
                 }
             }
+            DurableReceiverRun::RecoverySpawned(spawned) => {
+                self.close_spawned_recovery_tab(spawned, handle, now_unix_ms)
+            }
             other => {
                 self.receiver.store_durable_run(other);
                 ReceiverCloseOutcome::AlreadyClosed
