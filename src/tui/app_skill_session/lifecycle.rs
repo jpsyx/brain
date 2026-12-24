@@ -371,8 +371,9 @@ impl App {
 
     /// Close one skill-session tab: shut down its PTY (killing the ephemeral
     /// session), clear its pending signal, and reload the CSVs (a run may have
-    /// mutated tasks/habits).
-    pub(crate) fn close_skill_session(&mut self, id: SessionTabId) {
+    /// mutated tasks/habits). Returns `false` when the shutdown failed and the
+    /// controller stays retained, so callers must not report success.
+    pub(crate) fn close_skill_session(&mut self, id: SessionTabId) -> bool {
         let old_handles = self.brain.projected_handles();
         let Some(mut removed) = self.brain.remove_skill_session(id) else {
             // Handle closing a still-Starting skill admission cleanly and
@@ -388,7 +389,7 @@ impl App {
                 }
                 self.rollback_failed_launch_admission(&target);
             }
-            return;
+            return true;
         };
         let shutdown_failure = match removed.controller.shutdown() {
             Ok(()) if removed.controller.has_pending_cleanup() => {
@@ -412,14 +413,21 @@ impl App {
             );
         }
         forget_unmet_require(&removed.token);
-        crate::logging::log("skill session tab closed");
+        match &shutdown_failure {
+            None => crate::logging::log("skill session tab closed"),
+            Some(detail) => crate::logging::log(format!(
+                "skill session tab removed with its controller retained detail={detail}"
+            )),
+        }
         crate::skill_session::signal::clear(self.context.workspace(), &removed.token);
         self.reconcile_brain_after_change(&old_handles);
         self.reload_after_brain();
+        let closed = shutdown_failure.is_none();
         if let Some(detail) = shutdown_failure {
             self.status
                 .set_error(format!("session could not close: {detail}"));
         }
+        closed
     }
 
     /// Attach an already-built controller as a skill-session tab (tests only).
@@ -522,11 +530,12 @@ impl App {
             crate::logging::log(format!(
                 "skill session {title}: completion signal received; closing"
             ));
-            self.close_skill_session(id);
-            self.status.set_flash(FlashKind::Info(format!(
-                "✓ {} complete",
-                title.to_lowercase()
-            )));
+            if self.close_skill_session(id) {
+                self.status.set_flash(FlashKind::Info(format!(
+                    "✓ {} complete",
+                    title.to_lowercase()
+                )));
+            }
         }
     }
 }

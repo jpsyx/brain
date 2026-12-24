@@ -127,7 +127,10 @@ fn open_triage_tab_launches_the_selected_ephemeral_untracked_controller() {
             .expect("skill session controller");
         assert_eq!(controller.kind(), kind);
         assert!(app.brain.has_skill_session(SkillSessionKey::DailyTriage));
-        assert!(matches!(app.effective_brain_tab(), Some(BrainTab::Session(_))));
+        assert!(matches!(
+            app.effective_brain_tab(),
+            Some(BrainTab::Session(_))
+        ));
         assert_eq!(app.shell.focus(), Panel::Brain);
         let spec = {
             let specs = recording.0.lock().expect("launch recording");
@@ -209,6 +212,44 @@ fn opencode_triage_completion_cleans_up_the_ephemeral_transport_and_signal_once(
 }
 
 #[test]
+fn failed_skill_completion_close_does_not_flash_success() {
+    let cli = Cli::parse_from(["tasks"]);
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let recording = TransportRecording::default();
+    recording.fail_next_shutdown("simulated stuck skill child");
+    app.brain
+        .replace_session_done_url("http://127.0.0.1:4773/session/done".to_owned());
+    app.brain.replace_session_transport(recording.transport());
+
+    app.open_triage_tab();
+    let token = app
+        .brain
+        .skill_session_token(SkillSessionKey::DailyTriage)
+        .expect("session token");
+    crate::skill_session::signal::record_done(app.context.workspace(), &token, &[])
+        .expect("completion signal");
+
+    app.tick_skill_sessions();
+
+    assert!(
+        app.status
+            .error()
+            .is_some_and(|error| error.contains("session could not close")),
+        "the failed close must still report its error, got {:?}",
+        app.status.error()
+    );
+    let flash = match app.status.flash() {
+        Some(crate::tui::modal_state::FlashKind::Info(text)) => text.clone(),
+        _ => String::new(),
+    };
+    assert!(
+        !flash.contains("complete"),
+        "a failed completion must not flash success beside the error, got {flash:?}"
+    );
+}
+
+#[test]
 fn exhausted_skill_tab_ids_leave_the_current_tab_and_clean_up_the_rejected_launch() {
     let cli = Cli::parse_from(["tasks"]);
     let temporary = tempfile::tempdir().expect("temporary directory");
@@ -233,7 +274,10 @@ fn exhausted_skill_tab_ids_leave_the_current_tab_and_clean_up_the_rejected_launc
     assert!(!app.brain.has_skill_session(SkillSessionKey::DailyTriage));
     assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(watched)));
     assert_eq!(launch.shutdowns(), 0);
-    assert!(launch.token_opt().is_none(), "exhausted admission must not spawn");
+    assert!(
+        launch.token_opt().is_none(),
+        "exhausted admission must not spawn"
+    );
     let Some(crate::tui::modal_state::FlashKind::Error(message)) = app.status.flash() else {
         panic!("tab allocation exhaustion must be reported as an error flash");
     };

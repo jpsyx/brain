@@ -134,6 +134,34 @@ fn group_a_b3_close_skill_session_reports_failed_shutdown_to_the_user() {
 }
 
 #[test]
+fn group_a_b3_failed_skill_close_does_not_log_a_successful_close() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+
+    let transport = TransportRecording::default();
+    transport.fail_next_shutdown("simulated stuck skill child");
+    let controller = AgentController::for_workspace_with_command(
+        std::sync::Arc::new(app.context.workspace().clone()),
+        AgentKind::Claude,
+        "claude".to_owned(),
+        email_actor(),
+        transport.transport(),
+    );
+    let key = SkillSessionKey::DailyTriage;
+    let tab_id = app.insert_test_skill_session(key, "Daily Triage", "tok-close-log", controller);
+
+    let logs = crate::logging::capture_logs(|| {
+        app.close_skill_session(tab_id);
+    });
+
+    assert!(
+        !logs.iter().any(|line| line == "skill session tab closed"),
+        "a failed skill close must not log a successful close, got {logs:?}"
+    );
+}
+
+#[test]
 fn group_a_b1_unproven_early_nonzero_exit_stays_startup_failed() {
     let mut refusals = ResumeRefusals::default();
     let now = std::time::Instant::now();
