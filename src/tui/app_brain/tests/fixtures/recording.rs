@@ -35,6 +35,10 @@ impl AgentFrontend for RecordingFrontend {
         self.kind
     }
 
+    fn configured_command(&self) -> Option<&str> {
+        None
+    }
+
     fn ensure_available(&self) -> Result<(), AgentError> {
         if self.available {
             Ok(())
@@ -117,6 +121,14 @@ impl AgentTransport for RecordingTransport {
         self.alive
     }
 
+    fn exit_observation(&self) -> crate::agent::ChildExitObservation {
+        if self.alive {
+            crate::agent::ChildExitObservation::Running
+        } else {
+            crate::agent::ChildExitObservation::Exited { success: false }
+        }
+    }
+
     fn shutdown(&mut self) -> Result<(), AgentError> {
         self.recording.record(ControllerEvent::Shutdown);
         self.alive = false;
@@ -153,6 +165,8 @@ struct TransportState {
     inputs: Vec<Vec<u8>>,
     shutdowns: usize,
     alive: bool,
+    spawn_errors: std::collections::VecDeque<String>,
+    shutdown_errors: std::collections::VecDeque<String>,
 }
 
 impl TransportRecording {
@@ -160,6 +174,22 @@ impl TransportRecording {
         Box::new(ObservedTransport {
             recording: self.clone(),
         })
+    }
+
+    pub(crate) fn fail_next_spawn(&self, message: impl Into<String>) {
+        self.0
+            .lock()
+            .expect("transport recording")
+            .spawn_errors
+            .push_back(message.into());
+    }
+
+    pub(crate) fn fail_next_shutdown(&self, message: impl Into<String>) {
+        self.0
+            .lock()
+            .expect("transport recording")
+            .shutdown_errors
+            .push_back(message.into());
     }
 
     pub(crate) fn launch_specs(&self) -> Vec<LaunchSpec> {
@@ -189,11 +219,15 @@ struct ObservedTransport {
 
 impl AgentTransport for ObservedTransport {
     fn spawn(&mut self, spec: &LaunchSpec) -> Result<(), AgentError> {
-        {
-            let mut state = self.recording.0.lock().expect("transport recording");
-            state.launch_specs.push(spec.clone());
+        let mut state = self.recording.0.lock().expect("transport recording");
+        state.launch_specs.push(spec.clone());
+        if let Some(message) = state.spawn_errors.pop_front() {
             state.alive = true;
+            drop(state);
+            return Err(AgentError::Transport(message));
         }
+        state.alive = true;
+        drop(state);
         Ok(())
     }
 
@@ -215,9 +249,20 @@ impl AgentTransport for ObservedTransport {
         self.recording.0.lock().expect("transport recording").alive
     }
 
+    fn exit_observation(&self) -> crate::agent::ChildExitObservation {
+        if self.is_alive() {
+            crate::agent::ChildExitObservation::Running
+        } else {
+            crate::agent::ChildExitObservation::Exited { success: false }
+        }
+    }
+
     fn shutdown(&mut self) -> Result<(), AgentError> {
         let mut state = self.recording.0.lock().expect("transport recording");
         state.shutdowns += 1;
+        if let Some(message) = state.shutdown_errors.pop_front() {
+            return Err(AgentError::Transport(message));
+        }
         state.alive = false;
         drop(state);
         Ok(())
@@ -245,6 +290,14 @@ impl AgentTransport for LaunchRecordingTransport {
 
     fn is_alive(&self) -> bool {
         self.alive
+    }
+
+    fn exit_observation(&self) -> crate::agent::ChildExitObservation {
+        if self.alive {
+            crate::agent::ChildExitObservation::Running
+        } else {
+            crate::agent::ChildExitObservation::Exited { success: false }
+        }
     }
 
     fn shutdown(&mut self) -> Result<(), AgentError> {
@@ -285,23 +338,6 @@ pub(crate) fn recording_controller_for_actor(
     (controller, recording)
 }
 
-pub(crate) fn unavailable_recording_controller(app: &App) -> AgentController {
-    let recording = ControllerRecording::default();
-    AgentController::new(
-        Arc::clone(&app.context.command().workspace),
-        app.brain.interactive_actor().clone(),
-        Box::new(RecordingFrontend {
-            kind: app.context.agent_kind(),
-            recording: recording.clone(),
-            available: false,
-        }),
-        Box::new(RecordingTransport {
-            recording,
-            alive: true,
-            snapshot: String::new(),
-        }),
-    )
-}
 
 /// A transport whose spawn always fails, for the launch-failure paths.
 pub(crate) struct FailingSpawnTransport;

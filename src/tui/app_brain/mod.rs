@@ -2,7 +2,7 @@
 
 pub(crate) mod launch;
 mod lifecycle;
-mod receiver;
+pub(in crate::tui) mod receiver;
 
 #[cfg(test)]
 mod tests;

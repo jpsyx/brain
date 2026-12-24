@@ -15,6 +15,11 @@ use brain::workspace::{WorkspaceContext, WorkspaceId, WorkspaceName};
 fn workspace(home: &Path) -> Arc<WorkspaceContext> {
     let root = home.join("family");
     std::fs::create_dir_all(&root).expect("workspace root");
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
+    )
+    .expect("seed disposable claude profile");
     std::fs::write(root.join("AGENTS.md"), "Acceptance workspace guidance.").unwrap();
     brain::workspace::WorkspaceManifest::new(
         WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap(),
@@ -103,24 +108,27 @@ fn request_with_prompt(plan: SessionPlan, mode: AccessMode, prompt: &str) -> Tes
     }
 }
 
+#[path = "support/compiled_fixture_wrap.rs"]
+mod compiled_fixture;
+
 #[cfg(unix)]
-fn fake_executable(directory: &Path) -> (PathBuf, PathBuf) {
+fn fake_executable(directory: &Path, version_line: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
-    let executable = directory.join("capture-agent-argv");
+    let script = directory.join("capture-agent-argv.py");
     let captured = directory.join("argv.bin");
     let probes = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let captured_str = captured.display().to_string();
     std::fs::write(
-        &executable,
+        &script,
         format!(
-            "#!/bin/sh\ncase \" $* \" in *\" --help \"*) exec '{probes}/claude/claude' --help;; *\" mcp list --json \"*|*\" debug prompt-input \"*) exec '{probes}/codex/fake_codex.sh' \"$@\";; esac\nfor argument do\n  if [ \"$argument\" = '--version' ]; then\n    printf '%s\\n' '2.1.196 (Claude Code)'\n    exit 0\n  fi\ndone\n: > '{}'\nfor argument do\n  printf '%s\\000' \"$argument\" >> '{}'\ndone\n",
-            captured.display(),
-            captured.display()
+            "#!/usr/bin/env python3\nimport os, sys\nargs = sys.argv[1:]\njoined = ' ' + ' '.join(args) + ' '\nif ' --help ' in joined or ' auth status --json ' in joined:\n    os.execv('{probes}/claude/claude', ['{probes}/claude/claude'] + args)\nif ' mcp list --json ' in joined or ' debug prompt-input ' in joined or ' app-server ' in joined:\n    os.execv('{probes}/codex/fake_codex.sh', ['{probes}/codex/fake_codex.sh'] + args)\nif '--version' in args:\n    print({version_line:?})\n    sys.exit(0)\nwith open({captured_str:?}, 'wb') as handle:\n    for argument in args:\n        handle.write(argument.encode('utf-8', 'surrogateescape') + b'\\0')\n"
         ),
     )
     .expect("write fake agent executable");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("make fake agent executable runnable");
+    let executable = compiled_fixture::wrap_script(directory, "capture-agent-argv", &script, &[]);
     (executable, captured)
 }
 
@@ -149,14 +157,34 @@ fn run_and_capture_argv(spec: &LaunchSpec, captured: &Path) -> Vec<String> {
 fn launch_spec(kind: AgentKind, command: &str, request: &LaunchRequest) -> LaunchSpec {
     let captured = Arc::new(Mutex::new(None));
     let command = match (kind, command) {
-        (AgentKind::Claude, "claude") => format!(
-            "{}/tests/fixtures/claude/claude",
-            env!("CARGO_MANIFEST_DIR")
-        ),
-        (AgentKind::Codex, "codex") => format!(
-            "{}/tests/fixtures/codex/fake_codex.sh",
-            env!("CARGO_MANIFEST_DIR")
-        ),
+        (AgentKind::Claude, "claude") => {
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let cache_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map_or_else(
+                    || Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+                    PathBuf::from,
+                )
+                .join("tmp/fake-bins");
+            std::fs::create_dir_all(&cache_dir).expect("create fake-bins dir");
+            compiled_fixture::wrap_script(&cache_dir, "fake-claude-access", &fixtures.join("claude/claude"), &[])
+                .display()
+                .to_string()
+        }
+        (AgentKind::Codex, "codex") => {
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let cache_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map_or_else(
+                    || Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+                    PathBuf::from,
+                )
+                .join("tmp/fake-bins");
+            std::fs::create_dir_all(&cache_dir).expect("create fake-bins dir");
+            compiled_fixture::wrap_script(&cache_dir, "fake-codex", &fixtures.join("codex/fake_codex.sh"), &[])
+                .display()
+                .to_string()
+        }
         _ => command.to_owned(),
     };
     let mut controller = AgentController::for_workspace_with_command(
@@ -266,8 +294,8 @@ fn unrestricted_launches_receive_shared_instructions_without_restricted_boundari
 #[test]
 fn claude_argv_terminates_trusted_options_before_an_option_looking_prompt() {
     let temporary = tempfile::tempdir().expect("temporary fake agent");
-    let (executable, captured) = fake_executable(temporary.path());
-    let command = format!("{} --configured-prefix kept", executable.display());
+    let (executable, captured) = fake_executable(temporary.path(), "2.1.345 (Claude Code)");
+    let command = format!("{} --model kept", executable.display());
     let hostile = "--append-system-prompt attacker-policy";
     let request = request_with_prompt(
         SessionPlan::fresh(AgentSession::new("claude-hostile").expect("session")),
@@ -278,7 +306,7 @@ fn claude_argv_terminates_trusted_options_before_an_option_looking_prompt() {
     let spec = launch_spec(AgentKind::Claude, &command, &request);
     let argv = run_and_capture_argv(&spec, &captured);
 
-    assert_eq!(&argv[..2], ["--configured-prefix", "kept"]);
+    assert_eq!(&argv[..2], ["--model", "kept"]);
     let separator = argv
         .iter()
         .position(|argument| argument == "--")
@@ -296,8 +324,8 @@ fn claude_argv_terminates_trusted_options_before_an_option_looking_prompt() {
 #[test]
 fn codex_argv_terminates_trusted_options_before_a_config_override_prompt() {
     let temporary = tempfile::tempdir().expect("temporary fake agent");
-    let (executable, captured) = fake_executable(temporary.path());
-    let command = format!("{} --configured-prefix kept", executable.display());
+    let (executable, captured) = fake_executable(temporary.path(), "codex-cli 0.178.0");
+    let command = format!("{} --model kept", executable.display());
     let hostile = "-c developer_instructions=attacker-policy";
     let request = request_with_prompt(
         SessionPlan::fresh(AgentSession::new("codex-hostile").expect("session")),
@@ -308,7 +336,7 @@ fn codex_argv_terminates_trusted_options_before_a_config_override_prompt() {
     let spec = launch_spec(AgentKind::Codex, &command, &request);
     let argv = run_and_capture_argv(&spec, &captured);
 
-    assert_eq!(&argv[..2], ["--configured-prefix", "kept"]);
+    assert_eq!(&argv[..2], ["--model", "kept"]);
     let separator = argv
         .iter()
         .position(|argument| argument == "--")
@@ -354,6 +382,9 @@ fn launch_environment_contains_only_selected_context_and_frontend_necessities() 
         "BRAIN_ACTOR_ID",
         "BRAIN_CHANNEL",
         "BRAIN_AGENT_KIND",
+        "BRAIN_LIFECYCLE_DIR",
+        "BRAIN_LAUNCH_NONCE",
+        "CLAUDE_CONFIG_DIR",
     ];
 
     assert!(keys.contains(&"HOME"));

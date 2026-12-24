@@ -239,7 +239,7 @@ mod tests {
                 ModalInput::CaptureNote,
             ),
             (
-                Overlay::SessionClosePicker(SessionClosePickerState::new(Vec::new())),
+                Overlay::SessionClosePicker(SessionClosePickerState::new(Vec::new(), None)),
                 ModalInput::SessionClosePicker,
             ),
             (

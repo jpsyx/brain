@@ -50,7 +50,8 @@ pub fn shell_quote(s: &str) -> String {
 /// # Errors
 ///
 /// Returns [`crate::agent::AgentError::EmptySessionId`] when the compatibility
-/// plan contains a blank session ID.
+/// plan contains a blank session ID, or [`crate::agent::AgentError::Frontend`]
+/// when `llm_cmd` fails literal command validation for `agent_kind`.
 pub fn build_llm_command(
     brain_root: &Path,
     agent_kind: AgentKind,
@@ -62,7 +63,9 @@ pub fn build_llm_command(
         Plan::Resume(id) => crate::agent::SessionPlan::resume(crate::agent::AgentSession::new(id)?),
         Plan::Fresh(id) => crate::agent::SessionPlan::fresh(crate::agent::AgentSession::new(id)?),
     };
-    let command = crate::agent::build_command(agent_kind, llm_cmd, &session_plan, prompt);
+    let parsed = crate::agent::parse_launch(agent_kind, llm_cmd)?;
+    let command =
+        crate::agent::build_command(agent_kind, &parsed.render_shell(), &session_plan, prompt);
     Ok(format!(
         "cd {} && {command}",
         shell_quote(&brain_root.display().to_string())

@@ -6,6 +6,13 @@ use super::{
 };
 use crate::workspace::WorkspaceContext;
 use anyhow::{Context, Result, ensure};
+use std::sync::{Mutex, PoisonError};
+
+/// Serialize in-process launch workspace-generation checks so concurrent
+/// `PendingLaunch` workers (for example restoring Main + Additional tabs) do
+/// not race against each other on the legacy `sync.lock`, while an external
+/// sync holding `sync.lock` still fails fast with `SyncBusy`.
+static IN_PROCESS_LAUNCH_SYNC: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 pub(crate) struct PreparedWorkspaceGeneration {
@@ -14,6 +21,9 @@ pub(crate) struct PreparedWorkspaceGeneration {
 }
 
 pub(crate) fn prepare_launch(workspace: &WorkspaceContext) -> Result<PreparedWorkspaceGeneration> {
+    let _in_process = IN_PROCESS_LAUNCH_SYNC
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let identity = InstallIdentity::workspace(workspace)?;
     let _sync = identity.acquire_sync()?;
     let mut locked = acquire_for_launch(&identity)?;
@@ -83,6 +93,9 @@ pub(crate) fn render_capabilities(
     actor: &crate::actor::ActorContext,
     plan: &crate::access::CapabilityPlan,
 ) -> Result<super::WorkspaceCapabilityReport> {
+    let _in_process = IN_PROCESS_LAUNCH_SYNC
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let identity = InstallIdentity::workspace(workspace)?;
     let _sync = identity.acquire_sync()?;
     let locked = acquire_for_launch(&identity)?;

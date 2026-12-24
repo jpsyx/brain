@@ -41,7 +41,7 @@ pub const ENV_VAR: &str = "skill_sessions";
 /// `Custom` carries the definition's index in the workspace's `skill_sessions`
 /// array — its position, not its position among the *valid* entries, so
 /// dropping a malformed sibling can't silently repoint a palette row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SkillSessionKey {
     DailyTriage,
     Custom(usize),

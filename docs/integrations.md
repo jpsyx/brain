@@ -87,7 +87,7 @@ helpers and shell-outs live in the tasks modules:
   UUID-scoped state DB schema, every registry-declared lifecycle artifact,
   Claude, OpenCode, and pi executable compatibility, `rclone version`, and the centralized
   selected-workspace requirements. Hook commands are checked by event and
-  current script suffix; Brain-owned bridge and plugin files require exact
+  exact `HealthCheckExpectation::ManagedEvent` contract matching; Brain-owned bridge and plugin files require exact
   bundled contents, so stale files fail independently. It
   opens SQLite through an immutable read-only URI so a WAL database cannot be
   checkpointed by observation, passes an explicit no-config path to the rclone
@@ -174,10 +174,13 @@ the same frontend-neutral launch path for Claude, Codex, OpenCode, and pi. Their
 Rename action opens a snapshot of every tab, but only an Additional Manual row
 can reach the prefilled title input. A successful rename changes Brain's scoped
 manual mapping and live tab title without sending a rename command to the
-frontend or changing its native session ID. A single Close action opens another
-all-session snapshot. Additional Manual and Skill rows carry stable runtime tab
-IDs and can close; Main and Receiver remain visible but disabled. Both pickers
-stably put actionable rows before disabled rows.
+frontend or changing its native session ID. A single Close action opens another all-session snapshot of all admitted
+sessions in projected order (Main, Additional Manual, Skill, and Receiver,
+preselecting the active tab) followed by any waiting skill requests without slot
+numbers; every row is closeable through typed `CloseTarget`, and Receiver rows
+carry the warning `Cancel this request and notify the sender if unanswered`.
+The Rename picker still stably places actionable Additional rows before
+disabled Main, Skill, and Receiver rows.
 
 ```text
 TuiRuntime
@@ -215,9 +218,9 @@ can only be read once a workspace is bootstrapped) and resolve in
 The OpenCode adapter
 launches `opencode` with the named Brain agent, translates semantic input to
 OpenCode control sequences, and supplies the trusted Brain policy through
-`OPENCODE_CONFIG_CONTENT`. The installed `.opencode/plugins/brain.js` bridge
-maps OpenCode root-session, incremental user-message part, post-tool, and idle
-events into Brain's generic lifecycle bridges. The pi adapter launches `pi` with
+`OPENCODE_CONFIG_CONTENT`. The installed `.brain/hooks/opencode_brain_plugin.js` bridge (loaded explicitly via RFC 8089 `file://` URI; pre-`0.121.0` `.opencode/plugins/brain.js` is retired on upgrade)
+maps OpenCode root-session, session-status, incremental user-message part, post-tool, and idle
+events into Brain's generic lifecycle bridges (for fresh interactive sessions, `session.created` binds the session in SQLite immediately with `"ready": false` and defers `lifecycle/ready` publication until `session.status` reports `busy` or the assistant turn begins so queued PTY follow-ups never land during OpenCode's Home-to-session navigation transition). The pi adapter launches `pi` with
 Brain's chosen session id, its own workspace extension, and Brain's rendered
 skills, and the installed `.brain/hooks/pi_brain_extension.ts` maps pi's
 `session_start`, `input`, `tool_execution_end`, `message_end`, and
@@ -228,9 +231,26 @@ frontend exits with
 | Frontend | Command source | Resume/fresh command shape |
 | --- | --- | --- |
 | Claude | `claude_cmd` in brain env, default `claude --dangerously-skip-permissions` | `<claude_cmd> [--mcp-config <cache-json> --strict-mcp-config] --resume <id>` or `--session-id <id>` |
-| Codex | `codex_cmd` in brain env, default `codex` | `<codex_cmd> --dangerously-bypass-hook-trust [-c <capability-override>...] resume <id>` when the exact session rollout remains on disk; otherwise the same base launch without `resume <id>` starts fresh |
-| OpenCode | `opencode_cmd` in brain env, default `opencode` | `<opencode_cmd> --agent brain [--session <validated-id>] [--prompt <initial-prompt>]`; lifecycle uses the workspace Brain plugin. |
-| pi | `pi_cmd` in brain env, default `pi` | `<pi_cmd> --no-approve [--no-skills] [--skill <dir>] [--append-system-prompt <policy>] --extension <root>/.brain/hooks/pi_brain_extension.ts --session-id <id> [-- <initial-prompt>]`. One flag serves both plans: `--session-id` opens an existing project session and creates a missing one. |
+| Codex | `codex_cmd` in brain env, default `codex` | `<codex_cmd> [-c projects={...}] [-c hooks.state={...}] [-c <capability-override>...] resume <id>` when the exact session rollout remains on disk; otherwise the same base launch without `resume <id>` starts fresh |
+| OpenCode | `opencode_cmd` in brain env, default `opencode` | `<opencode_cmd> [--mini] --agent brain [--session <validated-id>] [--prompt <initial-prompt>]` (`--mini` is added once only for validated OpenCode `1.19.5` prompted resumes; lifecycle loads the verified private-bundle `opencode_brain_plugin.js` via an explicit RFC 8089 `file://` URI in `OPENCODE_CONFIG_CONTENT`). |
+| pi | `pi_cmd` in brain env, default `pi` | `<pi_cmd> --no-approve [--no-skills] [--skill <dir>] [--append-system-prompt <policy>] --extension <BRAIN_LIFECYCLE_DIR>/pi_brain_extension.ts --session-id <id> [-- <initial-prompt>]`. Brain deduplicates `-na`/`--no-approve` and equivalent managed `-e`/`--extension` entries, rejects `-a`/`--approve`, and resolves hooks from `BRAIN_LIFECYCLE_DIR` when set. One flag serves both plans: `--session-id` opens an existing project session and creates a missing one. |
+
+**Direct-command grammar, bounded probes, and static preflight.** Before any
+frontend probe or launch runs, `agent::direct_command` parses the configured
+command against a typed per-frontend option grammar, allows only non-authority
+prefix environment assignments, resolves the executable once from an opened
+descriptor (accepting verified native Mach-O/ELF binaries, verified npm package
+Node entrypoints with pinned `node` runtime identity, and single-`exec` shell
+forwarders targeting the pinned native frontend binary), and refuses shell
+metacharacters, relative paths, and conflicting/owned/forbidden flags.
+`agent::preflight` then statically scans managed, user, ancestor, project,
+local, and CLI configuration layers under nonblocking `O_NOFOLLOW` descriptor
+checks, classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before
+running any subprocess. All probes run directly without a shell via
+`agent::command_probe` in their own process group under monotonic stage budgets,
+strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
+version/help checks, and successful executable capability reports are coalesced
+in a single-flight, identity-keyed cache.
 
 The crate-private `agent::ClaudeFrontend`, `agent::CodexFrontend`,
 `agent::OpenCodeFrontend`, and `agent::PiFrontend` adapters own these command
@@ -247,29 +267,54 @@ frontend branches. All frontend operations are fallible so the controller can
 reject availability and setup before a transport side effect.
 
 Claude receiver observation requires the content-free `prompt_id` field added
-in Claude Code 2.1.196. Before controller operations, and during doctor, Brain
-runs the configured `claude_cmd` with `--version` through the registry-owned
-bounded compatibility runner. Only one official output record shaped exactly
-as `major.minor.patch (Claude Code)` is recognized. Versions below 2.1.196,
+in Claude Code 2.1.196, and Brain's per-launch private `CLAUDE_CONFIG_DIR`
+profile contract requires the characterized Claude Code **2.1.345** build.
+Before controller operations, and during doctor, Brain runs the configured
+`claude_cmd` with `--version` through the registry-owned bounded compatibility
+decision (`FrontendRegistration::decide`). Only one official output record
+shaped exactly as `major.minor.patch (Claude Code)` is recognized. Versions
+below 2.1.196 fail with the `prompt_id` floor message; other uncharacterized
+builds fail before private-profile creation with the 2.1.345 requirement;
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,
-accepts an exact configured wrapper plus its existing flags, caches only
-successful evidence for that exact command, and never exposes the configured
-command in a diagnostic.
+accepts a validated command or single-`exec` forwarder, caches only
+successful evidence by executable identity and normalized probe inputs, and
+never exposes the configured command in a diagnostic.
+
+Codex compatibility requires the characterized **codex-cli 0.178.0** build.
+Both `brain tasks doctor` and every `AgentController` availability, resume
+lookup, and launch preparation path enforce the same registry-backed `0.178.0`
+decision before hook inventory, scoped trust synthesis, or transport spawn.
+Unsupported builds (such as `0.179.0`) fail closed with an actionable
+remediation. Preparation binds a `CheckedCommand` snapshot of the resolved
+executable, sanitized `PATH`, content identity, and forwarder/Node platform
+vendor chain (failing closed if a recognized Codex Node package has no
+resolvable vendor binary) into `LaunchSpec`, instruction probes, and OpenCode
+session discovery, and fast-rechecks it immediately before and after spawn so
+symlink swaps, `PATH` drift, or binary replacements fail closed. If a
+post-spawn mismatch cannot be shut down cleanly, `AgentController` retains the
+bundle and `owner.lock` and blocks duplicate spawns until shutdown succeeds.
 
 OpenCode compatibility is a supported-feature policy, not a promise about
-every future release. Before launch, and during doctor, Brain checks the
-configured command for a runnable version, `--agent`, `--prompt`, and
-`--session`, JSON `session list --format`, `debug config --pure`, Brain's
-generated capability schema, and loading of the bundled lifecycle plugin.
+every future release. Before launch, and during doctor, Brain evaluates the
+configured command through `FrontendRegistration::decide` for a runnable
+version, `--agent`, `--prompt`, and `--session`, JSON `session list --format`,
+`debug config --pure`, Brain's generated capability schema, and explicit plugin
+isolation (`Admission::Isolate` fails closed in both doctor and launch).
+Interactive compatibility and prompted-resume compatibility (which requires
+OpenCode `1.19.5` with `--mini`) are tracked separately: interactive launches
+and doctor succeed on interactive-capable builds while noting any
+prompted-resume limitation, whereas prompted-resume launches fail closed before
+private preparation or receiver session registration.
 Those contracts are anchored to OpenCode's official [CLI](https://opencode.ai/docs/cli/),
 [configuration](https://opencode.ai/docs/config/),
 [agent](https://opencode.ai/docs/agents/), and
 [plugin](https://opencode.ai/docs/plugins/) references.
 These probes run with disposable HOME and XDG roots, a null standard input,
-and bounded output/time; they do not alter the user's OpenCode state. Successful reports are cached by
-configured command for that Brain process. A future OpenCode version remains
+and bounded output/time; they do not alter the user's OpenCode state. Successful
+reports are cached by executable identity and normalized probe inputs for that
+Brain process. A future OpenCode version remains
 supported when those tested surfaces remain compatible; otherwise Brain fails
 with the missing capability and an `opencode_cmd` remediation.
 pi compatibility is one probe answering three questions before any launch and
@@ -280,8 +325,10 @@ release carrying every surface Brain depends on: caller-chosen `--session-id`
 warning (0.80.4), and the auth-readiness surfaces (0.84.1). `pi --help` must
 advertise every flag Brain appends (`--session-id`, `--append-system-prompt`,
 `--extension`, `--skill`, `--no-skills`, `--no-approve`). Those two run with a
-disposable HOME and XDG root. The third asks whether *this machine's* pi could
-run a turn at all: `PI_OFFLINE=1 pi --list-models` must print its table header
+disposable HOME and XDG root and set `PI_OFFLINE=1` plus
+`PI_SKIP_VERSION_CHECK=1`. The third asks whether *this machine's* pi could
+run a turn at all: `PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 pi --list-models` must
+print its table header
 and at least one model, which pi lists only for providers whose credentials
 resolve. That one reads the real configuration, because that is the question,
 but it is offline, read-only, and bounded. Each failure names its own fix:
@@ -439,6 +486,49 @@ child environment by each functional adapter. The separate hook slot retained
 on `LaunchSpec` is reserved and empty; the PTY transport does not interpret it.
 When the shell exits, Brain explicitly shuts down both live controllers before
 releasing the session lock, so teardown does not depend on `PtyPane::drop`.
+`PtyPane::shutdown` (`src/pty_pane/shutdown.rs`) attaches a non-reaping
+leader-exit observer immediately after `spawn_command` (`kqueue` `EVFILT_PROC`
+with `NOTE_EXIT | NOTE_EXITSTATUS` on macOS, `NOTE_EXIT` on other BSDs, and
+`waitid(WEXITED | WNOWAIT)` on Linux) and records leader exit before logging,
+keeping the leader unreaped as a zombie to pin both PID and PGID in the kernel
+until process-group drain completes. Teardown terminates the PTY child's entire
+`setsid` process group within the bounded 2-second budget (`SIGHUP` 400 ms ->
+`SIGTERM` 600 ms -> `SIGKILL` 1000 ms) and tracks explicit `group_drained`
+state so lingering descendants are still drained when the leader has already
+exited (`is_alive() == false`) and across retained-controller retries after a
+shutdown timeout (whether the leader exited on Attempt 1 or stayed alive). Once
+leader exit and group drain are both confirmed, `PtyPane` reaps the leader,
+clears `child_pid` / `pinned_pgid`, and marks `group_drained = true` so later
+`shutdown()` calls and `Drop` are idempotent no-ops that never re-signal a
+recycled PID or PGID. `Drop` on an undrained pane sends best-effort
+`killpg(pgid, SIGHUP)` (never falling back to `kill(pgid, ...)` on `ESRCH`),
+clears `pinned_pgid` / `child_pid` / `killer`, and attempts a bounded 50 ms
+synchronous `try_wait()` reap; if the leader is still running when that grace
+expires, `Drop` hands `child` ownership to the running leader-exit observer
+thread's shared handoff slot (with a post-publish check and detached fallback
+reaper if the observer already exited) so `Drop` stays strictly bounded while
+every child is eventually reaped without leaking a `<defunct>` zombie.
+Descriptor-confined bundle cleanup (`src/agent/controller/bundle/{fd,cleanup}.rs`)
+pins `(dev, ino, uid == geteuid())` of `bundle_root` and `lifecycle/` at
+`LaunchBundle::create` and in `try_claim_for_reap_at` before opening
+`owner.lock` via `openat`, and governs all four bundle removal paths
+(`confirm_exit_and_cleanup`, `cleanup_before_spawn`, `create` rollback, and
+`reap_stale_bundles`). Every cleanup iteration re-opens `bundle_root` via
+`openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, re-verifies
+`(dev, ino, uid)` via `fstat`, sweeps recognized subdirectories recursively via
+`nix::dir::Dir` and `unlinkat` (unlinking symlinks, regular files, FIFOs, and
+sockets without ever traversing symlinks), retries `DirectoryNotEmpty`
+boundedly only while recognized subdirectories remain, fails closed immediately
+on unrecognized entries or identity/symlink swaps, unlinks `owner.json` and
+`owner.lock` only after all recognized subdirectories are gone and zero
+unrecognized entries remain, re-verifies `(dev, ino, uid)` before
+`unlinkat(launches_fd, name, RemoveDir)`, and converges cleanly to `Ok(())`
+when `bundle_root` was already removed externally (`ENOENT`). `grant.rs` and
+`owner.rs` likewise anchor every `grant.lock`, `grant.json`, `owner.json`, and
+directory `fsync` operation to `openat(O_NOFOLLOW)`-verified descriptors (with
+`fstat` checks on `grant.lock` owner/mode/nlink), treating an already-removed
+`lifecycle/` directory as already revoked on retry while refusing symlinked or
+replaced `bundle_root` / `lifecycle/` directories.
 
 Every `LaunchRequest` carries an immutable access-policy snapshot built from the
 selected workspace, resolved actor, and portable config. Before frontend probes,
@@ -473,16 +563,21 @@ quotes, escaped characters, and equals-value forms.
 Ambiguous append forms fail instead of replacing user instructions. pi's repeated
 append flags are additive and retain configured instructions.
 
-Instruction probes use the launch workspace and environment; relative Claude
-append files resolve from that workspace. Configured prefixes must be literal
+Claude's `--help` capability check runs in an isolated temporary directory and
+HOME/XDG environment (forwarding only allowlisted command prefix assignments),
+while context-sensitive instruction probes use the launch workspace and
+sanitized environment; relative Claude append files resolve from that workspace.
+Configured prefixes must be literal
 argument lists: dynamic substitutions, globs, braces, unquoted tilde, and shell
 line continuations are refused. Quote literal characters that need preservation.
 
 Codex preservation uses its native offline configuration resolution, including
 profiles, project layers, and explicit command overrides. With the launch's exact
-working directory and environment, Brain first runs `mcp list --json`, then
-`debug prompt-input` with every inventoried MCP disabled and apps, plugins, hooks,
-and shell snapshots disabled for that probe only. The checked prompt metadata
+working directory and sanitized environment (forwarding only validated
+non-authority flags), Brain first runs `mcp list --json` with apps, plugins,
+hooks, and shell snapshots disabled, then `debug prompt-input` with every
+inventoried MCP disabled and apps, plugins, hooks, and shell snapshots disabled
+for that probe only. The checked prompt metadata
 identifies configured developer instructions; built-in and additional-requirement
 messages remain frontend-owned. These probes have a five-second timeout and a
 1 MiB output bound. Unsupported commands, opaque compound shell prefixes,
@@ -610,19 +705,39 @@ They remain easy to bypass, are unsuitable for adversarial users or sensitive
 isolation, and do not replace an external OS, VM, machine, or container
 boundary.
 
-When ordinary interactive Brain behavior sends a prompt to an already-open
-main panel, the caller requests one
-semantic busy-turn follow-up from `AgentController`. The selected adapter owns
-the complete native sequence: Claude and OpenCode encode literal text followed
-by `Enter`; Codex encodes literal text followed by `Tab`, its native queue key.
-The controller does not expose or duplicate those keystrokes. Receiver runs
-never use this API: their initial prompt belongs to a new isolated launch.
+When ordinary interactive Brain behavior sends a prompt to Main, it crosses one
+boundary (`App::open_or_focus_brain`): a non-blank prompt opening a closed Main
+becomes `LaunchRequest::initial_prompt`, while any prompt arriving while Main
+is `Starting` or `Live` enters the generation-local FIFO `MainRequestQueue` and
+drains through `AgentController::queue_after_active_turn`. The selected adapter
+owns the complete native sequence: Claude and OpenCode encode literal text
+followed by `Enter`; Codex encodes literal text followed by `Tab`, its native
+queue key; pi encodes literal text followed by `Alt+Enter` (CSI u
+`\x1b[13;3u`). The controller does not expose or duplicate those keystrokes.
+Receiver runs never use this API: their initial prompt belongs to a new
+isolated launch.
+
+Queued Main payloads are gated by explicit per-generation `MainReadiness`:
+pre-turn-ready launches (Claude, pi, and resumed OpenCode) wait for verified
+`0600` `lifecycle/ready` before draining any queued payload, while
+first-turn-ready launches (Codex and cold fresh OpenCode) allow only the first
+submission when no turn is active and re-check readiness inside the drain loop
+so follow-ups wait for `lifecycle/ready` (with the 90 s readiness timeout
+deferred until that first turn begins). `poll_pending_launches()` drains
+immediately on `ReadinessState::Ready` and discards unsent requests (marking
+the generation failed and surfacing the `AbsentEvent` remedy, or settling once
+on concrete early exit) on `ReadinessState::TimedOut` or
+`ReadinessState::ExitedBeforeReady`. Because each payload is popped before
+calling `queue_after_active_turn`, a transport error never replays it: Brain
+records `Submission::Uncertain`, discards remaining queued requests, shows
+`Delivery uncertain. Check the conversation before sending again.`, and logs no
+prompt content.
 
 Injected text is always delivered as one **bracketed paste**
 (`ESC[200~` … `ESC[201~`, DEC mode 2004, in `src/agent/input.rs`), exactly as a
 terminal hands over clipboard content: newlines become the `CR` a real paste
 carries, and only the semantic submit or queue key lands as an actual
-keystroke, after the paste closes. All three frontends enable mode 2004 and
+keystroke, after the paste closes. All four frontends enable mode 2004 and
 insert the payload literally, so this is the frontend-neutral way to inject a
 prompt. It is what makes injection safe when the composer is in vim mode: the
 `ESC CR` "literal newline" chord Brain used previously left insert mode, so the
@@ -641,7 +756,10 @@ has not reached yet, submitting nothing and leaving the prompt sitting there.
 delay) rather than one buffer, and `PtyPane`'s writer thread owns the wait so
 the event loop never blocks on it. The loss was measured on Claude; Codex and
 OpenCode submitted either way. Every frontend is paced regardless, and the
-adapter contract test asserts it for all of them.
+adapter contract test asserts it for all of them. OpenCode's `StartNewSession`
+(`/new` + `CR`) uses the same two-write pacing (`InputSequence::bytes_then_key`)
+so OpenCode's slash-command autocomplete popup settles before Enter executes
+`/new` instead of leaving `/new` sitting unsubmitted in the composer.
 
 The TUI separately tracks whether a prompt has actually been submitted.
 Opening the interactive panel is therefore not itself considered active work.
@@ -687,13 +805,21 @@ deliberate differences from the main panel:
   capability-protected local session-completion URL plus a one-time token into
   the session. When the run finishes it POSTs
   `{"token": "<token>", "require": ["<path>", …]}` to that URL. The process and
-  the TUI are separate processes, so the signal crosses on disk: the
-  `routes::session` handler records it to
-  `<workspace-cache>/skill-sessions/<token>.json` via
-  `crate::skill_session::signal::record_done`, and the TUI's per-tick
+  the TUI are separate processes, so the signal crosses on disk through a
+  TUI-only exclusive `0600` slot (`skill_session/signal/slot.rs`,
+  `register_slot` with `O_NOFOLLOW`): the `routes::session` handler calls
+  `crate::skill_session::signal::record_done_authorized`, which never creates
+  directories or slots on POST, revalidates the slot under an exclusive `fs2`
+  lock, and publishes the first valid
+  `<workspace-cache>/skill-sessions/<token>.json` via atomic no-replace
+  `hard_link` + temp unlink (ignoring unknown, stale, or retired tokens without
+  writing). The TUI's per-tick
   `App::tick_skill_sessions` asks `BrainPanelState` for each open tab's token
-  (`signal::read_signal`) and auto-closes that tab only when its token arrives
-  **and** every path in `require` exists (`signal::ready_to_close`). One file per
+  (`signal::read_signal`), auto-closes that tab only when its token arrives
+  **and** every path in `require` exists (`signal::ready_to_close`), and
+  retires the slot (`clear` -> `retire_slot`, marking `retired = true` under
+  the lock before unlinking) so late or duplicate POSTs cannot recreate a
+  retired signal file. One file per
   token is what lets several sessions run at once without one's completion
   closing another's tab; the token also means a stale signal from an earlier run
   can't close a freshly-opened tab, and the shell clears every pending signal at
@@ -720,7 +846,9 @@ with the ingress-scoped habits completion route.
 `BrainPanelState` stores Additional manual sessions, skill sessions, and
 receiver runs in one ordered `SessionTabs` collection, with distinct
 `SessionTabKind` metadata. A Manual entry owns its durable `ManualSessionId`
-and startup/resume state. Main remains a separate permanent controller slot.
+and startup/resume state. Main remains an optional controller slot projected
+first in `AdmissionRegistry` whenever admitted and retired into
+`MainHistoryState::Reserved` when closed.
 A skill entry
 owns its configured key and completion token. A receiver entry owns its durable
 `ReceiverJobId` and remote instance identity. It does not borrow a
@@ -732,21 +860,33 @@ allocation rejected at counter exhaustion, or because the process already owns
 a receiver run, shuts down the supplied `AgentController` without inserting a
 tab or advancing the counter.
 The `BrainPanelState` receiver API performs insertion, observation, controller
-access, and removal without touching `ShellState`; therefore background
-operations preserve the current main view, effective tab, panel visibility, and
-keyboard focus.
+access, and removal without stealing focus; `reconcile_brain_after_change`
+reconciles panel visibility and selection so background receiver admission and
+removal always preserve keyboard focus, the active main view,
+modals/filters/scroll, and any existing tab selection, while admitting a
+receiver into an empty panel opens the split on the saved side with the receiver
+as the sole visible tab (keeping keyboard focus on the main view) and removing a
+sole receiver collapses the panel back to full width.
 The rename-picker projection keeps every entry visible. It marks only Manual
 metadata as renameable, while Main, Skill, and Receiver rows remain disabled.
 Renaming an Additional Manual entry persists its display title against the
 durable manual ID and leaves the controller and native session untouched.
-The close-picker projection also keeps every entry visible. It marks Additional
-Manual and Skill metadata closeable while Main and Receiver remain disabled.
-Both projections stably move enabled entries to the start of the list without
-changing order within either group.
-The panel is permanent, including when Main is unavailable. Durable FIFO claiming,
-launch registration, rollback, renewal, and exact terminal cleanup remain
-behind narrow `AppServices` operations. Background launch and close never
-select a tab, switch the main view, or move keyboard focus.
+The close-picker projection lists all admitted sessions in projected order
+(preselecting the active tab) followed by any waiting skill requests without
+slot numbers; every row is closeable, and Receiver rows show the yellow warning
+`Cancel this request and notify the sender if unanswered`.
+The brain panel is optional and appears only when at least one session is
+admitted; closing the last tab collapses the layout to full-width main-view
+geometry. Durable FIFO claiming, launch registration, rollback, renewal,
+explicit single-job cancellation (`Db::cancel_receiver_run`), and exact terminal
+cleanup remain behind narrow `AppServices` operations. Background launch and
+close never switch the main view, move keyboard focus, or override an existing
+tab selection (only selecting the receiver as the sole visible tab when admitted
+into an empty panel, and collapsing back to full width when that sole receiver
+exits).
+Skill-session completion signals use exclusive `0600` slot registration
+(`O_NOFOLLOW` + advisory lock) and atomic no-replace `hard_link` publication so
+stale or unregistered tokens are retired across processes.
 
 ## Shared-server process lifecycle
 
@@ -1019,7 +1159,7 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    so a held id is not a candidate however complete its transcript is. A
    registry entry whose PID is gone is a leftover file, not a hold. OpenCode
    takes one read-only snapshot from
-   `session list --format json` in the selected root and accepts only live,
+   `session list --format json --pure` in the selected root and accepts only live,
    non-archived, non-deleted root sessions whose reported directory resolves
    to that exact root. Child sessions and another workspace's IDs are never
    resume evidence. Codex accepts a candidate only when its exact rollout
@@ -1027,20 +1167,23 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    (`<timestamp>_<id>.jsonl` in that workspace root's encoded session
    directory) is on disk. If Brain claims a valid candidate it uses the adapter's
    resume shape; otherwise it
-   starts fresh and, if it skipped a stale candidate, shows a status-line alert:
-   *"couldn't find a session to resume; starting a new brain chat"*. Should a
-   frontend refuse a resume brain believed was good, the agent quits on arrival;
-   brain retires that id for the run, opens a fresh session in its place, and
-   says *"couldn't resume your last conversation; started a new brain chat"*.
-   Missing evidence or refusal replaces the native ID without changing the
-   manual identity, title, saved position, or live tab ID. A normal Additional
-   exit closes its mapping; a normal Main exit relaunches in place. Fresh and
-   resumed generations share one startup guard: only a live observation after
-   the five-second grace period establishes the conversation. Merely observing
-   a dead child late does not establish it. An early resumed exit gets one
-   fresh generation with its own guard; an early fresh exit preserves the
-   mapping and releases its lock without repeated launches. Main stays visible
-   with an unavailable status after synchronous or asynchronous startup failure.
+   starts fresh and, if it skipped a stale candidate, explains that Main's
+   saved conversation could not be reopened and starts a fresh conversation
+   under the same manual identity. Pre-spawn missing history or a definite
+   resume refusal with proof of no submitted turn permits at most one explained
+   fresh replacement under the same manual identity, without changing its
+   title, saved position, or adopting an unrelated recent conversation; elapsed
+   time or a dead child alone never triggers an exit-only fresh retry. A normal
+   established Additional exit closes its mapping; a normal established Main
+   exit retires Main into `MainHistoryState::Reserved` without auto-relaunching.
+   Fresh and resumed generations share one startup guard: only a live
+   observation after the five-second grace period establishes the conversation.
+   Merely observing a dead child late does not establish it. An early fresh or
+   ambiguous startup failure cleans up and closes the failed tab (preserving
+   its saved mapping, releasing only confirmed stopped locks, and recording
+   retry metadata in `FailedSessionRegistry` without repeated launches),
+   leaving the main view usable with a persistent error banner rather than a
+   permanent unavailable tab.
 2. brain passes the selected workspace's `BRAIN_WORKSPACE_ID`,
    `BRAIN_WORKSPACE`, `BRAIN_ROOT`, `BRAIN_ACTOR_ID`, `BRAIN_CHANNEL`, and
    `BRAIN_AGENT_KIND` plus
@@ -1151,6 +1294,46 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    exact parent ID. Tool callbacks qualify only when their assistant message
    belongs to that accepted user message, so delayed callbacks from a prior or
    later unrelated turn remain ineligible regardless of delivery order.
+
+   **M2 Revocable Launch Grants & Control Protocol v3 (`0.122.0`):** Every
+   managed launch writes a private `0600` `grant.json` inside the launch
+   bundle's `BRAIN_LIFECYCLE_DIR` in `Preparation::spawn` (inside the pre-spawn
+   immediate DB boundary, or a private `0600` `grant.lock` flock for untracked
+   skill launches) and injects `BRAIN_LAUNCH_NONCE` (stripped from ambient env
+   alongside `BRAIN_LIFECYCLE_DIR`). The three Python bridges
+   (`agent_session_start_hook.py`, `agent_session_stop_hook.py`,
+   `receiver_observation_bridge.py`) fail closed unless the grant file is a
+   regular, non-symlink, single-link, owner-UID `0600` file whose nonce,
+   generation, `role <-> channel` pairing (`manual`/`skill` on `interactive`,
+   `receiver` on non-interactive), workspace/actor/channel/frontend scope,
+   `BRAIN_INSTANCE_ID`, `BRAIN_PID`, `BRAIN_RESPONSE_ID`, `expected_native_id`
+   (chained through `0600` `binding-receipt.json` with `binding-receipt.pending.json`
+   crash reconciliation), and live `owner.lock`
+   kernel lock contention all match inside SQLite `BEGIN IMMEDIATE` (using the
+   global lock order `state.db BEGIN IMMEDIATE` -> `<observation_path>.lock`
+   `flock` to prevent AB-BA deadlocks); delegated JS/TS bridges
+   (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter with
+   `grantIsCurrent` before dispatching to the Python bridges. `agent_session_start_hook.py`
+   requires exact expected-native, PID-locked, and current-mapping (or staged
+   provisional) authority, rejects any occupied target (including same-instance
+   different-PID rows), releases only the exact prior owned row, preflights
+   `binding-receipt.json`/`ready` and stages `binding-receipt.pending.json`
+   before SQLite `COMMIT`, and then re-acquires `BEGIN IMMEDIATE` to renew
+   grant and DB authority before atomically publishing `binding-receipt.json`
+   and `ready` (with compensating rollback on gap receipt failure). Callers may
+   pass `"ready": false` in stdin JSON to bind SQLite and publish
+   `binding-receipt.json` (or validate an untracked skill grant under
+   `grant.lock` without writing `ready`) while deferring `lifecycle/ready`
+   publication until a subsequent start-bridge call without `"ready": false`.
+   Start, stop, observation, and readiness publication serialize inside SQLite
+   `BEGIN IMMEDIATE` (or `grant.lock` for untracked skills) against
+   `revoke_grant_serialized`, so an orphaned or retiring child can never publish
+   before commit or after retirement. The shared
+   HTTP server control socket advances to `CONTROL_PROTOCOL_VERSION = 3` with a
+   typed versioned wire envelope (`ControlWireRequest`) that keeps read-only
+   `Snapshot` (including `background_leases` so active `brain habits` servers
+   are never auto-stopped) cross-version while rejecting incompatible mutating
+   or registration traffic.
 
    The normalized observation is an owner-only JSON snapshot and owner-only
    lock below the workspace UUID's receiver-observation cache. The lock retains
@@ -1396,14 +1579,17 @@ entries in
 `<brain-root>/.claude/settings.json`; Codex stores them in
 `<brain-root>/.codex/hooks.json`. Each command resolves a script below that
 workspace's `.brain/hooks/` directory. Brain-launched Codex sessions include
-`--dangerously-bypass-hook-trust` because Brain generated and byte-verifies the
+scoped `-c projects={...}` and `-c hooks.state={...}` overrides for the exact canonical workspace and four verified Brain lifecycle hook hashes (replacing the former blanket bypass) because Brain generated and byte-verifies the
 hook sources. This avoids an interactive trust prompt for the lifecycle bridge;
 it also means a user who adds unrelated enabled project hooks should review
 those hooks before launching that workspace through Brain.
 
 OpenCode installs one exact workspace plugin at
-`<brain-root>/.opencode/plugins/brain.js`. On a root `session.created`, the
-plugin sends `{session_id, source}` to the generic session-start bridge. A
+`<brain-root>/.brain/hooks/opencode_brain_plugin.js` (loaded via explicit RFC 8089 `file://` URI; pre-`0.121.0` installations used `.opencode/plugins/brain.js`). On a root `session.created`, receiver and resumed sessions send `{session_id, source: "startup"}` to the generic session-start bridge immediately, while fresh interactive launches (`BRAIN_CHANNEL === "interactive"` with no trimmed `BRAIN_OPENCODE_RESUME_ID`) send `{session_id, source: "startup", ready: false}` to bind SQLite and `binding-receipt.json` immediately while deferring one-shot `lifecycle/ready` publication until `session.status` (`status.type === "busy"`), assistant `message.updated`, or pre-stop `session.idle` confirms OpenCode has left its Home `/` route for `/session/<id>`. The plugin tracks a single `currentRootSessionID`, clears deferred-ready entries on each new root `session.created`, stops deferring once one-shot `readyPublished` succeeds, and serializes root start-hook invocations across session IDs so `/new` rotations cannot race or rotate SQLite/receipts backwards to an abandoned session. When
+Brain launches a validated resumed native session (`BRAIN_OPENCODE_RESUME_ID`),
+plugin load seeds that root session ID and invokes the session-start bridge
+with `{session_id, source: "resume"}` so the active instance registers before
+events arrive (OpenCode does not emit `session.created` on resume). A
 supported root `session.updated` also seeds bounded correlation for a resumed
 native session without invoking the start bridge again; a parent-bearing child
 update records only an ineligible classification. On
@@ -1841,6 +2027,28 @@ store failure keeps the controller and lock together. Neither local tab
 absence nor a live PID is restart proof, and no direct session release is
 allowed. After exact shutdown and acknowledgement, the next FIFO job is
 immediately independent of notice-provider outcome.
+Uncertain post-spawn ordinary launches follow an equivalent fail-closed
+contract through `DurableReceiverRun::LaunchCleanupPending`
+(`src/tui/receiver/run.rs`, `src/tui/app_brain/receiver/{dispatch,launch_effects,shutdown}.rs`):
+`Db::fence_uncertain_ordinary_launch` (`src/state/receiver/store/reconciliation/cancel.rs`)
+atomically moves the ordinary job to `state = 'failed'` with `claim_owner =
+NULL`, records `recovery_cleanup_instance` / `recovery_cleanup_session_id`
+(preferring the live non-fork locked session row for that instance), and inserts
+one `CleanupGated` unavailable-notice while refusing if `FinalAnswer` already
+committed so neither the 120 s launch expiry nor restart can trigger
+`RequeuePreAcceptance` duplicate work. Both `dispatch.rs` and `shutdown.rs`
+call `controller.shutdown()` (revoking the launch grant) before retrying
+fencing so a post-fence hook rotation cannot race; once shutdown and artifact
+removal are confirmed, `Db::terminalize_uncertain_receiver_launch` or exact
+cleanup acknowledgement releases the registration and promotes the notice. On
+restart after a post-fence / pre-revocation `P -> N` rotation where fenced
+placeholder `P` has `locked_pid IS NULL`,
+`src/state/receiver/store/reconciliation/cleanup/rotated_stale.rs` inspects all
+non-fork rotated `locked_pid` rows for the exact `(workspace_id,
+brain_instance_id, agent_kind, actor_id, channel)` tuple and requires at least
+one positive PID with every PID dead before `release_exact_cleanup_registration`
+unlocks both `P` and `N`; Branch 2 in `cleanup.rs` excludes both `'fork'` rows
+and `recovery-native-session-unavailable` so `fresh_conflict` stays isolated.
 The state reconciler now atomically converts the complete stale snapshot into a
 bounded retry, one ownerless due same-session recovery, or a terminal notice
 intent. An accepted-stall effect carries only the opaque job/token plus exact

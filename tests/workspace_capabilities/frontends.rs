@@ -129,7 +129,28 @@ fn codex_workspace_server_keys_are_stable_and_collision_free_for_punctuation() {
     let second = launch();
 
     assert_eq!(first.command, second.command);
-    assert_eq!(first.environment, second.environment);
+    let strip_bundle_dir = |env: &[(String, String)]| {
+        env.iter()
+            .filter(|(k, _)| k != "BRAIN_LIFECYCLE_DIR" && k != "BRAIN_LAUNCH_NONCE")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        strip_bundle_dir(&first.environment),
+        strip_bundle_dir(&second.environment)
+    );
+    let first_lifecycle = first
+        .environment
+        .iter()
+        .find(|(k, _)| k == "BRAIN_LIFECYCLE_DIR")
+        .map(|(_, v)| v.as_str());
+    let second_lifecycle = second
+        .environment
+        .iter()
+        .find(|(k, _)| k == "BRAIN_LIFECYCLE_DIR")
+        .map(|(_, v)| v.as_str());
+    assert!(first_lifecycle.is_some());
+    assert_ne!(first_lifecycle, second_lifecycle);
     assert!(
         first
             .command
@@ -275,13 +296,19 @@ fn installed_codex_parser_accepts_the_generated_per_invocation_overrides() {
     )
     .with_capability_plan(plan);
     let spec = launch_spec(AgentKind::Codex, "codex", &request).expect("Codex launch spec");
-    let fake_prefix = format!(
-        "{}/tests/fixtures/codex/fake_codex.sh --dangerously-bypass-hook-trust",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let fake_bin =
+        super::support::compiled_fixture::repo_fake_bin("codex/fake_codex.sh", "fake-codex");
+    let fake_prefix = fake_bin.display().to_string();
+    let canonical_prefix = std::fs::canonicalize(&fake_bin)
+        .unwrap_or(fake_bin)
+        .display()
+        .to_string();
     let overrides = spec
         .command
-        .strip_prefix(&fake_prefix)
+        .strip_prefix(&format!("'{canonical_prefix}'"))
+        .or_else(|| spec.command.strip_prefix(&canonical_prefix))
+        .or_else(|| spec.command.strip_prefix(&format!("'{fake_prefix}'")))
+        .or_else(|| spec.command.strip_prefix(&fake_prefix))
         .expect("generated Codex options");
     let parser_command = format!("codex mcp list --json {overrides}");
     std::fs::create_dir_all(home.path().join("codex")).unwrap();

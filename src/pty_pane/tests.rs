@@ -337,3 +337,258 @@ fn scroll_up_is_clamped_to_available_scrollback() {
     pty.scroll_up(1_000_000);
     assert_eq!(pty.scrollback_offset(), max);
 }
+
+#[test]
+fn pty_answers_safe_vt_capability_queries_without_emitting_newlines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out_file = dir.path().join("reply.txt");
+    let cmd = format!(
+        "stty -echo raw; printf '\\033[6n\\033]11;?\\007'; \
+         python3 -c 'import os,select,sys; \
+         fd=sys.stdin.fileno(); buf=bytearray(); \
+         [buf.extend(os.read(fd,256)) for _ in range(20) if select.select([fd],[],[],0.05)[0]]; \
+         open({:?}, \"wb\").write(buf)'",
+        out_file.display().to_string()
+    );
+    let pty = run_and_settle(&cmd, 24, 80);
+    assert!(!pty.is_alive());
+    let reply = std::fs::read(&out_file).expect("read captured terminal replies");
+    let text = String::from_utf8_lossy(&reply);
+    assert!(
+        text.contains("\x1b[1;1R"),
+        "expected DSR cursor position reply, got {text:?}"
+    );
+    assert!(
+        text.contains("\x1b]11;rgb:0000/0000/0000\x1b\\"),
+        "expected OSC 11 background reply, got {text:?}"
+    );
+    assert!(
+        !reply.contains(&b'\n') && !reply.contains(&b'\r'),
+        "terminal query replies must never emit Enter/newlines: {text:?}"
+    );
+}
+
+#[test]
+fn shutdown_escalates_and_terminates_child_that_ignores_sighup() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let command = format!(
+        "trap '' HUP; touch {}; sleep 30",
+        crate::agent::frontend::shell_quote(&ready.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&ready);
+
+    let started = std::time::Instant::now();
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must escalate past SIGHUP and confirm child exit");
+    assert!(
+        started.elapsed() <= Duration::from_secs(2),
+        "SIGHUP->SIGTERM escalation exceeded 2s budget: {:?}",
+        started.elapsed()
+    );
+    assert!(!AgentTransport::is_alive(&pty));
+}
+
+#[test]
+fn shutdown_escalates_to_sigkill_when_child_ignores_sighup_and_sigterm() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let command = format!(
+        "trap '' HUP TERM; touch {}; sleep 30",
+        crate::agent::frontend::shell_quote(&ready.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&ready);
+
+    let started = std::time::Instant::now();
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must escalate to SIGKILL and confirm child exit");
+    assert!(
+        started.elapsed() <= Duration::from_secs(2),
+        "SIGHUP->SIGTERM->SIGKILL escalation exceeded 2s budget: {:?}",
+        started.elapsed()
+    );
+    assert!(!AgentTransport::is_alive(&pty));
+}
+
+#[test]
+fn shutdown_terminates_descendant_in_pty_process_group() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let heartbeat = temporary.path().join("descendant_heartbeat");
+    let command = format!(
+        "(trap '' HUP; while :; do printf x >> {}; sleep 0.02; done) & sleep 30",
+        crate::agent::frontend::shell_quote(&heartbeat.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&heartbeat);
+
+    let started = std::time::Instant::now();
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must terminate both leader and PTY process-group descendants");
+    assert!(
+        started.elapsed() <= Duration::from_secs(2),
+        "process-group descendant shutdown exceeded 2s budget: {:?}",
+        started.elapsed()
+    );
+    assert!(!AgentTransport::is_alive(&pty));
+    thread::sleep(Duration::from_millis(80));
+    let settled_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    thread::sleep(Duration::from_millis(200));
+    let final_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    assert_eq!(
+        final_size, settled_size,
+        "descendant in PTY process group kept writing after shutdown"
+    );
+}
+
+#[test]
+fn shutdown_drains_live_descendant_after_leader_already_exited() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let heartbeat = temporary.path().join("orphan_heartbeat");
+    // Ignore SIGHUP before forking so the descendant survives the kernel's
+    // session-leader-exit SIGHUP, and bound the loop to 5s so a failing test
+    // never leaks a runaway background process.
+    let command = format!(
+        "trap '' HUP; (i=0; while [ \"$i\" -lt 250 ]; do printf x >> {}; sleep 0.02; i=$((i+1)); done) & exit 0",
+        crate::agent::frontend::shell_quote(&heartbeat.display().to_string())
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&heartbeat);
+    wait_until_stopped(&pty);
+    assert!(!AgentTransport::is_alive(&pty));
+
+    let started = std::time::Instant::now();
+    AgentTransport::shutdown(&mut pty)
+        .expect("shutdown must still drain process-group descendants after leader exit");
+    assert!(
+        started.elapsed() <= Duration::from_secs(2),
+        "shutdown exceeded 2s budget: {:?}",
+        started.elapsed()
+    );
+
+    thread::sleep(Duration::from_millis(80));
+    let settled_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    thread::sleep(Duration::from_millis(200));
+    let final_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    assert_eq!(
+        final_size, settled_size,
+        "descendant kept writing after shutdown when leader had already exited"
+    );
+}
+
+#[test]
+fn leader_stays_pinned_unreaped_until_shutdown_drains_and_reaps_then_shutdown_is_idempotent() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let ready = temporary.path().join("ready");
+    let release = temporary.path().join("release");
+    let command = format!(
+        "touch {}; i=0; while [ ! -f {} ] && [ \"$i\" -lt 300 ]; do sleep 0.01; i=$((i+1)); done; exit 0",
+        crate::agent::frontend::shell_quote(&ready.display().to_string()),
+        crate::agent::frontend::shell_quote(&release.display().to_string()),
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&ready);
+    let pid = AgentTransport::child_pid(&pty).expect("spawned leader pid");
+    std::fs::write(&release, b"go\n").expect("release leader");
+    wait_until_stopped(&pty);
+    assert_eq!(
+        AgentTransport::exit_observation(&pty),
+        ChildExitObservation::Exited { success: true }
+    );
+
+    // Leader must remain unreaped (zombie) to pin PID/PGID until shutdown drains & reaps.
+    let raw_pid = nix::unistd::Pid::from_raw(i32::try_from(pid).expect("pid fits i32"));
+    assert_eq!(
+        nix::sys::signal::kill(raw_pid, None),
+        Ok(()),
+        "leader PID {pid} was reaped prematurely before shutdown()"
+    );
+
+    AgentTransport::shutdown(&mut pty).expect("shutdown drains and reaps leader");
+    assert_eq!(
+        AgentTransport::child_pid(&pty),
+        None,
+        "child_pid must be cleared once leader is reaped"
+    );
+    assert_eq!(
+        nix::sys::signal::kill(raw_pid, None),
+        Err(nix::errno::Errno::ESRCH),
+        "leader PID {pid} must be reaped after shutdown()"
+    );
+
+    // Subsequent shutdown calls must be idempotent no-ops.
+    AgentTransport::shutdown(&mut pty).expect("second shutdown must be idempotent");
+    assert_eq!(AgentTransport::child_pid(&pty), None);
+}
+
+#[test]
+fn dropping_transport_after_leader_exit_signals_live_descendant() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let heartbeat = temporary.path().join("drop_descendant_heartbeat");
+    // Spawn a descendant in the same setsid process group that ignores the
+    // leader-exit SIGHUP, then restores default SIGHUP once reparented to PID 1
+    // (bounded to 5s so a failing test never leaks an orphan process).
+    let py = format!(
+        "import os, signal, time; \
+         signal.signal(signal.SIGHUP, signal.SIG_IGN); \
+         orig_ppid = os.getpid(); \
+         pid = os.fork(); \
+         os._exit(0) if pid > 0 else None; \
+         deadline = time.monotonic() + 5.0; \
+         (lambda: [time.sleep(0.01) for _ in iter(lambda: os.getppid() == orig_ppid and time.monotonic() < deadline, False)])(); \
+         signal.signal(signal.SIGHUP, signal.SIG_DFL); \
+         p = {:?}; \
+         [open(p, 'ab').write(b'x') and time.sleep(0.02) for _ in iter(lambda: time.monotonic() < deadline, False)]",
+        heartbeat.display().to_string()
+    );
+    let command = format!(
+        "python3 -c {}",
+        crate::agent::frontend::shell_quote(&py)
+    );
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec(&command, temporary.path())).expect("spawn child");
+    wait_for_file(&heartbeat);
+    wait_until_stopped(&pty);
+    assert!(!AgentTransport::is_alive(&pty));
+
+    drop(pty);
+    thread::sleep(Duration::from_millis(120));
+    let settled_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    thread::sleep(Duration::from_millis(200));
+    let final_size = std::fs::metadata(&heartbeat)
+        .expect("heartbeat metadata")
+        .len();
+    assert_eq!(
+        final_size, settled_size,
+        "Drop must signal live process-group descendants even after leader exit"
+    );
+}
+
+#[test]
+fn dropping_drained_transport_leaves_child_pid_cleared() {
+    let mut pty = PtyPane::new(5, 80);
+    AgentTransport::spawn(&mut pty, &spec("sleep 30", Path::new("."))).expect("spawn child");
+    AgentTransport::shutdown(&mut pty).expect("shutdown");
+    assert_eq!(
+        AgentTransport::child_pid(&pty),
+        None,
+        "drained transport must clear child_pid before Drop"
+    );
+    drop(pty);
+}

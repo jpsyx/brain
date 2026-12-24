@@ -21,7 +21,9 @@ pub(super) fn produce_stage(
     path: &Path,
     stage: ProducerStage,
 ) {
-    if kind == AgentKind::OpenCode {
+    if kind == AgentKind::OpenCode
+        && matches!(stage, ProducerStage::ReorderedProgress | ProducerStage::Accepted)
+    {
         run_opencode_stage(app, session, path, stage);
         return;
     }
@@ -63,8 +65,8 @@ fn run_opencode_stage(app: &App, session: &AgentSession, path: &Path, stage: Pro
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let active = app.receiver.active_durable_run().expect("active receiver");
     let scope = active.attribution.scope();
-    let output = Command::new(javascript_runtime())
-        .arg(root.join("tests/fixtures/opencode/plugin_harness.js"))
+    let mut cmd = Command::new(javascript_runtime());
+    cmd.arg(root.join("tests/fixtures/opencode/plugin_harness.js"))
         .arg(root.join("scripts/opencode_brain_plugin.js"))
         .arg("external_observation_stage")
         .env("BRAIN_WORKSPACE_ID", scope.workspace_id().to_string())
@@ -87,9 +89,19 @@ fn run_opencode_stage(app: &App, session: &AgentSession, path: &Path, stage: Pro
         )
         .env("BRAIN_RECEIVER_OBSERVATION_PATH", path)
         .env("TEST_RECEIVER_SESSION_ID", session.as_str())
-        .env("TEST_RECEIVER_STAGE", stage)
-        .output()
-        .expect("run OpenCode producer harness");
+        .env("TEST_RECEIVER_STAGE", stage);
+    let ws_id = scope.workspace_id().to_string();
+    #[cfg(unix)]
+    let _grant = attach_receiver_producer_grant(
+        &mut cmd,
+        &ws_id,
+        scope.actor().user_id().as_str(),
+        scope.actor().channel().as_str(),
+        "opencode",
+        active.attribution.instance(),
+        active.attribution.instance(),
+    );
+    let output = cmd.output().expect("run OpenCode producer harness");
     assert_process_succeeded(&output);
 }
 
@@ -110,14 +122,15 @@ pub(super) fn run_stop_hook(app: &App, kind: AgentKind, session: &AgentSession, 
             "turn_id": "matrix-turn-final",
         })
     };
-    let mut child = Command::new("python3")
-        .arg(root.join("scripts/agent_session_stop_hook.py"))
+    let mut cmd = Command::new("python3");
+    cmd.arg(root.join("scripts/agent_session_stop_hook.py"))
         .env("BRAIN_WORKSPACE_ID", scope.workspace_id().to_string())
         .env("BRAIN_ROOT", app.context.workspace().root())
         .env("BRAIN_ACTOR_ID", scope.actor().user_id().as_str())
         .env("BRAIN_CHANNEL", scope.actor().channel().as_str())
         .env("BRAIN_AGENT_KIND", kind.as_str())
         .env("BRAIN_INSTANCE_ID", active.attribution.instance())
+        .env("BRAIN_PID", std::process::id().to_string())
         .env("BRAIN_STATE_DB", app.context.state_db_path())
         .env(
             "BRAIN_RESPONSE_DIR",
@@ -131,9 +144,19 @@ pub(super) fn run_stop_hook(app: &App, kind: AgentKind, session: &AgentSession, 
         .env("BRAIN_RECEIVER_OBSERVATION_PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn stop hook");
+        .stderr(Stdio::piped());
+    let ws_id = scope.workspace_id().to_string();
+    #[cfg(unix)]
+    let _grant = attach_receiver_producer_grant(
+        &mut cmd,
+        &ws_id,
+        scope.actor().user_id().as_str(),
+        scope.actor().channel().as_str(),
+        kind.as_str(),
+        active.attribution.instance(),
+        active.attribution.instance(),
+    );
+    let mut child = cmd.spawn().expect("spawn stop hook");
     child
         .stdin
         .take()
@@ -144,19 +167,97 @@ pub(super) fn run_stop_hook(app: &App, kind: AgentKind, session: &AgentSession, 
     assert_process_succeeded(&output);
 }
 
+#[cfg(unix)]
+fn attach_receiver_producer_grant(
+    cmd: &mut Command,
+    workspace_id: &str,
+    actor_id: &str,
+    channel: &str,
+    frontend: &str,
+    instance_id: &str,
+    response_id: &str,
+) -> (tempfile::TempDir, std::fs::File) {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let dir = tempfile::TempDir::new().expect("grant tempdir");
+    let bundle = dir.path().join("bundle");
+    let lifecycle = bundle.join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_path = bundle.join("owner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock.lock_exclusive().unwrap();
+    let meta = std::fs::metadata(&lock_path).unwrap();
+    let lock_id = format!("{}:{}", meta.dev(), meta.ino());
+    let nonce = "test-receiver-producer-nonce";
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": nonce,
+        "generation": 1,
+        "role": "receiver",
+        "owner_lock_id": lock_id,
+        "workspace_id": workspace_id,
+        "actor_id": actor_id,
+        "channel": channel,
+        "frontend": frontend,
+        "instance_id": instance_id,
+        "pid": std::process::id(),
+        "response_id": response_id,
+    });
+    let grant_path = lifecycle.join("grant.json");
+    std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+    std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for name in [
+        "agent_session_start_hook.py",
+        "agent_session_stop_hook.py",
+        "receiver_observation_bridge.py",
+    ] {
+        std::fs::copy(scripts_dir.join(name), lifecycle.join(name)).unwrap();
+    }
+    cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+        .env("BRAIN_LAUNCH_NONCE", nonce);
+    (dir, lock)
+}
+
 fn run_bridge(app: &App, kind: AgentKind, path: &Path, payload: &serde_json::Value) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut child = Command::new("python3")
-        .arg(root.join("scripts/receiver_observation_bridge.py"))
+    let active = app.receiver.active_durable_run().expect("active receiver");
+    let scope = active.attribution.scope();
+    let mut cmd = Command::new("python3");
+    cmd.arg(root.join("scripts/receiver_observation_bridge.py"))
+        .env("BRAIN_STATE_DB", app.context.state_db_path())
+        .env("BRAIN_WORKSPACE_ID", scope.workspace_id().to_string())
+        .env("BRAIN_ACTOR_ID", scope.actor().user_id().as_str())
+        .env("BRAIN_CHANNEL", scope.actor().channel().as_str())
         .env("BRAIN_AGENT_KIND", kind.as_str())
-        .env("BRAIN_INSTANCE_ID", active_instance(app))
+        .env("BRAIN_INSTANCE_ID", active.attribution.instance())
+        .env("BRAIN_PID", std::process::id().to_string())
+        .env("BRAIN_RESPONSE_ID", active.attribution.instance())
         .env("BRAIN_RECEIVER_JOB_TOKEN", active_job_token(app))
         .env("BRAIN_RECEIVER_OBSERVATION_PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn observation bridge");
+        .stderr(Stdio::piped());
+    let ws_id = scope.workspace_id().to_string();
+    #[cfg(unix)]
+    let _grant = attach_receiver_producer_grant(
+        &mut cmd,
+        &ws_id,
+        scope.actor().user_id().as_str(),
+        scope.actor().channel().as_str(),
+        kind.as_str(),
+        active.attribution.instance(),
+        active.attribution.instance(),
+    );
+    let mut child = cmd.spawn().expect("spawn observation bridge");
     child
         .stdin
         .take()
@@ -179,7 +280,12 @@ fn acceptance_payload(app: &App, kind: AgentKind, session: &AgentSession) -> ser
         "prompt": marker,
     });
     payload[session_field(kind)] = serde_json::json!(session.as_str());
-    payload[accepted_turn_field(kind)] = serde_json::json!(RECEIVER_TURN_ID);
+    let turn_id = if kind == AgentKind::OpenCode {
+        "matrix-user"
+    } else {
+        RECEIVER_TURN_ID
+    };
+    payload[accepted_turn_field(kind)] = serde_json::json!(turn_id);
     payload
 }
 
@@ -207,7 +313,12 @@ fn progress_payload(kind: AgentKind, session: &AgentSession, turn: &str) -> serd
         "tool_use_id": turn,
     });
     payload[session_field(kind)] = serde_json::json!(session.as_str());
-    payload[accepted_turn_field(kind)] = serde_json::json!(RECEIVER_TURN_ID);
+    let turn_id = if kind == AgentKind::OpenCode {
+        "matrix-user"
+    } else {
+        RECEIVER_TURN_ID
+    };
+    payload[accepted_turn_field(kind)] = serde_json::json!(turn_id);
     payload
 }
 

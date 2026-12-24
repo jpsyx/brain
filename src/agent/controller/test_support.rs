@@ -57,6 +57,10 @@ impl AgentFrontend for RecordingFrontend {
         AgentKind::Claude
     }
 
+    fn configured_command(&self) -> Option<&str> {
+        None
+    }
+
     fn ensure_available(&self) -> Result<(), AgentError> {
         if self.available {
             Ok(())

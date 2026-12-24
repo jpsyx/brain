@@ -55,6 +55,25 @@ impl App {
                         .store_durable_run(DurableReceiverRun::Claimed(claimed));
                 }
             }
+            DurableReceiverRun::Probing(probe)
+                if effect_matches_claimed(effect, &probe.claimed) =>
+            {
+                probe.pending.cancel();
+                self.services
+                    .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
+            }
+            DurableReceiverRun::Preparing(prep)
+                if effect_matches_claimed(effect, &prep.claimed) =>
+            {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                self.services
+                    .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
+            }
             DurableReceiverRun::RecoveryClaimed(claimed)
                 if effect_matches_claimed(effect, &claimed) =>
             {
@@ -67,6 +86,25 @@ impl App {
                     self.receiver
                         .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
                 }
+            }
+            DurableReceiverRun::RecoveryProbing(probe)
+                if effect_matches_claimed(effect, &probe.claimed) =>
+            {
+                probe.pending.cancel();
+                self.services
+                    .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
+            }
+            DurableReceiverRun::RecoveryPreparing(prep)
+                if effect_matches_claimed(effect, &prep.claimed) =>
+            {
+                prep.pending.cancel();
+                let _ = self.services.release_receiver_session(&prep.attribution);
+                self.services
+                    .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
+                let _ = self
+                    .cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
             }
             DurableReceiverRun::RecoveryPreSpawnCleanup(mut cleanup)
                 if effect_matches_pre_spawn(effect, &cleanup) =>
@@ -98,6 +136,14 @@ impl App {
                 }
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoverySpawned(spawned));
+            }
+            DurableReceiverRun::LaunchCleanupPending(pending)
+                if effect.job_id() == pending.claimed.claim.job().id()
+                    && effect.token() == pending.claimed.claim.job().token()
+                    && effect.cleanup_instance() == Some(pending.attribution.instance()) =>
+            {
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
             }
             other => {
                 self.cleanup_reconciled_absent(effect);
@@ -264,15 +310,14 @@ impl App {
                 }
             }
         }
-        if self
-            .brain
-            .remove_shutdown_receiver_run(
-                pending.active.tab_id,
-                pending.effect.job_id(),
-                pending.active.attribution.instance(),
-            )
-            .is_none()
-        {
+        let old_handles = self.brain.projected_handles();
+        let removed = self.brain.remove_shutdown_receiver_run(
+            pending.active.tab_id,
+            pending.effect.job_id(),
+            pending.active.attribution.instance(),
+        );
+        self.reconcile_brain_after_change(&old_handles);
+        if removed.is_none() {
             self.defer_receiver_cleanup(pending);
         }
     }

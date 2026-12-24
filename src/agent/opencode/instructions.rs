@@ -1,14 +1,54 @@
 //! Read the native resolved prompt without loading external integrations.
 
-use crate::agent::{AgentError, command_probe::ShellProbeRunner};
+use crate::agent::{
+    AgentError, AgentKind,
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner, set_env},
+    preflight::{Admission, prepare_context_probe_with},
+};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const DIAGNOSTIC: &str = "cannot preserve OpenCode instructions; use a compatible OpenCode command with `debug config --pure` and literal arguments. Existing instructions were not replaced";
 
 fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
+}
+
+struct ProbeScratchDir {
+    root: std::path::PathBuf,
+}
+
+impl ProbeScratchDir {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "brain-opencode-cfg-probe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&root)?;
+        let scratch = Self { root };
+        std::fs::create_dir_all(scratch.state_dir())?;
+        std::fs::create_dir_all(scratch.cache_dir())?;
+        Ok(scratch)
+    }
+
+    fn state_dir(&self) -> std::path::PathBuf {
+        self.root.join("state")
+    }
+
+    fn cache_dir(&self) -> std::path::PathBuf {
+        self.root.join("cache")
+    }
+}
+
+impl Drop for ProbeScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 pub(super) fn validate_prefix(command: &str) -> Result<(), AgentError> {
@@ -31,13 +71,30 @@ pub(super) fn validate_prefix(command: &str) -> Result<(), AgentError> {
     Ok(())
 }
 
-pub(super) fn resolve(
+#[cfg(test)]
+pub(in crate::agent) fn resolve(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
 ) -> Result<Option<String>, AgentError> {
+    resolve_with(
+        command,
+        cwd,
+        environment,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn resolve_with(
+    command: &str,
+    cwd: &Path,
+    environment: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<Option<String>, AgentError> {
     let started = std::time::Instant::now();
-    let result = resolve_inner(command, cwd, environment);
+    let result = resolve_inner(command, cwd, environment, budget, cancel);
     match &result {
         Ok(_) => crate::logging::log(format!(
             "opencode instructions resolved elapsed_ms={}",
@@ -55,6 +112,8 @@ fn resolve_inner(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<Option<String>, AgentError> {
     validate_prefix(command)?;
     let arguments = ["debug", "config", "--pure"];
@@ -64,10 +123,45 @@ fn resolve_inner(
     if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
         return Err(error());
     }
-    let output = ShellProbeRunner::with_limits(Duration::from_secs(15), OUTPUT_LIMIT)
-        .run_at_with_environment(command, &arguments, Some(cwd), Some(environment))
+    let mut probe = prepare_context_probe_with(
+        AgentKind::OpenCode,
+        command,
+        cwd,
+        environment,
+        true,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|_| error())?;
+    if probe.admission == Admission::Isolate {
+        set_env(
+            &mut probe.environment,
+            "OPENCODE_DISABLE_PROJECT_CONFIG".to_owned(),
+            "1".to_owned(),
+        );
+    }
+    // Keep read-only `debug config --pure` probes out of the caller's live
+    // OpenCode state/cache dirs so short-lived probes never leave stale
+    // `~/.local/state/opencode/locks/*` directories that stall the real
+    // OpenCode session launched milliseconds later.
+    let probe_scratch = ProbeScratchDir::create().map_err(|_| error())?;
+    set_env(
+        &mut probe.environment,
+        "XDG_STATE_HOME".to_owned(),
+        probe_scratch.state_dir().display().to_string(),
+    );
+    set_env(
+        &mut probe.environment,
+        "XDG_CACHE_HOME".to_owned(),
+        probe_scratch.cache_dir().display().to_string(),
+    );
+    let mut argv = probe.args;
+    argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+    let output = ShellProbeRunner::for_stage(ProbeStage::OpenCodeConfig)
+        .with_budget(probe.budget, probe.cancel)
+        .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
         .map_err(|_| error())?;
-    if !output.success || output.stdout.len() >= OUTPUT_LIMIT {
+    if !output.success || output.stdout.len() > OUTPUT_LIMIT {
         return Err(error());
     }
     let config: Value = serde_json::from_str(&output.stdout).map_err(|_| error())?;

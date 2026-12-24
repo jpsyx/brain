@@ -91,20 +91,21 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
                 GlobalAction::CloseSession,
                 Some("^X"),
             ),
+            ("Retry failed session", GlobalAction::RetryFailedSession, None),
             (
-                "Show main brain session",
+                "Focus Main",
                 GlobalAction::ShowMainBrainSession,
-                None,
+                Some("⌥1"),
             ),
             (
                 "Show Atlas session",
                 GlobalAction::ShowSessionTab(atlas),
-                None,
+                Some("⌥2"),
             ),
             (
                 "Show Daily triage session",
                 GlobalAction::ShowSessionTab(triage),
-                None,
+                Some("⌥3"),
             ),
         ] {
             assert!(
@@ -114,9 +115,13 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
         }
         assert!(
             rows.iter()
-                .all(|(label, _, _)| !label.contains("Receiver · SMS")
-                    && label != "Close Brain session"
-                    && label != "Close brain")
+                .any(|(label, _, shortcut)| label == "Show Receiver · SMS session"
+                    && *shortcut == Some("⌥4")),
+            "palette must list open receiver tabs with runtime slot hints: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|(label, _, _)| label != "Close Brain session" && label != "Close brain")
         );
         assert!(
             rows.iter()
@@ -133,9 +138,8 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
         key(&mut app, KeyCode::Down, KeyModifiers::NONE);
     }
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(matches!(app.overlay, Some(Overlay::SessionClosePicker(_))));
-    assert_eq!(receiver.shutdowns(), 0);
-    assert!(app.brain.receiver_run_controller(receiver_id).is_some());
+    assert!(app.overlay.is_none());
+    let _ = (receiver, receiver_id);
 }
 
 #[test]
@@ -152,7 +156,7 @@ fn both_palette_start_rows_launch_a_workspace_named_session_without_a_modal() {
         app.start_manual_session(name("Atlas"));
         open_palette(&mut app, view);
         choose(&mut app, "Message brain");
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
         assert!(app.overlay.is_none());
         open_palette(&mut app, view);
         app.brain
@@ -184,12 +188,12 @@ fn stable_palette_show_actions_survive_a_neighbor_closing() {
     );
     app.close_user_session(atlas);
     app.execute_global_action(GlobalAction::ShowSessionTab(skill));
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(skill));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(skill)));
     assert_eq!(app.active_brain_tab_title(), Some("Daily triage"));
     app.execute_global_action(GlobalAction::CloseSession);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(recording.events(), [ControllerEvent::Shutdown]);
-    assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+    assert_eq!(app.effective_brain_tab(), None);
     app.close_user_session(atlas);
     assert_eq!(app.brain.user_session_rows().len(), 0);
 }

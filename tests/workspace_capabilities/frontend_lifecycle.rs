@@ -151,7 +151,12 @@ fn opencode_launch_rollback_removes_rendered_capability_artifacts() {
     let error = launch_with_spawn_failure(AgentKind::OpenCode, "opencode", &request)
         .expect_err("OpenCode spawn must fail");
 
-    assert!(!workspace.paths().capabilities_dir().exists());
+    let launches_dir = workspace.paths().cache_dir().join("launches");
+    let remaining_bundles = std::fs::read_dir(&launches_dir).map_or(0, Iterator::count);
+    assert_eq!(
+        remaining_bundles, 0,
+        "failed OpenCode spawn must clean up its per-launch bundle"
+    );
     assert_eq!(
         error,
         brain::agent::AgentError::Transport("injected spawn failure".to_owned())

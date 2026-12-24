@@ -12,8 +12,8 @@ use anyhow::{Context as _, Result};
 
 use crate::workspace::{CAPTURE_DIRECTORY, ensure_capture_directory};
 
-pub(super) fn up(_home: &Path) -> Result<()> {
-    for root in workspace_roots() {
+pub(super) fn up(home: &Path) -> Result<()> {
+    for root in workspace_roots(home) {
         ensure_capture_directory(&root)?;
     }
     Ok(())
@@ -25,8 +25,8 @@ pub(super) fn up(_home: &Path) -> Result<()> {
 /// a far better outcome than deleting the user's captured material to satisfy
 /// a version transition. Emptiness is the whole guard: anything inside,
 /// including a single file, keeps the directory.
-pub(super) fn down(_home: &Path) -> Result<()> {
-    for root in workspace_roots() {
+pub(super) fn down(home: &Path) -> Result<()> {
+    for root in workspace_roots(home) {
         let capture = root.join(CAPTURE_DIRECTORY);
         if is_empty_directory(&capture)? {
             std::fs::remove_dir(&capture).with_context(|| {
@@ -56,8 +56,8 @@ fn is_empty_directory(path: &Path) -> Result<bool> {
 /// unmounted volume, a workspace registered from another machine) is skipped:
 /// creating a directory there would manufacture the very empty workspace that
 /// root resolution refuses to invent.
-fn workspace_roots() -> Vec<PathBuf> {
-    let store = crate::workspace::RegistryStore::real();
+fn workspace_roots(home: &Path) -> Vec<PathBuf> {
+    let store = super::active_registry_store(home);
     if !store.path().exists() {
         return Vec::new();
     }

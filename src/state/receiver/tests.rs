@@ -178,3 +178,10 @@ mod schema {
 }
 
 mod start_notice;
+
+mod cancellation {
+    use super::support::*;
+    use super::*;
+
+    include!("tests/cancellation.rs");
+}

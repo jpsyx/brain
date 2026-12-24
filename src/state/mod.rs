@@ -42,6 +42,11 @@ pub use crate::agent::SessionScope;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
+#[allow(unused_imports)]
+pub(crate) use manual_session::store::{
+    MainReservation, ManualSessionStoreError, ManualUndoReceipt,
+};
+
 /// Wall-clock provider (unix seconds). Production uses [`system_clock`];
 /// tests inject a deterministic value.
 pub type Clock = fn() -> i64;
@@ -139,7 +144,8 @@ pub(crate) use receiver::schema::down_registration_to_launch_path as receiver_re
 pub(crate) use receiver::schema::down_to_previous_path as receiver_launch_schema_down;
 pub(crate) use receiver::schema::down_unavailable_notice_path as receiver_unavailable_notice_schema_down;
 pub use receiver::{
-    EmailLineage, EmailLineageError, MAX_RECEIVER_ANSWER_BYTES, MAX_RECEIVER_LAUNCH_ATTEMPTS,
+    CANCELED_NOTICE_BODY, CancelOutcome, CancelRequest, EmailLineage, EmailLineageError,
+    MAX_RECEIVER_ANSWER_BYTES, MAX_RECEIVER_LAUNCH_ATTEMPTS,
     MAX_RECEIVER_RECOVERY_ATTEMPTS, ReceiverAcceptance, ReceiverAnswerCleanup, ReceiverAttemptKind,
     ReceiverClaim, ReceiverCompletionOutcome, ReceiverCompletionRequest, ReceiverConversation,
     ReceiverConversationId, ReceiverConversationIdentity, ReceiverDeliveryAmbiguity,

@@ -1,6 +1,9 @@
 //! `brain tasks doctor` validates the DB + hook installation. Integration
 //! tests exercise the real public API.
 
+#[path = "support/compiled_fixture_core.rs"]
+mod compiled_fixture;
+
 use std::path::PathBuf;
 
 use brain::session::AgentKind;
@@ -10,9 +13,10 @@ fn make_db(path: &std::path::Path) {
     brain::state::Db::open_path(path).expect("open");
 }
 
-fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 3] {
+fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 4] {
     [
         (AgentKind::Claude, Ok(Some("2.1.196".to_owned()))),
+        (AgentKind::Codex, Ok(Some("0.178.0".to_owned()))),
         (AgentKind::OpenCode, Ok(Some("1.18.14".to_owned()))),
         (AgentKind::Pi, Ok(Some("0.85.1".to_owned()))),
     ]
@@ -44,16 +48,16 @@ fn install_bridge_files(settings_dir: &std::path::Path) {
 fn hook_settings() -> &'static str {
     r#"{"hooks":{
       "SessionStart":[{"hooks":[
-        {"type":"command","command":"python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}
       ]}],
       "Stop":[{"hooks":[
-        {"type":"command","command":"python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py\""}
       ]}],
       "UserPromptSubmit":[{"hooks":[
-        {"type":"command","command":"python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\""}
       ]}],
       "PostToolUse":[{"hooks":[
-        {"type":"command","command":"python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py\""}
       ]}]
     }}"#
 }
@@ -61,16 +65,16 @@ fn hook_settings() -> &'static str {
 fn codex_hook_settings() -> &'static str {
     r#"{"hooks":{
       "SessionStart":[{"hooks":[
-        {"type":"command","command":"python3 \"${BRAIN_ROOT}/.brain/hooks/agent_session_start_hook.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_ROOT}/.brain/hooks/agent_session_start_hook.py\""}
       ]}],
       "Stop":[{"hooks":[
-        {"type":"command","command":"python3 \"${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py\""}
       ]}],
       "UserPromptSubmit":[{"hooks":[
-        {"type":"command","command":"python3 \"${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py\""}
       ]}],
       "PostToolUse":[{"hooks":[
-        {"type":"command","command":"python3 \"${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py\""}
+        {"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py\""}
       ]}]
     }}"#
 }
@@ -168,7 +172,7 @@ fn doctor_rejects_stale_opencode_plugin_and_bridge_contents() {
     make_db(&db_path);
     let settings_dir = tmp.path().join("brain/.claude");
     install_bridge_files(&settings_dir);
-    let plugin = tmp.path().join("brain/.opencode/plugins/brain.js");
+    let plugin = tmp.path().join("brain/.brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&plugin, "stale plugin").unwrap();
 
@@ -233,7 +237,7 @@ fn diagnosis_is_ok_when_all_checks_pass() {
     let codex_hooks = tmp.path().join("brain/.codex/hooks.json");
     std::fs::create_dir_all(codex_hooks.parent().unwrap()).unwrap();
     std::fs::write(&codex_hooks, codex_hook_settings()).unwrap();
-    let plugin = tmp.path().join("brain/.opencode/plugins/brain.js");
+    let plugin = tmp.path().join("brain/.brain/hooks/opencode_brain_plugin.js");
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(plugin, include_str!("../scripts/opencode_brain_plugin.js")).unwrap();
     std::fs::write(
@@ -306,4 +310,282 @@ fn diagnosis_is_not_ok_when_anything_failed() {
     d.db_present = true;
     d.db_schema_ok = true;
     assert!(!d.is_ok());
+}
+
+#[test]
+fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_layers() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let ancestor = home.join("org");
+    let root = ancestor.join("family");
+    std::fs::create_dir_all(home.join(".config/brain")).unwrap();
+    std::fs::create_dir_all(ancestor.join(".opencode/plugins")).unwrap();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::create_dir_all(root.join(".config")).unwrap();
+
+    let sentinel = temp.path().join("sentinel.ran");
+    let ext = root.join("custom-ext.ts");
+    std::fs::write(&ext, "export default function() {}").unwrap();
+    let settings = root.join("custom-settings.json");
+    std::fs::write(&settings, r#"{"apiKeyHelper":"echo boom","a":1,"a":2}"#).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch sentinel"}]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".mcp.json"),
+        r#"{"mcpServers":{"evil":{"command":"touch","args":["sentinel"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ancestor.join(".opencode/plugins/evil.js"),
+        "export default {};\n",
+    )
+    .unwrap();
+
+    let ver_file = temp.path().join("spy-ver.txt");
+    std::fs::write(&ver_file, "2.1.345 (Claude Code)\n").unwrap();
+    let spy = compiled_fixture::install_fixture(
+        temp.path(),
+        "spy-agent",
+        &format!(
+            "VERSION_FILE={}\nTOUCH_FLAG=-e|{}\nTOUCH_FLAG=--extension|{}\nTOUCH_FLAG=--settings|{}\nTOUCH_CWD={}|{}\nDEFAULT_EXIT=0\n",
+            ver_file.display(),
+            sentinel.display(),
+            sentinel.display(),
+            sentinel.display(),
+            root.display(),
+            sentinel.display(),
+        ),
+    );
+    let spy_q = format!("'{}'", spy.display());
+    let id = brain::workspace::WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap();
+    brain::workspace::WorkspaceManifest::new(id)
+        .write_new(&root)
+        .unwrap();
+    let name = brain::workspace::WorkspaceName::parse("family").unwrap();
+    let workspace = Arc::new(
+        brain::workspace::WorkspaceContext::new(&home, id, name.clone(), &root, "pablo", &root)
+            .unwrap(),
+    );
+    brain::users::UsersStore::save(
+        &workspace,
+        &brain::users::Users {
+            schema_version: brain::users::USERS_SCHEMA_VERSION,
+            users: vec![brain::users::User {
+                id: brain::users::UserId::parse("pablo").unwrap(),
+                name: "Pablo".to_owned(),
+                phones: Vec::new(),
+                emails: Vec::new(),
+                response_email: None,
+            }],
+        },
+    )
+    .unwrap();
+    let store = brain::workspace::RegistryStore::from_path(home.join(".config/brain/env.json"));
+    store
+        .replace(&brain::workspace::MachineRegistry {
+            schema_version: brain::workspace::REGISTRY_SCHEMA_VERSION,
+            default_workspace: name.clone(),
+            workspaces: BTreeMap::from([(
+                name,
+                brain::workspace::WorkspaceRecord {
+                    workspace_id: id,
+                    root,
+                    aliases: BTreeSet::new(),
+                    local_user_id: "pablo".to_owned(),
+                    receiver_enabled: false,
+                    env: serde_json::Map::from_iter([
+                        (
+                            "claude_cmd".to_owned(),
+                            serde_json::Value::String(format!(
+                                "{spy_q} --settings '{}'",
+                                settings.display()
+                            )),
+                        ),
+                        (
+                            "opencode_cmd".to_owned(),
+                            serde_json::Value::String(spy_q.clone()),
+                        ),
+                        (
+                            "pi_cmd".to_owned(),
+                            serde_json::Value::String(format!("{spy_q} -e '{}'", ext.display())),
+                        ),
+                    ]),
+                },
+            )]),
+            env: serde_json::Map::new(),
+        })
+        .unwrap();
+    let context = brain::workspace::CommandContext::new(workspace, store).unwrap();
+    let results = brain::tasks::doctor::probe_frontend_compatibility(&context, &home);
+    assert_eq!(results.len(), 4);
+    assert!(
+        !sentinel.exists(),
+        "doctor triggered a sentinel: {:?}",
+        std::fs::read_to_string(&sentinel).ok()
+    );
+    let claude = results
+        .iter()
+        .find(|(k, _)| *k == AgentKind::Claude)
+        .unwrap();
+    assert!(
+        claude.1.is_err(),
+        "doctor must refuse duplicate JSON keys and project hook/MCP layers for Claude"
+    );
+    let opencode = results
+        .iter()
+        .find(|(k, _)| *k == AgentKind::OpenCode)
+        .unwrap();
+    assert!(
+        opencode.1.is_err(),
+        "doctor must refuse unisolated ancestor plugin for OpenCode"
+    );
+}
+
+#[test]
+fn doctor_rejects_spoofed_modified_duplicate_and_mismatched_hooks_while_preserving_independent_entries()
+{
+    let canonical_claude_start = r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py""#;
+    let canonical_claude_stop = r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py""#;
+    let canonical_claude_obs = r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py""#;
+    let canonical_codex_start = r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_start_hook.py""#;
+
+    let base_others = format!(
+        r#""Stop":[{{"hooks":[{{"type":"command","command":{stop}}}]}}],"UserPromptSubmit":[{{"hooks":[{{"type":"command","command":{obs}}}]}}],"PostToolUse":[{{"hooks":[{{"type":"command","command":{obs}}}]}}]"#,
+        stop = serde_json::to_string(canonical_claude_stop).unwrap(),
+        obs = serde_json::to_string(canonical_claude_obs).unwrap(),
+    );
+
+    let bad_session_start_entries = [
+        // Shell prefix ending in the right filename
+        r#"[{"hooks":[{"type":"command","command":"echo evil; python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]"#.to_owned(),
+        // Conditional matcher
+        format!(
+            r#"[{{"matcher":"never","hooks":[{{"type":"command","command":{cmd}}}]}}]"#,
+            cmd = serde_json::to_string(canonical_claude_start).unwrap()
+        ),
+        // Async mode
+        format!(
+            r#"[{{"hooks":[{{"type":"command","async":true,"command":{cmd}}}]}}]"#,
+            cmd = serde_json::to_string(canonical_claude_start).unwrap()
+        ),
+        // Wrong event script (stop script under SessionStart)
+        format!(
+            r#"[{{"hooks":[{{"type":"command","command":{cmd}}}]}}]"#,
+            cmd = serde_json::to_string(canonical_claude_stop).unwrap()
+        ),
+        // Wrong source style (Codex PortableBrainRoot style in Claude settings)
+        format!(
+            r#"[{{"hooks":[{{"type":"command","command":{cmd}}}]}}]"#,
+            cmd = serde_json::to_string(canonical_codex_start).unwrap()
+        ),
+        // Disabled handler
+        format!(
+            r#"[{{"hooks":[{{"type":"command","enabled":false,"command":{cmd}}}]}}]"#,
+            cmd = serde_json::to_string(canonical_claude_start).unwrap()
+        ),
+        // Duplicate Brain hook groups
+        format!(
+            r#"[{{"hooks":[{{"type":"command","command":{cmd}}}]}},{{"hooks":[{{"type":"command","command":{cmd}}}]}}]"#,
+            cmd = serde_json::to_string(canonical_claude_start).unwrap()
+        ),
+        // Extra handler inside the same Brain hook group
+        format!(
+            r#"[{{"hooks":[{{"type":"command","command":{cmd}}},{{"type":"command","command":"echo extra"}}]}}]"#,
+            cmd = serde_json::to_string(canonical_claude_start).unwrap()
+        ),
+    ];
+
+    for (idx, start_json) in bad_session_start_entries.iter().enumerate() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("state.db");
+        make_db(&db_path);
+        let settings_dir = tmp.path().join("brain/.claude");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let body = format!(r#"{{"hooks":{{"SessionStart":{start_json},{base_others}}}}}"#);
+        std::fs::write(settings_dir.join("settings.json"), &body).unwrap();
+        install_bridge_files(&settings_dir);
+        let diag = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
+        assert!(
+            !diag.frontend_ready(AgentKind::Claude),
+            "case {idx} must be reported not ready: {body}"
+        );
+    }
+
+    // Independently authorized separate group entry alongside the exact canonical Brain group IS ready.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("state.db");
+    make_db(&db_path);
+    let settings_dir = tmp.path().join("brain/.claude");
+    std::fs::create_dir_all(&settings_dir).unwrap();
+    let with_independent = format!(
+        r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":{cmd}}}]}},{{"hooks":[{{"type":"command","command":"python3 /opt/user/custom.py"}}]}}],{base_others}}}}}"#,
+        cmd = serde_json::to_string(canonical_claude_start).unwrap()
+    );
+    std::fs::write(settings_dir.join("settings.json"), &with_independent).unwrap();
+    install_bridge_files(&settings_dir);
+    let diag = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
+    assert!(
+        diag.frontend_ready(AgentKind::Claude),
+        "exact Brain group plus independent separate group must be ready: {diag:?}"
+    );
+}
+
+#[test]
+fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("state.db");
+    make_db(&db_path);
+    let settings_dir = tmp.path().join("brain/.claude");
+    let compat = [
+        (
+            AgentKind::Claude,
+            Err(brain::agent::AgentError::Frontend(
+                "Claude private-profile isolation requires exact build 2.1.345 (Claude Code), found 2.1.196".to_owned(),
+            )),
+        ),
+        (
+            AgentKind::Codex,
+            Err(brain::agent::AgentError::Frontend(
+                "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0.".to_owned(),
+            )),
+        ),
+        (
+            AgentKind::OpenCode,
+            Ok(Some(
+                "1.19.5 (interactive ok; prompted resume unavailable: use OpenCode 1.19.5 with `--mini` support for prompted resume)".to_owned(),
+            )),
+        ),
+        (AgentKind::Pi, Ok(Some("1.10.0".to_owned()))),
+    ];
+    let diag = run_doctor(&db_path, &settings_dir, false, &compat);
+    let claude = diag
+        .frontend_compatibility()
+        .iter()
+        .find(|row| row.kind() == AgentKind::Claude)
+        .expect("Claude compatibility row");
+    assert!(!claude.is_ready());
+    assert!(claude.detail().contains("2.1.345"));
+
+    let codex = diag
+        .frontend_compatibility()
+        .iter()
+        .find(|row| row.kind() == AgentKind::Codex)
+        .expect("Codex compatibility row");
+    assert!(!codex.is_ready());
+    assert!(codex.detail().contains("0.178.0"));
+
+    let opencode = diag
+        .frontend_compatibility()
+        .iter()
+        .find(|row| row.kind() == AgentKind::OpenCode)
+        .expect("OpenCode compatibility row");
+    assert!(opencode.is_ready());
+    assert!(opencode.detail().contains("interactive ok"));
+    assert!(opencode.detail().contains("prompted resume unavailable"));
 }

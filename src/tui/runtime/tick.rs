@@ -205,7 +205,10 @@ pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
                     }
                 }
             }
-            RecurringStage::TickSkillSessions => app.tick_skill_sessions(),
+            RecurringStage::TickSkillSessions => {
+                app.poll_pending_launches();
+                app.tick_skill_sessions();
+            }
             RecurringStage::TickReceiver => app.tick_receiver(),
             RecurringStage::TickSyncStatusAndRefreshTasks => app.tick_sync_status(),
             RecurringStage::TickTriageGateAndRefreshTasks => app.tick_triage_gate(),

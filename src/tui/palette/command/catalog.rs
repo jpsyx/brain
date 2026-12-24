@@ -26,6 +26,8 @@ const COMMANDS: &[Command] = &[
     Global(GlobalAction::StartManualSession),
     Global(GlobalAction::RenameSession),
     Global(GlobalAction::CloseSession),
+    Global(GlobalAction::ToggleManualSessions),
+    Global(GlobalAction::RetryFailedSession),
     Global(GlobalAction::NewConversation),
     Global(GlobalAction::ShowMainBrainSession),
     // --- tasks ---
@@ -125,16 +127,22 @@ pub(crate) fn catalog_rows(context: &PaletteContext) -> Vec<PaletteRow<Command>>
         .copied()
         .filter(|command| workspace_offers(*command, context))
     {
-        push_row(
+        let hint = if command == Global(GlobalAction::ShowMainBrainSession) {
+            crate::tui::palette::sessions::slot_shortcut_hint(context.main_admitted.then_some(1))
+        } else {
+            shortcut_for(command)
+        };
+        push_row_with_shortcut(
             &mut rows,
             label_for(command, context, LabelStyle::Palette),
             command,
+            hint,
         );
         if command == Global(GlobalAction::ShowMainBrainSession) {
-            for (label, action) in
+            for (label, action, slot_hint) in
                 session_rows(&context.runnable_skill_sessions, &context.user_sessions)
             {
-                push_row(&mut rows, label, Global(action));
+                push_row_with_shortcut(&mut rows, label, Global(action), slot_hint);
             }
         }
     }
@@ -169,7 +177,16 @@ pub(crate) fn task_action_rows(context: &PaletteContext) -> Vec<PaletteRow<Comma
 /// palette shows and what a typed digit selects, so it must stay 1-based and
 /// gapless.
 fn push_row(rows: &mut Vec<PaletteRow<Command>>, label: String, command: Command) {
-    let mut row = PaletteRow::new(label, command, shortcut_for(command));
+    push_row_with_shortcut(rows, label, command, shortcut_for(command));
+}
+
+fn push_row_with_shortcut(
+    rows: &mut Vec<PaletteRow<Command>>,
+    label: String,
+    command: Command,
+    shortcut: Option<&'static str>,
+) {
+    let mut row = PaletteRow::new(label, command, shortcut);
     row.number = rows.len() + 1;
     rows.push(row);
 }

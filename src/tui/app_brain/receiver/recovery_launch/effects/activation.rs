@@ -39,6 +39,10 @@ impl App {
                 run.stage = SpawnedRecoveryStage::CleanupTabbed(tab_id);
                 self.continue_spawned_recovery_cleanup(run);
             }
+            SpawnedRecoveryStage::CleanupTabRemoved => {
+                run.stage = SpawnedRecoveryStage::CleanupTabRemoved;
+                self.continue_spawned_recovery_cleanup(run);
+            }
         }
     }
 
@@ -129,6 +133,7 @@ impl App {
             self.continue_spawned_recovery_cleanup(run);
             return;
         };
+        let old_handles = self.brain.projected_handles();
         let tab_id = self.brain.insert_reserved_receiver_run(
             &reservation,
             run.claimed.claim.job().id(),
@@ -136,6 +141,7 @@ impl App {
             run.claimed.identity.instance().to_owned(),
             controller,
         );
+        self.reconcile_brain_after_change(&old_handles);
         #[cfg(test)]
         self.receiver
             .run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Allocation);

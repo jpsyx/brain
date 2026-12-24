@@ -11,6 +11,33 @@ impl App {
     /// Advance the single durable receiver consumer by one non-blocking step.
     pub(crate) fn tick_receiver(&mut self) {
         let receiver_enabled = self.receiver.is_enabled();
+        let mut prefence_failed = false;
+        // If LaunchCleanupPending is not yet durably fenced (e.g. initial fence
+        // hit a transient DB error), retry fencing BEFORE reconcile_receiver_job
+        // can ever evaluate 120s RequeuePreAcceptance.
+        match self.receiver.take_durable_run() {
+            DurableReceiverRun::LaunchCleanupPending(mut pending) => {
+                if pending.fenced_session_id.is_none() {
+                    let now_ms = self.receiver_now_unix_ms();
+                    match self.services.fence_uncertain_ordinary_launch(
+                        pending.claimed.claim.job().id(),
+                        pending.claimed.claim.job().token(),
+                        pending.claimed.claim.claim().owner(),
+                        &pending.attribution,
+                        now_ms,
+                    ) {
+                        Ok(session_id) => pending.fenced_session_id = session_id,
+                        Err(error) => {
+                            prefence_failed = true;
+                            super::diag::failed("launch-cleanup-prefence", error.as_ref());
+                        }
+                    }
+                }
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+            }
+            other => self.receiver.store_durable_run(other),
+        }
         if receiver_enabled {
             if !self
                 .services
@@ -18,7 +45,9 @@ impl App {
             {
                 self.tick_receiver_delivery();
             }
-            self.reconcile_receiver_job();
+            if !prefence_failed {
+                self.reconcile_receiver_job();
+            }
             self.apply_receiver_restarts();
             #[cfg(test)]
             self.receiver.run_after_restart_scan_hook();
@@ -40,11 +69,23 @@ impl App {
             DurableReceiverRun::Exited(active) => self.hold_exited_receiver_run(active),
             DurableReceiverRun::AnswerCleanupPending(_) => unreachable!(),
             DurableReceiverRun::Claimed(claimed) => self.continue_claimed_receiver_run(claimed),
+            DurableReceiverRun::Probing(probe) => {
+                self.poll_probing_receiver_run(probe, receiver_enabled);
+            }
+            DurableReceiverRun::Preparing(prep) => {
+                self.poll_preparing_receiver_run(prep, receiver_enabled);
+            }
             DurableReceiverRun::RecoveryClaimed(claimed) if receiver_enabled => {
                 self.launch_claimed_receiver_recovery(claimed);
             }
             DurableReceiverRun::RecoveryClaimed(claimed) => {
                 self.hold_claimed_receiver_recovery(claimed);
+            }
+            DurableReceiverRun::RecoveryProbing(probe) => {
+                self.poll_probing_recovery_run(probe, receiver_enabled);
+            }
+            DurableReceiverRun::RecoveryPreparing(prep) => {
+                self.poll_preparing_recovery_run(prep, receiver_enabled);
             }
             DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup) => {
                 super::recovery_launch::pre_spawn_cleanup::continue_recovery_pre_spawn_cleanup(
@@ -63,6 +104,15 @@ impl App {
                         .store_durable_run(DurableReceiverRun::CleanupPending(pending));
                 } else {
                     self.continue_receiver_cleanup(pending);
+                }
+            }
+            DurableReceiverRun::LaunchCleanupPending(mut pending) => {
+                if pending.defer_once {
+                    pending.defer_once = false;
+                    self.receiver
+                        .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                } else {
+                    self.continue_launch_cleanup_pending(pending);
                 }
             }
             DurableReceiverRun::Idle if receiver_enabled => {
@@ -185,6 +235,132 @@ impl App {
                 super::diag::failed("dispatch-recovery-hold", error.as_ref());
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
+            }
+        }
+    }
+
+    fn continue_launch_cleanup_pending(
+        &mut self,
+        mut pending: crate::tui::receiver::LaunchCleanupPendingReceiverRun,
+    ) {
+        let now_ms = self.receiver_now_unix_ms();
+        if !pending.shutdown_complete {
+            let shutdown_ok = pending.controller.shutdown().is_ok()
+                && !pending.controller.has_pending_cleanup();
+            if !shutdown_ok {
+                if pending.fenced_session_id.is_none() {
+                    match self.services.fence_uncertain_ordinary_launch(
+                        pending.claimed.claim.job().id(),
+                        pending.claimed.claim.job().token(),
+                        pending.claimed.claim.claim().owner(),
+                        &pending.attribution,
+                        now_ms,
+                    ) {
+                        Ok(session_id) => pending.fenced_session_id = session_id,
+                        Err(error) => super::diag::failed("launch-cleanup-fence", error.as_ref()),
+                    }
+                }
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+            pending.shutdown_complete = true;
+        }
+        if pending.fenced_session_id.is_none() {
+            match self.services.fence_uncertain_ordinary_launch(
+                pending.claimed.claim.job().id(),
+                pending.claimed.claim.job().token(),
+                pending.claimed.claim.claim().owner(),
+                &pending.attribution,
+                now_ms,
+            ) {
+                Ok(session_id) => pending.fenced_session_id = session_id,
+                Err(error) => super::diag::failed("launch-cleanup-fence", error.as_ref()),
+            }
+        }
+        if !pending.artifacts_removed {
+            if self
+                .cleanup_receiver_instance_files_checked(pending.attribution.instance())
+                .is_err()
+            {
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+            pending.artifacts_removed = true;
+        }
+        let fenced_session = pending
+            .fenced_session_id
+            .as_deref()
+            .unwrap_or_else(|| pending.attribution.registered_session().as_str());
+        let acknowledged = match self.services.acknowledge_receiver_cleanup_by_ids(
+            pending.claimed.claim.job().id(),
+            pending.claimed.claim.job().token(),
+            pending.attribution.instance(),
+            fenced_session,
+            now_ms,
+        ) {
+            Ok(done) => done,
+            Err(error) => {
+                super::diag::failed("launch-cleanup-ack", error.as_ref());
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                return;
+            }
+        };
+        if acknowledged {
+            return;
+        }
+        match self.services.terminalize_uncertain_receiver_launch(
+            pending.claimed.claim.job().id(),
+            pending.claimed.claim.job().token(),
+            pending.claimed.claim.claim().owner(),
+            Some(&pending.attribution),
+            now_ms,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                // Guard fallback release: NEVER delete the registration if the
+                // job is still cleanup-fenced to this instance (prevents wedge).
+                match self.services.receiver_run_retains_cleanup_authority(
+                    pending.claimed.claim.job().id(),
+                    pending.claimed.claim.job().token(),
+                    pending.attribution.instance(),
+                ) {
+                    Ok(false) => {
+                        if let Err(error) =
+                            self.services.release_receiver_session(&pending.attribution)
+                        {
+                            super::diag::failed("launch-cleanup-fallback-release", error.as_ref());
+                            pending.defer_once = true;
+                            self.receiver
+                                .store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+                                    pending,
+                                ));
+                        }
+                    }
+                    Ok(true) => {
+                        super::diag::note("launch-cleanup", "still-fenced-retaining");
+                        pending.defer_once = true;
+                        self.receiver
+                            .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                    }
+                    Err(error) => {
+                        super::diag::failed("launch-cleanup-authority", error.as_ref());
+                        pending.defer_once = true;
+                        self.receiver
+                            .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
+                    }
+                }
+            }
+            Err(error) => {
+                super::diag::failed("launch-cleanup-terminalize", error.as_ref());
+                pending.defer_once = true;
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
             }
         }
     }

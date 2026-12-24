@@ -230,7 +230,7 @@ fn write_completed_snapshot(
             "instance_id": instance,
             "session_id": session.as_str(),
             "turn_id": null,
-            "accepted_at_unix_ms": null,
+            "accepted_at_unix_ms": completed_at_unix_ms.saturating_sub(100),
             "progressing_at_unix_ms": null,
             "latest_progress_at_unix_ms": null,
             "completed_at_unix_ms": completed_at_unix_ms,

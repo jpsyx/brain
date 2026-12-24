@@ -92,10 +92,11 @@ trait objects or erased callbacks.
 
 Direct key routes obey the same boundary as palette rows. Show tasks, Message
 brain, and Open agenda all enter `App::execute_global_action`; `Ctrl+X` and the
-Close picker's stable-ID selection share the kind-gated user-session close
-path. The global Close command carries no tab ID because its picker takes a
-fresh snapshot when opened. Main and Receiver remain visible but disabled in
-that snapshot. A structural test inventories these shortcut routes so adding a
+Close picker share the typed `App::close_session_target(CloseTarget)` path
+across every admitted session (Main, Additional, Skill, and Receiver) plus
+waiting skills. The global Close command carries no handle because its picker
+takes a fresh all-session snapshot when opened and revalidates the chosen
+target on execution. A structural test inventories these shortcut routes so adding a
 direct bypass cannot silently create a second executor.
 
 Both surfaces build the same reusable `PaletteRow<A>` and
@@ -593,21 +594,27 @@ The agent session should stay available while the user works, not launch per
 question and disappear. Bare `brain` is therefore a persistent shell with
 three main views beside a live frontend-neutral PTY (the "brain panel"), rooted
 in the selected workspace. Finding a note and thinking with an agent are
-complementary, not modal. Startup focuses the tasks view while leaving the
-panel open; `Alt+H` / `Alt+L` switch focus spatially and follow a layout swap.
+complementary, not modal. Startup focuses the resolved main view while leaving any restored panel open
+(unless `--no-manual-sessions` skips startup restore); `Alt+H` / `Alt+L` switch
+focus logically (`Alt+H` always focuses the main view; `Alt+L` always focuses
+the brain panel when visible) on either saved panel side.
 
-## Why exiting an agent keeps the shell and Main available
+## Why exiting or closing Main reserves it instead of auto-relaunching
 
-Ending a conversation does not mean leaving `brain`. Main is permanent, so a
-normal frontend exit releases its exact native lock and relaunches through the
-saved manual mapping in tab 0. A startup failure leaves Main visible and
-unavailable instead of repeatedly spawning a failing child. Additional manual
-sessions close on a normal exit, and Skill sessions retain their completion
-lifecycle. `Ctrl+Q` quits the entire shell from any view or modal.
-
-**Message brain** (`Ctrl+M` or the always-present palette row) selects and
-focuses Main, launching its controller if unavailable. It uses Main's exact
-saved conversation and does not search unrelated recent conversations.
+Ending a conversation does not mean leaving `brain`, and keeping an empty panel
+open permanently wastes half the terminal when you only want Tasks, Search, or
+Logs. When Main exits normally or is closed explicitly (`Ctrl+X` or the Close
+picker), Brain shuts down Main's controller and transitions Main into
+`MainHistoryState::Reserved`, holding its exact native lock until TUI quit
+without auto-relaunching. If Main was the last admitted tab, the panel hides
+and the active main view expands to full width. Reopening Main (`Ctrl+M`,
+**Message brain**, or **Reopen Main**) resumes that exact reserved conversation
+or explains that it could not be reopened and starts fresh under the same
+Manual identity without adopting an unrelated recent conversation. Failed
+launches record metadata and a safe cause in `FailedSessionRegistry` for
+**Retry failed session** instead of looping passively. Additional manual
+sessions close on a normal exit, Skill sessions retain their completion
+lifecycle, and `Ctrl+Q` quits the entire shell from any view or modal.
 
 ## Why opening a file spawns a new iTerm2 tab instead of replacing the shell
 
@@ -785,27 +792,24 @@ found with session ID"*. Resume eligibility now requires at least one `user` or
 than disqualifying the transcript: Claude owns this format and may add records
 we don't know about.
 
-## Why a resume that dies on arrival reopens as a fresh session
+## Why a five-second startup guard never infers resume refusal from exit alone
 
-Three separate reasons a frontend can refuse a resume turned up in one
-afternoon, each leaving the user the same useless outcome: a dead panel, and a
-"Message brain" that had no session to reach. Enumerating refusal reasons is a
-losing game, so brain now also handles the general case. A resumed panel arms a
-five-second arrival window; if its agent exits inside that window, the frontend
-refused, so brain retires that id for the rest of the run and opens a fresh
-session in its place.
+A resumed manual launch arms a five-second live-observation startup guard to
+distinguish startup failure from an established manual exit, while keeping a
+confirmed clean Main exit closed into reservation. Under the M2 lifecycle
+contract, elapsed time or an unexpected child exit alone never infers resume
+refusal or triggers an exit-only fresh respawn: only pre-spawn missing history
+or a definite resume refusal with proof of no submitted turn permits at most one
+explained fresh replacement under the same manual identity.
 
-Three details keep this from misbehaving. Only *resumed* launches arm the window
-— a fresh session that dies just closes — so a refusal can never loop. The
-refused id goes into a per-run set the candidate walk skips, so the retry moves
-down the queue instead of picking the same conversation again. And the relaunch
-itself is available **once per run**: it costs a capability render and a
-frontend probe, and a panel that dies twice in a row is telling us about the
-environment (a missing binary, a broken command) rather than about one stale
-session id — retrying that on every tick just burns the machine. Five seconds
-is long enough to cover any refusal (they exit in well under a second) and
-short enough that a conversation the user deliberately ended loses nothing by
-reopening.
+Three details keep refusal handling safe. Only pre-spawn missing history or a
+proved no-turn resume refusal can authorize a single explained replacement — a
+fresh session or an ambiguous post-spawn failure closes cleanly with an explicit
+retry banner (`Reopen Main` / `Retry failed session`) rather than respawning
+behind the user's back. A refused native id goes into the per-run exclusion set
+so retry never re-selects the same broken conversation, and replacement never
+substitutes unrelated recency. An established Main exit closes into
+`MainHistoryState::Reserved` without auto-relaunching.
 
 ## Why the brain panel launch is frontend-aware
 
@@ -834,7 +838,7 @@ only when a Codex id is known and no Claude-only flags for fresh launches;
 OpenCode gets `--agent brain`, an optional validated `--session <id>`, and an
 optional separate `--prompt <text>`.
 
-OpenCode resume evidence comes from `session list --format json` run in the
+OpenCode resume evidence comes from `session list --format json --pure` run in the
 selected workspace. Brain accepts only live root sessions whose reported
 directory resolves to that exact root. This is stricter than trusting a stale
 DB row and prevents a matching opaque ID from another root or child session
@@ -886,7 +890,10 @@ an acceptable fallback because a later unrelated turn can reuse that session.
 The registry therefore owns a Claude `--version` compatibility probe and the
 Claude adapter invokes it through `AgentController` before any frontend
 operation. Brain accepts one official version record shaped exactly as
-`major.minor.patch (Claude Code)` when its version is 2.1.196 or newer. It
+`major.minor.patch (Claude Code)`: the `prompt_id` observation floor requires
+`2.1.196` or newer, and full private-profile readiness (enforced identically by
+`brain tasks doctor` and launch per D42) requires exact characterized build
+`2.1.345 (Claude Code)`, rejecting both older and newer uncharacterized builds. It
 rejects older releases, identity-free numeric output, wrapper noise, multiple
 version records, and malformed output, and reports an unavailable configured
 command with exact upgrade and `claude_cmd` remediation. Claude and OpenCode
@@ -1783,11 +1790,55 @@ new-session input sequence, so App contains no agent-kind key switch.
 
 Injected work for an already active turn still needs a small timing gap between
 text and the final queue action: frontends can coalesce a byte burst ending in
-a submit key into one paste. `AgentController::queue_after_active_turn` types
-the text and owns a two-event-loop-tick pending semantic action. Claude's
-adapter translates that action to `Enter`; Codex translates it to `Tab`.
-Shutdown cancels pending controller input, so a closed panel cannot receive a
-late submit.
+a submit key into one paste. `AgentController::queue_after_active_turn` encodes
+a paced `InputSequence` (bracketed paste followed after `PASTE_SETTLE` by the
+frontend's semantic queue key: `Enter` on Claude and OpenCode, `Tab` on Codex,
+`Alt+Enter` on pi), and `PtyPane`'s dedicated writer thread owns the settle
+delay so the TUI event loop never blocks on it. Shutdown cancels pending
+controller input, so a closed panel cannot receive a late submit.
+
+## Why queued Main follow-ups wait on `lifecycle/ready` (with a first-turn-ready exemption)
+
+When a user triggers a Main prompt while Main is still `Starting` or right
+after a prompted cold launch attaches, writing straight into the newly spawned
+PTY races frontend raw-mode TUI initialization and drops keystrokes before the
+composer is listening. `App::drain_main_requests()` therefore gates queued
+`MainRequestQueue` payloads on explicit per-generation `MainReadiness` backed
+by `lifecycle/ready`:
+
+- **Pre-turn-ready launches (Claude, pi, and resumed OpenCode):** these publish
+  `lifecycle/ready` during startup without needing a first prompt, so every
+  queued payload waits until `poll_pending_launches()` verifies the `0600`
+  `lifecycle/ready` marker and drains the queue immediately in FIFO order.
+- **First-turn-ready launches (Codex `0.178.0` and cold fresh OpenCode `1.19.5`):**
+  these emit their first `SessionStart` (`lifecycle/ready`) only once their
+  first thread/turn begins. On a promptless launch, gating request #1 on
+  `lifecycle/ready` would deadlock forever, and arming the 90 s timeout at
+  spawn would falsely fail an idle promptless tab. Brain therefore defers the
+  90 s timeout until the first turn begins (`ReadinessTracker::new_deferred`),
+  allows only request #1 before `lifecycle/ready`, and re-checks
+  `should_wait_for_main_readiness()` at the top of every iteration of the drain
+  loop so follow-ups #2+ wait for verified `lifecycle/ready`. For cold fresh
+  interactive OpenCode specifically, OpenCode emits `session.created` on its
+  Home `/` route *before* clearing the Home composer and navigating to
+  `/session/<id>`, so publishing `lifecycle/ready` on `session.created` raced
+  the route transition and dropped queued PTY follow-ups. The OpenCode plugin
+  therefore binds SQLite and `binding-receipt.json` immediately on root
+  `session.created` with `"ready": false`, defers one-shot launch-level
+  `lifecycle/ready` until `session.status` (`busy`) (with assistant
+  `message.updated` and pre-stop `session.idle` fallbacks) confirms the session
+  view is mounted, and clears stale deferred entries while serializing root
+  start-hook calls across `/new` rotations so abandoned sessions can never
+  rotate SQLite or `binding-receipt.json` backwards.
+- **Fail-closed on readiness loss or uncertainty:** on `ReadinessState::TimedOut`
+  or `ReadinessState::ExitedBeforeReady`, Brain records `MainReadiness::Failed`
+  for that exact generation, discards all unsent queued requests with a visible
+  count flash, surfaces the typed `AbsentEvent` remedy (or settles once with
+  `close_exited_brain_panel()` on a concrete early exit), and refuses later
+  ticks from draining into the unready generation. Each request is popped from
+  the queue before crossing `queue_after_active_turn`; any transport error
+  marks `Submission::Uncertain`, discards remaining queued requests, emits
+  `DELIVERY_UNCERTAIN`, and never logs prompt content.
 
 Codex's `Tab` was verified against its own source at the installed version
 (`rust-v0.154.0`, `codex-rs/tui/src/bottom_pane/chat_composer.rs`) rather than
@@ -1985,7 +2036,7 @@ passes finished — before an extension's printable/PDF was baked — so the tab
 died mid-bake and the output never landed. The tempting fix (have the code wait
 for the PDF) is exactly wrong here: the agenda, the markdown, and `~/Downloads`
 are all a *user extension's* concern (`triage:daily-merge`), and the core skill +
-`skill_session/signal.rs` must assume **nothing** about whether any such extension
+`skill_session/signal/` must assume **nothing** about whether any such extension
 exists or what files it writes. So the fix is a generic contract: the completion
 POST carries a `require` list of output paths *the run itself declared* (an
 extension supplies them at `triage:daily-required-outputs`; core supplies none),
@@ -3260,7 +3311,20 @@ Sync launch is intentionally at-least-once across a crash after launch but
 before row deletion; duplicate sync is safer than discarding cleanup authority.
 Cleanup authority is keyed by exact job, not Brain instance. Multiple pending
 rows for one instance are therefore independent, and an earlier artifact retry
-cannot make a later answer transaction fail or re-block FIFO. Fresh-App
+cannot make a later answer transaction fail or re-block FIFO. For ordinary
+launches that fail or lose ownership after crossing spawn, Brain similarly
+moves the controller into `LaunchCleanupPending` and durably fences the job via
+`Db::fence_uncertain_ordinary_launch` (or atomically releases and terminalizes
+once confirmed stopped via `Db::terminalize_uncertain_receiver_launch`) rather
+than leaving the job in `Claimed`/`Launching`/`Launched` where a 120 s deadline
+or restart could trigger duplicate `RequeuePreAcceptance` agent work. Shutting
+down the controller (revoking its launch grant) before retrying fencing closes
+the post-fence rotation window; if a post-fence `P -> N` rotation did happen
+before process crash, `cleanup/rotated_stale.rs` proves every non-fork rotated
+`locked_pid` for the exact scope tuple is dead before releasing both `P` and
+`N`, while Branch 2 keeps `'fork'` and `fresh_conflict`
+(`recovery-native-session-unavailable`) rows isolated so prior conversation
+bindings are never freed by mistake. Fresh-App
 discovery orders eligible rows by last attempt, creation time, and job ID. An
 incomplete row is durably moved behind the current eligible set before the next
 pass. This rotates persistent session, artifact, reload, and sync failures
@@ -3583,24 +3647,31 @@ are a one-line predicate, and `TaskPalette` is the single snapshot of TUI state
 the predicates read, seeded at open time from the relevant `App` fields.
 
 Dynamic session rows instead come from one shared builder in both catalogs.
-Show rows carry stable tab IDs rather than skill keys or positions, so closing
-one tab cannot redirect a pending action to a neighbor or a later skill run.
+`BrainPanelState::all_open_session_rows()` projects every open non-Main tab
+(Additional Manual, Skill, and Receiver) with its stable `SessionTabId` and
+1-based projected slot hint into `Show <title> session` rows, while Main is
+represented by the static contextual **Focus Main** / **Reopen Main** row
+(`GlobalAction::ShowMainBrainSession`), so closing one tab cannot redirect a
+pending action to a neighbor or a later skill run.
 Start uses an immediate workspace-based random title so creating a tab has no
-naming step. Rename and Close take fresh all-session snapshots and sort enabled
-rows first. Rename enables only Additional Manual IDs; Close enables Additional
-Manual and Skill IDs. Main and Receiver stay visible for orientation but remain
-disabled. Rename validation covers manual titles, including the reserved Main
-title `Brain`; skill titles remain their configured display text. Receiver tabs
-retain lifecycle ownership and never contribute Show rows.
+naming step. Rename takes a fresh all-session snapshot, enables only Additional
+Manual IDs, and sorts enabled rows before disabled Main, Skill, and Receiver
+rows. Close takes a fresh snapshot (`close_session_rows()`) listing every
+admitted tab (Main, Additional Manual, Skill, and Receiver) in projected order
+plus any waiting skill requests without slot numbers; every Close row is
+closeable with zero disabled entries, and Receiver rows show the sender
+cancellation warning. Rename validation covers manual titles, including the
+reserved Main title `Brain`; skill titles remain their configured display text.
 
 **Why the tab-switch commands exist at all.** `Alt+1` / `Alt+<n>` are the intended
 tab switches, but terminal `Alt+digit` handling is unreliable — many terminals
 can't distinguish `Alt+1` from a bare `1`, and the encoding varies by terminal
 and keyboard layout. In a TUI where a focused brain panel forwards every key to
 the child agent, the *reliable* app-level surface is the command palette
-(`Ctrl+P` → filter → Enter), so **Show main brain session** and the per-tab
-**Show \<title\> session** rows are the works-anywhere path; the Alt chords remain
-as a bonus where the terminal supports them.
+(`Ctrl+P` → filter → Enter), so contextual **Focus Main** / **Reopen Main** and
+the per-tab **Show \<title\> session** rows (including open Receiver tabs) are
+the works-anywhere path; the Alt chords remain as a bonus where the terminal
+supports them.
 
 **Why palette rows became owned values.** The row list used to be
 `Vec<&'static PaletteCommand>` straight off the const table. A workspace's skill
@@ -4221,7 +4292,7 @@ OpenCode states the intent itself — the `.opencode/.gitignore` it writes lists
 `node_modules`, `package.json`, `package-lock.json`, `bun.lock`, and
 `.gitignore` — but rclone does not read `.gitignore`. Those paths are now
 excluded, with `node_modules/**` left unanchored so it matches at any depth,
-whatever tooling a workspace grows. Brain's own `.opencode/plugins/brain.js`
+whatever tooling a workspace grows. Brain's own `.brain/hooks/opencode_brain_plugin.js` (loaded explicitly via RFC 8089 `file://` URI; historically `.opencode/plugins/brain.js` prior to `0.121.0`)
 bridge stays synced: that is content every machine needs, and a test pins the
 distinction.
 
@@ -4423,7 +4494,7 @@ The guard needs three judgment calls encoded rather than guessed:
 ## Brain was pushing its own hook scripts to the cloud on every launch
 
 Every TUI startup reinstalls the lifecycle artifacts (`.brain/hooks/*.py`,
-`.claude/settings.json`, `.codex/hooks.json`, `.opencode/plugins/brain.js`) by writing a temp file and
+`.claude/settings.json`, `.codex/hooks.json`, `.brain/hooks/opencode_brain_plugin.js`, and legacy `.opencode/plugins/brain.js`) by writing a temp file and
 renaming it over the destination. That is correct for atomicity and wrong for
 idempotence: renaming gives the file a fresh mtime even when the bytes are
 identical. Those files live inside the workspace root, so the change-triggered
@@ -5494,29 +5565,40 @@ would invent a transition the database never committed.
 
 ## Why Main is special and Additional session kinds are explicit
 
-Main is a Manual session with persistent identity, but its controller remains
-structurally separate from `SessionTabs`. This makes internal tab 0 permanent
-even during a failed launch and prevents ordinary collection removal from
-closing or reordering Main. Additional Manual, Skill, and Receiver entries
-share one checked, lifetime-monotonic `SessionTabId` order, while typed metadata
-keeps their close and persistence authority distinct.
+Main is a Manual session with persistent identity whose controller slot remains
+structurally separate from `SessionTabs` so Main always projects first in
+`AdmissionRegistry` whenever admitted and closes into
+`MainHistoryState::Reserved` (retaining its durable mapping and native lock
+until TUI quit) instead of deleting its mapping or auto-relaunching. Panel
+visibility itself is optional and derived strictly from `AdmissionRegistry`, so
+closing the last tab collapses the panel to full width. Additional Manual,
+Skill, and Receiver entries share one checked, lifetime-monotonic
+`SessionTabId` order, while typed metadata keeps their close, rename, and
+persistence authority distinct.
 
 Manual mappings record user intent: the same named conversations should return
-in the same order after quitting. Native `brain_sessions` history records
+in the same order after quitting (or after bulk preserve-close via **Close all
+manual sessions (keep saved)**). Native `brain_sessions` history records
 frontend conversations and locks. Keeping the stores separate lets `/new`,
 `/clear`, compaction, or refused resume change a native conversation without
 renaming or moving the user's tab. Once Main has a saved mapping, selecting it
 with `Ctrl+M` cannot choose a different conversation merely because that one is
 more recent. First adoption is the only Main launch that searches recency.
 
-An explicit Additional Close removes its mapping, while orderly shutdown only
-releases mapped locks. Skill sessions remain ephemeral single-prompt runs with
-their own completion signal and no mapping. Receiver sessions retain exact
-job-owned cleanup and never acquire user Close actions. Both palettes project
-the same Manual and Skill Show rows, using stable tab IDs rather than positions
-or skill-definition indices to prevent a stale action from targeting a
-neighbor. The shared Close command takes a fresh all-session snapshot, which
-includes Receiver only as a disabled row.
+An explicit Additional Close removes its mapping, while closing Main reserves
+its exact conversation and orderly shutdown only releases confirmed stopped
+mapped locks. Skill sessions remain ephemeral single-prompt runs with their own
+TUI-registered completion slot (`skill_session/signal/{mod,slot}.rs`) and no
+mapping. Receiver sessions retain exact job-owned cleanup; explicit Close
+(`Ctrl+X` or Close picker) routes through `App::close_session_target` into
+`Db::cancel_receiver_run` to atomically cancel only that unanswered job (with a
+cross-kind final-answer guard and `RECEIVER_CLOSE_WARNING` in the picker). Both
+palettes project all open tabs (`all_open_session_rows`, including Receiver
+tabs with occupied slot hints), using stable handle/tab identities rather than
+positions or skill-definition indices to prevent a stale action from targeting
+a neighbor. The shared Close picker takes a fresh all-session snapshot of every
+admitted tab plus waiting skills, marks every row closeable, and revalidates
+its captured `CloseTarget` on execution.
 An Additional rename updates only the mapping title and its live tab label.
 The stable manual ID, native frontend session ID, controller, order, and lock
 remain unchanged, so Brain's display choice cannot alter frontend conversation
@@ -5539,15 +5621,19 @@ be observed alive beyond that window. A delayed observation of a dead child, or
 an unavailable liveness probe, cannot establish a session merely because time
 passed. This is a liveness heuristic, not a frontend-specific readiness signal.
 
-An early resumed exit retires that native ID and permits one fresh replacement.
-The replacement starts with its own guard. An early fresh exit instead retains
-the manual mapping, shuts down the failed controller, and releases its exact
-lock. Main remains visibly unavailable and Additional retains its stable tab;
-neither restarts on subsequent ticks. Once a generation is established, normal
-Additional exit still closes its mapping and normal Main exit still relaunches
-in place. This prevents initialization failures from deleting saved chats or
-creating a process-spawn loop without weakening explicit close or orderly
-shutdown behavior.
+Elapsed time or an unexpected child exit alone never infers resume refusal or
+triggers an exit-only fresh respawn: only pre-spawn missing history or a
+definite resume refusal with proof of no submitted turn permits at most one
+explained fresh replacement under the same manual identity (with its own
+guard). An early fresh or ambiguous exit instead retains the saved manual
+mapping, shuts down the failed controller, releases only confirmed stopped
+locks, removes the failed tab (collapsing the panel to full width if empty),
+and records retry metadata in `FailedSessionRegistry` without passive respawn
+loops. Once a generation is established, normal Additional exit removes its
+mapping and normal Main exit retires Main into `MainHistoryState::Reserved`
+without auto-relaunching. This prevents initialization failures from deleting
+saved chats or creating a process-spawn loop without weakening explicit close
+or orderly shutdown behavior.
 
 ## Why Brain's pi launch declines project-local trust
 
@@ -7089,7 +7175,7 @@ store's, kept it, and would have sent it to every Mac.
 Plan unit M7.0, owner decision E1. Every Brain start and TUI launch previously
 wrote the agent lifecycle files (`.claude/settings.json`,
 `.claude/brain-hooks/*`, `.codex/hooks.json`, `.brain/hooks/*`,
-`.opencode/plugins/brain.js`) immediately into the workspace root. On a joining
+`.brain/hooks/opencode_brain_plugin.js`, or legacy `.opencode/plugins/brain.js` prior to `0.121.0`) immediately into the workspace root. On a joining
 Mac whose root had not yet seen the store, that fresh `.claude/settings.json`
 or `.codex/hooks.json` was dated now and won the join over a customized copy in
 the store, turning the owner's own permissions or hooks into a conflict loser
@@ -7542,3 +7628,191 @@ forgotten background server never wedges updates. Downgrades keep full
 quiescence (checking both `startup.lock` and legacy `invocations.lock`, plus
 refusing unsettled `pending.json`) because reverse migrations are intentionally
 rare and destructive.
+
+## Shared registry launch-compatibility gate and `CheckedCommand` binding
+
+**Why `doctor` and every live launch path share one registry compatibility gate.**
+Previously, `FrontendRegistration::check_compatibility` was only consulted by
+`brain tasks doctor`, while `AgentFrontend::ensure_available` defaulted to
+`Ok(())` and `CodexFrontend` did not override it — allowing an unsupported
+`codex-cli 0.179.0` build to pass `doctor` warnings and launch in the TUI.
+Routing `doctor`, `ensure_available*`, `resume_candidate_exists*`,
+`can_resume_response_session`, and `Preparation::begin` through
+`registry::compatibility` and `controller::compatibility` (parameterized by
+`LaunchMode::Interactive` vs `LaunchMode::PromptedResume`) eliminates drift
+between health checks, manual/skill launches, and ordinary/recovery receiver
+launches, and aligns Claude's probe floor with its `2.1.345` narrow-trust
+requirement.
+
+**Why `CheckedCommand` binds the resolved executable, forwarder chain, and Codex
+native vendor binary across probes, instructions, discovery, and spawn.**
+Validating a command string once and later spawning or probing the raw string
+leaves a TOCTOU window for `PATH` mutation, symlink retargeting, or npm
+`@openai/codex` vendor binary swaps. `CheckedCommand` captures the canonical
+executable, sanitized `PATH`, metadata identity, shell-forwarder chain, and
+native vendor binaries (failing closed if a recognized Codex Node package lacks
+a resolvable vendor binary), re-verifying them via `recheck_fast` before
+instruction probes, OpenCode session discovery, and spawn, and once more
+immediately after spawn. `FileIdentity::matches_metadata` intentionally compares
+`(dev, ino, len, mtime, mtime_nsec, mode)` without `ctime` because parallel
+Cargo tests hard-link shared test binaries and bump `ctime` on unchanged files.
+
+**Why failed post-spawn shutdown retains `active_bundle` and `owner.lock`.**
+If a post-spawn `recheck_fast` mismatch triggers `transport.shutdown()` and
+shutdown itself fails, the spawned child's liveness is uncertain. Dropping the
+bundle would release `owner.lock` and let cleanup or a retry race a live child.
+`Preparation::spawn` therefore marks the bundle spawned with the child PID,
+stores it in `AgentController.active_bundle`, blocks any duplicate spawn while
+populated, and returns a distinct uncertain-child error until an explicit
+controller shutdown succeeds.
+
+## M2 session-grant fence and mixed-client compatibility cutover (`0.122.0`)
+
+**Why `0.122.0` bumps `RUNTIME_COMPAT_EPOCH` to `3`, `CONTROL_PROTOCOL_VERSION`
+to `3`, and `REGISTRY_SCHEMA_VERSION` to `5` (scoped supersession of the
+initial M2 non-bump assumption).**
+Real two-binary testing against the frozen M1 binary (`0.121.29`, epoch `2`,
+registry schema `4`, control protocol `2`) showed that existing epoch-2 guards
+cannot fence an independently launched M1 binary once an M2 machine has cut
+over to grant-gated lifecycle hooks: M1 treats `migrations/version`
+`0.122.0 > 0.121.29` as an empty downgrade loop, rewrites the version stamp
+back to `0.121.29`, and on the next invocation reconciles `lifecycle::up`,
+silently overwriting M2's grant-gated hooks back to M1 bytes while an M2 TUI is
+running. Bumping `REGISTRY_SCHEMA_VERSION` from `4` to `5` (a lossless,
+minimal, reversible `4 <-> 5` metadata fence with identical fields) forces M1
+to fail closed before mutating `migrations/version` or workspace hooks, while
+`session_grant::down` restores exact M1 hook bytes (`assets/m2/*`) first while
+v5 still blocks stray old clients and downgrades `env.json` `5 -> 4` last.
+`state.db` schema `14`, task/user schemas, provider contracts, and supported
+agent builds remain unchanged.
+
+**Why `PendingMigration` carries `minimum_settler_epoch` on epoch-3+ deferrals.**
+M1's `PendingMigration` deserializes with `#[serde(deny_unknown_fields)]` and
+previously had no settler-epoch floor. Emitting `minimum_settler_epoch: Some(3)`
+on epoch-3+ deferrals ensures M1 refuses to settle an M2-deferred
+`pending.json` and preserves it untouched on disk, while M2 validates
+`RUNTIME_COMPAT_EPOCH >= minimum_settler_epoch.max(required_epoch)` before
+settlement.
+
+**Why Control Protocol v3 uses a typed versioned wire envelope while keeping
+read-only `Snapshot` cross-version.**
+M1's control server and client exchanged untagged `ControlRequest` JSON on
+protocol v2 without wire-level version negotiation. Protocol v3 wraps all
+mutating and lease/registration requests in
+`ControlWireRequest::Versioned { protocol_version: 3, request }` while keeping
+read-only `Snapshot` (`brain server status`) accepted across versions. An M2
+server rejects unversioned v2 registration/publication requests without
+mutation, and an M2 client refuses to register against a v2 server without
+killing a live or `/habits`-active server.
+
+**Why launch hooks check a revocable `0600` `grant.json` inside SQLite
+`BEGIN IMMEDIATE`.**
+When a user closes a tab or cancels a launch while a spawned agent process is
+still starting, late `session_start` or `session_stop` hooks could otherwise
+re-lock `brain_sessions`, rotate manual mappings, or write a `ready` marker
+after Brain has already revoked ownership. `Preparation::spawn` writes a `0600` `grant.json` inside `<bundle>/lifecycle/`
+(bound to `launch_nonce`, `generation`, `role`, `owner_lock_id`, `workspace_id`,
+`actor_id`, `frontend`, `channel`, and optional `instance_id`/`pid`/`expected_native_id`/`response_id`)
+inside SQLite `BEGIN IMMEDIATE` (or a private `0600` `grant.lock` flock for untracked skill launches) right after DB ownership is acquired and immediately before spawn, exposing controller-owned `BRAIN_LIFECYCLE_DIR`
+and `BRAIN_LAUNCH_NONCE` (stripped from ambient env, with no ambient bypass flag).
+Controller revocation acquires the same boundary, atomically unlinks
+`grant.json`, and retains `active_bundle` + `owner.lock` with `cleanup_pending` on any revocation or
+cleanup failure. All Python bridges (`agent_session_start_hook.py`, `agent_session_stop_hook.py`, `receiver_observation_bridge.py`) open `grant.json` with
+`O_NOFOLLOW | O_NONBLOCK`, enforce the global lock hierarchy (`state.db BEGIN IMMEDIATE` before `<observation_path>.lock` `flock`), verify `owner.lock` kernel lock contention and `expected_native_id` (chained through `0600` `binding-receipt.json` with `binding-receipt.pending.json` crash reconciliation) inside `BEGIN IMMEDIATE`, require exact expected-native, PID-locked, and current-mapping (or staged provisional) authority before mutating state and release only the exact prior owned row, commit SQLite first, and then re-acquire `BEGIN IMMEDIATE` to renew grant and DB authority before publishing `binding-receipt.json` and `ready`; delegated JS/TS bridges (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter via `grantIsCurrent` before dispatching to the Python bridges.
+
+Ordinary CLI invocations crossing a breaking compatibility epoch (or an older
+registry schema) acquire exclusive `startup.lock`, re-check live compatibility
+inside the exclusive lock (deferring with `minimum_settler_epoch: 3` and exit
+`75` when incompatible TUIs or servers including active habits servers are
+running), and publish schema v5 FIRST (preserving the v2/v3/v4 hoist chain and
+single active XDG registry path) before mutating the first workspace hook.
+
+## Why PTY teardown pins the leader unreaped and tracks explicit process-group drain (`0.122.56`-`0.122.57`)
+
+**Why `PtyPane` observes leader exit without reaping and keeps the leader as a
+zombie until drain completes.**
+`portable-pty` launches every child via `setsid()` in `pre_exec`, making the
+spawned PID both leader PID and process-group ID (`pgid == pid`). Previously, a
+detached waiter thread called `child.wait()` immediately on leader exit (and
+logged before updating `exit_status`), which released the PID/PGID back to the
+OS while `shutdown()` and `Drop` could still issue `killpg(pgid, ...)` or
+`kill(pgid, ...)` against a recycled process group. Worse, `PtyPane::shutdown()`
+short-circuited on `!self.is_alive()`, which stranded live process-group
+descendants whenever the leader exited early or died during Attempt 1 of a
+timed-out shutdown retry.
+
+`src/pty_pane/shutdown.rs` retains `child` on `PtyPane` and attaches a
+non-reaping leader-exit observer immediately after `spawn_command` (`kqueue`
+`EVFILT_PROC` with `NOTE_EXIT | NOTE_EXITSTATUS` on macOS, `NOTE_EXIT` on other
+BSDs, and `waitid(WEXITED | WNOWAIT)` on Linux), updating `exit_status` and
+notifying the condition variable BEFORE emitting any log line. Keeping the
+leader unreaped pins both PID and PGID in the kernel throughout the bounded
+2-second 3-stage escalation (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL`
+1000 ms) and across any retained-controller timeout retries. On macOS XNU,
+`killpg(pgid, 0)` returns `Ok(())` iff at least one live non-zombie member
+remains in `pgid` and `EPERM` when only the pinned zombie leader remains; on
+Linux, where `killpg(pgid, 0)` succeeds on a zombie leader, `/proc/<pid>/stat`
+checks for non-leader live members in `pgid`. `PtyPane` reaps the leader only
+after both leader exit and group drain succeed, then clears `child_pid` /
+`pinned_pgid` and latches `group_drained = true` so subsequent `shutdown()`
+calls and `Drop` become idempotent no-ops that can never signal a recycled PID
+or PGID.
+
+**Why `Drop` uses bounded synchronous reaping plus observer-thread handoff for slow exits (`0.122.57`).**
+On an undrained `PtyPane`, `Drop` sends best-effort `killpg(pgid, SIGHUP)`
+(never falling back to `kill(pgid, ...)` on `ESRCH`), clears `pinned_pgid` /
+`child_pid` / `killer` so nothing can ever signal the group again, and polls
+`child.try_wait()` for up to `DROP_REAP_GRACE` (50 ms) to reap already-exited
+or fast-exiting leaders synchronously. Simply dropping `Box<dyn Child>` when
+that 50 ms grace expires would discard the PID without calling `waitpid`,
+permanently leaking a `<defunct>` zombie for the rest of the TUI's lifetime
+whenever a child takes > 50 ms to exit after `SIGHUP`. Instead, `reap_after_drop`
+takes `child` by value and publishes it into a mutex-protected `ReapHandoff`
+slot shared with the already-running leader-exit observer thread; once
+`kevent`/`waitid` returns, the observer marks itself exited and calls
+`child.wait()` (avoiding extra threads and avoiding any Linux `waitid`-vs-`waitpid`
+race). If the observer already exited before `Drop` acquires the handoff lock
+(or no observer thread was spawned), `Drop` retries one non-blocking
+`try_wait()` and falls back to a detached reaper thread on `Ok(None)`, keeping
+`Drop` strictly bounded while guaranteeing eventual reaping.
+
+## Why launch bundle cleanup and grants pin `(dev, ino, uid)` via descriptor-confined `openat` (`0.122.56`)
+
+**Why path-based bundle removal and grant boundaries fail under multi-iteration retries.**
+A dying agent or hook can briefly race bundle removal with late writes inside
+recognized subdirectories (`claude/`, `lifecycle/`, `codex/`, `opencode/`,
+`pi/`), so cleanup uses bounded `DirectoryNotEmpty` retries (12 attempts x 25 ms).
+However, checking `symlink_metadata(bundle_root)` once before a retry loop and
+then removing paths via `bundle_root.join(...)` / `fs::read_dir` leaves a TOCTOU
+window where swapping `bundle_root` or a subdirectory to a symlink or an
+unrelated replacement directory between retries (or before `grant.rs` opens
+`grant.lock` / unlinks `grant.json` / `fsync`s `lifecycle/`) could traverse the
+symlink or delete an unrelated tree.
+
+`LaunchBundle::create` and `try_claim_for_reap_at` now pin `(dev, ino, uid == geteuid())`
+for `bundle_root` (and `lifecycle/` on `LaunchBundle`) before opening
+`owner.lock` via `openat`. All four bundle removal paths
+(`confirm_exit_and_cleanup`, `cleanup_before_spawn`, `create` rollback, and
+`reap_stale_bundles`) route through `src/agent/controller/bundle/{fd,cleanup}.rs`
+using `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, `fstat`
+identity re-verification on every retry iteration and immediately before
+`unlinkat(launches_fd, name, RemoveDir)`, `nix::dir::Dir` enumeration, and
+`unlinkat` (zero `unsafe`). Non-regular entries (FIFOs, sockets, symlinks) inside
+recognized subdirectories are unlinked via `unlinkat(NoRemoveDir)` without ever
+descending into symlinks. `owner.json` and `owner.lock` are unlinked ONLY after
+all recognized subdirectories are empty and zero unrecognized entries remain, so
+retry exhaustion or fail-closed unrecognized entries keep the bundle safely
+reapable after a crash, while an externally removed `bundle_root` (`ENOENT`)
+converges cleanly to `Ok(())` instead of trapping retained controllers in
+retries. `grant.rs` and `owner.rs` use the same `openat(O_NOFOLLOW)` descriptor
+anchoring, `fstat`-verify `grant.lock` (`S_IFREG`, owner UID, `nlink == 1`, no
+group/other bits), and perform private file writes through a two-step exclusive
+`openat(O_EXCL)` + `(dev, ino)`-verified reopen with zero `unsafe`.
+
+## OpenCode leaves the test suite before it leaves the product (2026-12-23)
+
+The M2 closeout stopped on real OpenCode startup probes exceeding the 2-second
+limit on a busy machine. The owner chose to drop OpenCode rather than tune for
+it: its dedicated tests, its M1/M2 acceptance cases and its compatibility script
+are gone (M1 is 68 cases, M2 is 115). The adapter still ships, covered only by shared tests, until
+BR-44 removes the frontend.

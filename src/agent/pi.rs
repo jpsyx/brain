@@ -42,8 +42,14 @@ const PI_OWNED_FLAGS: [&str; 7] = [
     "--extension",
 ];
 
-pub(crate) fn compatibility_version(command: &str) -> Result<Option<String>, AgentError> {
-    probe::compatibility(command)
+pub(crate) fn compatibility_decision(
+    preflight: &super::Preflight,
+) -> Result<super::registry::Compatibility, AgentError> {
+    probe::compatibility(preflight).map(super::registry::Compatibility::ready)
+}
+
+pub(super) const fn probe_unavailable_message() -> &'static str {
+    probe::UNAVAILABLE
 }
 
 /// Which skill sources one launch exposes.
@@ -72,7 +78,7 @@ impl PiFrontend {
         workspace_root: impl Into<PathBuf>,
     ) -> Self {
         let command = command.into();
-        let command = command.trim();
+        let command = command.trim_matches([' ', '\t']);
         Self {
             command: if command.is_empty() {
                 DEFAULT_COMMAND.to_owned()
@@ -128,7 +134,8 @@ impl PiFrontend {
         // Brain's own workspace resources are passed explicitly below, so
         // declining project-local trust costs nothing and keeps an unattended
         // panel from ever stopping on pi's trust prompt.
-        let mut parts = vec![command.trim().to_owned(), "--no-approve".to_owned()];
+        let base_command = deduplicate_pi_prefix(command.trim(), extension);
+        let mut parts = vec![base_command, "--no-approve".to_owned()];
         match skills {
             SkillSelection::Exactly(directory) => {
                 parts.push("--no-skills".to_owned());
@@ -198,13 +205,111 @@ fn is_direct_pi_invocation(command: &str) -> bool {
     crate::agent::direct_command::is_direct_invocation(command, "pi", &PI_OWNED_FLAGS)
 }
 
+/// Remove redundant `-na`/`--no-approve` flags and duplicate managed Brain
+/// extension flags from a validated `pi_cmd` prefix while preserving all
+/// unrelated flags and explicit extensions in their original order.
+fn deduplicate_pi_prefix(command: &str, managed_extension: Option<&Path>) -> String {
+    let Ok(mut parsed) = crate::agent::direct_command::parse_launch(AgentKind::Pi, command) else {
+        return command.to_owned();
+    };
+    let managed_canonical = managed_extension.and_then(|p| std::fs::canonicalize(p).ok());
+    let mut kept_args = Vec::with_capacity(parsed.args.len());
+    let mut index = 0;
+    while let Some(token) = parsed.args.get(index) {
+        if token == "-na" || token == "--no-approve" {
+            index += 1;
+            continue;
+        }
+        if let Some(ext_value) = token
+            .strip_prefix("--extension=")
+            .or_else(|| token.strip_prefix("-e="))
+        {
+            if is_same_managed_extension(
+                ext_value,
+                managed_extension,
+                managed_canonical.as_deref(),
+            ) {
+                index += 1;
+                continue;
+            }
+            kept_args.push(token.clone());
+            index += 1;
+            continue;
+        }
+        if (token == "-e" || token == "--extension")
+            && let Some(ext_value) = parsed.args.get(index + 1)
+        {
+            if is_same_managed_extension(
+                ext_value,
+                managed_extension,
+                managed_canonical.as_deref(),
+            ) {
+                index += 2;
+                continue;
+            }
+            kept_args.push(token.clone());
+            kept_args.push(ext_value.clone());
+            index += 2;
+            continue;
+        }
+        kept_args.push(token.clone());
+        index += 1;
+    }
+    parsed.args = kept_args;
+    parsed.render_shell()
+}
+
+fn is_same_managed_extension(
+    candidate: &str,
+    managed_extension: Option<&Path>,
+    managed_canonical: Option<&Path>,
+) -> bool {
+    let Some(managed) = managed_extension else {
+        return false;
+    };
+    let candidate_path = Path::new(candidate);
+    if candidate_path == managed
+        || candidate == EXTENSION_RELATIVE_PATH
+        || candidate.ends_with("/.brain/hooks/pi_brain_extension.ts")
+    {
+        return true;
+    }
+    if let (Some(canon), Ok(cand_canon)) =
+        (managed_canonical, std::fs::canonicalize(candidate_path))
+    {
+        return canon == cand_canon;
+    }
+    false
+}
+
 impl AgentFrontend for PiFrontend {
     fn kind(&self) -> AgentKind {
         AgentKind::Pi
     }
 
+    fn configured_command(&self) -> Option<&str> {
+        Some(&self.command)
+    }
+
     fn ensure_available(&self) -> Result<(), AgentError> {
-        probe::ensure_compatible(&self.command)
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        probe::ensure_compatible_with(
+            &self.command,
+            Some(&self.workspace_root),
+            self.home.as_deref(),
+            budget,
+            cancel,
+        )
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {
@@ -243,6 +348,10 @@ impl AgentFrontend for PiFrontend {
         };
         let report =
             capability_plan.map_or_else(Default::default, |plan| plan.enforcement_report(evidence));
+        let extension_path = request.launch_lifecycle_dir().map_or_else(
+            || self.workspace_root.join(EXTENSION_RELATIVE_PATH),
+            |dir| dir.join("pi_brain_extension.ts"),
+        );
         Ok(LaunchSpec::new(
             Self::command_for_with_capabilities(
                 &self.command,
@@ -250,7 +359,7 @@ impl AgentFrontend for PiFrontend {
                 request.initial_prompt(),
                 request.instruction_text().as_deref(),
                 &skills,
-                Some(&self.workspace_root.join(EXTENSION_RELATIVE_PATH)),
+                Some(&extension_path),
             ),
             request.workspace().root().to_path_buf(),
             launch_environment(request, self.kind()),
@@ -259,9 +368,8 @@ impl AgentFrontend for PiFrontend {
         .with_capabilities(report))
     }
 
-    fn rollback_launch(&self, request: &LaunchRequest) -> Result<(), AgentError> {
-        crate::access::cleanup_workspace_capabilities(request.workspace())
-            .map_err(|error| AgentError::Frontend(error.to_string()))
+    fn rollback_launch(&self, _request: &LaunchRequest) -> Result<(), AgentError> {
+        Ok(())
     }
 
     fn input_for(

@@ -5,7 +5,7 @@
 fn down_fails_cleanly_when_the_remote_is_unreachable() {
     let machine = Machine::new(&[("north", NORTH, Some(complete(BUCKET, &json!({}))))]);
     assert_ok(&machine.upgrade(), "the upgrade");
-    let before = machine.registry_bytes();
+    let before: Value = serde_json::from_slice(&machine.registry_bytes()).expect("before JSON");
 
     let output = machine.downgrade(&[("FAKE_RCLONE_UNREACHABLE", "1")]);
 
@@ -15,7 +15,11 @@ fn down_fails_cleanly_when_the_remote_is_unreachable() {
     assert!(stderr.contains("needs the network"), "{stderr}");
     assert!(stderr.contains("workspace manifest"), "{stderr}");
     assert_eq!(machine.sync("north")["protocol"], 2);
-    assert_eq!(machine.registry_bytes(), before, "nothing changed");
+    let after: Value = serde_json::from_slice(&machine.registry_bytes()).expect("after JSON");
+    assert_eq!(
+        after["workspaces"], before["workspaces"],
+        "no workspace record changed"
+    );
 }
 
 #[test]

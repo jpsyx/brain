@@ -58,7 +58,12 @@ pub(in crate::server) fn respond(
         } => match resolve_local_workspace_route(control, ingress, capability, now) {
             Ok(workspace) => match read_local_action_body(request) {
                 Ok(body) => {
-                    let (status, json) = routes::session::done(workspace.context(), &body);
+                    let cap = capability.to_string();
+                    let (status, json) = routes::session::done_authorized(
+                        workspace.context(),
+                        &cap,
+                        &body,
+                    );
                     http::Response::json(status, json)
                 }
                 Err(error) => error.response(),

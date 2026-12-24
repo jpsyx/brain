@@ -214,8 +214,8 @@ fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_con
     let responses = temporary.path().join("opencode-responses");
     create_active_session(&state_db, "opencode");
     let repository = repository_root();
-    let output = Command::new(javascript_runtime())
-        .arg(repository.join("tests/fixtures/opencode/plugin_harness.js"))
+    let mut cmd = Command::new(javascript_runtime());
+    cmd.arg(repository.join("tests/fixtures/opencode/plugin_harness.js"))
         .arg(repository.join("scripts/opencode_brain_plugin.js"))
         .arg("external_observation_privacy")
         .env("BRAIN_WORKSPACE_ID", WORKSPACE)
@@ -225,7 +225,7 @@ fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_con
         .env("BRAIN_CHANNEL", "email")
         .env("BRAIN_AGENT_KIND", "opencode")
         .env("BRAIN_INSTANCE_ID", INSTANCE)
-        .env("BRAIN_PID", std::process::id().to_string())
+        .env("BRAIN_PID", "42")
         .env("BRAIN_STATE_DB", &state_db)
         .env("BRAIN_RESPONSE_DIR", &responses)
         .env("BRAIN_RESPONSE_ID", INSTANCE)
@@ -239,9 +239,57 @@ fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_con
         .env("TEST_CREDENTIAL_CANARY", PRIVATE_CANARIES[4])
         .env("TEST_SENDER_CANARY", SENDER_CANARY)
         .env("TEST_LOCAL_PATH_CANARY", LOCAL_PATH_CANARY)
-        .env("TEST_PRIVATE_HOST_CANARY", PRIVATE_HOST_CANARY)
-        .output()
-        .expect("run OpenCode privacy harness");
+        .env("TEST_PRIVATE_HOST_CANARY", PRIVATE_HOST_CANARY);
+    #[cfg(unix)]
+    let _grant = {
+        use fs2::FileExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let bundle = temporary.path().join("grant-bundle");
+        let lifecycle = bundle.join("lifecycle");
+        std::fs::create_dir_all(&lifecycle).unwrap();
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for name in [
+            "agent_session_start_hook.py",
+            "agent_session_stop_hook.py",
+            "receiver_observation_bridge.py",
+        ] {
+            std::fs::copy(repository.join("scripts").join(name), lifecycle.join(name)).unwrap();
+        }
+        let lock_path = bundle.join("owner.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock_exclusive().unwrap();
+        let meta = std::fs::metadata(&lock_path).unwrap();
+        let lock_id = format!("{}:{}", meta.dev(), meta.ino());
+        let nonce = "test-opencode-privacy-nonce";
+        let grant = serde_json::json!({
+            "schema_version": 1,
+            "launch_nonce": nonce,
+            "generation": 1,
+            "role": "receiver",
+            "owner_lock_id": lock_id,
+            "workspace_id": WORKSPACE,
+            "actor_id": "privacy-actor",
+            "channel": "email",
+            "frontend": "opencode",
+            "instance_id": INSTANCE,
+            "pid": 42,
+            "response_id": INSTANCE,
+        });
+        let grant_path = lifecycle.join("grant.json");
+        std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
+            .env("BRAIN_LAUNCH_NONCE", nonce);
+        lock
+    };
+    let output = cmd.output().expect("run OpenCode privacy harness");
     assert_safe_process(&output);
     assert_safe_snapshot(&observation);
     let artifact: serde_json::Value = serde_json::from_slice(

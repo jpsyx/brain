@@ -200,7 +200,7 @@ pub fn stop_idle_background_server(home: &Path, timeout: Duration) -> Result<boo
     let Ok((record, snapshot)) = client.snapshot() else {
         return Ok(false);
     };
-    if snapshot.live_leases > 0 {
+    if snapshot.live_leases > 0 || snapshot.background_leases > 0 {
         return Ok(false);
     }
     eprintln!(

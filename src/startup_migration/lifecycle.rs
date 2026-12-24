@@ -92,7 +92,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 pub(super) fn down(home: &Path) -> Result<()> {
     remove_global_json_hooks(&home.join(".claude/settings.json"))?;
     remove_global_opencode_plugins(home)?;
-    let roots = workspace_roots();
+    let roots = workspace_roots(home);
     for root in &roots {
         remove_current_workspace_scripts(root)?;
         remove_workspace_codex_hooks(root)?;
@@ -215,17 +215,13 @@ pub(crate) fn install_missing_workspace_hooks(root: &Path) -> Result<()> {
 pub(super) fn ready_workspace_roots(home: &Path) -> Vec<PathBuf> {
     ready_workspace_roots_from(
         home,
-        &crate::workspace::RegistryStore::real(),
+        &super::active_registry_store(home),
         crate::sync::v2::contact::awaiting_record,
     )
 }
 
-pub(super) fn workspace_roots() -> Vec<PathBuf> {
-    ready_workspace_roots_from(
-        Path::new(""),
-        &crate::workspace::RegistryStore::real(),
-        |_, _| false,
-    )
+pub(super) fn workspace_roots(home: &Path) -> Vec<PathBuf> {
+    ready_workspace_roots_from(home, &super::active_registry_store(home), |_, _| false)
 }
 
 fn ready_workspace_roots_from(
@@ -241,7 +237,31 @@ fn ready_workspace_roots_from(
         }) => {
             return Vec::new();
         }
+        Err(crate::workspace::RegistryError::UnsupportedSchemaVersion { found, .. })
+            if found > crate::workspace::REGISTRY_SCHEMA_VERSION =>
+        {
+            crate::logging::log(format!(
+                "startup migration: refusing lifecycle hook reconciliation for newer registry schema {found}"
+            ));
+            return Vec::new();
+        }
         Err(error) => {
+            // Only fall back to the legacy root when env.json is a pre-v2 flat
+            // legacy file (neither `schema_version` nor `workspaces`); fail closed
+            // without touching `$HOME/brain` on malformed or invalid registries.
+            let is_legacy_flat = std::fs::read(store.path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|doc| doc.as_object().cloned())
+                .is_some_and(|obj| {
+                    !obj.contains_key("schema_version") && !obj.contains_key("workspaces")
+                });
+            if !is_legacy_flat {
+                crate::logging::log(format!(
+                    "startup migration: skipping lifecycle hook reconciliation for invalid registry: {error}"
+                ));
+                return Vec::new();
+            }
             crate::logging::log(format!(
                 "startup migration: reading the registry for lifecycle hooks failed: {error}; falling back to the legacy root"
             ));

@@ -191,7 +191,8 @@ fn expired_claim_during_successful_spawn_stops_before_tab_allocation() {
     assert_eq!(*shutdowns.lock().expect("shutdown count"), 1);
     assert!(app.brain.receiver_run_observations().is_empty());
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launching);
+    assert_eq!(job.state(), ReceiverJobState::Failed);
+    assert!(job.recovery_cleanup_instance().is_some());
     assert_eq!(job.retry_count(), 0);
     let registrations: i64 = rusqlite::Connection::open(app.context.state_db_path())
         .expect("open state DB for registration count")
@@ -211,6 +212,44 @@ fn expired_claim_during_successful_spawn_stops_before_tab_allocation() {
             .expect("poll ambiguous successful spawn")
             .is_none()
     );
+
+    // Tick 2 settles the fenced LaunchCleanupPending into AnswerReady with 1 ready notice,
+    // 0 registrations, cleared recovery_cleanup_instance, and 0 duplicate spawns past +125s.
+    app.tick_receiver();
+    let settled = db.receiver_job(accepted.job_id()).unwrap().unwrap();
+    assert_eq!(settled.state(), ReceiverJobState::AnswerReady);
+    assert_eq!(settled.recovery_cleanup_instance(), None);
+    let registrations_after: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("open state DB for registration count")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_session_registrations
+             WHERE workspace_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![
+                app.context.workspace().id().to_string(),
+                accepted.conversation_id().to_string(),
+            ],
+            |row| row.get(0),
+        )
+        .expect("count registrations after tick 2");
+    assert_eq!(registrations_after, 0);
+    let ready_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_deliveries
+             WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+            [accepted.job_id().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count ready notices");
+    assert_eq!(ready_notices, 1);
+
+    let extra_transport = TransportRecording::default();
+    app.brain
+        .replace_receiver_transport(extra_transport.transport());
+    clock.advance(std::time::Duration::from_secs(125));
+    app.tick_receiver();
+    assert_eq!(*spawns.lock().expect("spawn count"), 1);
+    assert_eq!(extra_transport.launch_specs().len(), 0);
 }
 
 #[test]
@@ -235,12 +274,12 @@ fn expired_claim_during_tab_allocation_failure_is_not_retried() {
     app.tick_receiver();
 
     assert!(app.brain.receiver_run_observations().is_empty());
-    assert_eq!(transport.launch_specs().len(), 1);
-    assert_eq!(transport.shutdowns(), 1);
+    assert_eq!(transport.launch_specs().len(), 0);
+    assert_eq!(transport.shutdowns(), 0);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launched);
-    assert_eq!(job.retry_count(), 0);
-    assert_eq!(job.last_error(), None);
+    assert_eq!(job.state(), ReceiverJobState::Retrying);
+    assert_eq!(job.retry_count(), 1);
+    assert_eq!(job.last_error(), Some("launch-planning"));
 }
 
 #[test]
@@ -313,7 +352,7 @@ fn allocation_failure_after_successful_spawn_remains_launched_and_nonclaimable()
     let shutdowns = Arc::new(Mutex::new(0));
     app.brain
         .replace_receiver_transport(Box::new(ShutdownAdvancingTransport {
-            clock: clock.clone(),
+            clock,
             spawn_fails: false,
             shutdowns: Arc::clone(&shutdowns),
         }));
@@ -321,17 +360,11 @@ fn allocation_failure_after_successful_spawn_remains_launched_and_nonclaimable()
 
     app.tick_receiver();
 
-    assert_eq!(*shutdowns.lock().expect("shutdown count"), 1);
+    assert_eq!(*shutdowns.lock().expect("shutdown count"), 0);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launched);
-    assert_eq!(job.retry_count(), 0);
-    assert_eq!(job.retry_at_unix_ms(), None);
-    clock.advance(std::time::Duration::from_secs(31));
-    assert!(
-        db.claim_next_receiver_run("competing-owner", clock.unix_ms(), clock.unix_ms() + 30_000,)
-            .expect("poll allocation ambiguity")
-            .is_none()
-    );
+    assert_eq!(job.state(), ReceiverJobState::Retrying);
+    assert_eq!(job.retry_count(), 1);
+    assert!(job.retry_at_unix_ms().is_some());
 }
 
 #[test]
@@ -370,7 +403,8 @@ fn launch_commit_failure_after_successful_spawn_preserves_nonclaimable_correlati
     assert_eq!(transport.launch_specs().len(), 1);
     assert_eq!(transport.shutdowns(), 1);
     let job = db.receiver_job(accepted.job_id()).unwrap().unwrap();
-    assert_eq!(job.state(), ReceiverJobState::Launching);
+    assert_eq!(job.state(), ReceiverJobState::Failed);
+    assert!(job.recovery_cleanup_instance().is_some());
     assert_eq!(job.retry_count(), 0);
     let registrations: i64 = rusqlite::Connection::open(app.context.state_db_path())
         .expect("open state DB for registration count")
@@ -391,6 +425,48 @@ fn launch_commit_failure_after_successful_spawn_preserves_nonclaimable_correlati
             .expect("poll commit ambiguity")
             .is_none()
     );
+
+    // Drop the launch-commit trigger and verify tick 2 settles cleanly to AnswerReady,
+    // 1 ready notice, 0 registrations, cleared recovery_cleanup_instance, and 0 duplicate spawns past +125s.
+    rusqlite::Connection::open(app.context.state_db_path())
+        .expect("drop trigger")
+        .execute_batch("DROP TRIGGER fail_receiver_launch_commit;")
+        .expect("drop fail_receiver_launch_commit");
+    app.tick_receiver();
+    let settled = db.receiver_job(accepted.job_id()).unwrap().unwrap();
+    assert_eq!(settled.state(), ReceiverJobState::AnswerReady);
+    assert_eq!(settled.recovery_cleanup_instance(), None);
+    let registrations_after: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("open state DB")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_session_registrations
+             WHERE workspace_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![
+                app.context.workspace().id().to_string(),
+                accepted.conversation_id().to_string(),
+            ],
+            |row| row.get(0),
+        )
+        .expect("count registrations after tick 2");
+    assert_eq!(registrations_after, 0);
+    let ready_notices: i64 = rusqlite::Connection::open(app.context.state_db_path())
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM receiver_deliveries
+             WHERE job_id = ?1 AND response_kind = 'unavailable-notice' AND state = 'ready'",
+            [accepted.job_id().to_string()],
+            |row| row.get(0),
+        )
+        .expect("count ready notices");
+    assert_eq!(ready_notices, 1);
+
+    let extra_transport = TransportRecording::default();
+    app.brain
+        .replace_receiver_transport(extra_transport.transport());
+    clock.advance(std::time::Duration::from_secs(125));
+    app.tick_receiver();
+    assert_eq!(transport.launch_specs().len(), 1);
+    assert_eq!(extra_transport.launch_specs().len(), 0);
 }
 
 #[test]

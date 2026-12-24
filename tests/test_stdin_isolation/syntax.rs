@@ -131,14 +131,13 @@ fn summarize_methods(
         let name = call.method.to_string();
         match name.as_str() {
             "stdin" => has_stdin = true,
-            "arg" | "args" => {
+            "arg" | "args"
                 if call
                     .args
                     .iter()
-                    .any(|arg| arg_passes_brain_path(arg, const_aliases, local_brain_vars))
-                {
-                    targets_brain = true;
-                }
+                    .any(|arg| arg_passes_brain_path(arg, const_aliases, local_brain_vars)) =>
+            {
+                targets_brain = true;
             }
             "output" => terminal = Some(Terminal::Output),
             "spawn" => terminal = Some(Terminal::Spawn),

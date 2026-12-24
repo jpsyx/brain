@@ -5,6 +5,9 @@ use crate::manual_session::{
 };
 use crate::state::Db;
 
+mod reservation;
+mod rollback;
+
 fn interactive_scope() -> SessionScope {
     let users = crate::users::Users {
         schema_version: crate::users::USERS_SCHEMA_VERSION,

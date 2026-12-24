@@ -16,11 +16,35 @@
 
 use serde_json::json;
 
-/// Handle a selected workspace's skill-session completion body, returning the
-/// HTTP `(status, json_body)` pair.
+/// Handle a selected workspace's skill-session completion body using the
+/// already-authorized live lease capability, returning HTTP `(status, json)`.
 ///
-/// A valid token (with its optional `require` list) is recorded (200); a
-/// missing/invalid token is a 400; a write failure is a 500.
+/// Malformed/missing/unsafe tokens return 400; unknown, stale, retired,
+/// mismatched-capability, or duplicate tokens return a harmless 200 without
+/// creating or overwriting files; genuine storage errors return a redacted 500.
+#[must_use]
+pub fn done_authorized(
+    workspace: &crate::workspace::WorkspaceContext,
+    capability: &str,
+    body: &str,
+) -> (u16, String) {
+    let Some(signal) = crate::skill_session::signal::parse_signal(body) else {
+        return (400, json!({ "error": "missing token" }).to_string());
+    };
+    match crate::skill_session::signal::record_done_authorized(
+        workspace,
+        &signal.token,
+        Some(capability),
+        &signal.require,
+    ) {
+        Ok(_) => (200, json!({ "ok": true }).to_string()),
+        Err(error) => {
+            crate::logging::log(format!("skill session done storage error={error}"));
+            (500, json!({ "error": "storage error" }).to_string())
+        }
+    }
+}
+
 #[must_use]
 pub fn done(workspace: &crate::workspace::WorkspaceContext, body: &str) -> (u16, String) {
     let Some(signal) = crate::skill_session::signal::parse_signal(body) else {
@@ -28,7 +52,7 @@ pub fn done(workspace: &crate::workspace::WorkspaceContext, body: &str) -> (u16,
     };
     match crate::skill_session::signal::record_done(workspace, &signal.token, &signal.require) {
         Ok(()) => (200, json!({ "ok": true }).to_string()),
-        Err(e) => (500, json!({ "error": e.to_string() }).to_string()),
+        Err(_) => (500, json!({ "error": "storage error" }).to_string()),
     }
 }
 

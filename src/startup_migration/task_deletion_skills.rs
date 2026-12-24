@@ -15,7 +15,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
     up_with_attempt(home, None)
 }
 pub(super) fn up_with_attempt(home: &Path, attempt: Option<&mut RefreshAttempt>) -> Result<()> {
-    up_with_store(home, &RegistryStore::real(), attempt)
+    up_with_store(home, &super::active_registry_store(home), attempt)
 }
 fn up_with_store(
     home: &Path,
@@ -30,7 +30,7 @@ fn up_with_store(
     Ok(())
 }
 pub(super) fn down(home: &Path) -> Result<()> {
-    down_with_store(home, &RegistryStore::real())
+    down_with_store(home, &super::active_registry_store(home))
 }
 fn down_with_store(home: &Path, store: &RegistryStore) -> Result<()> {
     if !store.path().exists() {

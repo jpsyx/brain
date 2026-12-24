@@ -21,12 +21,14 @@ impl App {
             GlobalAction::StartManualSession => self.start_default_manual_session(),
             GlobalAction::RenameSession => self.open_session_rename_picker(),
             GlobalAction::CloseSession => self.open_session_close_picker(),
+            GlobalAction::ToggleManualSessions => self.toggle_manual_sessions(),
+            GlobalAction::RetryFailedSession => self.retry_failed_session_command(),
             GlobalAction::NewConversation => self.start_new_conversation(),
             GlobalAction::ShowSessionTab(id) => {
                 self.select_brain_tab(BrainTab::Session(id));
             }
             GlobalAction::ShowMainBrainSession => {
-                self.select_brain_tab(BrainTab::Main);
+                self.focus_or_reopen_main_session();
             }
             GlobalAction::CycleBrainTab(forward) => self.cycle_brain_tab(forward),
             GlobalAction::FocusBrainPanel => self.focus_brain(),
@@ -34,7 +36,13 @@ impl App {
             GlobalAction::ToggleReceiver => self.toggle_receiver(),
             GlobalAction::ToggleLayout => {
                 self.shell.toggle_panel_side();
-                let _ = self.services.save_panel_side(self.shell.panel_side());
+                self.sync_panel_geometry();
+                if let Err(error) = self.services.save_panel_side(self.shell.panel_side()) {
+                    crate::logging::log(format!("saving panel side failed: {error:#}"));
+                    self.status.set_flash(FlashKind::Error(format!(
+                        "Panel side changed for this session only; saving failed: {error:#}"
+                    )));
+                }
             }
             GlobalAction::ShowTasks => self.shell.show_main_view(MainView::Tasks),
             GlobalAction::ShowBrainSearch => self.shell.show_brain_search(),

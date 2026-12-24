@@ -2,21 +2,16 @@ include!("test_support.rs");
 
 #[test]
 fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let temporary = tempfile::tempdir().expect("temporary Claude command");
-    let script = temporary.path().join("old-claude");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\n[ \"$1\" = --version ] || exit 64\nprintf '%s\\n' '2.1.195 (Claude Code)'\n",
-    )
-    .expect("write old Claude command");
-    let mut permissions = std::fs::metadata(&script)
-        .expect("old Claude metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&script, permissions).expect("make old Claude executable");
-    let command = crate::agent::frontend::shell_quote(&script.display().to_string());
+    let version_file = temporary.path().join("version.txt");
+    std::fs::write(&version_file, "2.1.195 (Claude Code)\n").expect("write old Claude version");
+    let cfg = format!(
+        "VERSION_EXACT_ONLY=1\nVERSION_FILE={}\n",
+        version_file.display()
+    );
+    let binary =
+        crate::agent::compiled_fixture::install_fixture(temporary.path(), "old-claude", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
     let workspace = workspace();
     let actor = crate::actor::test_actor("pablo");
     let recording = Recording::default();
@@ -40,6 +35,137 @@ fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
         "frontend error: Claude is incompatible: version 2.1.195 does not provide the required `prompt_id` hook field. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
     );
     assert_eq!(recording.events().len(), 0);
+}
+
+#[test]
+fn live_transport_input_methods_do_not_rerun_availability_probes() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let touch_log = temporary.path().join("probe-runs.log");
+    let version_file = temporary.path().join("version.txt");
+    std::fs::write(&version_file, "2.1.345 (Claude Code)\n").expect("write version");
+    let cfg = format!(
+        "TOUCH_ON_ANY={}\nVERSION_FILE={}\n",
+        touch_log.display(),
+        version_file.display()
+    );
+    let binary =
+        crate::agent::compiled_fixture::install_fixture(temporary.path(), "spy-claude", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
+    let workspace = workspace();
+    let actor = crate::actor::test_actor("pablo");
+    let recording = Recording::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        workspace,
+        AgentKind::Claude,
+        command,
+        actor,
+        Box::new(RecordingTransport {
+            recording,
+            pending_text: None,
+        }),
+    );
+
+    // Calling live-transport input methods must never invoke the frontend binary.
+    controller.type_text("hi").expect("type_text");
+    controller.submit_now().expect("submit_now");
+    controller
+        .queue_after_active_turn("next")
+        .expect("queue_after_active_turn");
+    assert!(
+        !touch_log.exists(),
+        "live-transport input methods must not invoke frontend availability probes"
+    );
+}
+
+#[test]
+fn non_launch_methods_never_probe_and_different_root_same_uuid_fails_context_mismatch() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let touch_log = temporary.path().join("spy-runs.log");
+    let version_file = temporary.path().join("version.txt");
+    std::fs::write(&version_file, "2.1.345 (Claude Code)\n").expect("write version");
+    let cfg = format!(
+        "TOUCH_ON_ANY={}\nVERSION_FILE={}\n",
+        touch_log.display(),
+        version_file.display()
+    );
+    let binary =
+        crate::agent::compiled_fixture::install_fixture(temporary.path(), "spy-claude-2", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
+    let home = temporary.path().join("home");
+    let root_a = temporary.path().join("root-a");
+    let root_b = temporary.path().join("root-b");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let shared_id = WorkspaceId::new();
+    let ws_a = Arc::new(
+        WorkspaceContext::new(
+            &home,
+            shared_id,
+            WorkspaceName::parse("alpha").unwrap(),
+            &root_a,
+            "pablo",
+            &home,
+        )
+        .unwrap(),
+    );
+    let ws_b = Arc::new(
+        WorkspaceContext::new(
+            &home,
+            shared_id,
+            WorkspaceName::parse("alpha").unwrap(),
+            &root_b,
+            "pablo",
+            &home,
+        )
+        .unwrap(),
+    );
+    let actor = crate::actor::test_actor("pablo");
+    let recording = Recording::default();
+    let mut controller = AgentController::for_workspace_with_command(
+        Arc::clone(&ws_a),
+        AgentKind::Claude,
+        command,
+        actor.clone(),
+        Box::new(RecordingTransport {
+            recording,
+            pending_text: None,
+        }),
+    );
+
+    // Same UUID with a different workspace root must return ContextMismatch with zero probes.
+    let mismatch_req = LaunchRequest::new(
+        ws_b,
+        actor,
+        SessionPlan::Fresh(AgentSession::new("ses-1").unwrap()),
+        None,
+        AccessPolicy::default(),
+    );
+    assert!(matches!(
+        controller.launch(&mismatch_req),
+        Err(AgentError::ContextMismatch)
+    ));
+    assert!(
+        !touch_log.exists(),
+        "ContextMismatch must not invoke any frontend probe"
+    );
+
+    // Non-launch methods must NEVER invoke external availability probes.
+    let session = AgentSession::new("ses-1").unwrap();
+    let _ = controller.snapshot();
+    let _ = controller.is_alive();
+    let _ = controller.terminal_screen();
+    let _ = controller.resize(24, 80);
+    let _ = controller.scroll_up(1);
+    let _ = controller.scroll_down(1);
+    let _ = controller.scroll_to_bottom();
+    let _ = controller.terminal_rows();
+    let _ = controller.completion_strategy();
+    let _ = controller.response_id(&session);
+    let _ = controller.shutdown();
+    assert!(
+        !touch_log.exists(),
+        "non-launch controller methods must execute zero external frontend probes"
+    );
 }
 
 #[test]
@@ -398,15 +524,11 @@ fn shutdown_stops_the_transport_even_when_frontend_availability_fails() {
         command: "recording-agent".to_owned(),
     });
 
-    let error = controller
+    controller
         .shutdown()
-        .expect_err("report unavailable frontend after shutdown");
+        .expect("shutdown succeeds without probing unavailable frontend");
 
     assert_eq!(recording.events(), vec![Event::Shutdown]);
-    assert_eq!(
-        error,
-        AgentError::Frontend("compatibility probe failed".to_owned())
-    );
 }
 
 #[test]

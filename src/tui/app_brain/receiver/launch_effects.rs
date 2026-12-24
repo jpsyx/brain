@@ -1,11 +1,11 @@
 //! Process spawn and background receiver-tab allocation effects.
 
-use crate::agent::{AgentController, LaunchRequest};
+use crate::agent::{AgentController, PreparedLaunch};
 use crate::state::ReceiverLaunchFailure;
 use crate::tui::receiver::attachments::PreparedReceiverAttachments;
 use crate::tui::receiver::{
-    ClaimedReceiverRun, DurableReceiverRun, ReceiverRuntime, ReceiverSessionRegistration,
-    cleanup_receiver_launch,
+    ClaimedReceiverRun, DurableReceiverRun, LaunchCleanupPendingReceiverRun, ReceiverRuntime,
+    ReceiverSessionRegistration,
 };
 use crate::tui::state::{AppServices, BrainPanelState};
 
@@ -28,26 +28,63 @@ impl<'app> ReceiverLaunchEffects<'app> {
         }
     }
 
-    pub(super) fn spawn(
+    pub(super) fn spawn_prepared(
         self,
+        handle: crate::tui::model::SessionHandle,
         claimed: ClaimedReceiverRun,
         staged_attachments: PreparedReceiverAttachments,
         registration: ReceiverSessionRegistration<'_, AppServices>,
         mut controller: AgentController,
-        request: &LaunchRequest,
+        prepared: PreparedLaunch,
     ) {
         let Self {
             brain,
             receiver,
             services,
         } = self;
-        let launch = controller.launch(request);
+        let launch = controller.spawn_prepared(prepared);
         #[cfg(test)]
         receiver.run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Spawn);
         if let Err(error) = launch {
             crate::logging::log(format!("receiver process spawn failed: {error}"));
-            if let Err(error) = cleanup_receiver_launch(Some(registration), &mut controller) {
-                super::diag::failed("launch-effects-cleanup", error.as_ref());
+            let _ = brain.admissions_mut().remove(handle);
+            let shutdown_failed = controller.shutdown().is_err();
+            if shutdown_failed || controller.has_pending_cleanup() {
+                // Preserve exact receiver registration, attachment staging, and
+                // controller ownership inside the durable receiver state machine
+                // until shutdown and revocation are confirmed. Never pre-spawn
+                // retry uncertain work or dump into a brain Additional slot.
+                let attribution = registration.commit();
+                let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
+                let fenced_session_id = match services.fence_uncertain_ordinary_launch(
+                    claimed.claim.job().id(),
+                    claimed.claim.job().token(),
+                    claimed.claim.claim().owner(),
+                    &attribution,
+                    now_ms,
+                ) {
+                    Ok(session_id) => session_id,
+                    Err(fence_err) => {
+                        super::diag::failed("launch-effects-fence", fence_err.as_ref());
+                        None
+                    }
+                };
+                receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+                    LaunchCleanupPendingReceiverRun {
+                        claimed,
+                        attribution,
+                        controller,
+                        _attachments: staged_attachments,
+                        fenced_session_id,
+                        shutdown_complete: false,
+                        artifacts_removed: false,
+                        defer_once: true,
+                    },
+                ));
+                return;
+            }
+            if let Err(session_err) = registration.cleanup() {
+                super::diag::failed("launch-effects-session-cleanup", session_err.as_ref());
             }
             if let Err(error) = super::ownership::retry_receiver_owner_now(
                 services,
@@ -62,14 +99,30 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(Some(owner)) => owner,
             Ok(None) => {
                 super::diag::note("launch-effects", "post-spawn-owner-lost");
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(
+                    services,
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver post-spawn claim validation failed: {error:#}"
                 ));
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(
+                    services,
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
         };
@@ -89,26 +142,37 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(true) => {}
             Ok(false) => {
                 super::diag::note("launch-effects", "launch-commit-miss");
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(
+                    services,
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
             Err(error) => {
                 crate::logging::log(format!(
                     "receiver launch observation commit failed: {error:#}"
                 ));
-                preserve_successful_spawn(registration, &mut controller);
+                let _ = brain.admissions_mut().remove(handle);
+                preserve_successful_spawn(
+                    services,
+                    receiver,
+                    claimed,
+                    staged_attachments,
+                    registration,
+                    controller,
+                );
                 return;
             }
         }
 
-        let title = format!(
-            "Receiver · {}",
-            match claimed.claim.job().inbound().channel {
-                crate::server::receiver::Channel::Sms => "SMS",
-                crate::server::receiver::Channel::Email => "Email",
-            }
-        );
-        let tab = brain.add_receiver_run(
+        let title = super::admission::receiver_tab_title(claimed.claim.job().inbound().channel);
+        let tab = brain.attach_admitted_receiver_run(
+            handle,
             claimed.claim.job().id(),
             title,
             claimed.identity.instance().to_owned(),
@@ -120,6 +184,7 @@ impl<'app> ReceiverLaunchEffects<'app> {
             Ok(tab_id) => tab_id,
             Err(error) => {
                 crate::logging::log(format!("receiver tab allocation failed: {error}"));
+                let _ = brain.admissions_mut().remove(handle);
                 let _ = registration.commit();
                 return;
             }
@@ -156,12 +221,44 @@ impl<'app> ReceiverLaunchEffects<'app> {
 }
 
 fn preserve_successful_spawn(
+    services: &AppServices,
+    receiver: &mut ReceiverRuntime,
+    claimed: ClaimedReceiverRun,
+    staged_attachments: PreparedReceiverAttachments,
     registration: ReceiverSessionRegistration<'_, AppServices>,
-    controller: &mut AgentController,
+    mut controller: AgentController,
 ) {
     super::diag::note("launch-effects", "preserve-spawn-shutdown");
-    let _ = registration.commit();
-    if let Err(error) = controller.shutdown() {
-        super::diag::failed("launch-effects-shutdown", &error);
-    }
+    // Preserve non-claimable correlation when post-spawn ownership/commit fails.
+    let attribution = registration.commit();
+    // Shut down and revoke grant BEFORE reading the locked session ID for
+    // fencing so no post-fence pre-revoke_grant hook rotation can race it.
+    let shutdown_complete =
+        controller.shutdown().is_ok() && !controller.has_pending_cleanup();
+    let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
+    let fenced_session_id = match services.fence_uncertain_ordinary_launch(
+        claimed.claim.job().id(),
+        claimed.claim.job().token(),
+        claimed.claim.claim().owner(),
+        &attribution,
+        now_ms,
+    ) {
+        Ok(session_id) => session_id,
+        Err(fence_err) => {
+            super::diag::failed("preserve-spawn-fence", fence_err.as_ref());
+            None
+        }
+    };
+    receiver.store_durable_run(DurableReceiverRun::LaunchCleanupPending(
+        LaunchCleanupPendingReceiverRun {
+            claimed,
+            attribution,
+            controller,
+            _attachments: staged_attachments,
+            fenced_session_id,
+            shutdown_complete,
+            artifacts_removed: false,
+            defer_once: !shutdown_complete,
+        },
+    ));
 }

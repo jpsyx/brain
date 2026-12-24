@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "brain"
-version = "0.120.0"
+version = "0.122.84"
 edition = "2024"
 rust-version = "1.85"
 description = "Multi-workspace terminal dispatch for notes, tasks, sync, and agent sessions."
@@ -42,10 +42,11 @@ hmac = "0.12"
 # PollWatcher because FSEvents can silently omit valid changes. Debouncing stays
 # in our tested `watch::Debouncer` (no notify-debouncer-* dependency).
 notify = "8"
-# Safe descriptor iteration and Unix-socket operations support confined
-# cleanup plus bounded shared-control-plane deadlines without unsafe code.
+# Safe descriptor iteration, non-reaping process observation, UID checks, and
+# Unix-socket operations support confined cleanup, PID/PGID-safe PTY teardown,
+# plus bounded shared-control-plane deadlines without unsafe code.
 # This crate was already present through portable-pty.
-nix = { version = "0.28", features = ["dir", "fs", "poll", "signal", "socket"] }
+nix = { version = "0.28", features = ["dir", "event", "fs", "poll", "signal", "socket", "user"] }
 nucleo-matcher = "0.3"
 # CommonMark parsing for the email channel's HTML part. The agent answers in
 # markdown, and an email client renders HTML, so something has to translate;
@@ -72,6 +73,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
+# Lossless TOML parsing and inline-table serialization for Codex config layers and scoped trust overrides.
+toml_edit = { version = "0.22", default-features = false, features = ["parse", "display"] }
 # Safe SIGINT/SIGTERM flags let the shared process run generation-guarded
 # cleanup without introducing unsafe signal handlers.
 signal-hook = "0.3"

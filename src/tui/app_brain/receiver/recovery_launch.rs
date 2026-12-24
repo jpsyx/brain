@@ -1,18 +1,16 @@
 //! Same-session launch of one durably claimed receiver recovery.
 
-use std::sync::Arc;
-
-use crate::agent::{AgentController, AgentSession, LaunchRequest, SessionScope};
+use crate::agent::{AgentController, AgentSession};
 use crate::state::{ReceiverRecoveryFailure, ReceiverRunClaim};
 use crate::tui::App;
-use crate::tui::receiver::{
-    ClaimedReceiverRun, DurableReceiverRun, PreSpawnRecoveryOutcome, ReceiverSessionRegistration,
-};
+use crate::tui::receiver::{ClaimedReceiverRun, DurableReceiverRun};
 
 mod claim;
 mod effects;
 pub(super) mod pre_spawn_cleanup;
 
+mod preparing;
+mod probing;
 enum RecoveryOwnerDecision {
     Current(super::ownership::ReceiverOwnerObservation),
     Lost,
@@ -21,6 +19,7 @@ enum RecoveryOwnerDecision {
 
 impl App {
     pub(super) fn launch_claimed_receiver_recovery(&mut self, claimed: ClaimedReceiverRun) {
+        let preparation_started = std::time::Instant::now();
         let Some(binding) = claimed.claim.conversation().binding() else {
             super::diag::note("recovery-launch", "no-binding");
             self.fail_receiver_recovery_resume(&claimed.claim);
@@ -51,6 +50,22 @@ impl App {
                 return;
             }
         }
+        let handle = match self.admit_receiver_attempt(
+            claimed.claim.job().id(),
+            claimed.claim.job().inbound().channel,
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                crate::logging::log(format!("receiver recovery probe admission failed: {error}"));
+                self.fail_receiver_recovery_attempt(
+                    &claimed.claim,
+                    ReceiverRecoveryFailure::Planning,
+                );
+                return;
+            }
+        };
+        let preparation_authority =
+            super::preparation::PreparationAuthority::begin(handle.generation, preparation_started);
         let actor = claimed.claim.job().inbound().actor.clone();
         let configured_command = crate::agent::configured_command(self.context.command(), kind);
         let transport = super::launch::receiver_transport(self);
@@ -58,311 +73,64 @@ impl App {
             self.context.command(),
             kind,
             configured_command,
-            actor.clone(),
+            actor,
             transport,
         );
-        let availability = controller.ensure_available();
-        #[cfg(test)]
-        self.receiver.run_launch_boundary_hook(
-            crate::tui::receiver::ReceiverLaunchBoundary::AvailabilityProbe,
-        );
-        match self.recovery_owner_decision(&claimed) {
-            RecoveryOwnerDecision::Current(_) => {}
-            RecoveryOwnerDecision::Lost => {
-                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                    &mut self.receiver,
-                    &self.services,
-                    claimed,
-                    controller,
-                    None,
-                    PreSpawnRecoveryOutcome::Lost,
-                );
-                return;
-            }
-            RecoveryOwnerDecision::StoreUnavailable => {
-                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                    &mut self.receiver,
-                    &self.services,
-                    claimed,
-                    controller,
-                    None,
-                    PreSpawnRecoveryOutcome::RestoreClaim,
-                );
-                return;
-            }
-        }
-        if availability.is_err() {
-            crate::logging::log("receiver recovery failed boundary=frontend-availability");
-            pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                &mut self.receiver,
-                &self.services,
-                claimed,
-                controller,
-                None,
-                PreSpawnRecoveryOutcome::Failure(ReceiverRecoveryFailure::Planning),
-            );
+        let now = std::time::Instant::now();
+        let Some(budget) = crate::agent::Budget::for_duration(
+            now,
+            preparation_authority.remaining(now),
+        ) else {
+            self.retire_unattached_receiver_admission(handle);
+            super::diag::note("recovery-launch", "preparation-budget-expired");
             return;
-        }
-
-        let validation = controller.resume_candidate_exists(&session);
-        #[cfg(test)]
-        self.receiver.run_launch_boundary_hook(
-            crate::tui::receiver::ReceiverLaunchBoundary::ResumeValidation,
-        );
-        match self.recovery_owner_decision(&claimed) {
-            RecoveryOwnerDecision::Current(_) => {}
-            RecoveryOwnerDecision::Lost => {
-                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                    &mut self.receiver,
-                    &self.services,
-                    claimed,
-                    controller,
-                    None,
-                    PreSpawnRecoveryOutcome::Lost,
-                );
-                return;
-            }
-            RecoveryOwnerDecision::StoreUnavailable => {
-                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                    &mut self.receiver,
-                    &self.services,
-                    claimed,
-                    controller,
-                    None,
-                    PreSpawnRecoveryOutcome::RestoreClaim,
-                );
-                return;
-            }
-        }
-        match validation {
-            Ok(true) => {}
-            Ok(false) => {
-                super::diag::note("recovery-launch", "resume-candidate-missing");
-                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                    &mut self.receiver,
-                    &self.services,
-                    claimed,
-                    controller,
-                    None,
-                    PreSpawnRecoveryOutcome::ResumeUnavailable,
-                );
-                return;
-            }
-            Err(error) => {
-                crate::logging::log(format!(
-                    "receiver recovery failed boundary=resume-validation detail={error}"
-                ));
-                pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                    &mut self.receiver,
-                    &self.services,
-                    claimed,
-                    controller,
-                    None,
-                    PreSpawnRecoveryOutcome::ResumeUnavailable,
-                );
-                return;
-            }
-        }
-
-        let pid = i32::try_from(std::process::id()).unwrap_or(0);
-        let scope = SessionScope::new(kind, self.context.workspace().id(), actor.clone());
-        let spawned = {
-            let registration_result = ReceiverSessionRegistration::claim_resume(
-                &self.services,
-                claimed.claim.job().conversation_id(),
-                &claimed.identity,
-                &session,
-                pid,
-                &scope,
-            );
-            #[cfg(test)]
-            self.receiver.run_launch_boundary_hook(
-                crate::tui::receiver::ReceiverLaunchBoundary::Registration,
-            );
-            let registration = match (self.recovery_owner_decision(&claimed), registration_result) {
-                (RecoveryOwnerDecision::Current(_), Ok(Some(registration))) => registration,
-                (RecoveryOwnerDecision::Lost, result) => {
-                    let attribution = result
-                        .ok()
-                        .flatten()
-                        .map(ReceiverSessionRegistration::commit);
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        attribution,
-                        PreSpawnRecoveryOutcome::Lost,
-                    );
-                    return;
-                }
-                (RecoveryOwnerDecision::StoreUnavailable, result) => {
-                    let attribution = result
-                        .ok()
-                        .flatten()
-                        .map(ReceiverSessionRegistration::commit);
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        attribution,
-                        PreSpawnRecoveryOutcome::RestoreClaim,
-                    );
-                    return;
-                }
-                (RecoveryOwnerDecision::Current(_), Ok(None)) => {
-                    super::diag::note("recovery-launch", "registration-miss");
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        None,
-                        PreSpawnRecoveryOutcome::Failure(ReceiverRecoveryFailure::Registration),
-                    );
-                    return;
-                }
-                (RecoveryOwnerDecision::Current(_), Err(error)) => {
-                    crate::logging::log(format!(
-                        "receiver recovery failed boundary=session-registration detail={}",
-                        crate::logging::format_error_chain(error.as_ref())
-                    ));
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        None,
-                        PreSpawnRecoveryOutcome::Failure(ReceiverRecoveryFailure::Registration),
-                    );
-                    return;
-                }
-            };
-
-            let plan = crate::tui::receiver::planning::plan_receiver_recovery(
-                claimed.claim.job().id(),
-                claimed.claim.job().token(),
-                session,
-            );
-            #[cfg(test)]
-            self.receiver.run_launch_boundary_hook(
-                crate::tui::receiver::ReceiverLaunchBoundary::RecoveryPreLaunchAuthorization,
-            );
-            let owner = match self.authorize_receiver_owner_now(&claimed.claim) {
-                Ok(Some(owner)) if self.receiver.is_enabled() => owner,
-                Ok(Some(_)) => {
-                    let attribution = registration.commit();
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        Some(attribution),
-                        PreSpawnRecoveryOutcome::RestoreClaim,
-                    );
-                    return;
-                }
-                Ok(None) => {
-                    let attribution = registration.commit();
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        Some(attribution),
-                        PreSpawnRecoveryOutcome::Lost,
-                    );
-                    return;
-                }
-                Err(_) => {
-                    crate::logging::log(
-                        "receiver recovery deferred boundary=pre-launch-owner-store",
-                    );
-                    let attribution = registration.commit();
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        Some(attribution),
-                        PreSpawnRecoveryOutcome::RestoreClaim,
-                    );
-                    return;
-                }
-            };
-            #[cfg(test)]
-            self.receiver.run_launch_boundary_hook(
-                crate::tui::receiver::ReceiverLaunchBoundary::RecoveryLaunchPreparation,
-            );
-            match self.services.prepare_receiver_recovery_launch(
-                claimed.claim.job().id(),
-                claimed.claim.claim().owner(),
-                owner.observed_at_unix_ms(),
-            ) {
-                Ok(true) => {}
-                Ok(false) => {
-                    super::diag::note("recovery-launch", "prepare-miss");
-                    let attribution = registration.commit();
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        Some(attribution),
-                        PreSpawnRecoveryOutcome::Lost,
-                    );
-                    return;
-                }
-                Err(error) => {
-                    crate::logging::log(format!(
-                        "receiver recovery failed boundary=launch-preparation-store detail={}",
-                        crate::logging::format_error_chain(error.as_ref())
-                    ));
-                    let attribution = registration.commit();
-                    pre_spawn_cleanup::begin_recovery_pre_spawn_cleanup(
-                        &mut self.receiver,
-                        &self.services,
-                        claimed,
-                        controller,
-                        Some(attribution),
-                        PreSpawnRecoveryOutcome::RestoreClaim,
-                    );
-                    return;
-                }
-            }
-
-            let hooks = self.receiver_hook_metadata(&claimed, pid);
-            let mut request = LaunchRequest::from_trusted_context(
-                Arc::clone(&self.context.command().workspace),
-                actor,
-                plan.session_plan().clone(),
-                Some(plan.initial_prompt().to_owned()),
-                self.context.access_mode(),
-            );
-            if let Some(capability_plan) = capability_plan {
-                request = request.with_capability_plan(capability_plan);
-            }
-            request = request.with_hook_metadata(hooks);
-            effects::spawn_claimed_receiver_recovery(
-                &self.services,
-                claimed,
-                registration,
-                controller,
-                &request,
-                pid,
-                || {
-                    #[cfg(test)]
-                    self.receiver.run_launch_boundary_hook(
-                        crate::tui::receiver::ReceiverLaunchBoundary::Spawn,
-                    );
-                },
-            )
         };
-        if let Some(spawned) = spawned {
-            self.continue_spawned_receiver_recovery(spawned);
+        let cancel = crate::agent::CancelToken::new();
+        let probe_session = session;
+        let pending = crate::agent::PendingLaunch::spawn(
+            handle.generation,
+            cancel.clone(),
+            move |worker_cancel| {
+                let availability = controller.ensure_available_for_mode_with(
+                    crate::agent::LaunchMode::PromptedResume,
+                    budget,
+                    &worker_cancel,
+                );
+                let resume_exists = if availability.is_ok() {
+                    Some(controller.resume_candidate_exists_with(
+                        &probe_session,
+                        budget,
+                        &worker_cancel,
+                    ))
+                } else {
+                    None
+                };
+                Ok(crate::tui::receiver::ProbedReceiverController {
+                    controller,
+                    availability,
+                    resume_exists,
+                })
+            },
+        );
+        self.receiver
+            .store_durable_run(DurableReceiverRun::RecoveryProbing(
+                crate::tui::receiver::ProbingRecoveryRun {
+                    handle,
+                    claimed,
+                    kind,
+                    capability_plan,
+                    authority: preparation_authority,
+                    budget,
+                    cancel,
+                    pending,
+                },
+            ));
+        #[cfg(test)]
+        if self.brain.deterministic_pending_drain() {
+            self.drain_preparing_receiver_for_test();
         }
     }
+
 
     fn recovery_owner_decision(&self, claimed: &ClaimedReceiverRun) -> RecoveryOwnerDecision {
         match self.authorize_receiver_owner_now(&claimed.claim) {

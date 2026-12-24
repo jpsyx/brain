@@ -8,10 +8,17 @@ pub(crate) enum Panel {
 /// single persistent session ([`BrainTab::Main`]); a [`BrainTab::Session`] is one
 /// additional manual, skill-session, or receiver-run tab. Selected with `Alt+1` for the
 /// main session and `Alt+<n>` for the nth additional tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BrainTab {
     Main,
     Session(SessionTabId),
+}
+
+/// Generation-pinned identity of one admitted brain-panel tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SessionHandle {
+    pub(crate) tab: BrainTab,
+    pub(crate) generation: u64,
 }
 
 /// User-owned additional tabs that can offer the close-tab action.

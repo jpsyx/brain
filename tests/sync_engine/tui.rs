@@ -7,7 +7,9 @@
 //! prompt.
 
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+#[path = "../support/compiled_fixture_core.rs"]
+mod compiled_fixture;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -28,17 +30,33 @@ impl Stub {
     pub fn install(mac: &Mac) -> Self {
         let starts = mac.home.join("agent-starts");
         std::fs::create_dir_all(&starts).expect("the start directory");
-        let script = mac.home.join("stub-agent");
+        let ver = mac.home.join("stub-ver.txt");
+        let help = mac.home.join("stub-help.txt");
+        let auth = mac.home.join("stub-auth.json");
         std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\ncase \" $* \" in\n  *\" --version \"*) echo '2.1.308 (Claude Code)'; exit 0 ;;\n  *\" --help \"*) echo '--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>'; exit 0 ;;\nesac\nprintf '%s' \"$*\" > '{}/'\"$$\"\nexec sleep 300\n",
-                starts.display()
-            ),
+            mac.home.join(".claude.json"),
+            r#"{"hasCompletedOnboarding":true,"projects":{}}"#,
         )
-        .expect("the stub agent");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("an executable stub");
+        .expect("seed claude profile");
+        std::fs::write(&ver, "2.1.345 (Claude Code)\n").expect("stub ver");
+        std::fs::write(
+            &help,
+            "--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>\n",
+        )
+        .expect("stub help");
+        std::fs::write(&auth, "{\"loggedIn\":true,\"authMethod\":\"api_key\"}\n")
+            .expect("stub auth");
+        let script = compiled_fixture::install_fixture(
+            &mac.home,
+            "stub-agent",
+            &format!(
+                "VERSION_FILE={}\nHELP_FILE={}\nAUTH_STATUS_FILE={}\nPID_DIR={}\nSLEEP_MS=300000\nDEFAULT_EXIT=0\n",
+                ver.display(),
+                help.display(),
+                auth.display(),
+                starts.display(),
+            ),
+        );
         edit_record(mac, |record| {
             record
                 .env

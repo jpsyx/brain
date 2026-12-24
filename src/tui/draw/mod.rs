@@ -5,17 +5,14 @@
 //!     modal centering
 
 mod brain_panel;
-mod error;
+pub(crate) mod error;
+pub(crate) mod geometry;
 pub(crate) mod layout;
 pub(super) mod tasks_panel;
 
-use ratatui::{
-    Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-};
+use ratatui::{Frame, layout::Rect};
 
 use crate::main_view::MainView;
-use crate::state::PanelSide;
 use crate::tui::App;
 use crate::tui::draw::brain_panel::{BrainPanelContext, draw_brain};
 use crate::tui::draw::tasks_panel::{TasksPanelContext, draw_tasks};
@@ -34,16 +31,27 @@ use crate::tui::overlay::Overlay;
 use crate::tui::state::BrainDirView;
 
 pub(crate) fn draw(f: &mut Frame, app: &mut App) {
-    let area = if let Some(error) = app.status.error() {
-        error::draw_error(f, error, app.overlay.is_none(), f.area())
-    } else {
-        f.area()
-    };
-
+    let total = f.area();
+    app.shell.record_terminal_area(total);
+    let error_height = app
+        .status
+        .error()
+        .map_or(0, |message| error::error_banner_height(message, total));
     let pending = app.services.pending_task_changes();
-    let area = if pending > 0 {
-        let [content, status] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    let geom = geometry::compute_shell_geometry(
+        total,
+        error_height,
+        pending > 0,
+        app.status.available_update().is_some(),
+        app.brain.any_panel_visible(),
+        app.shell.panel_side(),
+        app.brain.tab_titles().len(),
+    );
+
+    if let (Some(message), Some(band)) = (app.status.error(), geom.error_band) {
+        error::draw_error_in_band(f, message, app.overlay.is_none(), band);
+    }
+    if let Some(status) = geom.pending_band {
         f.render_widget(
             ratatui::widgets::Paragraph::new(format!(
                 " Saving {pending} task change{}…",
@@ -52,27 +60,14 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             .style(ratatui::style::Style::default().fg(crate::render::TEXT_DIM)),
             status,
         );
-        content
-    } else {
-        area
-    };
+    }
+    if let (Some(update), Some(notice)) = (app.status.available_update(), geom.update_band) {
+        render_update_notice_in_band(f, notice, update);
+    }
 
-    let area = render_update_notice(f, area, app.status.available_update());
-
-    // The permanent brain panel takes half the width on its configured side,
-    // including while Main's controller is unavailable.
-    let (main_area, brain_area) = if app.brain.any_panel_visible() {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(area);
-        match app.shell.panel_side() {
-            PanelSide::Right => (cols[0], Some(cols[1])),
-            PanelSide::Left => (cols[1], Some(cols[0])),
-        }
-    } else {
-        (area, None)
-    };
+    let area = geom.content_area;
+    let main_area = geom.main_area;
+    let brain_area = geom.brain_area;
 
     // Record the brain panel's rect so the mouse handler can hit-test the wheel.
     app.shell.record_brain_rect(brain_area);
@@ -94,15 +89,21 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         },
         MainView::Logs => draw_logs(f, app.shell.logs_view_mut(), main_area),
     }
-    if let Some(brain_rect) = brain_area {
+    if let Some(brain_rect) = brain_area
+        && let Some(active_tab) = app.effective_brain_tab()
+        && let Some(active_index) = app.active_brain_tab_index()
+    {
         let workspace_name = app.context.workspace().name().as_str().to_owned();
         let agent = app.context.agent_kind().label().to_owned();
         let alert = app.status.alert().map(str::to_owned);
-        let active_tab = app.effective_brain_tab();
+        let active_phase = app
+            .active_brain_phase()
+            .unwrap_or(crate::tui::state::AdmissionPhase::Live);
         let mut context = BrainPanelContext {
             focused: app.shell.focus() == Panel::Brain,
             tab_titles: app.brain.tab_titles(),
             active_tab,
+            active_phase,
             active_close_kind: if app.brain.is_manual_session_tab(active_tab) {
                 Some(SessionCloseKind::Manual)
             } else if app.brain.is_skill_session_tab(active_tab) {
@@ -110,7 +111,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             } else {
                 None
             },
-            active_index: app.active_brain_tab_index(),
+            active_index,
             workspace_name,
             session_title: app.active_brain_tab_title().map(str::to_owned),
             agent,
@@ -162,26 +163,19 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn render_update_notice(
+fn render_update_notice_in_band(
     f: &mut Frame,
-    area: Rect,
-    update: Option<&crate::tui::update_notice::AvailableUpdate>,
-) -> Rect {
-    update.map_or(area, |update| {
-        let [content, notice] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-        let color = if update.migration_pending {
-            ratatui::style::Color::LightYellow
-        } else {
-            crate::render::TEXT_DIM
-        };
-        f.render_widget(
-            ratatui::widgets::Paragraph::new(crate::tui::update_notice::format_update_strip(
-                update,
-            ))
+    notice: Rect,
+    update: &crate::tui::update_notice::AvailableUpdate,
+) {
+    let color = if update.migration_pending {
+        ratatui::style::Color::LightYellow
+    } else {
+        crate::render::TEXT_DIM
+    };
+    f.render_widget(
+        ratatui::widgets::Paragraph::new(crate::tui::update_notice::format_update_strip(update))
             .style(ratatui::style::Style::default().fg(color)),
-            notice,
-        );
-        content
-    })
+        notice,
+    );
 }

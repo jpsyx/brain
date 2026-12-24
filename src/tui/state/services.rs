@@ -89,6 +89,14 @@ impl AppServices {
         )
     }
 
+    pub(crate) fn locked_session_for_instance_checked(
+        &self,
+        instance: &str,
+        scope: &SessionScope,
+    ) -> Result<Option<String>> {
+        self.db.locked_session_for_instance_checked(instance, scope)
+    }
+
     #[must_use]
     pub(crate) fn locked_session_for_instance(
         &self,
@@ -265,7 +273,7 @@ impl AppServices {
         observation: Option<&crate::state::ReceiverObservationSet>,
     ) -> Result<Option<crate::state::ReceiverCompletionOutcome>> {
         self.db
-            .complete_receiver_job_with_observation(request, observation)
+            .complete_receiver_job_with_current_attempt_observation(request, observation)
     }
 
     pub(crate) fn receiver_answer_cleanup(

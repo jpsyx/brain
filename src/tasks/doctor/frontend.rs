@@ -102,11 +102,15 @@ pub(super) fn inspect(workspace_root: &Path, home: &Path) -> Vec<FrontendHealth>
 pub(super) fn primary_session_check(
     workspace_root: &Path,
     home: &Path,
-) -> Option<(std::path::PathBuf, &'static str, &'static str)> {
+) -> Option<(
+    std::path::PathBuf,
+    crate::agent::HookCommandStyle,
+    crate::agent::ManagedEvent,
+)> {
     crate::agent::primary_session_health_check().and_then(|descriptor| {
         match descriptor.expectation() {
-            crate::agent::HealthCheckExpectation::Hook { event, suffix } => {
-                Some((descriptor.path(workspace_root, home), event, suffix))
+            crate::agent::HealthCheckExpectation::ManagedEvent { style, event } => {
+                Some((descriptor.path(workspace_root, home), style, event))
             }
             crate::agent::HealthCheckExpectation::FileContents(_) => None,
         }
@@ -120,29 +124,35 @@ fn check(
 ) -> bool {
     let path = descriptor.path(workspace_root, home);
     match descriptor.expectation() {
-        crate::agent::HealthCheckExpectation::Hook { event, suffix } => {
-            hook_command(&path, event, suffix).is_some()
+        crate::agent::HealthCheckExpectation::ManagedEvent { style, event } => {
+            managed_hook_command(&path, style, event).is_some()
         }
         crate::agent::HealthCheckExpectation::FileContents(expected) => {
-            std::fs::read_to_string(path).is_ok_and(|actual| actual == expected)
+            crate::agent::verify_static_file_contents(
+                workspace_root,
+                Path::new(descriptor.relative_path()),
+                expected.as_bytes(),
+            )
+            .is_ok()
         }
     }
 }
 
-/// Find Brain's SessionStart command in one frontend settings file.
-pub(super) fn session_start_command(settings_path: &Path, suffix: &str) -> Option<String> {
-    hook_command(settings_path, "SessionStart", suffix)
+/// Find Brain's exact validated managed command in one frontend settings file.
+pub(super) fn session_start_command(
+    settings_path: &Path,
+    style: crate::agent::HookCommandStyle,
+    event: crate::agent::ManagedEvent,
+) -> Option<String> {
+    managed_hook_command(settings_path, style, event)
 }
 
-fn hook_command(settings_path: &Path, event: &str, suffix: &str) -> Option<String> {
+fn managed_hook_command(
+    settings_path: &Path,
+    style: crate::agent::HookCommandStyle,
+    event: crate::agent::ManagedEvent,
+) -> Option<String> {
     let raw = std::fs::read_to_string(settings_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let entries = value.get("hooks")?.get(event)?.as_array()?;
-    entries
-        .iter()
-        .filter_map(|entry| entry.get("hooks").and_then(serde_json::Value::as_array))
-        .flatten()
-        .filter_map(|hook| hook.get("command").and_then(serde_json::Value::as_str))
-        .find(|command| command.trim_end_matches(['"', '\'']).ends_with(suffix))
-        .map(str::to_owned)
+    crate::agent::find_valid_managed_hook_command(&value, style, event)
 }

@@ -36,7 +36,7 @@ use crate::workspace::{
 const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 pub(super) fn up(home: &Path) -> Result<()> {
-    let store = RegistryStore::real();
+    let store = super::active_registry_store(home);
     // Read without the lock first: every invocation runs this, and a bound
     // machine has nothing to write.
     let Some(mut preview) = registry(&store) else {
@@ -49,17 +49,18 @@ pub(super) fn up(home: &Path) -> Result<()> {
     crate::logging::log("startup migration: binding workspaces to the new sync engine");
     store
         .transaction(|transaction| -> Result<()> {
-            let mut latest = match transaction.load() {
-                Ok(latest) => latest,
-                Err(error) => {
-                    crate::logging::log(format!(
-                        "startup migration: reloading the registry to bind failed: {error}; binding on a later invocation"
-                    ));
-                    return Ok(());
-                }
+            let Some((mut latest, on_disk_schema)) = load_for_sync_mutation(store.path()) else {
+                crate::logging::log(
+                    "startup migration: reloading the registry to bind failed; binding on a later invocation",
+                );
+                return Ok(());
             };
             if bind_all(home, &mut latest) {
-                transaction.save(&latest)?;
+                if on_disk_schema == crate::workspace::REGISTRY_SCHEMA_VERSION {
+                    transaction.save(&latest)?;
+                } else {
+                    write_preserving_schema(store.path(), &latest, on_disk_schema)?;
+                }
                 crate::logging::log("startup migration: bound the workspaces to the new sync engine");
             }
             Ok(())
@@ -68,7 +69,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 }
 
 pub(super) fn down(home: &Path) -> Result<()> {
-    let store = RegistryStore::real();
+    let store = super::active_registry_store(home);
     let Some(registry) = registry(&store) else {
         return Ok(());
     };
@@ -176,14 +177,18 @@ fn plan(theme: Theme, workspace: &Bound) -> Result<restore::Restore> {
 fn unbind(store: &RegistryStore, name: &WorkspaceName) -> Result<()> {
     store
         .transaction(|transaction| -> Result<()> {
-            let mut latest = transaction.load()?;
+            let (mut latest, on_disk_schema) = load_for_sync_mutation_strict(store.path())?;
             if let Some(block) = latest
                 .workspaces
                 .get_mut(name)
                 .and_then(|record| record.env.get_mut("sync"))
                 && binding::unbind(block)
             {
-                transaction.save(&latest)?;
+                if on_disk_schema == crate::workspace::REGISTRY_SCHEMA_VERSION {
+                    transaction.save(&latest)?;
+                } else {
+                    write_preserving_schema(store.path(), &latest, on_disk_schema)?;
+                }
             }
             Ok(())
         })
@@ -193,7 +198,7 @@ fn unbind(store: &RegistryStore, name: &WorkspaceName) -> Result<()> {
 /// Stops the runner of every registered workspace that has engine state,
 /// for the installer before its exclusive guard (C9).
 pub(super) fn stop_runners(home: &Path) -> Result<()> {
-    let Some(registry) = registry(&RegistryStore::real()) else {
+    let Some(registry) = registry(&super::active_registry_store(home)) else {
         return Ok(());
     };
     let theme = Theme::active();
@@ -229,10 +234,11 @@ fn stop_runner(theme: Theme, name: &WorkspaceName, state: &Path) -> Result<()> {
 }
 
 /// The machine registry, or `None` when it is absent or unreadable. Startup
-/// migrations run before registry bootstrap, so an old schema or a damaged
-/// file is the bootstrap's to report; `up` binds on a later invocation.
+/// migrations run before registry bootstrap and may straddle schema transitions
+/// (such as v4 <-> v5 during `0.122.0` upgrades/downgrades), so readable older
+/// schemas are accepted while future or damaged registries are skipped.
 fn registry(store: &RegistryStore) -> Option<MachineRegistry> {
-    match RegistryStore::load_from(store.path()) {
+    match RegistryStore::load_readable(store.path()) {
         Ok(registry) => Some(registry),
         Err(RegistryError::Io {
             kind: std::io::ErrorKind::NotFound,
@@ -243,6 +249,71 @@ fn registry(store: &RegistryStore) -> Option<MachineRegistry> {
             None
         }
     }
+}
+
+fn load_for_sync_mutation(path: &Path) -> Option<(MachineRegistry, u32)> {
+    load_for_sync_mutation_strict(path).ok()
+}
+
+fn load_for_sync_mutation_strict(path: &Path) -> Result<(MachineRegistry, u32)> {
+    let meta = std::fs::symlink_metadata(path)
+        .with_context(|| format!("inspect {}", path.display()))?;
+    anyhow::ensure!(
+        meta.file_type().is_file(),
+        "refusing unsafe non-regular registry {}",
+        path.display()
+    );
+    let raw_bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let raw_doc: Value = serde_json::from_slice(&raw_bytes)
+        .with_context(|| format!("parse {}", path.display()))?;
+    let on_disk_schema = raw_doc
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        .ok_or_else(|| anyhow!("missing or invalid registry schema_version"))?;
+    anyhow::ensure!(
+        (2..=crate::workspace::REGISTRY_SCHEMA_VERSION).contains(&on_disk_schema),
+        "unsupported registry schema_version {on_disk_schema}"
+    );
+    let registry = RegistryStore::load_readable(path)?;
+    Ok((registry, on_disk_schema))
+}
+
+fn write_preserving_schema(
+    path: &Path,
+    registry: &MachineRegistry,
+    on_disk_schema: u32,
+) -> Result<()> {
+    // Preserve raw on-disk structure (including non-hoisted v2/v3 layout) and
+    // update only `workspaces.<name>.env.sync` so we never write a hoisted v5
+    // top-level `env` map under an older schema tag.
+    let raw_bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let mut doc: Value = serde_json::from_slice(&raw_bytes)
+        .with_context(|| format!("parse {}", path.display()))?;
+    if let Some(object) = doc.as_object_mut() {
+        object.insert("schema_version".to_owned(), Value::from(on_disk_schema));
+        if let Some(ws_map) = object.get_mut("workspaces").and_then(Value::as_object_mut) {
+            for (name, record) in &registry.workspaces {
+                if let Some(entry) = ws_map.get_mut(name.as_str()).and_then(Value::as_object_mut) {
+                    let env_obj = entry
+                        .entry("env".to_owned())
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Some(env_map) = env_obj.as_object_mut() {
+                        match record.env.get("sync") {
+                            Some(sync_val) => {
+                                env_map.insert("sync".to_owned(), sync_val.clone());
+                            }
+                            None => {
+                                env_map.remove("sync");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    RegistryStore::save_raw_value_atomic(path, &doc)
+        .with_context(|| format!("persist registry {}", path.display()))
 }
 
 /// Applies [`binding::bind_ready`] to every record, with the store a

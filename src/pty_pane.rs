@@ -3,9 +3,10 @@
 //! buffer for `tui-term` to render.
 //!
 //! Lifetime:
-//!   - `spawn()` creates the PTY, kicks off two threads (reader → parser,
-//!     writer ← channel), and a third that waits on the child and records
-//!     the exit status into `exit_status`.
+//!   - `spawn()` creates the PTY, attaches a non-reaping leader-exit observer
+//!     that records the exit status into `exit_status` while keeping the leader
+//!     pinned until drain/reap, and kicks off two I/O threads (reader → parser,
+//!     writer ← channel).
 //!   - `send()` pushes bytes from the host's key handler into the writer
 //!     channel (and thus the child's stdin).
 //!   - `resize()` resizes both the kernel-side winsize and the parser grid
@@ -26,10 +27,16 @@ use std::{
 
 use anyhow::{Context, Result};
 use portable_pty::{
-    ChildKiller, CommandBuilder, ExitStatus, MasterPty, NativePtySystem, PtySize, PtySystem,
+    Child, ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem,
 };
 
-use crate::agent::{AgentError, AgentTransport, InputSequence, InputWrite, LaunchSpec};
+use crate::agent::{
+    AgentError, AgentTransport, ChildExitObservation, InputSequence, InputWrite, LaunchSpec,
+};
+
+mod shutdown;
+
+use shutdown::{ExitState, ObserverOutcome, ReapHandoffSlot};
 
 /// Rows of scrollback the vt100 parser retains for the brain panel, so the
 /// user can mouse-wheel back through the agent's output. The panel has no
@@ -37,15 +44,80 @@ use crate::agent::{AgentError, AgentTransport, InputSequence, InputWrite, Launch
 /// so this is the only history available; ~10k rows is plenty for a long
 /// brain run and costs little memory at the panel's width.
 const SCROLLBACK_LEN: usize = 10_000;
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
-type ExitState = (Mutex<Option<ExitStatus>>, Condvar);
+const QUERY_TAIL_MAX_BYTES: usize = 16;
+
+/// Match safe VT/ANSI terminal capability queries from a PTY byte stream and
+/// return the protocol-only replies (`vt100::Parser` is a passive screen
+/// buffer and does not synthesize responses). Never emits Enter/newlines.
+fn terminal_query_responses(
+    pending: &mut Vec<u8>,
+    chunk: &[u8],
+    cursor_row: u16,
+    cursor_col: u16,
+) -> Vec<u8> {
+    pending.extend_from_slice(chunk);
+    let mut responses = Vec::new();
+    let mut index = 0;
+    let mut last_consumed = 0;
+    while index < pending.len() {
+        if pending[index] != 0x1b {
+            index += 1;
+            continue;
+        }
+        let rest = &pending[index..];
+        let matched = if rest.starts_with(b"\x1b[6n") {
+            let reply = format!("\x1b[{cursor_row};{cursor_col}R");
+            responses.extend_from_slice(reply.as_bytes());
+            Some(4)
+        } else if rest.starts_with(b"\x1b[0c") {
+            responses.extend_from_slice(b"\x1b[?62;c");
+            Some(4)
+        } else if rest.starts_with(b"\x1b[c") {
+            responses.extend_from_slice(b"\x1b[?62;c");
+            Some(3)
+        } else if rest.starts_with(b"\x1b]10;?\x07") {
+            responses.extend_from_slice(b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\");
+            Some(7)
+        } else if rest.starts_with(b"\x1b]10;?\x1b\\") {
+            responses.extend_from_slice(b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\");
+            Some(8)
+        } else if rest.starts_with(b"\x1b]11;?\x07") {
+            responses.extend_from_slice(b"\x1b]11;rgb:0000/0000/0000\x1b\\");
+            Some(7)
+        } else if rest.starts_with(b"\x1b]11;?\x1b\\") {
+            responses.extend_from_slice(b"\x1b]11;rgb:0000/0000/0000\x1b\\");
+            Some(8)
+        } else {
+            None
+        };
+        if let Some(len) = matched {
+            index += len;
+            last_consumed = index;
+        } else {
+            index += 1;
+        }
+    }
+    if last_consumed > 0 {
+        pending.drain(..last_consumed);
+    }
+    if pending.len() > QUERY_TAIL_MAX_BYTES {
+        let drop_len = pending.len() - QUERY_TAIL_MAX_BYTES;
+        pending.drain(..drop_len);
+    }
+    responses
+}
 
 pub struct PtyPane {
     pub parser: Arc<RwLock<vt100::Parser>>,
     writer_tx: Option<mpsc::Sender<InputWrite>>,
     master: Option<Box<dyn MasterPty + Send>>,
+    child: Option<Box<dyn Child + Send + Sync>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    pinned_pgid: Option<nix::unistd::Pid>,
+    child_pid: Option<u32>,
     exit_status: Option<Arc<ExitState>>,
+    reap_handoff: Option<ReapHandoffSlot>,
+    group_drained: bool,
     pub rows: u16,
     pub cols: u16,
 }
@@ -58,8 +130,13 @@ impl PtyPane {
             parser: Arc::new(RwLock::new(vt100::Parser::new(rows, cols, SCROLLBACK_LEN))),
             writer_tx: None,
             master: None,
+            child: None,
             killer: None,
+            pinned_pgid: None,
+            child_pid: None,
             exit_status: None,
+            reap_handoff: None,
+            group_drained: true,
             rows,
             cols,
         }
@@ -133,37 +210,88 @@ impl PtyPane {
             })
             .map_err(|e| anyhow::anyhow!("openpty failed: {e}"))?;
 
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| anyhow::anyhow!("spawn_command failed: {e}"))?;
-        crate::logging::log(format!(
-            "pty child spawned pid={}",
-            child
-                .process_id()
-                .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
-        ));
-        // Keep `slave` alive only long enough to spawn; dropping it lets the
-        // child see EOF on its controlling tty when it exits.
-        drop(pair.slave);
-
-        let killer = child.clone_killer();
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .context("try_clone_reader failed")?;
+        let mut writer = pair.master.take_writer().context("take_writer failed")?;
         let parser = Arc::new(RwLock::new(vt100::Parser::new(
             self.rows,
             self.cols,
             SCROLLBACK_LEN,
         )));
         let exit_status: Arc<ExitState> = Arc::new((Mutex::new(None), Condvar::new()));
+        let (writer_tx, writer_rx) = mpsc::channel::<InputWrite>();
 
-        // Reader: PTY master → vt100 parser.
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .context("try_clone_reader failed")?;
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| anyhow::anyhow!("spawn_command failed: {e}"))?;
+        let spawned_pid = child.process_id();
+
+        // Non-reaping leader observer: attach immediately after `spawn_command`
+        // (before logging or spawning I/O threads) to minimize the fast-exit
+        // attach window while keeping the leader unreaped as a zombie pinning
+        // both PID and PGID in the kernel until `shutdown()` drains the group
+        // (or `Drop` signals and reaps/hands off).
+        let (retained_child, killer, pinned_pgid, live_child_pid, reap_handoff, group_drained) =
+            if let Some(pgid) = spawned_pid.and_then(shutdown::safe_pgid) {
+                match shutdown::start_leader_exit_observer(
+                    pgid,
+                    Arc::clone(&exit_status),
+                    &mut child,
+                ) {
+                    Ok(ObserverOutcome::Pinned { pgid, reap_handoff }) => {
+                        let killer = child.clone_killer();
+                        (
+                            Some(child),
+                            Some(killer),
+                            Some(pgid),
+                            spawned_pid,
+                            reap_handoff,
+                            false,
+                        )
+                    }
+                    Ok(ObserverOutcome::AlreadyDrainedAndReaped) => {
+                        (None, None, None, None, None, true)
+                    }
+                    Err(error) => {
+                        drop(pair.slave);
+                        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                }
+            } else {
+                let killer = child.clone_killer();
+                let exit_status = Arc::clone(&exit_status);
+                thread::spawn(move || match child.wait() {
+                    Ok(status) => {
+                        shutdown::record_leader_exit(&exit_status, status.into());
+                    }
+                    Err(error) => {
+                        crate::logging::log(format!("pty child wait error={error}"));
+                    }
+                });
+                (None, Some(killer), None, spawned_pid, None, false)
+            };
+
+        // Keep `slave` alive only long enough to spawn; dropping it lets the
+        // reader see EOF on the master once the child closes its controlling tty.
+        drop(pair.slave);
+
+        crate::logging::log(format!(
+            "pty child spawned pid={}",
+            spawned_pid.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string())
+        ));
+
+        // Reader: PTY master → vt100 parser (plus safe VT capability query replies).
         {
             let parser = Arc::clone(&parser);
+            let query_tx = writer_tx.clone();
             thread::spawn(move || {
                 let mut buf = [0u8; 8192];
+                let mut query_tail = Vec::with_capacity(QUERY_TAIL_MAX_BYTES * 2);
                 let mut total_bytes: u64 = 0;
                 loop {
                     match reader.read(&mut buf) {
@@ -176,8 +304,22 @@ impl PtyPane {
                         }
                         Ok(n) => {
                             total_bytes = total_bytes.saturating_add(u64::try_from(n).unwrap_or(0));
-                            if let Ok(mut p) = parser.write() {
+                            let (cursor_row, cursor_col) = parser.write().map_or((1, 1), |mut p| {
                                 p.process(&buf[..n]);
+                                let (row, col) = p.screen().cursor_position();
+                                (row.saturating_add(1), col.saturating_add(1))
+                            });
+                            let reply = terminal_query_responses(
+                                &mut query_tail,
+                                &buf[..n],
+                                cursor_row,
+                                cursor_col,
+                            );
+                            if !reply.is_empty() {
+                                let _ = query_tx.send(InputWrite {
+                                    settle: Duration::ZERO,
+                                    bytes: reply,
+                                });
                             }
                         }
                     }
@@ -188,9 +330,7 @@ impl PtyPane {
         // Writer: mpsc channel → PTY master. A write may ask to be held back
         // until the child has had time to act on the one before it, so the
         // wait happens here rather than on the UI thread that queued it.
-        let (writer_tx, writer_rx) = mpsc::channel::<InputWrite>();
         {
-            let mut writer = pair.master.take_writer().context("take_writer failed")?;
             thread::spawn(move || {
                 while let Ok(write) = writer_rx.recv() {
                     if !write.settle.is_zero() {
@@ -211,35 +351,16 @@ impl PtyPane {
             });
         }
 
-        // Waiter: child.wait() → exit_status.
-        {
-            let exit_status = Arc::clone(&exit_status);
-            thread::spawn(move || match child.wait() {
-                Ok(status) => {
-                    crate::logging::log(format!(
-                        "pty child exited exit_code={} success={}",
-                        status.exit_code(),
-                        status.success()
-                    ));
-                    let (slot, exited) = &*exit_status;
-                    if let Ok(mut slot) = slot.lock() {
-                        *slot = Some(status);
-                        exited.notify_all();
-                    } else {
-                        crate::logging::log("pty child exit state lock unavailable");
-                    }
-                }
-                Err(error) => {
-                    crate::logging::log(format!("pty child wait error={error}"));
-                }
-            });
-        }
-
         self.parser = parser;
         self.writer_tx = Some(writer_tx);
         self.master = Some(pair.master);
-        self.killer = Some(killer);
+        self.child = retained_child;
+        self.killer = killer;
+        self.pinned_pgid = pinned_pgid;
+        self.child_pid = live_child_pid;
         self.exit_status = Some(exit_status);
+        self.reap_handoff = reap_handoff;
+        self.group_drained = group_drained;
         Ok(())
     }
 
@@ -334,28 +455,78 @@ impl PtyPane {
             .is_some_and(|status| status.0.lock().is_ok_and(|slot| slot.is_none()))
     }
 
-    // The condition-variable wait consumes and returns the same guard, so it
-    // cannot be dropped between the lock and bounded wait as Clippy suggests.
-    #[allow(clippy::significant_drop_tightening)]
-    fn wait_for_exit(&self) -> Result<(), AgentError> {
-        let Some(exit_status) = self.exit_status.as_ref() else {
-            return Ok(());
+    /// Exact child exit observation backed by the waiter thread's mutex.
+    #[must_use]
+    pub fn exit_observation(&self) -> ChildExitObservation {
+        let Some(status) = self.exit_status.as_ref() else {
+            return ChildExitObservation::Unknown;
         };
-        let (slot, exited) = &**exit_status;
-        let waiting_status = slot
-            .lock()
-            .map_err(|_| AgentError::Transport("PTY exit state is unavailable".to_owned()))?;
-        let (confirmed_status, _) = exited
-            .wait_timeout_while(waiting_status, SHUTDOWN_WAIT, |status| status.is_none())
-            .map_err(|_| AgentError::Transport("PTY exit state is unavailable".to_owned()))?;
-        let exited = confirmed_status.is_some();
-        drop(confirmed_status);
-        if exited {
-            Ok(())
-        } else {
-            Err(AgentError::Transport(
-                "PTY child remained running after termination".to_owned(),
-            ))
+        let Ok(guard) = status.0.lock() else {
+            return ChildExitObservation::Unknown;
+        };
+        guard
+            .as_ref()
+            .map_or(ChildExitObservation::Running, |exit| {
+                ChildExitObservation::Exited {
+                    success: exit.success,
+                }
+            })
+    }
+
+    fn reap_and_mark_drained(&mut self) {
+        self.reap_handoff = None;
+        if let Some(mut child) = self.child.take() {
+            match child.wait() {
+                Ok(status) => {
+                    if let Some(exit_state) = self.exit_status.as_deref() {
+                        shutdown::ensure_leader_exit_recorded(exit_state, status.into());
+                    }
+                }
+                Err(error) => {
+                    crate::logging::log(format!("pty child reap error={error}"));
+                }
+            }
+        }
+        self.pinned_pgid = None;
+        self.child_pid = None;
+        self.killer = None;
+        self.master = None;
+        self.group_drained = true;
+    }
+
+    fn shutdown_with_stages(
+        &mut self,
+        stages: &[(nix::sys::signal::Signal, Duration)],
+    ) -> Result<(), AgentError> {
+        if self.group_drained || self.exit_status.is_none() {
+            self.writer_tx = None;
+            self.master = None;
+            return Ok(());
+        }
+        crate::logging::log("pty shutdown draining process group");
+        let started = std::time::Instant::now();
+        self.writer_tx = None;
+        match shutdown::terminate_and_wait_with_stages(
+            self.exit_status.as_deref(),
+            self.pinned_pgid,
+            self.killer.as_mut(),
+            stages,
+        ) {
+            Ok(()) => {
+                self.reap_and_mark_drained();
+                crate::logging::log(format!(
+                    "pty shutdown ok elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                crate::logging::log(format!(
+                    "pty shutdown timed out elapsed_ms={} error={error}",
+                    started.elapsed().as_millis()
+                ));
+                Err(error)
+            }
         }
     }
 }
@@ -366,6 +537,17 @@ impl AgentTransport for PtyPane {
             return Err(AgentError::Transport(
                 "cannot replace a running PTY child".to_owned(),
             ));
+        }
+        if !self.group_drained && self.child.is_some() {
+            if self
+                .pinned_pgid
+                .is_some_and(shutdown::process_group_has_live_members)
+            {
+                return Err(AgentError::Transport(
+                    "cannot replace a PTY child with live process-group descendants".to_owned(),
+                ));
+            }
+            self.reap_and_mark_drained();
         }
         self.start_shell_command(&spec.command, &spec.environment, &spec.cwd)
             .map_err(|error| AgentError::Transport(format!("{error:#}")))
@@ -397,36 +579,12 @@ impl AgentTransport for PtyPane {
         Self::is_alive(self)
     }
 
+    fn exit_observation(&self) -> ChildExitObservation {
+        Self::exit_observation(self)
+    }
+
     fn shutdown(&mut self) -> Result<(), AgentError> {
-        if !self.is_alive() {
-            return Ok(());
-        }
-        crate::logging::log("pty shutdown killing child");
-        let started = std::time::Instant::now();
-        let killer = self.killer.as_mut().ok_or_else(|| {
-            crate::logging::log("pty shutdown failed error=terminator unavailable");
-            AgentError::Transport("PTY child terminator is unavailable".to_owned())
-        })?;
-        killer.kill().map_err(|error| {
-            crate::logging::log(format!("pty shutdown kill failed error={error}"));
-            AgentError::Transport("PTY child termination failed".to_owned())
-        })?;
-        match self.wait_for_exit() {
-            Ok(()) => {
-                crate::logging::log(format!(
-                    "pty shutdown ok elapsed_ms={}",
-                    started.elapsed().as_millis()
-                ));
-                Ok(())
-            }
-            Err(error) => {
-                crate::logging::log(format!(
-                    "pty shutdown timed out elapsed_ms={} error={error}",
-                    started.elapsed().as_millis()
-                ));
-                Err(error)
-            }
-        }
+        self.shutdown_with_stages(&shutdown::DEFAULT_SHUTDOWN_STAGES)
     }
 
     fn terminal_screen(&self) -> Option<Arc<RwLock<vt100::Parser>>> {
@@ -452,17 +610,44 @@ impl AgentTransport for PtyPane {
     fn terminal_rows(&self) -> u16 {
         self.rows
     }
+
+    fn child_pid(&self) -> Option<u32> {
+        self.child_pid
+    }
 }
 
 impl Drop for PtyPane {
     fn drop(&mut self) {
-        // Best-effort: signal the child if it's still alive so the reader /
-        // writer threads can wind down.
-        if let Some(killer) = self.killer.as_mut() {
-            let _ = killer.kill();
+        // Never touch PID/PGID once the process group is already drained and reaped.
+        if self.group_drained || self.exit_status.is_none() {
+            return;
+        }
+        self.writer_tx = None;
+        self.master = None;
+        if let Some(pgid) = self.pinned_pgid {
+            if self.is_alive() || shutdown::process_group_has_live_members(pgid) {
+                shutdown::best_effort_sighup(Some(pgid), self.killer.as_mut());
+            }
+        } else if self.is_alive() {
+            shutdown::best_effort_sighup(None, self.killer.as_mut());
+        }
+        // All `killpg` / killer signaling is finished; clear PID/PGID handles
+        // before bounded synchronous reaping or asynchronous observer handoff.
+        self.pinned_pgid = None;
+        self.child_pid = None;
+        self.killer = None;
+        self.group_drained = true;
+        if let Some(child) = self.child.take() {
+            shutdown::reap_after_drop(
+                child,
+                self.exit_status.clone(),
+                self.reap_handoff.take(),
+            );
         }
     }
 }
 
+#[cfg(test)]
+mod shutdown_tests;
 #[cfg(test)]
 mod tests;

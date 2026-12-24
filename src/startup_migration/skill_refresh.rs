@@ -32,6 +32,24 @@ pub fn refresh_workspace_skills(args: &RefreshWorkspaceSkillsArgs) -> Result<()>
     let direction = install_plan::install_direction_from_args(args)?;
     let installation = install_plan::acquire_install_guard(direction)?;
     let existing_pending = super::pending::read_pending_migration(&home)?;
+    if let Some(pending) = existing_pending.as_ref() {
+        let required_settler = pending
+            .minimum_settler_epoch
+            .unwrap_or(0)
+            .max(pending.required_epoch);
+        if super::compat::RUNTIME_COMPAT_EPOCH < required_settler {
+            return Err(anyhow::Error::new(
+                super::pending::PendingMigrationBlockedError {
+                    to_version: pending.to_version.clone(),
+                    blocking_labels: vec![format!(
+                        "current Brain runtime epoch {} is older than required settler epoch {}",
+                        super::compat::RUNTIME_COMPAT_EPOCH,
+                        required_settler
+                    )],
+                },
+            ));
+        }
+    }
     let required_epoch = super::compat::RUNTIME_COMPAT_EPOCH;
     let effective_required_epoch = existing_pending.as_ref().map_or(required_epoch, |pending| {
         pending.required_epoch.max(required_epoch)
@@ -88,7 +106,7 @@ fn apply_install_now(
 
 fn refresh_target(args: &RefreshWorkspaceSkillsArgs, target: &Target) -> Result<()> {
     let home = super::home_dir()?;
-    let store = RegistryStore::real();
+    let store = super::active_registry_store(&home);
     match fs::symlink_metadata(store.path()) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         other => {

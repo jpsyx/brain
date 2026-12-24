@@ -1,8 +1,9 @@
 //! Transient local effects for the durably authorized receiver run between ticks.
 
-use crate::agent::AgentController;
+use crate::agent::{AgentController, PendingLaunch, PreparedLaunch};
 use crate::state::{ReceiverReconciliationEffect, ReceiverRunClaim, ReceiverSessionAttribution};
-use crate::tui::model::SessionTabId;
+use crate::tui::app_brain::receiver::preparation::PreparationAuthority;
+use crate::tui::model::{SessionHandle, SessionTabId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReceiverEffectOutcome {
@@ -13,13 +14,69 @@ pub(crate) enum ReceiverEffectOutcome {
 pub(crate) enum DurableReceiverRun {
     Idle,
     Claimed(ClaimedReceiverRun),
+    Probing(ProbingReceiverRun),
+    Preparing(PreparingReceiverRun),
     RecoveryClaimed(ClaimedReceiverRun),
+    RecoveryProbing(ProbingRecoveryRun),
+    RecoveryPreparing(PreparingRecoveryRun),
     RecoveryPreSpawnCleanup(PreSpawnRecoveryCleanup),
     RecoverySpawned(SpawnedRecoveryRun),
     Active(ActiveReceiverRun),
     Exited(ActiveReceiverRun),
     AnswerCleanupPending(ActiveReceiverRun),
     CleanupPending(CleanupPendingReceiverRun),
+    LaunchCleanupPending(LaunchCleanupPendingReceiverRun),
+}
+
+pub(crate) struct ProbedReceiverController {
+    pub(crate) controller: AgentController,
+    pub(crate) availability: Result<(), crate::agent::AgentError>,
+    pub(crate) resume_exists: Option<Result<bool, crate::agent::AgentError>>,
+}
+
+pub(crate) struct ProbingReceiverRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) capability_plan: Option<crate::access::CapabilityPlan>,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) budget: crate::agent::Budget,
+    pub(crate) cancel: crate::agent::CancelToken,
+    pub(crate) pending: PendingLaunch<ProbedReceiverController>,
+}
+
+pub(crate) struct ProbingRecoveryRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) kind: crate::agent::AgentKind,
+    pub(crate) capability_plan: Option<crate::access::CapabilityPlan>,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) budget: crate::agent::Budget,
+    pub(crate) cancel: crate::agent::CancelToken,
+    pub(crate) pending: PendingLaunch<ProbedReceiverController>,
+}
+
+pub(crate) struct PreparedReceiverController {
+    pub(crate) controller: AgentController,
+    pub(crate) prepared: PreparedLaunch,
+}
+
+pub(crate) struct PreparingReceiverRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) pending: PendingLaunch<PreparedReceiverController>,
+}
+
+pub(crate) struct PreparingRecoveryRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) pid: i32,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) pending: PendingLaunch<PreparedReceiverController>,
 }
 
 pub(crate) struct ClaimedReceiverRun {
@@ -68,6 +125,10 @@ pub(crate) enum SpawnedRecoveryStage {
     PostAllocationOwner(SessionTabId),
     CleanupDetached(AgentController),
     CleanupTabbed(SessionTabId),
+    /// The tab was removed after its shutdown was confirmed. Keeping
+    /// `PostAllocationOwner` here would re-run the owner check for a tab that
+    /// no longer exists.
+    CleanupTabRemoved,
 }
 
 pub(crate) struct SpawnedRecoveryRun {
@@ -85,6 +146,17 @@ pub(crate) struct SpawnedRecoveryRun {
 pub(crate) struct CleanupPendingReceiverRun {
     pub(crate) active: ActiveReceiverRun,
     pub(crate) effect: ReceiverReconciliationEffect,
+    pub(crate) shutdown_complete: bool,
+    pub(crate) artifacts_removed: bool,
+    pub(crate) defer_once: bool,
+}
+
+pub(crate) struct LaunchCleanupPendingReceiverRun {
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) controller: AgentController,
+    pub(crate) _attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) fenced_session_id: Option<String>,
     pub(crate) shutdown_complete: bool,
     pub(crate) artifacts_removed: bool,
     pub(crate) defer_once: bool,

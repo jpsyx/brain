@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use super::events::ManagedEvent;
+
 /// Filesystem base for one declarative lifecycle installation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LifecycleTarget {
@@ -84,10 +86,10 @@ pub(crate) enum HealthCheckTarget {
 /// Evidence expected at one health-check location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HealthCheckExpectation {
-    /// One configured lifecycle event invokes a command ending with this script name.
-    Hook {
-        event: &'static str,
-        suffix: &'static str,
+    /// One configured lifecycle event matches Brain's exact managed hook contract.
+    ManagedEvent {
+        style: HookCommandStyle,
+        event: ManagedEvent,
     },
     /// A regular file has the exact Brain-owned source currently bundled.
     FileContents(&'static str),
@@ -111,6 +113,13 @@ impl HealthCheckDescriptor {
     pub(crate) fn path(self, root: &Path, _home: &Path) -> PathBuf {
         match self.target {
             HealthCheckTarget::WorkspaceFile(relative) => root.join(relative),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn relative_path(self) -> &'static str {
+        match self.target {
+            HealthCheckTarget::WorkspaceFile(relative) => relative,
         }
     }
 
@@ -140,7 +149,10 @@ const PI_EXTENSION: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/scripts/pi_brain_extension.ts"
 ));
-pub(super) const CLAUDE_LIFECYCLE: [LifecycleInstallation; 4] = [
+/// The three static lifecycle bridge scripts shared by every frontend,
+/// defined once and combined with adapter-specific installations in
+/// `lifecycle_installations()`.
+pub(crate) const SHARED_BRIDGE_LIFECYCLE: [LifecycleInstallation; 3] = [
     LifecycleInstallation {
         id: "agent-session-start-script",
         target: LifecycleTarget::Workspace(".brain/hooks/agent_session_start_hook.py"),
@@ -165,19 +177,20 @@ pub(super) const CLAUDE_LIFECYCLE: [LifecycleInstallation; 4] = [
             mode: 0o755,
         },
     },
-    LifecycleInstallation {
-        id: "claude-settings",
-        target: LifecycleTarget::Workspace(".claude/settings.json"),
-        payload: LifecyclePayload::HookSettings {
-            style: HookCommandStyle::ClaudeProjectDir,
-            session_script: ".brain/hooks/agent_session_start_hook.py",
-            completion_script: ".brain/hooks/agent_session_stop_hook.py",
-            observation_script: ".brain/hooks/receiver_observation_bridge.py",
-            legacy_session_scripts: &["claude_session_start_hook.py"],
-            legacy_completion_scripts: &["claude_stop_hook.py", "agent_turn_complete_hook.py"],
-        },
-    },
 ];
+
+pub(super) const CLAUDE_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstallation {
+    id: "claude-settings",
+    target: LifecycleTarget::Workspace(".claude/settings.json"),
+    payload: LifecyclePayload::HookSettings {
+        style: HookCommandStyle::ClaudeProjectDir,
+        session_script: ".brain/hooks/agent_session_start_hook.py",
+        completion_script: ".brain/hooks/agent_session_stop_hook.py",
+        observation_script: ".brain/hooks/receiver_observation_bridge.py",
+        legacy_session_scripts: &["claude_session_start_hook.py"],
+        legacy_completion_scripts: &["claude_stop_hook.py", "agent_turn_complete_hook.py"],
+    },
+}];
 
 pub(super) const CODEX_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstallation {
     id: "codex-settings",
@@ -194,7 +207,7 @@ pub(super) const CODEX_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstall
 
 pub(super) const OPENCODE_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstallation {
     id: "opencode-plugin",
-    target: LifecycleTarget::Workspace(".opencode/plugins/brain.js"),
+    target: LifecycleTarget::Workspace(".brain/hooks/opencode_brain_plugin.js"),
     payload: LifecyclePayload::StaticFile {
         contents: OPENCODE_PLUGIN,
         mode: 0o644,
@@ -214,33 +227,33 @@ pub(super) const CLAUDE_HEALTH: [HealthCheckDescriptor; 7] = [
     HealthCheckDescriptor {
         label: "SessionStart",
         target: HealthCheckTarget::WorkspaceFile(".claude/settings.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "SessionStart",
-            suffix: ".brain/hooks/agent_session_start_hook.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::ClaudeProjectDir,
+            event: ManagedEvent::SessionStart,
         },
     },
     HealthCheckDescriptor {
         label: "Stop",
         target: HealthCheckTarget::WorkspaceFile(".claude/settings.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "Stop",
-            suffix: ".brain/hooks/agent_session_stop_hook.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::ClaudeProjectDir,
+            event: ManagedEvent::Stop,
         },
     },
     HealthCheckDescriptor {
         label: "UserPromptSubmit",
         target: HealthCheckTarget::WorkspaceFile(".claude/settings.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "UserPromptSubmit",
-            suffix: ".brain/hooks/receiver_observation_bridge.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::ClaudeProjectDir,
+            event: ManagedEvent::UserPromptSubmit,
         },
     },
     HealthCheckDescriptor {
         label: "PostToolUse",
         target: HealthCheckTarget::WorkspaceFile(".claude/settings.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "PostToolUse",
-            suffix: ".brain/hooks/receiver_observation_bridge.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::ClaudeProjectDir,
+            event: ManagedEvent::PostToolUse,
         },
     },
     HealthCheckDescriptor {
@@ -264,33 +277,33 @@ pub(super) const CODEX_HEALTH: [HealthCheckDescriptor; 7] = [
     HealthCheckDescriptor {
         label: "SessionStart",
         target: HealthCheckTarget::WorkspaceFile(".codex/hooks.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "SessionStart",
-            suffix: ".brain/hooks/agent_session_start_hook.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::PortableBrainRoot,
+            event: ManagedEvent::SessionStart,
         },
     },
     HealthCheckDescriptor {
         label: "Stop",
         target: HealthCheckTarget::WorkspaceFile(".codex/hooks.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "Stop",
-            suffix: ".brain/hooks/agent_session_stop_hook.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::PortableBrainRoot,
+            event: ManagedEvent::Stop,
         },
     },
     HealthCheckDescriptor {
         label: "UserPromptSubmit",
         target: HealthCheckTarget::WorkspaceFile(".codex/hooks.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "UserPromptSubmit",
-            suffix: ".brain/hooks/receiver_observation_bridge.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::PortableBrainRoot,
+            event: ManagedEvent::UserPromptSubmit,
         },
     },
     HealthCheckDescriptor {
         label: "PostToolUse",
         target: HealthCheckTarget::WorkspaceFile(".codex/hooks.json"),
-        expectation: HealthCheckExpectation::Hook {
-            event: "PostToolUse",
-            suffix: ".brain/hooks/receiver_observation_bridge.py",
+        expectation: HealthCheckExpectation::ManagedEvent {
+            style: HookCommandStyle::PortableBrainRoot,
+            event: ManagedEvent::PostToolUse,
         },
     },
     HealthCheckDescriptor {
@@ -313,7 +326,7 @@ pub(super) const CODEX_HEALTH: [HealthCheckDescriptor; 7] = [
 pub(super) const OPENCODE_HEALTH: [HealthCheckDescriptor; 4] = [
     HealthCheckDescriptor {
         label: "Brain plugin",
-        target: HealthCheckTarget::WorkspaceFile(".opencode/plugins/brain.js"),
+        target: HealthCheckTarget::WorkspaceFile(".brain/hooks/opencode_brain_plugin.js"),
         expectation: HealthCheckExpectation::FileContents(OPENCODE_PLUGIN),
     },
     HealthCheckDescriptor {

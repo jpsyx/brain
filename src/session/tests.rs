@@ -164,7 +164,7 @@ fn codex_resume_uses_resume_subcommand() {
     .expect("Codex resume command");
     assert_eq!(
         cmd,
-        "cd '/Users/x/brain' && codex --dangerously-bypass-hook-trust resume 'sess-9'"
+        "cd '/Users/x/brain' && codex resume 'sess-9'"
     );
 }
 
@@ -180,7 +180,7 @@ fn codex_fresh_uses_configured_base_command_without_claude_flags() {
     .expect("Codex fresh command");
     assert_eq!(
         cmd,
-        "cd '/Users/x/brain' && codex --model gpt-5 --dangerously-bypass-hook-trust -- 'Start here'"
+        "cd '/Users/x/brain' && codex --model gpt-5 -- 'Start here'"
     );
     assert!(!cmd.contains("--session-id"));
     assert!(!cmd.contains("--resume"));
@@ -208,13 +208,13 @@ fn launch_matrix_preserves_cwd_prefix_and_frontend_specific_session_syntax() {
             AgentKind::Codex,
             " codex --model gpt-5 ",
             Plan::Fresh("fresh-1".to_owned()),
-            "cd '/workspaces/family brain' && codex --model gpt-5 --dangerously-bypass-hook-trust -- \"don't lose this\"",
+            "cd '/workspaces/family brain' && codex --model gpt-5 -- \"don't lose this\"",
         ),
         (
             AgentKind::Codex,
             " codex --model gpt-5 ",
             Plan::Resume("resume-1".to_owned()),
-            "cd '/workspaces/family brain' && codex --model gpt-5 --dangerously-bypass-hook-trust resume 'resume-1' -- \"don't lose this\"",
+            "cd '/workspaces/family brain' && codex --model gpt-5 resume 'resume-1' -- \"don't lose this\"",
         ),
     ];
 
@@ -308,4 +308,53 @@ fn skill_session_env_stays_ephemeral_for_each_frontend() {
         assert!(!keys.contains(&"BRAIN_INSTANCE_ID"));
         assert!(!keys.contains(&"BRAIN_STATE_DB"));
     }
+}
+
+#[test]
+fn build_llm_command_rejects_unsafe_or_conflicting_configured_commands() {
+    let root = PathBuf::from("/workspaces/family");
+    let plan = Plan::Fresh("fresh-1".to_owned());
+    for invalid in [
+        "sh -c 'pi'",
+        "pi -a",
+        "BRAIN_LIFECYCLE_DIR=x pi",
+        "env BRAIN_OPENCODE_RESUME_ID=x pi",
+        "pi --",
+        "pi --model",
+        "pi $(touch sentinel)",
+        "\npi",
+    ] {
+        assert!(
+            build_llm_command(&root, AgentKind::Pi, invalid, &plan, None).is_err(),
+            "expected rejection for {invalid:?}"
+        );
+    }
+    assert!(
+        build_llm_command(
+            &root,
+            AgentKind::Codex,
+            "codex -m gpt-5 --model gpt-4",
+            &plan,
+            None,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn build_llm_command_requotes_literal_data_once_and_normalizes_singletons() {
+    let root = PathBuf::from("/workspaces/family");
+    let plan = Plan::Fresh("fresh-1".to_owned());
+    let cmd = build_llm_command(
+        &root,
+        AgentKind::Pi,
+        "pi --model 'a$b c' -na --no-approve",
+        &plan,
+        None,
+    )
+    .expect("valid literal pi command");
+    assert_eq!(
+        cmd,
+        "cd '/workspaces/family' && pi --model 'a$b c' --no-approve --session-id 'fresh-1'"
+    );
 }

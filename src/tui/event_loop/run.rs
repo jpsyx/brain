@@ -68,6 +68,7 @@ enum ApplicationEvent {
     Ignore,
     Mouse(MouseEvent),
     Key(KeyEvent),
+    Resize(u16, u16),
 }
 
 fn classify_application_event(event: &Event) -> ApplicationEvent {
@@ -76,11 +77,10 @@ fn classify_application_event(event: &Event) -> ApplicationEvent {
         Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
             ApplicationEvent::Key(*key)
         }
-        Event::FocusGained
-        | Event::FocusLost
-        | Event::Key(_)
-        | Event::Paste(_)
-        | Event::Resize(_, _) => ApplicationEvent::Ignore,
+        Event::Resize(width, height) => ApplicationEvent::Resize(*width, *height),
+        Event::FocusGained | Event::FocusLost | Event::Key(_) | Event::Paste(_) => {
+            ApplicationEvent::Ignore
+        }
     }
 }
 
@@ -93,6 +93,10 @@ pub(crate) fn update_application(app: &mut App, event: &Event) -> bool {
 pub(crate) fn update_application_exit(app: &mut App, event: &Event) -> Option<TuiExit> {
     let k = match classify_application_event(event) {
         ApplicationEvent::Ignore => return None,
+        ApplicationEvent::Resize(width, height) => {
+            app.handle_terminal_resize(width, height);
+            return None;
+        }
         ApplicationEvent::Mouse(mouse) => {
             handle_mouse(app, mouse);
             return None;
@@ -109,7 +113,11 @@ pub(crate) fn update_application_exit(app: &mut App, event: &Event) -> Option<Tu
 
     // The palette's "Quit brain" and "Restart brain" rows leave through the
     // same task-settlement gate as `Ctrl+Q`.
+    let had_overlay = app.overlay.is_some();
     let requested_quit = dispatch_key(app, &k);
+    if !had_overlay && app.overlay.is_some() {
+        app.shell.bump_navigation_revision();
+    }
     let palette_quit = app.shell.take_quit_request();
     let palette_restart = app.shell.take_restart_request();
     let disposition = if palette_restart {
@@ -154,19 +162,23 @@ fn dispatch_key(app: &mut App, k: &KeyEvent) -> bool {
         return false;
     }
 
-    // Ctrl+X closes the active user-owned additional tab from either panel.
-    // Main and lifecycle-owned receiver tabs ignore this chord.
+    // Ctrl+M (no Shift) opens or focuses Main from either pane with no text.
+    if ctrl_opens_brain(k.code, ctrl, shift) {
+        app.execute_global_action(GlobalAction::MessageBrain);
+        return false;
+    }
+
+    // Ctrl+X closes the active admitted session from either panel through the
+    // shared session-close dispatcher.
     if ctrl && matches!(k.code, KeyCode::Char('x' | 'X')) && app.brain.any_panel_visible() {
-        app.close_active_user_session();
+        app.close_active_session();
         return false;
     }
 
     // Ctrl+N starts a new agent session in the brain panel through the
     // selected adapter's semantic new-session sequence.
-    // Intercepted before forwarding so it fires from either panel; only
-    // while the panel is open (nothing to send to otherwise). 0x0E, so no
-    // kitty-protocol dependency.
-    if ctrl && matches!(k.code, KeyCode::Char('n' | 'N')) && app.brain.any_panel_visible() {
+    // Intercepted before forwarding so it fires from either panel.
+    if ctrl && matches!(k.code, KeyCode::Char('n' | 'N')) {
         app.execute_global_action(GlobalAction::NewConversation);
         return false;
     }
@@ -241,8 +253,12 @@ fn dispatch_key(app: &mut App, k: &KeyEvent) -> bool {
         // session gets a plain forwarder; the main session keeps the
         // receiver/turn-aware handler.
         Panel::Brain => match app.effective_brain_tab() {
-            BrainTab::Session(_) => handle_session_tab_key(app, k, ctrl),
-            BrainTab::Main => handle_brain_key(app, k, ctrl),
+            Some(BrainTab::Session(_)) => handle_session_tab_key(app, k, ctrl),
+            Some(BrainTab::Main) => handle_brain_key(app, k, ctrl),
+            None => {
+                app.shell.focus_tasks();
+                false
+            }
         },
         // The main panel routes to whichever main view is showing. The
         // tasks view has its own normal/search modes; the brain-directory
@@ -308,16 +324,6 @@ fn main_panel_accelerator(app: &mut App, k: &KeyEvent, ctrl: bool, shift: bool) 
         return true;
     }
 
-    // Ctrl+M (no Shift) opens (or focuses) the persistent brain panel,
-    // resuming the shell's most-recently-active session. Note: many terminals
-    // encode Ctrl+M identically to Enter (both → 0x0D), so this only fires
-    // distinctly under the kitty keyboard protocol; on default Terminal.app it
-    // collapses to KeyCode::Enter and routes through Enter's handler instead.
-    if ctrl_opens_brain(k.code, ctrl, shift) {
-        app.execute_global_action(GlobalAction::MessageBrain);
-        return true;
-    }
-
     // Ctrl+A: open today's agenda, offering to generate it when missing. In
     // the brain panel Ctrl+A is the readline "beginning of line" binding and
     // we don't want to steal it from the child.
@@ -360,7 +366,7 @@ mod event_update_tests {
 
         assert_eq!(
             classify_application_event(&Event::Resize(80, 24)),
-            ApplicationEvent::Ignore
+            ApplicationEvent::Resize(80, 24)
         );
         assert_eq!(
             classify_application_event(&Event::Key(released)),

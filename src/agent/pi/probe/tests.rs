@@ -1,6 +1,12 @@
-use std::os::unix::fs::PermissionsExt as _;
+use crate::agent::{AgentError, AgentKind, registration};
 
-use super::{compatibility, lists_a_model, parse_version};
+use super::{lists_a_model, parse_version};
+
+fn compatibility(command: &str) -> Result<Option<String>, AgentError> {
+    registration(AgentKind::Pi)
+        .check_compatibility(command, None, None)
+        .expect("pi registry compatibility probe")
+}
 
 const FULL_HELP: &str = "Usage:\n  pi [options] [--] [@files...] [messages...]\n\nOptions:\n  --append-system-prompt <text>  Append text to the system prompt\n  --session-id <id>              Use exact project session ID, creating it if missing\n  --extension, -e <path>         Load an extension file\n  --skill <path>                 Load a skill file or directory\n  --no-skills, -ns               Disable skills discovery\n  --no-approve, -na              Ignore project-local files for this run\n";
 
@@ -14,27 +20,20 @@ struct FakePi {
 /// A stand-in `pi` answering the three read-only questions the probe asks.
 fn fake_pi(version: &str, help: &str, models: &str, catalog_status: u8) -> FakePi {
     let directory = tempfile::tempdir().expect("temporary pi command");
-    for (name, contents) in [
-        ("version.txt", version),
-        ("help.txt", help),
-        ("models.txt", models),
-    ] {
-        std::fs::write(directory.path().join(name), contents).expect("write fake pi output");
-    }
-    let script = directory.path().join("fake-pi");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nhere=$(dirname \"$0\")\ncase \"$1\" in\n  --version) cat \"$here/version.txt\" ;;\n  --help) cat \"$here/help.txt\" ;;\n  --list-models) cat \"$here/models.txt\"; exit {catalog_status} ;;\n  *) exit 64 ;;\nesac\n"
-        ),
-    )
-    .expect("write fake pi command");
-    let mut permissions = std::fs::metadata(&script)
-        .expect("fake pi metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&script, permissions).expect("make fake pi executable");
-    let command = crate::agent::frontend::shell_quote(&script.display().to_string());
+    let version_file = directory.path().join("version.txt");
+    let help_file = directory.path().join("help.txt");
+    let models_file = directory.path().join("models.txt");
+    std::fs::write(&version_file, version).expect("write fake pi version");
+    std::fs::write(&help_file, help).expect("write fake pi help");
+    std::fs::write(&models_file, models).expect("write fake pi models");
+    let cfg = format!(
+        "VERSION_FILE={}\nHELP_FILE={}\nMODELS_FILE={}\nMODELS_EXIT={catalog_status}\n",
+        version_file.display(),
+        help_file.display(),
+        models_file.display(),
+    );
+    let binary = crate::agent::compiled_fixture::install_fixture(directory.path(), "fake-pi", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
     FakePi {
         _directory: directory,
         command,
@@ -170,4 +169,29 @@ fn version_parsing_accepts_the_shapes_pi_prints_and_nothing_else() {
     for rejected in ["0.85", "0.85.1.2", "pi 0.85.1", "", "x.y.z"] {
         assert_eq!(parse_version(rejected), None, "{rejected:?}");
     }
+}
+
+#[test]
+fn build_probes_run_offline_and_skip_version_check() {
+    let directory = tempfile::tempdir().expect("temporary pi command");
+    let version_file = directory.path().join("version.txt");
+    let help_file = directory.path().join("help.txt");
+    let models_file = directory.path().join("models.txt");
+    std::fs::write(&version_file, "0.85.1\n").expect("write fake pi version");
+    std::fs::write(&help_file, FULL_HELP).expect("write fake pi help");
+    std::fs::write(&models_file, HEALTHY_MODELS).expect("write fake pi models");
+    let cfg = format!(
+        "REQUIRE_ENV:PI_OFFLINE=1\nREQUIRE_ENV:PI_SKIP_VERSION_CHECK=1\nVERSION_FILE={}\nHELP_FILE={}\nMODELS_FILE={}\nMODELS_EXIT=0\n",
+        version_file.display(),
+        help_file.display(),
+        models_file.display(),
+    );
+    let binary = crate::agent::compiled_fixture::install_fixture(directory.path(), "fake-pi", &cfg);
+    let command = crate::agent::frontend::shell_quote(&binary.display().to_string());
+
+    assert_eq!(
+        compatibility(&command),
+        Ok(Some("0.85.1".to_owned())),
+        "pi --version, --help, and --list-models probes must set PI_OFFLINE=1 and PI_SKIP_VERSION_CHECK=1"
+    );
 }

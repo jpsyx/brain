@@ -5,9 +5,11 @@ search, and logs) and one app-level **brain panel** (the selected
 agent PTY: Claude by default, Codex with `--codex` / `-cx`, OpenCode with
 `--open-code` / `-oc`, or pi with `--pi` / `-pi`). The selected frontend owns
 its PTY input translation.
-See [glossary.md](glossary.md) for the vocabulary. Startup: the **tasks
-view** is showing, the **brain panel is open** (on the right) but unfocused, so
-`j`/`k` work immediately.
+See [glossary.md](glossary.md) for the vocabulary. Startup follows
+`default_tui_view` (the **tasks view** by default, or **brain directory** when
+the task store is empty); the optional **brain panel** opens when startup
+restores saved manual sessions (unfocused under `tasks`/`brain_dir` so `j`/`k`
+work immediately) and stays hidden at full width under `--no-manual-sessions`.
 
 ## The shortcut-parity invariant
 
@@ -38,7 +40,8 @@ Keys are resolved in this precedence (see `tui/event_loop/run.rs`):
    picker or input, link picker, or assignee filter) consumes the key before any
    panel accelerator.
 3. **App-level accelerators:** Esc dismisses a pending error banner before
-   reaching a panel. `Ctrl+X` closes the selected user session,
+   reaching a panel. `Ctrl+X` closes the selected admitted session (Main,
+   Additional, Skill, or Receiver),
    `Ctrl+N` starts a new conversation, `Alt+S` opens help, `Alt+H/L` moves focus,
    `Alt+[/]` and occupied `Alt+digit` slots switch tabs, and `Alt+U/D` scrolls.
    Main-view focus enables `Ctrl+H/L`, `Ctrl+T/B`, and contextual palette,
@@ -55,19 +58,20 @@ Keys are resolved in this precedence (see `tui/event_loop/run.rs`):
 | `Ctrl+T` | Jump to the **tasks** view | Main-panel focus only |
 | `Ctrl+B` | Jump to the **brain-directory** view, on its **search** sub-view | Main-panel focus only. Lands on search even from the tree, so it is the way back out; `Ctrl+E` is the jump that names the tree |
 | `Ctrl+E` | Jump to the **file explorer**: the brain-directory tree rooted at the brain root, everything collapsed | Main-panel focus only. Depends on no cursor and no scope, so it works from the tasks view as directly as from brain search |
-| `Alt+H` / `Alt+L` | Focus the **left** / **right** panel | Spatial: follows the layout when the brain panel is swapped sides. `Alt+H` from the brain panel is the reliable way back to the main view |
+| `Alt+H` / `Alt+L` | Focus the **main view** / **brain panel** | Logical on either saved panel side: `Alt+H` always focuses the active main view and `Alt+L` always focuses the brain panel when visible |
 | `Alt+U` / `Alt+D` | Scroll the focused panel a half-page up / down | Brain panel scrolls its scrollback; the main view pages. Fires while the selected agent has focus or a filter is active. Also accepts macOS Option-produced equivalents when richer keyboard reporting surfaces those instead of Alt-modified ASCII |
-| `Ctrl+M` | Select and focus the Main brain session | Launches Main if unavailable, using its saved conversation when the frontend can reopen it. Needs the kitty protocol to stay distinct from Enter |
-| `Ctrl+N` | Start a new conversation in the selected user session | Runs the selected adapter's semantic new-session action (`/new` plus its native submit) in a live Manual or Skill tab. It preserves a Manual tab's identity and title. Receiver tabs ignore this action. |
-| `Alt+[` / `Alt+]` | Cycle the brain-panel tab (previous / next): **main** session ↔ each open additional tab | Manual, skill-session, and receiver-run tabs share one stable insertion order, which also drives `Alt+1` / `Alt+<n>` slots and the rendered tab strip. At most one receiver-run tab is live in a workspace process, and its insertion never invokes selection. The reliable bracket switch resolves as Alt-modified brackets or the macOS Option smart-quote glyphs. On macOS layouts that send an Option-produced glyph (`¡`, `™`, `£`, …), that glyph addresses the same slot; an unoccupied slot selects nothing and the glyph remains ordinary panel input. From either panel |
-| `Ctrl+X` | Close the selected Additional manual or skill-session tab | From either panel. Main is permanent and ignores this action; receiver runs are removed only by their lifecycle owner. Closing an Additional manual session removes its saved mapping, while shell shutdown preserves mappings. |
+| `Ctrl+M` | Open or focus Main from either pane (with no text) | Launches or reopens Main if closed, using its saved/reserved conversation when the frontend can reopen it. Needs the kitty protocol to stay distinct from Enter; on legacy terminals without Ctrl+M disambiguation, use `Alt+H`, `Ctrl+P`, and **Message brain** or **Reopen Main** |
+| `Ctrl+N` | Start a new conversation in the selected live user session | Runs the selected adapter's semantic new-session action (`/new` plus its native submit) in a live Manual or Skill tab, preserving its handle and title. Refuses Receiver, `Starting`, `Closing`, and empty states without opening Main |
+| `Alt+[` / `Alt+]` | Cycle occupied brain-panel tabs (previous / next) | Manual, skill-session, and receiver-run tabs share one projected order (`Brain` first when admitted, then additional tabs in admission order), which also drives `Alt+1`..`Alt+9` slots and the rendered tab strip. At most one receiver-run tab is live in a workspace process, and its insertion never steals focus. The reliable bracket switch resolves as Alt-modified brackets or the macOS Option smart-quote glyphs. On macOS layouts that send an Option-produced glyph (`¡`, `™`, `£`, …), that glyph addresses the same slot; an unoccupied slot selects nothing and the glyph remains ordinary panel input. From either panel |
+| `Ctrl+X` | Close the selected admitted session (Main, Additional, Skill, or Receiver) | From either panel through the same shared close dispatcher as the Close picker. Closing Main reserves its exact conversation until TUI quit; closing an Additional manual session removes its saved mapping; closing a Skill retires its slot; closing a Receiver cancels only that unanswered job (`Cancel this request and notify the sender if unanswered`). Dead children do not close on `Esc`, `q`, or `Ctrl+C` |
 | `Alt+S` | Open the keyboard-shortcuts help modal | Replaces the old bare `?`; bound to `Alt+S` so a literal `?` still types into the brain-search filter. Distinct Meta sequence on every terminal |
 | `Ctrl+P` | Open the global command palette | Main-panel focus only, from any main view; in the brain panel it stays the agent's own binding |
 | `Ctrl+Q` | Quit brain | Intercepted before modals/panels; works from the brain panel or a modal, but waits while accepted task changes are saving. `0x11`, no kitty protocol needed. The palette's **Quit brain** row leaves through the same door |
 
 **Panel focus vs. view switching** are two different axes: `Alt+H/L` move
-*focus* between the main view and the brain panel; `Ctrl+H/L` change *which
-main view* is shown. Both read as "left/right" but mean different things.
+*focus* logically between the main view (`Alt+H`) and the brain panel (`Alt+L`)
+regardless of saved panel side; `Ctrl+H/L` step left/right to change *which
+main view* is shown.
 
 Main's saved resume candidate must retain its frontend evidence: Claude checks
 its transcript and live claims, Codex checks its exact on-disk rollout, and
@@ -76,24 +80,30 @@ starts fresh under the same Manual identity, without selecting another recent
 conversation.
 
 There is **one** command palette, shared by every main view. It offers
-**Start new brain session**, **Rename session**, **Close a brain session**,
-**Start a new conversation in this session**, **Show main brain session**,
-configured skill starts, and stable Show rows for open manual and skill tabs.
-Start immediately creates an Additional manual session named
-`<workspace>-<three random lowercase letters>`. Receiver tabs have no Show row.
-No per-session row adds a direct shortcut annotation.
+**Message brain** `[^M]`, **Start new brain session**, **Rename session**,
+**Close a brain session** `[^X]`, **Close all manual sessions (keep saved)** /
+**Restore manual sessions**, **Retry failed session**, **Start a new
+conversation in this session** `[^N]`, contextual **Focus Main** / **Reopen
+Main** (carrying `⌥1` when Main is admitted), configured skill starts, and
+stable **Show \<title\> session** rows for every open tab including receivers
+(carrying dimmed `⌥1`..`⌥9` slot hints for occupied slots 1–9). Start
+immediately creates an Additional manual session named
+`<workspace>-<three random lowercase letters>`.
 
 The Rename and Close pickers accept Up/Down and `Ctrl+K`/`Ctrl+J` navigation.
-Both place actionable rows first and disabled rows last. Rename advances only
-from an Additional manual row; Main, Skill, and Receiver rows are marked `[not
-renameable]`. Close acts only on an Additional manual or Skill row; Main and
-Receiver rows are marked `[not closeable]`. Disabled rows are dimmed and
-crossed out, with their bracketed annotation in yellow. The rename input is
-prefilled and accepts printable single-line text, Backspace, and `Ctrl+U`
-(clear). Enter validates and saves the trimmed title; invalid input remains
-visible with an inline error. Esc and `Ctrl+C` cancel these modals. Panel
-accelerators are captive while a picker or rename input is open; `Ctrl+Q`
-retains app-level quit with the same pending-task save guard.
+Rename places actionable Additional manual rows first and disabled rows last;
+Main, Skill, and Receiver rows are dimmed and crossed out with a yellow `[not
+renameable]` annotation. Close lists all admitted sessions in projected order
+(preselecting the active tab) followed by any waiting skill requests without
+slot numbers; every row is closeable, and Receiver rows display the yellow
+warning `Cancel this request and notify the sender if unanswered`. Revalidating
+a stale handle reports `That session has already closed.` without falling
+through to a newer occupant. The rename input is prefilled and accepts
+printable single-line text, Backspace, and `Ctrl+U` (clear). Enter validates
+and saves the trimmed title; invalid input remains visible with an inline
+error. Esc and `Ctrl+C` cancel these modals. Panel accelerators are captive
+while a picker or rename input is open; `Ctrl+Q` retains app-level quit with
+the same pending-task save guard.
 Manual launch, persistence, and close errors remain in the shared banner until
 Esc acknowledges them. Other keystrokes and view or focus changes preserve the
 message, including input received before its first render.

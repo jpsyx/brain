@@ -29,6 +29,7 @@ fn every_frontend_exact_completion_artifact_enters_the_same_acknowledged_deliver
         app.tick_receiver();
         let session = rotate_active_session(&app, &format!("native-{}", kind.as_str()));
         let path = active_observation_path(&app);
+        produce_stage(&app, kind, &session, &path, ProducerStage::Accepted);
         produce_completion(&app, kind, &session, &path);
         app.tick_receiver();
 
@@ -258,12 +259,12 @@ fn normalized_producers_drive_one_controller_and_coordinator_lifecycle_matrix() 
         assert_terminal_duplicate(&app, kind, &second_session, &second_path);
         app.tick_receiver();
         let completion_first_job = db.receiver_job(second.job_id()).unwrap().unwrap();
+        // Current-attempt completion without acceptance must NOT commit an answer.
         assert_eq!(
             completion_first_job.state(),
-            ReceiverJobState::AnswerReady,
+            ReceiverJobState::Launched,
             "{kind:?}"
         );
-        assert_eq!(completion_first_job.observation_revision(), 1, "{kind:?}");
         assert_eq!(completion_first_job.accepted_at_unix_ms(), None, "{kind:?}");
         assert_eq!(
             completion_first_job.progressing_at_unix_ms(),
@@ -272,11 +273,12 @@ fn normalized_producers_drive_one_controller_and_coordinator_lifecycle_matrix() 
         );
         assert_eq!(
             completion_first_job.completed_at_unix_ms(),
-            Some(completion_first_at),
+            None,
             "{kind:?}"
         );
-        assert_eq!(second_transport.shutdowns(), 1, "{kind:?}");
-        assert!(app.brain.receiver_run_observations().is_empty(), "{kind:?}");
+        let _ = completion_first_at;
+        assert_eq!(second_transport.shutdowns(), 0, "{kind:?}");
+        assert!(!app.brain.receiver_run_observations().is_empty(), "{kind:?}");
     }
 }
 

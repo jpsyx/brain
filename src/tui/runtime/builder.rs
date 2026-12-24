@@ -275,6 +275,7 @@ impl RuntimeBuilder {
             active_view,
             initial_search,
             skip_daily_triage_check,
+            no_manual_sessions,
             startup_guard: _,
         } = launch;
         let configured =
@@ -338,6 +339,7 @@ impl RuntimeBuilder {
             search,
             panel_side,
             skip_daily_triage_check,
+            no_manual_sessions,
             server_ingress: server_lease.ingress_id(),
             server_local_capability: server_lease.lease_id(),
             receiver,
@@ -354,6 +356,9 @@ impl RuntimeBuilder {
         crate::logging::log("workspace shared-server lease ready");
         app.restore_manual_sessions();
         app.shell.apply_startup_destination(startup_destination);
+        if !app.brain.main_admitted() {
+            app.shell.focus_tasks();
+        }
     }
 
     fn start_sync_services(&mut self, app: &mut App) -> Result<LegacyServices> {

@@ -147,6 +147,11 @@ fn terminalize_with_cleanup(
     } else {
         ReceiverDeliveryState::Ready
     };
+    if super::super::terminal_intent::inspect_terminal_intents(&transaction, job.id(), job.token())?
+        == super::super::terminal_intent::ExistingTerminalIntent::FinalAnswer
+    {
+        return Ok(None);
+    }
     let notice_rendered = insert_unavailable_notice(&transaction, job, notice_state, now)?;
     let terminal_state = if notice_rendered && !cleanup_is_fenced {
         "answer-ready"

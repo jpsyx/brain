@@ -2,13 +2,19 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::Deserialize;
 
 use crate::agent::{AgentError, AgentSession};
 
+/// Serialize in-process `opencode session list` discovery probes so concurrent
+/// manual-tab restores (Main + Additional) do not collide on OpenCode's local
+/// SQLite database.
+static IN_PROCESS_SESSION_DISCOVERY: Mutex<()> = Mutex::new(());
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct SessionSnapshot {
+pub(in crate::agent) struct SessionSnapshot {
     ids: HashSet<String>,
 }
 
@@ -30,16 +36,61 @@ struct ListedSession {
     deleted: bool,
 }
 
-pub(super) fn discover(
+pub(in crate::agent) fn discover(
     command: &str,
     workspace_root: &Path,
 ) -> Result<SessionSnapshot, AgentError> {
-    let output = super::probe::read_only_output(
+    discover_with(
         command,
-        &["session", "list", "--format", "json"],
         workspace_root,
-        "session discovery",
-    )?;
+        crate::agent::command_probe::Budget::default_now(),
+        &crate::agent::command_probe::CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn discover_with(
+    command: &str,
+    workspace_root: &Path,
+    budget: crate::agent::command_probe::Budget,
+    cancel: &crate::agent::command_probe::CancelToken,
+) -> Result<SessionSnapshot, AgentError> {
+    discover_with_runner(workspace_root, budget, cancel, || {
+        super::probe::read_only_output_with(
+            command,
+            &["session", "list", "--format", "json", "--pure"],
+            workspace_root,
+            "session discovery",
+            budget,
+            cancel,
+        )
+    })
+}
+
+fn discover_with_runner(
+    workspace_root: &Path,
+    budget: crate::agent::command_probe::Budget,
+    cancel: &crate::agent::command_probe::CancelToken,
+    run: impl FnOnce() -> Result<String, AgentError>,
+) -> Result<SessionSnapshot, AgentError> {
+    let check_gate = || -> Result<(), AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Frontend(
+                "OpenCode session discovery cancelled".to_owned(),
+            ));
+        }
+        if budget.effective_end() <= std::time::Instant::now() {
+            return Err(AgentError::Frontend(
+                "OpenCode session discovery timed out".to_owned(),
+            ));
+        }
+        Ok(())
+    };
+    check_gate()?;
+    let _guard = IN_PROCESS_SESSION_DISCOVERY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    check_gate()?;
+    let output = run()?;
     parse(&output, workspace_root)
 }
 
@@ -64,16 +115,30 @@ fn parse(output: &str, workspace_root: &Path) -> Result<SessionSnapshot, AgentEr
         ));
     }
     let workspace_root = normalize(workspace_root);
-    let ids = sessions
-        .into_iter()
-        .filter(|session| {
-            session.parent_id.is_none()
-                && !session.archived
-                && !session.deleted
-                && normalize(&session.directory) == workspace_root
-        })
-        .map(|session| session.id)
-        .collect();
+    let mut seen: std::collections::HashMap<String, (PathBuf, Option<String>, bool, bool)> =
+        std::collections::HashMap::new();
+    let mut ids = HashSet::new();
+    for session in sessions {
+        let dir = normalize(&session.directory);
+        let entry = (dir.clone(), session.parent_id.clone(), session.archived, session.deleted);
+        if let Some(prev) = seen.get(&session.id) {
+            if prev != &entry {
+                return Err(AgentError::Frontend(
+                    "OpenCode session discovery returned conflicting duplicate session IDs"
+                        .to_owned(),
+                ));
+            }
+        } else {
+            seen.insert(session.id.clone(), entry);
+        }
+        if session.parent_id.is_none()
+            && !session.archived
+            && !session.deleted
+            && dir == workspace_root
+        {
+            ids.insert(session.id);
+        }
+    }
     Ok(SessionSnapshot { ids })
 }
 
@@ -127,6 +192,51 @@ mod tests {
         ] {
             let error = parse(output, Path::new("/workspace")).unwrap_err();
             assert!(error.to_string().contains("malformed JSON"), "{error}");
+        }
+    }
+
+    #[test]
+    fn concurrent_discover_with_serializes_opencode_session_list_invocations() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = std::sync::Arc::new(temporary.path().join("workspace"));
+        std::fs::create_dir_all(workspace.as_ref()).unwrap();
+        let in_flight = std::sync::Arc::new(AtomicBool::new(false));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let ws = std::sync::Arc::clone(&workspace);
+            let active = std::sync::Arc::clone(&in_flight);
+            let bar = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                discover_with_runner(
+                    &ws,
+                    crate::agent::command_probe::Budget::default_now(),
+                    &crate::agent::command_probe::CancelToken::new(),
+                    || {
+                        if active.swap(true, Ordering::SeqCst) {
+                            return Err(AgentError::Frontend(
+                                "concurrent OpenCode session discovery overlapped".to_owned(),
+                            ));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        active.store(false, Ordering::SeqCst);
+                        Ok(serde_json::json!([{"id": "ses-1", "directory": ws.as_ref()}])
+                            .to_string())
+                    },
+                )
+            }));
+        }
+
+        for handle in handles {
+            let snapshot = handle
+                .join()
+                .expect("worker panicked")
+                .expect("concurrent OpenCode session discovery must serialize cleanly");
+            assert!(snapshot.contains(&AgentSession::new("ses-1").unwrap()));
         }
     }
 }

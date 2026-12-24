@@ -23,6 +23,7 @@ impl App {
             self.defer_receiver_answer_controller_cleanup(active);
             return false;
         }
+        let old_handles = self.brain.projected_handles();
         let Some(controller) = self.brain.detach_receiver_run_controller(
             active.tab_id,
             active.claim.job().id(),
@@ -31,6 +32,7 @@ impl App {
             self.defer_receiver_answer_controller_cleanup(active);
             return false;
         };
+        self.reconcile_brain_after_change(&old_handles);
         let cleanup = ReceiverAnswerControllerCleanup {
             active,
             controller,

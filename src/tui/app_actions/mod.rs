@@ -15,6 +15,7 @@ mod entry_commands;
 mod global;
 mod logs;
 mod receiver;
+mod sessions;
 mod targets;
 mod task_commands;
 mod triage;

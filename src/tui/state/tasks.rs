@@ -258,6 +258,9 @@ impl TasksState {
     }
 
     fn rebuild_body(&mut self) {
+        let prior_id = self.selected_task().map(|task| task.id.clone());
+        let prior_index = self.selected_task;
+        let prior_scroll = self.scroll;
         let visible = filter_tasks(
             &self.base_tasks,
             &self.query,
@@ -302,13 +305,24 @@ impl TasksState {
         self.selected_task = if self.visible_tasks.is_empty() {
             None
         } else {
+            let reconciled = prior_id.as_deref().and_then(|id| {
+                self.visible_tasks
+                    .iter()
+                    .position(|task| task.id == id)
+            });
             Some(
-                self.selected_task
-                    .unwrap_or(0)
-                    .min(self.visible_tasks.len() - 1),
+                reconciled.unwrap_or_else(|| {
+                    prior_index
+                        .unwrap_or(0)
+                        .min(self.visible_tasks.len() - 1)
+                }),
             )
         };
-        self.scroll = 0;
+        let max_scroll = self
+            .body_lines
+            .len()
+            .saturating_sub(usize::from(self.last_inner_height));
+        self.scroll = prior_scroll.min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
         self.ensure_selected_visible();
     }
 }

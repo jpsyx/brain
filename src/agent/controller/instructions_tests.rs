@@ -63,10 +63,11 @@ fn fixture(root: &std::path::Path) -> (AgentController, LaunchRequest, Captured)
     let controller = AgentController::new(
         workspace,
         actor,
-        Box::new(CodexFrontend::new(format!(
-            "{}/tests/fixtures/codex/fake_codex.sh",
-            env!("CARGO_MANIFEST_DIR")
-        ))),
+        Box::new(CodexFrontend::new(
+            crate::agent::compiled_fixture::fake_codex_bin()
+                .display()
+                .to_string(),
+        )),
         Box::new(captured.clone()),
     );
     (controller, request, captured)

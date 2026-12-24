@@ -87,6 +87,23 @@ pub(super) fn accept_email_job(
     accept_email_job_with_id(app, db, prompt, received_at_unix_ms, uuid::Uuid::new_v4())
 }
 
+pub(super) fn accept_sms_job(
+    app: &App,
+    db: &Db,
+    prompt: &str,
+    received_at_unix_ms: u64,
+) -> ReceiverAcceptance {
+    let actor = sms_actor();
+    let mut inbound = receiver_job(app, actor.clone(), Channel::Sms, prompt);
+    inbound.job_id = uuid::Uuid::new_v4();
+    inbound.received_at_unix_ms = received_at_unix_ms;
+    inbound.provider_id = Some(format!("provider-{}", inbound.job_id));
+    let identity =
+        ReceiverConversationIdentity::sms(app.context.workspace().id(), actor.user_id().clone());
+    db.accept_receiver_job(&inbound, &identity)
+        .expect("accept durable sms receiver job")
+}
+
 pub(super) fn accept_email_job_with_id(
     app: &App,
     db: &Db,
@@ -217,6 +234,21 @@ fn write_completion_artifact(
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .expect("owner-only completion artifact");
+    }
+    let obs_dir = app.context.workspace().paths().receiver_observations_dir();
+    let obs_path = obs_dir.join(format!("{}.json", attribution.instance()));
+    if !obs_path.exists()
+        && let Some(active) = app.receiver.active_durable_run()
+        && let Ok(conn) = rusqlite::Connection::open(app.context.state_db_path())
+    {
+        let now = app.services.utc_now().timestamp_millis();
+        let _ = conn.execute(
+            "UPDATE receiver_jobs
+             SET attempt_accepted_at_unix_ms = COALESCE(attempt_accepted_at_unix_ms, ?1),
+                 accepted_at_unix_ms = COALESCE(accepted_at_unix_ms, ?1)
+             WHERE job_id = ?2",
+            rusqlite::params![now, active.claim.job().id().to_string()],
+        );
     }
     path
 }

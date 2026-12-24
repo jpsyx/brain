@@ -27,6 +27,8 @@ bridge.main()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let _grant = attach_live_receiver_grant(&mut command, "claude");
     let mut child = command.spawn().expect("spawn clock-controlled bridge");
     child
         .stdin

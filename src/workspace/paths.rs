@@ -7,6 +7,7 @@ use super::WorkspaceId;
 /// Workspace-scoped machine-local runtime paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspacePaths {
+    home: PathBuf,
     cache_dir: PathBuf,
 }
 
@@ -15,6 +16,7 @@ impl WorkspacePaths {
     #[must_use]
     pub fn new(home: &Path, id: WorkspaceId) -> Self {
         Self {
+            home: home.to_path_buf(),
             cache_dir: home
                 .join(".cache")
                 .join("brain")
@@ -23,10 +25,22 @@ impl WorkspacePaths {
         }
     }
 
+    /// The machine-local home directory that owns this workspace's runtime paths.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// The workspace's machine-local runtime cache directory.
     #[must_use]
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
+    }
+
+    /// Private per-launch snapshot directories outside the synced workspace root.
+    #[must_use]
+    pub fn launches_dir(&self) -> PathBuf {
+        self.cache_dir.join("launches")
     }
 
     /// The workspace-scoped persistent state database.

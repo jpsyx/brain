@@ -7,16 +7,17 @@
 //! question *about* the user's configuration, so it reads the real one, offline
 //! and without writing.
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-    time::Duration,
-};
+use std::{path::Path, sync::OnceLock};
 
 use crate::agent::{
-    AgentError,
+    AgentError, AgentKind,
     command_probe::{
-        ProbeOutput, ProbeRunError, ProbeRunner as _, ShellProbeRunner, probe_run_error_label,
+        Budget, CancelToken, ProbeOutput, ProbeRunError, ProbeStage, ShellProbeRunner,
+        create_private_probe_dir, default_probe_environment, probe_run_error_label, set_env,
+    },
+    preflight::{
+        CacheEntry, CapabilityCache, Preflight, PreflightError, is_safe_absolute_dir,
+        map_cache_error, unavailable_error,
     },
 };
 
@@ -39,48 +40,77 @@ const REQUIRED_FLAGS: [&str; 6] = [
     "--no-approve",
 ];
 
-const UNAVAILABLE: &str = "pi is unavailable: the configured command could not run. Install pi 0.84.1 or later, or set `brain env set pi_cmd <command>` to a compatible command.";
+pub(super) const UNAVAILABLE: &str = "pi is unavailable: the configured command could not run. Install pi 0.84.1 or later, or set `brain env set pi_cmd <command>` to a compatible command.";
 const MALFORMED: &str = "pi is incompatible: the configured command returned an unrecognized version. Update pi to 0.84.1 or later, or set `brain env set pi_cmd <command>` to a compatible command.";
 const UNREADABLE_CATALOG: &str = "pi is not configured: `pi --list-models` could not be read on this machine. Run `pi --list-models` yourself, or set `brain env set pi_cmd <command>` to a working command.";
 const NO_MODELS: &str = "pi is not configured: no model's provider credentials resolve on this machine, so the brain panel could not run a turn. Run `pi` and use `/login`, or export the provider's API key, then check `pi --list-models`.";
 
-/// Timeout for the model catalog, which reads the user's providers rather than
-/// printing a fixed string.
-const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
-const CATALOG_OUTPUT_LIMIT: usize = 64 * 1_024;
+/// Timeout and limit for the model catalog, which reads the user's providers
+/// rather than printing a fixed string.
+const CATALOG_STAGE: ProbeStage = ProbeStage::Inventory;
+const ISOLATED_PI_PROBE_ENV: [(&str, &str); 2] = [
+    ("PI_OFFLINE", "1"),
+    ("PI_SKIP_VERSION_CHECK", "1"),
+];
 
-#[derive(Default)]
-struct ProbeCache {
-    successful: Mutex<HashMap<String, String>>,
+static BUILD_CACHE: OnceLock<CapabilityCache<String>> = OnceLock::new();
+
+pub(super) fn ensure_compatible_with(
+    command: &str,
+    workspace_root: Option<&Path>,
+    home: Option<&Path>,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<(), AgentError> {
+    let preflight = Preflight::for_command(
+        AgentKind::Pi,
+        command,
+        workspace_root,
+        None,
+        home,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|error| match error {
+        PreflightError::NotFound => unavailable_error(AgentKind::Pi),
+        PreflightError::Rejected(err) => err,
+    })?;
+    compatibility(&preflight).map(|_| ())
 }
 
-static PROBE_CACHE: OnceLock<ProbeCache> = OnceLock::new();
-
-pub(super) fn ensure_compatible(command: &str) -> Result<(), AgentError> {
-    compatibility(command).map(|_| ())
+pub(super) fn compatibility(preflight: &Preflight) -> Result<Option<String>, AgentError> {
+    // Only version and help capability are cached; the model catalog is always
+    // read fresh so credential or configuration changes take effect immediately.
+    let key = preflight.capability_key(None);
+    let cache = BUILD_CACHE.get_or_init(CapabilityCache::default);
+    let label = cache
+        .get_or_compute(
+            &key,
+            preflight.budget().effective_end(),
+            preflight.cancel(),
+            || {
+                let version = inspect_build(preflight)?;
+                Ok(CacheEntry {
+                    version: Some(version.clone()),
+                    value: version,
+                })
+            },
+        )
+        .map_err(|error| map_cache_error(AgentKind::Pi, error))?
+        .value;
+    inspect_catalog(preflight)?;
+    Ok(Some(label))
 }
 
-pub(super) fn compatibility(command: &str) -> Result<Option<String>, AgentError> {
-    inspect_cached(command, PROBE_CACHE.get_or_init(ProbeCache::default)).map(Some)
-}
-
-fn inspect_cached(command: &str, cache: &ProbeCache) -> Result<String, AgentError> {
-    let mut successful = cache.successful.lock().expect("pi probe cache lock");
-    if let Some(version) = successful.get(command).cloned() {
-        return Ok(version);
-    }
-    let version = inspect(command)?;
-    successful.insert(command.to_owned(), version.clone());
-    drop(successful);
-    Ok(version)
-}
-
-fn inspect(command: &str) -> Result<String, AgentError> {
+fn inspect_build(preflight: &Preflight) -> Result<String, AgentError> {
     // The configured command string never reaches the log.
     let started = std::time::Instant::now();
-    let runner = ShellProbeRunner::default();
-    let version = runner
-        .run_isolated(command, &["--version"])
+    let version = preflight
+        .run_isolated_stage_with_env(
+            ProbeStage::VersionHelp,
+            &["--version"],
+            &ISOLATED_PI_PROBE_ENV,
+        )
         .map_err(|error| {
             crate::logging::log(format!(
                 "pi probe failed stage=version elapsed_ms={} error={}",
@@ -106,14 +136,20 @@ fn inspect(command: &str) -> Result<String, AgentError> {
         ));
         return Err(incompatible_version(Some(&label)));
     }
-    let help = runner.run_isolated(command, &["--help"]).map_err(|error| {
-        crate::logging::log(format!(
-            "pi probe failed stage=help elapsed_ms={} error={}",
-            started.elapsed().as_millis(),
-            probe_run_error_label(error)
-        ));
-        AgentError::Frontend(UNAVAILABLE.to_owned())
-    })?;
+    let help = preflight
+        .run_isolated_stage_with_env(
+            ProbeStage::VersionHelp,
+            &["--help"],
+            &ISOLATED_PI_PROBE_ENV,
+        )
+        .map_err(|error| {
+            crate::logging::log(format!(
+                "pi probe failed stage=help elapsed_ms={} error={}",
+                started.elapsed().as_millis(),
+                probe_run_error_label(error)
+            ));
+            AgentError::Frontend(UNAVAILABLE.to_owned())
+        })?;
     if !help.success {
         crate::logging::log("pi probe failed stage=help error=non_zero_exit");
         return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
@@ -125,7 +161,16 @@ fn inspect(command: &str) -> Result<String, AgentError> {
             return Err(missing_flag(flag));
         }
     }
-    let catalog = run_catalog(command).map_err(|error| {
+    crate::logging::log(format!(
+        "pi probe ok version={label} elapsed_ms={}",
+        started.elapsed().as_millis()
+    ));
+    Ok(label)
+}
+
+fn inspect_catalog(preflight: &Preflight) -> Result<(), AgentError> {
+    let started = std::time::Instant::now();
+    let catalog = run_catalog(preflight).map_err(|error| {
         crate::logging::log(format!(
             "pi probe failed stage=catalog elapsed_ms={} error={}",
             started.elapsed().as_millis(),
@@ -141,23 +186,70 @@ fn inspect(command: &str) -> Result<String, AgentError> {
         crate::logging::log("pi probe failed stage=catalog error=no_models");
         return Err(AgentError::Frontend(NO_MODELS.to_owned()));
     }
-    crate::logging::log(format!(
-        "pi probe ok version={label} elapsed_ms={}",
-        started.elapsed().as_millis()
-    ));
-    Ok(label)
+    Ok(())
 }
 
-/// pi's model catalog, read from the machine's real configuration.
-///
-/// `PI_OFFLINE=1` keeps the read from touching the network, so the probe stays
-/// fast, works on a plane, and never updates a catalog as a side effect.
-fn run_catalog(command: &str) -> Result<ProbeOutput, ProbeRunError> {
-    ShellProbeRunner::with_limits(CATALOG_TIMEOUT, CATALOG_OUTPUT_LIMIT).run_at(
-        &format!("PI_OFFLINE=1 {command}"),
-        &["--list-models"],
-        None,
-    )
+/// pi's model catalog, read offline from a fresh empty working directory so no
+/// project-local extensions or hooks can execute during the check.
+fn run_catalog(preflight: &Preflight) -> Result<ProbeOutput, ProbeRunError> {
+    let safe_args = preflight
+        .isolated_probe_args()
+        .map_err(|_| ProbeRunError::Start)?;
+    let directory = create_private_probe_dir("brain-pi-catalog-probe")?;
+    let mut environment = default_probe_environment();
+    if let Some(home) = preflight.home() {
+        set_env(
+            &mut environment,
+            "HOME".to_owned(),
+            home.display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_CONFIG_HOME".to_owned(),
+            home.join(".config").display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_CACHE_HOME".to_owned(),
+            home.join(".cache").display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_DATA_HOME".to_owned(),
+            home.join(".local/share").display().to_string(),
+        );
+        set_env(
+            &mut environment,
+            "XDG_STATE_HOME".to_owned(),
+            home.join(".local/state").display().to_string(),
+        );
+    }
+    for name in ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        if let Ok(value) = std::env::var(name)
+            && is_safe_absolute_dir(&value)
+        {
+            set_env(&mut environment, name.to_owned(), value);
+        }
+    }
+    for (name, value) in &preflight.command().assignments {
+        set_env(&mut environment, name.clone(), value.clone());
+    }
+    for (name, value) in ISOLATED_PI_PROBE_ENV {
+        set_env(&mut environment, name.to_owned(), value.to_owned());
+    }
+    let mut argv = safe_args;
+    argv.push("--list-models".to_owned());
+    let result = ShellProbeRunner::for_stage(CATALOG_STAGE)
+        .with_budget(preflight.budget(), preflight.cancel().clone())
+        .run_direct(
+            preflight.resolved_executable(),
+            &argv,
+            &directory,
+            &environment,
+            None,
+        );
+    let _ = std::fs::remove_dir_all(directory);
+    result
 }
 
 /// Whether `pi --list-models` printed its table header and at least one model.

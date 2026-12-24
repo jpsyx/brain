@@ -4,7 +4,7 @@ use crate::agent::{AgentController, AgentError, AgentObservationError, AgentObse
 use crate::manual_session::ManualSessionId;
 use crate::skill_session::SkillSessionKey;
 use crate::state::ReceiverJobId;
-use crate::tui::model::SessionTabId;
+use crate::tui::model::{SessionHandle, SessionTabId};
 
 mod manual;
 mod receiver;
@@ -32,10 +32,22 @@ struct ManualTabMetadata {
     startup: crate::tui::app_brain::launch::arrival::SessionStartup,
 }
 
+/// Typed target for closing either an admitted session tab or a waiting skill
+/// request that has not yet been admitted into a tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CloseTarget {
+    Tab(SessionHandle),
+    Waiting(u64),
+}
+
+pub(crate) const RECEIVER_CLOSE_WARNING: &str =
+    "Cancel this request and notify the sender if unanswered";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionPaletteEntry {
     pub(crate) id: SessionTabId,
     pub(crate) title: String,
+    pub(crate) slot: Option<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,9 +59,10 @@ pub(crate) struct SessionRenameEntry {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionCloseEntry {
-    pub(crate) id: Option<SessionTabId>,
+    pub(crate) target: CloseTarget,
+    pub(crate) slot: Option<usize>,
     pub(crate) title: String,
-    pub(crate) closeable: bool,
+    pub(crate) warning: Option<&'static str>,
 }
 
 impl SessionPaletteEntry {
@@ -57,10 +70,20 @@ impl SessionPaletteEntry {
         Self {
             id,
             title: title.to_owned(),
+            slot: None,
+        }
+    }
+
+    pub(crate) fn with_slot(id: SessionTabId, title: &str, slot: usize) -> Self {
+        Self {
+            id,
+            title: title.to_owned(),
+            slot: Some(slot),
         }
     }
 }
 
+#[cfg(test)]
 pub(crate) struct RemovedManualSession {
     pub(crate) id: ManualSessionId,
 }
@@ -69,7 +92,7 @@ pub(crate) struct ManualSessionObservation {
     pub(crate) id: SessionTabId,
     pub(crate) manual_session_id: ManualSessionId,
     pub(crate) resumed_session_id: Option<String>,
-    pub(crate) alive: Option<bool>,
+    pub(crate) exit_observation: crate::agent::ChildExitObservation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,11 +114,14 @@ struct SessionTab {
 }
 
 pub(crate) struct RemovedSkillSession {
+    pub(crate) key: crate::skill_session::SkillSessionKey,
     pub(crate) token: String,
+    pub(crate) controller: AgentController,
 }
 
 pub(crate) struct SkillSessionObservation {
     pub(crate) id: SessionTabId,
+    pub(crate) key: crate::skill_session::SkillSessionKey,
     pub(crate) title: String,
     pub(crate) token: String,
     pub(crate) exited: bool,
@@ -126,9 +152,6 @@ pub(crate) struct ReceiverRunPoll {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct SessionTabIdExhausted;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SkillSessionTabIdExhausted;
 
 impl std::fmt::Display for SkillSessionTabIdExhausted {
@@ -146,8 +169,7 @@ pub(crate) enum ReceiverRunTabError {
 }
 
 pub(crate) struct ReceiverRunReservation {
-    id: SessionTabId,
-    next_id: u32,
+    pub(super) id: SessionTabId,
 }
 
 impl std::fmt::Display for ReceiverRunTabError {
@@ -164,58 +186,26 @@ impl std::error::Error for ReceiverRunTabError {}
 #[derive(Default)]
 pub(super) struct SessionTabs {
     tabs: Vec<SessionTab>,
-    next_id: u32,
 }
 
 impl SessionTabs {
-    pub(super) fn ids(&self) -> Vec<SessionTabId> {
-        self.tabs.iter().map(|tab| tab.id).collect()
-    }
-
-    pub(super) fn rename_session_rows(&self) -> Vec<SessionRenameEntry> {
-        self.tabs
-            .iter()
-            .map(|tab| SessionRenameEntry {
-                id: Some(tab.id),
-                title: tab.title.clone(),
-                renameable: matches!(tab.metadata, SessionTabKind::Manual(_)),
-            })
-            .collect()
-    }
-
-    pub(super) fn close_session_rows(&self) -> Vec<SessionCloseEntry> {
-        self.tabs
-            .iter()
-            .map(|tab| SessionCloseEntry {
-                id: Some(tab.id),
-                title: tab.title.clone(),
-                closeable: matches!(
-                    tab.metadata,
-                    SessionTabKind::Manual(_) | SessionTabKind::Skill(_)
-                ),
-            })
-            .collect()
-    }
-
-    fn add(
+    fn attach_with_id(
         &mut self,
+        id: SessionTabId,
         title: String,
         metadata: SessionTabKind,
-        mut controller: AgentController,
-    ) -> Result<SessionTabId, SessionTabIdExhausted> {
-        let Some(next_id) = self.next_id.checked_add(1) else {
-            let _ = controller.shutdown();
-            return Err(SessionTabIdExhausted);
-        };
-        let id = SessionTabId(self.next_id);
+        controller: AgentController,
+    ) {
+        debug_assert!(
+            !self.tabs.iter().any(|tab| tab.id == id),
+            "controller attached twice for the same SessionTabId"
+        );
         self.tabs.push(SessionTab {
             id,
             title,
             metadata,
             controller,
         });
-        self.next_id = next_id;
-        Ok(id)
     }
 
     pub(super) fn controller(&self, id: SessionTabId) -> Option<&AgentController> {
@@ -232,31 +222,59 @@ impl SessionTabs {
             .map(|tab| &mut tab.controller)
     }
 
-    pub(super) fn title(&self, id: SessionTabId) -> Option<&str> {
+    pub(super) fn live_skill_tokens(&self) -> Vec<String> {
         self.tabs
             .iter()
-            .find(|tab| tab.id == id)
-            .map(|tab| tab.title.as_str())
-    }
-
-    pub(super) fn titles(&self) -> impl Iterator<Item = &str> {
-        self.tabs.iter().map(|tab| tab.title.as_str())
-    }
-
-    pub(super) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
-        self.tabs
-            .iter_mut()
-            .filter_map(|tab| tab.controller.shutdown().err())
+            .filter_map(|tab| match &tab.metadata {
+                SessionTabKind::Skill(skill) => Some(skill.token.clone()),
+                _ => None,
+            })
             .collect()
     }
 
-    #[cfg(test)]
-    pub(super) const fn set_next_id(&mut self, next_id: u32) {
-        self.next_id = next_id;
-    }
-
-    #[cfg(test)]
-    pub(super) const fn next_id(&self) -> u32 {
-        self.next_id
+    pub(super) fn shutdown_controllers(
+        &mut self,
+    ) -> (Vec<AgentError>, Vec<super::pending::RetainedFailedController>) {
+        let mut errors = Vec::new();
+        let mut failed_retained = Vec::new();
+        let mut kept = Vec::with_capacity(self.tabs.len());
+        for mut tab in std::mem::take(&mut self.tabs) {
+            let shutdown_err = tab.controller.shutdown().err();
+            let pending = tab.controller.has_pending_cleanup();
+            if shutdown_err.is_some() || pending {
+                if let Some(error) = shutdown_err {
+                    errors.push(error);
+                } else {
+                    errors.push(AgentError::Frontend(format!(
+                        "session tab {} still has pending cleanup after shutdown",
+                        tab.title
+                    )));
+                }
+                match &tab.metadata {
+                    SessionTabKind::Manual(manual) => {
+                        failed_retained.push(super::pending::RetainedFailedController {
+                            target: super::pending::PendingLaunchTarget::Additional(
+                                manual.id.as_str().to_owned(),
+                            ),
+                            controller: tab.controller,
+                            manual_cleanup: None,
+                        });
+                        continue;
+                    }
+                    SessionTabKind::Skill(skill) => {
+                        failed_retained.push(super::pending::RetainedFailedController {
+                            target: super::pending::PendingLaunchTarget::Skill(skill.key),
+                            controller: tab.controller,
+                            manual_cleanup: None,
+                        });
+                        continue;
+                    }
+                    SessionTabKind::Receiver(_) => {}
+                }
+            }
+            kept.push(tab);
+        }
+        self.tabs = kept;
+        (errors, failed_retained)
     }
 }

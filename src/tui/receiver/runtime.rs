@@ -293,6 +293,16 @@ impl ReceiverRuntime {
         std::mem::replace(&mut self.durable_run, DurableReceiverRun::Idle)
     }
 
+    pub(crate) const fn durable_run_kind_is_preparing(&self) -> bool {
+        matches!(
+            self.durable_run,
+            DurableReceiverRun::Probing(_)
+                | DurableReceiverRun::Preparing(_)
+                | DurableReceiverRun::RecoveryProbing(_)
+                | DurableReceiverRun::RecoveryPreparing(_)
+        )
+    }
+
     pub(crate) fn store_durable_run(&mut self, run: DurableReceiverRun) {
         self.durable_run = run;
     }
@@ -330,12 +340,17 @@ impl ReceiverRuntime {
             DurableReceiverRun::Active(active) => Some(active),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Probing(_)
+            | DurableReceiverRun::Preparing(_)
             | DurableReceiverRun::RecoveryClaimed(_)
+            | DurableReceiverRun::RecoveryProbing(_)
+            | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Exited(_)
             | DurableReceiverRun::AnswerCleanupPending(_)
-            | DurableReceiverRun::CleanupPending(_) => None,
+            | DurableReceiverRun::CleanupPending(_)
+            | DurableReceiverRun::LaunchCleanupPending(_) => None,
         }
     }
 
@@ -345,12 +360,17 @@ impl ReceiverRuntime {
             DurableReceiverRun::RecoveryClaimed(claimed) => Some(claimed),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Probing(_)
+            | DurableReceiverRun::Preparing(_)
+            | DurableReceiverRun::RecoveryProbing(_)
+            | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Active(_)
             | DurableReceiverRun::Exited(_)
             | DurableReceiverRun::AnswerCleanupPending(_)
-            | DurableReceiverRun::CleanupPending(_) => None,
+            | DurableReceiverRun::CleanupPending(_)
+            | DurableReceiverRun::LaunchCleanupPending(_) => None,
         }
     }
 
@@ -360,13 +380,31 @@ impl ReceiverRuntime {
             DurableReceiverRun::RecoverySpawned(spawned) => Some(spawned),
             DurableReceiverRun::Idle
             | DurableReceiverRun::Claimed(_)
+            | DurableReceiverRun::Probing(_)
+            | DurableReceiverRun::Preparing(_)
             | DurableReceiverRun::RecoveryClaimed(_)
+            | DurableReceiverRun::RecoveryProbing(_)
+            | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::Active(_)
             | DurableReceiverRun::Exited(_)
             | DurableReceiverRun::AnswerCleanupPending(_)
-            | DurableReceiverRun::CleanupPending(_) => None,
+            | DurableReceiverRun::CleanupPending(_)
+            | DurableReceiverRun::LaunchCleanupPending(_) => None,
         }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_cleanup_pending(&self) -> bool {
+        matches!(
+            self.durable_run,
+            DurableReceiverRun::CleanupPending(_) | DurableReceiverRun::LaunchCleanupPending(_)
+        )
+    }
+
+    #[must_use]
+    pub(crate) const fn is_spawned_recovery_pending(&self) -> bool {
+        matches!(self.durable_run, DurableReceiverRun::RecoverySpawned(_))
     }
 
     #[must_use]

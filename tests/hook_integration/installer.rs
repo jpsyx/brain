@@ -35,16 +35,29 @@ fn run_installed_observation_bridge(
     observation: &Path,
     payload: &serde_json::Value,
 ) -> std::process::Output {
-    let mut child = Command::new("python3")
-        .arg(selected_root.join(".brain/hooks/receiver_observation_bridge.py"))
+    let state_db = selected_root.join(".brain/test-state.db");
+    if !state_db.is_file() {
+        drop(brain::state::Db::open_path(&state_db).expect("open test state db"));
+    }
+    let mut cmd = Command::new("python3");
+    cmd.arg(selected_root.join(".brain/hooks/receiver_observation_bridge.py"))
         .arg("--require-write")
+        .env("BRAIN_STATE_DB", &state_db)
+        .env("BRAIN_WORKSPACE_ID", "11111111-1111-4111-8111-111111111111")
+        .env("BRAIN_ACTOR_ID", "pablo")
+        .env("BRAIN_CHANNEL", "sms")
+        .env("BRAIN_PID", "4242")
+        .env("BRAIN_RESPONSE_ID", "11111111-1111-4111-8111-111111111111")
         .env(
             "BRAIN_RECEIVER_JOB_TOKEN",
             "11111111-1111-4111-8111-111111111111",
         )
         .env("BRAIN_INSTANCE_ID", "22222222-2222-4222-8222-222222222222")
         .env("BRAIN_AGENT_KIND", "claude")
-        .env("BRAIN_RECEIVER_OBSERVATION_PATH", observation)
+        .env("BRAIN_RECEIVER_OBSERVATION_PATH", observation);
+    #[cfg(unix)]
+    let _guard = super::attach_live_test_grant(&mut cmd);
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

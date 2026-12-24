@@ -69,6 +69,8 @@ fn rename_picker_lists_every_session_and_marks_only_additional_manual_tabs_renam
             receiver_controller,
         )
         .unwrap();
+    let (main_controller, _) = recording_controller(&app, true, "main");
+    app.brain.install_main(main_controller);
 
     app.execute_global_action(GlobalAction::RenameSession);
 
@@ -94,6 +96,8 @@ fn nonrenameable_titles_are_struck_out_and_their_annotation_is_yellow() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let (main_controller, _) = recording_controller(&app, true, "main");
+    app.brain.install_main(main_controller);
     app.execute_global_action(GlobalAction::RenameSession);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal

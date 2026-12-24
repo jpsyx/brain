@@ -1,17 +1,22 @@
 //! Read-only OpenCode command compatibility probing.
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
+use std::{path::Path, sync::OnceLock};
+
+use crate::agent::{
+    AgentError, AgentKind,
+    command_probe::{Budget, CancelToken},
+    preflight::{
+        CacheEntry, CapabilityCache, CapabilityKey, Preflight, PreflightError, map_cache_error,
+        unavailable_error,
+    },
 };
 
-use crate::agent::AgentError;
-
-const UNAVAILABLE: &str = "OpenCode is unavailable: the configured command could not run. Install OpenCode or set `brain env set opencode_cmd <command>`.";
+pub(super) const UNAVAILABLE: &str = "OpenCode is unavailable: the configured command could not run. Install OpenCode or set `brain env set opencode_cmd <command>`.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompatibilityReport {
     version: Option<String>,
+    supports_mini: bool,
 }
 
 impl CompatibilityReport {
@@ -19,58 +24,115 @@ impl CompatibilityReport {
     pub(crate) fn version(&self) -> Option<&str> {
         self.version.as_deref()
     }
+
+    #[must_use]
+    pub(crate) const fn supports_mini(&self) -> bool {
+        self.supports_mini
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn for_test(version: &str, supports_mini: bool) -> Self {
+        Self {
+            version: Some(version.to_owned()),
+            supports_mini,
+        }
+    }
 }
 
+mod fixture;
 mod runner;
 
-pub(super) use runner::read_only_output;
-#[cfg(test)]
-use runner::terminate_process_group;
-use runner::{ProbeOutput, ProbeRunError, ProbeRunner, ShellProbeRunner};
+pub(super) use runner::read_only_output_with;
+use runner::{PreflightProbeRunner, ProbeOutput, ProbeRunError, ProbeRunner};
 
-#[derive(Default)]
-struct ProbeCache {
-    successful: Mutex<HashMap<String, CompatibilityReport>>,
-}
-
-static PROBE_CACHE: OnceLock<ProbeCache> = OnceLock::new();
+static PROBE_CACHE: OnceLock<CapabilityCache<CompatibilityReport>> = OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn seed_fixture_compatibility(command: &str) {
-    let previous = PROBE_CACHE
-        .get_or_init(ProbeCache::default)
-        .successful
-        .lock()
-        .expect("OpenCode probe cache lock")
-        .insert(command.to_owned(), CompatibilityReport { version: None });
-    assert!(previous.is_none(), "fixture command must be unique");
-}
-
-pub(super) fn ensure_compatible(command: &str) -> Result<(), AgentError> {
-    compatibility(command).map(|_| ())
-}
-
-pub(super) fn compatibility(command: &str) -> Result<CompatibilityReport, AgentError> {
-    inspect_cached_with(
+    let preflight = Preflight::for_command(
+        AgentKind::OpenCode,
         command,
-        &ShellProbeRunner::default(),
-        PROBE_CACHE.get_or_init(ProbeCache::default),
+        None,
+        None,
+        None,
+        Budget::default_now(),
+        CancelToken::new(),
+    )
+    .expect("fixture command must pass preflight");
+    let inserted = PROBE_CACHE
+        .get_or_init(CapabilityCache::default)
+        .insert_for_test(
+            preflight.capability_key(None),
+            CacheEntry {
+                version: Some("1.19.5".to_owned()),
+                value: CompatibilityReport {
+                    version: Some("1.19.5".to_owned()),
+                    supports_mini: true,
+                },
+            },
+        );
+    assert!(inserted, "fixture command must be unique");
+}
+
+pub(super) fn compatibility_with(
+    command: &str,
+    workspace_root: Option<&Path>,
+    home: Option<&Path>,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<CompatibilityReport, AgentError> {
+    let preflight = Preflight::for_command(
+        AgentKind::OpenCode,
+        command,
+        workspace_root,
+        None,
+        home,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|error| match error {
+        PreflightError::NotFound => unavailable_error(AgentKind::OpenCode),
+        PreflightError::Rejected(err) => err,
+    })?;
+    if preflight.admission() == crate::agent::preflight::Admission::Isolate {
+        return Err(AgentError::Frontend(
+            "OpenCode preflight refused: untrusted project configuration or plugins require explicit plugin isolation before launch.".to_owned(),
+        ));
+    }
+    compatibility(&preflight)
+}
+
+pub(super) fn compatibility(preflight: &Preflight) -> Result<CompatibilityReport, AgentError> {
+    let runner = PreflightProbeRunner::new(preflight);
+    inspect_cached_with(
+        "",
+        &preflight.capability_key(None),
+        &runner,
+        preflight.budget(),
+        preflight.cancel(),
+        PROBE_CACHE.get_or_init(CapabilityCache::default),
     )
 }
 
 fn inspect_cached_with(
     command: &str,
+    key: &CapabilityKey,
     runner: &dyn ProbeRunner,
-    cache: &ProbeCache,
+    budget: Budget,
+    cancel: &CancelToken,
+    cache: &CapabilityCache<CompatibilityReport>,
 ) -> Result<CompatibilityReport, AgentError> {
-    let mut successful = cache.successful.lock().expect("OpenCode probe cache lock");
-    if let Some(report) = successful.get(command).cloned() {
-        return Ok(report);
-    }
-    let report = inspect_with(command, runner)?;
-    successful.insert(command.to_owned(), report.clone());
-    drop(successful);
-    Ok(report)
+    let entry = cache
+        .get_or_compute(key, budget.effective_end(), cancel, || {
+            let report = inspect_with(command, runner)?;
+            Ok(CacheEntry {
+                version: report.version.clone(),
+                value: report,
+            })
+        })
+        .map_err(|error| map_cache_error(AgentKind::OpenCode, error))?;
+    Ok(entry.value)
 }
 
 fn inspect_with(
@@ -168,6 +230,7 @@ fn inspect_with(
     }
     let report = CompatibilityReport {
         version: parse_version(&version.combined_output()),
+        supports_mini: has_option(&help_output, "--mini"),
     };
     crate::logging::log(format!(
         "opencode probe ok version={} elapsed_ms={}",
@@ -200,6 +263,3 @@ fn parse_version(output: &str) -> Option<String> {
         .then(|| candidate.to_owned())
     })
 }
-
-#[cfg(test)]
-mod tests;

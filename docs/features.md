@@ -23,21 +23,25 @@ views** and one app-level **brain panel** (see [glossary.md](glossary.md)):
   fourth main view: the main-view cycle is still three.
 - **Logs view:** a scrollable view of the current run log, opened from the
   palette or the main-view cycle.
-- **Brain panel** — a live, interactive agent session in an embedded PTY,
+- **Brain panel** — an optional, interactive agent session in an embedded PTY,
   running this machine's `default_agent_frontend` (Claude unless set), or the
   frontend named by `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` /
-  `-oc`, or `--pi` / `-pi` for one run, open at startup and shared by all
-  main views. Main is permanent at internal tab 0; switching views or exiting
-  its controller does not hide the panel. Additional Manual, Skill, and Receiver
-  sessions share the ordered tab strip beside Main.
+  `-oc`, or `--pi` / `-pi` for one run, shared by all main views. The panel
+  appears whenever at least one session is admitted and hides to full-width
+  main-view geometry when zero sessions are open (including when launched with
+  `--no-manual-sessions`). Main (`Brain`) renders first when admitted;
+  Additional Manual, Skill, and Receiver sessions share the ordered tab strip
+  beside it.
 
 Switch main views with `Ctrl+L`/`Ctrl+H` (cycle) or `Ctrl+T` (tasks) /
 `Ctrl+B` (brain directory). `Alt+S` opens the keyboard-shortcuts help modal
 from either view (the compact footer's `Alt+S  all shortcuts` hint points at
 it). Startup follows this machine's `default_tui_view` brain-env value:
 `tasks` (the default), `brain_dir`, or `brain_llm`. When the task store is
-empty, the main-view side always starts on brain directory; `brain_llm` still
-focuses the open brain panel.
+empty, the main-view side always starts on brain directory; `brain_llm` focuses
+Main only when Main was actually admitted (when suppressed by
+`--no-manual-sessions` or failed, focus stays on the main view and never moves
+to a background receiver).
 
 The rest of this document describes the brain-directory view's picker + brain
 panel in detail; the tasks view's behavior mirrors the pre-merge `tasks`
@@ -45,18 +49,23 @@ shell.
 
 ## The brain panel and the search view
 
-`Alt+H` focuses the left panel and `Alt+L` the right (vim-style, spatial);
-the focused panel's border brightens and the unfocused one dims. The shell
-starts focused on the tasks view so task navigation works immediately; the
-brain panel is still spawned at startup with the selected frontend ready
-one `Alt+`-switch away. Main resumes its saved conversation in that workspace;
-only its first launch without a saved mapping scans recent conversations,
-skipping any the frontend can't reopen, including one that never got a real
-exchange, one another live agent is still in, and any belonging to a background
-agent you started from the panel. If a resume is refused anyway the agent quits
-at once, so brain opens a fresh session in its place and tells you *"couldn't
-resume your last conversation; started a new brain chat"*. A fresh startup
-failure leaves the permanent tab visible with an unavailable status.
+`Alt+H` focuses the active main view and `Alt+L` focuses the brain panel
+logically on either saved panel side; the focused panel's border brightens and
+the unfocused one dims. On ordinary startup, saved manual sessions restore into
+the panel unfocused under `tasks`/`brain_dir` so task navigation works
+immediately (while `--no-manual-sessions` skips startup restore and leaves the
+main view at full width until a session opens). Main resumes its saved
+conversation in that workspace; only its first launch without a saved mapping
+scans recent conversations, skipping any the frontend can't reopen, including
+one that never got a real exchange, one another live agent is still in, and any
+belonging to a background agent you started from the panel. When a saved
+candidate is definitely missing or refused before any turn is submitted, brain
+starts a fresh conversation under the same manual identity and explains that
+Main's saved conversation could not be reopened; elapsed time or a dead child
+alone does not trigger an exit-only fresh retry. An ambiguous or fresh startup
+failure cleans up and closes the failed tab (collapsing the panel to full width
+if no other tabs remain), leaves the main view usable with a persistent error
+banner, and records the target for **Retry failed session**.
 `Alt+U` / `Alt+D` scroll the focused panel a half-page
 up / down (the brain panel by half its visible rows, the search panel by a page
 of its match list): a keyboard-only alternative to the wheel that fires even
@@ -70,12 +79,21 @@ operations on that facade; only the Claude, Codex, OpenCode, and pi adapters kno
 commands, input sequences, session rules, and hooks. Whole-shell teardown
 explicitly shuts down all controllers before their transports are dropped.
 
-**Closing vs quitting.** Main is a Manual session fixed at internal tab 0
-(display slot 1): a normal agent exit relaunches its controller in the same tab
-without moving focus or the selected tab. A launch
-failure leaves Main and its status visible. `Ctrl+X` never closes Main or a
-receiver run. It closes only the selected Additional manual or skill session.
-To **quit `brain`** entirely, press `Esc` or `Ctrl-c` from the **search** panel.
+**Closing vs quitting.** Main is a Manual session rendered first when admitted:
+explicit Close (`Ctrl+X` or Close picker) or a normal established agent exit
+closes Main into reservation (holding its exact native lock until TUI quit
+without auto-relaunching) and collapses the panel to full width if it was the
+last tab. Reopening Main (`Ctrl+M`, **Message brain**, or **Reopen Main**)
+resumes that exact conversation or explains that it could not be reopened and
+starts fresh under the same Manual identity. A launch failure leaves the main
+view usable with an actionable error banner and records the target for **Retry
+failed session**. `Ctrl+X` and the Close picker close any admitted session
+(Main, Additional, Skill, or Receiver); closing a Receiver atomically cancels
+only that unanswered job and queues one unavailable notice. **Close all manual
+sessions (keep saved)** / **Restore manual sessions** toggles the entire manual
+set without deleting saved records or disturbing Skill/Receiver tabs.
+To **quit `brain`** entirely, press `Ctrl+Q` (or `Esc` / `Ctrl-c` from the
+**search** panel).
 
 Manual sessions retain their identity, title, order, and native-session mapping
 across shell restarts. Startup restores Main first, then Additional manual
@@ -84,8 +102,9 @@ fresh native conversation under the same manual identity. A failed restore
 retains its saved record for the next restart, including a child that spawns
 successfully but exits during startup. Every manual launch must be observed
 alive after its five-second startup grace period before a later exit counts as
-normal. An early fresh exit leaves the saved session unavailable, without
-repeated respawns; Main remains visible. Closing an Additional manual
+normal. An early fresh or ambiguous exit closes the failed tab (retaining its
+saved mapping without repeated respawns) and records the failure for **Retry
+failed session**, collapsing the panel to full width if no other tabs remain. Closing an Additional manual
 session (including a normal agent exit) removes its saved mapping; quitting the
 shell preserves every mapping and releases each exact manual-session lock
 after shutting down all controllers.
@@ -133,7 +152,7 @@ Daily triage is the **builtin** one. Saying **Yes** to the startup "Today's
 triage isn't done. Run it now?" nudge no longer types `/triage` into your main
 session and blocks it for the whole pass; the panel grows a **Daily triage** tab
 holding a separate session seeded with `/triage`, and the pass runs there while
-tab 1 stays free. The builtin is offered only while the workspace's daily-triage
+Main stays free. The builtin is offered only while the workspace's daily-triage
 check is enabled (`brain config set enable_daily_triage_check=…`, or the
 palette's *Disable/Enable daily triage alert* row), and it is not editable or
 removable — unlike the ones you declare yourself.
@@ -161,17 +180,19 @@ twice. Several *different* skill sessions can run at once, each in its own tab.
 
 **Switching tabs.** Cycle with **`Alt+[`** / **`Alt+]`** (previous / next) from
 either panel; the panel shows a `1 Brain` · `2 Daily triage` · `3 Email triage` …
-strip while any additional tab is live, in the order tabs were opened. The
-**command palette** carries **Show main brain session** followed by **Show
-<title> session** rows in stable tab order for each open manual or skill tab,
-plus **Next brain tab** / **Previous brain tab**. It always carries **Close a
-brain session**, which opens a picker containing every session: Additional
-manual and Skill sessions are closeable and appear first; Main and Receiver
-sessions appear last, dimmed and crossed out with a yellow `[not closeable]`
-annotation. (`Alt+1` selects the
-main session and `Alt+<n>` the nth additional tab directly too, but terminal
-`Alt+digit` handling is unreliable, so the bracket cycle and palette rows are the
-dependable paths.)
+strip in projected admission order (`Brain` first when admitted, then additional
+tabs). The **command palette** carries **Message brain** `[^M]`, **Start new
+brain session**, **Rename session**, **Close a brain session** `[^X]`, **Close
+all manual sessions (keep saved)** / **Restore manual sessions**, **Retry failed
+session**, **Start a new conversation in this session** `[^N]`, contextual
+**Focus Main** / **Reopen Main**, followed by **Show <title> session** rows for
+every open tab including receivers (with dimmed `⌥1`..`⌥9` slot hints for
+occupied slots 1–9), plus **Next brain tab** / **Previous brain tab**. The Close
+picker lists every admitted session in projected order (preselecting the active
+tab) plus any waiting skill requests; all rows are closeable, and Receiver rows
+show the warning `Cancel this request and notify the sender if unanswered`.
+(`Alt+1`..`Alt+9` select occupied slots directly on terminals that support
+Alt+digit, while brackets and palette rows work everywhere.)
 
 The same strip and slot order can hold a distinct background receiver-run tab.
 Receiver sessions have Email and SMS subtypes and remain receiver-owned.
@@ -208,7 +229,8 @@ resumed. Because a run can involve back-and-forth with you, "the agent stopped
 talking" is not a reliable done signal — instead brain appends a short completion
 protocol to the prompt it sends, and the run POSTs a one-time token to the local
 brain server once it truly finishes. brain then **auto-closes that tab**,
-dropping you back to tab 1 with a `✓ <title> complete` flash. The run may also
+repairing selection to the surviving neighbor (or collapsing the panel to full
+width if it was the only tab) with a `✓ <title> complete` flash. If the session cannot be shut down, the tab still closes but brain reports `session could not close` instead of success. The run may also
 declare output files that must exist first, and brain holds the tab open until
 they do. Closing a tab yourself is `Ctrl+X` while on it (it ends only that
 session). If you quit `brain` mid-run the session is simply lost — nothing to
@@ -231,7 +253,7 @@ conversation. Only Main's first launch without a mapping searches recency,
 excluding conversations already mapped to Additional sessions. Claude requires
 a real conversation in the workspace transcript that no live process holds.
 OpenCode asks the configured command for
-`session list --format json` in the selected root and resumes only a live,
+`session list --format json --pure` in the selected root and resumes only a live,
 non-archived, non-deleted root session whose reported directory is that exact
 root. If a stale DB row no longer has matching frontend evidence, Brain skips
 it and starts a fresh chat with a status-line explanation. Codex resumes when it
@@ -312,8 +334,9 @@ settings, while workspace-only startup validates the capability lists too.
 
 **Swap the layout.** The palette's "Move brain panel to the left/right"
 command flips which side the brain panel sits on; the choice is persisted
-(`<workspace-cache>/state.db`), so it sticks across runs. `Alt+H`/`Alt+L`
-follow the new layout (always left/right).
+(`<workspace-cache>/state.db`), so it sticks across runs (even while the panel
+is hidden, without opening a session). `Alt+H` / `Alt+L` keep their logical
+meaning (main view vs. brain panel) on either side.
 
 **Opening files never closes the shell.** Selecting a file in search opens
 it without tearing the shell down (see "The fuzzy picker" below): text files
@@ -367,12 +390,15 @@ The "ask which one" step is a picker of its own:
 
 ### What's in it
 
-- **Brain sessions.** *Message brain* `[^M]` selects and focuses Main,
-  launching it if unavailable; *Start new brain session* immediately opens a
-  workspace-named Additional manual tab; *Rename session* and *Close a brain
-  session* `[^X]` open the all-session pickers; *Start a new conversation in
-  this session* `[^N]`; *Show main brain session*, each configured skill-session
-  **Run** row, and a **Show** row per open manual or skill tab.
+- **Brain sessions.** *Message brain* `[^M]` ensures and focuses Main;
+  *Start new brain session* immediately opens a workspace-named Additional
+  manual tab; contextual *Focus Main* / *Reopen Main* (`ShowMainBrainSession`);
+  *Close all manual sessions (keep saved)* / *Restore manual sessions*;
+  *Retry failed session*; *Rename session* and *Close a brain session* `[^X]`
+  open the all-session pickers (every admitted tab and waiting skill is
+  closeable in Close); *Start a new conversation in this session* `[^N]`; each
+  configured skill-session **Run** row; and a **Show** row per open non-Main tab
+  (Additional Manual, Skill, or Receiver) with its occupied 1-based slot hint.
 - **Tasks.** *Add task*, *Start*, *Mark as complete* `[^D]`, *Message brain
   about* `[^⇧M]`, *Expand / Collapse notes* `[l]`, *Open link* `[^O]`, *Remove*
   `[^⌫]`, *Reassign*, *Defer +1d / +7d / +14d*, *Filter by assignee*, *Search
@@ -455,7 +481,8 @@ management and reporting commands stay outside the persistent shell.
 
 | Command | Behavior |
 | --- | --- |
-| `brain` | Open the persistent shell on this machine's `default_tui_view` target (`tasks` unless set, with brain directory substituted when there are no tasks) and the brain panel on this machine's `default_agent_frontend` (Claude unless set). |
+| `brain` | Open the persistent shell on this machine's `default_tui_view` target (`tasks` unless set, with brain directory substituted when there are no tasks) and restore saved manual sessions into the optional brain panel on this machine's `default_agent_frontend` (Claude unless set). |
+| `brain --no-manual-sessions` | Start the persistent shell for one run without opening saved manual sessions (full-width main view; skills, triage, and enabled receivers remain eligible, and `Ctrl+M` / **Reopen Main** / **Restore manual sessions** can open sessions on demand). Also accepted on delegated `brain tasks` TUI invocations; rejected on non-TUI utility commands and `--no-tui`. |
 | `brain --claude` / `brain -cl` | Open the same shell with Claude in the brain panel, whatever this machine's `default_agent_frontend` says. |
 | `brain --codex` / `brain -cx` | Open the same shell with Codex in the brain panel. |
 | `brain --open-code` / `brain -oc` | Select the OpenCode brain-panel adapter. Brain launches OpenCode in the selected workspace, passes the initial prompt separately, tracks the OpenCode session ID, and delivers completion through the shared controller lifecycle. Selecting two frontends exits with `🔴 Choose one agent frontend: --claude, --codex, --open-code, or --pi.` |
@@ -463,7 +490,7 @@ management and reporting commands stay outside the persistent shell.
 | `brain env set default_agent_frontend=<claude\|codex\|opencode\|pi>` | Choose which frontend the brain panel launches on **this machine** when no selector flag is passed. Machine-local, so each machine on a workspace can differ. |
 | `brain env set default_tui_view=<tasks\|brain_dir\|brain_llm>` | Choose this machine's TUI startup target. The setting is machine-global across its registered workspaces and never syncs to another machine. |
 | `brain --workspace <workspace>` / `brain -w <workspace>` | Select a workspace by canonical name or alias before an ordinary command runs. Omitting it selects the machine default. The option may appear before or after a subcommand or delegated task positional. `--workspace=<workspace>` is equivalent; `--` ends option extraction. |
-| `brain tasks [view/date/query] [flags]` | Open the shell on the given tasks view/selector/search. `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` / `-oc`, or `--pi` / `-pi` may be passed before or after `tasks` and its delegated positionals. `--` stops selector extraction. |
+| `brain tasks [view/date/query] [flags]` | Open the shell on the given tasks view/selector/search. When no explicit view, selector, or search is given, startup still resolves through `startup_destination` (opening the brain directory when `default_tui_view=brain_dir` or when the task store is empty). `--no-manual-sessions` and `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` / `-oc`, or `--pi` / `-pi` may be passed before or after `tasks` and its delegated positionals. `--` stops selector extraction. |
 | `brain tasks --no-tui …` | Print the resolved task list as plain text (no TUI). |
 | `brain tasks complete <id>` | Mark a task or habit complete natively, no TUI. Also re-syncs the day's agenda markdown the completion just invalidated (see [Keeping the day's agenda in sync](#keeping-the-days-agenda-in-sync)). |
 | `brain tasks sync-agenda [<id>] [--action done\|defer\|touch] [--date YYYY-MM-DD]` | Re-sync the day's agenda after any task/habit mutation, without mutating anything itself. This is the one implementation of that sync; native completion runs the same code in-process and the bundled `/todo` mutator scripts shell out to it. Omitting the id refreshes only the CSV-derived snapshot sections; `--action` defaults to `touch`, which never edits the plan. |
@@ -908,7 +935,7 @@ delegated task values.
   `__pycache__/**` at any depth, `*.pyc`, plus
   `.opencode/{package.json,package-lock.json,bun.lock,.gitignore}`)
   are excluded from sync and never trigger the change-watcher. Every machine
-  rebuilds them for itself. Brain's `.opencode/plugins/brain.js` bridge is still
+  rebuilds them for itself. Brain's `.brain/hooks/opencode_brain_plugin.js` bridge (loaded explicitly via RFC 8089 `file://` URI; pre-`0.121.0` `.opencode/plugins/brain.js` is retired on upgrade) is still
   synced.
 - A sync whose remote is missing `tasks/SCHEMA.json` **publishes it** rather than
   refusing, provided the remote's task CSVs hold no legacy rows. Remote CSVs that
@@ -1366,9 +1393,12 @@ session-start and session-stop bridge commands; bridge and plugin files must
 exactly match Brain's bundled bytes. OpenCode compatibility additionally checks
 the configured command's version, required TUI flags, JSON session listing,
 generated capability schema, and plugin load in disposable HOME/XDG roots.
-Claude compatibility requires a runnable Claude Code 2.1.196 or later whose
-version command returns one exact `major.minor.patch (Claude Code)` record,
-because receiver observation depends on its `prompt_id` hook field. Older,
+Claude compatibility checks both the `2.1.196` `prompt_id` observation floor
+(required by receiver progress observation) and the exact characterized
+`2.1.345 (Claude Code)` build required for private-profile isolation, accepting
+only one exact `major.minor.patch (Claude Code)` version record and rejecting
+both older and newer uncharacterized builds identically in `brain tasks doctor`
+and launch. Older, newer uncharacterized,
 malformed, identity-free numeric, noisy, ambiguous, or unavailable configured
 Claude commands are reported with an upgrade or `claude_cmd` remediation before
 Brain attempts a launch. It reports the rclone probe, and appends the same
@@ -1727,10 +1757,14 @@ dedicated `AgentController` and PTY, and leaves later arrivals durable and
 unclaimed. Claude, Codex, OpenCode, and pi use the same launch, lifecycle,
 completion, and shutdown facade. Fresh and native-resume prompts are passed in
 the isolated controller's initial launch request, never as interactive input to
-that controller or the selected main-panel controller. Receiver launch and terminal close never
-change the current main view, selected tab, panel visibility, or keyboard
-focus; ordinary interactive input remains available on the user's selected
-tab. There is no receiver socket, in-memory inbound queue, screen sampling,
+that controller or the selected main-panel controller. Background receiver
+admission and terminal close always preserve keyboard focus, the active main
+view, modals/filters/scroll, and any existing tab selection: when admitted into
+an empty (hidden) panel, `reconcile_brain_after_change` opens the split on the
+saved side and selects the receiver as the sole visible tab while keeping
+keyboard focus on the main view, and terminal removal of a sole receiver
+collapses the panel back to full width; ordinary interactive input remains
+available on the user's focused surface. There is no receiver socket, in-memory inbound queue, screen sampling,
 panel-activity wait, warm-panel lease, or local-input lock.
 
 Each active tick renews the exact claim, resolves the lifecycle-owned native
@@ -2509,10 +2543,14 @@ list.
   without a persistent config change; enabling it re-checks immediately, so an
   outstanding triage surfaces the modal at once. The palette also carries one
   **Run \<label\>** row per skill session the workspace offers (see "Skill
-  sessions" above), **Start new brain session**, **Rename session**, **Close a
-  brain session**, **Show main brain session**, and one **Show \<title\>
-  session** row per open manual or skill tab. Rename and Close list actionable
-  sessions first and disabled sessions last.
+  sessions" above), **Start new brain session**, contextual **Focus Main** /
+  **Reopen Main**, **Close all manual sessions (keep saved)** / **Restore manual
+  sessions**, **Retry failed session**, **Rename session**, **Close a brain
+  session**, and one **Show \<title\> session** row per open non-Main tab
+  (Additional Manual, Skill, or Receiver) with its 1-based slot hint. **Rename**
+  lists actionable Additional Manual sessions first and disabled sessions last;
+  **Close** lists every admitted session in projected order plus any waiting
+  skill requests with every row closeable and zero disabled rows.
 - **Cancel**: `Esc` / `Ctrl-c` exits with no action.
 
 See [keybindings.md](keybindings.md) for the complete key table including

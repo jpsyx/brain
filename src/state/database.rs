@@ -390,13 +390,14 @@ impl Db {
         rows.flatten().collect()
     }
 
-    /// Return the exact frontend session currently locked by one live shell lineage.
-    #[must_use]
-    pub fn locked_session_for_instance(
+    /// Return the exact frontend session currently locked by one live shell
+    /// lineage, propagating SQLite errors instead of converting them to `None`.
+    pub fn locked_session_for_instance_checked(
         &self,
         instance: &str,
         scope: &SessionScope,
-    ) -> Option<String> {
+    ) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension as _;
         self.conn
             .query_row(
                 "SELECT agent_session_id FROM brain_sessions
@@ -412,7 +413,20 @@ impl Db {
                 ],
                 |row| row.get(0),
             )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Return the exact frontend session currently locked by one live shell lineage.
+    #[must_use]
+    pub fn locked_session_for_instance(
+        &self,
+        instance: &str,
+        scope: &SessionScope,
+    ) -> Option<String> {
+        self.locked_session_for_instance_checked(instance, scope)
             .ok()
+            .flatten()
     }
 
     /// Try to lock an existing free session to this shell. Returns `true`

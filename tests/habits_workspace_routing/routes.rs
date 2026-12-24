@@ -57,6 +57,14 @@ fn habits_post_mutates_only_the_workspace_named_by_ingress() {
 #[test]
 fn skill_session_completion_is_recorded_only_for_the_ingress_workspace() {
     let server = ServerFixture::new(FAMILY_ID);
+    let family_ws = workspace(server.home.path(), "family", FAMILY_ID, &server.family_root);
+    brain::skill_session::signal::register_slot(
+        &family_ws,
+        "family-triage",
+        1,
+        &server.family_lease.to_string(),
+    )
+    .expect("register family skill slot");
     let signal_file = |id: &str| {
         brain::workspace::WorkspacePaths::new(server.home.path(), workspace_id(id))
             .cache_dir()
@@ -74,12 +82,9 @@ fn skill_session_completion_is_recorded_only_for_the_ingress_workspace() {
 
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(
-        brain::skill_session::signal::read_signal(
-            &workspace(server.home.path(), "family", FAMILY_ID, &server.family_root,),
-            "family-triage"
-        )
-        .expect("family completion signal")
-        .token,
+        brain::skill_session::signal::read_signal(&family_ws, "family-triage")
+            .expect("family completion signal")
+            .token,
         "family-triage"
     );
     assert!(signal_file(FAMILY_ID).is_file());

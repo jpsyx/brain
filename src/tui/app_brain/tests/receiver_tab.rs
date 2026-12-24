@@ -19,7 +19,7 @@ fn receiver_controller(app: &App, recording: &TransportRecording) -> AgentContro
     )
 }
 
-fn visible_state(app: &App) -> (MainView, bool, BrainTab, Panel) {
+fn visible_state(app: &App) -> (MainView, bool, Option<BrainTab>, Panel) {
     (
         app.shell.main_view(),
         app.brain.any_panel_visible(),
@@ -33,11 +33,13 @@ fn background_receiver_lifecycle_never_changes_view_visibility_tab_or_focus() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
     let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let (main, _main_rec) = recording_controller(&app, true, "main");
+    app.brain.install_main(main);
     app.shell.show_main_view(MainView::BrainSearch);
     let before = visible_state(&app);
     assert_eq!(
         before,
-        (MainView::BrainSearch, true, BrainTab::Main, Panel::Tasks)
+        (MainView::BrainSearch, true, Some(BrainTab::Main), Panel::Tasks)
     );
 
     let running = TransportRecording::default();
@@ -124,7 +126,10 @@ fn second_receiver_run_is_rejected_and_shut_down_without_moving_the_user() {
     assert_eq!(app.brain.receiver_run_observations().len(), 1);
     assert_eq!(app.brain.receiver_run_observations()[0].id, first);
     assert_eq!(rejected_recording.shutdowns(), 1);
-    assert_eq!(visible_state(&app), before);
+    assert_eq!(app.shell.main_view(), before.0);
+    assert!(app.brain.any_panel_visible());
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(first)));
+    assert_eq!(app.shell.focus(), before.3);
 }
 
 #[test]
@@ -230,9 +235,9 @@ fn interleaved_receiver_tabs_use_the_same_order_for_strip_slots_and_cycles() {
     );
     assert!(app.select_brain_tab(BrainTab::Session(first_skill)));
     app.cycle_brain_tab(true);
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(receiver));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(receiver)));
     assert!(app.select_brain_tab_slot(3));
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(second_skill));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(second_skill)));
 }
 
 #[test]
@@ -263,7 +268,7 @@ fn ctrl_x_on_a_receiver_tab_leaves_that_run_intact() {
         );
 
         assert!(!quit);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Session(receiver));
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(receiver)));
         assert_eq!(app.brain.receiver_run_observations().len(), 1);
         assert!(app.brain.receiver_run_controller(receiver).is_some());
         assert_eq!(receiver_recording.shutdowns(), 0);

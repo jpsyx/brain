@@ -8,17 +8,22 @@ use ratatui::{
 
 use crate::render::{ACCENT_RED, TEXT_DIM, TEXT_PRIMARY};
 
-pub(super) fn draw_error(f: &mut Frame, message: &str, can_dismiss: bool, area: Rect) -> Rect {
+pub(crate) fn error_banner_height(message: &str, area: Rect) -> u16 {
     let paragraph = Paragraph::new(message)
         .style(Style::default().fg(ACCENT_RED).add_modifier(Modifier::BOLD))
         .block(Block::default().padding(Padding::horizontal(1)))
         .wrap(Wrap { trim: true });
-    let height = u16::try_from(paragraph.line_count(area.width.max(1)))
+    u16::try_from(paragraph.line_count(area.width.max(1)))
         .unwrap_or(u16::MAX)
         .saturating_add(1)
-        .min(area.height);
-    let [content, banner] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area);
+        .min(area.height)
+}
+
+pub(super) fn draw_error_in_band(f: &mut Frame, message: &str, can_dismiss: bool, banner: Rect) {
+    let paragraph = Paragraph::new(message)
+        .style(Style::default().fg(ACCENT_RED).add_modifier(Modifier::BOLD))
+        .block(Block::default().padding(Padding::horizontal(1)))
+        .wrap(Wrap { trim: true });
     let [body, hint] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(banner);
     f.render_widget(paragraph, body);
     if can_dismiss {
@@ -36,5 +41,4 @@ pub(super) fn draw_error(f: &mut Frame, message: &str, can_dismiss: bool, area: 
             hint,
         );
     }
-    content
 }

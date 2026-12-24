@@ -57,7 +57,7 @@ fn doctor_plan_names_every_check_before_running() {
             "{plan}"
         );
     }
-    assert!(!plan.contains("Codex: probing"), "{plan}");
+    assert!(plan.contains("Codex: probing configured command"), "{plan}");
     assert!(plan.contains("rclone: probing PATH"), "{plan}");
     assert!(plan.contains("sync config: reading brain env"), "{plan}");
 }

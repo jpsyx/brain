@@ -111,7 +111,10 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                         && expr_is_brain_path(&init.expr, self.const_aliases, &scope)
                     {
                         scope.insert(var_name);
-                        *self.brain_var_stack.last_mut().expect("scope") = scope.clone();
+                        self.brain_var_stack
+                            .last_mut()
+                            .expect("scope")
+                            .clone_from(&scope);
                     }
                     self.visit_expr(&init.expr);
                     if let Some((_, diverge)) = &init.diverge {

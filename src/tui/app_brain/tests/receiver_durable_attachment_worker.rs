@@ -3,7 +3,7 @@ use super::*;
 use crate::main_view::MainView;
 use crate::server::receiver::{AttachmentRef, StagedAttachment};
 use crate::state::{ReceiverConversationIdentity, ReceiverJobState};
-use crate::tui::model::{BrainTab, Panel};
+use crate::tui::model::Panel;
 
 use super::receiver_attachment_worker_support::ControlledAttachmentWorker;
 use super::receiver_durable_support::ReceiverClock;
@@ -20,10 +20,7 @@ fn attachment_staging_starts_and_the_tick_returns_without_launch_or_focus_mutati
         app.effective_brain_tab(),
         app.shell.focus(),
     );
-    assert_eq!(
-        before,
-        (MainView::BrainSearch, BrainTab::Main, Panel::Tasks)
-    );
+    assert_eq!(before, (MainView::BrainSearch, None, Panel::Tasks));
     let mut inbound = receiver_job(&app, sms_actor(), Channel::Sms, "inspect the media");
     inbound.attachments = vec![AttachmentRef {
         url: "https://media.example.test/private".to_owned(),

@@ -28,9 +28,10 @@ here to find the code. Keep this in sync when you rename a concept.
 
 ## The two-axis layout model
 
-The merged `brain` shell has **three main views** and **one app-level panel**.
-At most one main view shows at a time; the permanent brain panel stays alongside
-it. Main remains present even when its controller is temporarily unavailable.
+The merged `brain` shell has **three main views** and **one optional app-level panel**.
+At most one main view shows at a time; the brain panel appears only when at least
+one session is admitted and hides to full-width main-view geometry when zero
+sessions are open.
 
 | Plain English | What it means | Code |
 | --- | --- | --- |
@@ -43,24 +44,27 @@ it. Main remains present even when its controller is temporarily unavailable.
 | **logs view** | The scrollable diagnostic-log surface reached through the palette or the three-view cycle. | `MainView::Logs`; `tui::state::ShellState`; `src/tui/logs_view.rs` |
 | **brain panel** | The live agent chat session in a PTY. Claude is the default; `--codex` / `-cx` selects Codex, `--open-code` / `-oc` selects OpenCode, and `--pi` / `-pi` selects pi. App-level: the panel does **not** belong to a main view and stays open across a view switch. (Formerly called the *claude panel* in the `tasks` project.) | `src/agent/controller/` (`AgentController`); `src/pty_pane.rs` (`PtyPane` transport); controller ownership in `tui::state::BrainPanelState`; frontend configuration in `tui::state::AppContext` |
 | **brain-panel tab** | Which session the brain panel is showing: the main session (`BrainTab::Main`) or one additional manual, skill-session, or receiver-run tab (`BrainTab::Session(SessionTabId)`). Every additional tab shares one lifetime-monotonic ID order, while its kind-specific metadata stays distinct. | generic storage in `tui::state::brain::sessions`; active identity in `tui::state::ShellState`; navigation in `src/tui/app_brain_tab.rs` |
-| **manual session** | A persistent interactive conversation, either permanent Main or a named Additional tab. Its durable ID, title, order, and native-session mapping survive shell shutdown; closing an Additional session removes its mapping. | `manual_session::ManualSessionRecord`; `state::manual_session`; `tui::app_manual_session` |
+| **manual session** | A persistent interactive conversation, either Main or a named Additional tab. Its durable ID, title, order, and native-session mapping survive shell shutdown and bulk preserve-close; individually closing an Additional session removes its mapping, while closing Main reserves its exact conversation until TUI quit. | `manual_session::ManualSessionRecord`; `state::manual_session`; `tui::app_manual_session` |
 | **skill session** | A dedicated ephemeral agent session for **one prompt**, run in its own brain-panel tab and auto-closed when the run signals completion. Daily triage is the builtin one; a workspace declares its own in the `skill_sessions` env array (`title`, `prompt`, `command_label`). Nothing requires the prompt to be a skill; that is just the intent. | `src/skill_session/` (`SkillSessionSpec`, `SkillSessionKey`, `signal`, `prompt`); `src/tui/app_skill_session/` |
-| **receiver-run tab** | A background brain-panel tab reserved for one claimed durable receiver job, unique isolated-run instance, and dedicated `AgentController`. Its fresh or native-resume prompt is initial launch data, never injected interactive input. A workspace process admits at most one at a time and shuts down a rejected duplicate. The event-loop coordinator inserts it in the background, so launch and terminal close never select a tab, change the main view, or move keyboard focus. | coordinator in `tui::app_brain::receiver`; metadata and controller in `tui::state::brain::sessions` |
+| **receiver-run tab** | A background brain-panel tab reserved for one claimed durable receiver job, unique isolated-run instance, and dedicated `AgentController`. Its fresh or native-resume prompt is initial launch data, never injected interactive input. A workspace process admits at most one at a time and shuts down a rejected duplicate. Background admission and terminal removal always preserve keyboard focus, active main view, and any existing tab selection; when admitted into an empty panel, `reconcile_brain_after_change` opens the split on the saved side and selects the receiver as the sole visible tab (keeping keyboard focus on the main view), and removing a sole receiver collapses the panel back to full width. | coordinator in `tui::app_brain::receiver`; metadata and controller in `tui::state::brain::sessions` |
 | **panel** | Generic term; in this app the only panel is the brain panel. | — |
 | **sub-view** | A mode *inside* one main view, never a fourth entry in `MainView::CYCLE`. Two main views have them. The **tasks view**'s sub-views are its tabbed modes (`today`, `mit`, `past_due`, `week`, `habits`, `backlog`, `all`); these were called "views" in the old `tasks` project, and `Tab` / `Shift+Tab` cycle them. The **brain-directory view**'s sub-views are the fuzzy **search** picker and the directory **tree**; `Alt+Enter` switches to the tree on the highlighted entry, `Ctrl+E` switches to it at the brain root, and `Alt+Enter` or `Esc` returns. | tasks: `view::View` + `View::CYCLE` (`src/tasks/view/`); brain directory: `tui::state::BrainDirView` (`src/tui/state/shell.rs`) + `src/tree/` |
 | **tree sub-view** / **the tree** / **the file explorer** | The brain-directory view's directory tree: the entries the search picker already collected, nested under the current search scope, with a synthetic `../` row that re-roots one level up and never climbs above the brain root. "File explorer" is the same thing under the name its palette rows use — `Alt+Enter` opens it on the highlighted entry, `Ctrl+E` at the brain root with nothing expanded. | `tree::TreeView` (`src/tree/`); glue in `src/tui/tree_view.rs`; `EntryCommand::Explore`, `GlobalAction::OpenFileExplorer` |
 | **hidden row** | A tree row whose path has a dotted component below the walk root — the dotted name itself *and* anything inside it. Out of sight by default; `.` (or the palette's Show / Hide hidden files row) brings them in, dimmed, and writes the choice to the portable `show_hidden_files` config. The search picker never lists them. | `entry::hidden_below`, `entry::Hidden` (`src/entry.rs`); `TreeView::show_hidden`; `GlobalAction::ToggleHiddenFiles` |
-| **focus** | Which surface receives keystrokes: the active main view, or the brain panel. `Alt+H`/`Alt+L` move focus between the spatial left/right halves. | `tui::state::ShellState` |
+| **focus** | Which surface receives keystrokes: the active main view, or the brain panel. `Alt+H` focuses the active main view and `Alt+L` focuses the brain panel (logical routing on either saved side). | `tui::state::ShellState` |
+| **session handle / admission registry** | The authoritative runtime identity and lifecycle phase (`Starting`, `Live`, `Closing`) for every admitted tab. Visibility, projected tab order, and checked close revalidation derive strictly from admitted handles, distinct from a pending skill start waiting with no tab slot. | `tui::model::SessionHandle`; `tui::state::brain::admission::{AdmissionRegistry, AdmissionPhase}` |
+| **Main reservation** | Closed Main retaining its durable mapping and native `locked_pid` until TUI quit so `Ctrl+M` / **Reopen Main** resumes the exact conversation without auto-relaunching or adopting unrelated recency. | `tui::app_manual_session::history::MainHistoryState::Reserved` |
+| **detached cleanup** | Retained cleanup ownership for an unconfirmed controller shutdown, uncommitted manual store release, or fenced receiver launch/answer cleanup that occupies no tab slot once detached and retries until confirmed. | `RetainedFailedController`; `DeferredAdditionalRetire`; `LaunchCleanupPendingReceiverRun`; `ReceiverAnswerControllerCleanup` |
 
 ## Session taxonomy
 
 | Category | Subtype | Lifetime and ownership |
 | --- | --- | --- |
-| **Receiver session** | **Email session** | A receiver-owned Email conversation, with each claimed job running in a background tab. It has no user-close path and appears disabled after closeable sessions in the Close picker. |
-| **Receiver session** | **SMS session** | A receiver-owned SMS conversation with the same background launch, exact cleanup, and user-close exclusions. |
+| **Receiver session** | **Email session** | A receiver-owned Email conversation, with each claimed job running in a background tab. Admitted at probe entry in `Starting` phase without stealing focus; explicit Close (`Ctrl+X` or Close picker) atomically cancels only that unanswered job and queues one unavailable notice. |
+| **Receiver session** | **SMS session** | A receiver-owned SMS conversation with the same background launch, exact cleanup, and explicit single-job cancellation semantics. |
 | **Skill session** | **Daily triage session** | The builtin ephemeral single-prompt run, keyed by `SkillSessionKey::DailyTriage`. Completion, `Ctrl+X`, or selection in the Close picker removes its tab; it is never persisted. |
 | **Skill session** | **User-specified skill session** | An ephemeral run from the machine's `skill_sessions` array, keyed by `SkillSessionKey::Custom(index)`, with the same completion protocol. |
-| **Manual session** | **Main session** | The permanent `Brain` tab at internal tab 0 (display slot 1). `BrainTab::Main` has its own controller slot and `ManualSessionRole::Main` mapping. It cannot be user-closed. |
+| **Manual session** | **Main session** | The `Brain` tab (`BrainTab::Main`, `ManualSessionRole::Main`) rendered first whenever admitted. Explicit Close or normal exit closes Main into reservation (holding its native lock until TUI quit without auto-relaunching), and `Reopen Main` / `Ctrl+M` reopens its exact conversation. |
 | **Manual session** | **Additional manual session** | A named persistent conversation with `ManualSessionRole::Additional` and a stable runtime `SessionTabId`. Closing it removes its durable mapping; quitting the shell preserves it for ordered restoration. |
 
 ## View switching vs. panel focus (two different axes)
@@ -71,7 +75,7 @@ These are deliberately distinct and use different modifiers:
 | --- | --- | --- | --- |
 | **cycle main views** | Change *which main view* is shown (tasks ↔ brain directory ↔ logs). | `Ctrl+H` (left) / `Ctrl+L` (right) | `main_view::ctrl_cycles_view` → `MainView::step` |
 | **jump to a main view** | Go straight to one named main view. | `Ctrl+T` (tasks) / `Ctrl+B` (brain directory) | `main_view::ctrl_jumps_view` |
-| **focus a panel** | Move keyboard focus between the main view and the brain panel (spatial left/right). | `Alt+H` / `Alt+L` | `ShellState::{focus_tasks,focus_brain}` with `App` coordination when task reload is required |
+| **focus a panel** | Move keyboard focus between the main view and the brain panel (logical: `Alt+H` always focuses the main view and `Alt+L` focuses the brain panel on either saved side). | `Alt+H` / `Alt+L` | `ShellState::{focus_tasks,focus_brain}` with `App` coordination when task reload is required |
 
 ## Modals and overlays
 
@@ -88,7 +92,7 @@ These are deliberately distinct and use different modifiers:
 | **session rename picker** | The captive all-session list opened by Rename session. Only Additional manual rows advance; Main, Skill, and Receiver rows are marked not renameable. | `SessionRenamePickerState`; `Overlay::SessionRenamePicker` |
 | **session rename modal** | The captive single-line title input opened from a renameable picker row. It starts prefilled and keeps validation errors inline until Enter succeeds or Esc/Ctrl+C cancels. | `ManualSessionRenameState`; `Overlay::ManualSessionRename` |
 | **error banner** | Persistent failure feedback below both panels in every main view. Typing and navigation preserve it; Esc dismisses it after any active modal has closed. | `StatusState::error`; `tui::draw::error` |
-| **session palette entry** | A snapshot of an open manual or skill tab's stable ID and title, spliced into the palette after the session block. Receiver tabs are excluded. | `SessionPaletteEntry`; `BrainPanelState::user_session_rows` |
+| **session palette entry** | A snapshot of any open non-Main admitted tab (Additional Manual, Skill, or Receiver) carrying `{ id: SessionTabId, title, slot: Option<usize> }` for `GlobalAction::ShowSessionTab(id)`, spliced into the palette after the session block alongside the static contextual `GlobalAction::ShowMainBrainSession` row (`Focus Main` / `Reopen Main`) for Main. | `SessionPaletteEntry`; `BrainPanelState::all_open_session_rows` |
 | **link picker** | The numbered list of a task's openable links (`Ctrl+O`). | `LinkPickerState` |
 
 ## Infrastructure shared by both views
@@ -107,7 +111,7 @@ These are deliberately distinct and use different modifiers:
 | **receiver address routing** | How a provider request picks a workspace now that `/sms` and `/email` are machine-wide: the number or address the message arrived at is matched against each workspace's own published `twilio_from_number` / `resend_from_email`. | `server::receiver::routing` |
 | **receiver enablement** | Persistent selected-workspace intent. It does not mean a TUI or server exists; accepting requires enablement plus an unexpired exact-workspace lease. | `WorkspaceRecord.receiver_enabled`; `receiver_transition` |
 | **unavailable response** | The one channel-specific response emitted when the shared process is alive but the selected target cannot accept. The message is discarded, not queued or replayed. | `server::receiver::unavailable` |
-| **lifecycle bridges** | The generic session-start bridge that attributes a root frontend session to its workspace, actor, and channel, plus the generic session-stop bridge that atomically publishes an authorized response. Claude and Codex invoke them as workspace hooks; the thin OpenCode workspace plugin translates `session.created` and `session.idle` events into the same payloads. | `scripts/agent_session_start_hook.py`; `scripts/agent_session_stop_hook.py`; `scripts/opencode_brain_plugin.js` |
+| **lifecycle bridges** | The generic session-start bridge that attributes a root frontend session to its workspace, actor, and channel, plus the generic session-stop bridge that atomically publishes an authorized response. Claude and Codex invoke them as workspace hooks; the thin OpenCode workspace plugin translates `session.created` (with deferred interactive `lifecycle/ready` until `session.status` `busy`, assistant `message.updated`, or pre-stop `session.idle`), seeded `BRAIN_OPENCODE_RESUME_ID` resumes, and `session.idle` events into the same payloads. | `scripts/agent_session_start_hook.py`; `scripts/agent_session_stop_hook.py`; `scripts/opencode_brain_plugin.js` |
 | **run.sh** | The entry-point script that rebuilds the binary when the sources change, then `exec`s it (no plan, no shell-side effects). | `run.sh` |
 
 | Sharing term | Meaning | Code |
@@ -133,3 +137,14 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 | **not syncing (pending path)** | A path the engine could not sync, with its reason, such as an unsupported file, an unreadable file, or a held deletion. It is listed by `brain sync status` and is retried. | `pending` table in the ledger |
 | **ledger** | The machine-local database of one workspace: known revisions, what the disk shows, the outbox, requests and status. It is never synced. | `<workspace-cache>/sync-v2/ledger.db`; `brain_sync::Ledger` |
 | **sync request** | A row that asks the runner for work: a full pass, a publish, a remote check, a repair, a restore, or a dismiss. Requests are durable, so a runner started later serves them. | `requests` table; `sync::v2::client::submit` |
+
+## M1 Launch & Lifecycle Vocabulary
+
+- **Workspace trust:** Scoped authorization for a single canonical workspace root (never global trust mutation and never blanket hook bypass).
+- **Verified lifecycle:** Exact byte-verified Brain hook scripts and plugin files executing from a private launch bundle (`BRAIN_LIFECYCLE_DIR`) or verified workspace path.
+- **Readiness:** Launch-local initialization proven by a `0600` regular file `BRAIN_LIFECYCLE_DIR/ready` written by the single designated component for that frontend within the 90 s startup bound (distinct from receiver job acceptance or skill completion).
+- **Launch:** One validated, single-use `AgentController` preparation and child spawn under an immutable workspace/actor/channel scope.
+- **Acceptance:** Current-attempt receiver evidence (`attempt_accepted_at_unix_ms`) proving the frontend received the exact terminal receiver job marker before Stop (distinct from lifetime acceptance on an earlier attempt).
+- **Progress:** Subsequent eligible tool-execution pulses (`PostToolUse` / `tool.execute.after`) correlated to the current accepted receiver turn.
+- **Completion:** Verified terminal Stop publication correlated to the current accepted session/turn and exact response artifact.
+- **Delivery:** Exactly-once final answer emission through the durable outbox after atomic completion commit.

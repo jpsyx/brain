@@ -86,8 +86,39 @@ fn handle_stream(
     let deadline = Instant::now()
         .checked_add(STREAM_TIMEOUT)
         .context("server control timeout exceeds the monotonic clock range")?;
-    let response = match crate::server::control::codec::read_until(stream, deadline) {
-        Ok(request) => ControlServer::apply_shared_until(server, request, Instant::now(), deadline),
+    let response = match crate::server::control::codec::read_until::<
+        crate::server::control::protocol::ControlWireRequest,
+    >(stream, deadline)
+    {
+        Ok(crate::server::control::protocol::ControlWireRequest::SnapshotOnly(
+            crate::server::control::protocol::SnapshotWireRequest::Snapshot,
+        )) => ControlServer::apply_shared_until(
+            server,
+            crate::server::control::ControlRequest::Snapshot,
+            Instant::now(),
+            deadline,
+        ),
+        Ok(crate::server::control::protocol::ControlWireRequest::Versioned {
+            protocol_version,
+            request,
+        }) if protocol_version == crate::server::control::CONTROL_PROTOCOL_VERSION => {
+            ControlServer::apply_shared_until(server, request, Instant::now(), deadline)
+        }
+        Ok(crate::server::control::protocol::ControlWireRequest::Versioned {
+            protocol_version,
+            ..
+        }) => {
+            crate::logging::log(format!(
+                "shared-server control rejected reason=protocol-mismatch found={protocol_version} expected={}",
+                crate::server::control::CONTROL_PROTOCOL_VERSION
+            ));
+            ControlResponse::Rejected {
+                message: format!(
+                    "incompatible server control protocol {protocol_version}; expected {}",
+                    crate::server::control::CONTROL_PROTOCOL_VERSION
+                ),
+            }
+        }
         Err(error) => {
             crate::logging::log(format!(
                 "shared-server control codec failed detail={}",

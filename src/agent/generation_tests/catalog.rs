@@ -62,7 +62,7 @@ fn claude_and_codex_receive_the_captured_catalog_with_only_a_read_exception() {
         .render_capabilities(prepared.access_policy().capability_plan().unwrap())
         .unwrap();
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let codex = home.path().join("codex-fixture");
+    let codex_py = home.path().join("codex-fixture.py");
     let script = fs::read_to_string(fixture.join("codex/fake_codex.sh"))
         .unwrap()
         .replace("Harness fixture", "Existing global rules")
@@ -71,13 +71,15 @@ fn claude_and_codex_receive_the_captured_catalog_with_only_a_read_exception() {
             r#"{"type":"harness"}"#,
             r#"{"type":"developer_instructions","from_additional_requirements":false}"#,
         );
-    fs::write(&codex, script).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&codex_py, script).unwrap();
+    fs::set_permissions(&codex_py, fs::Permissions::from_mode(0o700)).unwrap();
+    let codex =
+        crate::agent::compiled_fixture::wrap_script(home.path(), "codex-fixture", &codex_py, &[]);
     let frontends: [Box<dyn AgentFrontend>; 2] = [
         Box::new(ClaudeFrontend::new(
             format!(
                 "{} --append-system-prompt 'Existing global rules'",
-                fixture.join("claude/fake_claude.sh").display()
+                crate::agent::compiled_fixture::fake_claude_bin().display()
             ),
             home.path().into(),
             home.path().join("projects"),

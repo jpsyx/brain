@@ -20,6 +20,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Err(error) = cli.validate_no_manual_sessions() {
+        eprintln!("{}", brain::theme::Theme::active().error_line("🔴", &error));
+        std::process::exit(2);
+    }
+
     if let Some(brain::cli::Cmd::InternalMigration(args)) = &cli.command {
         let _log_guard = migration_log_guard(&cli);
         brain::startup_migration::run_installer(args)?;
@@ -111,6 +116,10 @@ fn main() -> Result<()> {
     if let Err(error) = brain::startup_migration::run_current() {
         exit_with_error(&error, log_guard, removal_json);
     }
+    let invocation = match invocation.downgrade_to_shared() {
+        Ok(guard) => guard,
+        Err(error) => exit_with_error(&error, log_guard, removal_json),
+    };
 
     // An explicitly selected frontend is validated before any workspace, TUI,
     // hook, server, or PTY setup. A frontend that comes from workspace env can

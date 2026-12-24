@@ -143,7 +143,7 @@ fn search_close_persistence_failure_is_rendered_after_the_next_key() {
         "session could not close",
         "injected close persistence failure",
     );
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
     assert_eq!(app.brain.user_session_rows().len(), 1);
     assert_eq!(
         app.services
@@ -176,12 +176,17 @@ fn search_close_shutdown_failure_is_rendered_and_keeps_the_session() {
         "session could not close",
         "injected shutdown failure",
     );
-    assert_eq!(app.effective_brain_tab(), BrainTab::Session(tab));
+    assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(tab)));
+    assert_eq!(
+        app.active_brain_phase(),
+        Some(crate::tui::state::AdmissionPhase::Closing)
+    );
+    let manual_id = app.brain.manual_session_id(tab).expect("manual id").clone();
     assert!(
-        app.active_brain_controller_mut()
-            .unwrap()
-            .is_alive()
-            .unwrap()
+        app.brain
+            .has_retained_failed(&crate::tui::state::PendingLaunchTarget::Additional(
+                manual_id.as_str().to_owned()
+            ))
     );
 }
 
@@ -290,4 +295,41 @@ fn interrupted_sync_explains_the_block_and_keeps_the_full_diagnostic_in_logs() {
                 .any(|line| line.contains("brain sync --pull -w family"))
         );
     }
+}
+
+#[test]
+fn async_main_launch_failure_is_recorded_and_retried_via_retry_failed_session() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut app = feedback_app(&temporary, AgentKind::Codex);
+    app.brain
+        .replace_brain_transport(Box::new(FailingSpawnTransport));
+
+    app.restore_manual_sessions();
+
+    assert!(
+        !app.brain.main_admitted(),
+        "failed async Main startup must not leave a live Main tab"
+    );
+    assert!(
+        app.brain
+            .failed_sessions()
+            .entries()
+            .iter()
+            .any(|entry| entry.target == crate::tui::state::FailedSessionTarget::Main),
+        "async Main launch failure must register Main in FailedSessionRegistry"
+    );
+
+    let repaired = TransportRecording::default();
+    app.brain.replace_brain_transport(repaired.transport());
+    app.retry_failed_session_command();
+
+    assert!(
+        app.brain.main_admitted(),
+        "Retry failed session must launch Main once repaired"
+    );
+    assert_eq!(repaired.launch_specs().len(), 1);
+    assert!(
+        app.brain.failed_sessions().entries().is_empty(),
+        "successful retry must clear Main from FailedSessionRegistry"
+    );
 }

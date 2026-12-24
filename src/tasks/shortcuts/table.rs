@@ -237,7 +237,7 @@ pub(crate) const ALL: &[Shortcut] = &[
     Shortcut {
         keys: "^M",
         label: "brain",
-        desc: "Open / focus the brain panel (resumes your latest session)",
+        desc: "Open or focus Main from either pane (on legacy terminals without Ctrl+M disambiguation, use Alt+H then Ctrl+P and Message brain or Reopen Main)",
         group: Group::Brain,
         in_footer: true,
         commands: &[Global(GlobalAction::MessageBrain)],
@@ -253,7 +253,7 @@ pub(crate) const ALL: &[Shortcut] = &[
     Shortcut {
         keys: "^X",
         label: "close session",
-        desc: "Close the selected manual or skill session; Main and receiver sessions stay open",
+        desc: "Close the selected session (Main, additional, skill, or receiver). Closing a receiver: Cancel this request and notify the sender if unanswered",
         group: Group::Brain,
         in_footer: false,
         commands: &[Global(GlobalAction::CloseSession)],
@@ -261,7 +261,7 @@ pub(crate) const ALL: &[Shortcut] = &[
     Shortcut {
         keys: "^N",
         label: "new session",
-        desc: "Start a new conversation in the selected session (types /new and submits it)",
+        desc: "Start a new conversation in the selected live manual or skill session (types /new; refuses receiver, starting, closing, and empty)",
         group: Group::Brain,
         in_footer: false,
         commands: &[Global(GlobalAction::NewConversation)],
@@ -280,7 +280,7 @@ pub(crate) const ALL: &[Shortcut] = &[
     Shortcut {
         keys: "Alt+[ / Alt+]",
         label: "brain tab",
-        desc: "Cycle the brain-panel tab (main session ↔ each open session). Reliable everywhere; Alt+1 selects the main session and Alt+<n> the nth session on terminals that support Alt+digit",
+        desc: "Cycle occupied brain-panel tabs. Reliable everywhere; Alt+1 through Alt+9 select the matching occupied tab slot on terminals that support Alt+digit",
         group: Group::Brain,
         in_footer: false,
         commands: &[

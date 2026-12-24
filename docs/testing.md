@@ -235,8 +235,9 @@ first move is a failing test that reproduces it, *then* the fix.
   cursor movement, paging, scrolling, `Esc` on an error banner, and `Ctrl+P`
   itself — so widening it is a deliberate edit. A direct-shortcut architecture
   guard additionally requires each `GlobalAction` chord in the event loop to
-  enter `App::execute_global_action`; `Ctrl+X` uses the same kind-gated close
-  path as the close picker's stable-ID selection.
+  enter `App::execute_global_action`; `Ctrl+X` uses the same typed
+  `App::close_session_target(CloseTarget)` path as the close picker across
+  Main, Additional, Skill, Receiver, and waiting-skill targets.
 - **Contextual versus generic wording** (`palette/command/naming.rs` through the
   palette tests). A highlighted task names every task row; nothing highlighted
   makes each read generically; a habit leaves the tasks-only rows generic; the
@@ -268,8 +269,9 @@ first move is a failing test that reproduces it, *then* the fix.
   gutter rather than filling edge to edge, and a narrow one never overflows.
 - **Session rows.** Catalog and runtime tests compare stable manual/skill Show
   actions in the one palette, keep the static session commands always listed,
-  reserve Main and Receiver from Close, keep disabled rows visible at the end of
-  both pickers, and leave every per-session row without a direct-shortcut
+  allow closing any admitted session (Main, Additional, Skill, Receiver, and
+  waiting skills with checked IDs) while displaying a cancellation warning on
+  Receiver rows, and leave every per-session row without a direct-shortcut
   annotation. Manual-session modal tests route real key events through App to
   cover blank and duplicate input, editing, cancellation, captive accelerators,
   rendering, and trimmed fresh launches for Claude, Codex, OpenCode, and pi.
@@ -315,25 +317,13 @@ first move is a failing test that reproduces it, *then* the fix.
   `prompt_id` floor, plus malformed output, identity-free numeric output,
   noisy or ambiguous wrapper output, and an unavailable command. They prove
   only one exact official Claude Code version record is accepted, doctor
-  requires Claude compatibility, the controller rejects an old Claude before
-  transport work, configured commands stay redacted, Codex remains unprobed,
-  and OpenCode retains its existing feature probe. Shared bounded-runner
+  requires Claude and exact Codex (`codex-cli 0.178.0`) compatibility, the
+  controller rejects incompatible Claude or Codex builds before transport work,
+  configured commands stay redacted, and OpenCode retains its existing feature
+  probe. Shared bounded-runner
   characterization still covers timeout, output, wrapper, and process-group
-  behavior. `tests/opencode_smoke.rs`
-  covers `--open-code`,
-  normalized `-oc`, mutually exclusive selection, adapter command generation,
-  trusted named-agent configuration, semantic input translation, session
-  identity, and controller delegation. `tests/opencode_acceptance.rs` drives a
-  real deterministic fake executable through `AgentController`, including
-  exact argv/environment, fresh and validated-resume launch, literal text,
-  immediate submit, native busy-turn follow-up, `/new`, and idempotent shutdown.
-  `tests/opencode_plugin.rs` runs the actual plugin under a Bun/Node SDK harness,
-  covering root/child/resumed event shapes, message selection, minimal
-  environment, failure logging, repeated-idle deduplication, and the real
-  Python bridges plus SQLite DB. `tests/opencode_compatibility_script.rs` and
-  probe unit tests cover required CLI surfaces, generated config schema,
-  plugin loading, timeout/output bounds, caching, and disposable HOME/XDG
-  isolation. Installer and doctor tests cover idempotence, rollback, and exact
+  behavior. OpenCode has no dedicated test files or acceptance
+  cases: they were removed ahead of dropping the frontend (BR-44). Installer and doctor tests cover idempotence, rollback, and exact
   stale plugin/bridge detection. The standalone-installer suite also starts
   from stale mixed Codex hooks, runs repair twice, and proves canonical generic
   hooks are installed exactly once while unrelated settings survive.
@@ -555,15 +545,17 @@ first move is a failing test that reproduces it, *then* the fix.
   editor, quoting) and `iterm_new_tab_applescript` (embeds the command,
   escapes `"`/`\`).
 - **The brain shell's pure bits** (`tui/`). `startup_focus` (the shell
-  lands in the tasks view at startup), `focus_left`/`focus_right`
-  (focus follows the layout swap), `panel_borders` (the right panel owns the
+  lands in the tasks view at startup), `focus_tasks`/`focus_brain`
+  (logical `Alt+H` main-view / `Alt+L` brain-panel focus on either saved panel
+  side), `panel_borders` (the right panel owns the
   divider), and `key_to_bytes` (non-semantic key → terminal byte encoding).
   Recording frontend/transport tests under `tui/app_brain/tests/` cover
   `AgentController` and its App consumers: failed fresh registration prevents
   launch, Enter calls semantic submit and reactivates the scoped store row,
   injected work uses the selected adapter's semantic busy-turn sequence,
   `Ctrl-N` targets the effective Manual or Skill tab, shutdown fires once, and
-  Main remains visible when its controller exits. It also proves half-page scroll targets the
+  closing or exiting Main hides the panel when no other tabs remain while
+  reserving Main's native binding until TUI quit. It also proves half-page scroll targets the
   visible skill-session controller and whole-shell teardown explicitly shuts down
   every controller. The actual `App::open_skill_session` path uses
   the selected adapter, includes only ephemeral hook metadata, and creates no
@@ -578,13 +570,13 @@ first move is a failing test that reproduces it, *then* the fix.
   compaction, Main protection, foreign-key rollback, lock release without
   mapping deletion, and schema up/down preservation of native history.
   `tui::app_brain::tests::manual_session` composes real App and state-store code
-  with recording transports and an injected clock for all three frontends:
+  with recording transports and an injected clock for all four frontends:
   fresh launch, exact saved restore, first Main adoption, refusal replacement,
-  early-exit guards, permanent Main, Additional close, shutdown persistence,
-  workspace-based default naming, durable rename without native-session
-  mutation, renameability gates, and shared palette identities. Wrong-kind
-  close-picker paths prove disabled rows preserve the unrelated tab and do not
-  shut down its controller. `manual_session::failure_feedback` drives the real search
+  early-exit guards, closable/reopenable Main with reservation, Additional close,
+  shutdown persistence, workspace-based default naming, durable rename without
+  native-session mutation, renameability gates, and shared palette identities.
+  Checked-handle close-picker paths prove stale targets never fall through to
+  another session or shut down an unrelated controller. `manual_session::failure_feedback` drives the real search
   palette, rename picker, App, and renderer through spawn, SQLite persistence,
   close, and early-startup failures. It proves visible feedback survives the
   next key, view navigation, and an active rename picker, and that Esc
@@ -1243,8 +1235,10 @@ first move is a failing test that reproduces it, *then* the fix.
   suite: macOS validates the one-second polling fallback, while other platforms
   use notify's recommended native backend.
 - **PTY transport and scrollback** (`pty_pane/tests.rs`). Environment/profile
-  isolation plus `scroll_up`/`scroll_down` enter and clamp scrollback. These
-  spawn a tiny real PTY running `seq`; this is the one place we let a child
+  isolation, `scroll_up`/`scroll_down` clamping, and bounded process-group
+  shutdown escalation (`SIGHUP` -> `SIGTERM` -> `SIGKILL`, plus terminating
+  descendants in the PTY process group that ignore `SIGHUP`). These
+  spawn tiny real PTYs; this is the one place we let a child
   process in because it is deterministic and sub-second.
 
 - **The agenda sync** (`tasks/agenda/tests/`, `tests/agenda_sync_cli.rs`). The
@@ -1597,9 +1591,6 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/status_read_only.rs` | After priming the common automatic migration, filesystem snapshots prove workspace list, sync status, tasks doctor, and server status remain exact, while receiver observations allow only the documented UUID-scoped SQLite coordination artifacts and preserve durable state, including symlink and live-process cases. |
 | `tests/workspace_registry_migration.rs` | Legacy flat-env conversion, exact backups, matching first manifest, idempotence, valid-registry portable-policy upgrade, and persistence-failure preservation. Plus the **machine-global hoist upgrades (v2 → v3 → v4)**: an ordinary command hoists `markdown_to_pdf_path` and then `brain_receiver_public_url` into the machine-global map and strips every record copy, several configured paths collapse onto the first canonical workspace, a machine that never set one gains no global map, the exact previous bytes are backed up once and a rerun is a no-op, every workspace then resolves the one value, and a read-only `workspace list` reads an old schema without rewriting it. The `receiver_origin_upgrade` section proves the **v3 → v4 receiver-origin hoist**: a machine that already configured a receiver has its per-workspace origin hoisted by the next ordinary command, credentials and each workspace's routing number stay in their records, the exact previous bytes are backed up once, and afterwards every `-w` prints the same machine-wide `/sms` URL with no doubled slash and no ingress. The pure rewrite is unit-tested in `workspace::registry::upgrade`. |
 | `tests/workspace_access_policy.rs` + `tests/access_boundary.rs` + `tests/agent_access_adapter.rs` + `tui::app_brain::tests` | Portable mode ownership/defaults, strict and atomic persistence, exact advisory contract, real App launch-context parity, adapter mechanisms, option-terminated prompt argv, selected cwd, honest typed status, naive warning limits, and minimal environment. |
-| `tests/opencode_smoke.rs` + `tests/opencode_acceptance.rs` | Selector, command, session, semantic-input, facade, and deterministic fake-process acceptance for OpenCode without a live provider call. |
-| `tests/opencode_plugin.rs` + `tests/fixtures/opencode/plugin_harness.js` | The real thin plugin under Bun/Node with fake SDK events, root-session filtering, completion extraction, failure logging, repeated-idle deduplication, and generic-bridge publication. |
-| `tests/opencode_compatibility_script.rs` + `agent::opencode::probe` tests | Supported-feature probes, generated config and plugin loading, isolated HOME/XDG state, bounded execution, cache behavior, and the opt-in compatibility script. |
 | `tests/pi_acceptance.rs` + `tests/fixtures/pi/fake_pi.sh` | The facade driving a real fake pi process: the argv pi receives (declined project trust, Brain's extension by path, Brain's session id, and an option-looking prompt kept as one argument after `--`), the exact terminal bytes for typing, submitting, a busy-turn follow-up, and a new session, the Brain identity environment, and no inherited provider secret. |
 | `tests/pi_extension.rs` + `tests/fixtures/pi/extension_harness.js` | The real pi bridge under Bun/Node with a stand-in ExtensionAPI: registered events, `session_start` reason as bridge source, an ephemeral session with no id, last-assistant selection, error and abort suppression, settle-once publication, marker-only receiver authority with a minted turn id bounding its tool events, stdin-only payloads with a minimal environment, a clean no-op without `BRAIN_ROOT`, and one artifact through the real Python bridges and state database. |
 | `agent::pi::probe` tests + `tests/fixtures/pi/fake_pi.sh` | A stand-in `pi` answering the three read-only probe questions, so no test depends on the developer's own pi install, configuration, or provider credentials: version floor (below, exactly at, newer, pre-release, and output from some other program), a `--help` listing missing one flag Brain appends, an unreadable model catalog, an empty one, and a healthy install. `agent::pi::sessions` tests cover pi's working-directory encoding, both directory overrides, and exact session-file matching. |
@@ -1828,6 +1819,23 @@ cargo test --release --test entry_collect
 
 # persistent receiver intent, exact-record isolation, and shared transition
 cargo test --release --test receiver_enablement
+
+# isolated M1 PTY / loopback-model / compatibility fixtures (Python)
+python3 -B -m unittest discover -s tests/fixtures/m1
+scripts/check_m1_trust.py --matrix all
+```
+
+Process-level agent probe and integration tests use a shared, content-hashed
+compiled native fixture (`tests/support/fixture_bin.rs`, wired via
+`src/agent/compiled_fixture.rs` and `tests/support/compiled_fixture_{core,wrap,repo}.rs`)
+so test executables satisfy native Mach-O/ELF preflight screening without
+spawning slow interpreter wrappers. Newly compiled fixtures warm once outside
+probe budgets, hard-linked installs refresh stale inodes atomically, and
+wrapped `#!` test scripts execute through their standard interpreter rather
+than direct per-inode script `execve` so parallel macOS runs do not stall in
+the OS first-exec scanner inside the 2 s `VersionHelp` cap.
+
+```sh
 
 # selected-record provider setup, users, URLs, and ingress stability
 cargo test --release --test receiver_setup_workspace
@@ -2217,14 +2225,15 @@ row and the status-line cancellation message.
 ### Live updates and compatibility-epoch guards
 
 - **Compatibility contract guard** (`startup_migration::compat`).
-  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` alongside
-  `CONTROL_PROTOCOL_VERSION`, `CURRENT_SCHEMA_VERSION`,
-  `REGISTRY_SCHEMA_VERSION`, `USERS_SCHEMA_VERSION`, `TASK_SCHEMA_VERSION`,
+  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` (`3`) alongside
+  `CONTROL_PROTOCOL_VERSION` (`3`), `CURRENT_SCHEMA_VERSION` (`14`),
+  `REGISTRY_SCHEMA_VERSION` (`5`), `USERS_SCHEMA_VERSION`, `TASK_SCHEMA_VERSION`,
   managed skill `compatibility_revision`, and sync-v2 `Profile::Current` schema
   version so any breaking protocol or schema bump forces an explicit decision
   about the compatibility epoch. Pure unit tests cover `install_direction`,
   `instance_compatible_with`, and `decide_install_plan` across same-epoch,
-  breaking-epoch, chained-pending, and downgrade inputs.
+  breaking-epoch, chained-pending (including `minimum_settler_epoch`), and
+  downgrade inputs.
 - **Live registry, metadata, and TUI update notice** (`startup_migration::{live,pending,live_updates,invocation,runner}`, `tui::update_notice`).
   Unit tests exercise kernel-locked `LiveGuard` registration, crash reaping,
   corrupt/legacy conservative epoch-`0` fallback, `stop_idle_background_server`,
@@ -2241,3 +2250,36 @@ row and the status-line cancellation message.
   migrations, chained pending deferral preserving the earliest `from_version`,
   downgrade refusal under active live guards or pending migrations, and full
   cleanup during the `0.114.0 -> 0.113.4` reverse migration.
+
+## M1 Prompt-Free Trust Acceptance Harness
+
+- **Offline release test (`tests/m1_harness.rs`):** Runs `python3 -B -m unittest discover -s tests/fixtures/m1` with null stdin and zero network or installed frontend requirements. Verifies forged-row rejection (zero turns, leaked sentinel, duplicate delivery, completion-only snapshot, missing/duplicate keys, and repo-local output path refusal).
+- **Real-binary matrix script** (Claude, Codex and pi; OpenCode is not exercised, BR-44):
+  - `python3 -B scripts/check_m1_trust.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>`
+- **D42 / M1-F18 launch-compatibility gate (`tests/fixtures/m1/d42.py` & `src/tui/app_brain/tests/launch_compatibility.rs`):**
+  - `python3 -B tests/fixtures/m1/d42.py --self-test` verifies 8 negative validator controls (`failed_exec`, `timeout`, `nonzero_exit`, `null_pty_exit`, `multiline_version`, `swap_failed_exec`, `absent_turn`, and `missing_ready`).
+  - `python3 -B tests/fixtures/m1/d42.py --brain target/release/brain --supported-dir <codex-0.178.0-dir> --results <outside-repo.jsonl>` runs isolated loopback-only `doctor` and public-PTY end-to-end checks against real `codex-cli 0.178.0` and `0.179.0`: unsupported `0.179.0` refusal with zero spawns, unwrapped real `0.178.0` nonce-correlated `LoopbackModelServer` turn and `0600` ready marker, same-TUI swap from `0.179.0` to `0.178.0` followed by a real nonce-correlated turn, missing-calibration fail-closed refusal, and reverse-swap (`0.178.0` to `0.179.0`) fail-closed refusal.
+  - Unit tests in `src/tui/app_brain/tests/launch_compatibility.rs` and `src/agent/controller/preparation/binding_tests.rs` cover Main, saved-mapping preservation, Additional, Skill, ordinary Email/SMS receiver exhaustion (bounded pre-spawn `launch-planning` retries with zero spawns and zero `brain_sessions` rows), recovery Email/SMS receiver refusal (including OpenCode without `--mini`), Codex Node package missing-vendor fail-closed rejection, and post-spawn failed-shutdown lock retention blocking duplicate spawns.
+- **Pinned host builds & PATH:** Verified against `claude 2.1.345`, `codex-cli 0.178.0`, and `pi 1.10.0`. Every evidence row explicitly lists `real_components` separately from `simulated_components` (local model endpoints, simulated SMS/email delivery, and release boundary tests) and writes exclusively to mode `0600` JSONL outside the repository.
+- **Per-case matrix coverage (68 rows):**
+  - `A01:<frontend>:{fresh,trusted}-{canonical,alias}-{default,custom}` (24 rows): full frontend × trust-state × workspace-selector × command-variant cross product exercising Main turn, Additional session (`Start new brain session`), `Ctrl+N` conversation rotation, orderly `Ctrl+Q` relaunch with exact Main + Additional native session ID continuity, and unchanged user trust state across all 3 tested frontends (`claude`, `codex`, `pi`, seeding `~/.pi/agent/trust.json` for `pi`). Note: `codex-cli 0.178.0` emits its first root session-start event (writing DB-authorized `lifecycle/ready`) on first thread/turn start rather than at idle composer; A01 and positive A03 rows still strictly require a verified `lifecycle/ready` marker before passing.
+  - `A01:<frontend>:restart-palette` (3 rows): separate `Ctrl+P -> Restart brain` palette action using an isolated fixture copy of `brain` with pre-restart turn, post-restart turn, and exact native session ID continuity.
+  - `A02:<frontend>` (3 rows): skill session missing-token `400` rejection, wrong-token ignored, valid one-time token `200` closing the tab exactly once, replay ignored, and zero durable manual/receiver bindings; uses a disposable compiled Mach-O argv-forwarding launcher (`tests/fixtures/m1/launcher.py`) over a private `0600` Unix socket for in-memory token handshake (never scraping global `ps` or persisting tokens to disk).
+  - `A03:<frontend>:{sms,email}:{fresh-followup-dup-unrelated,pre-accept-retry,interrupted-recovery,forced-failure}` (24 rows): per-channel fresh + duplicate + follow-up + unrelated queued job with per-answer exact-once provider counts, deterministic pre-acceptance retry on original `job_id`/`job_token` with new attempt instance (via disposable compiled Mach-O launcher failing Attempt 1 pre-exec and execing the real installed binary on Attempt 2), interrupted accepted same-session recovery on unwrapped real installed frontends resuming the exact original `conversation_id` and native session ID, and deterministic forced terminal exhaustion (all 3 attempts failed pre-exec via compiled launcher) emitting exactly one `unavailable-notice` with zero final answers.
+  - `A04:<frontend>` (3 rows), `A06`–`A08:<frontend>` (9 negative-control rows), `A09:claude` (1 row), and `A10:all` (1 row).
+
+### M2 Optional-Panel & Session-Lifecycle Public Acceptance Harness
+
+- **Python PTY prerequisite & intentional teardown (`tests/fixtures/m1/terminal.py`, `pty_spawn.py`, `pty_reap.py`):** The public PTY harness requires a Python runtime exposing `os.waitid`, `os.P_PID`, `os.WEXITED`, `os.WNOHANG`, and `os.WNOWAIT` so `_peek_exited` can observe child termination without prematurely reaping the process-group leader. `assert_waitid_wnowait_available()` aborts preflight before spawning the first PTY if any primitive is absent. `spawn_pty` (`pty_spawn.py`) opens a non-inheritable `pty.openpty()` pair and launches the child via fork-free `os.posix_spawn(..., setsid=True)` through a cached, pre-warmed native `pty-exec` trampoline (`TIOCSCTTY`, `close_extra_fds`, `umask(0077)`, `chdir`, `execv`) so multi-threaded matrix workers never call `pty.fork()` or leak `master_fd`s. During the event loop, `run_pty` checks `_peek_exited(pid)` both before evaluating `stop_when()` and immediately after `stop_when()` returns `True` so a pre-stop `SIGTERM`/`SIGHUP` death never sets `stopped_early=True`, exposes live read-only OS-sampled descendant children via `live_observed_frontend_children()` (cleared on exit/reset, never synthesized), and during intentional teardown `_terminate_group` closes `master_fd` via `after_first_signal` right after `SIGTERM` to prevent macOS `?Es` tty-drain stalls and waits up to 1.0 s to reap post-`SIGKILL` exits. `CompiledFixtureLauncher.__enter__` (`launcher.py`) warms each freshly compiled Mach-O inode once via `_BRAIN_M1_LAUNCHER_WARMUP=1` (exiting 0 without invoking the real binary) so macOS `syspolicyd` evaluation happens outside Brain's 2.0 s `VersionHelp` probe window. Covered by `tests/fixtures/m1/test_d94_reliability.py`.
+- **Deterministic readiness, child-sampling & cancellation sync (`tests/fixtures/m1/ready_gate.py`, `receiver_recovery.py`, `m2_p14_launch1.py`, `m2_p14_delivery.py`, `m2_p15_roles.py`, `m2_p15_receiver_role.py`):** `advance_turn_observation_hold` and `attempt_observation_ready` keep `A03` positive receiver turns (`fresh-followup-dup-unrelated` turns 1-3, `pre-accept-retry`, and `interrupted-recovery` Attempt 1 pre-SIGKILL plus Recovery Attempt 2), `P14` Launch 1 (`n1`/`n2` non-aborting holds, requiring distinct real children and ready launches across Jobs 1 and 2), `P14` Launch 2 (`n3` before `Alt+L`/`Ctrl+X`), `P15` non-receiver roles (`skill`, `main`, `additional`), and `P15` ordinary/recovery receiver turns held until both real on-disk `lifecycle/ready` markers and distinct real OS-sampled descendant child processes are observed within a bounded 5 s window (excluding transient `node`/`nodejs` launcher wrappers via `launcher_comms_for_frontend` strictly for `codex`, never `pi`; zero arbitrary sleeps, zero synthesized evidence). `advance_cancel_hold` keeps `P14` Launch 2's loopback model hold armed after `Ctrl+X` until SQLite evidences the target job's `unavailable-notice` promoted out of `cleanup-gated` (or surfaces `answer_won` / bounded `timed_out` immediately and exits via `Ctrl+Q` so product faults are never masked and cleanup runs on every exit), and `runs_provenance_complete` fails `P14` closed unless `ready_cnt >= 3`, `sess_cnt >= 3`, and both launches contribute genuine per-launch children (`>= 2` in Launch 1, `>= 1` in Launch 2). Covered with positive and negative controls in `tests/fixtures/m1/test_d90_sync.py`, `tests/fixtures/m1/test_d92_p14_provenance.py`, and `tests/fixtures/m1/test_v122_59_codex_obs_sync.py`.
+- **Subprocess `PATH` setup:** Prepend the isolated supported tool directory (`--supported-dir`, containing signed `claude 2.1.345` and `codex-cli 0.178.0`) alongside the isolated `python3` tool directory strictly on the child `PATH` passed to `run_pty` without mutating global/user `os.environ["PATH"]` or trust files.
+- **Failed-row diagnostics (`tests/fixtures/m1/diagnostics.py`):** A case's HOME is disposable, so an A01 manual or restart-palette row that fails after launching appends `diag=hook[..];brain[..]` to its reason: hook `event:reason` counts and Brain launch, readiness-category and restore counts. Only allowlisted tokens are reported, anything else becomes `other`, and exception or exit suffixes keep their family alone. Covered by `tests/fixtures/m1/test_launch_diagnostics.py`.
+- **Current-frame vt100 parser (`m2_screen`):** `examples/m2_screen.rs` (including `tests/fixtures/m1/screen.rs`) wraps the locked `vt100` crate over private pipes (`tests/fixtures/m1/frames.py::ScreenHelper`), enforcing monotonic sequence numbers and asserting only current visible terminal cells (erased split panes, overwritten titles, split UTF-8, and resizes). Build before real PTY runs with `cargo build --release --locked --example m2_screen` and test offline with `cargo test --release --example m2_screen`.
+- **Per-case executable provenance & exit normalization (`tests/fixtures/m1/exec_observer.py`):** Probes each case's effective live child executable path (preserving full `comm` from `ps` and resolving `{frontend}_cmd` when the child is a `node` launcher, deduplicating Codex's `node` wrapper once native `codex` spawns, and canonicalizing `ObservedExecEvent.tool` and `_resolve_native_realpath` via `canonical_tool_name`), recording realpath, native realpath, file identity (`dev`/`ino`/`size`/`mtime_ns`), and exact single-line 2s-bounded `--version`, and binds session records to live descendant frontend child `(pid, ppid)` sampled from the running `brain` process (never `os.getpid()` / wrapper PIDs or raw argv/secrets). On M1 rows using `stop_when`, `effective_session_exit_code(run)` remaps `-SIGTERM`/`-SIGHUP` to `0` only when `stopped_early=True`, `not timed_out`, and `run.frontend_children` carries at least one valid `(pid > 0, ppid > 0, pid != ppid, non-empty comm)` tuple; crashes, timeouts, and child-less signal exits stay non-zero, and M2 keeps strict raw `exit_code == 0` (no M2 driver uses `stop_when`).
+- **Deterministic probe & provider holds (`launcher.py`, `providers.py`):** `CompiledFixtureLauncher.hold_next_probe(..., skip_version_help=True)` skips 2.0 s `ProbeStage::VersionHelp` probes across all four frontends so `P07` holds only 5 s / 15 s uncached probes cleanly below probe timeouts. `LoopbackProviderServer.hold_next_delivery(..., match_substring=...)` filters outbound delivery holds against rendered SMS/email bodies so SMS start notices pass untouched while `P12` holds only the committed `final-answer` in flight.
+- **Scoped personal-home-path sanitization (`evidence.py`, `m1_evidence.py`, `m2_evidence.py`):** `evidence.has_disallowed_personal_home_path(row)` (enforced by `evidence.validate_row`, `validate_m1_row`, and `validate_m2_row`) exempts only single-line absolute string values in `executable`, `realpath`, and `native_realpath` inside dict elements of a list `observed_execs`, and rejects `/Users/` or `/home/` in `error`, `version`, `tool`, arbitrary extra keys, non-list `observed_execs`, or any non-exec field.
+- **Rust Main readiness-queue unit tests:** `src/tui/app_brain/tests/manual_session/{requests,readiness_queue}.rs` and `src/tui/state/brain/pending.rs` verify prompted and promptless readiness gating across all four frontends (pre-turn-ready Claude/pi/resumed OpenCode vs. first-turn-ready Codex/cold OpenCode with intra-loop readiness re-checks and deferred 90 s idle timeout), deterministic 90 s `TimedOut` and `ExitedBeforeReady` queue discard + `AbsentEvent` remedy + single exit settlement, close-while-awaiting-readiness generation fencing, Live-queue FIFO ordering, no-duplicate tick checks, and `Ready`-triggered transport uncertainty handling.
+- **115-key M2 acceptance matrix & independent validator:**
+  - `scripts/check_m2_sessions.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>` (or `--row P01`..`P16`, or `--cases k1,k2` for targeted preflights) executes the 115 unique M2 keys across `P01`–`P16` (18+24+3+6+3+3+3+3+6+6+12+6+6+6+7+3 = 115).
+  - `scripts/check_m2_sessions.py --validate <report.jsonl> --suite m1|m2 --revision <sha> --binary-sha256 <hex>` (all four flags required) independently validates both 68-key M1 and 115-key M2 JSONL reports equally, rejecting empty files, duplicate JSON keys, missing/unexpected keys, wrong Git SHA, invalid or mismatched 64-hex `binary_sha256`, non-positive elapsed times, copied phase lists lacking measured per-phase `subchecks`, probe-less or post-hoc session records with null or runner-matching `pid`/`ppid`, multiline or uncharacterized version strings, exec-count mismatches, missing `real_components`/`simulated_components`, missing `readiness_evidence`/trust/network/frame/delivery/cleanup evidence, missing ambient unsupported probes on `P15` and `P16:claude`, same- or cross-frontend relabeling, duplicate healthy terminal deliveries, unauthorized network, trust mutations, raw argv/PTY fields, personal home paths outside verified `observed_execs` path fields, and leaked sentinels.
+  - Offline mutation and harness verification: `cargo test --release --test m1_harness`, `cargo test --release --test m2_harness`, and `python3 -B -m unittest discover -s tests/fixtures/m1`.

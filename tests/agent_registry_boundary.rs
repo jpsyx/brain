@@ -126,7 +126,7 @@ fn observation_boundary_violation(relative: &str, source: &str) -> Option<&'stat
             return Some(forbidden);
         }
     }
-    if relative != "tui/app_brain/receiver/launch.rs"
+    if relative != "tui/app_brain/receiver/launch/mod.rs"
         && source.contains("receiver_observations_dir")
     {
         return Some("receiver_observations_dir");

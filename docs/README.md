@@ -10,8 +10,10 @@
 their second brain and task system: manage tasks (agenda, triage, habits),
 fuzzy-pick a note across the `capture/` in-basket and the PARA buckets, or think with a live agent
 brain panel. Bare `brain` opens a **persistent shell** with three main views
-(tasks, brain-directory search, and logs) alongside a session-resuming agent
-brain panel. `brain workspace …` manages the machine's workspace registry;
+(tasks, brain-directory search, and logs) alongside an optional, closable
+session-resuming agent brain panel (hidden to full width when zero sessions
+are open or when launched with `--no-manual-sessions`). `brain workspace …`
+manages the machine's workspace registry;
 the other command families operate on one selected workspace.
 Brain's execution surfaces are a persistent TUI and short-lived command
 families.

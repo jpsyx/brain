@@ -6,8 +6,123 @@
 //! that already passes the same flag) may rewrite, drop, or duplicate what
 //! Brain appends, so the honest report for one of those is advisory.
 
+mod options;
+mod prefix;
+
 #[cfg(test)]
 mod tests;
+
+use crate::agent::AgentKind;
+
+pub(crate) use options::{
+    CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, OptionArity, PI_GRAMMAR,
+};
+pub(super) use prefix::{ResolveError, is_loader_or_interpreter_var, resolve_executable};
+#[cfg(test)]
+pub(super) use prefix::{is_env_assignment, is_shell_name};
+
+/// A validated, literal frontend command before shell requoting or direct exec.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LiteralCommand {
+    pub(crate) assignments: Vec<(String, String)>,
+    pub(crate) executable: std::path::PathBuf,
+    pub(crate) args: Vec<String>,
+    wrapper: bool,
+}
+
+impl LiteralCommand {
+    pub(super) fn from_parts(
+        assignments: Vec<(String, String)>,
+        executable: std::path::PathBuf,
+        args: Vec<String>,
+        wrapper: bool,
+    ) -> Self {
+        Self {
+            assignments,
+            executable,
+            args,
+            wrapper,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_wrapper(&self) -> bool {
+        self.wrapper
+    }
+
+    /// Return only the normalized options safe to forward to isolated probes.
+    pub(crate) fn isolated_probe_args(
+        &self,
+        kind: crate::agent::AgentKind,
+    ) -> Result<Vec<String>, crate::agent::AgentError> {
+        let parsed = options::parse_options(kind, &self.args)?;
+        Ok(options::flatten_options(&parsed, true))
+    }
+
+    /// Render the normalized command for a shell boundary, quoting each word at most once.
+    #[must_use]
+    pub(crate) fn render_shell(&self) -> String {
+        let mut parts = Vec::with_capacity(self.assignments.len() + 1 + self.args.len());
+        for (name, value) in &self.assignments {
+            parts.push(format!("{name}={}", shell_word(value)));
+        }
+        parts.push(shell_word(&self.executable.to_string_lossy()));
+        for argument in &self.args {
+            parts.push(shell_word(argument));
+        }
+        parts.join(" ")
+    }
+}
+
+impl std::fmt::Debug for LiteralCommand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiteralCommand")
+            .field("assignments_n", &self.assignments.len())
+            .field("args_n", &self.args.len())
+            .field("wrapper", &self.wrapper)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parse and normalize a configured frontend command once without executing it.
+pub(crate) fn parse_launch(
+    kind: crate::agent::AgentKind,
+    raw: &str,
+) -> Result<LiteralCommand, crate::agent::AgentError> {
+    let words = parse_words(raw).ok_or_else(|| {
+        options::invalid_command(
+            kind,
+            "unsupported shell syntax, control bytes, or unterminated quote",
+        )
+    })?;
+    let extracted = prefix::extract_prefix(kind, &words)?;
+    let parsed = options::parse_options(kind, &extracted.args)?;
+    let grammar = crate::agent::registration(kind).command_grammar();
+    let wrapper = extracted.executable_name != grammar.executable;
+    Ok(LiteralCommand {
+        assignments: extracted.assignments,
+        executable: extracted.executable,
+        args: options::flatten_options(&parsed, false),
+        wrapper,
+    })
+}
+
+fn shell_word(value: &str) -> String {
+    if is_shell_safe_bare(value) {
+        value.to_owned()
+    } else {
+        crate::agent::frontend::shell_quote(value)
+    }
+}
+
+fn is_shell_safe_bare(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':' | b'+' | b'@' | b',')
+        })
+}
 
 /// Whether `command` is a direct invocation of `executable` that leaves every
 /// flag in `owned_flags` for Brain to supply.
@@ -15,6 +130,21 @@ mod tests;
 /// `--` is treated as owned whenever it appears in `owned_flags`: a command
 /// that already ends option parsing cannot receive Brain's own arguments.
 pub(super) fn is_direct_invocation(command: &str, executable: &str, owned_flags: &[&str]) -> bool {
+    let kind = AgentKind::ALL
+        .into_iter()
+        .find(|candidate| crate::agent::registration(*candidate).command_grammar().executable == executable);
+    if let Some(kind) = kind {
+        let Ok(parsed) = parse_launch(kind, command) else {
+            return false;
+        };
+        if parsed.is_wrapper() || !parsed.assignments.is_empty() {
+            return false;
+        }
+        return !parsed.args.iter().any(|argument| {
+            let head = argument.split_once('=').map_or(argument.as_str(), |(h, _)| h);
+            owned_flags.contains(&head)
+        });
+    }
     let Some(arguments) = parse(command) else {
         return false;
     };
@@ -53,6 +183,8 @@ pub(super) fn parse(command: &str) -> Option<Vec<String>> {
 pub(super) struct Word {
     pub(super) value: String,
     pub(super) span: std::ops::Range<usize>,
+    pub(super) quoted: bool,
+    pub(super) quoted_before_equals: bool,
 }
 
 pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
@@ -63,24 +195,37 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
         Double,
     }
 
+    if command
+        .chars()
+        .any(|character| character.is_control() && character != '\t')
+    {
+        return None;
+    }
+
     let mut arguments = Vec::new();
     let mut argument = String::new();
     let mut quote = Quote::None;
     let mut escaped = false;
     let mut started = false;
-    let offset = command.len() - command.trim_start().len();
+    let mut quoted = false;
+    let mut quoted_before_equals = false;
+    let mut saw_equals = false;
+    let trimmed_start = command.trim_start_matches([' ', '\t']);
+    let offset = command.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end_matches([' ', '\t']);
+    let trimmed_end = offset + trimmed.len();
     let mut start = 0;
-    for (index, character) in command.trim().char_indices() {
+    for (index, character) in trimmed.char_indices() {
         let index = index + offset;
         if !started {
             start = index;
         }
-        if character.is_control() && character != '\t' {
-            return None;
-        }
         if escaped {
             if matches!(quote, Quote::Double) && !matches!(character, '\\' | '"' | '$' | '`') {
                 argument.push('\\');
+            }
+            if character == '=' {
+                saw_equals = true;
             }
             argument.push(character);
             escaped = false;
@@ -92,15 +237,27 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                 if character == '\'' {
                     quote = Quote::None;
                 } else {
+                    if character == '=' {
+                        saw_equals = true;
+                    }
                     argument.push(character);
                 }
                 started = true;
             }
             Quote::Double => match character {
                 '"' => quote = Quote::None,
-                '\\' => escaped = true,
+                '\\' => {
+                    escaped = true;
+                    quoted = true;
+                    if !saw_equals {
+                        quoted_before_equals = true;
+                    }
+                }
                 '$' | '`' => return None,
                 _ => {
+                    if character == '=' {
+                        saw_equals = true;
+                    }
                     argument.push(character);
                     started = true;
                 }
@@ -109,27 +266,47 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
                 '\'' => {
                     quote = Quote::Single;
                     started = true;
+                    quoted = true;
+                    if !saw_equals {
+                        quoted_before_equals = true;
+                    }
                 }
                 '"' => {
                     quote = Quote::Double;
                     started = true;
+                    quoted = true;
+                    if !saw_equals {
+                        quoted_before_equals = true;
+                    }
                 }
                 '\\' => {
                     escaped = true;
                     started = true;
+                    quoted = true;
+                    if !saw_equals {
+                        quoted_before_equals = true;
+                    }
                 }
                 ' ' | '\t' => {
                     if started {
                         arguments.push(Word {
                             value: std::mem::take(&mut argument),
                             span: start..index,
+                            quoted,
+                            quoted_before_equals,
                         });
                         started = false;
+                        quoted = false;
+                        quoted_before_equals = false;
+                        saw_equals = false;
                     }
                 }
                 ';' | '|' | '&' | '<' | '>' | '(' | ')' | '#' | '$' | '`' | '*' | '?' | '['
                 | ']' | '{' | '}' | '~' => return None,
                 _ => {
+                    if character == '=' {
+                        saw_equals = true;
+                    }
                     argument.push(character);
                     started = true;
                 }
@@ -142,7 +319,9 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
     if started {
         arguments.push(Word {
             value: argument,
-            span: start..command.trim_end().len(),
+            span: start..trimmed_end,
+            quoted,
+            quoted_before_equals,
         });
     }
     Some(arguments)
@@ -150,38 +329,5 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
 
 /// A literal command prefix whose executable will receive appended options.
 pub(super) fn accepts_appended_options(command: &str) -> bool {
-    let Some(words) = parse(command) else {
-        return false;
-    };
-    let mut words = words.iter().skip_while(|word| assignment(word));
-    let Some(mut executable) = words.next() else {
-        return false;
-    };
-    if std::path::Path::new(executable)
-        .file_name()
-        .is_some_and(|name| name == "env")
-    {
-        let Some(program) = words.find(|word| !assignment(word)) else {
-            return false;
-        };
-        executable = program;
-    }
-    !executable.starts_with('-')
-        && !std::path::Path::new(executable)
-            .file_name()
-            .is_some_and(|name| {
-                ["sh", "bash", "zsh", "dash", "fish", "csh", "ksh"]
-                    .iter()
-                    .any(|shell| name == *shell)
-            })
-        && !words.any(|word| word == "--")
-}
-
-fn assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    })
+    parse_launch(AgentKind::OpenCode, command).is_ok()
 }

@@ -60,7 +60,7 @@ fn additional_restoration_async_startup_failure_preserves_its_saved_record() {
         );
         assert_eq!(app.brain.session_tab_ids(), tabs);
         assert_eq!(app.brain.tab_titles(), ["Brain", "Atlas"]);
-        assert_eq!(app.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Main));
         assert_eq!(app.shell.focus(), Panel::Tasks);
         assert_eq!(failed.shutdowns(), 1);
         assert_eq!(
@@ -129,7 +129,7 @@ fn startup_restores_main_first_then_additional_position_order_for_every_frontend
             );
         }
         assert_eq!(restored.shell.focus(), Panel::Tasks);
-        assert_eq!(restored.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(restored.effective_brain_tab(), Some(BrainTab::Main));
 
         restored.restore_manual_sessions();
         assert_eq!(
@@ -172,7 +172,7 @@ fn an_additional_restore_failure_keeps_its_durable_record_and_current_focus() {
         assert_eq!(records[1].position, 1);
         assert_eq!(restored.brain.session_tab_ids().len(), 0);
         assert_eq!(restored.shell.focus(), Panel::Tasks);
-        assert_eq!(restored.effective_brain_tab(), BrainTab::Main);
+        assert_eq!(restored.effective_brain_tab(), Some(BrainTab::Main));
         assert_eq!(
             restored
                 .services
@@ -295,4 +295,48 @@ fn restored_manual_sessions_resume_only_their_exact_native_id_for_every_frontend
             .unwrap();
         assert_eq!(records[1].agent_session.as_str(), "session-1");
     }
+}
+
+#[test]
+fn async_manual_preparation_never_blocks_ticks_and_honors_cancellation_without_duplicate_spawn() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Codex);
+    app.brain.use_real_async_workers_for_test();
+
+    // 1. Schedule Main asynchronously; open_or_focus_brain returns immediately while worker runs.
+    let first = TransportRecording::default();
+    app.brain.replace_brain_transport(first.transport());
+    assert!(app.open_or_focus_brain(None));
+    assert!(
+        app.brain.has_pending_launches() || app.brain.main_controller().is_some(),
+        "launch must be pending or settled without blocking"
+    );
+
+    // 2. Cancel before polling: must discard any pending launch and never spawn.
+    app.cancel_pending_launches();
+    assert!(!app.brain.has_pending_launches());
+    app.poll_pending_launches();
+    assert!(
+        app.brain.main_controller().is_none(),
+        "cancelled pending launch must never install a main controller"
+    );
+    assert!(
+        first.launch_specs().is_empty(),
+        "cancelled pending launch must never spawn"
+    );
+
+    // 3. Schedule again and poll to completion: spawns exactly once, no duplicate submissions.
+    let second = TransportRecording::default();
+    app.brain.replace_brain_transport(second.transport());
+    assert!(app.open_or_focus_brain(Some("hello async")));
+    app.drain_pending_launches_for_test();
+    assert!(app.brain.main_controller().is_some());
+    assert_eq!(second.launch_specs().len(), 1);
+    app.poll_pending_launches();
+    assert_eq!(
+        second.launch_specs().len(),
+        1,
+        "extra ticks must never duplicate spawn"
+    );
 }

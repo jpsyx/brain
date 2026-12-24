@@ -169,3 +169,68 @@ fn concurrent_identical_completion_records_one_answer_and_one_existing_outcome()
         1
     );
 }
+
+#[test]
+fn current_attempt_completion_requires_attempt_acceptance_and_accepts_atomic_terminal_snapshot() {
+    let fixture = super::binding::completion_fixture(ReceiverJobState::Launched);
+    let request = ReceiverCompletionRequest {
+        job_id: fixture.job_id,
+        token: fixture.token,
+        owner: "owner",
+        registration: &fixture.registration,
+        completed_session: &fixture.completed_session,
+        answer: "exact assistant answer",
+        observed_at_unix_ms: 1_500,
+        authorized_at_unix_ms: 1_500,
+    };
+
+    // Absent acceptance must be rejected with zero durable writes.
+    let without_acceptance = crate::state::ReceiverObservationSet {
+        token: fixture.token,
+        instance: fixture.registration.instance().to_owned(),
+        session_id: fixture.completed_session.as_str().to_owned(),
+        revision: 1,
+        accepted_at_unix_ms: None,
+        progressing_at_unix_ms: None,
+        latest_progress_at_unix_ms: None,
+        completed_at_unix_ms: Some(1_500),
+        authorized_at_unix_ms: 1_500,
+    };
+    assert!(
+        fixture
+            .db
+            .complete_receiver_job_with_current_attempt_observation(
+                &request,
+                Some(&without_acceptance),
+            )
+            .is_err()
+    );
+    let unchanged = fixture
+        .db
+        .receiver_job(fixture.job_id)
+        .expect("read job")
+        .expect("job exists");
+    assert_eq!(unchanged.state(), ReceiverJobState::Launched);
+    assert_eq!(
+        fixture
+            .db
+            .conn
+            .query_row("SELECT COUNT(*) FROM receiver_deliveries", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("count deliveries"),
+        0
+    );
+
+    // Terminal snapshot carrying original acceptance commits atomically on first poll.
+    let with_acceptance = crate::state::ReceiverObservationSet {
+        accepted_at_unix_ms: Some(1_200),
+        ..without_acceptance
+    };
+    let outcome = fixture
+        .db
+        .complete_receiver_job_with_current_attempt_observation(&request, Some(&with_acceptance))
+        .expect("commit with atomic acceptance")
+        .expect("completion outcome");
+    assert!(outcome.newly_recorded());
+}

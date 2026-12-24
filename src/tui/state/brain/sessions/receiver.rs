@@ -3,18 +3,11 @@ use crate::state::ReceiverJobId;
 use crate::tui::model::SessionTabId;
 
 use super::{
-    ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError, ReceiverRunReservation,
-    ReceiverRunTabError, ReceiverSessionMetadata, RemovedReceiverRun, SessionTab, SessionTabKind,
-    SessionTabs,
+    ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError, ReceiverSessionMetadata,
+    RemovedReceiverRun, SessionTabKind, SessionTabs,
 };
 
 impl SessionTabs {
-    pub(in crate::tui::state::brain) fn is_receiver_session(&self, id: SessionTabId) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| tab.id == id && matches!(tab.metadata, SessionTabKind::Receiver(_)))
-    }
-
     pub(in crate::tui::state::brain) fn receiver_run_observations(
         &self,
     ) -> Vec<ReceiverRunObservation> {
@@ -61,71 +54,26 @@ impl SessionTabs {
         })
     }
 
-    pub(in crate::tui::state::brain) fn add_receiver_run(
+    pub(in crate::tui::state::brain) fn attach_receiver_run(
         &mut self,
+        id: SessionTabId,
         job_id: ReceiverJobId,
         title: String,
         instance: String,
         controller: AgentController,
-    ) -> Result<SessionTabId, ReceiverRunTabError> {
-        let reservation = match self.reserve_receiver_run() {
-            Ok(reservation) => reservation,
-            Err(error) => {
-                crate::logging::log("receiver tab reservation failed");
-                let mut controller = controller;
-                if let Err(shutdown_error) = controller.shutdown() {
-                    crate::logging::log(format!(
-                        "receiver tab controller shutdown failed detail={shutdown_error}"
-                    ));
-                }
-                return Err(error);
-            }
-        };
-        Ok(self.insert_receiver_run(&reservation, job_id, title, instance, controller))
-    }
-
-    pub(in crate::tui::state::brain) fn reserve_receiver_run(
-        &self,
-    ) -> Result<ReceiverRunReservation, ReceiverRunTabError> {
-        if self
-            .tabs
-            .iter()
-            .any(|tab| matches!(&tab.metadata, SessionTabKind::Receiver(_)))
-        {
-            return Err(ReceiverRunTabError::AlreadyRunning);
-        }
-        let Some(next_id) = self.next_id.checked_add(1) else {
-            return Err(ReceiverRunTabError::IdExhausted);
-        };
-        Ok(ReceiverRunReservation {
-            id: SessionTabId(self.next_id),
-            next_id,
-        })
-    }
-
-    pub(in crate::tui::state::brain) fn insert_receiver_run(
-        &mut self,
-        reservation: &ReceiverRunReservation,
-        job_id: ReceiverJobId,
-        title: String,
-        instance: String,
-        controller: AgentController,
-    ) -> SessionTabId {
-        assert_eq!(reservation.id, SessionTabId(self.next_id));
+    ) {
         assert!(
             !self
                 .tabs
                 .iter()
                 .any(|tab| matches!(&tab.metadata, SessionTabKind::Receiver(_)))
         );
-        self.tabs.push(SessionTab {
-            id: reservation.id,
+        self.attach_with_id(
+            id,
             title,
-            metadata: SessionTabKind::Receiver(ReceiverSessionMetadata { job_id, instance }),
+            SessionTabKind::Receiver(ReceiverSessionMetadata { job_id, instance }),
             controller,
-        });
-        self.next_id = reservation.next_id;
-        reservation.id
+        );
     }
 
     pub(in crate::tui::state::brain) fn remove_receiver_run(

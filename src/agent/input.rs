@@ -112,6 +112,23 @@ impl InputSequence {
         Self(writes)
     }
 
+    /// Encode raw prefix bytes, then one trailing submit key separated by
+    /// [`PASTE_SETTLE`], so slash-command autocomplete popups (such as
+    /// OpenCode's `/new` menu) can settle before the submit key executes them.
+    #[must_use]
+    pub(crate) fn bytes_then_key(prefix: &[u8], key: &[u8]) -> Self {
+        Self(vec![
+            InputWrite {
+                settle: Duration::ZERO,
+                bytes: prefix.to_vec(),
+            },
+            InputWrite {
+                settle: PASTE_SETTLE,
+                bytes: key.to_vec(),
+            },
+        ])
+    }
+
     /// Consume the sequence for delivery by a transport implementation.
     #[must_use]
     pub fn into_writes(self) -> Vec<InputWrite> {
@@ -207,6 +224,21 @@ mod tests {
             writes[1].settle >= Duration::from_millis(250),
             "the key must wait long enough for the paste to be applied"
         );
+    }
+
+    /// Slash commands whose TUI opens an autocomplete popup (such as OpenCode's
+    /// `/new`) must receive their submit key in a separate paced write so the
+    /// popup does not swallow Enter when `/new\r` arrives in one PTY chunk.
+    #[test]
+    fn bytes_then_key_paces_prefix_and_submit_key_across_two_writes() {
+        let seq = InputSequence::bytes_then_key(b"/new", b"\r");
+        assert_eq!(seq.flattened(), b"/new\r".to_vec());
+        let writes = seq.into_writes();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].bytes, b"/new");
+        assert_eq!(writes[0].settle, Duration::ZERO);
+        assert_eq!(writes[1].bytes, b"\r");
+        assert_eq!(writes[1].settle, PASTE_SETTLE);
     }
 
     /// Everything that is not a paste-plus-key is one write with nothing to

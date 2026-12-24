@@ -17,16 +17,31 @@ fn hook_script(name: &str) -> PathBuf {
 }
 
 fn register_session(state_db: &Path, agent_kind: &str, session_id: &str, instance: &str) {
-    rusqlite::Connection::open(state_db)
-        .unwrap()
-        .execute(
-            "INSERT INTO brain_sessions
-               (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
-                workspace_id, actor_id, channel, created_at, last_active_at)
-             VALUES (?1, ?2, ?3, 42, 'test', ?4, 'member', 'sms', 1, 1)",
-            rusqlite::params![agent_kind, session_id, instance, WORKSPACE_ID],
-        )
-        .unwrap();
+    let conn = rusqlite::Connection::open(state_db).unwrap();
+    conn.execute(
+        "INSERT INTO brain_sessions
+           (agent_kind, agent_session_id, brain_instance_id, locked_pid, source,
+            workspace_id, actor_id, channel, created_at, last_active_at)
+         VALUES (?1, ?2, ?3, 42, 'test', ?4, 'member', 'sms', 1, 1)",
+        rusqlite::params![agent_kind, session_id, instance, WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO receiver_conversations
+           (conversation_id, workspace_id, user_id, channel, conversation_key,
+            created_at_unix_ms, updated_at_unix_ms)
+         VALUES ('conv-1', ?1, 'member', 'sms', 'sms:conv-1', 1, 1)",
+        [WORKSPACE_ID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO receiver_session_registrations
+           (workspace_id, conversation_id, agent_kind, actor_id, channel,
+            brain_instance_id, registered_session_id)
+         VALUES (?1, 'conv-1', ?2, 'member', 'sms', ?3, ?4)",
+        rusqlite::params![WORKSPACE_ID, agent_kind, instance, session_id],
+    )
+    .unwrap();
 }
 
 fn attributed_hook_command(
@@ -72,7 +87,91 @@ fn attributed_command(
     command
 }
 
-fn spawn_hook(mut command: Command, input: &serde_json::Value) -> Child {
+struct TestGrantGuard {
+    _dir: tempfile::TempDir,
+    _lock: std::fs::File,
+}
+
+#[cfg(unix)]
+fn attach_live_test_grant(command: &mut Command) -> Option<TestGrantGuard> {
+    use fs2::FileExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let mut env_map = std::collections::HashMap::<String, String>::new();
+    for (k, v) in command.get_envs() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.and_then(|v| v.to_str())) {
+            env_map.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    if env_map.contains_key("BRAIN_LIFECYCLE_DIR") || env_map.contains_key("BRAIN_LAUNCH_NONCE") {
+        return None;
+    }
+    let workspace_id = env_map.get("BRAIN_WORKSPACE_ID")?.clone();
+    let actor_id = env_map.get("BRAIN_ACTOR_ID")?.clone();
+    let channel = env_map.get("BRAIN_CHANNEL")?.clone();
+    let frontend = env_map.get("BRAIN_AGENT_KIND")?.clone();
+    let instance_id = env_map.get("BRAIN_INSTANCE_ID").cloned();
+    let pid = env_map
+        .get("BRAIN_PID")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(42);
+    let response_id = env_map.get("BRAIN_RESPONSE_ID").cloned();
+    let role = if channel != "interactive" {
+        "receiver"
+    } else if instance_id.is_none() {
+        "skill"
+    } else {
+        "manual"
+    };
+
+    let dir = tempfile::TempDir::new().expect("grant tempdir");
+    let bundle = dir.path().join("bundle");
+    let lifecycle = bundle.join("lifecycle");
+    std::fs::create_dir_all(&lifecycle).expect("lifecycle dir");
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock_path = bundle.join("owner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("owner lock");
+    lock.lock_exclusive().expect("lock owner.lock");
+    let lock_meta = std::fs::metadata(&lock_path).expect("lock meta");
+    let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
+    let nonce = "test-stop-hook-nonce";
+    let grant_path = lifecycle.join("grant.json");
+    let grant = serde_json::json!({
+        "schema_version": 1,
+        "launch_nonce": nonce,
+        "generation": 1,
+        "role": role,
+        "owner_lock_id": lock_id,
+        "workspace_id": workspace_id,
+        "actor_id": actor_id,
+        "channel": channel,
+        "frontend": frontend,
+        "instance_id": instance_id,
+        "pid": pid,
+        "response_id": response_id,
+    });
+    std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
+    std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    command.env("BRAIN_LIFECYCLE_DIR", &lifecycle);
+    command.env("BRAIN_LAUNCH_NONCE", nonce);
+    Some(TestGrantGuard {
+        _dir: dir,
+        _lock: lock,
+    })
+}
+
+fn spawn_hook(mut command: Command, input: &serde_json::Value) -> (Child, Option<TestGrantGuard>) {
+    #[cfg(unix)]
+    let guard = attach_live_test_grant(&mut command);
+    #[cfg(not(unix))]
+    let guard = None;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -85,11 +184,12 @@ fn spawn_hook(mut command: Command, input: &serde_json::Value) -> Child {
         .write_all(input.to_string().as_bytes())
         .unwrap();
     drop(child.stdin.take());
-    child
+    (child, guard)
 }
 
 fn run_hook(command: Command, input: &serde_json::Value) -> std::process::Output {
-    spawn_hook(command, input).wait_with_output().unwrap()
+    let (child, _guard) = spawn_hook(command, input);
+    child.wait_with_output().unwrap()
 }
 
 fn completion_status(state_db: &Path, session_id: &str) -> String {
@@ -244,7 +344,7 @@ hook.main()
     assert!(rotated.status.success(), "rotation failed: {rotated:?}");
 
     std::fs::write(&go, b"continue").unwrap();
-    let completed = stopped.wait_with_output().unwrap();
+    let completed = stopped.0.wait_with_output().unwrap();
     assert!(
         completed.status.success(),
         "Stop hook failed: {completed:?}"

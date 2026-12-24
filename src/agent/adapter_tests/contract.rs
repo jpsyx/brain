@@ -66,7 +66,7 @@ fn codex_frontend(command: &str) -> Box<dyn AgentFrontend> {
 }
 
 fn opencode_frontend(command: &str) -> Box<dyn AgentFrontend> {
-    Box::new(OpenCodeFrontend::new(command))
+    Box::new(OpenCodeFrontend::new(command).with_test_compatibility("1.19.5", true))
 }
 
 /// pi's session discovery is pinned at a directory that cannot exist, so the
@@ -105,10 +105,10 @@ fn frontend_contracts() -> [FrontendContract; 4] {
             submit: b"\r",
             busy_turn_follow_up: b"\x1b[200~follow\x1b[201~\t",
             new_session: b"/new\t",
-            fresh_command: "codex-contract --dangerously-bypass-hook-trust",
-            resume_command: "codex-contract --dangerously-bypass-hook-trust resume 'resume-1'",
-            fresh_prompt_command: "codex-contract --dangerously-bypass-hook-trust -- 'receiver prompt'",
-            resume_prompt_command: "codex-contract --dangerously-bypass-hook-trust resume 'resume-1' -- 'receiver prompt'",
+            fresh_command: "codex-contract",
+            resume_command: "codex-contract resume 'resume-1'",
+            fresh_prompt_command: "codex-contract -- 'receiver prompt'",
+            resume_prompt_command: "codex-contract resume 'resume-1' -- 'receiver prompt'",
             completion: CompletionStrategy::Hook,
             receiver_resume: Some(false),
         },
@@ -124,7 +124,7 @@ fn frontend_contracts() -> [FrontendContract; 4] {
             fresh_command: "opencode-contract --agent brain",
             resume_command: "opencode-contract --agent brain --session 'resume-1'",
             fresh_prompt_command: "opencode-contract --agent brain --prompt 'receiver prompt'",
-            resume_prompt_command: "opencode-contract --agent brain --session 'resume-1' --prompt 'receiver prompt'",
+            resume_prompt_command: "opencode-contract --mini --agent brain --session 'resume-1' --prompt 'receiver prompt'",
             completion: CompletionStrategy::Hook,
             receiver_resume: None,
         },
@@ -324,12 +324,35 @@ fn every_frontend_satisfies_the_current_characterization_contract() {
             "{} must let the paste land before the submit key",
             case.label
         );
+        let new_session = frontend
+            .input_for(AgentAction::StartNewSession)
+            .expect("new session");
         assert_eq!(
-            frontend.input_for(AgentAction::StartNewSession),
-            Ok(InputSequence::bytes(case.new_session)),
+            new_session.flattened(),
+            case.new_session.to_vec(),
             "{} new session",
             case.label
         );
+        if case.kind == AgentKind::OpenCode {
+            assert_eq!(
+                new_session.writes().len(),
+                2,
+                "OpenCode must pace /new and submit in separate writes so autocomplete settles"
+            );
+            assert_eq!(new_session.writes()[0].bytes, b"/new");
+            assert_eq!(new_session.writes()[1].bytes, b"\r");
+            assert!(
+                new_session.writes()[1].settle > std::time::Duration::ZERO,
+                "OpenCode must settle between /new and Enter"
+            );
+        } else {
+            assert_eq!(
+                new_session,
+                InputSequence::bytes(case.new_session),
+                "{} new session single write",
+                case.label
+            );
+        }
         assert_eq!(
             frontend
                 .launch_spec(&fresh("fresh-1"))

@@ -35,6 +35,13 @@ impl AppServices {
         self.db.reconcile_next_receiver_job(now_unix_ms)
     }
 
+    pub(crate) fn cancel_receiver_run(
+        &self,
+        request: &crate::state::CancelRequest,
+    ) -> Result<crate::state::CancelOutcome> {
+        self.db.cancel_receiver_run(request)
+    }
+
     pub(crate) fn acknowledge_receiver_recovery_cleanup(
         &self,
         effect: &crate::state::ReceiverReconciliationEffect,
@@ -48,6 +55,23 @@ impl AppServices {
         self.db.acknowledge_receiver_recovery_cleanup(
             effect.job_id(),
             effect.token(),
+            instance,
+            session_id,
+            now_unix_ms,
+        )
+    }
+
+    pub(crate) fn acknowledge_receiver_cleanup_by_ids(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        instance: &str,
+        session_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db.acknowledge_receiver_recovery_cleanup(
+            job_id,
+            token,
             instance,
             session_id,
             now_unix_ms,
@@ -141,6 +165,30 @@ impl AppServices {
                 && job.observation_instance() == Some(attribution.instance())
                 && job.observation_session_id() == Some(attribution.registered_session().as_str())
         }))
+    }
+
+    pub(crate) fn terminalize_uncertain_receiver_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        owner: &str,
+        attribution: Option<&crate::state::ReceiverSessionAttribution>,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db
+            .terminalize_uncertain_receiver_launch(job_id, token, owner, attribution, now_unix_ms)
+    }
+
+    pub(crate) fn fence_uncertain_ordinary_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        token: crate::state::ReceiverJobToken,
+        owner: &str,
+        registration: &crate::state::ReceiverSessionAttribution,
+        now_unix_ms: u64,
+    ) -> Result<Option<String>> {
+        self.db
+            .fence_uncertain_ordinary_launch(job_id, token, owner, registration, now_unix_ms)
     }
 
     #[cfg(test)]

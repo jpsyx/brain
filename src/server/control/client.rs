@@ -256,7 +256,23 @@ impl ServerClient {
         deadline: Instant,
     ) -> Result<ControlResponse> {
         let mut stream = self.connect_until(deadline)?;
-        if let Err(error) = codec::write_until(&mut stream, request, deadline) {
+        let write_result = if matches!(request, ControlRequest::Snapshot) {
+            codec::write_until(
+                &mut stream,
+                &super::protocol::SnapshotWireRequest::Snapshot,
+                deadline,
+            )
+        } else {
+            codec::write_until(
+                &mut stream,
+                &super::protocol::ControlWireRequest::Versioned {
+                    protocol_version: super::CONTROL_PROTOCOL_VERSION,
+                    request: request.clone(),
+                },
+                deadline,
+            )
+        };
+        if let Err(error) = write_result {
             crate::logging::log(format!(
                 "shared-server control client write failed detail={}",
                 crate::logging::format_error_chain(error.as_ref())

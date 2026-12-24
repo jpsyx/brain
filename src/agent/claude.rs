@@ -1,6 +1,9 @@
 //! Claude Code translation behind the frontend-neutral agent facade.
 
+#[cfg(not(test))]
 mod instructions;
+#[cfg(test)]
+pub(super) mod instructions;
 mod probe;
 
 use std::path::PathBuf;
@@ -11,7 +14,11 @@ use crate::agent::{
     frontend::{launch_environment, shell_quote},
 };
 
+pub(crate) mod auth;
+mod launch_trust;
+pub(crate) mod profile;
 mod session_registry;
+pub(crate) mod settings;
 mod transcript;
 
 #[cfg(test)]
@@ -22,8 +29,14 @@ pub(crate) use transcript::transcript_has_conversation;
 
 pub(crate) const DEFAULT_COMMAND: &str = "claude --dangerously-skip-permissions";
 
-pub(crate) fn compatibility_version(command: &str) -> Result<Option<String>, AgentError> {
-    probe::compatibility(command)
+pub(crate) fn compatibility_decision(
+    preflight: &super::Preflight,
+) -> Result<super::registry::Compatibility, AgentError> {
+    probe::compatibility(preflight).map(super::registry::Compatibility::ready)
+}
+
+pub(super) const fn probe_unavailable_message() -> &'static str {
+    probe::UNAVAILABLE
 }
 
 /// Claude Code command, input, completion, and transcript conventions.
@@ -40,7 +53,7 @@ impl ClaudeFrontend {
     #[must_use]
     pub fn new(command: impl Into<String>, workspace_root: PathBuf, projects_dir: PathBuf) -> Self {
         let command = command.into();
-        let command = command.trim();
+        let command = command.trim_matches([' ', '\t']);
         // Claude keeps its per-process session registry next to the transcript
         // projects tree, both under `~/.claude`.
         let sessions_dir = projects_dir
@@ -203,19 +216,76 @@ impl AgentFrontend for ClaudeFrontend {
         AgentKind::Claude
     }
 
+    fn configured_command(&self) -> Option<&str> {
+        Some(&self.command)
+    }
+
     fn ensure_available(&self) -> Result<(), AgentError> {
-        probe::ensure_compatible(&self.command)
+        self.ensure_available_with(
+            crate::agent::command_probe::Budget::default_now(),
+            &crate::agent::command_probe::CancelToken::new(),
+        )
+    }
+
+    fn ensure_available_with(
+        &self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        let inferred_home = self
+            .projects_dir
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .filter(|dir| dir.file_name() == Some(std::ffi::OsStr::new(".claude")))
+            .and_then(std::path::Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        probe::ensure_compatible_with(
+            &self.command,
+            Some(&self.workspace_root),
+            inferred_home.as_deref(),
+            budget,
+            cancel,
+        )
     }
 
     fn launch_spec(&self, request: &LaunchRequest) -> Result<LaunchSpec, AgentError> {
-        let environment = launch_environment(request, self.kind());
+        let mut environment = launch_environment(request, self.kind());
+        let budget = request
+            .preparation_budget()
+            .unwrap_or_else(crate::agent::command_probe::Budget::default_now);
+        let cancel = request.preparation_cancel().cloned().unwrap_or_default();
+        if let Some(bundle_root) = request.launch_bundle_root() {
+            launch_trust::apply_private_trust(
+                &launch_trust::PrivateTrustRequest {
+                    command: &self.command,
+                    checked_command: request.checked_command(),
+                    version_already_verified: request.compatibility().is_some(),
+                    bundle_root,
+                    workspace_root: request.workspace().root(),
+                    home: request.workspace().paths().home(),
+                    budget,
+                    cancel: &cancel,
+                },
+                &mut environment,
+            )?;
+        }
         let instruction_text = request.instruction_text();
         let prepared = if request.instructions().is_some() {
-            Some(instructions::prepare(
-                &self.command,
+            let effective_cmd = if let Some(checked) = request.checked_command() {
+                checked.recheck_fast(budget.effective_end(), &cancel)?;
+                checked.pinned_command()
+            } else {
+                self.command.clone()
+            };
+            Some(instructions::prepare_with(
+                &effective_cmd,
                 request.workspace().root(),
                 &environment,
                 instruction_text.as_deref().expect("prepared instructions"),
+                budget,
+                &cancel,
             )?)
         } else {
             None
@@ -273,9 +343,8 @@ impl AgentFrontend for ClaudeFrontend {
         .with_capabilities(report))
     }
 
-    fn rollback_launch(&self, request: &LaunchRequest) -> Result<(), AgentError> {
-        crate::access::cleanup_workspace_capabilities(request.workspace())
-            .map_err(|error| AgentError::Frontend(error.to_string()))
+    fn rollback_launch(&self, _request: &LaunchRequest) -> Result<(), AgentError> {
+        Ok(())
     }
 
     fn input_for(

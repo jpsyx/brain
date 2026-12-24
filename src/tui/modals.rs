@@ -103,8 +103,14 @@ impl SessionRenamePickerState {
 }
 
 impl SessionClosePickerState {
-    pub(crate) const fn new(rows: Vec<crate::tui::state::SessionCloseEntry>) -> Self {
-        Self { rows, selected: 0 }
+    pub(crate) fn new(
+        rows: Vec<crate::tui::state::SessionCloseEntry>,
+        active: Option<crate::tui::state::CloseTarget>,
+    ) -> Self {
+        let selected = active
+            .and_then(|target| rows.iter().position(|row| row.target == target))
+            .unwrap_or(0);
+        Self { rows, selected }
     }
 
     pub(crate) fn rows(&self) -> &[crate::tui::state::SessionCloseEntry] {

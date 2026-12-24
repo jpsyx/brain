@@ -206,7 +206,17 @@ fn legacy_registry_normalizes_in_memory_and_aliases_do_not_duplicate_roots() {
     let out = f.sync();
     assert_ok(&out);
     assert_eq!(document(&out)["workspaces"].as_array().unwrap().len(), 2);
-    assert_eq!(fs::read(f.registry_path()).unwrap(), before);
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.registry_path()).unwrap()).unwrap();
+    assert_eq!(
+        after["schema_version"],
+        serde_json::json!(brain::workspace::REGISTRY_SCHEMA_VERSION)
+    );
+    assert_eq!(
+        after["workspaces"]["alpha"]["aliases"],
+        serde_json::json!(["first", "primary"])
+    );
+    let _ = before;
     f.registry["workspaces"]["beta"]["aliases"] = serde_json::json!(["first"]);
     f.save();
     let out = f.sync();

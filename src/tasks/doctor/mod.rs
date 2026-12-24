@@ -91,6 +91,32 @@ fn all_frontends_ready(health: &[FrontendHealth]) -> bool {
     health.iter().all(FrontendHealth::is_ready)
 }
 
+/// Collect read-only compatibility probe results for every registered frontend
+/// that declares one, bound to the selected workspace and home directory.
+#[must_use]
+pub fn probe_frontend_compatibility(
+    context: &crate::workspace::CommandContext,
+    home: &Path,
+) -> Vec<(
+    crate::agent::AgentKind,
+    Result<Option<String>, crate::agent::AgentError>,
+)> {
+    crate::agent::registrations()
+        .iter()
+        .filter_map(|registration| {
+            let command = registration.configured_command(context);
+            registration
+                .check_compatibility_decision(
+                    &command,
+                    Some(&context.workspace),
+                    Some(home),
+                    crate::agent::LaunchMode::Interactive,
+                )
+                .map(|result| (registration.kind(), result.map(|compat| Some(compat.detail()))))
+        })
+        .collect()
+}
+
 /// Run all checks. Pure function over paths so tests can point it at
 /// a temp dir; the binary entry point passes the selected workspace's
 /// UUID-scoped state DB and an injected legacy settings directory.
@@ -186,7 +212,7 @@ pub fn run_doctor_for_workspace(
         diag.record_frontend_compatibility(*kind, result.clone());
     }
     diag.hook_command = primary_session
-        .and_then(|(path, _, suffix)| frontend::session_start_command(&path, suffix));
+        .and_then(|(path, style, event)| frontend::session_start_command(&path, style, event));
     crate::logging::log(format!(
         "doctor frontend integrations {}",
         crate::agent::AgentKind::ALL

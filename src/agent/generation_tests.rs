@@ -229,19 +229,21 @@ fn all_frontends_use_one_prepared_generation_across_concurrent_publication() {
         };
         ready.wait();
         publisher.join().unwrap();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let frontend: Box<dyn AgentFrontend> = match kind {
             AgentKind::Claude => Box::new(ClaudeFrontend::new(
-                fixture.join("claude/fake_claude.sh").display().to_string(),
+                crate::agent::compiled_fixture::fake_claude_bin()
+                    .display()
+                    .to_string(),
                 home.path().into(),
                 home.path().join("projects"),
             )),
             AgentKind::Codex => Box::new(CodexFrontend::new(
-                fixture.join("codex/fake_codex.sh").display().to_string(),
+                crate::agent::compiled_fixture::fake_codex_bin()
+                    .display()
+                    .to_string(),
             )),
             AgentKind::OpenCode => Box::new(OpenCodeFrontend::for_workspace(
-                fixture
-                    .join("opencode/capture_opencode.sh")
+                crate::agent::compiled_fixture::capture_opencode_bin()
                     .display()
                     .to_string(),
                 workspace.root(),

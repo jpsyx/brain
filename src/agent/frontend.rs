@@ -53,6 +53,13 @@ pub struct LaunchRequest {
     hook_metadata: HookMetadata,
     instructions: Option<crate::agent::LaunchInstructions>,
     selected_capabilities: Option<crate::skills::WorkspaceCapabilityReport>,
+    launch_bundle_root: Option<PathBuf>,
+    launch_lifecycle_dir: Option<PathBuf>,
+    preparation_budget: Option<crate::agent::command_probe::Budget>,
+    preparation_cancel: Option<crate::agent::command_probe::CancelToken>,
+    compatibility: Option<crate::agent::registry::Compatibility>,
+    checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
+    launch_generation: Option<u64>,
 }
 
 impl std::fmt::Debug for LaunchRequest {
@@ -101,7 +108,27 @@ impl LaunchRequest {
             hook_metadata: HookMetadata::none(),
             instructions: None,
             selected_capabilities: None,
+            launch_bundle_root: None,
+            launch_lifecycle_dir: None,
+            preparation_budget: None,
+            preparation_cancel: None,
+            compatibility: None,
+            checked_command: None,
+            launch_generation: None,
         }
+    }
+
+    /// Attach the authoritative launch generation allocated by the TUI's
+    /// admission/pending-launch coordinator so the per-launch grant binds to it.
+    #[must_use]
+    pub const fn with_launch_generation(mut self, generation: u64) -> Self {
+        self.launch_generation = Some(generation);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn launch_generation(&self) -> Option<u64> {
+        self.launch_generation
     }
 
     /// Add trusted launch metadata consumed by lifecycle hooks.
@@ -122,6 +149,76 @@ impl LaunchRequest {
     #[must_use]
     pub const fn instructions(&self) -> Option<&crate::agent::LaunchInstructions> {
         self.instructions.as_ref()
+    }
+
+    pub(crate) fn with_launch_bundle_paths(
+        mut self,
+        bundle_root: PathBuf,
+        lifecycle_dir: PathBuf,
+    ) -> Self {
+        self.launch_bundle_root = Some(bundle_root);
+        self.launch_lifecycle_dir = Some(lifecycle_dir);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn launch_bundle_root(&self) -> Option<&std::path::Path> {
+        self.launch_bundle_root.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) fn launch_lifecycle_dir(&self) -> Option<&std::path::Path> {
+        self.launch_lifecycle_dir.as_deref()
+    }
+
+    pub(crate) fn with_preparation_controls(
+        mut self,
+        budget: crate::agent::command_probe::Budget,
+        cancel: crate::agent::command_probe::CancelToken,
+    ) -> Self {
+        self.preparation_budget = Some(budget);
+        self.preparation_cancel = Some(cancel);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn preparation_budget(&self) -> Option<crate::agent::command_probe::Budget> {
+        self.preparation_budget
+    }
+
+    #[must_use]
+    pub(crate) const fn preparation_cancel(
+        &self,
+    ) -> Option<&crate::agent::command_probe::CancelToken> {
+        self.preparation_cancel.as_ref()
+    }
+
+    pub(crate) fn with_compatibility(
+        mut self,
+        compatibility: crate::agent::registry::Compatibility,
+    ) -> Self {
+        self.compatibility = Some(compatibility);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn compatibility(&self) -> Option<&crate::agent::registry::Compatibility> {
+        self.compatibility.as_ref()
+    }
+
+    pub(crate) fn with_checked_command(
+        mut self,
+        checked_command: crate::agent::preflight::binding::CheckedCommand,
+    ) -> Self {
+        self.checked_command = Some(checked_command);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn checked_command(
+        &self,
+    ) -> Option<&crate::agent::preflight::binding::CheckedCommand> {
+        self.checked_command.as_ref()
     }
 
     pub(crate) fn prepare_instructions(&self) -> Result<Self, AgentError> {
@@ -288,9 +385,21 @@ pub(crate) trait AgentFrontend: Send {
     /// This frontend's stable kind.
     fn kind(&self) -> AgentKind;
 
+    /// Effective configured literal command for real frontends, or `None` for
+    /// in-memory test doubles.
+    fn configured_command(&self) -> Option<&str>;
+
     /// Reject operations for a constructible but unavailable frontend.
-    fn ensure_available(&self) -> Result<(), AgentError> {
-        Ok(())
+    fn ensure_available(&self) -> Result<(), AgentError>;
+
+    /// Reject operations for an unavailable frontend under a shared preparation
+    /// `budget` and `cancel` token.
+    fn ensure_available_with(
+        &self,
+        _budget: crate::agent::command_probe::Budget,
+        _cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<(), AgentError> {
+        self.ensure_available()
     }
 
     /// Translate a neutral launch request into a complete launch spec.
@@ -310,11 +419,41 @@ pub(crate) trait AgentFrontend: Send {
     /// Whether this known session is safe to offer as a resume candidate.
     fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError>;
 
+    /// Same as `resume_candidate_exists`, sharing an existing preparation `budget` and `cancel`.
+    fn resume_candidate_exists_with(
+        &self,
+        session: &AgentSession,
+        _budget: crate::agent::command_probe::Budget,
+        _cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
+        self.resume_candidate_exists(session)
+    }
+
+    /// Same as `resume_candidate_exists_with`, optionally pinning the verified command.
+    fn resume_candidate_exists_pinned_with(
+        &self,
+        session: &AgentSession,
+        _pinned_command: Option<&str>,
+        budget: crate::agent::command_probe::Budget,
+        cancel: &crate::agent::command_probe::CancelToken,
+    ) -> Result<bool, AgentError> {
+        self.resume_candidate_exists_with(session, budget, cancel)
+    }
+
     /// Stable response artifact identity for a launched session.
     fn response_id(&self, session: &AgentSession) -> Result<String, AgentError>;
 
     /// Whether a completed receiver frontend session can restore interactive work.
     fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError>;
+
+    /// Same as `can_resume_response_session`, optionally pinning the verified command.
+    fn can_resume_response_session_pinned(
+        &self,
+        session: &AgentSession,
+        _pinned_command: Option<&str>,
+    ) -> Result<bool, AgentError> {
+        self.can_resume_response_session(session)
+    }
 
     /// Read one bounded normalized lifecycle snapshot.
     fn observe(
@@ -371,7 +510,7 @@ pub(super) fn launch_environment(
     request: &LaunchRequest,
     kind: AgentKind,
 ) -> Vec<(String, String)> {
-    const FRONTEND_NECESSITIES: [&str; 10] = [
+    const FRONTEND_NECESSITIES: [&str; 14] = [
         "HOME",
         "PATH",
         "SHELL",
@@ -382,6 +521,10 @@ pub(super) fn launch_environment(
         "LC_CTYPE",
         "TMPDIR",
         "SSH_AUTH_SOCK",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
     ];
     let mut environment = FRONTEND_NECESSITIES
         .into_iter()
@@ -408,13 +551,25 @@ fn ambient_frontend_environment(
     kind: AgentKind,
     ambient: impl IntoIterator<Item = (String, String)>,
 ) -> Vec<(String, String)> {
-    if kind != AgentKind::OpenCode {
-        return Vec::new();
+    match kind {
+        AgentKind::OpenCode => ambient
+            .into_iter()
+            .filter(|(name, _)| {
+                name.starts_with("OPENCODE_")
+                    || name == "NPM_CONFIG_REGISTRY"
+                    || name == "npm_config_registry"
+            })
+            .collect(),
+        AgentKind::Claude => ambient
+            .into_iter()
+            .filter(|(name, _)| name == "CLAUDE_CONFIG_DIR")
+            .collect(),
+        AgentKind::Codex => ambient
+            .into_iter()
+            .filter(|(name, _)| name == "CODEX_HOME")
+            .collect(),
+        AgentKind::Pi => Vec::new(),
     }
-    ambient
-        .into_iter()
-        .filter(|(name, _)| name.starts_with("OPENCODE_"))
-        .collect()
 }
 
 fn workspace_preparation_error(error: &anyhow::Error) -> AgentError {
@@ -483,5 +638,42 @@ mod tests {
             ]
         );
         assert_eq!(claude.len(), 0);
+    }
+
+    #[test]
+    fn opencode_preserves_npm_registry_override_for_cold_plugin_startup_only() {
+        let ambient = vec![
+            (
+                "NPM_CONFIG_REGISTRY".to_owned(),
+                "http://127.0.0.1:4873".to_owned(),
+            ),
+            (
+                "npm_config_registry".to_owned(),
+                "http://127.0.0.1:4873".to_owned(),
+            ),
+            ("UNRELATED_SECRET".to_owned(), "do-not-copy".to_owned()),
+        ];
+
+        let opencode = ambient_frontend_environment(AgentKind::OpenCode, ambient.clone());
+        let claude = ambient_frontend_environment(AgentKind::Claude, ambient.clone());
+        let codex = ambient_frontend_environment(AgentKind::Codex, ambient.clone());
+        let pi = ambient_frontend_environment(AgentKind::Pi, ambient);
+
+        assert_eq!(
+            opencode,
+            vec![
+                (
+                    "NPM_CONFIG_REGISTRY".to_owned(),
+                    "http://127.0.0.1:4873".to_owned(),
+                ),
+                (
+                    "npm_config_registry".to_owned(),
+                    "http://127.0.0.1:4873".to_owned(),
+                ),
+            ]
+        );
+        assert!(claude.is_empty());
+        assert!(codex.is_empty());
+        assert!(pi.is_empty());
     }
 }

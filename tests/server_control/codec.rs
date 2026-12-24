@@ -69,6 +69,7 @@ fn deadline_read_succeeds_after_the_client_half_closes_its_write_side() {
         protocol_version: brain::server::control::CONTROL_PROTOCOL_VERSION,
         generation: generation(),
         live_leases: 0,
+        background_leases: 0,
     });
     writer
         .write_all(&brain::server::control::codec::encode(&response).expect("response frame"))

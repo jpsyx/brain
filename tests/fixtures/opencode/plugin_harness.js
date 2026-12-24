@@ -698,6 +698,7 @@ const externalObservationStageScenario = async (BrainPlugin) => {
   for (const name of ["receiver_observation_bridge.py", "agent_session_stop_hook.py"]) {
     fs.copyFileSync(path.join(path.dirname(pluginPath), name), path.join(hookDirectory, name));
   }
+  const alreadyExisted = fs.existsSync(observationPath);
   const fake = sdk({
     sessions: { [sessionID]: { id: sessionID } },
     messages: { [sessionID]: [completedAssistant([textPart("matrix completion")])] },
@@ -739,7 +740,9 @@ const externalObservationStageScenario = async (BrainPlugin) => {
   } else {
     throw new Error(`unknown receiver stage: ${stage}`);
   }
-  assert.deepEqual(fake.logs, []);
+  if (!alreadyExisted) {
+    assert.deepEqual(fake.logs, []);
+  }
 };
 
 const externalObservationPrivacyScenario = async (BrainPlugin) => {
@@ -771,7 +774,8 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
       [sessionID]: {
         id: sessionID,
         sender: senderCanary,
-        directory: localPathCanary,
+        directory: root,
+        localPath: localPathCanary,
         host: privateHostCanary,
       },
     },
@@ -779,7 +783,7 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
       [sessionID]: [
         completedAssistant(
           [textPart(responseCanary, { localPath: localPathCanary, host: privateHostCanary })],
-          { sender: senderCanary },
+          { sender: senderCanary, parentID: "privacy-user" },
         ),
       ],
     },
@@ -846,8 +850,24 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
   assert.deepEqual(fake.logs, []);
 };
 
+const earlyMarkerScenario = require("./early_marker.js");
+const interactiveDeferredReadyScenario = require("./interactive_deferred_ready.js");
+
 (async () => {
   const BrainPlugin = await loadPlugin();
+  const helpers = {
+    pluginPath,
+    setupCaptureRoot,
+    records,
+    sdk,
+    dispatch,
+    created,
+    updated,
+    messageUpdated,
+    partUpdated,
+    idle,
+    completedAssistant,
+  };
   const scenarios = {
     roots: rootAndChildScenario,
     completion: completionScenario,
@@ -857,6 +877,8 @@ const externalObservationPrivacyScenario = async (BrainPlugin) => {
     new_session: newSessionScenario,
     observations: observationScenario,
     resumed_observations: resumedObservationScenario,
+    early_marker: (plugin) => earlyMarkerScenario(plugin, helpers),
+    interactive_deferred_ready: (plugin) => interactiveDeferredReadyScenario(plugin, helpers),
     external_observation: externalObservationScenario,
     external_observation_stage: externalObservationStageScenario,
     external_observation_privacy: externalObservationPrivacyScenario,

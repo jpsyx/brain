@@ -175,6 +175,12 @@ fn successful_spawn_cleanup_failure_retains_exact_fence_until_retry() {
 
         fixture.app.tick_receiver();
 
+        if matches!(cut, CleanupSpawnCut::AllocationIdExhausted) {
+            // M2 pre-spawn admission rejects exhausted tab IDs at probe entry
+            // before spawning a child process.
+            assert_eq!(transport.launch_specs().len(), 0);
+            continue;
+        }
         assert_eq!(transport.launch_specs().len(), 1);
         assert_eq!(transport.shutdowns(), 0);
         assert_spawned_capability(&fixture);
@@ -251,7 +257,7 @@ fn successful_spawn_cleanup_failure_retains_exact_fence_until_retry() {
     }
 }
 
-fn install_store_failure(app: &mut App, boundary: ReceiverLaunchBoundary, path: &Path) {
+pub(super) fn install_store_failure(app: &mut App, boundary: ReceiverLaunchBoundary, path: &Path) {
     let path = path.to_path_buf();
     app.receiver.install_launch_boundary_hook(
         boundary,
@@ -267,7 +273,7 @@ fn install_store_failure(app: &mut App, boundary: ReceiverLaunchBoundary, path: 
     );
 }
 
-fn restore_store(path: &Path) {
+pub(super) fn restore_store(path: &Path) {
     rusqlite::Connection::open(path)
         .expect("store restore connection")
         .execute_batch(
@@ -277,7 +283,11 @@ fn restore_store(path: &Path) {
         .expect("restore receiver store");
 }
 
-fn advance_clock_after(app: &mut App, boundary: ReceiverLaunchBoundary, clock: ReceiverClock) {
+pub(super) fn advance_clock_after(
+    app: &mut App,
+    boundary: ReceiverLaunchBoundary,
+    clock: ReceiverClock,
+) {
     app.receiver.install_launch_boundary_hook(
         boundary,
         Box::new(move || clock.advance(std::time::Duration::from_secs(31))),
@@ -294,7 +304,7 @@ fn claim_recovery_session(fixture: &DueRecoveryFixture, owner: &str) -> bool {
         .expect("claim exact recovery session")
 }
 
-fn assert_spawned_capability(fixture: &DueRecoveryFixture) {
+pub(super) fn assert_spawned_capability(fixture: &DueRecoveryFixture) {
     let spawned = fixture
         .app
         .receiver

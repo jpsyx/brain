@@ -37,6 +37,32 @@ impl TuiRuntime {
         RuntimeBuilder::new(launch).start()
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(app: App, home: &std::path::Path) -> Result<Self> {
+        let workspace = app.context.workspace().clone();
+        let singleton = Guard::acquire(&workspace)?;
+        let live = LiveGuard::register_tui(home, workspace.id(), workspace.name().as_str())?;
+        let mut lifecycle = RuntimeLifecycle::new();
+        for stage in [
+            shutdown::AcquisitionStage::WorkspaceSingleton,
+            shutdown::AcquisitionStage::ServerLease,
+            shutdown::AcquisitionStage::Terminal,
+            shutdown::AcquisitionStage::Application,
+            shutdown::AcquisitionStage::BackgroundServices,
+        ] {
+            lifecycle.record_acquired(stage)?;
+        }
+        Ok(Self {
+            terminal: TerminalSession::noop_for_test(),
+            app,
+            server_lease: None,
+            legacy: LegacyServices::default(),
+            lifecycle,
+            _live: live,
+            singleton,
+        })
+    }
+
     /// Runs the TUI event loop until the user quits or requests an in-place restart.
     pub(crate) fn run(&mut self) -> Result<TuiExit> {
         crate::tui::event_loop::event_loop(self)
@@ -77,6 +103,7 @@ impl TuiRuntime {
         let shutdown_started = std::time::Instant::now();
         crate::logging::log("tui shutdown start");
         let mut terminal_result = Ok(());
+        let mut settlement_errors: Vec<String> = Vec::new();
         for stage in stages {
             let stage_started = std::time::Instant::now();
             match stage {
@@ -95,6 +122,7 @@ impl TuiRuntime {
                 ShutdownStage::ShutdownAgentControllers => {
                     for error in self.app.shutdown_agent_controllers() {
                         crate::logging::log(format!("agent controller shutdown failed: {error}"));
+                        settlement_errors.push(format!("agent controller shutdown: {error}"));
                     }
                 }
                 ShutdownStage::StopPeriodicPuller => self.legacy.stop_puller(),
@@ -103,6 +131,7 @@ impl TuiRuntime {
                 ShutdownStage::ReleaseSessionLocks => {
                     if let Err(error) = self.app.release_manual_session_locks() {
                         crate::logging::log(format!("session lock release failed: {error:#}"));
+                        settlement_errors.push(format!("session lock release: {error:#}"));
                     }
                 }
                 ShutdownStage::RestoreTerminal => terminal_result = self.terminal.restore(),
@@ -128,7 +157,13 @@ impl TuiRuntime {
             "tui shutdown complete elapsed_ms={}",
             shutdown_started.elapsed().as_millis()
         ));
-        terminal_result
+        terminal_result?;
+        anyhow::ensure!(
+            settlement_errors.is_empty(),
+            "tui shutdown incomplete: {}",
+            settlement_errors.join("; ")
+        );
+        Ok(())
     }
 }
 

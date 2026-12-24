@@ -21,9 +21,14 @@ impl App {
             .is_some_and(|controller| controller.is_alive().unwrap_or(false))
         {
             match self.launch_manual_session(ManualLaunchTarget::Main, None) {
-                Ok(_) => restored += 1,
+                Ok(()) => restored += 1,
                 Err(error) => {
                     failed += 1;
+                    self.brain.failed_sessions_mut().record(
+                        crate::tui::state::FailedSessionTarget::Main,
+                        crate::manual_session::MAIN_SESSION_TITLE,
+                        "Main could not start",
+                    );
                     self.report_manual_launch_error(&error);
                 }
             }
@@ -39,6 +44,8 @@ impl App {
             {
                 continue;
             }
+            let record_id = record.id.clone();
+            let record_title = record.name.as_str().to_owned();
             match self.launch_manual_session(
                 ManualLaunchTarget::Additional {
                     record,
@@ -46,9 +53,14 @@ impl App {
                 },
                 None,
             ) {
-                Ok(_) => restored += 1,
+                Ok(()) => restored += 1,
                 Err(error) => {
                     failed += 1;
+                    self.brain.failed_sessions_mut().record(
+                        crate::tui::state::FailedSessionTarget::Additional(record_id),
+                        record_title,
+                        "Session could not start",
+                    );
                     self.report_manual_launch_error(&error);
                 }
             }
@@ -60,10 +72,23 @@ impl App {
 
     pub(crate) fn release_manual_session_locks(&self) -> anyhow::Result<()> {
         let scope = self.manual_session_scope();
-        let records = self.services.manual_sessions(&scope)?;
+        let owned = self.brain.owned_manual_session_ids();
         let mut errors = Vec::new();
-        for record in records {
-            if let Err(error) = self.services.release_manual_session(&record.id, &scope) {
+        for id in owned {
+            let result = match self.brain.main_history() {
+                super::history::MainHistoryState::Reserved(reservation)
+                    if reservation.record.id == id =>
+                {
+                    self.services.release_manual_session_checked(
+                        &reservation.record.id,
+                        &reservation.record.agent_session,
+                        reservation.pid,
+                        &reservation.scope,
+                    )
+                }
+                _ => self.services.release_manual_session(&id, &scope),
+            };
+            if let Err(error) = result {
                 crate::logging::log(format!(
                     "manual session lock release failed error={error:#}"
                 ));

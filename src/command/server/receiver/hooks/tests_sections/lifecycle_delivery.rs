@@ -23,35 +23,35 @@ fn concurrent_workspace_installs_keep_every_codex_config_inside_its_root() {
     for root in [&family, &work] {
         assert_eq!(
             configured_command(&root.join(".claude/settings.json"), "SessionStart"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_start_hook.py""#
         );
         assert_eq!(
             configured_command(&root.join(".claude/settings.json"), "Stop"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_stop_hook.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_stop_hook.py""#
         );
         assert_eq!(
             configured_command(&root.join(".claude/settings.json"), "UserPromptSubmit"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py""#
         );
         assert_eq!(
             configured_command(&root.join(".claude/settings.json"), "PostToolUse"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/receiver_observation_bridge.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py""#
         );
         assert_eq!(
             configured_command(&root.join(".codex/hooks.json"), "SessionStart"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_start_hook.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/agent_session_start_hook.py""#
         );
         assert_eq!(
             configured_command(&root.join(".codex/hooks.json"), "Stop"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/agent_session_stop_hook.py""#
         );
         assert_eq!(
             configured_command(&root.join(".codex/hooks.json"), "UserPromptSubmit"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/receiver_observation_bridge.py""#
         );
         assert_eq!(
             configured_command(&root.join(".codex/hooks.json"), "PostToolUse"),
-            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_ROOT}/.brain/hooks/receiver_observation_bridge.py""#
+            r#"test -z "${BRAIN_ROOT-}" || python3 "${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/receiver_observation_bridge.py""#
         );
         assert!(root.join(".brain/hooks/receiver_observation_bridge.py").is_file());
     }
@@ -84,6 +84,26 @@ fn stop_hook_recovers_final_message_from_transcript_when_field_absent() {
              VALUES ('claude', 'pending-claude-launch', 'instance-1', 4242, 'test-launch',
                      '11111111-1111-4111-8111-111111111111',
                      'pablo', 'sms', 1, 1)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO receiver_conversations
+               (conversation_id, workspace_id, user_id, channel, conversation_key,
+                created_at_unix_ms, updated_at_unix_ms)
+             VALUES ('conv-1', '11111111-1111-4111-8111-111111111111', 'pablo', 'sms',
+                     'sms:conv-1', 1, 1)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO receiver_session_registrations
+               (workspace_id, conversation_id, agent_kind, actor_id, channel,
+                brain_instance_id, registered_session_id)
+             VALUES ('11111111-1111-4111-8111-111111111111', 'conv-1', 'claude',
+                     'pablo', 'sms', 'instance-1', 'pending-claude-launch')",
             [],
         )
         .unwrap();
@@ -209,14 +229,14 @@ fn installed_codex_start_and_stop_hooks_complete_one_attributed_lifecycle() {
         codex_schema["hooks"]["SessionStart"],
         json!([{"hooks": [{
             "type": "command",
-            "command": "test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_ROOT}/.brain/hooks/agent_session_start_hook.py\""
+            "command": "test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/agent_session_start_hook.py\""
         }]}])
     );
     assert_eq!(
         codex_schema["hooks"]["Stop"],
         json!([{"hooks": [{
             "type": "command",
-            "command": "test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_ROOT}/.brain/hooks/agent_session_stop_hook.py\""
+            "command": "test -z \"${BRAIN_ROOT-}\" || python3 \"${BRAIN_LIFECYCLE_DIR-${BRAIN_ROOT}/.brain/hooks}/agent_session_stop_hook.py\""
         }]}])
     );
     let start = configured_command(&codex_hooks, "SessionStart");
@@ -381,7 +401,7 @@ fn reinstalling_replaces_unguarded_codex_commands_instead_of_duplicating_them() 
         assert_eq!(
             configured_command(&hooks, event),
             format!(
-                r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#
+                r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
             )
         );
         assert_eq!(

@@ -385,7 +385,7 @@ fn concurrent_delivery_is_monotonic_and_completion_retains_every_boundary() {
             )
         })
         .collect::<Vec<_>>();
-    for child in children {
+    for (child, _grant) in children {
         let output = child.wait_with_output().expect("wait concurrent bridge");
         assert!(
             output.status.success(),

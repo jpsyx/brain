@@ -1,6 +1,14 @@
 //! Compose configured Claude append content without retaining conflicting flags.
 
-use crate::agent::{AgentError, command_probe::ShellProbeRunner};
+use crate::agent::{
+    AgentError, AgentKind,
+    command_probe::{
+        Budget, CancelToken, ProbeStage, ShellProbeRunner, create_private_probe_dir,
+        isolated_environment, set_env,
+    },
+    direct_command::parse_launch,
+    preflight::prepare_context_probe_with,
+};
 use std::{io::Read as _, path::Path};
 
 const DIAGNOSTIC: &str = "cannot preserve Claude launch instructions; use a direct claude_cmd with literal --append-system-prompt or --append-system-prompt-file arguments";
@@ -8,14 +16,33 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
-pub(super) fn prepare(
+#[cfg(test)]
+pub(in crate::agent) fn prepare(
     command: &str,
     root: &Path,
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<(String, String), AgentError> {
+    prepare_with(
+        command,
+        root,
+        environment,
+        payload,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn prepare_with(
+    command: &str,
+    root: &Path,
+    environment: &[(String, String)],
+    payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<(String, String), AgentError> {
     let started = std::time::Instant::now();
-    let result = prepare_inner(command, root, environment, payload);
+    let result = prepare_inner(command, root, environment, payload, budget, cancel);
     match &result {
         Ok(_) => crate::logging::log(format!(
             "claude instructions prepared elapsed_ms={}",
@@ -34,14 +61,33 @@ fn prepare_inner(
     root: &Path,
     environment: &[(String, String)],
     payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<(String, String), AgentError> {
-    if !crate::agent::direct_command::accepts_appended_options(command) {
-        return Err(error());
-    }
     let words = crate::agent::direct_command::parse_words(command).ok_or_else(error)?;
-    let help = ShellProbeRunner::default()
-        .run_at_with_environment(command, &["--help"], Some(root), Some(environment))
-        .map_err(|_| error())?;
+    let parsed = parse_launch(AgentKind::Claude, command).map_err(|_| error())?;
+    let probe = prepare_context_probe_with(
+        AgentKind::Claude,
+        command,
+        root,
+        environment,
+        true,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|_| error())?;
+    let probe_dir = create_private_probe_dir("brain-claude-help-probe").map_err(|_| error())?;
+    let mut help_env = isolated_environment(&probe_dir);
+    for (key, value) in &parsed.assignments {
+        set_env(&mut help_env, key.clone(), value.clone());
+    }
+    let mut argv = probe.args;
+    argv.push("--help".to_owned());
+    let help = ShellProbeRunner::for_stage(ProbeStage::VersionHelp)
+        .with_budget(probe.budget, probe.cancel)
+        .run_direct(&probe.executable, &argv, &probe_dir, &help_env, None);
+    let _ = std::fs::remove_dir_all(probe_dir);
+    let help = help.map_err(|_| error())?;
     if !help.success
         || !help
             .stdout
@@ -66,7 +112,19 @@ fn prepare_inner(
             "--append-system-prompt" => &mut inline,
             "--append-system-prompt-file" => &mut file,
             _ => {
-                index += 1;
+                if equals_value.is_none()
+                    && crate::agent::direct_command::CLAUDE_GRAMMAR
+                        .options
+                        .iter()
+                        .any(|spec| {
+                            spec.names.contains(&flag)
+                                && spec.arity == crate::agent::direct_command::OptionArity::Value
+                        })
+                {
+                    index += 2;
+                } else {
+                    index += 1;
+                }
                 continue;
             }
         };

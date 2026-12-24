@@ -11,6 +11,7 @@ mod live_updates;
 mod manual_session;
 pub mod pending;
 mod pi_frontend;
+mod prompt_free;
 mod receive;
 mod receiver_delivery;
 mod receiver_launch;
@@ -23,6 +24,7 @@ mod receiver_recovery_cleanup;
 mod receiver_session_registration;
 mod receiver_unavailable_notice;
 mod runner;
+mod session_grant;
 mod setup;
 mod skill_refresh;
 mod sync_engine;
@@ -64,6 +66,8 @@ const TASK_DELETION_SKILLS_VERSION: Version = Version::new(0, 102, 25);
 const BRAIN_SKILLS_VERSION: Version = Version::new(0, 106, 0);
 const SYNC_ENGINE: Version = Version::new(0, 112, 0);
 const LIVE_UPDATES_VERSION: Version = Version::new(0, 120, 0);
+const PROMPT_FREE_VERSION: Version = Version::new(0, 121, 0);
+const SESSION_GRANT_VERSION: Version = Version::new(0, 122, 0);
 /// The first Brain that binds workspaces to the new sync engine (plan unit
 /// M6.1). Genesis raises the legacy remote manifest's minimum to it.
 pub const SYNC_ENGINE_VERSION: &str = "0.112.0";
@@ -77,7 +81,7 @@ struct Migration {
     down: fn(&Path) -> Result<()>,
 }
 
-const MIGRATIONS: [Migration; 19] = [
+const MIGRATIONS: [Migration; 21] = [
     Migration {
         introduced: LIFECYCLE_VERSION,
         compat_epoch: 1,
@@ -192,7 +196,79 @@ const MIGRATIONS: [Migration; 19] = [
         up: live_updates::up,
         down: live_updates::down,
     },
+    Migration {
+        introduced: PROMPT_FREE_VERSION,
+        compat_epoch: 2,
+        up: prompt_free::up,
+        down: prompt_free::down,
+    },
+    Migration {
+        introduced: SESSION_GRANT_VERSION,
+        compat_epoch: 3,
+        up: session_grant::up,
+        down: session_grant::down,
+    },
 ];
+
+/// Resolve the single active machine config directory for `home`.
+///
+/// When `home` matches the process's `HOME` environment variable (every real
+/// invocation and subprocess test), honors `XDG_CONFIG_HOME` via
+/// [`crate::paths::machine_config_dir_from`] with no fallback to `$HOME/.config`
+/// if the XDG directory is absent. When `home` is a different injected directory
+/// (in-process unit tests), stays strictly inside `home/.config/brain` so tests
+/// never touch ambient personal state.
+pub(super) fn machine_config_dir_for(home: &Path) -> std::path::PathBuf {
+    let matches_ambient_home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .is_some_and(|ambient| {
+            ambient == home
+                || ambient
+                    .canonicalize()
+                    .ok()
+                    .zip(home.canonicalize().ok())
+                    .is_some_and(|(a, h)| a == h)
+        });
+    let xdg = matches_ambient_home
+        .then(|| {
+            std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .flatten();
+    crate::paths::machine_config_dir_from(xdg.as_deref(), home)
+}
+
+/// Resolve the single active workspace registry store for `home`.
+pub(super) fn active_registry_store(home: &Path) -> crate::workspace::RegistryStore {
+    crate::workspace::RegistryStore::from_path(machine_config_dir_for(home).join("env.json"))
+}
+
+/// Highest compatibility epoch already applied at `recorded`.
+#[must_use]
+fn recorded_compat_epoch(recorded: Version) -> u32 {
+    MIGRATIONS
+        .iter()
+        .filter(|migration| migration.introduced <= recorded)
+        .map(|migration| migration.compat_epoch)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Highest compatibility epoch required to migrate from `from` to `to`.
+#[must_use]
+fn required_compat_epoch(from: Version, to: Version) -> u32 {
+    if from >= to {
+        return 0;
+    }
+    MIGRATIONS
+        .iter()
+        .filter(|migration| migration.introduced > from && migration.introduced <= to)
+        .map(|migration| migration.compat_epoch)
+        .max()
+        .unwrap_or(0)
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,12 @@
 //! Preserve Codex's native layered developer instructions without loading integrations.
 
-use crate::agent::{AgentError, command_probe::ShellProbeRunner};
+use crate::agent::{
+    AgentError, AgentKind,
+    command_probe::{Budget, CancelToken, ProbeStage, ShellProbeRunner},
+    preflight::prepare_context_probe_with,
+};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const DIAGNOSTIC: &str = "cannot safely read Codex developer instructions; use a compatible Codex version with `mcp list --json` and tagged `debug prompt-input`, and a codex_cmd executable that forwards arguments. Existing instructions were not replaced";
@@ -11,14 +15,33 @@ fn error() -> AgentError {
     AgentError::Frontend(DIAGNOSTIC.to_owned())
 }
 
-pub(super) fn compose(
+#[cfg(test)]
+pub(in crate::agent) fn compose(
     command: &str,
     cwd: &Path,
     environment: &[(String, String)],
     payload: &str,
 ) -> Result<String, AgentError> {
+    compose_with(
+        command,
+        cwd,
+        environment,
+        payload,
+        Budget::default_now(),
+        &CancelToken::new(),
+    )
+}
+
+pub(in crate::agent) fn compose_with(
+    command: &str,
+    cwd: &Path,
+    environment: &[(String, String)],
+    payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<String, AgentError> {
     let started = std::time::Instant::now();
-    let result = compose_inner(command, cwd, environment, payload);
+    let result = compose_inner(command, cwd, environment, payload, budget, cancel);
     match &result {
         Ok(_) => crate::logging::log(format!(
             "codex instructions composed elapsed_ms={}",
@@ -37,11 +60,22 @@ fn compose_inner(
     cwd: &Path,
     environment: &[(String, String)],
     payload: &str,
+    budget: Budget,
+    cancel: &CancelToken,
 ) -> Result<String, AgentError> {
-    if !crate::agent::direct_command::accepts_appended_options(command) {
-        return Err(error());
-    }
-    let runner = ShellProbeRunner::with_limits(Duration::from_secs(5), OUTPUT_LIMIT);
+    let probe = prepare_context_probe_with(
+        AgentKind::Codex,
+        command,
+        cwd,
+        environment,
+        false,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|_| error())?;
+    let safe_probe_args = filter_codex_instruction_probe_args(&probe.args);
+    let runner =
+        ShellProbeRunner::for_stage(ProbeStage::Inventory).with_budget(probe.budget, probe.cancel);
     let run = |arguments: &[&str]| {
         let bytes = arguments.iter().fold(command.len(), |total, arg| {
             total.saturating_add(crate::agent::frontend::shell_quote(arg).len() + 1)
@@ -49,15 +83,29 @@ fn compose_inner(
         if bytes > crate::agent::frontend::SHELL_COMMAND_ARGUMENT_BUDGET_BYTES {
             return Err(error());
         }
+        let mut argv = safe_probe_args.clone();
+        argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         let output = runner
-            .run_at_with_environment(command, arguments, Some(cwd), Some(environment))
+            .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
             .map_err(|_| error())?;
-        if !output.success || output.stdout.len() >= OUTPUT_LIMIT {
+        if !output.success || output.stdout.len() > OUTPUT_LIMIT {
             return Err(error());
         }
         serde_json::from_str::<Value>(&output.stdout).map_err(|_| error())
     };
-    let inventory = run(&["mcp", "list", "--json"])?;
+    let inventory = run(&[
+        "mcp",
+        "list",
+        "--json",
+        "--disable",
+        "apps",
+        "--disable",
+        "plugins",
+        "--disable",
+        "hooks",
+        "--disable",
+        "shell_snapshot",
+    ])?;
     let mut arguments = vec!["debug".to_owned(), "prompt-input".to_owned()];
     let mut disabled_servers = Vec::new();
     for server in inventory.as_array().ok_or_else(error)? {
@@ -86,6 +134,41 @@ fn compose_inner(
     );
     crate::agent::instructions::validate_size(&combined)?;
     Ok(combined)
+}
+
+/// Forward only validated instruction-relevant options into read-only Codex probes,
+/// stripping authority, approval, sandbox, and `--enable` flags.
+fn filter_codex_instruction_probe_args(args: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        let head = arg.split_once('=').map_or(arg.as_str(), |(h, _)| h);
+        let has_attached = arg.contains('=');
+        match head {
+            "--model" | "--profile" | "--config" | "--disable" | "--add-dir" => {
+                kept.push(arg.clone());
+                if !has_attached
+                    && let Some(val) = args.get(index + 1)
+                {
+                    kept.push(val.clone());
+                    index += 2;
+                    continue;
+                }
+                index += 1;
+            }
+            "--strict-config" | "--no-alt-screen" | "--no-daemon" => {
+                kept.push(arg.clone());
+                index += 1;
+            }
+            "--sandbox" | "--ask-for-approval" | "--enable" | "--local-provider" => {
+                index += if has_attached { 1 } else { 2 };
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+    kept
 }
 
 fn developer_instructions(value: &Value) -> Result<Option<&str>, AgentError> {

@@ -98,6 +98,7 @@ mod tests {
             to_version: to_version.to_owned(),
             from_epoch: 1,
             required_epoch: 2,
+            minimum_settler_epoch: None,
             target_sha256: "b".repeat(64),
             created_at: "2026-12-09T00:00:00Z".to_owned(),
         }

@@ -103,35 +103,55 @@ fn every_frontend_delivers_shared_instructions_for_every_channel_access_mode_and
                     )]))
                     .prepare_instructions()
                     .unwrap();
-                    let command = "printf '%s\\0' configured-prefix";
+                    let pi_capture = temp.path().join("capture-pi");
+                    if !pi_capture.exists() {
+                        use std::os::unix::fs::PermissionsExt as _;
+                        std::fs::write(
+                            &pi_capture,
+                            "#!/usr/bin/env python3\nimport sys\nfor arg in sys.argv[1:]:\n    sys.stdout.write(arg + '\\0')\n",
+                        )
+                        .unwrap();
+                        std::fs::set_permissions(
+                            &pi_capture,
+                            std::fs::Permissions::from_mode(0o700),
+                        )
+                        .unwrap();
+                    }
                     let frontend: Box<dyn AgentFrontend> = match kind {
                         AgentKind::Claude => Box::new(ClaudeFrontend::new(
                             format!(
-                                "{}/tests/fixtures/claude/fake_claude.sh configured-prefix",
-                                env!("CARGO_MANIFEST_DIR")
+                                "{} --model configured-prefix",
+                                crate::agent::compiled_fixture::fake_claude_bin().display()
                             ),
                             temp.path().into(),
                             temp.path().join("projects"),
                         )),
                         AgentKind::Codex => Box::new(CodexFrontend::new(format!(
-                            "{}/tests/fixtures/codex/fake_codex.sh configured-prefix",
-                            env!("CARGO_MANIFEST_DIR")
+                            "{} --model configured-prefix",
+                            crate::agent::compiled_fixture::fake_codex_bin().display()
                         ))),
-                        AgentKind::OpenCode => Box::new(OpenCodeFrontend::for_workspace(
-                            format!(
-                                "{}/tests/fixtures/opencode/capture_opencode.sh configured-prefix",
-                                env!("CARGO_MANIFEST_DIR")
-                            ),
-                            temp.path(),
-                        )),
+                        AgentKind::OpenCode => Box::new(
+                            OpenCodeFrontend::for_workspace(
+                                format!(
+                                    "{} --model configured-prefix",
+                                    crate::agent::compiled_fixture::capture_opencode_bin()
+                                        .display()
+                                ),
+                                temp.path(),
+                            )
+                            .with_test_compatibility("1.19.5", true),
+                        ),
                         AgentKind::Pi => Box::new(PiFrontend::for_workspace(
-                            format!("{command} --append-system-prompt 'Existing pi rules'"),
+                            format!(
+                                "{} --model configured-prefix --append-system-prompt 'Existing pi rules'",
+                                pi_capture.display()
+                            ),
                             temp.path(),
                         )),
                     };
                     let spec = frontend.launch_spec(&request).unwrap();
                     let args = arguments(&spec);
-                    assert_eq!(args[0], "configured-prefix");
+                    assert_eq!(&args[..2], ["--model", "configured-prefix"]);
                     assert_eq!(args.last().unwrap(), "prompt '$`\\\" é🙂");
                     if kind == AgentKind::Pi {
                         assert!(args.windows(2).any(|pair| pair == ["--append-system-prompt", "Existing pi rules"]));

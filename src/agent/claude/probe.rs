@@ -1,58 +1,70 @@
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-};
+use std::{path::Path, sync::OnceLock};
 
 use crate::agent::{
-    AgentError,
-    command_probe::{ProbeRunner, ShellProbeRunner, probe_run_error_label},
+    AgentError, AgentKind,
+    command_probe::{Budget, CancelToken, ProbeStage, probe_run_error_label},
+    preflight::{
+        CacheEntry, CapabilityCache, Preflight, PreflightError, map_cache_error, unavailable_error,
+    },
 };
 
 const MINIMUM_VERSION: (u64, u64, u64) = (2, 1, 196);
 const MINIMUM_VERSION_LABEL: &str = "2.1.196";
-const UNAVAILABLE: &str = "Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
+const PRIVATE_PROFILE_VERSION: (u64, u64, u64) = (2, 1, 345);
+const PRIVATE_PROFILE_VERSION_LABEL: &str = "2.1.345";
+pub(super) const UNAVAILABLE: &str = "Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 const MALFORMED: &str = "Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command.";
 
-#[derive(Default)]
-struct ProbeCache {
-    successful: Mutex<HashMap<String, String>>,
-}
+static PROBE_CACHE: OnceLock<CapabilityCache<String>> = OnceLock::new();
 
-static PROBE_CACHE: OnceLock<ProbeCache> = OnceLock::new();
-
-pub(super) fn ensure_compatible(command: &str) -> Result<(), AgentError> {
-    compatibility(command).map(|_| ())
-}
-
-pub(super) fn compatibility(command: &str) -> Result<Option<String>, AgentError> {
-    inspect_cached_with(
-        command,
-        &ShellProbeRunner::default(),
-        PROBE_CACHE.get_or_init(ProbeCache::default),
-    )
-    .map(Some)
-}
-
-fn inspect_cached_with(
+pub(super) fn ensure_compatible_with(
     command: &str,
-    runner: &dyn ProbeRunner,
-    cache: &ProbeCache,
-) -> Result<String, AgentError> {
-    let mut successful = cache.successful.lock().expect("Claude probe cache lock");
-    if let Some(version) = successful.get(command).cloned() {
-        return Ok(version);
-    }
-    let version = inspect_with(command, runner)?;
-    successful.insert(command.to_owned(), version.clone());
-    drop(successful);
-    Ok(version)
+    workspace_root: Option<&Path>,
+    home: Option<&Path>,
+    budget: Budget,
+    cancel: &CancelToken,
+) -> Result<(), AgentError> {
+    let preflight = Preflight::for_command(
+        AgentKind::Claude,
+        command,
+        workspace_root,
+        None,
+        home,
+        budget,
+        cancel.clone(),
+    )
+    .map_err(|error| match error {
+        PreflightError::NotFound => unavailable_error(AgentKind::Claude),
+        PreflightError::Rejected(err) => err,
+    })?;
+    compatibility(&preflight).map(|_| ())
 }
 
-fn inspect_with(command: &str, runner: &dyn ProbeRunner) -> Result<String, AgentError> {
+pub(super) fn compatibility(preflight: &Preflight) -> Result<Option<String>, AgentError> {
+    let key = preflight.capability_key(None);
+    let cache = PROBE_CACHE.get_or_init(CapabilityCache::default);
+    let entry = cache
+        .get_or_compute(
+            &key,
+            preflight.budget().effective_end(),
+            preflight.cancel(),
+            || {
+                let version = inspect(preflight)?;
+                Ok(CacheEntry {
+                    version: Some(version.clone()),
+                    value: version,
+                })
+            },
+        )
+        .map_err(|error| map_cache_error(AgentKind::Claude, error))?;
+    Ok(Some(entry.value))
+}
+
+fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
     // The configured command string never reaches the log.
     let started = std::time::Instant::now();
-    let output = runner
-        .run_isolated(command, &["--version"])
+    let output = preflight
+        .run_isolated_stage(ProbeStage::VersionHelp, &["--version"])
         .map_err(|error| {
             crate::logging::log(format!(
                 "claude probe failed elapsed_ms={} error={}",
@@ -68,7 +80,8 @@ fn inspect_with(command: &str, runner: &dyn ProbeRunner) -> Result<String, Agent
         ));
         return Err(AgentError::Frontend(UNAVAILABLE.to_owned()));
     }
-    let Some((label, version)) = parse_version(&output.combined_output()) else {
+    let combined = output.combined_output();
+    let Some((label, version)) = parse_version(&combined) else {
         crate::logging::log(format!(
             "claude probe failed elapsed_ms={} error=unrecognized_version",
             started.elapsed().as_millis()
@@ -83,14 +96,18 @@ fn inspect_with(command: &str, runner: &dyn ProbeRunner) -> Result<String, Agent
             "Claude is incompatible: version {label} does not provide the required `prompt_id` hook field. Update Claude Code to {MINIMUM_VERSION_LABEL} or later, or set `brain env set claude_cmd <command>` to a compatible command."
         )));
     }
+    let verified = verify_private_profile_build(&combined)?;
     crate::logging::log(format!(
-        "claude probe ok version={label} elapsed_ms={}",
+        "claude probe ok version={verified} elapsed_ms={}",
         started.elapsed().as_millis()
     ));
-    Ok(label)
+    Ok(verified)
 }
 
 fn parse_version(output: &str) -> Option<(String, (u64, u64, u64))> {
+    if output.trim().contains('\n') {
+        return None;
+    }
     let candidate = output.trim().strip_suffix(" (Claude Code)")?;
     let mut components = candidate.split('.');
     let major = components.next()?.parse::<u64>().ok()?;
@@ -100,4 +117,44 @@ fn parse_version(output: &str) -> Option<(String, (u64, u64, u64))> {
         return None;
     }
     Some((candidate.to_owned(), (major, minor, patch)))
+}
+
+/// Exact build gate for Claude's private per-launch `CLAUDE_CONFIG_DIR` profile contract.
+pub(super) fn verify_private_profile_build(version_output: &str) -> Result<String, AgentError> {
+    let Some((label, version)) = parse_version(version_output) else {
+        return Err(AgentError::Frontend(format!(
+            "Claude private-profile isolation requires exact build {PRIVATE_PROFILE_VERSION_LABEL} (Claude Code); unrecognized version output."
+        )));
+    };
+    if version != PRIVATE_PROFILE_VERSION {
+        return Err(AgentError::Frontend(format!(
+            "Claude private-profile isolation requires exact build {PRIVATE_PROFILE_VERSION_LABEL} (Claude Code), found {label}; install the supported build or configure `claude_cmd`."
+        )));
+    }
+    Ok(label)
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    #[test]
+    fn observation_floor_accepts_2_1_196_and_newer_while_private_profile_requires_2_1_345() {
+        let (label_floor, ver_floor) =
+            parse_version("2.1.196 (Claude Code)").expect("parse 2.1.196");
+        assert_eq!(label_floor, "2.1.196");
+        assert!(ver_floor >= MINIMUM_VERSION);
+        assert!(verify_private_profile_build("2.1.196 (Claude Code)").is_err());
+
+        let (label_newer, ver_newer) =
+            parse_version("3.4.5 (Claude Code)").expect("parse 3.4.5");
+        assert_eq!(label_newer, "3.4.5");
+        assert!(ver_newer >= MINIMUM_VERSION);
+        assert!(verify_private_profile_build("3.4.5 (Claude Code)").is_err());
+
+        assert_eq!(
+            verify_private_profile_build("2.1.345 (Claude Code)"),
+            Ok("2.1.345".to_owned())
+        );
+    }
 }

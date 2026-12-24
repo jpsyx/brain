@@ -36,16 +36,38 @@ impl App {
         )
     }
 
-    /// Handle the Ctrl-N shortcut before normal key forwarding. Returning
-    /// `true` tells the event loop that the chord was consumed.
     /// Run the selected adapter's semantic "new conversation" sequence in the
     /// live session tab. Shared by the `Ctrl+N` chord and its palette row.
+    /// Refuses receiver, Starting, Closing, and empty without opening Main.
     pub(crate) fn start_new_conversation(&mut self) {
-        if !self.brain.any_panel_visible() {
+        let Some(active_tab) = self.effective_brain_tab() else {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "No open sessions. Choose Message brain to open Main.".to_owned(),
+                ));
+            return;
+        };
+        if self.brain.is_receiver_session_tab(active_tab) {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "Receiver sessions cannot start a new conversation.".to_owned(),
+                ));
             return;
         }
-        let active_tab = self.effective_brain_tab();
+        if !matches!(
+            self.brain.active_phase(active_tab),
+            Some(crate::tui::state::AdmissionPhase::Live)
+        ) {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "Session is not ready for a new conversation.".to_owned(),
+                ));
+            return;
+        }
         self.focus_brain();
+        if active_tab == BrainTab::Main {
+            self.brain.mark_resume_submission_sent();
+        }
         let started = self.active_brain_controller_mut().map_or_else(
             || {
                 crate::logging::log("start_new_conversation skipped: no active controller");
@@ -68,6 +90,11 @@ impl App {
         if self.brain.any_panel_visible() {
             self.status.clear_alert();
             self.shell.focus_brain();
+        } else {
+            self.status
+                .set_flash(crate::tui::modal_state::FlashKind::Info(
+                    "No open sessions. Choose Message brain to open Main.".to_owned(),
+                ));
         }
     }
 
@@ -100,14 +127,19 @@ impl App {
                     }
                 }
             }
-            Panel::Tasks => {
-                let step = (self.tasks.tasks_per_page() / 2).max(1);
-                if up {
-                    self.tasks.select_prev(step);
-                } else {
-                    self.tasks.select_next(step);
+            Panel::Tasks => match self.shell.main_view() {
+                crate::main_view::MainView::Tasks => {
+                    let step = (self.tasks.tasks_per_page() / 2).max(1);
+                    if up {
+                        self.tasks.select_prev(step);
+                    } else {
+                        self.tasks.select_next(step);
+                    }
                 }
-            }
+                crate::main_view::MainView::BrainSearch | crate::main_view::MainView::Logs => {
+                    self.shell.scroll_main_view_step(up, true);
+                }
+            },
         }
     }
 
@@ -142,7 +174,10 @@ impl App {
         if !self.brain.turn_active() {
             crate::logging::log("brain turn started");
         }
+        self.brain.mark_resume_submission_sent();
         self.brain.mark_turn_started();
+        self.brain
+            .arm_main_readiness_timeout(self.services.monotonic_now());
     }
     /// Send a prefilled prompt to the brain panel. Convenience wrapper that
     /// opens / focuses the panel (resuming the session) and seeds it with the

@@ -6,8 +6,8 @@ fn oversized_unicode_append_file_reports_size_before_utf8_decoding() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("large.md"), "🙂".repeat(6000)).unwrap();
     let command = format!(
-        "{}/tests/fixtures/claude/fake_claude.sh --append-system-prompt-file large.md",
-        env!("CARGO_MANIFEST_DIR")
+        "{} --append-system-prompt-file large.md",
+        crate::agent::compiled_fixture::fake_claude_bin().display()
     );
     let frontend = ClaudeFrontend::new(command, temp.path().into(), temp.path().join("projects"));
     let error = frontend
@@ -66,8 +66,8 @@ fn claude_retains_configured_inline_and_file_append_instructions_on_resume() {
         "--append-system-prompt-file 'custom rules.md'",
     ] {
         let prefix = format!(
-            "{}/tests/fixtures/claude/fake_claude.sh --system-prompt-snapshot on {option}",
-            env!("CARGO_MANIFEST_DIR")
+            "{} --system-prompt-snapshot on {option}",
+            crate::agent::compiled_fixture::fake_claude_bin().display()
         );
         let frontend =
             ClaudeFrontend::new(&prefix, temp.path().into(), temp.path().join("projects"));
@@ -104,8 +104,8 @@ fn claude_refuses_unproven_snapshot_support_before_launch_preparation() {
 fn claude_refuses_prefixes_that_cannot_receive_trusted_options() {
     let temp = tempfile::tempdir().unwrap();
     let command = format!(
-        "{}/tests/fixtures/claude/fake_claude.sh -- user-text",
-        env!("CARGO_MANIFEST_DIR")
+        "{} -- user-text",
+        crate::agent::compiled_fixture::fake_claude_bin().display()
     );
     let frontend = ClaudeFrontend::new(command, temp.path().into(), temp.path().join("projects"));
     assert!(frontend.launch_spec(&prepared(temp.path())).is_err());
@@ -115,8 +115,8 @@ fn claude_refuses_prefixes_that_cannot_receive_trusted_options() {
 fn claude_composes_double_quoted_append_instructions_without_changing_literals() {
     let temp = tempfile::tempdir().unwrap();
     let command = format!(
-        r#"{}/tests/fixtures/claude/fake_claude.sh --append-system-prompt "ordinary\q literal\n slash\\ quote\" dollar\$ tick\` é\🙂""#,
-        env!("CARGO_MANIFEST_DIR")
+        r#"{} --append-system-prompt "ordinary\q literal\n slash\\ quote\" dollar\$ tick\` é\🙂""#,
+        crate::agent::compiled_fixture::fake_claude_bin().display()
     );
     let frontend = ClaudeFrontend::new(command, temp.path().into(), temp.path().join("projects"));
     let spec = frontend.launch_spec(&prepared(temp.path())).unwrap();
@@ -127,51 +127,73 @@ fn claude_composes_double_quoted_append_instructions_without_changing_literals()
 }
 
 #[test]
-fn claude_probes_a_relative_executable_in_the_launch_workspace() {
+fn claude_rejects_a_relative_executable_in_the_launch_workspace() {
     let temp = tempfile::tempdir().unwrap();
-    std::fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake_claude.sh"),
-        temp.path().join("configured-claude"),
-    )
-    .unwrap();
+    let _bin = crate::agent::compiled_fixture::wrap_script(
+        temp.path(),
+        "configured-claude",
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake_claude.sh"),
+        &[],
+    );
     let frontend = ClaudeFrontend::new(
         "./configured-claude",
         temp.path().into(),
         temp.path().join("projects"),
     );
-    let spec = frontend.launch_spec(&prepared(temp.path())).unwrap();
-    let args = instructions::arguments(&spec);
-    assert!(instructions::delivered(AgentKind::Claude, &spec, &args).contains("Workspace rule"));
+    assert!(frontend.launch_spec(&prepared(temp.path())).is_err());
 }
 
 #[test]
-fn claude_help_probe_uses_the_launch_environment() {
-    use std::os::unix::fs::PermissionsExt as _;
+fn claude_help_probe_uses_isolated_environment_with_prefix_assignments() {
     let temp = tempfile::tempdir().unwrap();
-    let script = temp.path().join("configured-claude");
-    let fake =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake_claude.sh");
+    let help_file = temp.path().join("help.txt");
     std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\n[ \"$BRAIN_ACTOR_ID\" = pablo ] || exit 64\nexec {} \"$@\"\n",
-            shell_quote(&fake.display().to_string()),
-        ),
+        &help_file,
+        "--append-system-prompt --append-system-prompt-file --system-prompt-snapshot <on|off>\n",
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Prefix assignment NO_COLOR=1 is forwarded to the isolated --help probe,
+    // while launch identity variables (BRAIN_ACTOR_ID) must NOT leak.
+    let cfg = format!(
+        "REQUIRE_ENV:NO_COLOR=1\nHELP_FILE={}\nDEFAULT_EXIT=0\n",
+        help_file.display()
+    );
+    let bin = crate::agent::compiled_fixture::install_fixture(
+        temp.path(),
+        "configured-claude",
+        &cfg,
+    );
     let frontend = ClaudeFrontend::new(
-        shell_quote(&script.display().to_string()),
+        format!("NO_COLOR=1 {}", shell_quote(&bin.display().to_string())),
         temp.path().into(),
         temp.path().join("projects"),
     );
     frontend.launch_spec(&prepared(temp.path())).unwrap();
+
+    let leak_cfg = format!(
+        "REQUIRE_ENV:BRAIN_ACTOR_ID=pablo\nHELP_FILE={}\nDEFAULT_EXIT=0\n",
+        help_file.display()
+    );
+    let leak_bin = crate::agent::compiled_fixture::install_fixture(
+        temp.path(),
+        "leak-check-claude",
+        &leak_cfg,
+    );
+    let leak_frontend = ClaudeFrontend::new(
+        shell_quote(&leak_bin.display().to_string()),
+        temp.path().into(),
+        temp.path().join("projects"),
+    );
+    assert!(
+        leak_frontend.launch_spec(&prepared(temp.path())).is_err(),
+        "claude --help probe must not inherit BRAIN_ACTOR_ID"
+    );
 }
 
 fn assert_composed_append_option(root: &std::path::Path, option: &str, prior: &str) {
     let base = format!(
-        "KEEP='literal value' {}/tests/fixtures/claude/fake_claude.sh --model 'configured-model'",
-        env!("CARGO_MANIFEST_DIR")
+        "TZ='literal value' {} --model 'configured-model'",
+        crate::agent::compiled_fixture::fake_claude_bin().display()
     );
     let suffix = "--permission-mode 'default'";
     let frontend = ClaudeFrontend::new(
@@ -257,8 +279,8 @@ fn claude_validates_files_named_by_split_quoted_and_escaped_append_options() {
         ] {
             for separator in [" ", "="] {
                 let command = format!(
-                    "{}/tests/fixtures/claude/fake_claude.sh {flag}{separator}{}",
-                    env!("CARGO_MANIFEST_DIR"),
+                    "{} {flag}{separator}{}",
+                    crate::agent::compiled_fixture::fake_claude_bin().display(),
                     shell_quote(filename)
                 );
                 let frontend =

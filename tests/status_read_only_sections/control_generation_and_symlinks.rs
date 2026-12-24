@@ -9,11 +9,14 @@ fn receiver_status_rejects_generation_replacement_in_its_single_control_probe() 
     publish_live_process_record(home.path(), "57b162df-983a-45c3-ac7e-bad94eb27a99");
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept status probe");
-        let request =
-            brain::server::control::codec::read::<brain::server::control::ControlRequest>(
-                &mut stream,
-            )
+        let frame = brain::server::control::codec::read::<serde_json::Value>(&mut stream)
             .expect("read status probe");
+        assert_eq!(
+            frame["protocol_version"],
+            serde_json::json!(brain::server::control::CONTROL_PROTOCOL_VERSION)
+        );
+        let request: brain::server::control::ControlRequest =
+            serde_json::from_value(frame["request"].clone()).expect("decode versioned request");
         assert!(matches!(
             request,
             brain::server::control::ControlRequest::WorkspaceStatus { .. }
