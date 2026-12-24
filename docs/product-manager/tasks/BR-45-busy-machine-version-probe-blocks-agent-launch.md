@@ -1,0 +1,48 @@
+---
+id: BR-45
+title: A busy machine makes the version probe refuse to start an installed agent
+status: backlog
+priority: none
+assignee: jpsyx
+labels: [bug]
+estimate: 3
+project:
+milestone:
+cycle:
+parent:
+github:
+blocked_by: []
+created: 2026-12-24
+updated: 2026-12-24
+---
+
+# BR-45: A busy machine makes the version probe refuse to start an installed agent
+
+## Description
+
+The frontend version and help probe has a 2-second budget. Under heavy load,
+`pi --version` took 2.1 seconds, so Brain refused to start Main and said pi was
+unavailable and should be installed, although it was installed and working.
+Seen during the multi-TUI M2 closeout. The budget predates M2 and applies to
+every frontend.
+
+## Acceptance criteria
+
+- [ ] A slow but working frontend still starts on a loaded machine.
+- [ ] A probe timeout says it timed out and offers a retry, instead of telling
+      the user to install a frontend that is already there.
+- [ ] A missing or incompatible frontend still fails in bounded time.
+
+## Notes
+
+### Pointers (as of 2026-12-24)
+
+- `src/agent/command_probe/budget.rs`: `VERSION_HELP_TIMEOUT` and the total
+  preparation cap. Read this first.
+- `src/agent/`: each adapter turns a probe failure into its "is unavailable"
+  message; the timeout case needs its own wording.
+- `docs/integrations.md`: the launch and compatibility probe contract to update.
+
+### Log
+
+- 2026-12-24 created.
