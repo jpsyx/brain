@@ -408,6 +408,12 @@ impl App {
             self.services
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
+        if reserved_main.is_some() && resumed_session_id.is_none() {
+            // The fresh session now holds Main's mapping, so the reserved session
+            // is gone and quit must not checked-release it.
+            self.brain
+                .set_main_history(super::history::MainHistoryState::FirstAdoption);
+        }
         if let Err(error) = controller.spawn_prepared(prepared) {
             let cleanup_kind = if reserved_main.is_some() && resumed_session_id.is_some() {
                 crate::tui::state::ManualCleanupKind::ReservedReuse

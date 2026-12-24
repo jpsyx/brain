@@ -109,6 +109,52 @@ fn failed_reserved_main_reopen_keeps_reservation_lock_until_quit() {
 }
 
 #[test]
+fn failed_reopen_after_replacing_missing_reserved_main_releases_cleanly_on_quit() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from(["tasks"]);
+    let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+    let scope = interactive_scope(&app);
+    let first = TransportRecording::default();
+    app.brain.replace_brain_transport(first.transport());
+    assert!(app.open_or_focus_brain(None));
+    assert!(
+        app.services
+            .locked_session_for_instance(app.brain.instance(), &scope)
+            .is_some(),
+        "bound main native session"
+    );
+    // No transcript exists for the bound session, so the reserved history is missing.
+    app.close_main_session();
+    assert!(matches!(
+        app.brain.main_history(),
+        crate::tui::app_manual_session::MainHistoryState::Reserved(_)
+    ));
+
+    // The reopen replaces Main's mapping with a fresh session, then the spawn fails.
+    let failing = TransportRecording::default();
+    failing.fail_next_spawn("simulated spawn error");
+    app.brain.replace_brain_transport(failing.transport());
+    let _ = app.open_or_focus_brain(None);
+    assert!(app.brain.main_controller().is_none());
+    assert!(
+        !matches!(
+            app.brain.main_history(),
+            crate::tui::app_manual_session::MainHistoryState::Reserved(_)
+        ),
+        "a reservation whose mapping was replaced must not survive the failed reopen"
+    );
+
+    // Quit must not checked-release the replaced reservation's session.
+    app.release_manual_session_locks()
+        .expect("quit must not fail after a reserved Main was replaced");
+    assert_eq!(
+        app.services
+            .locked_session_for_instance(app.brain.instance(), &scope),
+        None
+    );
+}
+
+#[test]
 fn reopen_main_with_missing_saved_history_explains_and_starts_fresh_without_alternate() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
