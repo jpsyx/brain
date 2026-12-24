@@ -316,17 +316,13 @@ impl App {
                 let _ = self.begin_receiver_answer_cleanup(active);
                 ReceiverCloseOutcome::AnswerPreserved
             }
-            Ok(CancelOutcome::AlreadyTerminal | CancelOutcome::Stale) => {
-                let _ = self.brain.admissions_mut().mark_live(handle);
-                let restored = if was_exited {
-                    DurableReceiverRun::Exited(active)
-                } else {
-                    DurableReceiverRun::Active(active)
-                };
-                self.receiver.store_durable_run(restored);
-                ReceiverCloseOutcome::AlreadyClosed
-            }
-            Ok(CancelOutcome::Reobserve) | Err(_) => {
+            // A stale or terminal attempt keeps its live tab and child, so the run
+            // stays owned and the owner check decides later. Close must not report
+            // AlreadyClosed for a tab that is still alive.
+            Ok(
+                CancelOutcome::AlreadyTerminal | CancelOutcome::Stale | CancelOutcome::Reobserve,
+            )
+            | Err(_) => {
                 let _ = self.brain.admissions_mut().mark_live(handle);
                 let restored = if was_exited {
                     DurableReceiverRun::Exited(active)

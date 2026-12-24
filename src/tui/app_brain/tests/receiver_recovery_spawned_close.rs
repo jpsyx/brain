@@ -111,3 +111,66 @@ fn close_visible_recovery_tab_during_owner_loss_cleanup_retries_fenced_shutdown(
         "Close must retry the child shutdown"
     );
 }
+
+#[test]
+fn close_visible_spawned_tab_after_claim_expired_during_store_outage_defers() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let mut fixture = DueRecoveryFixture::new(&temporary);
+    let transport = TransportRecording::default();
+    fixture
+        .app
+        .brain
+        .replace_receiver_transport(transport.transport());
+    let state_path = fixture.app.context.state_db_path().to_path_buf();
+    install_store_failure(
+        &mut fixture.app,
+        ReceiverLaunchBoundary::Allocation,
+        &state_path,
+    );
+    fixture.app.tick_receiver();
+    assert_spawned_capability(&fixture);
+    let handle = fixture.app.brain.projected_handles()[0];
+
+    // The store outage outlasts the claim, so the store now reports the attempt
+    // as stale. The tab and child are still alive, so Close must not claim success.
+    fixture
+        .clock
+        .advance(std::time::Duration::from_secs(3 * 60));
+    restore_store(&state_path);
+    assert_eq!(
+        fixture.app.close_receiver_tab(handle),
+        ReceiverCloseOutcome::DeferredError,
+        "a stale spawned attempt must defer, not report the live tab as closed"
+    );
+    assert!(fixture.app.brain.projected_handles().contains(&handle));
+    assert_spawned_capability(&fixture);
+    assert_eq!(transport.shutdowns(), 0);
+}
+
+#[test]
+fn close_active_recovery_tab_after_claim_expired_defers() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let mut fixture = DueRecoveryFixture::new(&temporary);
+    let transport = TransportRecording::default();
+    fixture
+        .app
+        .brain
+        .replace_receiver_transport(transport.transport());
+    fixture.app.tick_receiver();
+    assert!(fixture.app.receiver.active_durable_run().is_some());
+    let handle = fixture.app.brain.projected_handles()[0];
+
+    // The claim lapses before Close reaches the store, so the active attempt is
+    // stale. The tab and child are still alive, so Close must not claim success.
+    fixture
+        .clock
+        .advance(std::time::Duration::from_secs(3 * 60));
+    assert_eq!(
+        fixture.app.close_receiver_tab(handle),
+        ReceiverCloseOutcome::DeferredError,
+        "a stale active attempt must defer, not report the live tab as closed"
+    );
+    assert!(fixture.app.receiver.active_durable_run().is_some());
+    assert!(fixture.app.brain.projected_handles().contains(&handle));
+    assert_eq!(transport.shutdowns(), 0);
+}

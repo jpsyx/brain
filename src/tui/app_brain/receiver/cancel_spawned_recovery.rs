@@ -109,10 +109,13 @@ impl App {
                 let _ = self.begin_receiver_answer_cleanup(into_active(spawned, tab_id));
                 ReceiverCloseOutcome::AnswerPreserved
             }
-            Ok(CancelOutcome::AlreadyTerminal | CancelOutcome::Stale) => {
-                self.restore_spawned_recovery(spawned, handle, ReceiverCloseOutcome::AlreadyClosed)
-            }
-            Ok(CancelOutcome::Reobserve) | Err(_) => {
+            // A stale or terminal attempt keeps its live tab and child, so the
+            // owner check decides later. Close must not report AlreadyClosed for
+            // a tab that is still alive.
+            Ok(
+                CancelOutcome::AlreadyTerminal | CancelOutcome::Stale | CancelOutcome::Reobserve,
+            )
+            | Err(_) => {
                 self.restore_spawned_recovery(spawned, handle, ReceiverCloseOutcome::DeferredError)
             }
         }
