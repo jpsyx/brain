@@ -230,7 +230,7 @@ talking" is not a reliable done signal — instead brain appends a short complet
 protocol to the prompt it sends, and the run POSTs a one-time token to the local
 brain server once it truly finishes. brain then **auto-closes that tab**,
 repairing selection to the surviving neighbor (or collapsing the panel to full
-width if it was the only tab) with a `✓ <title> complete` flash. The run may also
+width if it was the only tab) with a `✓ <title> complete` flash. If the session cannot be shut down, the tab still closes but brain reports `session could not close` instead of success. The run may also
 declare output files that must exist first, and brain holds the tab open until
 they do. Closing a tab yourself is `Ctrl+X` while on it (it ends only that
 session). If you quit `brain` mid-run the session is simply lost — nothing to
