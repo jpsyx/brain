@@ -11,8 +11,9 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures" / "m1"
 if str(FIXTURES) not in sys.path:
     sys.path.insert(0, str(FIXTURES))
 
-from m2_evidence import validate_suite_report
+from m2_evidence import load_strict_jsonl, validate_suite_report
 from m2_matrix import run_m2_matrix
+from schedule import describe_flakes
 
 # Register scenario handlers when available.
 for _mod in ("m2_driver", "m2_receiver"):
@@ -60,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"FAIL: {err}", file=sys.stderr)
             return 1
         print(f"OK: {args.suite} evidence validated ({args.validate})")
+        for line in describe_flakes(load_strict_jsonl(args.validate)):
+            print(f"FLAKE: {line}")
         return 0
 
     if not args.brain or not args.supported_dir or not args.results:

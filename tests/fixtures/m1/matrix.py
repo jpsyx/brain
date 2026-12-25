@@ -1,7 +1,6 @@
 """M1 public Brain acceptance matrix runner (A01-A04, A06-A10) driving real `target/release/brain`."""
 from __future__ import annotations
 
-import concurrent.futures
 import os
 import pathlib
 import subprocess
@@ -20,6 +19,7 @@ from receiver_recovery import (
     run_a03_interrupted_accepted_recovery,
     run_a03_pre_acceptance_retry,
 )
+from schedule import Batch, run_cases
 from runner import (
     _configure_isolated_frontend_home,
     run_a02_skill_session_lifecycle,
@@ -487,15 +487,19 @@ def run_matrix(
     brain_bin: pathlib.Path,
     repo_root: pathlib.Path,
     requested_rows: tuple[str, ...] = ALL_ROWS,
+    cases: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute requested M1 rows against the release Brain binary and installed frontends."""
+    """Execute requested M1 rows, or only `cases`, against the release Brain binary."""
     resolved_brain = brain_bin.resolve()
     if not resolved_brain.is_file():
         raise RuntimeError(f"Brain binary not found: {resolved_brain}")
     revision = _git_head(repo_root)
     binary_sha = sha256_file(resolved_brain)
     versions: ToolVersions = probe_installed_versions()
-    case_ids = expected_case_keys(requested_rows)
+    case_ids = expected_case_keys(requested_rows) if cases is None else list(cases)
+    unknown = sorted(set(case_ids) - set(expected_case_keys()))
+    if unknown:
+        raise ValueError(f"unknown M1 case(s): {unknown}")
     a01_cases = [cid for cid in case_ids if cid.startswith("A01:")]
     slow_a03 = [
         cid
@@ -506,7 +510,6 @@ def run_matrix(
     ]
     parallel_set = set(a01_cases) | set(slow_a03)
     fast_cases = [cid for cid in case_ids if cid not in parallel_set]
-    results_by_id: dict[str, dict[str, Any]] = {}
 
     def _run_one(cid: str) -> dict[str, Any]:
         reset_case_observations()
@@ -519,17 +522,9 @@ def run_matrix(
             target=target,
         )
 
-    for case_id in fast_cases:
-        results_by_id[case_id] = _run_one(case_id)
-
-    for batch, workers in ((a01_cases, 2), (slow_a03, 4)):
-        if not batch:
-            continue
-        # Each case runs in its own isolated temp HOME/workspace/ports.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(_run_one, cid): cid for cid in batch}
-            for fut in concurrent.futures.as_completed(futures):
-                cid = futures[fut]
-                results_by_id[cid] = fut.result()
-
+    # Each case runs in its own isolated temp HOME/workspace/ports.
+    results_by_id = run_cases(
+        [Batch(tuple(fast_cases), 1), Batch(tuple(a01_cases), 2), Batch(tuple(slow_a03), 4)],
+        _run_one,
+    )
     return [results_by_id[cid] for cid in case_ids]

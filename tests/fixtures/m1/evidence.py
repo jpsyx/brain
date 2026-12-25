@@ -6,6 +6,11 @@ import os
 import pathlib
 from typing import Any
 
+if __package__:
+    from .schedule import check_flake_record
+else:
+    from schedule import check_flake_record
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11) if i != 5)
 FRONTENDS: tuple[str, ...] = ("claude", "codex", "pi")
@@ -241,16 +246,18 @@ def validate_row(row: dict[str, Any]) -> list[str]:
     # executable-path fields inside observed_execs list elements.
     if has_disallowed_personal_home_path(row):
         errors.append("sanitized row must not contain personal home paths")
+    errors.extend(check_flake_record(row, str(row["case_id"])))
     return errors
 
 
 def validate_matrix_coverage(
     rows: list[dict[str, Any]],
     requested_rows: tuple[str, ...] = ALL_ROWS,
+    cases: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Verify exact expected case keys with zero duplicates, zero skips, and valid rows."""
     errors: list[str] = []
-    expected = expected_case_keys(requested_rows)
+    expected = expected_case_keys(requested_rows) if cases is None else list(cases)
     seen: list[str] = []
     for row in rows:
         case_id = str(row.get("case_id", ""))

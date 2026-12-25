@@ -1,7 +1,6 @@
 """M2 public PTY matrix dispatcher: fails closed on missing row handlers."""
 from __future__ import annotations
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -12,9 +11,11 @@ from typing import Any, Callable, Sequence
 
 if __package__:
     from .m2_cases import AXES, expected_m2_keys
+    from .schedule import Batch, run_cases
     from .terminal import reset_last_observed_child_pid
 else:
     from m2_cases import AXES, expected_m2_keys
+    from schedule import Batch, run_cases
     from terminal import reset_last_observed_child_pid
 
 Handler = Callable[[str, pathlib.Path, pathlib.Path, str, str], dict[str, Any]]
@@ -126,27 +127,13 @@ def run_m2_matrix(
     else:
         keys = expected_m2_keys()
 
-    results_by_key: dict[str, dict[str, Any]] = {}
-    fast_keys = [k for k in keys if not _is_slow_lease_case(k)]
-    slow_keys = [k for k in keys if _is_slow_lease_case(k)]
-
-    for case_key in fast_keys:
-        results_by_key[case_key] = _run_one_case(
-            case_key, brain_bin, supported_dir, revision, binary_sha
-        )
-
-    if slow_keys:
-        max_workers = min(4, len(slow_keys))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
-                    _run_one_case, ck, brain_bin, supported_dir, revision, binary_sha
-                ): ck
-                for ck in slow_keys
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                ck = futures[fut]
-                results_by_key[ck] = fut.result()
+    results_by_key = run_cases(
+        [
+            Batch(tuple(k for k in keys if not _is_slow_lease_case(k)), 1),
+            Batch(tuple(k for k in keys if _is_slow_lease_case(k)), 4),
+        ],
+        lambda key: _run_one_case(key, brain_bin, supported_dir, revision, binary_sha),
+    )
 
     results_path.parent.mkdir(parents=True, exist_ok=True)
     passed = 0

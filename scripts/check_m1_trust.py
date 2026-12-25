@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--brain", type=pathlib.Path, help="Path to the release `brain` executable.")
     parser.add_argument("--matrix", choices=("all",), help="Run all M1 acceptance rows (A01-A04, A06-A10).")
     parser.add_argument("--row", choices=ALL_ROWS, help="Run a single M1 acceptance row (e.g. A02).")
+    parser.add_argument("--cases", help="Run comma-separated M1 case keys (e.g. A02:pi,A09:claude).")
     parser.add_argument(
         "--supported-dir",
         type=pathlib.Path,
@@ -47,17 +48,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.selftest:
         return _run_fixture_tests()
 
-    if args.matrix == "all" or args.row is not None:
+    cases = tuple(c.strip() for c in args.cases.split(",") if c.strip()) if args.cases else None
+    if args.matrix == "all" or args.row is not None or cases:
         if args.brain is None:
-            sys.stderr.write("error: --brain <path> is required with --matrix or --row\n")
+            sys.stderr.write("error: --brain <path> is required with --matrix, --row or --cases\n")
             return 2
-        requested = ALL_ROWS if args.matrix == "all" else (args.row,)
+        requested = (args.row,) if args.row is not None else ALL_ROWS
         if args.supported_dir is not None:
             with ScopedSupportedDir(args.supported_dir):
-                rows = run_matrix(args.brain, REPO_ROOT, requested)
+                rows = run_matrix(args.brain, REPO_ROOT, requested, cases)
         else:
-            rows = run_matrix(args.brain, REPO_ROOT, requested)
-        errors = validate_matrix_coverage(rows, requested)
+            rows = run_matrix(args.brain, REPO_ROOT, requested, cases)
+        errors = validate_matrix_coverage(rows, requested, cases)
         if args.results is not None:
             write_sanitized_jsonl(args.results, rows)
         if errors:

@@ -16,6 +16,7 @@ if __package__:
         validate_m1_row,
     )
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
+    from .schedule import check_flake_record
 else:
     from evidence import expected_case_keys, has_disallowed_personal_home_path
     from exec_observer import canonical_tool_name, validate_exec_provenance
@@ -27,6 +28,7 @@ else:
         validate_m1_row,
     )
     from m2_cases import REQUIRED_PHASES, expected_m2_keys
+    from schedule import check_flake_record
 
 __all__ = ["load_strict_jsonl", "validate_m1_row", "validate_m2_row", "validate_suite_report"]
 
@@ -99,6 +101,7 @@ def validate_m2_row(
     if row.get("passed") is not True:
         errors.append(f"{case_key}: outcome not passed ({row.get('reason', 'unknown')})")
     errors.extend(check_component_lists(row, case_key))
+    errors.extend(check_flake_record(row, case_key))
 
     required = REQUIRED_PHASES.get(row_id, ())
     observed_phases = row.get("phases")

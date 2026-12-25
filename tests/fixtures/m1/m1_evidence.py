@@ -8,9 +8,11 @@ from typing import Any
 if __package__:
     from .evidence import has_disallowed_personal_home_path
     from .exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
+    from .schedule import check_flake_record
 else:
     from evidence import has_disallowed_personal_home_path
     from exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
+    from schedule import check_flake_record
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _FORBIDDEN_ROW_KEYS: frozenset[str] = frozenset(FORBIDDEN_EXEC_KEYS)
@@ -90,6 +92,7 @@ def validate_m1_row(
     if not isinstance(row.get("frontend_version"), str) or not str(row.get("frontend_version")).strip():
         errors.append(f"{case_key}: missing frontend_version")
     errors.extend(check_component_lists(row, case_key))
+    errors.extend(check_flake_record(row, case_key))
 
     counts = row.get("counts")
     if not isinstance(counts, dict) or not counts:

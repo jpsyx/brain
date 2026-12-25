@@ -1826,7 +1826,6 @@ cargo test --profile fast-test --test receiver_enablement
 
 # isolated M1 PTY / loopback-model / compatibility fixtures (Python)
 python3 -B -m unittest discover -s tests/fixtures/m1
-scripts/check_m1_trust.py --matrix all
 ```
 
 Process-level agent probe and integration tests use a shared, content-hashed
@@ -2281,6 +2280,32 @@ row and the status-line cancellation message.
   migrations, chained pending deferral preserving the earliest `from_version`,
   downgrade refusal under active live guards or pending migrations, and full
   cleanup during the `0.114.0 -> 0.113.4` reverse migration.
+
+## The milestone gate
+
+The full gate is: the offline suite, clippy, and the two live matrices, all on
+one commit. The matrices drive a real terminal, real agents and real clocks, so
+they are most of its cost. Four rules keep that cost to one run:
+
+1. **Run the offline checks first, once.** `cargo test --profile fast-test`
+   already runs every suite, so do not run subsets of it before or after.
+   Fix what it finds before starting the matrices.
+2. **Ask whether the matrices are needed.**
+   `scripts/gate_scope.py <last commit whose matrices passed>` prints
+   `not needed` when only documentation and Brain's own version number changed
+   since then. The earlier evidence still holds. Everything else needs a new
+   run, including `skills/` and `templates/`, which are compiled into the binary.
+3. **Do not rerun a matrix for a flaky case.** Both runners
+   (`tests/fixtures/m1/schedule.py`) rerun up to 5 failed cases themselves,
+   each alone, and a case must pass 3 times in a row to count as passed. Its
+   row then carries `flaked` with the first failure's reason, and the run and
+   `--validate` name it. Track each flake as a task. More than 5 failures mean
+   something is broken: nothing is rerun.
+4. **Watch it.** The runners print `[k/N] PASS|FAIL <case> <seconds> s` on
+   stderr as each case finishes, so a broken run can be stopped early.
+
+To work on a few cases, name them: `scripts/check_m1_trust.py --cases A02:pi`
+or `scripts/check_m2_sessions.py --cases P03:pi`.
 
 ## M1 Prompt-Free Trust Acceptance Harness
 
