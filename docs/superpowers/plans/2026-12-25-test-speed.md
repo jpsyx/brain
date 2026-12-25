@@ -36,11 +36,11 @@ Rejected: an environment variable (ambient, and present in shipped binaries), an
 
 ## Results (2026-12-25)
 
-All seven fixes are built on `chore/test-speed` (v0.122.87 to v0.122.93), measured on the same Mac under its usual load.
+All seven fixes are built on `chore/test-speed` (v0.122.87 to v0.122.93, review fixes to v0.122.96), measured on the same Mac under its usual load.
 
 | What | Before | After |
 |---|---|---|
-| Live M1 and M2 matrices, one full pair | 74.1 min (28.7 + 45.4) | **38.5 min** (13.6 + 24.9), 144 of 144 cases passed first time |
+| Live M1 and M2 matrices, one full pair | 74.1 min (28.7 + 45.4) | **38.3 min** (13.6 + 24.7), 144 of 144 cases passed first time |
 | All test binaries, run time | 702 and 760 s | **343 s** |
 | Whole `cargo test` command, compile included | 19 to 23 min (7 to 10 build, 12 to 13 run) | **7 min** |
 | `sync_engine` | 131 to 137 s | 62 s |
@@ -48,9 +48,11 @@ All seven fixes are built on `chore/test-speed` (v0.122.87 to v0.122.93), measur
 | `workspace_setup_startup` | over 30 s | 0.9 s |
 | A docs-only commit after a passed gate | about 3.6 h | no live run: `gate_scope.py` says it is not needed |
 
-The matrix pair ran on `4b6eee5f` with the test-lease build, and `check_m2_sessions.py --validate` accepts both reports with both binary digests. The interrupted-recovery canary took 314 s on the shipped binary, so the real leases were exercised.
+The matrix pair ran on `f30cfb7d`, the reviewed code, with the test-lease build. `check_m2_sessions.py --validate` accepts both reports with both binary digests. The interrupted-recovery canary took 314 s on the shipped binary, so the real leases were exercised.
 
-**The M1 half of that pair must be run again.** Its cases ran on scheduler threads that did not see `--supported-dir`, so they used whichever agents were on the `PATH`. Before this branch only `A01` and the slow `A03` cases had that fault. The code review fixed it for every case (v0.122.96). M2 passes the directory explicitly and was not affected.
+This is the second full pair. The first ran on `4b6eee5f` before the code review (38.5 min, also 144 of 144) and was replaced, because the review changed the shipped binary and the runners. The full `cargo test` run on `f30cfb7d` passed 6,051 tests with none failed.
+
+**What the code review changed.** M1 cases on the scheduler's threads did not see `--supported-dir`, so they used the agents on the `PATH`; before this branch only `A01` and the slow `A03` cases had that fault. Every case now gets the directory. A dead rclone's process id is no longer signalled, flushing the drive lives in one place, and the runners refuse an empty `--cases` and a `--lease-brain` from another version.
 
 **How each fix was built**
 
