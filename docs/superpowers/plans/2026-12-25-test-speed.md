@@ -52,7 +52,9 @@ The matrix pair ran on `f30cfb7d`, the reviewed code, with the test-lease build.
 
 This is the second full pair. The first ran on `4b6eee5f` before the code review (38.5 min, also 144 of 144) and was replaced, because the review changed the shipped binary and the runners. The full `cargo test` run on `f30cfb7d` passed 6,051 tests with none failed.
 
-**What the code review changed.** M1 cases on the scheduler's threads did not see `--supported-dir`, so they used the agents on the `PATH`; before this branch only `A01` and the slow `A03` cases had that fault. Every case now gets the directory. A dead rclone's process id is no longer signalled, flushing the drive lives in one place, and the runners refuse an empty `--cases` and a `--lease-brain` from another version.
+**What the code review changed.** M1 cases on the scheduler's threads did not see `--supported-dir`, so they used the agents on the `PATH`; before this branch only `A01` and the slow `A03` cases had that fault. Every case now gets the directory. A dead rclone's process id is no longer signalled, flushing the drive lives in one place, the M1 runner refuses a `--cases` value that names no case, and both runners refuse a `--lease-brain` from another version.
+
+**Left for later (BR-49),** because each is minor and changing it needs another matrix run: M2 still treats `--cases ,` as no selection and runs all 88 cases, `BRAIN_TEST_SKILL_WAIT_MS=0` gives up before trying the lock once, and two fixture comments are out of date.
 
 **How each fix was built**
 

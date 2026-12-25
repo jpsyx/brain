@@ -7819,10 +7819,11 @@ BR-44 removes the frontend.
 
 ## Tests run fast by dropping waits, not coverage (2026-12-25)
 
-M2 took 29 hours, most of it waiting for tests: matrices rerun for one flaky
-row, a shipping build repeated for every edit, parallel tests queueing for the
-drive's cache flush, and real 30 to 300 s timers. Pablo asked for the causes to
-be fixed before adding workers. What we chose, and why:
+The session that finished M2 took 29 hours, most of it waiting for tests:
+matrices rerun for one flaky row, a shipping build repeated for every edit,
+parallel tests queueing for the drive's cache flush, and real 30 to 300 s
+timers. Pablo asked for the causes to be fixed before adding workers. What we
+chose, and why:
 
 - **A separate `fast-test` profile** instead of a faster `release`. What ships
   keeps link-time optimization; tests do not pay for it.
@@ -7841,7 +7842,8 @@ be fixed before adding workers. What we chose, and why:
 - **`SIGTERM` ends rclone, not `core/quit`.** rclone runs the same cleanup for
   both, but sleeps 1.5 s after answering `core/quit`.
 - **`BRAIN_TEST_SKILL_WAIT_MS` is a variable** because it can only shorten a
-  wait whose expiry is already a safe, ordinary outcome.
+  wait that Brain already handles running out of: a skill update at startup is
+  put off, and an agent launch stops and says to retry.
 
 Measured and rejected: mocking the filesystem (the flush was the cost, not the
 file work), deleting small unit tests (3,244 of them take 9 s in all), and

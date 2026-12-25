@@ -2316,18 +2316,19 @@ or `scripts/check_m2_sessions.py --cases P03:pi`.
 `A03`, `P01`, `P02` and `P11` each have three axes, such as frontend, view and
 panel side. They run every pair of values from two axes, not every triple
 (`tests/fixtures/m1/pairs.py`): 39 live cases instead of 78. A fault in how two
-of the values interact still has a case. The full truth tables are unit tests,
-which cost nothing: `src/main_view.rs` covers every startup view that `P02`
-samples. When adding an axis to a live row, ask first whether a unit test can
-hold the table and the live row only prove that it is wired up.
+of the values interact still has a case; one that needs an exact triple may
+not. For `P02` a unit test in `src/main_view.rs` holds the full table of startup
+views. The other three rows have no such table. When adding an axis to a live
+row, ask first whether a unit test can hold the table and the live row only
+prove that it is wired up.
 
 ### The test-lease build
 
 Receiver recovery waits for real leases: 90 s for an agent to accept a job,
 300 s for it to make progress, 5 s before a retry. A live recovery case spends
 its minutes in those waits. Brain built with the `test-leases` Cargo feature
-waits 15 s, 30 s and 1 s instead (`src/test_leases.rs`) and is otherwise the
-same program:
+waits 15 s, 30 s and 1 s instead (`src/test_leases.rs`). The rest of its source
+is the same. It is built with `fast-test`, so without link-time optimization:
 
 ```sh
 # the shipped binary, its screen reader, and the test-lease build. The last one
