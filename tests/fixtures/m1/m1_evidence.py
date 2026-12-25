@@ -1,4 +1,4 @@
-"""Strict independent validator for M1 (68-key) JSONL rows."""
+"""Strict independent validator for M1 (56-key) JSONL rows."""
 from __future__ import annotations
 
 import json

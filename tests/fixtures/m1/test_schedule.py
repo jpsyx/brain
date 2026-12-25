@@ -194,7 +194,7 @@ class RunnerWiringTests(unittest.TestCase):
             used[key] = brain
             return {"case_key": key, "passed": True, "simulated_components": []}
 
-        m1_cases = ("A02:pi", "A03:pi:sms:forced-failure")
+        m1_cases = ("A02:pi", "A03:pi:email:forced-failure")
         with (
             mock.patch.object(matrix, "probe_installed_versions"),
             mock.patch.object(matrix, "_execute_case", lambda brain, _r, _v, key: run_case(key, brain)),
@@ -214,7 +214,7 @@ class RunnerWiringTests(unittest.TestCase):
                 lease_brain=leased,
             )
         rows += [json.loads(line) for line in results.read_text().splitlines()]
-        lease_keys = {"A03:pi:sms:forced-failure", "P13:pi:sms"}
+        lease_keys = {"A03:pi:email:forced-failure", "P13:pi:sms"}
         self.assertEqual({key for key, path in used.items() if path.name == "lease-brain"}, lease_keys)
         self.assertEqual(
             {row["case_key"] for row in rows if COMPONENT in row["simulated_components"]}, lease_keys

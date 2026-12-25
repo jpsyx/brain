@@ -7835,6 +7835,9 @@ be fixed before adding workers. What we chose, and why:
   matrix until it is green hides the flake and costs an hour. Three passes in a
   row are required, the row keeps the first failure, and more than five
   failures are never retried.
+- **Live rows with three axes run every pair, not every triple** (M1 68 to 56
+  cases, M2 115 to 88). Those rows had become truth tables: `P02` started a
+  real terminal and agent 24 times for a decision a unit test already covers.
 - **`SIGTERM` ends rclone, not `core/quit`.** rclone runs the same cleanup for
   both, but sleeps 1.5 s after answering `core/quit`.
 - **`BRAIN_TEST_SKILL_WAIT_MS` is a variable** because it can only shorten a

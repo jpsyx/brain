@@ -27,6 +27,6 @@ fn version_surfaces_match_the_crate_version() {
 fn only_a_test_lease_build_carries_the_marker() {
     let binary = std::fs::read(env!("CARGO_BIN_EXE_brain")).unwrap();
     let marker = b"brain-build: test-leases";
-    let marked = binary.windows(marker.len()).any(|bytes| bytes == marker);
-    assert_eq!(marked, cfg!(feature = "test-leases"));
+    let found = binary.windows(marker.len()).any(|bytes| bytes == marker);
+    assert_eq!(found, cfg!(feature = "test-leases"));
 }

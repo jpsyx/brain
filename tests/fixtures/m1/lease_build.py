@@ -21,7 +21,7 @@ COMPONENT = "test-lease-build"
 
 CANARIES: tuple[str, ...] = (
     "A03:claude:sms:interrupted-recovery",
-    "A03:claude:sms:pre-accept-retry",
+    "A03:codex:sms:pre-accept-retry",
 )
 _A03_LEASE_SCENARIOS = frozenset({"pre-accept-retry", "interrupted-recovery", "forced-failure"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")

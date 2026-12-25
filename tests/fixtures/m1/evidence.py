@@ -7,8 +7,10 @@ import pathlib
 from typing import Any
 
 if __package__:
+    from .pairs import all_pairs
     from .schedule import check_flake_record
 else:
+    from pairs import all_pairs
     from schedule import check_flake_record
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
@@ -64,10 +66,8 @@ def expected_case_keys(rows: tuple[str, ...] = ALL_ROWS) -> list[str]:
                 for variant in A01_VARIANTS:
                     keys.append(f"A01:{frontend}:{variant}")
         elif row == "A03":
-            for frontend in FRONTENDS:
-                for channel in A03_CHANNELS:
-                    for scenario in A03_SCENARIOS:
-                        keys.append(f"A03:{frontend}:{channel}:{scenario}")
+            for case in all_pairs((FRONTENDS, A03_CHANNELS, A03_SCENARIOS)):
+                keys.append(":".join(("A03", *case)))
         elif row in ("A02", "A04", "A06", "A07", "A08"):
             for frontend in FRONTENDS:
                 keys.append(f"{row}:{frontend}")

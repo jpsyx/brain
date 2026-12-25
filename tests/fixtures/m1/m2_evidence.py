@@ -1,4 +1,4 @@
-"""Strict independent validator for M1 (68-key) and M2 (115-key) JSONL evidence."""
+"""Strict independent validator for M1 (56-key) and M2 (88-key) JSONL evidence."""
 from __future__ import annotations
 
 import json
@@ -311,7 +311,7 @@ def validate_suite_report(
     expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
-    """Validate an entire M1 (68-key) or M2 (115-key) JSONL report."""
+    """Validate an entire M1 (56-key) or M2 (88-key) JSONL report."""
     try:
         rows = load_strict_jsonl(path)
     except (OSError, ValueError) as exc:
