@@ -1,7 +1,7 @@
 ---
 id: BR-45
 title: A busy machine makes the version probe refuse to start an installed agent
-status: backlog
+status: in-progress
 priority: none
 assignee: jpsyx
 labels: [bug]
@@ -47,3 +47,4 @@ every frontend.
 
 - 2026-12-24 created.
 - 2026-12-25 also makes `sync_engine` tests fail now and then on a busy machine: the 2 s version check fails, the stub agent never starts, and the test times out after 30 s. To reproduce it, use a stub agent whose `--version` hangs. See BR-39.
+- 2026-12-25 started on its own branch, `fix/busy-machine-version-probe`. Pablo chose it as the next work.

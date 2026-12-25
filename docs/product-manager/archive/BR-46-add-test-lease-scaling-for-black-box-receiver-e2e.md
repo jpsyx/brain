@@ -1,7 +1,7 @@
 ---
 id: BR-46
 title: Add bounded test-only lease scaling for black-box receiver E2E runs
-status: in-review
+status: done
 priority: high
 assignee: jpsyx
 labels: [enhancement, chore, server]
@@ -46,3 +46,4 @@ Design and implement a safe, explicitly bounded mechanism (for example, a compil
 - 2026-12-25 renumbered from BR-44 when saved to `main`, where BR-44 is already another task.
 - 2026-12-25 built on `chore/test-speed` (not merged yet) as a compile-time feature, `test-leases`, so a shipped binary has neither the short leases nor a way to ask for them. Recovery cases take 23 to 67 s instead of 105 to 337 s.
 - 2026-12-25 two criteria are left unticked on purpose. Two cases still wait out the shipped leases (up to 314 s) to prove them end to end, and there is no floor or ceiling to test because nothing is read at run time.
+- 2026-12-25 done. Merged to `main` as `f983b408` (v0.122.99). The two unticked criteria are deliberate, as noted above.

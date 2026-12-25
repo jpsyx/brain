@@ -39,3 +39,4 @@ Out of scope:
 
 - **2026-12-18 — on-track**: Project created after observing ~40m live M1 92-row matrix runs (dominated by real 90s/300s wall-clock receiver leases) and 5-12m incremental release test rebuilds during M1 verification.
 - **2026-12-25: on-track**: BR-37, BR-46, BR-47 and BR-48 are in review on `chore/test-speed`. One full pair of live matrices takes 38 min instead of 74, and the full test command 7 min instead of 19 to 23.
+- **2026-12-25: on-track**: The first round merged to `main` as `f983b408`. BR-37 and BR-46 are done; BR-47, BR-48 and BR-49 hold what is left.

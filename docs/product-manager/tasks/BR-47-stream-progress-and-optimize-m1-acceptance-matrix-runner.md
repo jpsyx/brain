@@ -1,7 +1,7 @@
 ---
 id: BR-47
 title: Stream per-case progress and optimize M1 acceptance matrix runner
-status: in-review
+status: backlog
 priority: medium
 assignee: jpsyx
 labels: [enhancement, chore]
@@ -46,3 +46,4 @@ Add live per-case progress output (to stderr or a progress log, keeping stdout/J
 - 2026-12-25 renumbered from BR-45 when saved to `main`, where BR-45 is already another task.
 - 2026-12-25 partly built on `chore/test-speed` (not merged yet): a line per finished case, `--cases`, and a failed case is rerun alone and must pass three times. Not built: a configurable worker count, because more workers are a last resort, and `--resume`, which was not among the approved fixes.
 - 2026-12-25 still slow: M2 runs its 74 fast cases one after another, which is 21 of its 25 minutes.
+- 2026-12-25 the built part merged to `main` as `f983b408`. Kept open for what is left: M2 runs 74 cases one after another, and a stopped run cannot be resumed.
