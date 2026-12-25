@@ -324,3 +324,13 @@ fn startup_refresh_does_not_wait() {
         "{outcomes:?}"
     );
 }
+
+#[test]
+fn a_test_can_shorten_the_wait_but_never_lengthen_it() {
+    let budget = |value: &str| wait_budget(Some(OsStr::new(value)));
+    assert_eq!(wait_budget(None), WAIT);
+    assert_eq!(budget("300"), Duration::from_millis(300));
+    for ignored in ["", "soon", "-1", "60000"] {
+        assert_eq!(budget(ignored), WAIT, "{ignored:?}");
+    }
+}

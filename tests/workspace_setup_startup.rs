@@ -331,8 +331,18 @@ fn exhausted_automatic_install_wait_defers_without_changing_managed_state() {
         .unwrap();
     owner.try_lock_exclusive().unwrap();
     stamp(&f, "0.102.24");
-    let output = f.run(&["server", "status"]);
+    // The real wait is 30 s; what happens once it runs out is the same.
+    let output = f
+        .command()
+        .env("BRAIN_TEST_SKILL_WAIT_MS", "300")
+        .args(["server", "status"])
+        .output()
+        .unwrap();
     assert_ok(&output);
+    let notices = String::from_utf8_lossy(&output.stderr)
+        .matches("Waiting for another skill update to finish")
+        .count();
+    assert_eq!(notices, 1, "the run waited for the install once");
     assert_eq!(recorded(&f), env!("CARGO_PKG_VERSION"));
     assert_eq!(
         (

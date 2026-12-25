@@ -1910,6 +1910,10 @@ wait:
   (`brain_sync::durable::PLAIN_FSYNC_VAR`). The skill refresh, which clears the
   environment of the target it runs, passes the variable on when it is set.
 
+A wait for another skill update lasts up to 30 s. A test that needs it to run
+out sets `BRAIN_TEST_SKILL_WAIT_MS` on the `brain` it starts; the variable can
+only shorten the wait.
+
 Tests wait on a condition by sleeping a few milliseconds between checks,
 never by spinning on `yield_now`: a spinning waiter competes for the CPU with
 the very process it waits for.
