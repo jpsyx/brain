@@ -6,6 +6,7 @@ use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+use brain_sync::durable::SyncDurably as _;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -121,7 +122,7 @@ pub fn register_slot(
     let encoded = serde_json::to_string(&record)
         .map_err(|error| std::io::Error::other(format!("slot encode failed: {error}")))?;
     file.write_all(encoded.as_bytes())?;
-    file.sync_all()?;
+    file.sync_durably()?;
     Ok(())
 }
 
@@ -190,7 +191,7 @@ pub fn publish_authorized(
         .open(&tmp)?;
     let write_res = tmp_file
         .write_all(payload.as_bytes())
-        .and_then(|()| tmp_file.sync_all());
+        .and_then(|()| tmp_file.sync_durably());
     drop(tmp_file);
     if let Err(error) = write_res {
         let _ = std::fs::remove_file(&tmp);
@@ -228,7 +229,7 @@ pub fn retire_slot(workspace: &crate::workspace::WorkspaceContext, token: &str) 
                 let _ = slot_file.set_len(0);
                 let _ = slot_file.seek(SeekFrom::Start(0));
                 let _ = slot_file.write_all(encoded.as_bytes());
-                let _ = slot_file.sync_all();
+                let _ = slot_file.sync_durably();
             }
         }
         if let Err(error) = std::fs::remove_file(&done)

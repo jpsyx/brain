@@ -1,5 +1,5 @@
 //! Nothing in Brain waits for a running sync (design 4.12, plan unit
-//! M5.10). Each test holds a 4 MiB upload in flight at 4 KiB/s, then shows
+//! M5.10). Each test holds a large throttled upload in flight, then shows
 //! that its action finished while that upload was still running: by order
 //! against the transfer, never by elapsed time.
 
@@ -275,10 +275,9 @@ fn a_small_edit_on_the_other_mac_arrives_during_a_transfer() {
 
 const NOTE: &[u8] = b"# Small\n\nFrom b.\n";
 
-/// How long downloads that share a's 4 KiB/s budget with its upload may
-/// take: a few times what they take, and a small part of the upload's
-/// 1,000 s.
-const SHARED_THROTTLE: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long downloads that share a's throttle with its upload may take: a few
+/// times what they take, and half of what the upload takes.
+const SHARED_THROTTLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// True while `mac`'s migration report shows an unfinished genesis and the
 /// throttled `big.bin` copy is in flight.
@@ -312,7 +311,7 @@ fn the_tui_opens_and_starts_its_agent_during_a_genesis() {
     legacy_synced(&world, &a, &files);
     let stub = Stub::install(&a);
 
-    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "4k")]);
+    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "32k")]);
     wait_until_or(
         "the held genesis copy is under way",
         || genesis_copying(&a),
@@ -346,7 +345,7 @@ fn opening_the_tui_starts_a_genesis_while_its_agent_stays_usable() {
 
     // Opening Brain directly binds the legacy block, starts genesis in the
     // background, and launches the agent without waiting for the store build.
-    let tui = Tui::open_with(&world, &a, &[("RCLONE_BWLIMIT", "4k")], &[]);
+    let tui = Tui::open_with(&world, &a, &[("RCLONE_BWLIMIT", "32k")], &[]);
     wait_until_or(
         "the stub agent starts",
         || !stub.starts().is_empty(),

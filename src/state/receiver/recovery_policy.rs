@@ -1,8 +1,9 @@
 use super::{MAX_RECEIVER_LAUNCH_ATTEMPTS, ReceiverJobState};
+use crate::test_leases::lease_ms;
 
 const RECEIVER_LAUNCH_LEASE_MS: u64 = 120_000;
-const RECEIVER_ACCEPTANCE_LEASE_MS: u64 = 90_000;
-const RECEIVER_PROGRESS_LEASE_MS: u64 = 300_000;
+const RECEIVER_ACCEPTANCE_LEASE_MS: u64 = lease_ms(90_000, 15_000);
+const RECEIVER_PROGRESS_LEASE_MS: u64 = lease_ms(300_000, 30_000);
 const RECEIVER_ABSOLUTE_WORK_LEASE_MS: u64 = 1_800_000;
 
 /// Maximum same-session recovery launches after exact receiver acceptance.

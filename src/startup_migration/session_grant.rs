@@ -22,6 +22,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
+use brain_sync::durable::SyncDurably as _;
 use serde_json::Value;
 
 use crate::workspace::{MachineRegistry, RegistryError, RegistryStore};
@@ -331,7 +332,7 @@ fn backup_registry_bytes(env_path: &Path, body: &[u8]) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
         };
-        if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
+        if let Err(error) = file.write_all(body).and_then(|()| file.sync_durably()) {
             let _ = fs::remove_file(&backup_path);
             return Err(error.into());
         }

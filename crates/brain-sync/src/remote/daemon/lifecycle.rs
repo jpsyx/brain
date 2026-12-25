@@ -4,12 +4,13 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
+use std::process::Child;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::thread;
 use std::time::Instant;
 
-use serde_json::json;
+use rustix::process::{Pid, Signal, kill_process};
 
 use super::socket::{prepare_socket_dir, quit_late_daemon, socket_path};
 use super::spawn::{NotReady, command};
@@ -133,11 +134,22 @@ impl RcloneDaemon {
     }
 }
 
+/// Asks `child` to exit with `SIGTERM`, unless it already has: once it is
+/// reaped, its process id may name another process.
+fn terminate(child: &mut Child) -> io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    kill_process(Pid::from_child(child), Signal::TERM).map_err(io::Error::from)
+}
+
 impl Drop for RcloneDaemon {
     fn drop(&mut self) {
         let pid = self.child.id();
-        match self.call("core/quit", &json!({})) {
-            Ok(_) => {
+        // A signal, not `core/quit`: rclone runs the same exit handlers for
+        // both, but sleeps 1.5 s after answering `core/quit`.
+        match terminate(&mut self.child) {
+            Ok(()) => {
                 let deadline = Instant::now() + QUIT;
                 while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
                     thread::sleep(POLL);
@@ -145,7 +157,7 @@ impl Drop for RcloneDaemon {
             }
             Err(error) => crate::log::log_line(
                 &self.log,
-                &format!("brain-sync daemon: core/quit for pid={pid} failed: {error:?}"),
+                &format!("brain-sync daemon: stopping pid={pid} failed: {error}"),
             ),
         }
         if matches!(self.child.try_wait(), Ok(None)) {

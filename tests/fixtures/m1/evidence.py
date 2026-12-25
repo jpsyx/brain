@@ -6,6 +6,13 @@ import os
 import pathlib
 from typing import Any
 
+if __package__:
+    from .pairs import all_pairs
+    from .schedule import check_flake_record
+else:
+    from pairs import all_pairs
+    from schedule import check_flake_record
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 ALL_ROWS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(1, 11) if i != 5)
 FRONTENDS: tuple[str, ...] = ("claude", "codex", "pi")
@@ -59,10 +66,8 @@ def expected_case_keys(rows: tuple[str, ...] = ALL_ROWS) -> list[str]:
                 for variant in A01_VARIANTS:
                     keys.append(f"A01:{frontend}:{variant}")
         elif row == "A03":
-            for frontend in FRONTENDS:
-                for channel in A03_CHANNELS:
-                    for scenario in A03_SCENARIOS:
-                        keys.append(f"A03:{frontend}:{channel}:{scenario}")
+            for case in all_pairs((FRONTENDS, A03_CHANNELS, A03_SCENARIOS)):
+                keys.append(":".join(("A03", *case)))
         elif row in ("A02", "A04", "A06", "A07", "A08"):
             for frontend in FRONTENDS:
                 keys.append(f"{row}:{frontend}")
@@ -241,16 +246,18 @@ def validate_row(row: dict[str, Any]) -> list[str]:
     # executable-path fields inside observed_execs list elements.
     if has_disallowed_personal_home_path(row):
         errors.append("sanitized row must not contain personal home paths")
+    errors.extend(check_flake_record(row, str(row["case_id"])))
     return errors
 
 
 def validate_matrix_coverage(
     rows: list[dict[str, Any]],
     requested_rows: tuple[str, ...] = ALL_ROWS,
+    cases: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Verify exact expected case keys with zero duplicates, zero skips, and valid rows."""
     errors: list[str] = []
-    expected = expected_case_keys(requested_rows)
+    expected = expected_case_keys(requested_rows) if cases is None else list(cases)
     seen: list[str] = []
     for row in rows:
         case_id = str(row.get("case_id", ""))

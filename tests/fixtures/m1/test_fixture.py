@@ -756,14 +756,14 @@ class EvidenceValidationTests(unittest.TestCase):
         from evidence import expected_case_keys, validate_row
 
         keys = expected_case_keys()
-        self.assertEqual(len(keys), 68)
-        self.assertEqual(len(set(keys)), 68)
+        self.assertEqual(len(keys), 56)
+        self.assertEqual(len(set(keys)), 56)
         self.assertIn("A01:claude:fresh-canonical-default", keys)
         self.assertIn("A01:claude:fresh-alias-custom", keys)
         self.assertIn("A01:codex:trusted-canonical-default", keys)
         self.assertIn("A01:pi:trusted-alias-custom", keys)
         self.assertIn("A01:codex:restart-palette", keys)
-        self.assertIn("A03:claude:email:interrupted-recovery", keys)
+        self.assertIn("A03:claude:sms:interrupted-recovery", keys)
         self.assertIn("A03:pi:email:forced-failure", keys)
 
         # A01 requires native_id_preserved, source_trust_unchanged, mapping_verified.

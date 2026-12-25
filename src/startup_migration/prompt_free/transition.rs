@@ -8,6 +8,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use brain_sync::durable::SyncDurably as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -405,7 +406,7 @@ fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
         .mode(mode)
         .open(&tmp_path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    file.sync_durably()?;
     drop(file);
     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))?;
     if let Err(err) = fs::rename(&tmp_path, path) {
@@ -413,7 +414,7 @@ fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
         return Err(err.into());
     }
     if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
+        let _ = dir.sync_durably();
     }
     Ok(())
 }

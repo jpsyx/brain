@@ -100,6 +100,7 @@ fn logs_help_is_rich_and_side_effect_free_at_every_level() {
     let run_help = |args: &[&str]| -> Output {
         Command::new(env!("CARGO_BIN_EXE_brain"))
             .env_clear()
+            .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join("config"))
             .env("XDG_CACHE_HOME", home.join("cache"))

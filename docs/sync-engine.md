@@ -272,9 +272,10 @@ rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-duration 10m \
 with the remote's `RCLONE_CONFIG_*` variables added to its environment and
 nowhere else: never in arguments, never in files. Its stdout and stderr go to
 null. `start` waits up to 10 s until `core/pid` answers with its own child's
-pid. Dropping the daemon
-sends `core/quit`, waits up to 3 s, then kills and reaps the child and removes
-the socket directory.
+pid. Dropping the daemon sends its child `SIGTERM`, waits up to 3 s, then
+kills and reaps the child and removes the socket directory. rclone cleans up
+the same way as for `core/quit` (it removes partial files), without the 1.5 s
+it sleeps after answering that call.
 
 The socket is `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, the hex being the start
 of the SHA-256 of the absolute state directory, or the same under `/tmp` when
@@ -646,7 +647,7 @@ flush of the drive's whole write cache, about 7 ms each on an M4 Max, and an
 install used three. Now each install file, each new directory's parent, each
 swapped target's parent and each staging directory is sent to the drive with
 a plain `fsync`, and the drive is flushed once (`F_FULLFSYNC` through
-`rustix::fs::fcntl_fullfsync`) after step 3 for the whole group, before any
+`brain_sync::durable::flush_drive`) after step 3 for the whole group, before any
 journal row or swap, and once before the first commit of step 7. Each
 install therefore sees the same order of durable writes as before: its data
 and directories are durable before its swap, and its swap is durable before
@@ -880,7 +881,7 @@ HOME="$SCRATCH" XDG_CONFIG_HOME="$SCRATCH/config" \
 ```
 
 The recovery test builds the example itself, with the cargo that built the
-tests, so `cargo test -p brain-sync --test recovery` works alone.
+tests, so `cargo test --profile fast-test -p brain-sync --test recovery` works alone.
 
 ## Documents and adapters
 
@@ -1805,7 +1806,7 @@ rather than by CPU. A failure names its seed. Replay one seed, printing every op
 step reported and each quiescence round:
 
 ```sh
-SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture
+SIM_SEED=<n> cargo test --profile fast-test -p brain-sync --test simulation replay -- --nocapture
 ```
 
 ## Migration
@@ -2008,7 +2009,7 @@ already running or opening Brain itself started it.
 `tests/sync_engine/never_blocks.rs` pins both paths
 (`the_tui_opens_and_starts_its_agent_during_a_genesis` and
 `opening_the_tui_starts_a_genesis_while_its_agent_stays_usable`) using the
-held-transfer technique of M5.10 (a 4 MiB file copied at 4 KiB/s): the TUI
+held-transfer technique of M5.10 (a 4 MiB file copied at 32 KiB/s): the TUI
 opens, launches its stub agent, quits, and reopens with a fresh agent session
 while the genesis copy is still in flight and the object has not arrived in
 the store yet.
@@ -2361,21 +2362,21 @@ The first real run (before the fixes recorded in the M6 progress entry) found
 
 | Purpose | Command |
 | --- | --- |
-| Engine tests (the fast loop) | `cargo test -p brain-sync` |
-| One engine test file | `cargo test -p brain-sync --test <file>` |
-| One Brain test file | `cargo test --test <file>` |
-| Brain unit tests of one module | `cargo test --lib <module path>::` |
+| Engine tests (the fast loop) | `cargo test --profile fast-test -p brain-sync` |
+| One engine test file | `cargo test --profile fast-test -p brain-sync --test <file>` |
+| One Brain test file | `cargo test --profile fast-test --test <file>` |
+| Brain unit tests of one module | `cargo test --profile fast-test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
-| Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
-| Runner, requests and client | `cargo test -p brain-sync --test runner --test runner_rows` |
-| The runner as a process: kill and stop escalation (needs `rclone`, `python3`) | `cargo test -p brain-sync --test runner_process` |
+| Crash recovery, with the kill test (needs `rclone`) | `cargo test --profile fast-test -p brain-sync --test recovery` |
+| Runner, requests and client | `cargo test --profile fast-test -p brain-sync --test runner --test runner_rows` |
+| The runner as a process: kill and stop escalation (needs `rclone`, `python3`) | `cargo test --profile fast-test -p brain-sync --test runner_process` |
 | Simulation soak, seeds 1 to 5,000 | `cargo test -p brain-sync --release --test simulation soak -- --ignored` |
-| Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
+| Replay one simulation seed | `SIM_SEED=<n> cargo test --profile fast-test -p brain-sync --test simulation replay -- --nocapture` |
 | Real B2 micro-benchmark (M1.8, needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
 | Real B2 performance budgets (M7.1, needs `.env`) | `cargo test --release --test sync_engine b2 -- --ignored --nocapture --test-threads 1` |
 | Scale and performance budgets (needs `rclone`; the 4 GB tests need 8 GB free) | `cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1` |
 | Migration rehearsal on clones of a workspace (needs `rclone`, APFS; see "Rehearsal") | `BRAIN_REHEARSAL_ROOT=<root> cargo test --release --test sync_engine rehearsal -- --ignored --nocapture --test-threads 1` |
-| Full suite | `cargo test --release --workspace` |
+| Full suite | `cargo test --profile fast-test --workspace` |
 | Lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |
 
 Never run two builds or test runs at the same time in one checkout. Tests that

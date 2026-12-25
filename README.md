@@ -620,7 +620,7 @@ credentials do not.
 ## Developing
 
 ```sh
-( cd path/to/brain && cargo test --release )       # full suite (<1s)
+( cd path/to/brain && cargo test --profile fast-test )       # full suite (several minutes)
 ( cd path/to/brain && cargo clippy --release --all-targets )
 ```
 

@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "module_structure/durable_writes.rs"]
+mod durable_writes;
 #[path = "module_structure/receiver_counter.rs"]
 mod receiver_counter;
 #[path = "module_structure/receiver_modules.rs"]

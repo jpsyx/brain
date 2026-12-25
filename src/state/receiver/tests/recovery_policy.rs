@@ -178,3 +178,19 @@ fn lifecycle_deadlines_use_authorization_time_and_saturating_arithmetic() {
         "acceptance arithmetic must saturate"
     );
 }
+
+#[test]
+fn only_a_test_lease_build_shortens_the_recovery_waits() {
+    let (acceptance, progress) = if cfg!(feature = "test-leases") {
+        (15_000, 30_000)
+    } else {
+        (90_000, 300_000)
+    };
+    assert_eq!(receiver_acceptance_expires_at(0), acceptance);
+    assert_eq!(receiver_recovery_expires_at(0, u64::MAX), progress);
+    let deadlines = ReceiverLifecycleDeadlines::after_acceptance(0, 0);
+    assert_eq!(deadlines.progress_expires_at_unix_ms, progress);
+    // Never shortened: the live cases do not wait for these.
+    assert_eq!(deadlines.absolute_work_expires_at_unix_ms, 1_800_000);
+    assert_eq!(receiver_launch_expires_at(0), 120_000);
+}

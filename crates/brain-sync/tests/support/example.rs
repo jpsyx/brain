@@ -39,6 +39,12 @@ pub fn binary() -> &'static Path {
 // path, because cargo may keep test binaries in a separate build directory,
 // not `<target>/<profile>/deps`.
 fn build() -> PathBuf {
+    let running = std::env::current_exe().expect("the running test binary");
+    let fallback = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
     let mut command = Command::new(env!("CARGO"));
     command
         .args([
@@ -49,12 +55,11 @@ fn build() -> PathBuf {
             "brain-sync",
             "--example",
             "engine",
+            "--profile",
+            profile_of(&running).unwrap_or(fallback),
         ])
         .stderr(Stdio::inherit())
         .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if !cfg!(debug_assertions) {
-        command.arg("--release");
-    }
     let output = command.output().expect("run cargo build");
     assert!(
         output.status.success(),
@@ -62,6 +67,19 @@ fn build() -> PathBuf {
     );
     example_executable(&String::from_utf8_lossy(&output.stdout))
         .expect("cargo reports the engine example's executable")
+}
+
+/// The cargo profile `test_binary` was built for, from the directory above
+/// its `deps`; `None` outside cargo's layout.
+pub fn profile_of(test_binary: &Path) -> Option<&str> {
+    let deps = test_binary.parent()?;
+    if deps.file_name()? != "deps" {
+        return None;
+    }
+    match deps.parent()?.file_name()?.to_str()? {
+        "debug" => Some("dev"),
+        profile => Some(profile),
+    }
 }
 
 /// The `executable` cargo's JSON messages give for the `engine` example.

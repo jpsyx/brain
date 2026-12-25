@@ -20,3 +20,13 @@ fn version_surfaces_match_the_crate_version() {
     assert_eq!(brain(&["-v"]), expected);
     assert_eq!(brain(&["version"]), expected);
 }
+
+/// The live matrices tell the two builds apart by this marker, and refuse a
+/// shipped binary that carries it.
+#[test]
+fn only_a_test_lease_build_carries_the_marker() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_brain")).unwrap();
+    let marker = b"brain-build: test-leases";
+    let found = binary.windows(marker.len()).any(|bytes| bytes == marker);
+    assert_eq!(found, cfg!(feature = "test-leases"));
+}

@@ -1,11 +1,15 @@
 //! A transfer held in flight (plan unit M5.10): the runner of one Mac is
-//! throttled to 4 KiB/s while it uploads a 4 MiB file, so a test can show
+//! throttled to 256 KiB/s while it uploads a 32 MiB file, so a test can show
 //! that an action finished before the transfer did, by order and not by
 //! elapsed time.
 
 use super::support::{LIVENESS, Mac, WORKSPACE, World, assert_success, object_path, status, write};
 
-const HELD_BYTES: usize = 4 * 1024 * 1024;
+/// Two minutes at the throttle below. rclone's limiter hands out about 1 MiB
+/// at a time, so everything else this Mac transfers waits for whole turns of
+/// the held upload: a slower limit makes each turn take minutes, and tests
+/// spend their time in that queue.
+const HELD_BYTES: usize = 32 * 1024 * 1024;
 
 /// The bytes of the held file: distinct from anything else a test writes.
 fn held_bytes() -> Vec<u8> {
@@ -14,7 +18,7 @@ fn held_bytes() -> Vec<u8> {
         .collect()
 }
 
-/// Starts `mac`'s runner throttled to 4 KiB/s on a 4 MiB file and returns
+/// Starts `mac`'s runner throttled to 256 KiB/s on a 32 MiB file and returns
 /// once its status shows the upload in flight. A runner already alive is
 /// stopped first, so the new one gets the throttle; it and its daemon keep
 /// that environment, so every transfer of `mac` stays throttled.
@@ -23,7 +27,7 @@ pub fn hold_upload(world: &World, mac: &Mac) {
     write(mac, "big.bin", &held_bytes());
     let output = world.brain_with(
         mac,
-        &[("RCLONE_BWLIMIT", "4k")],
+        &[("RCLONE_BWLIMIT", "256k")],
         &["-w", WORKSPACE, "sync", "--if-idle"],
     );
     assert_success(&output, "starting the held upload");

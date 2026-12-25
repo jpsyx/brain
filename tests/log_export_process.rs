@@ -9,6 +9,7 @@ fn command(home: &Path, bin: &Path) -> Command {
     let mut command = brain_command::command();
     command
         .env_clear()
+        .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))

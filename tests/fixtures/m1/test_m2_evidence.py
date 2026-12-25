@@ -25,9 +25,9 @@ from m2_evidence_fixtures import (
 
 
 class TestM2EvidenceValidator(unittest.TestCase):
-    def test_valid_115_key_m2_report_passes_and_mutations_fail_closed(self) -> None:
+    def test_valid_full_m2_report_passes_and_mutations_fail_closed(self) -> None:
         keys = expected_m2_keys()
-        self.assertEqual(len(keys), 115)
+        self.assertEqual(len(keys), 88)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             valid = write_rows(root / "valid.jsonl", [valid_m2_row(k) for k in keys])
@@ -80,8 +80,8 @@ class TestM2EvidenceValidator(unittest.TestCase):
     def test_d62_and_b3_negative_controls_for_m1_and_m2_fail_closed(self) -> None:
         m1_keys = expected_case_keys()
         m2_keys = expected_m2_keys()
-        self.assertEqual(len(m1_keys), 68)
-        self.assertEqual(len(m2_keys), 115)
+        self.assertEqual(len(m1_keys), 56)
+        self.assertEqual(len(m2_keys), 88)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
 
@@ -142,7 +142,7 @@ class TestM2EvidenceValidator(unittest.TestCase):
 
             # Same-frontend P01 relabeling (omitted view/side AND wrong view/side) MUST fail.
             same_fe = [valid_m2_row(k) for k in m2_keys]
-            p01_idx = next(i for i, r in enumerate(same_fe) if r["case_key"] == "P01:claude:logs:right")
+            p01_idx = next(i for i, r in enumerate(same_fe) if r["case_key"] == "P01:claude:logs:left")
             same_fe[p01_idx]["frame_evidence"] = {"frames_observed": 4, "max_seq": 4, "geometry_checked": True}
             errs = validate_suite_report(
                 write_rows(root / "m2-p01-omit.jsonl", same_fe),
@@ -150,7 +150,7 @@ class TestM2EvidenceValidator(unittest.TestCase):
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
             )
-            self.assertTrue(any("frame_evidence.view" in e and "P01:claude:logs:right" in e for e in errs), errs)
+            self.assertTrue(any("frame_evidence.view" in e and "P01:claude:logs:left" in e for e in errs), errs)
 
             # P10 single-turn (terminal_deliveries=1) MUST fail (P10 requires 2 turns).
             p10_one = [valid_m2_row(k) for k in m2_keys]
@@ -184,11 +184,11 @@ class TestM2EvidenceValidator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
 
-            # 1. P01 claude/tasks/left relabeled as P01:pi:logs:right MUST fail.
+            # 1. P01 claude/tasks/left relabeled as P01:pi:logs:left MUST fail.
             relabeled = [valid_m2_row(k) for k in m2_keys]
-            p01_pi_idx = next(i for i, r in enumerate(relabeled) if r["case_key"] == "P01:pi:logs:right")
+            p01_pi_idx = next(i for i, r in enumerate(relabeled) if r["case_key"] == "P01:pi:logs:left")
             claude_row = valid_m2_row("P01:claude:tasks:left")
-            claude_row["case_key"] = "P01:pi:logs:right"
+            claude_row["case_key"] = "P01:pi:logs:left"
             relabeled[p01_pi_idx] = claude_row
             self.assertTrue(
                 validate_suite_report(

@@ -105,6 +105,7 @@ fn main() -> Result<()> {
     if create_run_log {
         let argv = std::env::args().collect::<Vec<String>>();
         brain::logging::log(format!("argv {:?}", brain::logging::redact_argv(&argv)));
+        brain::test_leases::log_build();
     }
 
     match brain::startup_migration::recover_interrupted_pull(&mut cli) {

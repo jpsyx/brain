@@ -1,4 +1,4 @@
-"""Strict independent validator for M1 (68-key) and M2 (115-key) JSONL evidence."""
+"""Strict independent validator for M1 (56-key) and M2 (88-key) JSONL evidence."""
 from __future__ import annotations
 
 import json
@@ -8,25 +8,27 @@ from typing import Any
 if __package__:
     from .evidence import expected_case_keys, has_disallowed_personal_home_path
     from .exec_observer import canonical_tool_name, validate_exec_provenance
+    from .lease_build import check_build
     from .m1_evidence import (
-        check_binary_digest,
         check_component_lists,
         is_strict_int,
         scan_forbidden_keys,
         validate_m1_row,
     )
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
+    from .schedule import check_flake_record
 else:
     from evidence import expected_case_keys, has_disallowed_personal_home_path
     from exec_observer import canonical_tool_name, validate_exec_provenance
+    from lease_build import check_build
     from m1_evidence import (
-        check_binary_digest,
         check_component_lists,
         is_strict_int,
         scan_forbidden_keys,
         validate_m1_row,
     )
     from m2_cases import REQUIRED_PHASES, expected_m2_keys
+    from schedule import check_flake_record
 
 __all__ = ["load_strict_jsonl", "validate_m1_row", "validate_m2_row", "validate_suite_report"]
 
@@ -71,6 +73,7 @@ def validate_m2_row(
     *,
     expected_revision: str,
     expected_binary_sha256: str | None = None,
+    expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
     """Independently verify one M2 JSONL row without trusting `passed`."""
@@ -86,7 +89,7 @@ def validate_m2_row(
         errors.append(
             f"{case_key}: revision mismatch ({row.get('revision')} != {expected_revision})"
         )
-    errors.extend(check_binary_digest(row, case_key, expected_binary_sha256))
+    errors.extend(check_build(row, case_key, expected_binary_sha256, expected_lease_sha256))
 
     elapsed = row.get("elapsed_seconds")
     if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) or elapsed <= 0:
@@ -99,6 +102,7 @@ def validate_m2_row(
     if row.get("passed") is not True:
         errors.append(f"{case_key}: outcome not passed ({row.get('reason', 'unknown')})")
     errors.extend(check_component_lists(row, case_key))
+    errors.extend(check_flake_record(row, case_key))
 
     required = REQUIRED_PHASES.get(row_id, ())
     observed_phases = row.get("phases")
@@ -304,9 +308,10 @@ def validate_suite_report(
     suite: str,
     expected_revision: str,
     expected_binary_sha256: str | None = None,
+    expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
-    """Validate an entire M1 (68-key) or M2 (115-key) JSONL report."""
+    """Validate an entire M1 (56-key) or M2 (88-key) JSONL report."""
     try:
         rows = load_strict_jsonl(path)
     except (OSError, ValueError) as exc:
@@ -340,6 +345,7 @@ def validate_suite_report(
                 row,
                 expected_revision=expected_revision,
                 expected_binary_sha256=expected_binary_sha256,
+                expected_lease_sha256=expected_lease_sha256,
                 forbidden_sentinels=forbidden_sentinels,
             )
         )

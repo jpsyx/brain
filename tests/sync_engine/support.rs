@@ -365,11 +365,18 @@ fn wait(
 
 impl Drop for World {
     fn drop(&mut self) {
-        for state in self.states.borrow().iter() {
-            if let Err(error) = brain_sync::client::stop_runner(state, Duration::from_secs(10)) {
-                eprintln!("stopping the runner of {}: {error:#}", state.display());
+        let states = self.states.borrow();
+        std::thread::scope(|scope| {
+            for state in states.iter() {
+                scope.spawn(move || {
+                    if let Err(error) =
+                        brain_sync::client::stop_runner(state, Duration::from_secs(10))
+                    {
+                        eprintln!("stopping the runner of {}: {error:#}", state.display());
+                    }
+                });
             }
-        }
+        });
         if let Backend::B2(b2) = &self.backend {
             let outcome = b2.purge();
             eprintln!(

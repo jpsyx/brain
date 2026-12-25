@@ -1,8 +1,6 @@
 """M2 public PTY matrix dispatcher: fails closed on missing row handlers."""
 from __future__ import annotations
 
-import concurrent.futures
-import hashlib
 import json
 import os
 import pathlib
@@ -11,10 +9,14 @@ import time
 from typing import Any, Callable, Sequence
 
 if __package__:
+    from .lease_build import Builds
     from .m2_cases import AXES, expected_m2_keys
+    from .schedule import Batch, run_cases
     from .terminal import reset_last_observed_child_pid
 else:
+    from lease_build import Builds
     from m2_cases import AXES, expected_m2_keys
+    from schedule import Batch, run_cases
     from terminal import reset_last_observed_child_pid
 
 Handler = Callable[[str, pathlib.Path, pathlib.Path, str, str], dict[str, Any]]
@@ -34,14 +36,6 @@ def git_head_revision(repo_root: pathlib.Path) -> str:
         check=True,
     )
     return proc.stdout.strip()
-
-
-def sha256_file(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65_536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _is_slow_lease_case(case_key: str) -> bool:
@@ -100,8 +94,9 @@ def run_m2_matrix(
     row: str | None = None,
     cases: Sequence[str] | None = None,
     repo_root: pathlib.Path | None = None,
+    lease_brain: pathlib.Path | None = None,
 ) -> tuple[int, int]:
-    """Execute selected M2 cases, row, or full 115-key matrix, writing exclusive JSONL."""
+    """Execute selected M2 cases, row, or full 88-key matrix, writing exclusive JSONL."""
     if results_path.exists():
         raise FileExistsError(f"results file already exists: {results_path}")
     if not brain_bin.is_file():
@@ -111,7 +106,7 @@ def run_m2_matrix(
 
     root = repo_root or pathlib.Path(__file__).resolve().parents[3]
     revision = git_head_revision(root)
-    binary_sha = sha256_file(brain_bin)
+    builds = Builds.verified(brain_bin, lease_brain)
 
     all_keys = set(expected_m2_keys())
     if cases:
@@ -126,27 +121,17 @@ def run_m2_matrix(
     else:
         keys = expected_m2_keys()
 
-    results_by_key: dict[str, dict[str, Any]] = {}
-    fast_keys = [k for k in keys if not _is_slow_lease_case(k)]
-    slow_keys = [k for k in keys if _is_slow_lease_case(k)]
+    def run_one(key: str) -> dict[str, Any]:
+        build = builds.for_case(key)
+        return build.label(_run_one_case(key, build.path, supported_dir, revision, build.sha256))
 
-    for case_key in fast_keys:
-        results_by_key[case_key] = _run_one_case(
-            case_key, brain_bin, supported_dir, revision, binary_sha
-        )
-
-    if slow_keys:
-        max_workers = min(4, len(slow_keys))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
-                    _run_one_case, ck, brain_bin, supported_dir, revision, binary_sha
-                ): ck
-                for ck in slow_keys
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                ck = futures[fut]
-                results_by_key[ck] = fut.result()
+    results_by_key = run_cases(
+        [
+            Batch(tuple(k for k in keys if not _is_slow_lease_case(k)), 1),
+            Batch(tuple(k for k in keys if _is_slow_lease_case(k)), 4),
+        ],
+        run_one,
+    )
 
     results_path.parent.mkdir(parents=True, exist_ok=True)
     passed = 0

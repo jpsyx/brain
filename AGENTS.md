@@ -166,12 +166,14 @@ brain
 ./target/release/brain server status
 ./target/release/brain tasks today --no-tui -b brain
 
-# the full release suite, including process and installer integration tests
-( cd path/to/brain && cargo test --release )
+# the full suite, including process and installer integration tests.
+# Always test with `fast-test` (release code without link-time optimization):
+# after an edit it rebuilds every test binary in seconds, `--release` in minutes
+( cd path/to/brain && cargo test --profile fast-test )
 
 # one module's unit tests / one integration file
-cargo test --release picker::
-cargo test --release --test entry_collect
+cargo test --profile fast-test picker::
+cargo test --profile fast-test --test entry_collect
 
 # lint clean (pedantic + nursery are on)
 cargo clippy --release --all-targets -- -D warnings
@@ -179,6 +181,11 @@ cargo clippy --release --all-targets -- -D warnings
 
 The `brain` command runs `run.sh`, which builds the binary when the sources
 change and `exec`s it. The user never types `cargo run`.
+
+The live M1 and M2 matrices are the slow part of closing a milestone. Before
+running them, read "The milestone gate" in [docs/testing.md](docs/testing.md):
+it says when a change needs them (`scripts/gate_scope.py`), which binaries they
+take, and never to rerun a whole matrix for a flaky case.
 
 `install.sh` is the other entry point: it builds release and installs the binary
 at `$BIN_DIR/brain` (default `~/.local/bin`). Keep it **idempotent** — a fixed

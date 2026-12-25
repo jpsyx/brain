@@ -37,8 +37,8 @@ use std::thread;
 #[cfg(test)]
 use std::time::Instant;
 
-/// How long a daemon may take to exit after `core/quit` (rclone waits
-/// 1.5 s): `drop` then kills its child, `start` stops waiting for a stale one.
+/// How long a daemon may take to exit: `drop` then kills its child, and
+/// `start` stops waiting for a stale one, which exits 1.5 s after `core/quit`.
 const QUIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(20);
 /// How long `start` waits for the first successful `rc/noop`.

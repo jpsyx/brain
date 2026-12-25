@@ -52,10 +52,12 @@ pub(super) fn add_task(world: &World, mac: &Mac, name: &str) {
     );
 }
 
+/// All 200 notes take about 47 s at the 32 KiB/s throttle below, so the install
+/// outlasts a slow agent start ([`LIVENESS`]).
 fn note(n: usize) -> (String, Vec<u8>) {
     (
         format!("notes/{n:03}.md"),
-        format!("# Note {n}\n\n{}\n", "Words to download. ".repeat(50)).into_bytes(),
+        format!("# Note {n}\n\n{}\n", "Words to download. ".repeat(400)).into_bytes(),
     )
 }
 
@@ -95,7 +97,7 @@ fn killing_the_runner_mid_install_needs_no_manual_sync() {
         write(&a, &path, &bytes);
     }
     assert_success(&world.brain(&a, &["-w", WORKSPACE, "sync"]), "a publishes");
-    let throttle = [("RCLONE_BWLIMIT", "4k")];
+    let throttle = [("RCLONE_BWLIMIT", "32k")];
     let pull = ["-w", WORKSPACE, "sync", "--if-idle"];
     assert_success(
         &world.brain_with(&b, &throttle, &pull),

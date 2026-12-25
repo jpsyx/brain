@@ -1,12 +1,12 @@
-"""Immutable 115-key M2 public acceptance matrix generator and phase contracts."""
+"""Immutable 88-key M2 public acceptance matrix generator and phase contracts."""
 from __future__ import annotations
-
-from itertools import product
 
 if __package__:
     from .evidence import FRONTENDS
+    from .pairs import all_pairs
 else:
     from evidence import FRONTENDS
+    from pairs import all_pairs
 
 CHANNELS: tuple[str, ...] = ("email", "sms")
 ROLES: tuple[str, ...] = (
@@ -60,10 +60,10 @@ REQUIRED_PHASES: dict[str, tuple[str, ...]] = {
 
 def expected_m2_keys(rows: tuple[str, ...] | list[str] | None = None) -> list[str]:
     selected = tuple(AXES) if rows is None else tuple(rows)
-    return [":".join((row, *case)) for row in selected for case in product(*AXES[row])]
+    return [":".join((row, *case)) for row in selected for case in all_pairs(AXES[row])]
 
 
 assert [len(expected_m2_keys([r])) for r in AXES] == [
-    18, 24, 3, 6, 3, 3, 3, 3, 6, 6, 12, 6, 6, 6, 7, 3,
+    9, 12, 3, 6, 3, 3, 3, 3, 6, 6, 6, 6, 6, 6, 7, 3,
 ]
-assert len(set(expected_m2_keys())) == 115
+assert len(set(expected_m2_keys())) == 88

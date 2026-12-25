@@ -99,6 +99,7 @@ fn ordinary_command_already_waiting_for_sync_prevents_installer_replacement() {
     let child = brain_command::command()
         .args(["workspace", "list"])
         .env_clear()
+        .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
         .env("HOME", &f.home)
         .env("XDG_CONFIG_HOME", f.home.join(".config"))
         .env("PATH", "/usr/bin:/bin")

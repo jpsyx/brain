@@ -15,6 +15,7 @@ pub(super) fn refresh(f: &Fixture, target: &Path, version: &str, phase: &str) ->
             &digest,
         ])
         .env_clear()
+        .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
         .env("HOME", &f.home)
         .env("XDG_CONFIG_HOME", f.home.join(".config"))
         .env("TMPDIR", f.temp.path())
@@ -231,6 +232,7 @@ fn installer_from_version_projects_scope_before_live_migration_evidence_exists()
                 "0.105.3",
             ])
             .env_clear()
+            .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
             .env("HOME", &f.home)
             .env("XDG_CONFIG_HOME", f.home.join(".config"))
             .env("TMPDIR", f.temp.path())

@@ -2717,6 +2717,14 @@ and App tick consumer are active for every semantic response kind.
 See
 [data-model.md](data-model.md) and [integrations.md](integrations.md).
 
+### `test_leases.rs`
+
+The `test-leases` Cargo feature: `lease_ms(shipped, test)` picks the receiver
+recovery waits at compile time (used by `state/receiver/recovery_policy.rs` and
+`state/receiver/store/reconciliation.rs`), and `log_build` leaves the marker the
+live matrices look for. Off by default and never installed. See
+[testing.md](testing.md), "The test-lease build".
+
 ### `server/`
 Brain has one machine-wide, TUI-lifetime shared process. It serves the local
 habits and triage routes, owns the public route grammar, and authenticates and
@@ -3552,7 +3560,7 @@ the existing bounded 30-second contention policy; explicit contention stays imme
 Before explicit publication, existing snapshot ancestry and file-shape checks reject
 a redirected sync directory or final lock path before lock acquisition.
 
-`brain_sync::durable` routes every durable `sync_all` through one helper so tests can
+`brain_sync::durable` holds every durable flush of a file or of the drive, so tests can
 ask for a plain `fsync` (`BRAIN_TEST_PLAIN_FSYNC`, see
 [testing.md](testing.md#plain-fsync-under-cargo)); production always flushes
 with `F_FULLFSYNC` on macOS.
