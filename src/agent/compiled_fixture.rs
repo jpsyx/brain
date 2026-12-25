@@ -183,3 +183,28 @@ pub(crate) fn capture_opencode_bin() -> &'static Path {
         .get_or_init(|| repo_fake_bin("opencode/capture_opencode.sh", "capture-opencode"))
         .as_path()
 }
+
+/// A preflight for a `kind` agent that never answers what `config` leaves out,
+/// with so little time left that every check runs out of it.
+pub(crate) fn unanswering_preflight(
+    kind: crate::agent::AgentKind,
+    config: &str,
+) -> (tempfile::TempDir, crate::agent::preflight::Preflight) {
+    let directory = tempfile::tempdir().expect("temporary agent command");
+    let binary = install_fixture(
+        directory.path(),
+        "never-answers",
+        &format!("{config}SLEEP_MS=30000\n"),
+    );
+    let preflight = crate::agent::preflight::Preflight::for_command(
+        kind,
+        &crate::agent::frontend::shell_quote(&binary.display().to_string()),
+        None,
+        None,
+        None,
+        crate::agent::Budget::default_now(),
+        crate::agent::CancelToken::new(),
+    )
+    .expect("an installed command passes preflight");
+    (directory, preflight.with_little_time())
+}

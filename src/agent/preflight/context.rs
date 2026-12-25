@@ -181,7 +181,7 @@ pub(in crate::agent) fn map_cache_error(
 ) -> AgentError {
     match error {
         CacheError::Cancelled => preflight_error(kind, "compatibility probe was cancelled"),
-        CacheError::TimedOut => preflight_error(kind, "compatibility probe timed out"),
+        CacheError::TimedOut => AgentError::NoAnswer(kind),
         CacheError::Inner(err) => err,
     }
 }

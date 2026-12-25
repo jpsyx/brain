@@ -7848,3 +7848,23 @@ chose, and why:
 Measured and rejected: mocking the filesystem (the flush was the cost, not the
 file work), deleting small unit tests (3,244 of them take 9 s in all), and
 faster sync polling (9%).
+
+## A slow agent is not a missing one (2026-12-25)
+
+Brain checks an agent before launching it, and gave the version check 2 seconds.
+`pi --version` takes 0.2 s on an idle machine and was seen to take 2.1 s on a
+loaded one, so Brain refused to start an installed agent and said to install it
+(BR-45). The same limit had stopped the OpenCode acceptance runs two days
+earlier. What we chose, and why:
+
+- **10 seconds for every check that had 2 or 5.** `pi --list-models` takes 0.5 s
+  idle, so its 5 second limit would have been the next to fail at the same
+  slowdown. The 30 second limit for a whole launch still bounds the total, and
+  the checks run off the UI thread, so only a command that hangs costs more.
+- **A timeout keeps its own error, `AgentError::NoAnswer`,** up to the screen.
+  Every adapter used to turn any failed check into "unavailable, install it".
+- **No automatic retry.** A second attempt under the same load would mostly
+  repeat the wait. **Retry failed session** is one command away.
+
+Rejected: removing the limit for single checks. A command that hangs would then
+use up the whole launch budget and say nothing for 30 seconds.

@@ -87,7 +87,7 @@ fn prepare_inner(
         .with_budget(probe.budget, probe.cancel)
         .run_direct(&probe.executable, &argv, &probe_dir, &help_env, None);
     let _ = std::fs::remove_dir_all(probe_dir);
-    let help = help.map_err(|_| error())?;
+    let help = help.map_err(|failure| failure.no_answer_or(AgentKind::Claude, error()))?;
     if !help.success
         || !help
             .stdout

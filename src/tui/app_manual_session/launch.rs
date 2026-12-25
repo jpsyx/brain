@@ -103,6 +103,7 @@ impl App {
 
     pub(in crate::tui) fn report_manual_launch_error(&mut self, error: &anyhow::Error) {
         crate::logging::log(format!("manual session launch failed: {error:#}"));
+        let mut next = "Choose";
         let reason = match error.downcast_ref::<crate::agent::AgentError>() {
             Some(crate::agent::AgentError::WorkspaceSyncBusy) => {
                 "Your workspace is syncing. Wait for it to finish, then try again.".to_owned()
@@ -116,11 +117,19 @@ impl App {
                 "Workspace sync did not finish. Complete the sync before starting another session."
                     .to_owned()
             }
+            Some(crate::agent::AgentError::NoAnswer(_)) => {
+                next = if self.brain.failed_sessions().entries().is_empty() {
+                    "Try again, or choose"
+                } else {
+                    "Choose 'Retry failed session' to try again, or"
+                };
+                "It is installed but did not answer in time, so this computer may be busy.".to_owned()
+            }
             Some(crate::agent::AgentError::Frontend(message)) => message.clone(),
             _ => "The session could not be opened.".to_owned(),
         };
         self.status.set_error(format!(
-            "{} could not start. {reason} Choose 'Show brain logs' for details.",
+            "{} could not start. {reason} {next} 'Show brain logs' for details.",
             self.context.agent_kind().label()
         ));
     }

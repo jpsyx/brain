@@ -195,3 +195,27 @@ fn build_probes_run_offline_and_skip_version_check() {
         "pi --version, --help, and --list-models probes must set PI_OFFLINE=1 and PI_SKIP_VERSION_CHECK=1"
     );
 }
+
+#[test]
+fn a_pi_that_never_answers_a_check_is_not_reported_as_missing() {
+    let answers = tempfile::tempdir().expect("pi answers");
+    let version_file = answers.path().join("version.txt");
+    std::fs::write(&version_file, "0.85.1\n").expect("write fake pi version");
+    let version = format!("VERSION_FILE={}\n", version_file.display());
+
+    for config in ["", version.as_str()] {
+        let (_directory, preflight) =
+            crate::agent::compiled_fixture::unanswering_preflight(AgentKind::Pi, config);
+        assert_eq!(
+            super::inspect_build(&preflight),
+            Err(AgentError::NoAnswer(AgentKind::Pi)),
+            "{config:?}"
+        );
+    }
+    let (_directory, preflight) =
+        crate::agent::compiled_fixture::unanswering_preflight(AgentKind::Pi, "");
+    assert_eq!(
+        super::inspect_catalog(&preflight),
+        Err(AgentError::NoAnswer(AgentKind::Pi))
+    );
+}

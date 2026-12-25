@@ -87,7 +87,7 @@ fn compose_inner(
         argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         let output = runner
             .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
-            .map_err(|_| error())?;
+            .map_err(|failure| failure.no_answer_or(AgentKind::Codex, error()))?;
         if !output.success || output.stdout.len() > OUTPUT_LIMIT {
             return Err(error());
         }

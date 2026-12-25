@@ -1352,3 +1352,14 @@ fn c3_m6_m7_isolation_trust_and_symlink_regressions() {
         "C3: OpenCode ensure_available must refuse Admission::Isolate"
     );
 }
+
+#[test]
+fn running_out_of_time_is_told_apart_from_a_missing_agent() {
+    let slow = super::map_cache_error(AgentKind::Pi, super::cache::CacheError::TimedOut);
+
+    assert_eq!(slow, crate::agent::AgentError::NoAnswer(AgentKind::Pi));
+    assert_eq!(
+        slow.to_string(),
+        "pi is installed but did not answer in time. This computer may be busy: try again, and if it keeps happening, check the command set as `pi_cmd`."
+    );
+}

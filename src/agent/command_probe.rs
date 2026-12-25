@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{AgentError, AgentKind};
+
 mod budget;
 mod io;
 
@@ -59,6 +61,18 @@ pub(in crate::agent) enum ProbeRunError {
     OutputLimitExceeded,
     Cancelled,
     TimedOut,
+}
+
+impl ProbeRunError {
+    /// What to report about `kind`: running out of time means the agent is
+    /// there but slow, and anything else is `other`.
+    pub(in crate::agent) fn no_answer_or(self, kind: AgentKind, other: AgentError) -> AgentError {
+        if self == Self::TimedOut {
+            AgentError::NoAnswer(kind)
+        } else {
+            other
+        }
+    }
 }
 
 pub(in crate::agent) const fn probe_run_error_label(error: ProbeRunError) -> &'static str {

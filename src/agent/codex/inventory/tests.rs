@@ -155,5 +155,29 @@ fn query_hook_inventory_handles_notifications_rejects_server_requests_and_times_
         &CancelToken::new(),
     )
     .expect_err("hung server times out");
-    assert!(err.to_string().contains("timed_out"));
+    assert_eq!(
+        err,
+        crate::agent::AgentError::NoAnswer(crate::agent::AgentKind::Codex)
+    );
+}
+
+#[test]
+fn an_inventory_that_never_answers_is_reported_as_no_answer() {
+    use crate::agent::command_probe::ProbeRunError;
+
+    let logs = crate::logging::capture_logs(|| {
+        assert_eq!(
+            super::rpc_error("read", ProbeRunError::TimedOut),
+            crate::agent::AgentError::NoAnswer(crate::agent::AgentKind::Codex)
+        );
+    });
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("codex hook inventory failed op=read error=timed_out")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        super::rpc_error("read", ProbeRunError::Wait),
+        crate::agent::AgentError::Frontend("Codex hook inventory RPC read failed (wait)".to_owned())
+    );
 }

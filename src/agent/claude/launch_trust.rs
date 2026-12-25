@@ -259,11 +259,14 @@ fn run_claude_subcommand(
 }
 
 fn probe_error(stage: ProbeStage, err: ProbeRunError) -> AgentError {
-    AgentError::Frontend(format!(
-        "Claude {:?} probe failed ({})",
-        stage,
-        probe_run_error_label(err)
-    ))
+    err.no_answer_or(
+        AgentKind::Claude,
+        AgentError::Frontend(format!(
+            "Claude {:?} probe failed ({})",
+            stage,
+            probe_run_error_label(err)
+        )),
+    )
 }
 
 fn read_optional_json(
@@ -320,4 +323,21 @@ fn ensure_budget_and_cancel(budget: Budget, cancel: &CancelToken) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_timed_out_check_is_reported_as_no_answer() {
+        assert_eq!(
+            probe_error(ProbeStage::AuthStatus, ProbeRunError::TimedOut),
+            AgentError::NoAnswer(AgentKind::Claude)
+        );
+        assert_eq!(
+            probe_error(ProbeStage::AuthStatus, ProbeRunError::Start),
+            AgentError::Frontend("Claude AuthStatus probe failed (start)".to_owned())
+        );
+    }
 }

@@ -87,7 +87,9 @@ last tab. Reopening Main (`Ctrl+M`, **Message brain**, or **Reopen Main**)
 resumes that exact conversation or explains that it could not be reopened and
 starts fresh under the same Manual identity. A launch failure leaves the main
 view usable with an actionable error banner and records the target for **Retry
-failed session**. `Ctrl+X` and the Close picker close any admitted session
+failed session**. When the agent is installed but too slow to answer, as on a
+busy machine, the banner says so and names that command instead of telling you
+to install anything. `Ctrl+X` and the Close picker close any admitted session
 (Main, Additional, Skill, or Receiver); closing a Receiver atomically cancels
 only that unanswered job and queues one unavailable notice. **Close all manual
 sessions (keep saved)** / **Restore manual sessions** toggles the entire manual

@@ -8,8 +8,8 @@ use std::{
 use nix::{sys::signal::kill, unistd::Pid};
 
 use super::{
-    Budget, CancelToken, ProbeRunError, ProbeStage, ShellProbeRunner, io::PipedRpcChild,
-    isolated_environment,
+    Budget, CancelToken, ProbeRunError, ProbeStage, ShellProbeRunner,
+    budget::TOTAL_PREPARATION_CAP, io::PipedRpcChild, isolated_environment,
 };
 
 fn python_shebang() -> &'static str {
@@ -37,6 +37,21 @@ fn wait_until_gone(pid: i32) -> bool {
         thread::sleep(Duration::from_millis(10));
     }
     !pid_exists(pid)
+}
+
+/// `pi --list-models` takes about 0.5 s on an idle machine and `pi --version`
+/// 0.2 s. A loaded one was seen to make the latter ten times slower (BR-45).
+#[test]
+fn every_stage_outlasts_a_tenfold_slowdown_and_fits_the_launch() {
+    for stage in [
+        ProbeStage::VersionHelp,
+        ProbeStage::AuthStatus,
+        ProbeStage::Inventory,
+        ProbeStage::OpenCodeConfig,
+    ] {
+        assert!(stage.timeout() >= Duration::from_secs(10), "{stage:?}");
+        assert!(stage.timeout() < TOTAL_PREPARATION_CAP, "{stage:?}");
+    }
 }
 
 #[test]
@@ -84,11 +99,8 @@ fn budget_caps_successive_stages_and_shortens_authority_only() {
     );
     assert_eq!(shortened.shorten_authority(now, wall, wall), None);
 
-    assert_eq!(ProbeStage::VersionHelp.timeout(), Duration::from_secs(2));
     assert_eq!(ProbeStage::VersionHelp.stream_limit(), 32 * 1_024);
-    assert_eq!(ProbeStage::AuthStatus.timeout(), Duration::from_secs(5));
     assert_eq!(ProbeStage::AuthStatus.stream_limit(), 32 * 1_024);
-    assert_eq!(ProbeStage::Inventory.timeout(), Duration::from_secs(5));
     assert_eq!(ProbeStage::Inventory.stream_limit(), 1_024 * 1_024);
     assert_eq!(
         ProbeStage::OpenCodeConfig.timeout(),

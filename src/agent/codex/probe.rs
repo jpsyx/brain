@@ -66,9 +66,12 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
                 "codex probe failed error={}",
                 probe_run_error_label(error)
             ));
-            AgentError::Frontend(format!(
-                "Codex is unavailable: install codex-cli {SUPPORTED_VERSION_LABEL} or set `brain env set codex_cmd <command>`."
-            ))
+            error.no_answer_or(
+                AgentKind::Codex,
+                AgentError::Frontend(format!(
+                    "Codex is unavailable: install codex-cli {SUPPORTED_VERSION_LABEL} or set `brain env set codex_cmd <command>`."
+                )),
+            )
         })?;
     if !output.success {
         return Err(AgentError::Frontend(format!(
@@ -79,10 +82,13 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
     if let Some(vendor_bin) = preflight.codex_vendor_binary() {
         let vendor_output = preflight
             .run_isolated_binary_stage(vendor_bin, ProbeStage::VersionHelp, &["--version"])
-            .map_err(|_| {
-                AgentError::Frontend(format!(
-                    "Codex is unavailable: native platform binary failed version probe; install codex-cli {SUPPORTED_VERSION_LABEL}."
-                ))
+            .map_err(|error| {
+                error.no_answer_or(
+                    AgentKind::Codex,
+                    AgentError::Frontend(format!(
+                        "Codex is unavailable: native platform binary failed version probe; install codex-cli {SUPPORTED_VERSION_LABEL}."
+                    )),
+                )
             })?;
         if !vendor_output.success {
             return Err(AgentError::Frontend(format!(
@@ -155,6 +161,14 @@ pub(crate) fn verify_codex_build(output: &str) -> Result<String, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_that_never_answers_is_not_reported_as_missing() {
+        let (_directory, preflight) =
+            crate::agent::compiled_fixture::unanswering_preflight(AgentKind::Codex, "");
+
+        assert_eq!(inspect(&preflight), Err(AgentError::NoAnswer(AgentKind::Codex)));
+    }
 
     #[test]
     fn probe_streams_accept_clean_stdout_and_known_temp_codex_home_warning() {

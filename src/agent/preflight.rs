@@ -212,6 +212,14 @@ impl Preflight {
         self.home.as_deref()
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn with_little_time(mut self) -> Self {
+        self.budget = Budget::for_duration(Instant::now(), std::time::Duration::from_millis(200))
+            .expect("a short budget");
+        self
+    }
+
     #[must_use]
     pub(super) const fn budget(&self) -> Budget {
         self.budget
