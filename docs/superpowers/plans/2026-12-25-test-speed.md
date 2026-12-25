@@ -12,6 +12,8 @@ Covers BR-37, BR-46, BR-47 and BR-48. Branch `chore/test-speed`, from `main` at 
 | A2, push | Push `main` (183 commits)? Push and update `avandarmini`; keep local | Push: `avandarmini` cannot get M2 otherwise | Push and update | Keep local | Yes | Reason unstated. Done 2026-12-25. |
 | A3, leftover commit | `feat/multi-tui` has one docs commit. Merge and delete; leave | Merge: it only records M2's results | Merge and delete | Leave | Yes | Reason unstated. Done 2026-12-25. |
 | A4, planning notes | Uncommitted notes in `feat/multi-tui-m1`. Renumber and save; leave | Renumber: BR-44 and BR-45 were taken on `main` | Renumber and save | Leave | Yes | Reason unstated. Saved as PROJ-3 and BR-46 to BR-48. |
+| B1, merge | Merge this branch? Merge, push and clean up; merge locally only; wait for a review | Merge, push and clean up: every check passed and it merges cleanly | Merge, push and clean up | Merge locally only; wait | Yes | Reason unstated. 2026-12-25. Also takes the recommended answer to the walkthrough's three open questions. |
+| B2, next work | What comes next? BR-45; shorten M2 further; stop | BR-45: it affects real use and causes the remaining flaky sync tests | BR-45, on its own branch | Shorten M2 further; stop | Yes | Reason unstated. 2026-12-25. |
 
 ## The fixes
 
