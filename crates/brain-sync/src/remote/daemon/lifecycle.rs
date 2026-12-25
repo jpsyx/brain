@@ -134,9 +134,12 @@ impl RcloneDaemon {
     }
 }
 
-/// Asks `child` to exit with `SIGTERM`. The child is not reaped yet, so its
-/// process id cannot name another process.
-fn terminate(child: &Child) -> io::Result<()> {
+/// Asks `child` to exit with `SIGTERM`, unless it already has: once it is
+/// reaped, its process id may name another process.
+fn terminate(child: &mut Child) -> io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
     kill_process(Pid::from_child(child), Signal::TERM).map_err(io::Error::from)
 }
 
@@ -145,7 +148,7 @@ impl Drop for RcloneDaemon {
         let pid = self.child.id();
         // A signal, not `core/quit`: rclone runs the same exit handlers for
         // both, but sleeps 1.5 s after answering `core/quit`.
-        match terminate(&self.child) {
+        match terminate(&mut self.child) {
             Ok(()) => {
                 let deadline = Instant::now() + QUIT;
                 while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {

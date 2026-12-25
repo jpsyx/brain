@@ -1878,8 +1878,9 @@ only the shipped binary needs: link-time optimization, one codegen unit per
 crate, and stripping. It also compiles incrementally. The tests check the same
 optimized code either way, but `--release` repeats the link-time work for each
 of the 155 test binaries after every edit (7 to 10 minutes), where `fast-test`
-takes about 22 seconds. `run.sh`, `install.sh` and the live matrices still
-build and run `release`, which is what ships.
+takes about 22 seconds. `run.sh` and `install.sh` still build `release`, which
+is what ships, and the live matrices run it for every case except those on
+[the test-lease build](#the-test-lease-build), which is a `fast-test` build.
 
 A test that builds something with cargo itself must build it for the profile
 the tests run in, or it pays for a second, optimized build. `profile_of` in
@@ -1903,8 +1904,9 @@ never sees it.
 Two rules keep it working, because one real flush makes every parallel test
 wait:
 
-- Production code flushes with `sync_durably()`, never `sync_all()`.
-  `tests/module_structure/durable_writes.rs` fails on a raw call.
+- Production code flushes with `sync_durably()` from `brain_sync::durable` (the
+  sync engine also with its `flush_drive()`), never with `sync_all`, `sync_data`
+  or `fcntl_fullfsync`. `tests/module_structure/durable_writes.rs` fails on those.
 - A test that starts `brain` with `env_clear()` sets the variable again
   (`brain_sync::durable::PLAIN_FSYNC_VAR`). The skill refresh, which clears the
   environment of the target it runs, passes the variable on when it is set.

@@ -13,6 +13,14 @@ fn check_failures(stage: &str) {
             ""
         };
         let f = fixture(&format!("{setup}if r['action']=='{stage}': {failure}"));
+        if cause == "timeout" {
+            crate::env::set(
+                &f.command(),
+                "task_removal_adapters.tracker.timeout_seconds",
+                "4",
+            )
+            .unwrap();
+        }
         let before = rows(&f);
         let initial = start(&f).unwrap_err();
         let id = initial.details["operation_id"].as_str().unwrap();

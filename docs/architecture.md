@@ -3560,7 +3560,7 @@ the existing bounded 30-second contention policy; explicit contention stays imme
 Before explicit publication, existing snapshot ancestry and file-shape checks reject
 a redirected sync directory or final lock path before lock acquisition.
 
-`brain_sync::durable` routes every durable `sync_all` through one helper so tests can
+`brain_sync::durable` holds every durable flush of a file or of the drive, so tests can
 ask for a plain `fsync` (`BRAIN_TEST_PLAIN_FSYNC`, see
 [testing.md](testing.md#plain-fsync-under-cargo)); production always flushes
 with `F_FULLFSYNC` on macOS.

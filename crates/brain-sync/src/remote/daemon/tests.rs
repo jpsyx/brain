@@ -226,6 +226,27 @@ fn a_daemon_that_binds_the_socket_during_start_is_quit_and_start_retries() {
 }
 
 #[test]
+fn a_child_that_exited_while_starting_is_not_signalled() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let Some(mut spec) = spec(dir.path(), Vec::new()) else {
+        return;
+    };
+    spec.rclone = PathBuf::from("/usr/bin/false");
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&lines);
+    spec.log = std::sync::Arc::new(move |line: &str| {
+        sink.lock().expect("the log").push(line.to_owned());
+    });
+
+    let started = RcloneDaemon::start(spec);
+
+    assert!(started.is_err(), "false is not a daemon");
+    let lines = lines.lock().expect("the log").join("\n");
+    assert!(lines.contains("exited status="), "{lines}");
+    assert!(!lines.contains("stopping pid="), "{lines}");
+}
+
+#[test]
 fn remote_counts_tracks_remote_calls_and_downloads_not_local_queries() {
     let dir = tempfile::tempdir().expect("scratch");
     let Some(spec) = spec(dir.path(), Vec::new()) else {

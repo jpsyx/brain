@@ -647,7 +647,7 @@ flush of the drive's whole write cache, about 7 ms each on an M4 Max, and an
 install used three. Now each install file, each new directory's parent, each
 swapped target's parent and each staging directory is sent to the drive with
 a plain `fsync`, and the drive is flushed once (`F_FULLFSYNC` through
-`rustix::fs::fcntl_fullfsync`) after step 3 for the whole group, before any
+`brain_sync::durable::flush_drive`) after step 3 for the whole group, before any
 journal row or swap, and once before the first commit of step 7. Each
 install therefore sees the same order of durable writes as before: its data
 and directories are durable before its swap, and its swap is durable before

@@ -135,11 +135,12 @@ impl Target {
         self.verify()?;
         let base = private.path();
         // Set only for tests run by cargo; see `brain_sync::durable`.
-        let test_only = std::env::var_os(PLAIN_FSYNC_VAR).map(|value| (PLAIN_FSYNC_VAR, value));
+        let plain_fsync_env =
+            std::env::var_os(PLAIN_FSYNC_VAR).map(|value| (PLAIN_FSYNC_VAR, value));
         let output = Command::new(&self.path)
             .args(args)
             .env_clear()
-            .envs(test_only)
+            .envs(plain_fsync_env)
             .env("HOME", base.join("home"))
             .env("XDG_CONFIG_HOME", base.join("xdg-config"))
             .env("XDG_CACHE_HOME", base.join("xdg-cache"))

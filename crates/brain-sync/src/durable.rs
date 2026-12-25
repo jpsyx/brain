@@ -1,12 +1,13 @@
 //! Durable writes for Brain and this crate.
 //!
-//! Uses `File::sync_all` and SQLite's `fullfsync`, unless
+//! Uses `F_FULLFSYNC` on macOS and SQLite's `fullfsync`, unless
 //! `BRAIN_TEST_PLAIN_FSYNC=1` (set only for cargo-run tests) asks for a plain
 //! `fsync` instead. Production never sets it.
 
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::os::fd::AsFd;
 use std::sync::OnceLock;
 
 /// The variable that asks for a plain `fsync`; see the module docs.
@@ -25,6 +26,16 @@ impl SyncDurably for File {
             self.sync_all()
         }
     }
+}
+
+/// Flushes the drive's whole write cache after an `fsync` of `fd`, which makes
+/// every earlier `fsync` durable too. Off macOS, `fsync` alone does that.
+pub(crate) fn flush_drive(fd: &impl AsFd) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    if !plain_fsync() {
+        return rustix::fs::fcntl_fullfsync(fd).map_err(io::Error::from);
+    }
+    rustix::fs::fsync(fd).map_err(io::Error::from)
 }
 
 /// Whether durable commits should skip `F_FULLFSYNC`.

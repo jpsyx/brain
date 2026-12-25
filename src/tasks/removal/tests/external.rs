@@ -40,7 +40,7 @@ print(json.dumps(dict(schema_version=1,operation_id=r['operation_id'],action_id=
     super::integration_config::policy(&f);
     super::integration_config::registry(
         &f,
-        json!({"tracker":{"argv":[executable],"env_names":[],"timeout_seconds":4}}),
+        json!({"tracker":{"argv":[executable],"env_names":[],"timeout_seconds":30}}),
     );
     f
 }

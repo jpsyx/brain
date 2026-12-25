@@ -22,6 +22,25 @@ use support::runner::object_key;
 
 #[test]
 fn the_example_is_built_for_the_profile_the_tests_run_in() {
+    // `<target>/<profile>/deps/<test>` and `<target>/<profile>/examples/engine`.
+    let profile_directory = |binary: &Path| {
+        binary
+            .ancestors()
+            .nth(2)?
+            .file_name()
+            .map(ToOwned::to_owned)
+    };
+    let running = std::env::current_exe().expect("the running test binary");
+    if example::profile_of(&running).is_some() {
+        assert_eq!(
+            profile_directory(example::binary()),
+            profile_directory(&running)
+        );
+    }
+}
+
+#[test]
+fn the_profile_is_the_directory_above_the_test_binarys_deps() {
     for (test_binary, profile) in [
         ("/t/debug/deps/runner-1a", Some("dev")),
         ("/t/release/deps/runner-1a", Some("release")),

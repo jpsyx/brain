@@ -122,17 +122,10 @@ pub(super) fn fsync_file(file: &File) -> anyhow::Result<()> {
     rustix::fs::fsync(file).context("flushing a file")
 }
 
-/// Makes everything sent to the drive so far durable: on macOS
-/// `F_FULLFSYNC`, which is `fsync` of `fd` and then a flush of the drive's
-/// whole write cache, so one call after many `fsync`s does what one
-/// `F_FULLFSYNC` each would (M2 review). Elsewhere `fsync` is already
-/// durable and this is one more.
+/// Makes everything sent to the drive so far durable, so one call after many
+/// `fsync`s does what one durable flush each would.
 pub(super) fn flush_drive(fd: &impl std::os::fd::AsFd) -> anyhow::Result<()> {
-    #[cfg(target_vendor = "apple")]
-    let flushed = rustix::fs::fcntl_fullfsync(fd);
-    #[cfg(not(target_vendor = "apple"))]
-    let flushed = rustix::fs::fsync(fd);
-    flushed.context("flushing the drive")
+    crate::durable::flush_drive(fd).context("flushing the drive")
 }
 
 #[cfg(test)]
