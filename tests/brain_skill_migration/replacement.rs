@@ -65,6 +65,7 @@ impl Installer {
             .arg("--target-source")
             .arg(&self.candidate)
             .env_clear()
+            .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
             .env("HOME", &self.f.home)
             .env("XDG_CONFIG_HOME", self.f.home.join(".config"))
             .env("TMPDIR", self.f.temp.path())
@@ -153,6 +154,7 @@ fn ordinary_reconciliation_between_package_apply_and_rename_cannot_leave_modern_
     let version = Command::new(&installed)
         .arg("--version")
         .env_clear()
+        .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
         .output()
         .unwrap();
     let installed_old = String::from_utf8_lossy(&version.stdout).trim() == "brain 0.101.0";

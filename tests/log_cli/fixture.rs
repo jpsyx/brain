@@ -105,6 +105,7 @@ impl Rig {
         let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
         command
             .env_clear()
+            .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
             .stdin(std::process::Stdio::null())
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("config"))

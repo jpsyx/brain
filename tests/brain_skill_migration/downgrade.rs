@@ -14,6 +14,7 @@ pub(super) fn ordinary(f: &Fixture, executable: &Path, args: &[&str]) -> Output 
     Command::new(executable)
         .args(args)
         .env_clear()
+        .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
         .env("HOME", &f.home)
         .env("XDG_CONFIG_HOME", f.home.join(".config"))
         .env("XDG_CACHE_HOME", f.home.join(".cache"))

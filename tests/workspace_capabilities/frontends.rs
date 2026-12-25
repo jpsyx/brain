@@ -247,6 +247,7 @@ fn codex_remaps_same_named_stdio_secrets_into_collision_free_mcp_child_environme
         assert!(!contents.contains("second-secret"));
         let output = Command::new(&wrapper)
             .env_clear()
+            .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
             .envs(spec.environment.iter().cloned())
             .output()
             .expect("run generated MCP wrapper");
@@ -315,6 +316,7 @@ fn installed_codex_parser_accepts_the_generated_per_invocation_overrides() {
     let output = Command::new("/bin/sh")
         .args(["-c", &parser_command])
         .env_clear()
+        .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home.path())
         .env("CODEX_HOME", home.path().join("codex"))

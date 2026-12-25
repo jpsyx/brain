@@ -287,6 +287,7 @@ mod tests {
 
     use super::WorkspaceManifest;
     use crate::workspace::WorkspaceId;
+    use brain_sync::durable::SyncDurably as _;
 
     fn manifest() -> WorkspaceManifest {
         WorkspaceManifest::new(WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap())
@@ -403,7 +404,7 @@ mod tests {
                 |temporary, bytes| {
                     let mut file = create_temp(temporary);
                     file.write_all(bytes)?;
-                    file.sync_all()
+                    file.sync_durably()
                 },
                 |_, _| Err(std::io::Error::other("injected publication failure")),
             )

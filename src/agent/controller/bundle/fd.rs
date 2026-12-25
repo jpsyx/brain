@@ -12,6 +12,7 @@ use std::{
     path::Path,
 };
 
+use brain_sync::durable::SyncDurably as _;
 use nix::{
     errno::Errno,
     fcntl::{FlockArg, OFlag, open, openat},
@@ -233,7 +234,7 @@ pub(super) fn open_verified_bundle_path(
 ///    enforce `fchmod(0o600)`, and capture its exact `(dev, ino)`.
 /// 2. Reopen the existing file with `create(false) + O_NOFOLLOW + O_NONBLOCK`,
 ///    verify `(dev, ino, uid, nlink == 1, regular)` matches step 1 BEFORE
-///    writing a single byte, then write and `sync_all`.
+///    writing a single byte, then write and `sync_durably`.
 pub(super) fn write_private_file_in_dir(
     dir_path: &Path,
     dir_fd: &OwnedFd,
@@ -304,7 +305,7 @@ pub(super) fn write_private_file_in_dir(
             )));
         }
         file.write_all(bytes)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| file.sync_durably())
             .map_err(|error| AgentError::Frontend(format!("write {context_label}: {error}")))?;
         drop(file);
         if sync_dir {

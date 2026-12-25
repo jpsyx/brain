@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
+use brain_sync::durable::SyncDurably as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -205,7 +206,7 @@ fn write_owned_json<T: Serialize>(home: &Path, path: &Path, value: &T) -> Result
     let bytes = serde_json::to_vec(value).context("serializing Brain metadata")?;
     let write_result = (|| -> Result<()> {
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        file.sync_durably()?;
         drop(file);
         fs::rename(&temp, path)?;
         Ok(())

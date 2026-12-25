@@ -1,6 +1,7 @@
 //! Byte-bound trusted target invocation in a private process environment.
 use crate::cli::{RefreshPhase, RefreshWorkspaceSkillsArgs};
 use anyhow::{Result, ensure};
+use brain_sync::durable::PLAIN_FSYNC_VAR;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -133,9 +134,12 @@ impl Target {
     pub(super) fn run(&self, private: &PrivateDirectory, args: &[&str]) -> Result<Output> {
         self.verify()?;
         let base = private.path();
+        // Set only for tests run by cargo; see `brain_sync::durable`.
+        let test_only = std::env::var_os(PLAIN_FSYNC_VAR).map(|value| (PLAIN_FSYNC_VAR, value));
         let output = Command::new(&self.path)
             .args(args)
             .env_clear()
+            .envs(test_only)
             .env("HOME", base.join("home"))
             .env("XDG_CONFIG_HOME", base.join("xdg-config"))
             .env("XDG_CACHE_HOME", base.join("xdg-cache"))

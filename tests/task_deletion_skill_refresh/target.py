@@ -16,7 +16,7 @@ root = pathlib.Path(registry['workspaces'][args[1]]['root'])
 assert root == pathlib.Path.cwd()
 assert not registry['workspaces'][args[1]].get('env')
 assert not registry.get('env')
-assert not any(k.startswith('BRAIN_') for k in os.environ)
+assert [k for k in os.environ if k.startswith('BRAIN_')] == ['BRAIN_TEST_PLAIN_FSYNC']
 assert not (root / 'tasks/tasks.csv').exists()
 body = 'legacy target body\n<!-- brain:ext todo:anchors -->\n'
 ext = root / '.config/extensions/todo.md'

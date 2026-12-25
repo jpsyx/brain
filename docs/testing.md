@@ -1887,8 +1887,8 @@ the tests run in, or it pays for a second, optimized build. `profile_of` in
 
 `.cargo/config.toml` sets `BRAIN_TEST_PLAIN_FSYNC=1` for every process cargo
 runs: test binaries and the `brain` processes they spawn. Durable writes in
-`crates/brain-sync/src/durable.rs`, which brain imports as `brain_sync::durable` (and the sync ledger's
-SQLite `fullfsync`) then use a plain `fsync` instead of macOS `F_FULLFSYNC`,
+`crates/brain-sync/src/durable.rs`, which brain imports as
+`brain_sync::durable` (and the sync ledger's SQLite `fullfsync`) then use a plain `fsync` instead of macOS `F_FULLFSYNC`,
 which waits for the drive to empty its whole write cache. Every fresh test
 workspace installs the bundled skills with dozens of such flushes, and the
 drive serves them one at a time, so parallel tests used to stall each other:
@@ -1897,6 +1897,15 @@ drive serves them one at a time, so parallel tests used to stall each other:
 A test binary run directly, without cargo, gets real `F_FULLFSYNC`; export the
 variable to match cargo. `brain` started by `run.sh`, `install.sh` or a shell
 never sees it.
+
+Two rules keep it working, because one real flush makes every parallel test
+wait:
+
+- Production code flushes with `sync_durably()`, never `sync_all()`.
+  `tests/module_structure/durable_writes.rs` fails on a raw call.
+- A test that starts `brain` with `env_clear()` sets the variable again
+  (`brain_sync::durable::PLAIN_FSYNC_VAR`). The skill refresh, which clears the
+  environment of the target it runs, passes the variable on when it is set.
 
 Tests wait on a condition by sleeping a few milliseconds between checks,
 never by spinning on `yield_now`: a spinning waiter competes for the CPU with

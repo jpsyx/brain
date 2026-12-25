@@ -79,6 +79,7 @@ impl Fixture {
             .args(&argv[1..])
             .current_dir(self.temp.path())
             .env_clear()
+            .env(brain_sync::durable::PLAIN_FSYNC_VAR, "1")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.temp.path().join("home"))
             .env("XDG_CONFIG_HOME", self.temp.path().join("config"))

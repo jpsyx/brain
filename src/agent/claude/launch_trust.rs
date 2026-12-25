@@ -8,6 +8,7 @@ use std::{
     path::Path,
 };
 
+use brain_sync::durable::SyncDurably as _;
 use serde_json::Value;
 
 use crate::agent::{
@@ -201,7 +202,7 @@ fn write_private_settings(
             AgentError::Frontend(format!("update private Claude settings: {error}"))
         })?;
     file.write_all(&rendered)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| file.sync_durably())
         .map_err(|error| {
             AgentError::Frontend(format!("write private Claude settings: {error}"))
         })?;
