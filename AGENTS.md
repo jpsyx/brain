@@ -182,6 +182,11 @@ cargo clippy --release --all-targets -- -D warnings
 The `brain` command runs `run.sh`, which builds the binary when the sources
 change and `exec`s it. The user never types `cargo run`.
 
+The live M1 and M2 matrices are the slow part of closing a milestone. Before
+running them, read "The milestone gate" in [docs/testing.md](docs/testing.md):
+it says when a change needs them (`scripts/gate_scope.py`), which binaries they
+take, and never to rerun a whole matrix for a flaky case.
+
 `install.sh` is the other entry point: it builds release and installs the binary
 at `$BIN_DIR/brain` (default `~/.local/bin`). Keep it **idempotent** — a fixed
 filename, overwritten in place, so it doubles as the updater and never leaves a

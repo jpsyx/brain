@@ -34,6 +34,33 @@ The receiver's recovery leases are constants, and most live recovery time is spe
 
 Rejected: an environment variable (ambient, and present in shipped binaries), and scaling the clock (it would also scale the provider and process timeouts the cases rely on).
 
+## Results (2026-12-25)
+
+All seven fixes are built on `chore/test-speed` (v0.122.87 to v0.122.93), measured on the same Mac under its usual load.
+
+| What | Before | After |
+|---|---|---|
+| Live M1 and M2 matrices, one full pair | 74.1 min (28.7 + 45.4) | **38.5 min** (13.6 + 24.9), 144 of 144 cases passed first time |
+| All test binaries, run time | 702 and 760 s | **343 s** |
+| Whole `cargo test` command, compile included | 19 to 23 min (7 to 10 build, 12 to 13 run) | **7 min** |
+| `sync_engine` | 131 to 137 s | 62 s |
+| `brain_skill_migration` | 110 to 139 s | 16 s |
+| `workspace_setup_startup` | over 30 s | 0.9 s |
+| A docs-only commit after a passed gate | about 3.6 h | no live run: `gate_scope.py` says it is not needed |
+
+The matrix pair ran on `4b6eee5f` with the test-lease build, and `check_m2_sessions.py --validate` accepts both reports with both binary digests. The interrupted-recovery canary took 314 s on the shipped binary, so the real leases were exercised.
+
+**How each fix was built**
+
+- **Fix 1** also gained `--cases` for M1, and a crash in one M1 case no longer loses the whole run. BR-47 asked for more workers and for resuming a run. Neither was built.
+- **Fix 3** has a guard test: production code may not call `sync_all()` outside `durable.rs`. The hook tests and the fake-agent test do not write durably, so they were left alone.
+- **Fix 4's flake is explained.** A stub whose `--version` never answers reproduces the exact screen of the one failure, so the cause is BR-45 (a 2 s version check on a busy machine) and not the faster stop. Two runs of `sync_engine` alone and two full runs after the fix passed.
+- **Fix 5** uses `BRAIN_TEST_SKILL_WAIT_MS`, which can only shorten the wait.
+- **Fix 6** keeps two canaries on the shipped binary: `A03:claude:sms:interrupted-recovery` and `A03:codex:sms:pre-accept-retry`.
+- **Fix 7** takes M1 from 68 to 56 cases and M2 from 115 to 88.
+
+**What still takes the time.** M2 runs 74 fast cases one after another, 21 of its 25 minutes. `A01` is 27 cases (12 minutes of work on two workers) and `P14` waits out the real 60 s delivery retry. `the_local_task_store_exists_even_when_the_first_sync_fails` takes 11 s, and it is not the network.
+
 ## Findings (2026-12-24)
 
 Measured on a 16-core Mac at load 15 to 90 from other apps.
@@ -103,6 +130,8 @@ The 484 s run passed every test. It predates the last `sync_engine` throttle fix
 - **macOS scanning new executables:** real (about 0.2 s each, one at a time) but secondary. The Developer Tools setting is untested here.
 
 ### Caveats
+
+These describe the spike. The results above supersede them.
 
 - `sync_engine`'s final version failed once in 3 full runs: `killing_the_runner_mid_install_needs_no_manual_sync` timed out after 30 s waiting for a stub agent. It passed 3 of 3 alone. The five earlier full runs, before the last throttle change, did not fail. Cause: BR-45. The captured screen says the frontend "could not run", which is its 2 s version check failing on a busy machine.
 - The short-lease rows were run once each, 8 cases in all, not as a full matrix.
