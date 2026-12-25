@@ -1,7 +1,7 @@
 ---
 id: BR-47
 title: Stream per-case progress and optimize M1 acceptance matrix runner
-status: backlog
+status: in-review
 priority: medium
 assignee: jpsyx
 labels: [enhancement, chore]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-25
 ---
 
 # BR-47: Stream per-case progress and optimize M1 acceptance matrix runner
@@ -26,10 +26,10 @@ Add live per-case progress output (to stderr or a progress log, keeping stdout/J
 
 ## Acceptance criteria
 
-- [ ] `scripts/check_m1_trust.py --matrix all` streams concise per-case completion lines (`[k/N] PASS/FAIL case_id elapsed_ms`) in real time without polluting the mode-0600 JSONL output.
+- [x] `scripts/check_m1_trust.py --matrix all` streams concise per-case completion lines (`[k/N] PASS/FAIL case_id elapsed_ms`) in real time without polluting the mode-0600 JSONL output.
 - [ ] Independent fast matrix cases can run concurrently with a configurable worker cap without introducing port, HOME, or CPU-starvation flakes.
-- [ ] `python3 -B -m unittest discover -s tests/fixtures/m1 -v` covers any new CLI flags and progress/filtering behavior.
-- [ ] `docs/testing.md` documents the runner options and progress output.
+- [x] `python3 -B -m unittest discover -s tests/fixtures/m1 -v` covers any new CLI flags and progress/filtering behavior.
+- [x] `docs/testing.md` documents the runner options and progress output.
 
 ## Notes
 
@@ -44,3 +44,5 @@ Add live per-case progress output (to stderr or a progress log, keeping stdout/J
 
 - 2026-12-18 created.
 - 2026-12-25 renumbered from BR-45 when saved to `main`, where BR-45 is already another task.
+- 2026-12-25 partly built on `chore/test-speed` (not merged yet): a line per finished case, `--cases`, and a failed case is rerun alone and must pass three times. Not built: a configurable worker count, because more workers are a last resort, and `--resume`, which was not among the approved fixes.
+- 2026-12-25 still slow: M2 runs its 74 fast cases one after another, which is 21 of its 25 minutes.

@@ -1,7 +1,7 @@
 ---
 id: BR-46
 title: Add bounded test-only lease scaling for black-box receiver E2E runs
-status: backlog
+status: in-review
 priority: high
 assignee: jpsyx
 labels: [enhancement, chore, server]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-25
 ---
 
 # BR-46: Add bounded test-only lease scaling for black-box receiver E2E runs
@@ -26,9 +26,9 @@ Design and implement a safe, explicitly bounded mechanism (for example, a compil
 
 ## Acceptance criteria
 
-- [ ] Production defaults remain `90_000 ms` acceptance lease and `300_000 ms` progress lease with zero behavioral change for ordinary `brain` runs.
+- [x] Production defaults remain `90_000 ms` acceptance lease and `300_000 ms` progress lease with zero behavioral change for ordinary `brain` runs.
 - [ ] Black-box E2E runs of `pre-accept-retry`, `interrupted-recovery`, and `forced-failure` complete in seconds per case while still exercising real `brain --with-receiver`, real installed frontends, real SQLite reconciliation, and real provider delivery.
-- [ ] Security/isolation invariants are preserved: no unguarded ambient env var can weaken production recovery leases (document the exact trust boundary in `docs/testing.md` and `docs/decisions.md`).
+- [x] Security/isolation invariants are preserved: no unguarded ambient env var can weaken production recovery leases (document the exact trust boundary in `docs/testing.md` and `docs/decisions.md`).
 - [ ] Red/Green TDD unit tests cover floor/ceiling validation and default preservation; `cargo test --release` and `cargo clippy --release --all-targets -- -D warnings` pass.
 
 ## Notes
@@ -44,3 +44,5 @@ Design and implement a safe, explicitly bounded mechanism (for example, a compil
 
 - 2026-12-18 created.
 - 2026-12-25 renumbered from BR-44 when saved to `main`, where BR-44 is already another task.
+- 2026-12-25 built on `chore/test-speed` (not merged yet) as a compile-time feature, `test-leases`, so a shipped binary has neither the short leases nor a way to ask for them. Recovery cases take 23 to 67 s instead of 105 to 337 s.
+- 2026-12-25 two criteria are left unticked on purpose. Two cases still wait out the shipped leases (up to 314 s) to prove them end to end, and there is no floor or ceiling to test because nothing is read at run time.

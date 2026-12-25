@@ -1,7 +1,7 @@
 ---
 id: PROJ-3
 name: Speed up test and acceptance suite
-status: backlog
+status: in-progress
 health: on-track
 lead: jpsyx
 members: [jpsyx]
@@ -9,7 +9,7 @@ initiative:
 target_date:
 github:
 created: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-25
 ---
 
 # PROJ-3: Speed up test and acceptance suite
@@ -38,3 +38,4 @@ Out of scope:
 ## Status updates
 
 - **2026-12-18 — on-track**: Project created after observing ~40m live M1 92-row matrix runs (dominated by real 90s/300s wall-clock receiver leases) and 5-12m incremental release test rebuilds during M1 verification.
+- **2026-12-25: on-track**: BR-37, BR-46, BR-47 and BR-48 are in review on `chore/test-speed`. One full pair of live matrices takes 38 min instead of 74, and the full test command 7 min instead of 19 to 23.

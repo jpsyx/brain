@@ -1,7 +1,7 @@
 ---
 id: BR-48
 title: Profile and accelerate Rust release build and test iteration loop
-status: backlog
+status: in-review
 priority: medium
 assignee: jpsyx
 labels: [enhancement, chore, tech-debt]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-25
 ---
 
 # BR-48: Profile and accelerate Rust release build and test iteration loop
@@ -27,9 +27,9 @@ Profile build phases (`cargo build --release --timings`), evaluate linker/codege
 ## Acceptance criteria
 
 - [ ] Capture a baseline `cargo build --release --timings` report and identify the top 3 compile/link bottlenecks and top 5 slowest integration tests.
-- [ ] Implement safe, documented build/test speedups that cut incremental TDD compile-and-test time materially without weakening release verification or Clippy strictness.
+- [x] Implement safe, documented build/test speedups that cut incremental TDD compile-and-test time materially without weakening release verification or Clippy strictness.
 - [ ] Document the recommended fast TDD loop vs. final `--release` verification gate in `AGENTS.md` and `docs/testing.md`.
-- [ ] Coordinate with existing task `BR-37` (`tests/workspace_setup_startup.rs`) so slow-test work is not duplicated.
+- [x] Coordinate with existing task `BR-37` (`tests/workspace_setup_startup.rs`) so slow-test work is not duplicated.
 
 ## Notes
 
@@ -44,3 +44,6 @@ Profile build phases (`cargo build --release --timings`), evaluate linker/codege
 
 - 2026-12-18 created.
 - 2026-12-25 renumbered from BR-46 when saved to `main`, to follow BR-46 and BR-47.
+- 2026-12-25 built on `chore/test-speed` (not merged yet): the `fast-test` profile (`release` without link-time optimization) rebuilds every test binary after an edit in 22 s instead of 7 to 10 min, and all tests run in 343 s instead of 702 to 760 s.
+- 2026-12-25 the final test run uses `fast-test` too, not `--release` as the third criterion asks, so that one stays unticked. The shipped profile is still checked by clippy's `--release` run and by the live matrices.
+- 2026-12-25 no `--timings` report was captured, so the first criterion stays open. The slowest suites were measured and are listed in `docs/superpowers/plans/2026-12-25-test-speed.md` on the branch.

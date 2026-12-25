@@ -1,7 +1,7 @@
 ---
 id: BR-37
 title: Speed up workspace_setup_startup tests
-status: backlog
+status: in-review
 priority: low
 assignee: jpsyx
 labels: [tech-debt]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-25
 ---
 
 # BR-37: Speed up workspace_setup_startup tests
@@ -24,8 +24,8 @@ updated: 2026-12-08
 
 ## Acceptance criteria
 
-- [ ] The file runs well under its current 30 s with the same assertions.
-- [ ] No timeout is raised to get there.
+- [x] The file runs well under its current 30 s with the same assertions.
+- [x] No timeout is raised to get there.
 
 ## Notes
 
@@ -41,3 +41,4 @@ The code merged to `main` in `8f7aaac6` (2026-12-08).
 
 - 2026-12-08 created from the Pigeon M1 branch review.
 - 2026-12-08 the Pigeon M1 branch merged to `main` (`8f7aaac6`); pointers now refer to `main`.
+- 2026-12-25 built on `chore/test-speed` (not merged yet): over 30 s down to 0.9 s. One test waited out the real 30 s skill lock wait; `BRAIN_TEST_SKILL_WAIT_MS` can now shorten it, and only shorten it.

@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-24
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 # BR-45: A busy machine makes the version probe refuse to start an installed agent
@@ -46,3 +46,4 @@ every frontend.
 ### Log
 
 - 2026-12-24 created.
+- 2026-12-25 also makes `sync_engine` tests fail now and then on a busy machine: the 2 s version check fails, the stub agent never starts, and the test times out after 30 s. To reproduce it, use a stub agent whose `--version` hangs. See BR-39.
