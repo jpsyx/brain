@@ -166,12 +166,14 @@ brain
 ./target/release/brain server status
 ./target/release/brain tasks today --no-tui -b brain
 
-# the full release suite, including process and installer integration tests
-( cd path/to/brain && cargo test --release )
+# the full suite, including process and installer integration tests.
+# Always test with `fast-test` (release code without link-time optimization):
+# after an edit it rebuilds every test binary in seconds, `--release` in minutes
+( cd path/to/brain && cargo test --profile fast-test )
 
 # one module's unit tests / one integration file
-cargo test --release picker::
-cargo test --release --test entry_collect
+cargo test --profile fast-test picker::
+cargo test --profile fast-test --test entry_collect
 
 # lint clean (pedantic + nursery are on)
 cargo clippy --release --all-targets -- -D warnings

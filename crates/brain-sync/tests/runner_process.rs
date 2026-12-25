@@ -21,6 +21,18 @@ use support::replica::{LIVENESS, wait_until};
 use support::runner::object_key;
 
 #[test]
+fn the_example_is_built_for_the_profile_the_tests_run_in() {
+    for (test_binary, profile) in [
+        ("/t/debug/deps/runner-1a", Some("dev")),
+        ("/t/release/deps/runner-1a", Some("release")),
+        ("/t/fast-test/deps/runner-1a", Some("fast-test")),
+        ("/t/runner-1a", None),
+    ] {
+        assert_eq!(example::profile_of(Path::new(test_binary)), profile);
+    }
+}
+
+#[test]
 fn killing_the_runner_process_leaves_work_for_the_next() {
     if find_rclone().is_none() {
         eprintln!("skipping: rclone not on PATH");

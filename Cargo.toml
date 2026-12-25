@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "brain"
-version = "0.122.86"
+version = "0.122.87"
 edition = "2024"
 rust-version = "1.85"
 description = "Multi-workspace terminal dispatch for notes, tasks, sync, and agent sessions."
@@ -129,3 +129,12 @@ fn_params_excessive_bools = "allow"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# What tests and other development builds use: `release` semantics without the
+# link-time work, which costs minutes per edit across the test binaries.
+[profile.fast-test]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+strip = false

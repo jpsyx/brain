@@ -880,7 +880,7 @@ HOME="$SCRATCH" XDG_CONFIG_HOME="$SCRATCH/config" \
 ```
 
 The recovery test builds the example itself, with the cargo that built the
-tests, so `cargo test -p brain-sync --test recovery` works alone.
+tests, so `cargo test --profile fast-test -p brain-sync --test recovery` works alone.
 
 ## Documents and adapters
 
@@ -1805,7 +1805,7 @@ rather than by CPU. A failure names its seed. Replay one seed, printing every op
 step reported and each quiescence round:
 
 ```sh
-SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture
+SIM_SEED=<n> cargo test --profile fast-test -p brain-sync --test simulation replay -- --nocapture
 ```
 
 ## Migration
@@ -2361,21 +2361,21 @@ The first real run (before the fixes recorded in the M6 progress entry) found
 
 | Purpose | Command |
 | --- | --- |
-| Engine tests (the fast loop) | `cargo test -p brain-sync` |
-| One engine test file | `cargo test -p brain-sync --test <file>` |
-| One Brain test file | `cargo test --test <file>` |
-| Brain unit tests of one module | `cargo test --lib <module path>::` |
+| Engine tests (the fast loop) | `cargo test --profile fast-test -p brain-sync` |
+| One engine test file | `cargo test --profile fast-test -p brain-sync --test <file>` |
+| One Brain test file | `cargo test --profile fast-test --test <file>` |
+| Brain unit tests of one module | `cargo test --profile fast-test --lib <module path>::` |
 | Opt-in tests | add `-- --ignored`, with the environment the test names |
-| Crash recovery, with the kill test (needs `rclone`) | `cargo test -p brain-sync --test recovery` |
-| Runner, requests and client | `cargo test -p brain-sync --test runner --test runner_rows` |
-| The runner as a process: kill and stop escalation (needs `rclone`, `python3`) | `cargo test -p brain-sync --test runner_process` |
+| Crash recovery, with the kill test (needs `rclone`) | `cargo test --profile fast-test -p brain-sync --test recovery` |
+| Runner, requests and client | `cargo test --profile fast-test -p brain-sync --test runner --test runner_rows` |
+| The runner as a process: kill and stop escalation (needs `rclone`, `python3`) | `cargo test --profile fast-test -p brain-sync --test runner_process` |
 | Simulation soak, seeds 1 to 5,000 | `cargo test -p brain-sync --release --test simulation soak -- --ignored` |
-| Replay one simulation seed | `SIM_SEED=<n> cargo test -p brain-sync --test simulation replay -- --nocapture` |
+| Replay one simulation seed | `SIM_SEED=<n> cargo test --profile fast-test -p brain-sync --test simulation replay -- --nocapture` |
 | Real B2 micro-benchmark (M1.8, needs `.env`) | `cargo test -p brain-sync --test b2 -- --ignored --nocapture --test-threads 1` |
 | Real B2 performance budgets (M7.1, needs `.env`) | `cargo test --release --test sync_engine b2 -- --ignored --nocapture --test-threads 1` |
 | Scale and performance budgets (needs `rclone`; the 4 GB tests need 8 GB free) | `cargo test -p brain-sync --release --test scale -- --ignored --nocapture --test-threads 1` |
 | Migration rehearsal on clones of a workspace (needs `rclone`, APFS; see "Rehearsal") | `BRAIN_REHEARSAL_ROOT=<root> cargo test --release --test sync_engine rehearsal -- --ignored --nocapture --test-threads 1` |
-| Full suite | `cargo test --release --workspace` |
+| Full suite | `cargo test --profile fast-test --workspace` |
 | Lint | `cargo clippy --release --workspace --all-targets -- -D warnings` |
 
 Never run two builds or test runs at the same time in one checkout. Tests that

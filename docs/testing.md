@@ -1767,9 +1767,9 @@ missing lifecycle files are regenerated once contact completes.
 Run the whole file, or one of its modules by name:
 
 ```sh
-cargo test --test sync_engine
-cargo test --test sync_engine never_blocks::
-cargo test --test sync_engine r_cases::r4_concurrent_edits_keep_both_versions
+cargo test --profile fast-test --test sync_engine
+cargo test --profile fast-test --test sync_engine never_blocks::
+cargo test --profile fast-test --test sync_engine r_cases::r4_concurrent_edits_keep_both_versions
 ```
 
 `tests/*.rs` reach into the crate via `brain::module::Symbol` because
@@ -1800,25 +1800,26 @@ the `#[cfg(test)]` block (unit) or inside the integration test file.
 ## Commands
 
 The repository is a Cargo workspace whose `default-members` are both the
-root `brain` package and `crates/brain-sync`, so plain `cargo test --release`
-and `cargo clippy --release --all-targets` at the root cover both crates, the
-same as adding `--workspace`. `cargo test -p brain-sync` is the sync engine's
-fast loop: it builds and tests only `crates/brain-sync`. See
+root `brain` package and `crates/brain-sync`, so plain
+`cargo test --profile fast-test` and `cargo clippy --release --all-targets` at
+the root cover both crates, the same as adding `--workspace`.
+`cargo test --profile fast-test -p brain-sync` is the sync engine's fast loop:
+it builds and tests only `crates/brain-sync`. See
 [sync-engine.md](sync-engine.md) for the engine's test commands.
 
 ```sh
 # everything in both crates, including process and installer integrations
 # (several minutes)
-( cd path/to/brain && cargo test --release )
+( cd path/to/brain && cargo test --profile fast-test )
 
 # one module's unit tests
-cargo test --release picker::
+cargo test --profile fast-test picker::
 
 # one integration file
-cargo test --release --test entry_collect
+cargo test --profile fast-test --test entry_collect
 
 # persistent receiver intent, exact-record isolation, and shared transition
-cargo test --release --test receiver_enablement
+cargo test --profile fast-test --test receiver_enablement
 
 # isolated M1 PTY / loopback-model / compatibility fixtures (Python)
 python3 -B -m unittest discover -s tests/fixtures/m1
@@ -1838,10 +1839,10 @@ the OS first-exec scanner inside the 2 s `VersionHelp` cap.
 ```sh
 
 # selected-record provider setup, users, URLs, and ingress stability
-cargo test --release --test receiver_setup_workspace
+cargo test --profile fast-test --test receiver_setup_workspace
 
 # workspace documentation contract
-cargo test --release --test workspace_docs
+cargo test --profile fast-test --test workspace_docs
 
 # strict lint for both crates (pedantic + nursery are on)
 cargo clippy --release --all-targets -- -D warnings
@@ -1855,18 +1856,32 @@ git diff --name-status "${privacy_review_base}..HEAD"
 git diff --unified=0 --no-ext-diff "${privacy_review_base}..HEAD"
 
 # Phase 5 composed and gated transport/lifecycle coverage
-cargo test --release --test multi_workspace_acceptance -- --nocapture
-cargo test --release --test multi_workspace_migration -- --nocapture
-cargo test --release --test sync_local -- --nocapture
-cargo test --release --test watch_local -- --nocapture
+cargo test --profile fast-test --test multi_workspace_acceptance -- --nocapture
+cargo test --profile fast-test --test multi_workspace_migration -- --nocapture
+cargo test --profile fast-test --test sync_local -- --nocapture
+cargo test --profile fast-test --test watch_local -- --nocapture
 
 # source-format and patch hygiene
 cargo fmt --check
 git diff --check
 
 # verbose
-cargo test --release -- --nocapture
+cargo test --profile fast-test -- --nocapture
 ```
+
+### The `fast-test` profile
+
+`[profile.fast-test]` in `Cargo.toml` inherits `release` and turns off what
+only the shipped binary needs: link-time optimization, one codegen unit per
+crate, and stripping. It also compiles incrementally. The tests check the same
+optimized code either way, but `--release` repeats the link-time work for each
+of the 155 test binaries after every edit (7 to 10 minutes), where `fast-test`
+takes about 22 seconds. `run.sh`, `install.sh` and the live matrices still
+build and run `release`, which is what ships.
+
+A test that builds something with cargo itself must build it for the profile
+the tests run in, or it pays for a second, optimized build. `profile_of` in
+`crates/brain-sync/tests/support/example.rs` finds that profile.
 
 ### Plain fsync under cargo
 
@@ -2004,7 +2019,7 @@ in the suite:
 
 ```sh
 BRAIN_TEST_LEGACY_BINARY=/absolute/path/to/audited-brain-0.101.0 \
-  cargo test --release --test task_deletion_skill_refresh actual_legacy_target -- --ignored
+  cargo test --profile fast-test --test task_deletion_skill_refresh actual_legacy_target -- --ignored
 ```
 
 That fixture always uses temporary HOME/XDG, synthetic roots and private replica
@@ -2274,7 +2289,7 @@ row and the status-line cancellation message.
 - **Deterministic readiness, child-sampling & cancellation sync (`tests/fixtures/m1/ready_gate.py`, `receiver_recovery.py`, `m2_p14_launch1.py`, `m2_p14_delivery.py`, `m2_p15_roles.py`, `m2_p15_receiver_role.py`):** `advance_turn_observation_hold` and `attempt_observation_ready` keep `A03` positive receiver turns (`fresh-followup-dup-unrelated` turns 1-3, `pre-accept-retry`, and `interrupted-recovery` Attempt 1 pre-SIGKILL plus Recovery Attempt 2), `P14` Launch 1 (`n1`/`n2` non-aborting holds, requiring distinct real children and ready launches across Jobs 1 and 2), `P14` Launch 2 (`n3` before `Alt+L`/`Ctrl+X`), `P15` non-receiver roles (`skill`, `main`, `additional`), and `P15` ordinary/recovery receiver turns held until both real on-disk `lifecycle/ready` markers and distinct real OS-sampled descendant child processes are observed within a bounded 5 s window (excluding transient `node`/`nodejs` launcher wrappers via `launcher_comms_for_frontend` strictly for `codex`, never `pi`; zero arbitrary sleeps, zero synthesized evidence). `advance_cancel_hold` keeps `P14` Launch 2's loopback model hold armed after `Ctrl+X` until SQLite evidences the target job's `unavailable-notice` promoted out of `cleanup-gated` (or surfaces `answer_won` / bounded `timed_out` immediately and exits via `Ctrl+Q` so product faults are never masked and cleanup runs on every exit), and `runs_provenance_complete` fails `P14` closed unless `ready_cnt >= 3`, `sess_cnt >= 3`, and both launches contribute genuine per-launch children (`>= 2` in Launch 1, `>= 1` in Launch 2). Covered with positive and negative controls in `tests/fixtures/m1/test_d90_sync.py`, `tests/fixtures/m1/test_d92_p14_provenance.py`, and `tests/fixtures/m1/test_v122_59_codex_obs_sync.py`.
 - **Subprocess `PATH` setup:** Prepend the isolated supported tool directory (`--supported-dir`, containing signed `claude 2.1.345` and `codex-cli 0.178.0`) alongside the isolated `python3` tool directory strictly on the child `PATH` passed to `run_pty` without mutating global/user `os.environ["PATH"]` or trust files.
 - **Failed-row diagnostics (`tests/fixtures/m1/diagnostics.py`):** A case's HOME is disposable, so an A01 manual or restart-palette row that fails after launching appends `diag=hook[..];brain[..]` to its reason: hook `event:reason` counts and Brain launch, readiness-category and restore counts. Only allowlisted tokens are reported, anything else becomes `other`, and exception or exit suffixes keep their family alone. Covered by `tests/fixtures/m1/test_launch_diagnostics.py`.
-- **Current-frame vt100 parser (`m2_screen`):** `examples/m2_screen.rs` (including `tests/fixtures/m1/screen.rs`) wraps the locked `vt100` crate over private pipes (`tests/fixtures/m1/frames.py::ScreenHelper`), enforcing monotonic sequence numbers and asserting only current visible terminal cells (erased split panes, overwritten titles, split UTF-8, and resizes). Build before real PTY runs with `cargo build --release --locked --example m2_screen` and test offline with `cargo test --release --example m2_screen`.
+- **Current-frame vt100 parser (`m2_screen`):** `examples/m2_screen.rs` (including `tests/fixtures/m1/screen.rs`) wraps the locked `vt100` crate over private pipes (`tests/fixtures/m1/frames.py::ScreenHelper`), enforcing monotonic sequence numbers and asserting only current visible terminal cells (erased split panes, overwritten titles, split UTF-8, and resizes). Build before real PTY runs with `cargo build --release --locked --example m2_screen` and test offline with `cargo test --profile fast-test --example m2_screen`.
 - **Per-case executable provenance & exit normalization (`tests/fixtures/m1/exec_observer.py`):** Probes each case's effective live child executable path (preserving full `comm` from `ps` and resolving `{frontend}_cmd` when the child is a `node` launcher, deduplicating Codex's `node` wrapper once native `codex` spawns, and canonicalizing `ObservedExecEvent.tool` and `_resolve_native_realpath` via `canonical_tool_name`), recording realpath, native realpath, file identity (`dev`/`ino`/`size`/`mtime_ns`), and exact single-line 2s-bounded `--version`, and binds session records to live descendant frontend child `(pid, ppid)` sampled from the running `brain` process (never `os.getpid()` / wrapper PIDs or raw argv/secrets). On M1 rows using `stop_when`, `effective_session_exit_code(run)` remaps `-SIGTERM`/`-SIGHUP` to `0` only when `stopped_early=True`, `not timed_out`, and `run.frontend_children` carries at least one valid `(pid > 0, ppid > 0, pid != ppid, non-empty comm)` tuple; crashes, timeouts, and child-less signal exits stay non-zero, and M2 keeps strict raw `exit_code == 0` (no M2 driver uses `stop_when`).
 - **Deterministic probe & provider holds (`launcher.py`, `providers.py`):** `CompiledFixtureLauncher.hold_next_probe(..., skip_version_help=True)` skips 2.0 s `ProbeStage::VersionHelp` probes across all four frontends so `P07` holds only 5 s / 15 s uncached probes cleanly below probe timeouts. `LoopbackProviderServer.hold_next_delivery(..., match_substring=...)` filters outbound delivery holds against rendered SMS/email bodies so SMS start notices pass untouched while `P12` holds only the committed `final-answer` in flight.
 - **Scoped personal-home-path sanitization (`evidence.py`, `m1_evidence.py`, `m2_evidence.py`):** `evidence.has_disallowed_personal_home_path(row)` (enforced by `evidence.validate_row`, `validate_m1_row`, and `validate_m2_row`) exempts only single-line absolute string values in `executable`, `realpath`, and `native_realpath` inside dict elements of a list `observed_execs`, and rejects `/Users/` or `/home/` in `error`, `version`, `tool`, arbitrary extra keys, non-list `observed_execs`, or any non-exec field.
@@ -2282,4 +2297,4 @@ row and the status-line cancellation message.
 - **115-key M2 acceptance matrix & independent validator:**
   - `scripts/check_m2_sessions.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>` (or `--row P01`..`P16`, or `--cases k1,k2` for targeted preflights) executes the 115 unique M2 keys across `P01`–`P16` (18+24+3+6+3+3+3+3+6+6+12+6+6+6+7+3 = 115).
   - `scripts/check_m2_sessions.py --validate <report.jsonl> --suite m1|m2 --revision <sha> --binary-sha256 <hex>` (all four flags required) independently validates both 68-key M1 and 115-key M2 JSONL reports equally, rejecting empty files, duplicate JSON keys, missing/unexpected keys, wrong Git SHA, invalid or mismatched 64-hex `binary_sha256`, non-positive elapsed times, copied phase lists lacking measured per-phase `subchecks`, probe-less or post-hoc session records with null or runner-matching `pid`/`ppid`, multiline or uncharacterized version strings, exec-count mismatches, missing `real_components`/`simulated_components`, missing `readiness_evidence`/trust/network/frame/delivery/cleanup evidence, missing ambient unsupported probes on `P15` and `P16:claude`, same- or cross-frontend relabeling, duplicate healthy terminal deliveries, unauthorized network, trust mutations, raw argv/PTY fields, personal home paths outside verified `observed_execs` path fields, and leaked sentinels.
-  - Offline mutation and harness verification: `cargo test --release --test m1_harness`, `cargo test --release --test m2_harness`, and `python3 -B -m unittest discover -s tests/fixtures/m1`.
+  - Offline mutation and harness verification: `cargo test --profile fast-test --test m1_harness`, `cargo test --profile fast-test --test m2_harness`, and `python3 -B -m unittest discover -s tests/fixtures/m1`.
