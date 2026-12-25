@@ -184,7 +184,7 @@ class TestM2EvidenceValidator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
 
-            # 1. P01 claude/tasks/left relabeled as P01:pi:logs:right MUST fail.
+            # 1. P01 claude/tasks/left relabeled as P01:pi:logs:left MUST fail.
             relabeled = [valid_m2_row(k) for k in m2_keys]
             p01_pi_idx = next(i for i, r in enumerate(relabeled) if r["case_key"] == "P01:pi:logs:left")
             claude_row = valid_m2_row("P01:claude:tasks:left")

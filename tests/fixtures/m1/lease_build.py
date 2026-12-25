@@ -13,6 +13,7 @@ import dataclasses
 import hashlib
 import pathlib
 import re
+import subprocess
 from typing import Any
 
 # Logged by such a build (`src/test_leases.rs`), so it is in the binary.
@@ -23,7 +24,7 @@ CANARIES: tuple[str, ...] = (
     "A03:claude:sms:interrupted-recovery",
     "A03:codex:sms:pre-accept-retry",
 )
-_A03_LEASE_SCENARIOS = frozenset({"pre-accept-retry", "interrupted-recovery", "forced-failure"})
+A03_LEASE_SCENARIOS = frozenset({"pre-accept-retry", "interrupted-recovery", "forced-failure"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -36,7 +37,7 @@ def uses_test_leases(case_key: str) -> bool:
         return False
     parts = case_key.split(":")
     if parts[0] == "A03":
-        return parts[-1] in _A03_LEASE_SCENARIOS
+        return parts[-1] in A03_LEASE_SCENARIOS
     return parts[0] == "P13" or (parts[0] == "P15" and parts[-1].endswith("-recovery"))
 
 
@@ -68,6 +69,12 @@ class Builds:
         leased = None if lease_brain is None else _read_build(lease_brain)
         if leased is not None and not leased.test_leases:
             raise ValueError(f"--lease-brain is not a test-lease build: {lease_brain}")
+        if leased is not None:
+            # Every commit bumps the version, so this catches a build left from
+            # an earlier commit.
+            versions = (_read_version(leased.path), _read_version(brain))
+            if versions[0] != versions[1]:
+                raise ValueError(f"--lease-brain is {versions[0]}, but --brain is {versions[1]}")
         return cls(shipped, leased)
 
     def for_case(self, case_key: str) -> Build:
@@ -100,3 +107,9 @@ def check_build(
 def _read_build(path: pathlib.Path) -> Build:
     data = path.read_bytes()
     return Build(path, hashlib.sha256(data).hexdigest(), MARKER in data)
+
+
+def _read_version(path: pathlib.Path) -> str:
+    return subprocess.run(
+        [path.resolve(), "--version"], check=True, capture_output=True, text=True, timeout=60
+    ).stdout.strip()

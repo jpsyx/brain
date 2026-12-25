@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
+import re
 import sys
 import time
 from typing import Any, Callable, Sequence
 
 RERUNS = 3
 RERUN_LIMIT = 5
+# The validators refuse a row that holds one anywhere but in its executables.
+_HOME_PATH = re.compile(r"/(?:Users|home)/[^/\s'\"]*")
 
 Record = dict[str, Any]
 
@@ -47,10 +50,14 @@ def run_cases(
             continue
         with concurrent.futures.ThreadPoolExecutor(max_workers=batch.workers) as executor:
             running = [executor.submit(_run_guarded, run_one, key) for key in batch.keys]
-            for done in concurrent.futures.as_completed(running):
-                key, record, seconds = done.result()
-                results[key] = record
-                report(f"[{len(results)}/{total}] {_outcome(record)} {key} {seconds:.1f} s")
+            try:
+                for done in concurrent.futures.as_completed(running):
+                    key, record, seconds = done.result()
+                    results[key] = record
+                    report(f"[{len(results)}/{total}] {_outcome(record, key, seconds)}")
+            finally:
+                # Leaving the pool waits for every queued case, even on Ctrl+C.
+                executor.shutdown(cancel_futures=True)
     failed = [key for batch in batches for key in batch.keys if not _passed(results[key])]
     if len(failed) > RERUN_LIMIT:
         report(f"{len(failed)} cases failed, over the limit of {RERUN_LIMIT}: not rerunning them")
@@ -97,12 +104,12 @@ def _rerun(
     run_one: Callable[[str], Record],
     report: Callable[[str], None],
 ) -> Record:
-    first_reason = str(failure.get("reason") or "no reason recorded")
-    report(f"rerunning {key} alone; it failed with: {first_reason}")
+    first_reason = _HOME_PATH.sub("~", _reason(failure))
+    report(f"rerunning {key} alone")
     record = failure
     for attempt in range(1, RERUNS + 1):
         _, record, seconds = _run_guarded(run_one, key)
-        report(f"[rerun {attempt}/{RERUNS}] {_outcome(record)} {key} {seconds:.1f} s")
+        report(f"[rerun {attempt}/{RERUNS}] {_outcome(record, key, seconds)}")
         if not _passed(record):
             return record
     return {**record, "flaked": {"first_reason": first_reason, "consecutive_passes": RERUNS}}
@@ -115,6 +122,7 @@ def _run_guarded(run_one: Callable[[str], Record], key: str) -> tuple[str, Recor
         record = run_one(key)
     except Exception as exc:  # noqa: BLE001
         record = {
+            "case_id": key,
             "case_key": key,
             "passed": False,
             "reason": f"handler_error:{type(exc).__name__}:{exc}",
@@ -126,5 +134,11 @@ def _passed(record: Record) -> bool:
     return record.get("passed") is True
 
 
-def _outcome(record: Record) -> str:
-    return "PASS" if _passed(record) else "FAIL"
+def _reason(failure: Record) -> str:
+    return str(failure.get("reason") or "no reason recorded")
+
+
+def _outcome(record: Record, key: str, seconds: float) -> str:
+    if _passed(record):
+        return f"PASS {key} {seconds:.1f} s"
+    return f"FAIL {key} {seconds:.1f} s: {_reason(record)}"

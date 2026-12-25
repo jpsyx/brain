@@ -40,9 +40,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to a `test-leases` build for the cases that wait for a recovery lease "
         "(docs/testing.md); without it they run on --brain with the real leases.",
     )
-    parser.add_argument("--matrix", choices=("all",), help="Run all M1 acceptance rows (A01-A04, A06-A10).")
-    parser.add_argument("--row", choices=ALL_ROWS, help="Run a single M1 acceptance row (e.g. A02).")
-    parser.add_argument("--cases", help="Run comma-separated M1 case keys (e.g. A02:pi,A09:claude).")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--matrix", choices=("all",), help="Run all M1 acceptance rows (A01-A04, A06-A10).")
+    selection.add_argument("--row", choices=ALL_ROWS, help="Run a single M1 acceptance row (e.g. A02).")
+    selection.add_argument("--cases", help="Run comma-separated M1 case keys (e.g. A02:pi,A09:claude).")
     parser.add_argument(
         "--supported-dir",
         type=pathlib.Path,
@@ -54,7 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.selftest:
         return _run_fixture_tests()
 
-    cases = tuple(c.strip() for c in args.cases.split(",") if c.strip()) if args.cases else None
+    cases = None
+    if args.cases is not None:
+        cases = tuple(dict.fromkeys(c.strip() for c in args.cases.split(",") if c.strip()))
+        if not cases:
+            parser.error("--cases names no case")
     if args.matrix == "all" or args.row is not None or cases:
         if args.brain is None:
             sys.stderr.write("error: --brain <path> is required with --matrix, --row or --cases\n")

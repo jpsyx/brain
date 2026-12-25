@@ -2304,7 +2304,9 @@ they are most of its cost. Four rules keep that cost to one run:
    `--validate` name it. Track each flake as a task. More than 5 failures mean
    something is broken: nothing is rerun.
 4. **Watch it.** The runners print `[k/N] PASS|FAIL <case> <seconds> s` on
-   stderr as each case finishes, so a broken run can be stopped early.
+   stderr as each case finishes, with the reason of a failure, so a broken run
+   can be stopped early: Ctrl+C drops every case that has not started and waits
+   only for the ones that are running.
 
 To work on a few cases, name them: `scripts/check_m1_trust.py --cases A02:pi`
 or `scripts/check_m2_sessions.py --cases P03:pi`.
@@ -2344,7 +2346,9 @@ python3 -B scripts/check_m2_sessions.py --matrix all --brain target/release/brai
   that shortens a lease in a running Brain, and a shipped binary does not hold
   the short values. `tests/version_cli.rs` proves it lacks the build's marker.
 - **The runners check both files.** They look for the marker, and refuse a
-  `--brain` that has it and a `--lease-brain` that does not.
+  `--brain` that has it and a `--lease-brain` that does not. They also refuse
+  two builds of different versions, such as a test-lease build left from an
+  earlier commit.
 - **Only cases that wait for a lease use it** (`uses_test_leases` in
   `tests/fixtures/m1/lease_build.py`): `A03` except
   `fresh-followup-dup-unrelated`, `P13`, and the `P15` recovery roles. `P14`

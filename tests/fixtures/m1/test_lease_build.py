@@ -1,6 +1,7 @@
 """Offline tests for the test-lease build: which cases use it, and the proof."""
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import sys
@@ -13,11 +14,12 @@ from evidence import expected_case_keys  # noqa: E402
 from lease_build import (  # noqa: E402
     CANARIES,
     COMPONENT,
-    MARKER,
     Builds,
     check_build,
     uses_test_leases,
 )
+from lease_build_fixtures import write_brain  # noqa: E402
+from m1_evidence import validate_m1_row  # noqa: E402
 from m2_cases import expected_m2_keys  # noqa: E402
 from m2_evidence import validate_suite_report  # noqa: E402
 from m2_evidence_fixtures import VALID_SHA256, valid_m2_row  # noqa: E402
@@ -31,7 +33,10 @@ class LeaseCaseTests(unittest.TestCase):
         keys = expected_case_keys() + expected_m2_keys()
         leased = {key for key in keys if uses_test_leases(key)}
         self.assertEqual({key.split(":")[0] for key in leased}, {"A03", "P13", "P15"})
-        self.assertFalse(any("fresh-followup" in key for key in leased))
+        self.assertEqual(
+            {key.rsplit(":", 1)[-1] for key in leased if key.startswith("A03:")},
+            {"pre-accept-retry", "interrupted-recovery", "forced-failure"},
+        )
         self.assertTrue(all(key.endswith("-recovery") for key in leased if key[:3] == "P15"))
 
     def test_the_canaries_are_real_cases_that_keep_the_shipped_leases(self) -> None:
@@ -48,18 +53,18 @@ class BuildsTests(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.shipped = pathlib.Path(scratch.name) / "brain"
-        self.shipped.write_bytes(b"\x00shipped\x00")
-        self.leased = pathlib.Path(scratch.name) / "lease-brain"
-        self.leased.write_bytes(b"\x00" + MARKER + b"\x00")
+        self.dir = pathlib.Path(scratch.name)
+        self.shipped = write_brain(self.dir / "brain")
+        self.leased = write_brain(self.dir / "lease-brain", leased=True)
 
     def test_each_case_gets_its_build_and_digest(self) -> None:
         builds = Builds.verified(self.shipped, self.leased)
         self.assertEqual(builds.for_case("P13:pi:sms").path, self.leased)
         self.assertEqual(builds.for_case("P01:pi:tasks:left").path, self.shipped)
         self.assertEqual(builds.for_case(CANARIES[0]).path, self.shipped)
-        digests = {builds.for_case(key).sha256 for key in ("P13:pi:sms", "P03:pi")}
-        self.assertEqual(len(digests), 2)
+        for key, path in (("P13:pi:sms", self.leased), ("P03:pi", self.shipped)):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(builds.for_case(key).sha256, digest)
 
     def test_without_a_lease_build_every_case_uses_the_shipped_one(self) -> None:
         builds = Builds.verified(self.shipped, None)
@@ -70,6 +75,11 @@ class BuildsTests(unittest.TestCase):
             Builds.verified(self.leased, None)
         with self.assertRaisesRegex(ValueError, "--lease-brain is not a test-lease build"):
             Builds.verified(self.shipped, self.shipped)
+
+    def test_a_lease_build_of_another_version_is_refused(self) -> None:
+        stale = write_brain(self.dir / "stale", leased=True, version="0.9.0")
+        with self.assertRaisesRegex(ValueError, "brain 0.9.0.*brain 1.0.0"):
+            Builds.verified(self.shipped, stale)
 
     def test_the_row_says_which_build_ran(self) -> None:
         builds = Builds.verified(self.shipped, self.leased)
@@ -113,6 +123,20 @@ class CheckBuildTests(unittest.TestCase):
 
 
 class SuiteReportTests(unittest.TestCase):
+    def test_an_m1_row_is_checked_against_the_lease_build(self) -> None:
+        row = {
+            "case_key": "A03:pi:email:forced-failure",
+            "binary_sha256": SHIPPED,
+            "simulated_components": [],
+        }
+        errors = validate_m1_row(
+            row,
+            expected_revision="r",
+            expected_binary_sha256=SHIPPED,
+            expected_lease_sha256=LEASED,
+        )
+        self.assertTrue(any("binary_sha256 mismatch" in error for error in errors), errors)
+
     def test_a_report_is_checked_against_both_builds(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             report = pathlib.Path(scratch) / "m2.jsonl"

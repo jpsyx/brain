@@ -50,10 +50,12 @@ All seven fixes are built on `chore/test-speed` (v0.122.87 to v0.122.93), measur
 
 The matrix pair ran on `4b6eee5f` with the test-lease build, and `check_m2_sessions.py --validate` accepts both reports with both binary digests. The interrupted-recovery canary took 314 s on the shipped binary, so the real leases were exercised.
 
+**The M1 half of that pair must be run again.** Its cases ran on scheduler threads that did not see `--supported-dir`, so they used whichever agents were on the `PATH`. Before this branch only `A01` and the slow `A03` cases had that fault. The code review fixed it for every case (v0.122.96). M2 passes the directory explicitly and was not affected.
+
 **How each fix was built**
 
 - **Fix 1** also gained `--cases` for M1, and a crash in one M1 case no longer loses the whole run. BR-47 asked for more workers and for resuming a run. Neither was built.
-- **Fix 3** has a guard test: production code may not call `sync_all()` outside `durable.rs`. The hook tests and the fake-agent test do not write durably, so they were left alone.
+- **Fix 3** has a guard test: production code may not flush the drive outside `durable.rs`. The hook tests and the fake-agent test do not write durably, so they were left alone.
 - **Fix 4's flake is explained.** A stub whose `--version` never answers reproduces the exact screen of the one failure, so the cause is BR-45 (a 2 s version check on a busy machine) and not the faster stop. Two runs of `sync_engine` alone and two full runs after the fix passed.
 - **Fix 5** uses `BRAIN_TEST_SKILL_WAIT_MS`, which can only shorten the wait.
 - **Fix 6** keeps two canaries on the shipped binary: `A03:claude:sms:interrupted-recovery` and `A03:codex:sms:pre-accept-retry`.

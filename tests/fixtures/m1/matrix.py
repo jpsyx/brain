@@ -9,7 +9,7 @@ from typing import Any
 
 from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
 from exec_observer import effective_session_exit_code, observe_session_exec, probe_case_executable
-from lease_build import Builds
+from lease_build import A03_LEASE_SCENARIOS, Builds
 from manual import run_a01_manual_variant, run_a01_restart_palette
 from terminal import observed_case_runs, reset_case_observations
 from receiver_e2e import run_brain_receiver_webhook_e2e
@@ -19,15 +19,17 @@ from receiver_recovery import (
     run_a03_interrupted_accepted_recovery,
     run_a03_pre_acceptance_retry,
 )
-from schedule import Batch, run_cases
 from runner import (
+    ScopedSupportedDir,
     _configure_isolated_frontend_home,
+    current_supported_dir,
     run_a02_skill_session_lifecycle,
     run_a04_private_integration_isolation,
     run_a09_claude_profile_isolation,
     run_a10_bounded_failure_and_migration,
     run_negative_control,
 )
+from schedule import Batch, run_cases
 from workspace import ToolVersions, probe_installed_versions
 
 
@@ -505,26 +507,27 @@ def run_matrix(
     slow_a03 = [
         cid
         for cid in case_ids
-        if cid.startswith("A03:")
-        and cid.rsplit(":", 1)[-1]
-        in ("pre-accept-retry", "interrupted-recovery", "forced-failure")
+        if cid.startswith("A03:") and cid.rsplit(":", 1)[-1] in A03_LEASE_SCENARIOS
     ]
     parallel_set = set(a01_cases) | set(slow_a03)
     fast_cases = [cid for cid in case_ids if cid not in parallel_set]
+    supported_dir = current_supported_dir()
 
     def _run_one(cid: str) -> dict[str, Any]:
         reset_case_observations()
         target = cid.split(":")[1]
         build = builds.for_case(cid)
-        row = _execute_case(build.path, revision, versions, cid)
-        return build.label(
-            _attach_per_case_provenance(
-                row,
-                brain_bin=build.path,
-                binary_sha=build.sha256,
-                target=target,
+        # The directory is thread-local, and cases run on the scheduler's threads.
+        with ScopedSupportedDir(supported_dir):
+            row = _execute_case(build.path, revision, versions, cid)
+            return build.label(
+                _attach_per_case_provenance(
+                    row,
+                    brain_bin=build.path,
+                    binary_sha=build.sha256,
+                    target=target,
+                )
             )
-        )
 
     # Each case runs in its own isolated temp HOME/workspace/ports.
     results_by_id = run_cases(
