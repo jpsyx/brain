@@ -4,6 +4,7 @@
 mod support;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use brain_sync::remote::Remote;
 use brain_sync::remote::daemon::find_rclone;
@@ -43,4 +44,27 @@ fn r1_through_the_daemon() {
 #[test]
 fn join_through_the_daemon_downloads_nothing() {
     through_daemons(|make| scenarios::join_identical(make));
+}
+
+/// Every sync runner stops its daemon on the way out, and a stopping Brain
+/// waits for it. rclone's own `core/quit` answers, then sleeps 1.5 s.
+#[test]
+fn a_dropped_daemon_exits_without_rclones_quit_delay() {
+    if find_rclone().is_none() {
+        eprintln!("skipping: rclone not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // The quickest of three: a busy machine can slow one stop, and no stop
+    // through `core/quit` can ever be under its fixed delay.
+    let quickest = (0..3)
+        .map(|n| {
+            let running = daemon(&dir.path().join("remote"), &dir.path().join(format!("{n}")));
+            let stopping = Instant::now();
+            drop(running);
+            stopping.elapsed()
+        })
+        .min()
+        .unwrap();
+    assert!(quickest < Duration::from_secs(1), "took {quickest:?}");
 }

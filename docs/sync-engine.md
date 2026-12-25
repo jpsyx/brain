@@ -272,9 +272,10 @@ rclone rcd --rc-addr unix://<socket> --rc-no-auth --rc-job-expire-duration 10m \
 with the remote's `RCLONE_CONFIG_*` variables added to its environment and
 nowhere else: never in arguments, never in files. Its stdout and stderr go to
 null. `start` waits up to 10 s until `core/pid` answers with its own child's
-pid. Dropping the daemon
-sends `core/quit`, waits up to 3 s, then kills and reaps the child and removes
-the socket directory.
+pid. Dropping the daemon sends its child `SIGTERM`, waits up to 3 s, then
+kills and reaps the child and removes the socket directory. rclone cleans up
+the same way as for `core/quit` (it removes partial files), without the 1.5 s
+it sleeps after answering that call.
 
 The socket is `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, the hex being the start
 of the SHA-256 of the absolute state directory, or the same under `/tmp` when
@@ -2008,7 +2009,7 @@ already running or opening Brain itself started it.
 `tests/sync_engine/never_blocks.rs` pins both paths
 (`the_tui_opens_and_starts_its_agent_during_a_genesis` and
 `opening_the_tui_starts_a_genesis_while_its_agent_stays_usable`) using the
-held-transfer technique of M5.10 (a 4 MiB file copied at 4 KiB/s): the TUI
+held-transfer technique of M5.10 (a 4 MiB file copied at 32 KiB/s): the TUI
 opens, launches its stub agent, quits, and reopens with a fresh agent session
 while the genesis copy is still in flight and the object has not arrived in
 the store yet.

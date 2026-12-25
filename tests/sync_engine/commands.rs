@@ -80,7 +80,7 @@ fn if_idle_returns_before_the_work_is_done() {
 
     let output = world.brain_with(
         &mac,
-        &[("RCLONE_BWLIMIT", "4k")],
+        &[("RCLONE_BWLIMIT", "32k")],
         &["-w", WORKSPACE, "sync", "--if-idle"],
     );
 

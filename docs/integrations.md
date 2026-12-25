@@ -2500,7 +2500,8 @@ global root lookup.
   and waits up to 10 s until `core/pid` answers with that child's pid. The socket is
   `<temp dir>/brain-rcd-<16 hex>/rcd.sock`, in a directory created with mode
   0700. A leftover daemon from a crashed runner is asked to quit before a new
-  one starts, including one that binds the socket while the new one starts. Dropping the daemon sends `core/quit`, waits up to 3 s, then kills
+  one starts, including one that binds the socket while the new one starts.
+  Dropping the daemon sends its child `SIGTERM`, waits up to 3 s, then kills
   it. Code: `crates/brain-sync/src/remote/daemon/`.
 - **Transfers are jobs; listings are calls.** Every upload and download is a
   daemon job. Starting it never waits, and the runner polls the job. `list`,

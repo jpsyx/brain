@@ -95,7 +95,7 @@ fn killing_the_runner_mid_install_needs_no_manual_sync() {
         write(&a, &path, &bytes);
     }
     assert_success(&world.brain(&a, &["-w", WORKSPACE, "sync"]), "a publishes");
-    let throttle = [("RCLONE_BWLIMIT", "4k")];
+    let throttle = [("RCLONE_BWLIMIT", "32k")];
     let pull = ["-w", WORKSPACE, "sync", "--if-idle"];
     assert_success(
         &world.brain_with(&b, &throttle, &pull),

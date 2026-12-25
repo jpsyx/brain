@@ -1749,13 +1749,16 @@ missing lifecycle files are regenerated once contact completes.
   remote into an alias for the remote directory and turns cloning off, then
   runs the real `rclone` (`REAL_RCLONE`). Production code has no test hook,
   and runners and their daemons inherit the shim through the environment.
-- **A held transfer.** `held::hold_upload` writes a 4 MiB file and starts the
-  Mac's runner with `RCLONE_BWLIMIT=4k` through `brain sync --if-idle`, then
-  waits until the status shows that upload. At 4 KiB/s it needs about 1,000
-  s, so `held::assert_still_uploading` proves an action finished before the
+- **A held transfer.** `held::hold_upload` writes a 32 MiB file and starts the
+  Mac's runner with `RCLONE_BWLIMIT=256k` through `brain sync --if-idle`, then
+  waits until the status shows that upload. It needs about two minutes, so
+  `held::assert_still_uploading` proves an action finished before the
   transfer by order, never by elapsed time. The limit is one budget for both
   directions of that Mac, so a test that downloads during the hold allows
-  for that with a longer liveness limit.
+  for that with a longer liveness limit. Hold a transfer with a large file,
+  not a very low limit: rclone's limiter hands out about 1 MiB at a time, so
+  at 4 KiB/s every small transfer behind the held one waits minutes for its
+  turn.
 - **The TUI.** `tui::Tui` opens the binary in a pseudoterminal
   (`portable-pty`, already a dependency) and keeps its screen in a `vt100`
   parser; `tui::Stub` makes a stub script the Mac's `claude_cmd` that records

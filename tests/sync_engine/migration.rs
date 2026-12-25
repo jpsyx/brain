@@ -126,7 +126,7 @@ pub(super) const NOTES: [(&str, &[u8]); 3] = [
     ("projects/home/README.md", b"# Home\n"),
 ];
 
-/// A file large enough that a 4 KiB/s throttle holds its copy for minutes.
+/// A file large enough that a 32 KiB/s throttle holds its copy for two minutes.
 pub(super) fn big_bytes() -> Vec<u8> {
     (0..4 * 1024 * 1024)
         .map(|n: usize| u8::try_from(n % 241).expect("below 241"))
@@ -240,7 +240,7 @@ fn genesis_survives_a_killed_runner() {
     let mut files: Vec<(&str, &[u8])> = NOTES.to_vec();
     files.push(("big.bin", &big));
     legacy_synced(&world, &a, &files);
-    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "4k")]);
+    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "32k")]);
     world.wait_until("the big file's copy is under way", || copying_big(&a));
 
     kill_runner(&world, &a);
@@ -268,7 +268,7 @@ fn status_shows_migration_progress() {
     let mut files: Vec<(&str, &[u8])> = NOTES.to_vec();
     files.push(("big.bin", &big));
     legacy_synced(&world, &a, &files);
-    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "4k")]);
+    queue_sync(&world, &a, &[("RCLONE_BWLIMIT", "32k")]);
     world.wait_until("the big file's copy is under way", || copying_big(&a));
 
     let running = world.brain(&a, &["-w", WORKSPACE, "sync", "status"]);
