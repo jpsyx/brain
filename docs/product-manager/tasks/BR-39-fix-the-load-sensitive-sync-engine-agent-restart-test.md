@@ -44,3 +44,4 @@ High-level guide to where and how to complete this, not a detailed plan.
 
 - 2026-12-08 created after the failure while verifying the Pigeon M1 merge (`8f7aaac6`).
 - 2026-12-25 probably the same cause as BR-45. While speeding up `sync_engine`, another of its tests timed out the same way, and a stub whose `--version` never answers reproduced that screen exactly. This test's own failure was not reproduced.
+- 2026-12-25 with the BR-45 fix, the whole `sync_engine` binary passed 3 of 3 runs at load averages of 88 to 165. Kept open because this test's own failure was never reproduced, so its cause is likely but not proven.
