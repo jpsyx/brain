@@ -2307,6 +2307,45 @@ they are most of its cost. Four rules keep that cost to one run:
 To work on a few cases, name them: `scripts/check_m1_trust.py --cases A02:pi`
 or `scripts/check_m2_sessions.py --cases P03:pi`.
 
+### The test-lease build
+
+Receiver recovery waits for real leases: 90 s for an agent to accept a job,
+300 s for it to make progress, 5 s before a retry. A live recovery case spends
+its minutes in those waits. Brain built with the `test-leases` Cargo feature
+waits 15 s, 30 s and 1 s instead (`src/test_leases.rs`) and is otherwise the
+same program:
+
+```sh
+# the shipped binary, its screen reader, and the test-lease build. The last one
+# has its own directory, so nothing can install it or run it by mistake.
+cargo build --release --locked --bin brain --example m2_screen
+cargo build --profile fast-test --locked --bin brain --features test-leases --target-dir target/test-leases
+
+python3 -B scripts/check_m2_sessions.py --matrix all --brain target/release/brain \
+  --lease-brain target/test-leases/fast-test/brain \
+  --supported-dir <supported-tools-dir> --results <outside-repo.jsonl>
+```
+
+`check_m1_trust.py` takes the same flag. The trust boundary:
+
+- **The choice is made at compile time.** There is no variable, setting or flag
+  that shortens a lease in a running Brain, and a shipped binary does not hold
+  the short values. `tests/version_cli.rs` proves it lacks the build's marker.
+- **The runners check both files.** They look for the marker, and refuse a
+  `--brain` that has it and a `--lease-brain` that does not.
+- **Only cases that wait for a lease use it** (`uses_test_leases` in
+  `tests/fixtures/m1/lease_build.py`): `A03` except
+  `fresh-followup-dup-unrelated`, `P13`, and the `P15` recovery roles. `P14`
+  checks the delivery retry schedule, so it keeps the real one.
+- **Two of them stay on the shipped binary** (`CANARIES`): one interrupted
+  recovery and one pre-acceptance retry, which wait out the real leases.
+- **Every row names its binary.** `binary_sha256` is the one that ran, and a
+  row from the test-lease build lists `test-lease-build` among its
+  `simulated_components`. `--validate` takes `--lease-binary-sha256` and checks
+  each row against the build it should have used.
+
+Without `--lease-brain` every case runs on the shipped binary.
+
 ## M1 Prompt-Free Trust Acceptance Harness
 
 - **Offline release test (`tests/m1_harness.rs`):** Runs `python3 -B -m unittest discover -s tests/fixtures/m1` with null stdin and zero network or installed frontend requirements. Verifies forged-row rejection (zero turns, leaked sentinel, duplicate delivery, completion-only snapshot, missing/duplicate keys, and repo-local output path refusal).

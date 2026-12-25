@@ -33,7 +33,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Expected 64-hex release binary SHA-256 (required with --validate)",
     )
 
+    parser.add_argument(
+        "--lease-binary-sha256",
+        help="Expected SHA-256 of the `test-leases` build, when the validated run used one",
+    )
+
     parser.add_argument("--brain", type=pathlib.Path, help="Path to release brain binary")
+    parser.add_argument(
+        "--lease-brain",
+        type=pathlib.Path,
+        help="Path to a `test-leases` build for the cases that wait for a recovery lease "
+        "(docs/testing.md); without it they run on --brain with the real leases.",
+    )
     parser.add_argument(
         "--supported-dir",
         type=pathlib.Path,
@@ -55,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
             suite=args.suite,
             expected_revision=args.revision,
             expected_binary_sha256=args.binary_sha256,
+            expected_lease_sha256=args.lease_binary_sha256,
         )
         if errors:
             for err in errors:
@@ -78,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         row=args.row,
         cases=case_list,
         repo_root=REPO_ROOT,
+        lease_brain=args.lease_brain,
     )
     print(f"M2 run complete: passed={passed} failed={failed} results={args.results}")
     return 0 if failed == 0 else 1

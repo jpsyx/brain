@@ -9,7 +9,7 @@ from typing import Any
 
 from evidence import ALL_ROWS, FRONTENDS, expected_case_keys
 from exec_observer import effective_session_exit_code, observe_session_exec, probe_case_executable
-from m2_matrix import sha256_file
+from lease_build import Builds
 from manual import run_a01_manual_variant, run_a01_restart_palette
 from terminal import observed_case_runs, reset_case_observations
 from receiver_e2e import run_brain_receiver_webhook_e2e
@@ -488,13 +488,14 @@ def run_matrix(
     repo_root: pathlib.Path,
     requested_rows: tuple[str, ...] = ALL_ROWS,
     cases: tuple[str, ...] | None = None,
+    lease_brain: pathlib.Path | None = None,
 ) -> list[dict[str, Any]]:
     """Execute requested M1 rows, or only `cases`, against the release Brain binary."""
     resolved_brain = brain_bin.resolve()
     if not resolved_brain.is_file():
         raise RuntimeError(f"Brain binary not found: {resolved_brain}")
     revision = _git_head(repo_root)
-    binary_sha = sha256_file(resolved_brain)
+    builds = Builds.verified(resolved_brain, lease_brain and lease_brain.resolve())
     versions: ToolVersions = probe_installed_versions()
     case_ids = expected_case_keys(requested_rows) if cases is None else list(cases)
     unknown = sorted(set(case_ids) - set(expected_case_keys()))
@@ -514,12 +515,15 @@ def run_matrix(
     def _run_one(cid: str) -> dict[str, Any]:
         reset_case_observations()
         target = cid.split(":")[1]
-        row = _execute_case(resolved_brain, revision, versions, cid)
-        return _attach_per_case_provenance(
-            row,
-            brain_bin=resolved_brain,
-            binary_sha=binary_sha,
-            target=target,
+        build = builds.for_case(cid)
+        row = _execute_case(build.path, revision, versions, cid)
+        return build.label(
+            _attach_per_case_provenance(
+                row,
+                brain_bin=build.path,
+                binary_sha=build.sha256,
+                target=target,
+            )
         )
 
     # Each case runs in its own isolated temp HOME/workspace/ports.

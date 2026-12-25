@@ -46,6 +46,7 @@ pub mod state;
 pub mod stats;
 pub mod sync;
 pub mod tasks;
+pub mod test_leases;
 pub mod theme;
 mod tree;
 pub mod tui;

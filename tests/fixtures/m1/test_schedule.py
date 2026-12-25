@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import m2_matrix  # noqa: E402
 import matrix  # noqa: E402
 from evidence import REQUIRED_ROW_FIELDS, validate_matrix_coverage, validate_row  # noqa: E402
+from lease_build import COMPONENT, MARKER  # noqa: E402
 from m1_evidence import validate_m1_row  # noqa: E402
 from m2_evidence import validate_m2_row  # noqa: E402
 from schedule import (  # noqa: E402
@@ -183,6 +184,41 @@ class RunnerWiringTests(unittest.TestCase):
             rows = matrix.run_matrix(self.brain, matrix_repo_root(), ("A02",))
         self.assertEqual([row["case_key"] for row in rows], ["A02:claude", "A02:codex", "A02:pi"])
         self.assertEqual([row["case_key"] for row in rows if "flaked" in row], ["A02:pi"])
+
+    def test_both_matrices_run_lease_cases_on_the_lease_build(self) -> None:
+        leased = self.dir / "lease-brain"
+        leased.write_bytes(MARKER)
+        used: dict[str, pathlib.Path] = {}
+
+        def run_case(key: str, brain: pathlib.Path) -> dict[str, object]:
+            used[key] = brain
+            return {"case_key": key, "passed": True, "simulated_components": []}
+
+        m1_cases = ("A02:pi", "A03:pi:sms:forced-failure")
+        with (
+            mock.patch.object(matrix, "probe_installed_versions"),
+            mock.patch.object(matrix, "_execute_case", lambda brain, _r, _v, key: run_case(key, brain)),
+            mock.patch.object(matrix, "_attach_per_case_provenance", lambda row, **_: row),
+        ):
+            rows = matrix.run_matrix(
+                self.brain, matrix_repo_root(), cases=m1_cases, lease_brain=leased
+            )
+        results = self.dir / "m2.jsonl"
+        handlers = dict.fromkeys(("P03", "P13"), lambda key, brain, *_: run_case(key, brain))
+        with mock.patch.object(m2_matrix, "_HANDLERS", handlers):
+            m2_matrix.run_m2_matrix(
+                brain_bin=self.brain,
+                supported_dir=self.dir,
+                results_path=results,
+                cases=("P03:pi", "P13:pi:sms"),
+                lease_brain=leased,
+            )
+        rows += [json.loads(line) for line in results.read_text().splitlines()]
+        lease_keys = {"A03:pi:sms:forced-failure", "P13:pi:sms"}
+        self.assertEqual({key for key, path in used.items() if path.name == "lease-brain"}, lease_keys)
+        self.assertEqual(
+            {row["case_key"] for row in rows if COMPONENT in row["simulated_components"]}, lease_keys
+        )
 
     def test_the_m1_matrix_can_run_named_cases_only(self) -> None:
         cases = FakeCases()

@@ -8,6 +8,7 @@ use crate::state::{
     ReceiverReconciliationEffect, ReceiverReconciliationReason, ReceiverRecoveryDecision,
     ReceiverRecoveryFailure, decide_receiver_recovery, receiver_recovery_expires_at,
 };
+use crate::test_leases::lease_ms;
 
 mod cancel;
 mod cleanup;
@@ -25,7 +26,7 @@ use terminal::{
     terminalize_without_observed_cleanup,
 };
 
-const PRE_ACCEPTANCE_RETRY_DELAY_MS: u64 = 5_000;
+const PRE_ACCEPTANCE_RETRY_DELAY_MS: u64 = lease_ms(5_000, 1_000);
 
 impl Db {
     /// Reconcile at most one oldest blocking receiver job in one immediate transaction.

@@ -8,8 +8,8 @@ from typing import Any
 if __package__:
     from .evidence import expected_case_keys, has_disallowed_personal_home_path
     from .exec_observer import canonical_tool_name, validate_exec_provenance
+    from .lease_build import check_build
     from .m1_evidence import (
-        check_binary_digest,
         check_component_lists,
         is_strict_int,
         scan_forbidden_keys,
@@ -20,8 +20,8 @@ if __package__:
 else:
     from evidence import expected_case_keys, has_disallowed_personal_home_path
     from exec_observer import canonical_tool_name, validate_exec_provenance
+    from lease_build import check_build
     from m1_evidence import (
-        check_binary_digest,
         check_component_lists,
         is_strict_int,
         scan_forbidden_keys,
@@ -73,6 +73,7 @@ def validate_m2_row(
     *,
     expected_revision: str,
     expected_binary_sha256: str | None = None,
+    expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
     """Independently verify one M2 JSONL row without trusting `passed`."""
@@ -88,7 +89,7 @@ def validate_m2_row(
         errors.append(
             f"{case_key}: revision mismatch ({row.get('revision')} != {expected_revision})"
         )
-    errors.extend(check_binary_digest(row, case_key, expected_binary_sha256))
+    errors.extend(check_build(row, case_key, expected_binary_sha256, expected_lease_sha256))
 
     elapsed = row.get("elapsed_seconds")
     if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) or elapsed <= 0:
@@ -307,6 +308,7 @@ def validate_suite_report(
     suite: str,
     expected_revision: str,
     expected_binary_sha256: str | None = None,
+    expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
     """Validate an entire M1 (68-key) or M2 (115-key) JSONL report."""
@@ -343,6 +345,7 @@ def validate_suite_report(
                 row,
                 expected_revision=expected_revision,
                 expected_binary_sha256=expected_binary_sha256,
+                expected_lease_sha256=expected_lease_sha256,
                 forbidden_sentinels=forbidden_sentinels,
             )
         )

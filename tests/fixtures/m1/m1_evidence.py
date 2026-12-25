@@ -2,19 +2,19 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 if __package__:
     from .evidence import has_disallowed_personal_home_path
     from .exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
+    from .lease_build import check_build
     from .schedule import check_flake_record
 else:
     from evidence import has_disallowed_personal_home_path
     from exec_observer import FORBIDDEN_EXEC_KEYS, validate_exec_provenance
+    from lease_build import check_build
     from schedule import check_flake_record
 
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _FORBIDDEN_ROW_KEYS: frozenset[str] = frozenset(FORBIDDEN_EXEC_KEYS)
 
 
@@ -35,22 +35,6 @@ def scan_forbidden_keys(obj: object, prefix: str = "") -> list[str]:
     return found
 
 
-def check_binary_digest(
-    row: dict[str, Any],
-    case_key: str,
-    expected_binary_sha256: str | None,
-) -> list[str]:
-    errors: list[str] = []
-    digest = row.get("binary_sha256")
-    if not isinstance(digest, str) or not _SHA256_RE.match(digest):
-        errors.append(f"{case_key}: invalid or missing 64-hex binary_sha256 ({digest!r})")
-    elif expected_binary_sha256 is not None and digest != expected_binary_sha256:
-        errors.append(
-            f"{case_key}: binary_sha256 mismatch ({digest} != {expected_binary_sha256})"
-        )
-    return errors
-
-
 def check_component_lists(row: dict[str, Any], case_key: str) -> list[str]:
     errors: list[str] = []
     for field in ("real_components", "simulated_components"):
@@ -69,6 +53,7 @@ def validate_m1_row(
     *,
     expected_revision: str,
     expected_binary_sha256: str | None = None,
+    expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
     """Independently verify one M1 JSONL row without trusting `passed`."""
@@ -83,7 +68,7 @@ def validate_m1_row(
         errors.append(
             f"{case_key}: revision mismatch ({row.get('revision')} != {expected_revision})"
         )
-    errors.extend(check_binary_digest(row, case_key, expected_binary_sha256))
+    errors.extend(check_build(row, case_key, expected_binary_sha256, expected_lease_sha256))
 
     elapsed_ms = row.get("elapsed_ms")
     if not isinstance(elapsed_ms, (int, float)) or isinstance(elapsed_ms, bool) or elapsed_ms <= 0:

@@ -34,6 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--selftest", action="store_true", help="Run offline fixture unit tests.")
     parser.add_argument("--brain", type=pathlib.Path, help="Path to the release `brain` executable.")
+    parser.add_argument(
+        "--lease-brain",
+        type=pathlib.Path,
+        help="Path to a `test-leases` build for the cases that wait for a recovery lease "
+        "(docs/testing.md); without it they run on --brain with the real leases.",
+    )
     parser.add_argument("--matrix", choices=("all",), help="Run all M1 acceptance rows (A01-A04, A06-A10).")
     parser.add_argument("--row", choices=ALL_ROWS, help="Run a single M1 acceptance row (e.g. A02).")
     parser.add_argument("--cases", help="Run comma-separated M1 case keys (e.g. A02:pi,A09:claude).")
@@ -56,9 +62,9 @@ def main(argv: list[str] | None = None) -> int:
         requested = (args.row,) if args.row is not None else ALL_ROWS
         if args.supported_dir is not None:
             with ScopedSupportedDir(args.supported_dir):
-                rows = run_matrix(args.brain, REPO_ROOT, requested, cases)
+                rows = run_matrix(args.brain, REPO_ROOT, requested, cases, args.lease_brain)
         else:
-            rows = run_matrix(args.brain, REPO_ROOT, requested, cases)
+            rows = run_matrix(args.brain, REPO_ROOT, requested, cases, args.lease_brain)
         errors = validate_matrix_coverage(rows, requested, cases)
         if args.results is not None:
             write_sanitized_jsonl(args.results, rows)
