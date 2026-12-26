@@ -160,7 +160,10 @@ fn inspect_with(
                     started.elapsed().as_millis(),
                     crate::agent::command_probe::probe_run_error_label(error)
                 ));
-                Err(AgentError::Frontend(UNAVAILABLE.to_owned()))
+                Err(error.no_answer_or(
+                    AgentKind::OpenCode,
+                    AgentError::Frontend(UNAVAILABLE.to_owned()),
+                ))
             }
         }
     };
@@ -199,7 +202,7 @@ fn inspect_with(
                 "opencode probe failed stage=config_help error={}",
                 crate::agent::command_probe::probe_run_error_label(error)
             ));
-            incompatible("config", "debug config --pure")
+            error.no_answer_or(AgentKind::OpenCode, incompatible("config", "debug config --pure"))
         })?;
     if !config_help.success || !has_option(&config_help.combined_output(), "--pure") {
         crate::logging::log("opencode probe incompatible surface=config missing=--pure");
@@ -214,7 +217,7 @@ fn inspect_with(
                 "opencode probe failed stage=config load_plugin={load_plugin} error={}",
                 crate::agent::command_probe::probe_run_error_label(error)
             ));
-            incompatible("config", capability)
+            error.no_answer_or(AgentKind::OpenCode, incompatible("config", capability))
         })?;
         if !resolved.success
             || serde_json::from_str::<serde_json::Value>(&resolved.stdout)

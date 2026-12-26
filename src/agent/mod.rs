@@ -131,6 +131,8 @@ pub enum AgentError {
     WorkspaceSyncInterrupted(String),
     /// A frontend rejected an otherwise valid facade request.
     Frontend(String),
+    /// An installed frontend did not answer a launch check in time.
+    NoAnswer(AgentKind),
     /// A transport could not start or communicate with its child process.
     Transport(String),
     /// A selected frontend is known but intentionally unavailable.
@@ -150,6 +152,12 @@ impl Display for AgentError {
             }
             Self::WorkspaceSyncInterrupted(detail) => formatter.write_str(detail),
             Self::Frontend(message) => write!(formatter, "frontend error: {message}"),
+            Self::NoAnswer(kind) => write!(
+                formatter,
+                "{} is installed but did not answer in time. This computer may be busy: try again, and if it keeps happening, check the command set as `{}`.",
+                registration(*kind).label(),
+                registration(*kind).command_key()
+            ),
             Self::Transport(message) => write!(formatter, "transport error: {message}"),
             Self::UnsupportedFrontend(kind) => {
                 write!(formatter, "{} is not supported", kind.label())

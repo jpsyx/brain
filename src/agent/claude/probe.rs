@@ -71,7 +71,7 @@ fn inspect(preflight: &Preflight) -> Result<String, AgentError> {
                 started.elapsed().as_millis(),
                 probe_run_error_label(error)
             ));
-            AgentError::Frontend(UNAVAILABLE.to_owned())
+            error.no_answer_or(AgentKind::Claude, unavailable_error(AgentKind::Claude))
         })?;
     if !output.success {
         crate::logging::log(format!(
@@ -137,6 +137,14 @@ pub(super) fn verify_private_profile_build(version_output: &str) -> Result<Strin
 #[cfg(test)]
 mod floor_tests {
     use super::*;
+
+    #[test]
+    fn a_claude_that_never_answers_is_not_reported_as_missing() {
+        let (_directory, preflight) =
+            crate::agent::compiled_fixture::unanswering_preflight(AgentKind::Claude, "");
+
+        assert_eq!(inspect(&preflight), Err(AgentError::NoAnswer(AgentKind::Claude)));
+    }
 
     #[test]
     fn observation_floor_accepts_2_1_196_and_newer_while_private_profile_requires_2_1_345() {

@@ -333,3 +333,31 @@ fn async_main_launch_failure_is_recorded_and_retried_via_retry_failed_session() 
         "successful retry must clear Main from FailedSessionRegistry"
     );
 }
+
+#[test]
+fn an_agent_that_did_not_answer_in_time_offers_a_retry_instead_of_an_install() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut app = feedback_app(&temporary, AgentKind::Pi);
+    let error = anyhow::Error::new(AgentError::NoAnswer(AgentKind::Pi));
+
+    app.report_manual_launch_error(&error);
+    assert_eq!(
+        app.status.error(),
+        Some(
+            "pi could not start. It is installed but did not answer in time, so this computer may be busy. Try again, or choose 'Show brain logs' for details."
+        )
+    );
+
+    app.brain.failed_sessions_mut().record(
+        crate::tui::state::FailedSessionTarget::Main,
+        "Main",
+        "Main could not start",
+    );
+    app.report_manual_launch_error(&error);
+    assert_eq!(
+        app.status.error(),
+        Some(
+            "pi could not start. It is installed but did not answer in time, so this computer may be busy. Choose 'Retry failed session' to try again, or 'Show brain logs' for details."
+        )
+    );
+}

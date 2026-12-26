@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, TableLike, Value as TomlValue};
 
-use crate::agent::AgentError;
+use crate::agent::{AgentError, AgentKind};
 use crate::agent::command_probe::{
     Budget, CancelToken, PipedRpcChild, ProbeRunError, ProbeStage, probe_run_error_label,
 };
@@ -278,11 +278,13 @@ fn read_correlated_reply(
     }
 }
 
-fn rpc_error(op: &str, err: crate::agent::command_probe::ProbeRunError) -> AgentError {
-    AgentError::Frontend(format!(
-        "Codex hook inventory RPC {op} failed ({})",
-        probe_run_error_label(err)
-    ))
+fn rpc_error(op: &str, err: ProbeRunError) -> AgentError {
+    let label = probe_run_error_label(err);
+    crate::logging::log(format!("codex hook inventory failed op={op} error={label}"));
+    err.no_answer_or(
+        AgentKind::Codex,
+        AgentError::Frontend(format!("Codex hook inventory RPC {op} failed ({label})")),
+    )
 }
 
 /// Parse Codex TOML losslessly with `toml_edit` to detect distrust, disabled

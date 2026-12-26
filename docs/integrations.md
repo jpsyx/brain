@@ -252,6 +252,14 @@ strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
 version/help checks, and successful executable capability reports are coalesced
 in a single-flight, identity-keyed cache.
 
+Each version, help, login, model-list or hook-inventory check may take 10
+seconds, an OpenCode configuration check 15, and one launch 30 in all. The
+checks run off the UI thread, so a slow one never freezes the screen. A check
+that runs out of time is reported as `AgentError::NoAnswer`: the frontend is
+installed but slow, so Brain says it did not answer in time and offers a retry.
+Only a command that cannot be found or run is called unavailable, with install
+advice. Neither result is cached, so a retry checks again.
+
 The crate-private `agent::ClaudeFrontend`, `agent::CodexFrontend`,
 `agent::OpenCodeFrontend`, and `agent::PiFrontend` adapters own these command
 shapes and splice the
@@ -579,7 +587,7 @@ hooks, and shell snapshots disabled, then `debug prompt-input` with every
 inventoried MCP disabled and apps, plugins, hooks, and shell snapshots disabled
 for that probe only. The checked prompt metadata
 identifies configured developer instructions; built-in and additional-requirement
-messages remain frontend-owned. These probes have a five-second timeout and a
+messages remain frontend-owned. These probes have a ten-second timeout and a
 1 MiB output bound. Unsupported commands, opaque compound shell prefixes,
 malformed inventory or provenance, and timeouts fail closed. The real launch
 retains its original integrations. No global frontend configuration is written.

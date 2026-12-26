@@ -117,7 +117,7 @@ fn inspect_build(preflight: &Preflight) -> Result<String, AgentError> {
                 started.elapsed().as_millis(),
                 probe_run_error_label(error)
             ));
-            AgentError::Frontend(UNAVAILABLE.to_owned())
+            error.no_answer_or(AgentKind::Pi, unavailable_error(AgentKind::Pi))
         })?;
     if !version.success {
         crate::logging::log(format!(
@@ -148,7 +148,7 @@ fn inspect_build(preflight: &Preflight) -> Result<String, AgentError> {
                 started.elapsed().as_millis(),
                 probe_run_error_label(error)
             ));
-            AgentError::Frontend(UNAVAILABLE.to_owned())
+            error.no_answer_or(AgentKind::Pi, unavailable_error(AgentKind::Pi))
         })?;
     if !help.success {
         crate::logging::log("pi probe failed stage=help error=non_zero_exit");
@@ -176,7 +176,7 @@ fn inspect_catalog(preflight: &Preflight) -> Result<(), AgentError> {
             started.elapsed().as_millis(),
             probe_run_error_label(error)
         ));
-        AgentError::Frontend(UNAVAILABLE.to_owned())
+        error.no_answer_or(AgentKind::Pi, unavailable_error(AgentKind::Pi))
     })?;
     if !catalog.success {
         crate::logging::log("pi probe failed stage=catalog error=non_zero_exit");

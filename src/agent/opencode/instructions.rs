@@ -160,7 +160,7 @@ fn resolve_inner(
     let output = ShellProbeRunner::for_stage(ProbeStage::OpenCodeConfig)
         .with_budget(probe.budget, probe.cancel)
         .run_direct(&probe.executable, &argv, cwd, &probe.environment, None)
-        .map_err(|_| error())?;
+        .map_err(|failure| failure.no_answer_or(AgentKind::OpenCode, error()))?;
     if !output.success || output.stdout.len() > OUTPUT_LIMIT {
         return Err(error());
     }
