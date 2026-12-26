@@ -103,7 +103,7 @@ pub(super) fn apply_private_trust(
         crate::logging::log(format!("claude profile gate failed category={}", cat.code()));
     })?;
 
-    let user_settings = read_optional_json(&home.join(".claude/settings.json"), budget, cancel)?;
+    let user_settings = read_user_settings(&home.join(".claude/settings.json"), budget, cancel)?;
     let resolved_settings = settings::resolve_claude_settings_bounded(
         &base_args,
         workspace_root,
@@ -269,12 +269,25 @@ fn probe_error(stage: ProbeStage, err: ProbeRunError) -> AgentError {
     )
 }
 
-fn read_optional_json(
+/// Read the user's own Claude settings, which dotfile managers often keep
+/// elsewhere and link into place. Claude follows that link, and so does the
+/// layer scan, so only the file it leads to must pass the bounded read.
+fn read_user_settings(
     path: &Path,
     budget: Budget,
     cancel: &CancelToken,
 ) -> Result<Option<Value>, AgentError> {
-    match crate::agent::preflight::read_regular_file_bounded(path, budget, cancel) {
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(AgentError::Frontend(format!(
+                "read Claude user settings.json: open {}: {error}",
+                path.display()
+            )));
+        }
+    };
+    match crate::agent::preflight::read_regular_file_bounded(&target, budget, cancel) {
         Ok(Some(bytes)) => {
             let parsed = serde_json::from_slice(&bytes).map_err(|_| {
                 AgentError::Frontend("Claude user settings.json is malformed JSON".to_owned())
@@ -339,5 +352,46 @@ mod tests {
             probe_error(ProbeStage::AuthStatus, ProbeRunError::Start),
             AgentError::Frontend("Claude AuthStatus probe failed (start)".to_owned())
         );
+    }
+
+    fn read_settings(path: &Path) -> Result<Option<Value>, AgentError> {
+        read_user_settings(path, Budget::default_now(), &CancelToken::new())
+    }
+
+    #[test]
+    fn user_settings_kept_elsewhere_and_linked_into_place_are_read() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = home.path().join("dotfiles-settings.json");
+        fs::write(&kept, r#"{"model":"opus"}"#).unwrap();
+        let linked = home.path().join("settings.json");
+        std::os::unix::fs::symlink(&kept, &linked).unwrap();
+
+        assert_eq!(
+            read_settings(&linked),
+            Ok(Some(serde_json::json!({"model": "opus"})))
+        );
+    }
+
+    #[test]
+    fn user_settings_that_do_not_exist_are_optional_even_behind_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        let missing = home.path().join("missing.json");
+        let dangling = home.path().join("settings.json");
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+
+        assert_eq!(read_settings(&missing), Ok(None));
+        assert_eq!(read_settings(&dangling), Ok(None));
+    }
+
+    #[test]
+    fn a_settings_link_to_something_that_is_not_a_file_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let fifo = home.path().join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let linked = home.path().join("settings.json");
+        std::os::unix::fs::symlink(&fifo, &linked).unwrap();
+
+        let error = read_settings(&linked).unwrap_err().to_string();
+        assert!(error.contains("is not a regular file"), "{error}");
     }
 }

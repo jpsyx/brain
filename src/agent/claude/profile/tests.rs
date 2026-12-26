@@ -136,6 +136,55 @@ fn auth_status_parity_enforces_login_method_provider_identity_and_required_org()
     assert!(verify_auth_status_parity(&no_org, &no_org, Some("org-123")).is_err());
 }
 
+/// What `claude auth status --json` reports for a claude.ai login (2.1.345 and
+/// 2.1.358). The private profile holds no account metadata, so Claude reports
+/// those fields as null there, while the stored login still names its organization.
+fn claude_ai_login_statuses() -> (Value, Value) {
+    let native = json!({
+        "loggedIn": true,
+        "authMethod": "claude.ai",
+        "apiProvider": "firstParty",
+        "subscriptionType": "team",
+        "email": "member@example.test",
+        "orgId": "org-123",
+        "orgName": "Example",
+        "storedLoginOrganizationUuid": "org-123"
+    });
+    let mut prepared = native.clone();
+    for field in ["email", "orgId", "orgName"] {
+        prepared[field] = Value::Null;
+    }
+    (native, prepared)
+}
+
+#[test]
+fn a_claude_ai_login_passes_although_the_private_profile_has_no_account_metadata() {
+    let (native, prepared) = claude_ai_login_statuses();
+    assert_eq!(verify_auth_status_parity(&native, &prepared, None), Ok(()));
+}
+
+#[test]
+fn a_different_account_is_refused_when_both_profiles_name_one() {
+    let (native, mut prepared) = claude_ai_login_statuses();
+    prepared["email"] = json!("someone-else@example.test");
+    let error = verify_auth_status_parity(&native, &prepared, None).unwrap_err();
+    assert!(error.to_string().contains("`email`"), "{error}");
+}
+
+#[test]
+fn a_stored_login_for_another_or_unknown_organization_is_refused() {
+    let (native, prepared) = claude_ai_login_statuses();
+    for stored in [json!("org-other"), Value::Null] {
+        let mut prepared = prepared.clone();
+        prepared["storedLoginOrganizationUuid"] = stored;
+        let error = verify_auth_status_parity(&native, &prepared, None).unwrap_err();
+        assert!(
+            error.to_string().contains("`storedLoginOrganizationUuid`"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn private_profile_creates_and_links_missing_native_projects_and_sessions_dirs() {
     let temp = tempfile::tempdir().unwrap();

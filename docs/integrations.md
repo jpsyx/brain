@@ -244,9 +244,13 @@ Node entrypoints with pinned `node` runtime identity, and single-`exec` shell
 forwarders targeting the pinned native frontend binary), and refuses shell
 metacharacters, relative paths, and conflicting/owned/forbidden flags.
 `agent::preflight` then statically scans managed, user, ancestor, project,
-local, and CLI configuration layers under nonblocking `O_NOFOLLOW` descriptor
-checks, classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before
-running any subprocess. All probes run directly without a shell via
+local, and CLI configuration layers through nonblocking descriptor checks,
+classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before running
+any subprocess. Files inside the workspace may not be symlinks (`O_NOFOLLOW`).
+The user's own and managed files may, because dotfile managers link them into
+place. The later read of `~/.claude/settings.json` for the private profile
+follows the same rule: it resolves the link, then requires a regular file of
+bounded size. All probes run directly without a shell via
 `agent::command_probe` in their own process group under monotonic stage budgets,
 strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
 version/help checks, and successful executable capability reports are coalesced
@@ -284,7 +288,11 @@ shaped exactly as `major.minor.patch (Claude Code)` is recognized. An older
 build fails before private-profile creation, naming the version to update to. A
 newer build is accepted, and the login check that every launch makes of the
 native and private profiles still refuses one that is not logged in to the same
-account through the private one;
+account through the private one. That check runs `claude auth status --json`
+under both and requires the same login state, method, provider, plan and stored
+login organization. Email and account or organization names must match only when
+both report them, because the private profile holds no account metadata and
+Claude then reports them as null for a claude.ai login;
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,

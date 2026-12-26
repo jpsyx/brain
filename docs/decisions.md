@@ -7891,3 +7891,39 @@ every Claude update and ask for nothing.
 
 Codex keeps its exact 0.178.0 pin. Its launch depends on hook hashes and a
 config shape that were captured from that build.
+
+## A linked Claude settings file is the user's own file (2026-12-25)
+
+Dotfile managers keep `~/.claude/settings.json` in a repository and link it into
+place, and Claude follows that link. The layer scan accepted it, but the read
+that builds the private profile refused every link, so Claude could not start
+inside Brain on either Mac. What we chose, and why:
+
+- **Follow the link, then check the file it leads to.** The target must still
+  be a regular file of bounded size, and the read cannot block on a pipe.
+- **A link to nothing counts as no settings.** The layer scan already treats it
+  that way.
+- **Files inside a workspace stay strict.** Those can come from someone else.
+  The user's home directory is the user's own.
+- **Live runs now use linked settings.** They always wrote a plain file, which
+  is why none of them caught this.
+
+Rejected: dropping the strict check from the shared bounded reader. It also
+reads files that have no reason to be links.
+
+## The login check compares the stored login, not copied account details (2026-12-25)
+
+Brain leaves account details (email, account and organization names) out of the
+private Claude profile on purpose. The login check then required those same
+details to match, so it refused every claude.ai login. Live runs use an API key,
+which reports none of them, so they all passed. What we chose, and why:
+
+- **The stored login decides.** Login state, method, provider, plan and
+  `storedLoginOrganizationUuid` must match. Claude reads these from the login
+  itself, so they are present under the private profile too, and a login for
+  another organization is refused. That last field was not compared before.
+- **Account details count only when both sides report them.** This is what the
+  M1 design asked for.
+
+Rejected: copying account details into the private profile so that the old check
+passes. It would compare Brain's copy with its source and prove nothing.
