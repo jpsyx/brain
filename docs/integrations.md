@@ -288,7 +288,11 @@ shaped exactly as `major.minor.patch (Claude Code)` is recognized. An older
 build fails before private-profile creation, naming the version to update to. A
 newer build is accepted, and the login check that every launch makes of the
 native and private profiles still refuses one that is not logged in to the same
-account through the private one;
+account through the private one. That check runs `claude auth status --json`
+under both and requires the same login state, method, provider, plan and stored
+login organization. Email and account or organization names must match only when
+both report them, because the private profile holds no account metadata and
+Claude then reports them as null for a claude.ai login;
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,

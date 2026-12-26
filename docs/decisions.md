@@ -7910,3 +7910,20 @@ inside Brain on either Mac. What we chose, and why:
 
 Rejected: dropping the strict check from the shared bounded reader. It also
 reads files that have no reason to be links.
+
+## The login check compares the stored login, not copied account details (2026-12-25)
+
+Brain leaves account details (email, account and organization names) out of the
+private Claude profile on purpose. The login check then required those same
+details to match, so it refused every claude.ai login. Live runs use an API key,
+which reports none of them, so they all passed. What we chose, and why:
+
+- **The stored login decides.** Login state, method, provider, plan and
+  `storedLoginOrganizationUuid` must match. Claude reads these from the login
+  itself, so they are present under the private profile too, and a login for
+  another organization is refused. That last field was not compared before.
+- **Account details count only when both sides report them.** This is what the
+  M1 design asked for.
+
+Rejected: copying account details into the private profile so that the old check
+passes. It would compare Brain's copy with its source and prove nothing.
