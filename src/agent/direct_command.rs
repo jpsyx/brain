@@ -15,7 +15,7 @@ mod tests;
 use crate::agent::AgentKind;
 
 pub(crate) use options::{
-    CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, OptionArity, PI_GRAMMAR,
+    CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OptionArity, PI_GRAMMAR,
 };
 pub(super) use prefix::{ResolveError, is_loader_or_interpreter_var, resolve_executable};
 #[cfg(test)]
@@ -325,9 +325,4 @@ pub(super) fn parse_words(command: &str) -> Option<Vec<Word>> {
         });
     }
     Some(arguments)
-}
-
-/// A literal command prefix whose executable will receive appended options.
-pub(super) fn accepts_appended_options(command: &str) -> bool {
-    parse_launch(AgentKind::OpenCode, command).is_ok()
 }

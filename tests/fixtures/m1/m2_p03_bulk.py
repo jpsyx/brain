@@ -112,7 +112,6 @@ def _handle_p03(
                     geom_hidden_seen = True
                 text = snap.text()
                 starting = "Starting…" in text or "Starting..." in text
-                oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                 stage = st["stage"]
 
                 if stage == "add_first":
@@ -122,7 +121,7 @@ def _handle_p03(
                     if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; return b"\r"
                     if st["sub"] == 3 and _read_brain_logs(home).count("manual session launch ok") >= 1 and cur_side is not None:
                         st["sub"] = 4; st["t"] = now; return None
-                    if st["sub"] == 4 and not starting and oc_ready and dt >= 0.8:
+                    if st["sub"] == 4 and not starting and dt >= 0.8:
                         st["sub"] = 5; st["t"] = now; return ALT_L
                     if st["sub"] == 5 and dt >= 0.8: st["sub"] = 6; st["t"] = now; return f"Reply to {n1}".encode()
                     if st["sub"] == 6 and dt >= 0.8: st["sub"] = 7; st["t"] = now; return b"\r"
@@ -151,7 +150,7 @@ def _handle_p03(
                     if st["sub"] == 2 and dt >= 1.2: st["sub"] = 3; return b"\r"
                     if st["sub"] == 3 and _read_brain_logs(home).count("manual session launch ok") >= 3 and cur_side is not None:
                         st["sub"] = 4; st["t"] = now; return None
-                    if st["sub"] == 4 and not starting and oc_ready and dt >= 0.8:
+                    if st["sub"] == 4 and not starting and dt >= 0.8:
                         st["sub"] = 5; st["t"] = now; return ALT_L
                     if st["sub"] == 5 and dt >= 0.8: st["sub"] = 6; st["t"] = now; return f"Reply to {n2}".encode()
                     if st["sub"] == 6 and dt >= 0.8: st["sub"] = 7; st["t"] = now; return b"\r"
@@ -172,7 +171,7 @@ def _handle_p03(
                     if st["sub"] == 3 and dt >= 1.8: st["sub"] = 4; return b"\r"
                     if st["sub"] == 4 and _read_brain_logs(home).count("manual session launch ok") >= 4:
                         st["sub"] = 5; st["t"] = now; return None
-                    if st["sub"] == 5 and not starting and oc_ready and dt >= 0.8:
+                    if st["sub"] == 5 and not starting and dt >= 0.8:
                         st["sub"] = 6; st["t"] = now; return ALT_L
                     if st["sub"] == 6 and dt >= 0.8: st["sub"] = 7; st["t"] = now; return f"Reply to {n3}".encode()
                     if st["sub"] == 7 and dt >= 0.8: st["sub"] = 8; st["t"] = now; return b"\r"

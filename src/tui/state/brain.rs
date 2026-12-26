@@ -328,14 +328,13 @@ impl BrainPanelState {
 
     #[cfg(test)]
     pub(crate) fn install_main(&mut self, controller: AgentController) {
-        self.install_main_with_readiness(controller, std::time::Instant::now(), false, false);
+        self.install_main_with_readiness(controller, std::time::Instant::now(), false);
     }
 
     pub(crate) fn install_main_with_readiness(
         &mut self,
         controller: AgentController,
         now: std::time::Instant,
-        resumed: bool,
         prompt_started_turn: bool,
     ) {
         let handle =
@@ -348,10 +347,8 @@ impl BrainPanelState {
             };
         let _ = self.admissions.mark_live(handle);
         if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
-            let before_first_turn = crate::agent::launch_ready_before_first_turn(
-                controller.frontend_kind(),
-                resumed,
-            );
+            let before_first_turn =
+                crate::agent::launch_ready_before_first_turn(controller.frontend_kind());
             let tracker = if before_first_turn || prompt_started_turn {
                 crate::agent::ReadinessTracker::new(
                     now,
@@ -934,9 +931,8 @@ impl BrainPanelState {
         now: std::time::Instant,
     ) {
         let target = pending::PendingLaunchTarget::Additional(record.id.as_str().to_owned());
-        let resumed = resumed_session_id.is_some();
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
-            if crate::agent::launch_ready_before_first_turn(controller.frontend_kind(), resumed) {
+            if crate::agent::launch_ready_before_first_turn(controller.frontend_kind()) {
                 crate::agent::ReadinessTracker::new(
                     now,
                     controller.frontend_kind(),
@@ -1016,9 +1012,8 @@ impl BrainPanelState {
         now: std::time::Instant,
     ) -> anyhow::Result<()> {
         let target = pending::PendingLaunchTarget::Additional(record.id.as_str().to_owned());
-        let resumed = resumed_session_id.is_some();
         let readiness = controller.active_lifecycle_dir().map(|lifecycle_dir| {
-            if crate::agent::launch_ready_before_first_turn(controller.frontend_kind(), resumed) {
+            if crate::agent::launch_ready_before_first_turn(controller.frontend_kind()) {
                 crate::agent::ReadinessTracker::new(
                     now,
                     controller.frontend_kind(),

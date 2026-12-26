@@ -132,7 +132,6 @@ def _handle_p02(
                 dt = now - p1["t"]
                 text = snap.text()
                 starting = "Starting…" in text or "Starting..." in text
-                oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                 if detect_brain_panel_side(snap)[0] is not None:
                     geom_open_seen = True
                 st = p1["stage"]
@@ -141,7 +140,7 @@ def _handle_p02(
                         p1["stage"], p1["t"], p1["sub"] = "turn_main", now, 0
                     return None
                 if st == "turn_main":
-                    if p1["sub"] == 0 and not starting and oc_ready:
+                    if p1["sub"] == 0 and not starting:
                         p1["sub"] = 1; p1["t"] = now; return ALT_L
                     if p1["sub"] == 1 and dt >= 0.8: p1["sub"] = 2; p1["t"] = now; return f"Reply to {n1}".encode()
                     if p1["sub"] == 2 and dt >= 0.8: p1["sub"] = 3; p1["t"] = now; return b"\r"
@@ -160,7 +159,7 @@ def _handle_p02(
                     if p1["sub"] == 3 and dt >= 1.8: p1["sub"] = 4; return b"\r"
                     if p1["sub"] == 4 and _read_brain_logs(home).count("manual session launch ok") >= target_ok:
                         p1["sub"] = 5; p1["t"] = now; return None
-                    if p1["sub"] == 5 and not starting and oc_ready and dt >= 0.8:
+                    if p1["sub"] == 5 and not starting and dt >= 0.8:
                         p1["sub"] = 6; p1["t"] = now; return ALT_L
                     if p1["sub"] == 6 and dt >= 0.8: p1["sub"] = 7; p1["t"] = now; return f"Reply to {nonce_cur}".encode()
                     if p1["sub"] == 7 and dt >= 0.8: p1["sub"] = 8; p1["t"] = now; return b"\r"
@@ -317,13 +316,12 @@ def _handle_p02(
                 dt = now - p4["t"]
                 text = snap.text()
                 starting = "Starting…" in text or "Starting..." in text
-                oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                 if p4["stage"] == "wait_restore":
                     if _read_brain_logs(home).count("manual session launch ok") >= before_restore_ok + 3:
                         p4["stage"], p4["t"], p4["sub"] = "turn", now, 0
                     return None
                 if p4["stage"] == "turn":
-                    if p4["sub"] == 0 and not starting and oc_ready and dt >= 1.0:
+                    if p4["sub"] == 0 and not starting and dt >= 1.0:
                         p4["sub"] = 1
                         p4["t"] = now
                         return None if startup_pref == "brain_llm" else ALT_L

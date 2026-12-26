@@ -16,7 +16,6 @@ def valid_version(tool: str) -> str:
     return {
         "claude": "2.1.345 (Claude Code)",
         "codex": "codex-cli 0.178.0",
-        "opencode": "1.19.5",
         "pi": "1.10.0",
     }.get(tool, "2.1.345 (Claude Code)")
 
@@ -47,7 +46,7 @@ def valid_exec(
 def valid_m2_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
     row_id = case_key.split(":", 1)[0]
     parts = case_key.split(":")
-    tool = parts[1] if len(parts) > 1 and parts[1] in ("claude", "codex", "opencode", "pi") else "codex"
+    tool = parts[1] if len(parts) > 1 and parts[1] in ("claude", "codex", "pi") else "codex"
     phases = list(REQUIRED_PHASES[row_id])
     subchecks = {
         phase: {"ok": True, "measured": True, "detail": f"verified:{row_id}:{phase}"}
@@ -110,7 +109,7 @@ def valid_m2_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
 def valid_m1_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
     parts = case_key.split(":")
     row_id = parts[0]
-    tool = parts[1] if len(parts) > 1 and parts[1] in ("claude", "codex", "opencode", "pi") else "claude"
+    tool = parts[1] if len(parts) > 1 and parts[1] in ("claude", "codex", "pi") else "claude"
     is_forced = row_id == "A03" and case_key.endswith(":forced-failure")
     execs = [valid_exec("probe", tool, pid=5000, ppid=1001)]
     if not is_forced:

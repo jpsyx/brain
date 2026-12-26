@@ -84,3 +84,28 @@ impl Drop for ClaudeTranscript {
         let _ = std::fs::remove_dir(&self.project_dir);
     }
 }
+
+/// One pi session on disk, with pi's session discovery pointed at it.
+pub(crate) struct PiSession {
+    _override: Box<dyn std::any::Any>,
+}
+
+impl PiSession {
+    pub(crate) fn create(temporary: &tempfile::TempDir, session_id: &str) -> Self {
+        let sessions_dir = temporary.path().join("pi-sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("pi session directory");
+        std::fs::write(
+            sessions_dir.join(crate::agent::pi_session_file_name(
+                "9999-12-31T00-00-00-000Z",
+                session_id,
+            )),
+            "{\"type\":\"session\"}\n",
+        )
+        .expect("pi session file");
+        Self {
+            _override: Box::new(crate::agent::override_pi_sessions_dir_for_test(
+                &sessions_dir,
+            )),
+        }
+    }
+}

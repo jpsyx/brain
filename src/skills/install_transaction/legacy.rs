@@ -58,7 +58,7 @@ pub(super) fn backup(
         snapshot::ensure_parent(&dest, &tree)?;
         snapshot::copy(&identity.root.join(&tree), &dest.join(&tree), &before)?;
         inventory.insert(tree, before);
-        for frontend in [".claude", ".codex", ".opencode"] {
+        for frontend in [".claude", ".codex"] {
             let relative = format!("{frontend}/skills/{name}");
             snapshot::check_parent(&identity.root, &relative)?;
             let before = snapshot::read(&identity.root.join(&relative))?;

@@ -109,7 +109,7 @@ fn a_resume_the_frontend_refuses_reopens_as_a_fresh_session() {
 fn stopping_main_retains_the_frontend_rotated_session_id() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let recording = LaunchRecording::default();
     app.brain
         .replace_brain_transport(Box::new(LaunchRecordingTransport {
@@ -122,7 +122,7 @@ fn stopping_main_retains_the_frontend_rotated_session_id() {
         .interactive_agent_session_id()
         .map(str::to_owned)
         .expect("fresh placeholder");
-    let rotated = "opencode-real-session";
+    let rotated = "pi-real-session";
     let connection =
         rusqlite::Connection::open(app.context.state_db_path()).expect("state connection");
     connection
@@ -131,7 +131,7 @@ fn stopping_main_retains_the_frontend_rotated_session_id() {
     connection
         .execute(
             "UPDATE brain_sessions SET agent_session_id = ?1
-             WHERE agent_kind = 'opencode' AND agent_session_id = ?2
+             WHERE agent_kind = 'pi' AND agent_session_id = ?2
                AND brain_instance_id = ?3 AND locked_pid IS NOT NULL",
             rusqlite::params![rotated, placeholder, app.brain.instance()],
         )
@@ -151,58 +151,10 @@ fn stopping_main_retains_the_frontend_rotated_session_id() {
 }
 
 #[test]
-fn opencode_new_session_input_and_plugin_event_rotate_the_app_to_the_new_root() {
-    let temporary = tempfile::tempdir().expect("temporary directory");
-    let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
-    let recording = TransportRecording::default();
-    app.brain.replace_brain_transport(recording.transport());
-    assert!(app.open_or_focus_brain(None));
-    let pending = app
-        .brain
-        .interactive_agent_session_id()
-        .map(str::to_owned)
-        .expect("pending frontend session");
-
-    app.start_new_conversation();
-    assert_eq!(recording.inputs(), [b"/new\r".to_vec()]);
-    run_new_session_plugin_bridge(&app);
-
-    let scope = SessionScope::new(
-        AgentKind::OpenCode,
-        app.context.workspace().id(),
-        app.brain.interactive_actor().clone(),
-    );
-    let mappings = app.services.manual_sessions(&scope).unwrap();
-    assert_eq!(mappings.len(), 1);
-    assert_eq!(mappings[0].id(), app.brain.main_manual_session_id());
-    assert_eq!(mappings[0].agent_session().as_str(), "root-after-new");
-
-    assert!(app.stop_main_controller());
-
-    assert_eq!(
-        app.brain.interactive_agent_session_id(),
-        Some("root-after-new")
-    );
-    let connection =
-        rusqlite::Connection::open(app.context.state_db_path()).expect("state connection");
-    let prior_lock: Option<i64> = connection
-        .query_row(
-            "SELECT locked_pid FROM brain_sessions
-             WHERE agent_kind = 'opencode' AND agent_session_id = ?1",
-            [pending],
-            |row| row.get(0),
-        )
-        .expect("prior session row");
-    assert_eq!(prior_lock, None);
-    assert_eq!(recording.shutdowns(), 1);
-}
-
-#[test]
 fn agent_exit_relaunches_main_and_preserves_the_live_skill_tab() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let clock = receiver_durable_support::ReceiverClock::new();
     app.services
         .replace_receiver_sync_runtime(Box::new(clock.clone()));
@@ -220,11 +172,11 @@ fn agent_exit_relaunches_main_and_preserves_the_live_skill_tab() {
     app.open_triage_tab();
     assert_eq!(
         app.brain.main_controller().map(AgentController::kind),
-        Some(AgentKind::OpenCode)
+        Some(AgentKind::Pi)
     );
     assert_eq!(
         app.active_brain_controller().map(AgentController::kind),
-        Some(AgentKind::OpenCode)
+        Some(AgentKind::Pi)
     );
     main_recording.set_alive(false);
     app.shell.focus_brain();
@@ -317,7 +269,7 @@ fn half_page_scroll_targets_the_visible_skill_session_controller() {
 fn whole_shell_shutdown_explicitly_stops_every_agent_controller_once() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let main_recording = TransportRecording::default();
     app.brain
         .replace_brain_transport(main_recording.transport());
@@ -330,11 +282,11 @@ fn whole_shell_shutdown_explicitly_stops_every_agent_controller_once() {
     app.open_triage_tab();
     assert_eq!(
         app.brain.main_controller().map(AgentController::kind),
-        Some(AgentKind::OpenCode)
+        Some(AgentKind::Pi)
     );
     assert_eq!(
         app.active_brain_controller().map(AgentController::kind),
-        Some(AgentKind::OpenCode)
+        Some(AgentKind::Pi)
     );
 
     assert_eq!(app.shutdown_agent_controllers().len(), 0);
@@ -369,10 +321,10 @@ fn whole_shell_shutdown_returns_controller_errors_instead_of_swallowing_them() {
 
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let controller = AgentController::configured(
         app.context.command(),
-        AgentKind::OpenCode,
+        AgentKind::Pi,
         app.brain.interactive_actor().clone(),
         Box::new(FailingShutdownTransport),
     );
@@ -384,121 +336,5 @@ fn whole_shell_shutdown_returns_controller_errors_instead_of_swallowing_them() {
     assert_eq!(
         errors[0].to_string(),
         "transport error: injected shutdown failure"
-    );
-}
-
-fn run_new_session_plugin_bridge(app: &App) {
-    let hook_directory = app.context.workspace().root().join(".brain/hooks");
-    std::fs::create_dir_all(&hook_directory).expect("generic hook directory");
-    for name in ["agent_session_start_hook.py", "agent_session_stop_hook.py"] {
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("scripts")
-                .join(name),
-            hook_directory.join(name),
-        )
-        .expect("copy generic lifecycle hook");
-    }
-    let runtime = ["bun", "node"]
-        .into_iter()
-        .find(|candidate| {
-            std::process::Command::new(candidate)
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-        })
-        .expect("OpenCode plugin acceptance requires Bun or Node");
-    let response_id = app
-        .brain
-        .interactive_response_id()
-        .expect("interactive response id");
-    let mut cmd = std::process::Command::new(runtime);
-    cmd.arg(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/plugin_harness.js"),
-    )
-    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/opencode_brain_plugin.js"))
-    .arg("new_session")
-    .env(
-        "BRAIN_WORKSPACE_ID",
-        app.context.workspace().id().to_string(),
-    )
-    .env("BRAIN_WORKSPACE", app.context.workspace().name().as_str())
-    .env("BRAIN_ROOT", app.context.workspace().root())
-    .env(
-        "BRAIN_ACTOR_ID",
-        app.brain.interactive_actor().user_id().as_str(),
-    )
-    .env("BRAIN_CHANNEL", "interactive")
-    .env("BRAIN_AGENT_KIND", "opencode")
-    .env("BRAIN_INSTANCE_ID", app.brain.instance())
-    .env("BRAIN_PID", std::process::id().to_string())
-    .env("BRAIN_STATE_DB", app.context.state_db_path())
-    .env(
-        "BRAIN_RESPONSE_DIR",
-        app.context.workspace().paths().responses_dir(),
-    )
-    .env("BRAIN_RESPONSE_ID", response_id);
-    #[cfg(unix)]
-    let _grant = {
-        use fs2::FileExt as _;
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        let dir = tempfile::TempDir::new().unwrap();
-        let bundle = dir.path().join("bundle");
-        let lifecycle = bundle.join("lifecycle");
-        std::fs::create_dir_all(&lifecycle).unwrap();
-        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::set_permissions(&lifecycle, std::fs::Permissions::from_mode(0o700)).unwrap();
-        for name in [
-            "agent_session_start_hook.py",
-            "agent_session_stop_hook.py",
-            "receiver_observation_bridge.py",
-        ] {
-            std::fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts").join(name),
-                lifecycle.join(name),
-            )
-            .unwrap();
-        }
-        let lock_path = bundle.join("owner.lock");
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock_path)
-            .unwrap();
-        lock.lock_exclusive().unwrap();
-        let meta = std::fs::metadata(&lock_path).unwrap();
-        let lock_id = format!("{}:{}", meta.dev(), meta.ino());
-        let nonce = "test-opencode-new-session-nonce";
-        let grant = serde_json::json!({
-            "schema_version": 1,
-            "launch_nonce": nonce,
-            "generation": 1,
-            "role": "manual",
-            "owner_lock_id": lock_id,
-            "workspace_id": app.context.workspace().id().to_string(),
-            "actor_id": app.brain.interactive_actor().user_id().as_str(),
-            "channel": "interactive",
-            "frontend": "opencode",
-            "instance_id": app.brain.instance(),
-            "pid": std::process::id(),
-            "response_id": response_id,
-        });
-        let grant_path = lifecycle.join("grant.json");
-        std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
-        std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
-            .env("BRAIN_LAUNCH_NONCE", nonce);
-        (dir, lock)
-    };
-    let output = cmd
-        .output()
-        .expect("run OpenCode new-session plugin harness");
-    assert!(
-        output.status.success(),
-        "plugin harness failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
     );
 }

@@ -61,29 +61,24 @@ class LaunchDiagnosticsTests(unittest.TestCase):
                 ("session-start", "db-connect-OperationalError"),
                 ("observation", "db-lock-SECRETVALUE"),
                 ("stop-bridge", "exit-15551234567"),
-                ("opencode", "session_start_bridge-ok"),
                 ("pi", "session_stop_bridge-SECRETVALUE"),
             )
         )
         self.assertEqual(
             launch_diagnostics(logs).split(";")[0],
-            "hook[observation:db-lock=1|opencode:session_start_bridge-ok=1"
+            "hook[observation:db-lock=1"
             "|pi:session_stop_bridge-error=1|session-start:db-connect=1|stop-bridge:exit=1]",
         )
 
-    def test_every_plugin_lookup_and_receiver_reason_is_named(self) -> None:
+    def test_every_receiver_reason_is_named(self) -> None:
         reasons = (
-            "session_lookup",
-            "session_lookup_response",
-            "message_lookup",
-            "message_lookup_response",
             "receiver_acceptance_bridge-ok",
             "receiver_progress_bridge-failed",
             "accepted",
             "progressing",
             "completed",
         )
-        logs = "".join(f"t hook event=opencode reason={r} frontend=opencode\n" for r in reasons)
+        logs = "".join(f"t hook event=pi reason={r} frontend=pi\n" for r in reasons)
         self.assertNotIn("other", launch_diagnostics(logs))
 
     def test_oversized_restore_numbers_are_not_reported(self) -> None:

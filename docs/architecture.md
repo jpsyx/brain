@@ -22,10 +22,9 @@ execution surfaces are a persistent TUI and short-lived command families:
   full-width main-view geometry when zero sessions are open. The
   process owns the terminal until you quit and keeps UUID-scoped SQLite state
   for frontend sessions, completion delivery, and panel layout. Claude may
-  resume an eligible transcript no live process holds, OpenCode may resume an
-  eligible live root
-  session from the exact selected workspace, and Codex may resume when its
-  exact rollout remains on disk. Each frontend starts fresh when its evidence
+  resume an eligible transcript no live process holds, Codex may resume when its
+  exact rollout remains on disk, and pi may resume when its exact session file
+  does. Each frontend starts fresh when its evidence
   is missing.
   See
   [glossary.md](glossary.md) for the main-view / sub-view / panel vocabulary.
@@ -164,7 +163,7 @@ tui::run_tui(TuiLaunch) (thin persistent-shell facade)
        ├─ agent::SessionStore: reap dead locks, scoped resume / claim or register
        ├─ BrainPanelState owns one AgentController per live main or additional tab
        │    ├─ access::AccessPolicy snapshots trusted portable mode/root/actor
-       │    ├─ agent::{ClaudeFrontend,CodexFrontend,OpenCodeFrontend} translate semantic operations
+       │    ├─ agent::{ClaudeFrontend,CodexFrontend,PiFrontend} translate semantic operations
        │    ├─ agent::registry owns construction, lifecycle, health, and compatibility metadata
        │    └─ PtyPane clears inherited env, spawns the complete spec, and carries bytes
        ├─ Ctrl+L/H cycle views, Ctrl+T/B jump; Alt+H/L switch panel focus
@@ -208,7 +207,7 @@ rule applies across the large runtime families:
 
 | Boundary | Coordinator / public seam | Focused implementation modules |
 | --- | --- | --- |
-| Agent compatibility | `agent/{claude,opencode,pi}/probe.rs` | `agent/command_probe.rs` owns shared bounded subprocess execution; each frontend probe owns policy, caching, and characterization |
+| Agent compatibility | `agent/{claude,codex,pi}/probe.rs` | `agent/command_probe.rs` owns shared bounded subprocess execution; each frontend probe owns policy, caching, and characterization |
 | Ordinary task commands | `command/tasks.rs` | `tasks/set.rs` owns field mutation; `tasks/browse.rs` owns query resolution and browser launch |
 | Receiver installation | `command/server/receiver/{hooks,setup}.rs` | `hooks/{artifact,json}.rs` own confined artifacts and atomic JSON; `setup/validation.rs` owns pure input validation |
 | Workspace startup | `workspace/{bootstrap,initialize}.rs` | `bootstrap/selection.rs` owns selector precedence; `initialize/seed.rs` owns empty-workspace detection and seeding |
@@ -450,7 +449,7 @@ staging-result decisions; `active.rs` owns exact-claim renewal and polling,
 while `active/terminal.rs` owns terminal authorization and cleanup;
 `artifact.rs` owns content-free exact completion correlation;
 and `reply.rs` preserves immutable provider delivery. Fresh and native-resume
-prompts for Claude, Codex, OpenCode, and pi are initial launch data for the isolated
+prompts for Claude, Codex, and pi are initial launch data for the isolated
 controller. No receiver branch can select, borrow, or inject the main panel.
 
 Authenticated provider ingress now uses this foundation as its acceptance
@@ -480,10 +479,10 @@ pointer next to its runtime state (`active-logs.json` for the TUI,
 `sync-v2/active-log.json` for the sync v2 runner) so `brain logs path` and
 the TUI modals resolve the exact open file without guessing from mtimes.
 
-The frontend-neutral `agent` facade, concrete Claude/Codex/OpenCode/pi adapters,
+The frontend-neutral `agent` facade, concrete Claude/Codex/pi adapters,
 registry-driven construction and lifecycle metadata, PTY transport, main and
 triage controller ownership, receiver controller dispatch, advisory portable
-access modes, and the OpenCode lifecycle plugin are active. Coordinated
+access modes, and the pi lifecycle extension are active. Coordinated
 task-schema activation is available only through explicit workspace migration.
 The shared process control protocol, live TUI leases,
 heartbeats, crash recovery, final-TUI shutdown, opaque-ingress routing,
@@ -990,7 +989,7 @@ completion. Local cleanup is deliberately outside that transaction and removes
 only the completed or abandoned instance's response, snapshot, and sibling
 lock. `frontend` defines the
 crate-private frontend trait and adapter operation enum plus complete launch
-request and launch spec types. Concrete Claude, Codex, OpenCode, and pi adapters
+request and launch spec types. Concrete Claude, Codex, and pi adapters
 are also crate-private; callers and black-box tests construct a controller and
 cross only the facade. Public launch-spec and input-sequence values are the
 transport DTOs needed by external `AgentTransport` implementations, while
@@ -1001,8 +1000,9 @@ frontend-neutral `SessionStore`, immutable `SessionScope`, and durable
 `CompletionStatus`;
 the crate-level `session.rs` re-exports it and keeps adapter-backed command/env
 wrappers for compatibility callers and pure tests. `claude`, `codex`,
-`opencode`, and `pi` own launch syntax, input sequences, completion, transcript
-or session-discovery, and lifecycle rules. `direct_command` (split into `options.rs` for per-frontend option grammars, arity,
+and `pi` own launch syntax, input sequences, completion, resume evidence, and
+lifecycle rules. `retired` holds what Brain still says about OpenCode, which
+0.124.0 removed: the refusal wording and the recognizer for its old names. `direct_command` (split into `options.rs` for per-frontend option grammars, arity,
 ownership, and conflict checks and `prefix.rs` — with `prefix/forwarder/platform.rs`
 resolving Codex Node package native vendor binaries and failing closed when a
 recognized package has no resolvable vendor binary — for allowlisted non-authority prefix
@@ -1025,13 +1025,9 @@ additional tab owns one `AgentController` directly. Keyboard, receiver,
 draw, scroll, close, and event-loop code call controller semantics and never
 construct frontend keystrokes. Busy-turn follow-up is one controller operation;
 each adapter returns the complete native text and final-key sequence.
-`opencode` merges Brain's reserved inline configuration, performs isolated
-feature and schema probes, discovers resumable sessions for the exact selected
-root, and translates semantic controller actions to OpenCode's native input.
-Its compatibility probe runs version, TUI-option, session-list, generated-config,
-and plugin-load checks in disposable HOME/XDG roots. Claude's compatibility
-probe uses that same isolated runner to require Claude Code `2.1.345` or later,
-the oldest build known to honor the private profile, recognizing only one exact
+Claude's compatibility probe runs in disposable HOME/XDG roots to require Claude
+Code `2.1.345` or later, the oldest build known to honor the private profile,
+recognizing only one exact
 `major.minor.patch (Claude Code)` output record. `pi` builds its launch from a
 caller-chosen session id, declines project-local trust, points pi at exactly the
 skills Brain selected, and loads its own lifecycle extension; its probe checks
@@ -1048,7 +1044,7 @@ stream is rejected rather than truncated, and descendants holding pipes after
 leader exit are terminated with the owned process group. Each frontend's `probe.rs` retains only compatibility policy. `agent/preflight.rs`
 (with `preflight/binding.rs` for `CheckedCommand` binding the verified executable,
 sanitized `PATH`, forwarder chain, and Codex native vendor binary through pre-spawn
-and post-spawn `recheck_fast`, instruction probes, and OpenCode session discovery;
+and post-spawn `recheck_fast` and instruction probes;
 `preflight/context.rs` for allowlisted context-probe environment
 sanitization; `preflight/layers/` for static configuration-layer inspection
 across managed, user, profile, ancestor/repo-worktree, project, local, env, and
@@ -1072,9 +1068,7 @@ expanded forwarder chain, and exact version, using per-key single-flight
 coordination with cancellable, budgeted waits and never holding a process-wide
 mutex during IO. Policy layers, pi's model catalog (`--list-models`, run fresh
 in a disposable working directory), auth status, hooks, session history,
-receiver claims, and probe errors are never cached. Session discovery runs
-`session list --format json --pure` in the selected root and admits only non-archived,
-non-deleted root sessions whose reported directory resolves to that same root.
+receiver claims, and probe errors are never cached.
 `LaunchRequest::HookMetadata` is trusted input that adapters merge into the
 explicit child environment. The plan-mandated `LaunchSpec::hooks` slot is
 currently reserved and empty; `PtyPane` does not consume a second hook channel.
@@ -1082,7 +1076,7 @@ Receiver launches add the exact durable job token and its UUID-scoped
 observation path to that metadata. Main-panel and skill-session requests omit
 both values. The registry installs one normalized observation bridge and
 declares every managed event and exact source health check for Claude, Codex,
-OpenCode, and pi, so startup reconciliation replaces stale bridges without
+and pi, so startup reconciliation replaces stale bridges without
 discarding unrelated user hooks. Hook entries are managed by exact canonical or
 explicitly known legacy command values, never by a basename shared with a user
 script. Claude and Codex commands first require Brain's explicit `BRAIN_ROOT`
@@ -1291,7 +1285,7 @@ See [config.md](config.md) and [data-model.md](data-model.md).
 ### `skills/`
 The brain skill pipeline (sub-project B): render the bundled skills into the
 selected workspace's `.agents/skills` directory and fan them out to project
-frontends (Claude, **Codex**, and OpenCode). Split into `model` (the shared `Skill`/`SkillFile` type), `embed` (the
+frontends (Claude and **Codex**; pi is pointed at `.agents/skills` directly). Split into `model` (the shared `Skill`/`SkillFile` type), `embed` (the
 `include_dir!`-embedded `skills/` dir → bundled `Skill`s), `plugin` (whole user
 skills discovered from `<root>/.config/plugins/<name>/`), `extension` (parse a
 `<root>/.config/extensions/<skill>.md` into named `[hook]` sections + catch-all,
@@ -2280,10 +2274,10 @@ queueing (`MainRequestQueue`), and readiness-gated draining
 `BrainPanelState`) tracks explicit per-generation `MainReadiness`
 (`NotRequired`, `Pending { generation, before_first_turn }`,
 `Ready { generation }`, `Failed { generation }`) derived from
-`launch_ready_before_first_turn(kind, resumed)`: pre-turn-ready launches
-(Claude, pi, and resumed OpenCode) hold all queued prompts until verified
-`0600` `lifecycle/ready`, while first-turn-ready launches (Codex and cold fresh
-OpenCode) allow only the first queued prompt before `lifecycle/ready` and
+`launch_ready_before_first_turn(kind)`: pre-turn-ready launches
+(Claude and pi) hold all queued prompts until verified
+`0600` `lifecycle/ready`, while first-turn-ready launches (Codex) allow only the
+first queued prompt before `lifecycle/ready` and
 re-check `should_wait_for_main_readiness()` on every iteration of the drain
 loop so follow-ups wait until `lifecycle/ready` arrives.
 `App::poll_pending_launches()` drains queued Main requests immediately on
@@ -2419,8 +2413,7 @@ Unless `--no-manual-sessions` suppresses startup restore for that run,
 position order, through the common `app_manual_session/launch.rs` pipeline and
 `AgentController`. Claude
 validates that a transcript holds a real conversation no live process is still
-in, OpenCode validates exact-root live sessions, Codex
-validates its exact on-disk rollout, and pi validates its exact session file on
+in, Codex validates its exact on-disk rollout, and pi validates its exact session file on
 disk; each resumes or starts fresh from that
 adapter-owned evidence. Startup focus follows `default_tui_view` (keeping the
 resolved main view usable until Main is admitted; under `tasks`/`brain_dir`
@@ -2601,7 +2594,7 @@ as compatibility helpers for pure callers and tests. Live TUI panels build
 complete `LaunchRequest` values: the adapter supplies common workspace identity
 and `BRAIN_AGENT_KIND`; the main panel's `HookMetadata` adds instance, PID,
 state DB, and response attribution, while a skill-session panel adds only
-`BRAIN_SESSION_DONE_URL` and `BRAIN_SESSION_TOKEN`. `claude_cmd`, `codex_cmd`, `opencode_cmd`, `pi_cmd`, and `default_agent_frontend`
+`BRAIN_SESSION_DONE_URL` and `BRAIN_SESSION_TOKEN`. `claude_cmd`, `codex_cmd`, `pi_cmd`, and `default_agent_frontend`
 (which frontend this machine opens with no selector flag; resolved in
 `agent::default_frontend` right after bootstrap, since env needs a workspace)
 are machine-local brain env values. Each configured command is parsed through
@@ -2679,7 +2672,7 @@ ephemeral session per prompt, in its own brain-panel tab (see
 
 ### `state/`
 The SQLite state layer (`rusqlite`, WAL) at `<workspace-cache>/state.db`.
-`brain_sessions` tracks Claude, Codex, OpenCode, and pi sessions by a composite agent-kind,
+`brain_sessions` tracks Claude, Codex, and pi sessions by a composite agent-kind,
 session-ID, workspace-UUID, actor-ID, and channel key with a `locked_pid` lock
 and `active`/`completed` completion status;
 `meta` stores the `panel_side` layout preference and the
@@ -2974,10 +2967,8 @@ creation instead of immediate execution, unless the sender explicitly asks for
 both, requires any link in a reply to be the full destination URL rather than a
 shortened one, and ends with the trusted job token's exact marker. Claude and Codex
 submit and post-tool hooks feed the same content-free Python observation
-writer. OpenCode derives acceptance from incremental user-message parts and
-progress from its post-tool callback using bounded correlation, with no history
-scan on either path. Root `session.updated` events conservatively seed resumed
-native correlation while parent-bearing child updates remain ineligible. Native
+writer. The pi extension feeds it acceptance from pi's `input` event and
+progress from its tool events, with no history scan on either path. Native
 Claude/Codex `agent_id` child hooks are rejected. The owner-only,
 advisory-locked JSON snapshot is at most
 4096 bytes; same-directory flush and atomic replacement make its monotonic
@@ -3517,7 +3508,7 @@ installs and selected agenda-only capability views; there is no new loader.
 `skills/generation.rs` reconciles and captures published AGENTS bytes with their
 checked extension snapshot under the sync/install boundary. It releases both
 locks before frontend compatibility probes. `LaunchRequest` retains that one
-generation for all four adapters, including manual, skill-tab and receiver-recovery
+generation for every adapter, including manual, skill-tab and receiver-recovery
 launches. Actor/channel/access authority remains separate. Selected machine skill
 files retain their existing live-source semantics, while their workspace extension
 contribution comes from the captured generation.
@@ -3658,10 +3649,10 @@ pending deletions and restore current authoritative rows on rejection.
 
 ## M1 Prompt-Free Trust & Lifecycle Architecture (2026-12-18)
 
-- **Controller & Preparation (`src/agent/controller/`):** `bundle.rs` (backed by descriptor primitives in `bundle/fd.rs`, descriptor-confined removal in `bundle/cleanup.rs`, ownership/reaping in `bundle/owner.rs`, and grant boundaries in `bundle/grant.rs`) owns process-scoped `0700`/`0600` launch snapshot bundles under `~/.cache/brain/workspaces/<uuid>/launches/<id>/`, pinning `(dev, ino, uid == geteuid())` at creation and in `try_claim_for_reap_at` before opening `owner.lock` via `openat`, enforcing `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` + `fstat` identity re-verification across every cleanup retry and grant/owner operation, enumerating via `nix::dir::Dir`, unlinking via `unlinkat` (including non-regular entries inside recognized subdirs), and unlinking `owner.lock`/`owner.json` only once recognized subdirectories are empty and no unrecognized entries remain; `preparation.rs` validates immutable context, threads one monotonic `Budget` and `CancelToken` across availability, resume, instruction, and trust probes plus the spawn barrier, verifies managed workspace lifecycle scripts and manifest UUID via descriptor-confined `openat` (`O_NOFOLLOW | O_NONBLOCK`) with pre-spawn `VerifiedInputs::recheck` before copying all five scripts into `lifecycle/` at mode `0600`, strips reserved ambient `BRAIN_LIFECYCLE_DIR`/`BRAIN_OPENCODE_RESUME_ID`, seeds `BRAIN_OPENCODE_RESUME_ID` solely from validated OpenCode resume plans, and cleans up only its own private bundle on drop/cancel without disturbing concurrent launches; `pending.rs` runs availability/resume probing and `Preparation::begin` off the TUI event loop on cancellable `PendingLaunch` workers for Main, Additional, Skill (`BrainPanelState`), and Ordinary/Recovery Receiver (`DurableReceiverRun::{Probing,Preparing,RecoveryProbing,RecoveryPreparing}`) launches, polled nonblockingly on ticks with authority revalidation before spawn; `readiness.rs` enforces the 90 s launch-local `ready` marker bound (using `ReadinessTracker::new_deferred` + `arm_timeout` on turn start so idle promptless Codex and cold fresh OpenCode tabs never time out before their first turn, and polling with `services.monotonic_now()`), exposes `launch_ready_before_first_turn`, fences readiness tracking and polling by exact launch generation, and maps typed `LaunchFailureStage` values to closed content-free failure categories surfaced through `AgentError::Frontend`.
-- **Preflight & Per-Frontend Narrow Trust:** `src/agent/preflight/` enforces direct-command grammar, Mach-O/ELF & verified npm forwarder/runtime checks, descriptor-confined `openat` file verification (`files.rs`), and single-flight `CapabilityCache`. Claude isolates one canonical workspace in a private `CLAUDE_CONFIG_DIR` (`claude/{profile,settings,auth,launch_trust}.rs`) with `claude auth status --json` parity, and puts the user's own rules, skills and plugins back into it (`claude/user_setup.rs`); Codex verifies `codex-cli 0.178.0` or later, accepts a workspace's own Codex configuration only when the user's marks that workspace as trusted, parses TOML losslessly with `toml_edit`, queries `codex app-server` `hooks/list` (`codex/{probe,inventory,trust,launch_trust}.rs`), and emits merged `-c projects={...}` + `-c hooks.state={...}` for only the 4 verified Brain hooks; pi deduplicates `-na`/`--no-approve` and managed `-e` paths, rejects `-a`/`--approve`, and loads `--extension` from the private launch bundle; OpenCode runs `--pure` discovery, merges an RFC 8089 `file://` plugin URI pointing to the private launch bundle into `OPENCODE_CONFIG_CONTENT`, uses a loopback 404 npm registry in isolated compatibility probes, serializes early-marker acceptance before Stop, and routes validated `1.19.5` prompted resumes through `--mini` (failing closed when compatibility is unverified).
+- **Controller & Preparation (`src/agent/controller/`):** `bundle.rs` (backed by descriptor primitives in `bundle/fd.rs`, descriptor-confined removal in `bundle/cleanup.rs`, ownership/reaping in `bundle/owner.rs`, and grant boundaries in `bundle/grant.rs`) owns process-scoped `0700`/`0600` launch snapshot bundles under `~/.cache/brain/workspaces/<uuid>/launches/<id>/`, pinning `(dev, ino, uid == geteuid())` at creation and in `try_claim_for_reap_at` before opening `owner.lock` via `openat`, enforcing `openat(O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` + `fstat` identity re-verification across every cleanup retry and grant/owner operation, enumerating via `nix::dir::Dir`, unlinking via `unlinkat` (including non-regular entries inside recognized subdirs), and unlinking `owner.lock`/`owner.json` only once recognized subdirectories are empty and no unrecognized entries remain; `preparation.rs` validates immutable context, threads one monotonic `Budget` and `CancelToken` across availability, resume, instruction, and trust probes plus the spawn barrier, verifies managed workspace lifecycle scripts and manifest UUID via descriptor-confined `openat` (`O_NOFOLLOW | O_NONBLOCK`) with pre-spawn `VerifiedInputs::recheck` before copying all four scripts into `lifecycle/` at mode `0600`, strips the reserved ambient `BRAIN_LIFECYCLE_DIR`, and cleans up only its own private bundle on drop/cancel without disturbing concurrent launches; `pending.rs` runs availability/resume probing and `Preparation::begin` off the TUI event loop on cancellable `PendingLaunch` workers for Main, Additional, Skill (`BrainPanelState`), and Ordinary/Recovery Receiver (`DurableReceiverRun::{Probing,Preparing,RecoveryProbing,RecoveryPreparing}`) launches, polled nonblockingly on ticks with authority revalidation before spawn; `readiness.rs` enforces the 90 s launch-local `ready` marker bound (using `ReadinessTracker::new_deferred` + `arm_timeout` on turn start so idle promptless Codex tabs never time out before their first turn, and polling with `services.monotonic_now()`), exposes `launch_ready_before_first_turn`, fences readiness tracking and polling by exact launch generation, and maps typed `LaunchFailureStage` values to closed content-free failure categories surfaced through `AgentError::Frontend`.
+- **Preflight & Per-Frontend Narrow Trust:** `src/agent/preflight/` enforces direct-command grammar, Mach-O/ELF & verified npm forwarder/runtime checks, descriptor-confined `openat` file verification (`files.rs`), and single-flight `CapabilityCache`. Claude isolates one canonical workspace in a private `CLAUDE_CONFIG_DIR` (`claude/{profile,settings,auth,launch_trust}.rs`) with `claude auth status --json` parity, and puts the user's own rules, skills and plugins back into it (`claude/user_setup.rs`); Codex verifies `codex-cli 0.178.0` or later, accepts a workspace's own Codex configuration only when the user's marks that workspace as trusted, parses TOML losslessly with `toml_edit`, queries `codex app-server` `hooks/list` (`codex/{probe,inventory,trust,launch_trust}.rs`), and emits merged `-c projects={...}` + `-c hooks.state={...}` for only the 4 verified Brain hooks; pi deduplicates `-na`/`--no-approve` and managed `-e` paths, rejects `-a`/`--approve`, and loads `--extension` from the private launch bundle.
 - **Reversible Migration & Epoch 2 (`0.121.0`):** `src/startup_migration/prompt_free.rs` is registered as migration #20 with `RUNTIME_COMPAT_EPOCH = 2`, atomically migrating all ready workspaces to `HookLayout::Private` + `.brain/hooks/opencode_brain_plugin.js` (retiring exact baseline `.opencode/plugins/brain.js`) and cleanly reversing on `down` using frozen assets under `src/startup_migration/assets/m1/`.
-- **M2 Session-Grant Fence & Epoch 3 (`0.122.0`):** `src/agent/controller/bundle/grant.rs` writes a revocable `0600` `<bundle>/lifecycle/grant.json` and exposes `BRAIN_LAUNCH_NONCE` (stripped from ambient env alongside `BRAIN_LIFECYCLE_DIR`) so the three Python bridges (`agent_session_start_hook.py`, `agent_session_stop_hook.py`, `receiver_observation_bridge.py`) authoritatively verify the non-symlink, single-link, owner-UID `0600` grant, live `owner.lock` kernel lock contention, `role <-> channel` consistency, exact scope/PID/instance/expected-native/mapping lineage (with `binding-receipt.pending.json` crash reconciliation), and nonce inside SQLite `BEGIN IMMEDIATE` (committing SQLite before renewing `BEGIN IMMEDIATE` authority to publish `binding-receipt.json` and `ready`), while the two delegated JS/TS bridges (`opencode_brain_plugin.js`, `pi_brain_extension.ts`) pre-filter via `grantIsCurrent` before dispatching to Python. `src/startup_migration/session_grant.rs` is registered as migration #21 (`0.122.0`, `RUNTIME_COMPAT_EPOCH = 3`) with frozen M1 rollback assets under `src/startup_migration/assets/m2/`, bumping `REGISTRY_SCHEMA_VERSION` to `5` (minimal reversible `4 <-> 5` fence preflighted before earlier hook-writing migrations), adding `minimum_settler_epoch` to `PendingMigration`, and advancing `CONTROL_PROTOCOL_VERSION` to `3` with a typed versioned wire envelope that keeps read-only `Snapshot` (including `background_leases` for active `brain habits` servers) cross-version while rejecting incompatible mutating/registration traffic.
+- **M2 Session-Grant Fence & Epoch 3 (`0.122.0`):** `src/agent/controller/bundle/grant.rs` writes a revocable `0600` `<bundle>/lifecycle/grant.json` and exposes `BRAIN_LAUNCH_NONCE` (stripped from ambient env alongside `BRAIN_LIFECYCLE_DIR`) so the three Python bridges (`agent_session_start_hook.py`, `agent_session_stop_hook.py`, `receiver_observation_bridge.py`) authoritatively verify the non-symlink, single-link, owner-UID `0600` grant, live `owner.lock` kernel lock contention, `role <-> channel` consistency, exact scope/PID/instance/expected-native/mapping lineage (with `binding-receipt.pending.json` crash reconciliation), and nonce inside SQLite `BEGIN IMMEDIATE` (committing SQLite before renewing `BEGIN IMMEDIATE` authority to publish `binding-receipt.json` and `ready`), while the delegated TypeScript bridge (`pi_brain_extension.ts`) pre-filters via `grantIsCurrent` before dispatching to Python. `src/startup_migration/session_grant.rs` is registered as migration #21 (`0.122.0`, `RUNTIME_COMPAT_EPOCH = 3`) with frozen M1 rollback assets under `src/startup_migration/assets/m2/`, bumping `REGISTRY_SCHEMA_VERSION` to `5` (minimal reversible `4 <-> 5` fence preflighted before earlier hook-writing migrations), adding `minimum_settler_epoch` to `PendingMigration`, and advancing `CONTROL_PROTOCOL_VERSION` to `3` with a typed versioned wire envelope that keeps read-only `Snapshot` (including `background_leases` for active `brain habits` servers) cross-version while rejecting incompatible mutating/registration traffic.
 - **Change Log (2026-12-19):** Added M2 `0.122.0` revocable launch grants, epoch 3 / protocol v3 / registry schema v5 compatibility fence, and `PendingMigration.minimum_settler_epoch`.
 - **Change Log (2026-12-20, M2 Architecture Reconciliation):** Reconciled living architecture claims against the built `feat/multi-tui-m2` implementation: replaced remaining pre-M2 permanent-panel, Main auto-relaunch, `close_user_session`, and disabled Main/Receiver Close-picker descriptions with `AdmissionRegistry`-derived optional panel visibility, `MainHistoryState::{FirstAdoption, ClosedUnbound, Reserved(MainReservation)}`, single-boundary Main requests, `BrainPanelState::all_open_session_rows` (non-Main `SessionTabId` rows alongside static `ShowMainBrainSession`), and shared typed `App::close_session_target(CloseTarget)`; documented `skill_session/signal/{mod,slot}.rs` TUI-only `0600` `.slot` registration, `O_NOFOLLOW` + exclusive `fs2` revalidation, `record_done_authorized` atomic no-replace publication, and cross-process `retire_slot`; documented deferred manual retirement cleanup (`deferred_main_retire`, `deferred_additional_retires: BTreeMap<String, DeferredAdditionalRetire>`, `RetainedFailedController`, and `locked_session_for_instance_checked`); reconciled background receiver split visibility when admitted into an empty panel and exact Claude `2.1.345 (Claude Code)` private-profile build gating; and documented D64/D66 durable receiver uncertain-launch retention and fencing (`DurableReceiverRun::LaunchCleanupPending`, `Db::fence_uncertain_ordinary_launch`, `Db::terminalize_uncertain_receiver_launch`, shutdown-before-fence ordering, `cleanup/rotated_stale.rs` post-fence `P -> N` dead-PID detection, and Branch 2 `'fork'` / `recovery-native-session-unavailable` isolation).
 - **Change Log (2026-12-21, M2 v0.122.50 Final Polish):** Added explicit per-generation `MainReadiness` gating in `BrainPanelState` / `PendingLaunchTable`, intra-loop readiness re-checks in `App::drain_main_requests()`, deferred 90 s readiness timeout arming for idle promptless Codex and cold fresh OpenCode launches (`ReadinessTracker::new_deferred` + `arm_timeout`), deterministic `services.monotonic_now()` readiness polling, immediate `main_requests` discard and `AgentError::Frontend` remedy reporting on `ReadinessState::{TimedOut, ExitedBeforeReady}` (with single-pass settlement on concrete exit), and `AdmissionRegistry::advance_main_generation` to keep reused Main handles generation-aligned.
@@ -3685,3 +3676,4 @@ pending deletions and restore current authoritative rows on rejection.
 - **Change Log (2026-12-21, M2 v0.122.57 PTY Drop Reaping & Linux Clippy):** Updated `src/pty_pane/shutdown.rs` and `src/pty_pane.rs` so `PtyPane::drop()` clears `pinned_pgid` / `child_pid` / `killer` after signaling and hands slow-exiting leaders (> 50 ms `DROP_REAP_GRACE`) by value to the running observer thread's `ReapHandoff` slot (with a post-publish check and detached fallback reaper if the observer already exited), attached the non-reaping observer immediately after `spawn_command`, and resolved Linux `clippy -D warnings` lints in `shutdown.rs`.
 - **Change Log (2026-12-22, M2 v0.122.60 Shutdown Starting-Exclusion & OpenCode Interactive Readiness):** Updated `BrainPanelState::owned_manual_session_ids()` (`src/tui/state/brain.rs`) to exclude `AdmissionPhase::Starting` entries (which have not yet registered or claimed a SQLite row) while preserving `MainHistoryState::Reserved(_)` lock release on orderly shutdown; and updated `scripts/opencode_brain_plugin.js` + `scripts/agent_session_start_hook.py` so fresh interactive OpenCode launches bind SQLite and `binding-receipt.json` immediately on `session.created` (`"ready": false`) and defer `lifecycle/ready` until `session.status` reports `busy` (or assistant turn start / pre-stop `session.idle`), preventing queued PTY follow-ups from being cleared during OpenCode's Home-to-session navigation transition.
 - **Change Log (2026-12-22, M2 v0.122.61 Migration Digest Recognition & OpenCode `/new` Serialization):** Extended `src/startup_migration/prompt_free/transition.rs` (`recognized_digests.rs`) to recognize prior shipped `0.122.x` SHA-256 digests per managed script during startup-migration verification and legacy/reverse cleanup while still failing closed on unrecognized edits and symlinks; and hardened `scripts/opencode_brain_plugin.js` with single-active `currentRootSessionID`, one-shot launch-level `readyPublished`, serialized root start-hook execution across session IDs, and unified trimmed `resumeSeed` truthiness so `/new` rotations cannot leave stale deferred-ready entries that rotate SQLite or `binding-receipt.json` backwards.
+- **Change Log (2026-12-25, v0.124.0 OpenCode Removal):** Brain runs Claude, Codex, and pi. The OpenCode adapter, plugin, probes, and session discovery are gone, along with the controller seams only it used (`resume_candidate_exists_with`, `resume_candidate_exists_pinned_with`, `can_resume_response_session_pinned`) and the start bridge's deferred-ready path. `src/startup_migration/opencode_removal.rs` is migration #22 (`RUNTIME_COMPAT_EPOCH = 4`): it removes the installed files, archives saved sessions (`src/state/retired_frontend.rs`), and clears the env values; `down` restores the exact 0.123.1 state. Older migrations keep their frozen OpenCode assets, because their `down` paths still write them for the releases that expect them.

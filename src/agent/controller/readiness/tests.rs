@@ -19,7 +19,7 @@ fn readiness_expires_at_exact_90s_and_never_expires_once_ready() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = private_dir(&tmp);
     let started = Instant::now();
-    let mut tracker = ReadinessTracker::new(started, AgentKind::OpenCode, dir.clone());
+    let mut tracker = ReadinessTracker::new(started, AgentKind::Pi, dir.clone());
 
     assert_eq!(
         tracker.poll(started + Duration::from_millis(89_999), true),
@@ -33,10 +33,10 @@ fn readiness_expires_at_exact_90s_and_never_expires_once_ready() {
 
     // Valid marker transitions to Ready and never times out an idle manual turn at 600s.
     let marker = dir.join("ready");
-    std::fs::write(&marker, "opencode\n").expect("write marker");
+    std::fs::write(&marker, "pi\n").expect("write marker");
     std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).expect("chmod 0600");
 
-    let mut tracker2 = ReadinessTracker::new(started, AgentKind::OpenCode, dir);
+    let mut tracker2 = ReadinessTracker::new(started, AgentKind::Pi, dir);
     assert_eq!(
         tracker2.poll(started + Duration::from_secs(1), true),
         ReadinessState::Ready
@@ -107,10 +107,6 @@ fn failure_classification_maps_typed_stages_without_substring_misfires() {
         (
             LaunchFailureStage::Integrity,
             LaunchFailureCategory::ChangedBytes,
-        ),
-        (
-            LaunchFailureStage::DependencyStartup,
-            LaunchFailureCategory::DependencyStartup,
         ),
         (
             LaunchFailureStage::Policy,

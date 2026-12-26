@@ -17,14 +17,13 @@ use crate::{
     workspace::WorkspaceContext,
 };
 
-const RESERVED_LAUNCH_ENV: [&str; 4] = [
+const RESERVED_LAUNCH_ENV: [&str; 3] = [
     "BRAIN_LIFECYCLE_DIR",
     "BRAIN_LAUNCH_NONCE",
-    "BRAIN_OPENCODE_RESUME_ID",
     "BRAIN_REQUIRE_GRANT",
 ];
 
-const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 5] = [
+const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 4] = [
     (
         "agent_session_start_hook.py",
         include_bytes!("../../../scripts/agent_session_start_hook.py"),
@@ -36,10 +35,6 @@ const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 5] = [
     (
         "receiver_observation_bridge.py",
         include_bytes!("../../../scripts/receiver_observation_bridge.py"),
-    ),
-    (
-        "opencode_brain_plugin.js",
-        include_bytes!("../../../scripts/opencode_brain_plugin.js"),
     ),
     (
         "pi_brain_extension.ts",
@@ -83,14 +78,9 @@ impl Preparation {
         let cancel = request.preparation_cancel().cloned().unwrap_or_default();
         ensure_preparation_active(budget, &cancel)?;
 
-        let mode = crate::agent::registry::LaunchMode::for_launch(
-            request.session_plan(),
-            request.initial_prompt(),
-        );
         let decision = crate::agent::controller::compatibility::decide_for_frontend(
             controller_workspace,
             frontend,
-            mode,
             budget,
             &cancel,
         )?;
@@ -153,19 +143,9 @@ impl Preparation {
             checked.bind_launch_spec(&mut spec);
         }
 
-        // Strip reserved lifecycle/resume bindings from ambient or unowned env entries.
+        // Strip reserved lifecycle bindings from ambient or unowned env entries.
         spec.environment
             .retain(|(name, _)| !RESERVED_LAUNCH_ENV.contains(&name.as_str()));
-
-        // Seed BRAIN_OPENCODE_RESUME_ID solely from the authenticated validated resume plan.
-        if frontend.kind() == crate::agent::AgentKind::OpenCode
-            && let crate::agent::SessionPlan::Resume(session) = prepared.session_plan()
-        {
-            spec.environment.push((
-                "BRAIN_OPENCODE_RESUME_ID".to_owned(),
-                session.as_str().to_owned(),
-            ));
-        }
 
         // Construct the per-launch grant payload bound to this launch's nonce
         // and generation; `grant.json` is written only at `Preparation::spawn`

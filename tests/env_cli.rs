@@ -243,9 +243,8 @@ fn the_default_agent_frontend_is_claude_until_this_machine_says_otherwise() {
         String::from_utf8_lossy(&unset.stderr)
     );
 
-    // The flag spells it `--open-code`; the store keeps one canonical spelling.
     let set = brain_command(&home, &config_home)
-        .args(["env", "set", "default_agent_frontend=Open-Code"])
+        .args(["env", "set", "default_agent_frontend=CoDex"])
         .output()
         .expect("set the default frontend");
     assert!(
@@ -255,13 +254,54 @@ fn the_default_agent_frontend_is_claude_until_this_machine_says_otherwise() {
     );
     // The confirmation must report what was stored, not what was typed.
     let confirmation = String::from_utf8_lossy(&set.stdout);
-    assert!(confirmation.contains("opencode"), "{confirmation}");
-    assert!(!confirmation.contains("Open-Code"), "{confirmation}");
+    assert!(confirmation.contains("codex"), "{confirmation}");
+    assert!(!confirmation.contains("CoDex"), "{confirmation}");
     let stored = brain_command(&home, &config_home)
         .args(["env", "get", "default_agent_frontend"])
         .output()
         .expect("read the stored default");
-    assert_eq!(String::from_utf8_lossy(&stored.stdout).trim(), "opencode");
+    assert_eq!(String::from_utf8_lossy(&stored.stdout).trim(), "codex");
+}
+
+#[test]
+fn removed_opencode_settings_are_refused_with_an_explanation() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let config_home = tempfile::tempdir().expect("config tempdir");
+    write_env(&config_home);
+    make_ready(&home, &config_home);
+
+    for assignment in [
+        "default_agent_frontend=opencode",
+        "default_agent_frontend=open-code",
+        "opencode_cmd=opencode --model x",
+    ] {
+        let output = brain_command(&home, &config_home)
+            .args(["env", "set", assignment])
+            .output()
+            .expect("reject a removed setting");
+
+        assert!(!output.status.success(), "{assignment}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("removed OpenCode support"),
+            "{assignment}: {stderr}"
+        );
+        assert!(
+            stderr.contains("claude, codex, or pi"),
+            "{assignment}: {stderr}"
+        );
+    }
+    let listed = brain_command(&home, &config_home)
+        .args(["env", "list"])
+        .output()
+        .expect("list env");
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout)
+            .to_lowercase()
+            .contains("opencode"),
+        "{}",
+        String::from_utf8_lossy(&listed.stdout)
+    );
 }
 
 #[test]
@@ -278,7 +318,7 @@ fn an_unknown_default_agent_frontend_is_rejected_with_the_valid_set() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("claude, codex, opencode"), "{stderr}");
+    assert!(stderr.contains("claude, codex, pi"), "{stderr}");
     // The store keeps the previous (unset → default) value.
     let stored = brain_command(&home, &config_home)
         .args(["env", "get", "default_agent_frontend"])

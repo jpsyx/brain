@@ -153,7 +153,7 @@ fn brain_state_assigns_monotonic_skill_tab_ids_and_keeps_session_identity() {
             SkillSessionKey::Custom(0),
             "Inbox".to_owned(),
             "token-two".to_owned(),
-            controller(AgentKind::OpenCode),
+            controller(AgentKind::Pi),
         )
         .expect("second tab identity");
 
@@ -202,7 +202,7 @@ fn skill_and_receiver_tabs_share_monotonic_ids_and_one_stable_strip_order() {
             SkillSessionKey::Custom(0),
             "Inbox".to_owned(),
             "token-two".to_owned(),
-            controller(AgentKind::OpenCode),
+            controller(AgentKind::Pi),
         )
         .expect("second skill tab");
 
@@ -239,7 +239,7 @@ fn skill_tab_id_exhaustion_is_fallible_and_does_not_mutate_state() {
             SkillSessionKey::Custom(0),
             "Final identity".to_owned(),
             "token-final".to_owned(),
-            controller(AgentKind::OpenCode),
+            controller(AgentKind::Pi),
         )
         .expect("the final representable allocation");
     assert_eq!(final_id, SessionTabId(u32::MAX - 1));

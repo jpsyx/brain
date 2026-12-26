@@ -30,7 +30,7 @@ const SETTINGS: &str = ".claude/settings.json";
 const CODEX_HOOKS: &str = ".codex/hooks.json";
 
 /// Every agent lifecycle file Brain writes into a workspace root.
-const LIFECYCLE_FILES: [&str; 11] = [
+const LIFECYCLE_FILES: [&str; 10] = [
     ".claude/settings.json",
     ".claude/brain-hooks/claude_session_start_hook.py",
     ".claude/brain-hooks/agent_session_start_hook.py",
@@ -41,7 +41,6 @@ const LIFECYCLE_FILES: [&str; 11] = [
     ".brain/hooks/agent_session_stop_hook.py",
     ".brain/hooks/receiver_observation_bridge.py",
     ".brain/hooks/pi_brain_extension.ts",
-    ".brain/hooks/opencode_brain_plugin.js",
 ];
 
 /// The owner's own Claude settings in the workspace, before Brain merged

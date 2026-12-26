@@ -13,14 +13,14 @@ fn receiver_observation_diagnostics_have_one_stable_content_free_shape() {
     let diagnostic = receiver_observation_diagnostic(
         job_id,
         "00000000-0000-4000-8000-000000000002",
-        AgentKind::OpenCode,
+        AgentKind::Pi,
         ReceiverJobState::Processing,
         None,
         "tab-identity-mismatch",
     );
     assert_eq!(
         diagnostic,
-        "receiver observation job=00000000-0000-4000-8000-000000000001 instance=00000000-0000-4000-8000-000000000002 frontend=opencode prior=processing boundary=none category=tab-identity-mismatch"
+        "receiver observation job=00000000-0000-4000-8000-000000000001 instance=00000000-0000-4000-8000-000000000002 frontend=pi prior=processing boundary=none category=tab-identity-mismatch"
     );
     for private in [
         "11111111-1111-4111-8111-111111111111",

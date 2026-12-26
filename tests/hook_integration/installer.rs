@@ -78,12 +78,9 @@ fn installer_self_heals_repeated_progress_artifacts() {
     let home = temp.path().join("home");
     let selected_root = temp.path().join("family");
     let hooks = selected_root.join(".brain/hooks");
-    let plugins = selected_root.join(".opencode/plugins");
     std::fs::create_dir_all(&home).expect("create home");
     std::fs::create_dir_all(&hooks).expect("create hooks");
-    std::fs::create_dir_all(&plugins).expect("create plugins");
     std::fs::write(hooks.join("receiver_observation_bridge.py"), "stale\n").expect("stale bridge");
-    std::fs::write(plugins.join("brain.js"), "stale\n").expect("stale plugin");
     let selected_root = std::fs::canonicalize(selected_root).expect("canonical selected root");
 
     let output = Command::new("bash")
@@ -98,8 +95,8 @@ fn installer_self_heals_repeated_progress_artifacts() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        std::fs::read_to_string(plugins.join("brain.js")).unwrap(),
-        include_str!("../../scripts/opencode_brain_plugin.js")
+        std::fs::read_to_string(hooks.join("receiver_observation_bridge.py")).unwrap(),
+        include_str!("../../scripts/receiver_observation_bridge.py")
     );
 
     let cache = selected_root.join("cache");
@@ -202,10 +199,7 @@ fn installer_uses_the_explicit_selected_root_and_relative_project_commands() {
     ] {
         assert!(selected_root.join(".brain/hooks").join(name).is_file());
     }
-    assert_eq!(
-        std::fs::read_to_string(selected_root.join(".opencode/plugins/brain.js")).unwrap(),
-        include_str!("../../scripts/opencode_brain_plugin.js")
-    );
+    assert!(!selected_root.join(".opencode").exists());
     assert!(!ignored_env_root.exists());
     assert!(!home.join("brain").exists());
 }
@@ -334,12 +328,13 @@ fn installer_rejects_a_static_artifact_parent_symlink_outside_the_selected_root(
     let temp = tempfile::TempDir::new().expect("tempdir");
     let home = temp.path().join("home");
     let selected_root = temp.path().join("family");
-    let outside_plugins = temp.path().join("outside-plugins");
-    std::fs::create_dir_all(selected_root.join(".opencode")).expect("OpenCode directory");
-    std::fs::create_dir_all(&outside_plugins).expect("outside plugin directory");
-    std::fs::write(outside_plugins.join("brain.js"), "outside\n").expect("outside sentinel");
-    std::os::unix::fs::symlink(&outside_plugins, selected_root.join(".opencode/plugins"))
-        .expect("plugin parent symlink");
+    let outside_hooks = temp.path().join("outside-hooks");
+    let sentinel = outside_hooks.join("agent_session_start_hook.py");
+    std::fs::create_dir_all(selected_root.join(".brain")).expect("Brain directory");
+    std::fs::create_dir_all(&outside_hooks).expect("outside hook directory");
+    std::fs::write(&sentinel, "outside\n").expect("outside sentinel");
+    std::os::unix::fs::symlink(&outside_hooks, selected_root.join(".brain/hooks"))
+        .expect("hook parent symlink");
 
     let output = Command::new("bash")
         .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/install_hook.sh"))
@@ -349,8 +344,5 @@ fn installer_rejects_a_static_artifact_parent_symlink_outside_the_selected_root(
         .expect("run hook installer");
 
     assert!(!output.status.success());
-    assert_eq!(
-        std::fs::read_to_string(outside_plugins.join("brain.js")).unwrap(),
-        "outside\n"
-    );
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside\n");
 }

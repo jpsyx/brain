@@ -63,7 +63,7 @@ def observed_case_runs() -> list[ObservedPtyRun]:
 
 _ARG_FRONTENDS: dict[str, str] = {
     "--claude": "claude", "-cl": "claude", "--codex": "codex", "-cx": "codex",
-    "--open-code": "opencode", "-oc": "opencode", "--pi": "pi", "-pi": "pi",
+    "--pi": "pi", "-pi": "pi",
 }
 
 

@@ -9,7 +9,7 @@ use crate::state::{ReceiverJobState, ReceiverNonterminalObservationPhase, Receiv
 fn one_app_poll_rebuilds_the_durable_cursor_and_commits_only_missed_boundaries_atomically() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     app.services
         .replace_receiver_sync_runtime(Box::new(ReceiverClock::at_unix_ms(1_000)));

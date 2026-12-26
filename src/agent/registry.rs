@@ -4,11 +4,10 @@ mod compatibility;
 mod contract;
 pub(crate) mod events;
 
-pub(crate) use compatibility::{Compatibility, LaunchMode};
+pub(crate) use compatibility::Compatibility;
 
 use contract::{
-    CLAUDE_HEALTH, CLAUDE_LIFECYCLE, CODEX_HEALTH, CODEX_LIFECYCLE, OPENCODE_HEALTH,
-    OPENCODE_LIFECYCLE, PI_HEALTH, PI_LIFECYCLE,
+    CLAUDE_HEALTH, CLAUDE_LIFECYCLE, CODEX_HEALTH, CODEX_LIFECYCLE, PI_HEALTH, PI_LIFECYCLE,
 };
 pub(crate) use contract::{
     HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, LifecycleInstallation,
@@ -24,12 +23,10 @@ use std::path::Path;
 use crate::{
     access::EnforcementEvidence,
     agent::{
-        AgentFrontend, AgentKind, ClaudeFrontend, CodexFrontend, OpenCodeFrontend, PiFrontend,
-        Preflight, SessionPlan,
+        AgentFrontend, AgentKind, ClaudeFrontend, CodexFrontend, PiFrontend, Preflight,
+        SessionPlan,
         command_probe::{Budget, CancelToken},
-        direct_command::{
-            CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, OPENCODE_GRAMMAR, PI_GRAMMAR,
-        },
+        direct_command::{CLAUDE_GRAMMAR, CODEX_GRAMMAR, CommandGrammar, PI_GRAMMAR},
         preflight::{PreflightError, unavailable_error},
     },
     workspace::{CommandContext, WorkspaceContext},
@@ -110,12 +107,11 @@ impl FrontendRegistration {
     pub(crate) fn decide(
         &self,
         preflight: &Preflight,
-        mode: LaunchMode,
     ) -> Result<Compatibility, crate::agent::AgentError> {
         let Some(probe) = self.compatibility_probe else {
             return Ok(Compatibility::ready(None));
         };
-        probe(preflight)?.enforce(mode)
+        probe(preflight)
     }
 
     pub(crate) fn check_compatibility_decision(
@@ -123,7 +119,6 @@ impl FrontendRegistration {
         command: &str,
         workspace: Option<&WorkspaceContext>,
         home: Option<&Path>,
-        mode: LaunchMode,
     ) -> Option<Result<Compatibility, crate::agent::AgentError>> {
         self.compatibility_probe?;
         let preflight = match Preflight::for_command(
@@ -139,7 +134,7 @@ impl FrontendRegistration {
             Err(PreflightError::NotFound) => return Some(Err(unavailable_error(self.kind))),
             Err(PreflightError::Rejected(error)) => return Some(Err(error)),
         };
-        Some(self.decide(&preflight, mode))
+        Some(self.decide(&preflight))
     }
 
     #[cfg(test)]
@@ -149,7 +144,7 @@ impl FrontendRegistration {
         workspace: Option<&WorkspaceContext>,
         home: Option<&Path>,
     ) -> Option<Result<Option<String>, crate::agent::AgentError>> {
-        self.check_compatibility_decision(command, workspace, home, LaunchMode::Interactive)
+        self.check_compatibility_decision(command, workspace, home)
             .map(|result| result.map(|compat| compat.version().map(str::to_owned)))
     }
 
@@ -195,13 +190,6 @@ fn codex_frontend(_workspace: &WorkspaceContext, configured: String) -> Box<dyn 
     Box::new(CodexFrontend::new(configured))
 }
 
-fn opencode_frontend(workspace: &WorkspaceContext, configured: String) -> Box<dyn AgentFrontend> {
-    Box::new(OpenCodeFrontend::for_workspace(
-        configured,
-        workspace.root(),
-    ))
-}
-
 fn pi_frontend(workspace: &WorkspaceContext, configured: String) -> Box<dyn AgentFrontend> {
     Box::new(PiFrontend::for_workspace(configured, workspace.root()))
 }
@@ -210,7 +198,7 @@ const fn advisory_evidence(_command: &str) -> EnforcementEvidence {
     EnforcementEvidence::advisory_only()
 }
 
-static REGISTRATIONS: [FrontendRegistration; 4] = [
+static REGISTRATIONS: [FrontendRegistration; 3] = [
     FrontendRegistration {
         kind: AgentKind::Claude,
         label: "Claude",
@@ -238,19 +226,6 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
         command_grammar: &CODEX_GRAMMAR,
     },
     FrontendRegistration {
-        kind: AgentKind::OpenCode,
-        label: "OpenCode",
-        command_key: "opencode_cmd",
-        default_command: super::DEFAULT_OPENCODE_COMMAND,
-        constructor: opencode_frontend,
-        command_builder: OpenCodeFrontend::command_for,
-        lifecycle: &OPENCODE_LIFECYCLE,
-        health_checks: &OPENCODE_HEALTH,
-        capability_evidence: advisory_evidence,
-        compatibility_probe: Some(super::opencode_compatibility_decision),
-        command_grammar: &OPENCODE_GRAMMAR,
-    },
-    FrontendRegistration {
         kind: AgentKind::Pi,
         label: "pi",
         command_key: "pi_cmd",
@@ -267,7 +242,7 @@ static REGISTRATIONS: [FrontendRegistration; 4] = [
 
 /// Every frontend registration in stable display order.
 #[must_use]
-pub(crate) const fn registrations() -> &'static [FrontendRegistration; 4] {
+pub(crate) const fn registrations() -> &'static [FrontendRegistration; 3] {
     &REGISTRATIONS
 }
 
@@ -344,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_probes_compatibility_for_all_four_frontends() {
+    fn registry_probes_compatibility_for_every_frontend() {
         assert!(
             registration(AgentKind::Claude).requires_compatibility_probe(),
             "Claude receiver hooks require the prompt_id compatibility floor"
@@ -352,10 +327,6 @@ mod tests {
         assert!(
             registration(AgentKind::Codex).requires_compatibility_probe(),
             "Codex requires codex-cli 0.178.0 or later"
-        );
-        assert!(
-            registration(AgentKind::OpenCode).requires_compatibility_probe(),
-            "OpenCode retains its existing capability probe"
         );
         assert!(
             registration(AgentKind::Pi).requires_compatibility_probe(),
@@ -473,19 +444,5 @@ mod tests {
                 )
             );
         }
-    }
-
-    #[test]
-    fn d42_opencode_compatibility_distinguishes_interactive_from_prompted_resume() {
-        let compat = Compatibility::with_prompted_resume(
-            Some("1.19.5".to_owned()),
-            Err(crate::agent::AgentError::Frontend(
-                "use OpenCode 1.19.5 with `--mini` support for prompted resume".to_owned(),
-            )),
-        );
-        assert!(compat.prompted_resume().is_err());
-        assert!(compat.detail().contains("interactive ok"));
-        assert!(compat.clone().enforce(LaunchMode::Interactive).is_ok());
-        assert!(compat.enforce(LaunchMode::PromptedResume).is_err());
     }
 }

@@ -116,8 +116,8 @@ impl Fixture {
         for path in [
             ".brain/hooks/agent_session_start_hook.py",
             ".brain/hooks/agent_session_stop_hook.py",
+            ".brain/hooks/pi_brain_extension.ts",
             ".claude/settings.json",
-            ".brain/hooks/opencode_brain_plugin.js",
         ] {
             assert!(!self.context.workspace.root().join(path).exists(), "{path}");
         }
@@ -225,8 +225,8 @@ fn every_persistence_and_hook_failure_restores_exact_selected_bytes_and_peer_sta
         CommitStep::Directory("codex-settings"),
         CommitStep::Lock("codex-settings"),
         CommitStep::Hook("codex-settings"),
-        CommitStep::Directory("opencode-plugin"),
-        CommitStep::Hook("opencode-plugin"),
+        CommitStep::Directory("pi-extension"),
+        CommitStep::Hook("pi-extension"),
     ] {
         let fixture = Fixture::new();
         let before = fixture.tree_snapshot();

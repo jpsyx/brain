@@ -39,9 +39,7 @@ fn capability_status_reports_request_availability_and_honest_frontend_enforcemen
     // pi has no MCP mechanism at all, so a requested MCP is unavailable there
     // however complete its machine-local material is.
     assert!(
-        status.contains(
-            "Claude=strictly-selected  Codex=advisory-only  OpenCode=advisory-only  pi=unavailable"
-        ),
+        status.contains("Claude=strictly-selected  Codex=advisory-only  pi=unavailable"),
         "{status}"
     );
     assert!(
@@ -49,9 +47,7 @@ fn capability_status_reports_request_availability_and_honest_frontend_enforcemen
         "{status}"
     );
     assert!(
-        status.contains(
-            "Claude=unavailable  Codex=unavailable  OpenCode=unavailable  pi=unavailable"
-        ),
+        status.contains("Claude=unavailable  Codex=unavailable  pi=unavailable"),
         "{status}"
     );
     assert!(
@@ -60,9 +56,7 @@ fn capability_status_reports_request_availability_and_honest_frontend_enforcemen
     );
     // pi is the one frontend Brain can point at exactly one skill directory.
     assert!(
-        status.contains(
-            "Claude=advisory-only  Codex=advisory-only  OpenCode=advisory-only  pi=strictly-selected"
-        ),
+        status.contains("Claude=advisory-only  Codex=advisory-only  pi=strictly-selected"),
         "{status}"
     );
     assert!(!status.contains("machine-secret"), "{status}");
@@ -92,7 +86,7 @@ fn capability_status_downgrades_claude_for_an_indirect_configured_command() {
     );
 
     assert!(
-        status.contains("Claude=advisory-only  Codex=advisory-only  OpenCode=advisory-only"),
+        status.contains("Claude=advisory-only  Codex=advisory-only"),
         "{status}"
     );
 }
@@ -101,7 +95,6 @@ fn frontend_commands(claude: &str) -> Vec<(AgentKind, String)> {
     vec![
         (AgentKind::Claude, claude.to_owned()),
         (AgentKind::Codex, "codex".to_owned()),
-        (AgentKind::OpenCode, "opencode".to_owned()),
         (AgentKind::Pi, "pi".to_owned()),
     ]
 }

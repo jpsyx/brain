@@ -63,12 +63,12 @@ fn doctor_plan_names_every_check_before_running() {
 }
 
 #[test]
-fn doctor_renders_read_only_opencode_compatibility_health() {
+fn doctor_renders_read_only_compatibility_health() {
     let workspace = crate::workspace::WorkspaceName::parse("work").unwrap();
     let mut compatible = Diagnosis::default();
     compatible.record_frontend_compatibility(
-        crate::agent::AgentKind::OpenCode,
-        Ok(Some("1.18.14".to_owned())),
+        crate::agent::AgentKind::Codex,
+        Ok(Some("0.178.0".to_owned())),
     );
     let ready = format_workspace_report(
         &compatible,
@@ -78,15 +78,15 @@ fn doctor_renders_read_only_opencode_compatibility_health() {
         crate::theme::Theme::dark(false),
     );
     assert!(
-        ready.contains("OpenCode compatibility: ready (1.18.14)"),
+        ready.contains("Codex compatibility: ready (0.178.0)"),
         "{ready}"
     );
 
     let mut incompatible = Diagnosis::default();
     incompatible.record_frontend_compatibility(
-        crate::agent::AgentKind::OpenCode,
+        crate::agent::AgentKind::Codex,
         Err(crate::agent::AgentError::Frontend(
-            "missing --session".to_owned(),
+            "missing app-server".to_owned(),
         )),
     );
     assert!(!incompatible.is_ok());
@@ -97,7 +97,7 @@ fn doctor_renders_read_only_opencode_compatibility_health() {
         &[],
         crate::theme::Theme::dark(false),
     );
-    assert!(broken.contains("missing --session"), "{broken}");
+    assert!(broken.contains("missing app-server"), "{broken}");
 }
 
 #[test]

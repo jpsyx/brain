@@ -5,8 +5,7 @@ agent in the brain panel. Read [glossary.md](glossary.md) for the
 main-view / brain-panel vocabulary and [integrations.md](integrations.md) for
 how the existing frontends are wired before you start.
 
-`brain` supports Claude Code, OpenAI Codex, OpenCode, and pi. Every one of them
-reaches the application through the same facade: application code only ever
+`brain` supports Claude Code, OpenAI Codex, and pi. Every one of them reaches the application through the same facade: application code only ever
 holds an `AgentController`, and a **frontend adapter** translates neutral
 operations into that agent's own launch flags, keystrokes, session files, and
 lifecycle events. Nothing outside `src/agent/` may name a concrete adapter
@@ -122,8 +121,7 @@ there or every observation it writes is rejected.
 
 The bridges read the `BRAIN_*` identity variables from the environment, so the
 adapter must forward them (see `RUNTIME_ENVIRONMENT` / `BRAIN_ENVIRONMENT` in
-`scripts/opencode_brain_plugin.js` and `scripts/pi_brain_extension.ts` for the
-exact allowlist) and must never raise: a crash inside the agent is loud and
+`scripts/pi_brain_extension.ts` for the exact allowlist) and must never raise: a crash inside the agent is loud and
 would distract from the session.
 
 Declare how the artifact is installed in `src/agent/registry/contract.rs`:
@@ -146,8 +144,8 @@ requires an exact `HealthCheckExpectation::ManagedEvent` match against the canon
 
 ## 4. The compatibility probe
 
-Model it on `src/agent/claude/probe.rs` (version floor) and
-`src/agent/opencode/probe.rs` (capability interrogation). A probe:
+Model it on `src/agent/claude/probe.rs` (exact version) and
+`src/agent/pi/probe.rs` (version floor plus the flags Brain appends). A probe:
 
 - runs read-only commands through `command_probe::ShellProbeRunner`, which
   gives each probe its own process group and a null stdin so a probe can never

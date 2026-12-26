@@ -137,10 +137,6 @@ const SESSION_STOP_SCRIPT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/scripts/agent_session_stop_hook.py"
 ));
-const OPENCODE_PLUGIN: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/scripts/opencode_brain_plugin.js"
-));
 const RECEIVER_OBSERVATION_SCRIPT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/scripts/receiver_observation_bridge.py"
@@ -202,15 +198,6 @@ pub(super) const CODEX_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstall
         observation_script: ".brain/hooks/receiver_observation_bridge.py",
         legacy_session_scripts: &["claude_session_start_hook.py"],
         legacy_completion_scripts: &["claude_stop_hook.py", "agent_turn_complete_hook.py"],
-    },
-}];
-
-pub(super) const OPENCODE_LIFECYCLE: [LifecycleInstallation; 1] = [LifecycleInstallation {
-    id: "opencode-plugin",
-    target: LifecycleTarget::Workspace(".brain/hooks/opencode_brain_plugin.js"),
-    payload: LifecyclePayload::StaticFile {
-        contents: OPENCODE_PLUGIN,
-        mode: 0o644,
     },
 }];
 
@@ -305,29 +292,6 @@ pub(super) const CODEX_HEALTH: [HealthCheckDescriptor; 7] = [
             style: HookCommandStyle::PortableBrainRoot,
             event: ManagedEvent::PostToolUse,
         },
-    },
-    HealthCheckDescriptor {
-        label: "session-start bridge",
-        target: HealthCheckTarget::WorkspaceFile(".brain/hooks/agent_session_start_hook.py"),
-        expectation: HealthCheckExpectation::FileContents(SESSION_START_SCRIPT),
-    },
-    HealthCheckDescriptor {
-        label: "session-stop bridge",
-        target: HealthCheckTarget::WorkspaceFile(".brain/hooks/agent_session_stop_hook.py"),
-        expectation: HealthCheckExpectation::FileContents(SESSION_STOP_SCRIPT),
-    },
-    HealthCheckDescriptor {
-        label: "receiver-observation bridge",
-        target: HealthCheckTarget::WorkspaceFile(".brain/hooks/receiver_observation_bridge.py"),
-        expectation: HealthCheckExpectation::FileContents(RECEIVER_OBSERVATION_SCRIPT),
-    },
-];
-
-pub(super) const OPENCODE_HEALTH: [HealthCheckDescriptor; 4] = [
-    HealthCheckDescriptor {
-        label: "Brain plugin",
-        target: HealthCheckTarget::WorkspaceFile(".brain/hooks/opencode_brain_plugin.js"),
-        expectation: HealthCheckExpectation::FileContents(OPENCODE_PLUGIN),
     },
     HealthCheckDescriptor {
         label: "session-start bridge",

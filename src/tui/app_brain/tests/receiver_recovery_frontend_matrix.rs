@@ -191,7 +191,6 @@ fn assert_frontend_recovery_lifecycle(
     match kind {
         AgentKind::Claude => assert!(command.contains("--resume"), "{kind:?}"),
         AgentKind::Codex => assert!(command.contains("resume"), "{kind:?}"),
-        AgentKind::OpenCode => assert!(command.contains("--session"), "{kind:?}"),
         AgentKind::Pi => assert!(command.contains("--session-id"), "{kind:?}"),
     }
     assert!(command.contains(native_session.as_str()), "{kind:?}");
@@ -282,7 +281,7 @@ fn assert_frontend_recovery_lifecycle(
 const fn reconstructed_default(persisted: AgentKind) -> AgentKind {
     match persisted {
         AgentKind::Claude => AgentKind::Codex,
-        AgentKind::Codex | AgentKind::OpenCode | AgentKind::Pi => AgentKind::Claude,
+        AgentKind::Codex | AgentKind::Pi => AgentKind::Claude,
     }
 }
 
@@ -290,7 +289,6 @@ fn native_session_for(kind: AgentKind) -> AgentSession {
     let value = match kind {
         AgentKind::Claude => format!("claude-recovery-{}", uuid::Uuid::new_v4()),
         AgentKind::Codex | AgentKind::Pi => uuid::Uuid::new_v4().to_string(),
-        AgentKind::OpenCode => "session-1".to_owned(),
     };
     AgentSession::new(value).expect("native session")
 }

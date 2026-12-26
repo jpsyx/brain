@@ -176,7 +176,7 @@ fn chained_breaking_refresh_defers_and_preserves_earliest_from_version() {
             pending.to_version.as_str(),
             pending.required_epoch
         ),
-        ("0.112.0", version, 3)
+        ("0.112.0", version, RUNTIME_COMPAT_EPOCH)
     );
     assert_recorded_migration_version(&fixture, "0.112.0");
 

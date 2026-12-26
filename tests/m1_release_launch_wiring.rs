@@ -2,8 +2,7 @@
 //! - Private Claude `CLAUDE_CONFIG_DIR` isolation + `auth status --json` parity
 //! - Codex `app-server` `hooks/list` + scoped `-c projects={...}` / `-c hooks.state={...}`
 //! - Non-empty `0700`/`0600` `BRAIN_LIFECYCLE_DIR` bundle copy + fail-closed tamper check
-//! - OpenCode explicit RFC 8089 `file://` plugin URI in `OPENCODE_CONFIG_CONTENT`
-//!   and pi `--extension` pointing at the private bundle file.
+//! - pi `--extension` pointing at the private bundle file
 
 #[path = "support/compiled_fixture_repo.rs"]
 mod compiled_fixture;
@@ -147,14 +146,13 @@ fn codex_release_launch_populates_verified_bundle_and_emits_scoped_trust_overrid
         spec.command
     );
 
-    // F2: BRAIN_LIFECYCLE_DIR is populated with all 5 verified 0600 regular files.
+    // F2: BRAIN_LIFECYCLE_DIR is populated with all 4 verified 0600 regular files.
     let lifecycle_dir =
         PathBuf::from(env_value(&spec, "BRAIN_LIFECYCLE_DIR").expect("BRAIN_LIFECYCLE_DIR set"));
     for name in [
         "agent_session_start_hook.py",
         "agent_session_stop_hook.py",
         "receiver_observation_bridge.py",
-        "opencode_brain_plugin.js",
         "pi_brain_extension.ts",
     ] {
         let file = lifecycle_dir.join(name);
@@ -210,51 +208,13 @@ fn tampered_workspace_lifecycle_script_fails_closed_before_spawn() {
 }
 
 #[test]
-fn opencode_release_launch_injects_bundle_plugin_uri_and_pi_uses_bundle_extension() {
+fn pi_release_launch_uses_the_bundle_extension() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let root = tmp.path().join("workspace");
     fs::create_dir_all(&home).unwrap();
     let ws = make_workspace(&root, &home);
     let actor = test_actor();
-
-    // OpenCode F3: explicit file:// URI pointing to the private bundle plugin, no --pure.
-    let fake_opencode =
-        compiled_fixture::repo_fake_bin("opencode/fake_opencode.sh", "fake-opencode");
-    let oc_transport = RecordingTransport::default();
-    let mut oc_controller = AgentController::for_workspace_with_command(
-        Arc::clone(&ws),
-        AgentKind::OpenCode,
-        fake_opencode.display().to_string(),
-        actor.clone(),
-        Box::new(oc_transport.clone()),
-    );
-    let oc_request = LaunchRequest::from_trusted_context(
-        Arc::clone(&ws),
-        actor.clone(),
-        SessionPlan::fresh(AgentSession::new("oc-wire-1").unwrap()),
-        None,
-        AccessMode::Unrestricted,
-    );
-    oc_controller
-        .launch(&oc_request)
-        .expect("opencode launch succeeds");
-    let oc_specs = oc_transport.0.lock().unwrap();
-    let oc_spec = &oc_specs[0];
-    assert!(!oc_spec.command.contains("--pure"), "{}", oc_spec.command);
-    let oc_lifecycle = env_value(oc_spec, "BRAIN_LIFECYCLE_DIR").expect("BRAIN_LIFECYCLE_DIR");
-    let oc_config_raw =
-        env_value(oc_spec, "OPENCODE_CONFIG_CONTENT").expect("OPENCODE_CONFIG_CONTENT");
-    let oc_config: serde_json::Value = serde_json::from_str(oc_config_raw).unwrap();
-    let plugins = oc_config["plugin"].as_array().expect("plugin array");
-    assert_eq!(plugins.len(), 1, "exactly one plugin URI: {plugins:?}");
-    let uri = plugins[0].as_str().expect("uri string");
-    assert!(uri.starts_with("file://"), "must be file:// URI: {uri}");
-    assert!(
-        uri.ends_with("/opencode_brain_plugin.js") && uri.contains(oc_lifecycle),
-        "URI must point to bundle plugin ({oc_lifecycle}): {uri}"
-    );
-    drop(oc_specs);
 
     // pi F2: --extension points to bundle's pi_brain_extension.ts.
     let fake_pi = compiled_fixture::repo_fake_bin("pi/fake_pi.sh", "fake-pi");

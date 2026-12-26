@@ -17,10 +17,10 @@ pub mod hooks;
 mod input;
 mod instructions;
 mod observation;
-mod opencode;
 mod pi;
 mod preflight;
 mod registry;
+pub mod retired;
 pub mod session;
 
 use std::{
@@ -62,11 +62,6 @@ pub(crate) use controller::readiness::{
 pub(crate) use codex::override_sessions_dir_for_test as override_codex_sessions_dir_for_test;
 pub(crate) use direct_command::parse_launch;
 pub(crate) use frontend::{AgentAction, AgentFrontend};
-pub(crate) use opencode::DEFAULT_COMMAND as DEFAULT_OPENCODE_COMMAND;
-pub(crate) use opencode::OpenCodeFrontend;
-pub(crate) use opencode::compatibility_decision as opencode_compatibility_decision;
-#[cfg(test)]
-pub(crate) use opencode::seed_fixture_compatibility as seed_opencode_fixture_compatibility;
 pub(crate) use pi::DEFAULT_COMMAND as DEFAULT_PI_COMMAND;
 pub(crate) use pi::PiFrontend;
 pub(crate) use pi::compatibility_decision as pi_compatibility_decision;
@@ -78,7 +73,7 @@ pub(crate) use pi::sessions::{
 pub(crate) use preflight::Preflight;
 pub(crate) use preflight::files::verify_static_file_contents;
 pub(crate) use registry::{
-    HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, HookLayout, LaunchMode,
+    HealthCheckDescriptor, HealthCheckExpectation, HookCommandStyle, HookLayout,
     LifecycleInstallation, LifecyclePayload, ManagedEvent, SHARED_BRIDGE_LIFECYCLE,
     find_valid_managed_hook_command, has_exact_managed_hook_for_install,
     primary_session_health_check, registration, registrations, render_hook_command,

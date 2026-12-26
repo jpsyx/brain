@@ -16,7 +16,6 @@ pub(crate) const TOTAL_PREPARATION_CAP: Duration = Duration::from_secs(30);
 /// Idle, the slowest of these checks takes about 0.5 s. A busy machine can make
 /// that ten times slower, and a slow agent must still start (BR-45).
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-const OPENCODE_CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 
 const SMALL_STREAM_LIMIT: usize = 32 * 1_024;
 const LARGE_STREAM_LIMIT: usize = 1_024 * 1_024;
@@ -28,10 +27,8 @@ pub(crate) enum ProbeStage {
     VersionHelp,
     /// Authentication status checks (32 KiB per stream).
     AuthStatus,
-    /// Inventory, model catalog, session discovery, and non-OpenCode instructions (1 MiB).
+    /// Inventory, model catalog, session discovery, and instructions (1 MiB).
     Inventory,
-    /// OpenCode config or isolated plugin execution (15 s, 1 MiB per stream).
-    OpenCodeConfig,
 }
 
 impl ProbeStage {
@@ -39,7 +36,6 @@ impl ProbeStage {
     pub(crate) const fn timeout(self) -> Duration {
         match self {
             Self::VersionHelp | Self::AuthStatus | Self::Inventory => CHECK_TIMEOUT,
-            Self::OpenCodeConfig => OPENCODE_CONFIG_TIMEOUT,
         }
     }
 
@@ -47,7 +43,7 @@ impl ProbeStage {
     pub(crate) const fn stream_limit(self) -> usize {
         match self {
             Self::VersionHelp | Self::AuthStatus => SMALL_STREAM_LIMIT,
-            Self::Inventory | Self::OpenCodeConfig => LARGE_STREAM_LIMIT,
+            Self::Inventory => LARGE_STREAM_LIMIT,
         }
     }
 }

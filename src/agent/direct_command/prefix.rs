@@ -268,12 +268,6 @@ pub(super) fn is_allowed_prefix_assignment(kind: AgentKind, name: &str) -> bool 
                 | "CLAUDE_CODE_HIDE_ACCOUNT_INFO"
         ),
         AgentKind::Codex => false,
-        AgentKind::OpenCode => matches!(
-            name,
-            "OPENCODE_DISABLE_AUTOUPDATE"
-                | "OPENCODE_DISABLE_MODELS_FETCH"
-                | "OPENCODE_DISABLE_LSP_DOWNLOAD"
-        ),
         AgentKind::Pi => matches!(
             name,
             "PI_OFFLINE" | "PI_SKIP_VERSION_CHECK" | "PI_TELEMETRY"
@@ -286,12 +280,6 @@ fn validate_assignment(kind: AgentKind, name: &str) -> Result<(), AgentError> {
         return Err(invalid_command(
             kind,
             "reserved Brain environment variables cannot be set in the command",
-        ));
-    }
-    if name == "OPENCODE_CONFIG_CONTENT" {
-        return Err(invalid_command(
-            kind,
-            "OPENCODE_CONFIG_CONTENT cannot be set in the command; move that configuration to a native OpenCode config file or the inherited environment",
         ));
     }
     if is_loader_or_interpreter_var(name) {

@@ -86,7 +86,7 @@ fn codex_removes_stale_claude_runtime_artifacts_before_launch() {
 }
 
 #[test]
-fn opencode_removes_stale_frontend_runtime_artifacts_before_launch() {
+fn pi_removes_stale_frontend_runtime_artifacts_before_launch() {
     let (_home, workspace) = temporary_workspace();
     let capabilities = workspace.paths().capabilities_dir();
     let claude_config = workspace.paths().capability_mcp_config();
@@ -117,7 +117,7 @@ fn opencode_removes_stale_frontend_runtime_artifacts_before_launch() {
     )
     .with_capability_plan(plan);
 
-    launch_spec(AgentKind::OpenCode, "opencode", &request).expect("OpenCode launch spec");
+    launch_spec(AgentKind::Pi, "pi", &request).expect("pi launch spec");
 
     assert!(!claude_config.exists());
     assert!(!stale_temp.exists());
@@ -126,7 +126,7 @@ fn opencode_removes_stale_frontend_runtime_artifacts_before_launch() {
 }
 
 #[test]
-fn opencode_launch_rollback_removes_rendered_capability_artifacts() {
+fn pi_launch_rollback_removes_rendered_capability_artifacts() {
     let (_home, workspace) = temporary_workspace();
     let launch_actor = actor();
     let plan = capability_plan(
@@ -148,14 +148,14 @@ fn opencode_launch_rollback_removes_rendered_capability_artifacts() {
         AccessMode::WorkspaceOnly,
     )
     .with_capability_plan(plan);
-    let error = launch_with_spawn_failure(AgentKind::OpenCode, "opencode", &request)
-        .expect_err("OpenCode spawn must fail");
+    let error =
+        launch_with_spawn_failure(AgentKind::Pi, "pi", &request).expect_err("pi spawn must fail");
 
     let launches_dir = workspace.paths().cache_dir().join("launches");
     let remaining_bundles = std::fs::read_dir(&launches_dir).map_or(0, Iterator::count);
     assert_eq!(
         remaining_bundles, 0,
-        "failed OpenCode spawn must clean up its per-launch bundle"
+        "failed pi spawn must clean up its per-launch bundle"
     );
     assert_eq!(
         error,
@@ -176,7 +176,7 @@ fn unrestricted_launches_remove_all_workspace_capability_artifacts() {
     for (kind, command) in [
         (AgentKind::Claude, "claude"),
         (AgentKind::Codex, "codex"),
-        (AgentKind::OpenCode, "opencode"),
+        (AgentKind::Pi, "pi"),
     ] {
         let stale = workspace
             .paths()

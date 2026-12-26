@@ -7,8 +7,6 @@ const GENERATED_DIRS = [
   ".brain",
   ".claude/skills",
   ".codex/skills",
-  ".opencode/skills",
-  ".opencode/plugins/brain.js",
 ] as const;
 
 /**

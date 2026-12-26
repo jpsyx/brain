@@ -232,11 +232,6 @@ impl Preflight {
         &self.cancel
     }
 
-    #[must_use]
-    pub(super) const fn admission(&self) -> Admission {
-        self.layers.admission()
-    }
-
     #[cfg(test)]
     #[must_use]
     const fn layers(&self) -> &LayerInventory {
@@ -265,12 +260,6 @@ impl Preflight {
             expected_version: expected_version
                 .or_else(|| self.build_facts.as_ref().and_then(|f| f.version.clone())),
         }
-    }
-
-    /// Raw configured command string captured during preflight.
-    #[must_use]
-    pub(crate) fn raw_command(&self) -> &str {
-        &self.raw_command
     }
 
     /// Capture an immutable checked-command binding for pre-spawn revalidation.

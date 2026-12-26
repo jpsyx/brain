@@ -315,40 +315,6 @@ pub(crate) const CODEX_GRAMMAR: CommandGrammar = CommandGrammar {
     ],
 };
 
-pub(crate) const OPENCODE_GRAMMAR: CommandGrammar = CommandGrammar {
-    executable: "opencode",
-    short_adjacent: false,
-    options: &[
-        allowed("--model", &["--model", "-m"], Value, Single, true),
-        allowed("--mini", &["--mini"], Flag, Single, false),
-        allowed("--variant", &["--variant"], Value, Single, true),
-        allowed("--log-level", &["--log-level"], Value, Single, true),
-        allowed("--print-logs", &["--print-logs"], Flag, Single, true),
-        allowed("--port", &["--port"], Value, Single, false),
-        allowed("--hostname", &["--hostname"], Value, Single, false),
-        allowed("--mdns", &["--mdns"], Flag, Single, false),
-        allowed("--mdns-domain", &["--mdns-domain"], Value, Single, false),
-        allowed("--cors", &["--cors"], Value, Repeatable, false),
-        allowed("--title", &["--title"], Value, Single, true),
-        owned("--agent", &["--agent"], Value),
-        owned("--session", &["--session", "-s"], Value),
-        owned("--prompt", &["--prompt"], Value),
-        owned("--continue", &["--continue", "-c"], Flag),
-        owned("--fork", &["--fork"], Flag),
-        owned("--dir", &["--dir", "-d"], Value),
-        owned("--cwd", &["--cwd"], Value),
-        owned("--attach", &["--attach"], Value),
-        owned("--password", &["--password"], Value),
-        owned("--help", &["--help", "-h"], Flag),
-        owned("--version", &["--version", "-v"], Flag),
-        forbidden("--pure", &["--pure"], Flag),
-        forbidden("--auto", &["--auto"], Flag),
-        forbidden("--config", &["--config"], Value),
-        forbidden("--plugin", &["--plugin"], Value),
-    ],
-    conflicts: &[],
-};
-
 pub(crate) const PI_GRAMMAR: CommandGrammar = CommandGrammar {
     executable: "pi",
     short_adjacent: false,

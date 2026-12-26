@@ -19,7 +19,7 @@ impl StampStore for FailingStamp {
 #[test]
 fn complete_down_recovers_instructions_skills_config_sources_manifest_and_stamp_boundaries() {
     let mut points = vec![Some(Checkpoint::Staged)];
-    for index in 0..7 {
+    for index in 0..6 {
         points.extend([
             Some(Checkpoint::BackedUp(index)),
             Some(Checkpoint::Installed(index)),

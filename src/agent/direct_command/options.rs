@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod grammars;
 
 use crate::agent::{AgentError, AgentKind};
-pub(crate) use grammars::{CLAUDE_GRAMMAR, CODEX_GRAMMAR, OPENCODE_GRAMMAR, PI_GRAMMAR};
+pub(crate) use grammars::{CLAUDE_GRAMMAR, CODEX_GRAMMAR, PI_GRAMMAR};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OptionArity {

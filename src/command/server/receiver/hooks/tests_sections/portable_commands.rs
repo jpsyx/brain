@@ -93,7 +93,6 @@ fn lifecycle_installations_follow_the_complete_frontend_registry() {
             "receiver-observation-script",
             "claude-settings",
             "codex-settings",
-            "opencode-plugin",
             "pi-extension",
         ]
     );

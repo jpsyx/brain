@@ -228,18 +228,6 @@ impl<V: Clone, E: Clone> CapabilityCache<V, E> {
         }
     }
 
-    #[cfg(test)]
-    pub(in crate::agent) fn insert_for_test(
-        &self,
-        key: CapabilityKey,
-        entry: CacheEntry<V>,
-    ) -> bool {
-        let mut state = self.state.lock().expect("capability cache lock");
-        let previous = state.entries.insert(key, entry);
-        drop(state);
-        previous.is_none()
-    }
-
     fn acquire_slot(&self, key: &CapabilityKey) -> Slot<V, E> {
         let mut state = self.state.lock().expect("capability cache lock");
         if let Some(entry) = state.entries.get(key).cloned() {

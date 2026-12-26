@@ -22,7 +22,7 @@ pub struct Layout {
     pub built_dir: PathBuf,
     /// The workspace-local `.agents/skills` directory.
     pub agents_dir: PathBuf,
-    /// Each project-local frontend's skills dir (Claude, Codex, OpenCode).
+    /// Each project-local frontend's skills dir (Claude, Codex).
     pub frontends: Vec<PathBuf>,
 }
 
@@ -33,7 +33,7 @@ impl Layout {
         Self {
             built_dir: root.join(".agents").join("skills"),
             agents_dir: root.join(".agents").join("skills"),
-            frontends: [".claude", ".codex", ".opencode"]
+            frontends: [".claude", ".codex"]
                 .iter()
                 .map(|f| root.join(f).join("skills"))
                 .collect(),
@@ -75,7 +75,7 @@ mod tests {
             assert_eq!(op.target, skill);
             assert!(op.link_path.ends_with("skills/article-summarizer"));
         }
-        assert_eq!(ops.len(), 3);
+        assert_eq!(ops.len(), 2);
     }
 
     #[test]
@@ -102,7 +102,6 @@ mod tests {
             vec![
                 PathBuf::from("/tmp/brain-root/.claude/skills"),
                 PathBuf::from("/tmp/brain-root/.codex/skills"),
-                PathBuf::from("/tmp/brain-root/.opencode/skills"),
             ]
         );
     }

@@ -312,7 +312,7 @@ fn configured_controller_selects_the_frontend_without_exposing_adapter_construct
 
     let controller = AgentController::configured(
         &command,
-        AgentKind::OpenCode,
+        AgentKind::Pi,
         actor,
         Box::new(RecordingTransport {
             recording,
@@ -320,7 +320,7 @@ fn configured_controller_selects_the_frontend_without_exposing_adapter_construct
         }),
     );
 
-    assert_eq!(controller.kind(), AgentKind::OpenCode);
+    assert_eq!(controller.kind(), AgentKind::Pi);
 }
 
 #[test]

@@ -37,6 +37,7 @@ use super::{
     owner::{OWNER_LEASE_NAME, OWNER_RECORD_FILE, OWNER_RECORD_TMP},
 };
 
+// "opencode" stays recognized so a bundle an older Brain left behind is still cleaned.
 const RECOGNIZED_SUBDIRS: [&str; 5] = [LIFECYCLE_SUBDIR, "claude", "codex", "opencode", "pi"];
 const RECOGNIZED_FILES: [&str; 3] = [OWNER_RECORD_TMP, OWNER_RECORD_FILE, OWNER_LEASE_NAME];
 const CLEANUP_RETRY_ATTEMPTS: usize = 12;

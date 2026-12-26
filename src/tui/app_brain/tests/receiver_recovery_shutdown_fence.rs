@@ -193,7 +193,7 @@ fn visible_launch_write_attaches_exact_cleanup_even_when_local_commit_was_ambigu
     drop(fixture);
 
     let cli = Cli::parse_from(["tasks"]);
-    let mut restarted = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut restarted = test_app(&temporary, &cli, AgentKind::Pi);
     restarted.receiver.record_intent(true);
     restarted
         .services

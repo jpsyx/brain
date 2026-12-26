@@ -150,9 +150,7 @@ pub(crate) fn repo_fake_bin(rel_script: &str, bin_name: &str) -> PathBuf {
 
 static FAKE_CLAUDE: OnceLock<PathBuf> = OnceLock::new();
 static FAKE_CODEX: OnceLock<PathBuf> = OnceLock::new();
-static FAKE_OPENCODE: OnceLock<PathBuf> = OnceLock::new();
 static FAKE_PI: OnceLock<PathBuf> = OnceLock::new();
-static CAPTURE_OPENCODE: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn fake_claude_bin() -> &'static Path {
     FAKE_CLAUDE
@@ -166,21 +164,9 @@ pub(crate) fn fake_codex_bin() -> &'static Path {
         .as_path()
 }
 
-pub(crate) fn fake_opencode_bin() -> &'static Path {
-    FAKE_OPENCODE
-        .get_or_init(|| repo_fake_bin("opencode/fake_opencode.sh", "fake-opencode"))
-        .as_path()
-}
-
 pub(crate) fn fake_pi_bin() -> &'static Path {
     FAKE_PI
         .get_or_init(|| repo_fake_bin("pi/fake_pi.sh", "fake-pi"))
-        .as_path()
-}
-
-pub(crate) fn capture_opencode_bin() -> &'static Path {
-    CAPTURE_OPENCODE
-        .get_or_init(|| repo_fake_bin("opencode/capture_opencode.sh", "capture-opencode"))
         .as_path()
 }
 

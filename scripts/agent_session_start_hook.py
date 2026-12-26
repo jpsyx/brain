@@ -213,7 +213,7 @@ def _unlink_quiet(path: str) -> None:
 
 def _write_ready_marker(kind: str) -> bool:
   lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
-  if kind not in ("claude", "codex", "opencode", "pi") or not lifecycle_dir or not os.path.isabs(lifecycle_dir):
+  if kind not in ("claude", "codex", "pi") or not lifecycle_dir or not os.path.isabs(lifecycle_dir):
     return False
   if _atomic_write_private_bytes(lifecycle_dir, "ready", f"{kind}\n".encode("ascii")):
     return True
@@ -296,7 +296,6 @@ def main() -> None:
     _hook_log("session-start", "no-session")
     return
   source = data.get("source")
-  defer_ready = data.get("ready") is False
   # A fork branches into a *new* conversation rather than continuing this
   # one. Background agents fork the panel's session and inherit its BRAIN_*
   # environment, so without this the fork would take over the lineage's
@@ -337,9 +336,7 @@ def main() -> None:
       fcntl.flock(lock_fd, fcntl.LOCK_EX)
       ok, _ = _load_verified_grant(launch, None, pid, expect_skill=True)
       if ok:
-        if defer_ready:
-          _hook_log("session-start", "skill-ready-deferred")
-        elif _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
+        if _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
           _hook_log("session-start", "skill-ready")
       else:
         _hook_log("session-start", "grant-revoked")
@@ -600,10 +597,6 @@ def main() -> None:
         return
       if wrote_pending:
         _unlink_quiet(pending_path)
-    if defer_ready:
-      conn.commit()
-      _hook_log("session-start", "recorded-deferred-ready")
-      return
     if not _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
       conn.commit()
       return

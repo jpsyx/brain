@@ -83,7 +83,7 @@ Worked examples:
 | Variable | Store | Why |
 | --- | --- | --- |
 | `root`, `sync.*` | env | Q1: needed before the workspace exists locally. |
-| `claude_cmd`, `codex_cmd`, `opencode_cmd`, `pi_cmd` | env (workspace record) | Q2: an absolute path/command that is only correct on the machine that has that binary. Q2a: a workspace may legitimately launch its frontend differently. |
+| `claude_cmd`, `codex_cmd`, `pi_cmd` | env (workspace record) | Q2: an absolute path/command that is only correct on the machine that has that binary. Q2a: a workspace may legitimately launch its frontend differently. |
 | `agenda_markdown_dir` vs. `agenda_dir` | env (workspace record) vs. config | Q2: `/tmp` is a detail of one filesystem, so the markdown's directory is env. Where the printable is filed is a preference that should follow you between machines, so `agenda_dir` is portable config. Same feature, opposite answers — the question is always "could two machines legitimately disagree?" |
 | `markdown_to_pdf_path` | env (machine-global) | Q2: a machine-specific binary path. Q2a: one machine, one binary — every workspace on it must resolve the same one. |
 | `default_tui_view` | env (machine-global) | Q2: machines may use different startup preferences. Q2a: the preference describes this installation's TUI, so every workspace on one machine shares it. |
@@ -300,7 +300,7 @@ container boundary.
 Brain installs trusted advisory instructions in all registered agent frontends, filters
 the child environment to selected-workspace context and frontend necessities,
 sets the selected root as the child working directory, and exposes an
-intentionally naive literal-path warning. Claude, Codex, OpenCode, and pi continue
+intentionally naive literal-path warning. Claude, Codex, and pi continue
 to use the user's shared frontend login; workspace selection does not create
 separate credentials. The status output describes the advisory boundary directly:
 
@@ -318,7 +318,7 @@ mode the frontends use their ordinary global MCP and skill configuration. In
 workspace-only mode Brain resolves the logical names against only the selected
 workspace record's `agent_capabilities` environment object. Run
 `brain skills status` to see requested names, availability, and the honest
-Claude/Codex/OpenCode/pi enforcement level without printing connection material. Names are
+Claude/Codex/pi enforcement level without printing connection material. Names are
 ASCII case-normalized and must begin with a letter or digit; remaining
 characters may be letters, digits, `.`, `_`, or `-`.
 
@@ -362,10 +362,8 @@ portable config, users, and CSV assignments before preflight. While that
 journal exists, ordinary sync and sync setup require migration to resume;
 ordinary startup and sync paths never activate migration. Task `assigned_to`,
 managed triage-habit policy, and the complete shared receiver lifecycle are
-active. The agent-controller facade and advisory access modes are active;
-OpenCode sessions use the same controller, state, and receiver lifecycle as
-Claude and Codex. OpenCode-specific command arguments and lifecycle events are
-owned by its adapter.
+active. The agent-controller facade and advisory access modes are active, and
+every frontend uses the same controller, state, and receiver lifecycle.
 
 ### Selected workspace env
 
@@ -389,9 +387,8 @@ workspace.
 | `agenda_markdown_dir` | workspace record | `/tmp` | Directory the day's agenda markdown (`<YYYY-MM-DD>.md`) lives in on **this machine**, tilde-expanded. Machine-local because it is a path on one filesystem, and per-workspace so two workspaces can keep separate agendas if they want. `/tmp` by default: the agenda is a disposable daily snapshot of the CSVs, so it must not land inside (and sync out of) a workspace root. Read by the agenda sync — see [features.md](features.md). |
 | `claude_cmd` | workspace record | `claude --dangerously-skip-permissions` | Command that launches the brain panel's default Claude frontend on **this machine**. Must satisfy Brain's direct-command grammar, executable/forwarder verification, and static preflight; brain appends `--resume`/`--session-id` after it. Blank falls back to the default. If unset, a legacy `brain config claude_cmd` value is honored for back-compat. |
 | `codex_cmd` | workspace record | `codex` | Base command that launches the brain panel's Codex frontend on **this machine**. Must satisfy Brain's direct-command grammar, executable/forwarder verification, `codex-cli 0.178.0` or later, and static preflight; Brain scopes trust to the exact canonical workspace and the four verified Brain lifecycle hook hashes via merged `-c projects={...}` and `-c hooks.state={...}` overrides instead of appending a blanket `--dangerously-bypass-hook-trust` flag. It uses `resume <id>` when the exact session rollout remains on disk and starts fresh when that rollout is missing. Blank falls back to `codex`. |
-| `opencode_cmd` | workspace record | `opencode` | Command used to launch OpenCode on **this machine**. Blank falls back to `opencode`; Brain appends `--agent brain`, optional validated `--session <id>`, and optional `--prompt <text>`. The command must pass Brain's direct-command grammar, static preflight, and isolated supported-feature probes. |
 | `pi_cmd` | workspace record | `pi` | Command used to launch pi on **this machine**. Blank falls back to `pi`; Brain deduplicates `-na`/`--no-approve` and equivalent managed `-e`/`--extension` paths, rejects `-a`/`--approve`, and appends `--no-approve`, its skill selection, the boundary prompt, `--extension <BRAIN_LIFECYCLE_DIR>/pi_brain_extension.ts`, `--session-id <id>`, and an optional `-- <prompt>`. The command must satisfy Brain's direct-command grammar, static preflight, and pi probe: pi 0.84.1 or later, a `--help` listing advertising every flag Brain appends, and a `pi --list-models` catalog with at least one model whose provider credentials resolve on this machine. No new durable configuration knobs are added for M1 prompt-free trust. |
-| `default_agent_frontend` | workspace record | `claude` | Frontend the brain panel launches on **this machine** when no `--claude` / `--codex` / `--open-code` / `--pi` flag is passed. Exactly one of `claude`, `codex`, `opencode`, `pi`; `brain env set` also accepts the flag's `open-code` spelling and stores it canonically, and rejects any other value. Machine-local because a machine that has only one frontend installed must not be dragged onto another by a peer machine. An unreadable stored value falls back to `claude` rather than failing the command. |
+| `default_agent_frontend` | workspace record | `claude` | Frontend the brain panel launches on **this machine** when no `--claude` / `--codex` / `--pi` flag is passed. Exactly one of `claude`, `codex`, `pi`; `brain env set` rejects any other value. Machine-local because a machine that has only one frontend installed must not be dragged onto another by a peer machine. An unreadable stored value falls back to `claude` rather than failing the command. |
 | `skill_sessions` | workspace record | *(unset → daily triage only)* | The **skill sessions** this machine offers in the command palette: a JSON array of `{title, prompt, command_label}`. Each runs its prompt in its own brain-panel tab and closes when the run signals completion; while it runs, its palette row disappears. `prompt` is required, `title` defaults to it, `command_label` defaults to `Run <title>`. Daily triage is **builtin** (offered while `enable_daily_triage_check` is on) and is neither listed nor removable here. Machine-local because a definition names a skill that must actually be installed on *this* machine. `brain env set skill_sessions` with no value opens an add/edit/delete walkthrough. See [features.md](features.md) and [data-model.md](data-model.md). |
 | `agent_capabilities` | workspace record | *(unset)* | Machine-local MCP commands, arguments, URLs, credentials, and non-bundled skill paths for this selected workspace. Logical allowlists stay in portable brain config. Credential descendants are redacted from `brain env list`. |
 | `sync` | workspace record | *(absent → disabled)* | Backblaze B2 cross-machine sync config: `enabled`, `b2_bucket`, `b2_path`, `b2_key_id`, `b2_app_key`, optional `rclone crypt` fields (`crypt_password`, `crypt_password2`, `crypt_filename_encryption`, `crypt_directory_name_encryption`), `watch`, `debounce_ms`, `max_delete_percent`, `exclude`, `max_size`, and the v2 engine binding (`protocol`, `v2_path`). Drives the workspace's sync runner: sync requests, the remote check schedule, local capture, and the task and receiver triggers. Written by **`brain sync setup`**, not raw `brain env set`. See [data-model.md](data-model.md) for the field-by-field schema. |
@@ -403,15 +400,12 @@ Changing the selected frontend loads that frontend's own saved set. The 0.87.0
 automatic migration adds the mapping schema to existing workspace databases;
 installer downgrade removes only those mappings and preserves native history.
 
-OpenCode launch configuration is supplied through `OPENCODE_CONFIG_CONTENT`.
-If that variable already exists, it must contain a JSON object. Brain preserves
-unrelated values and owns only `agent.brain`, `default_agent`, generated
-`mcp.brain_ws_*` entries, and the selected workspace skill-path addition. Old
-`brain_ws_*` MCP entries are pruned before current entries are added. In
-workspace-only mode the Brain agent also receives deny-by-default selected
-skill permissions; unrestricted mode leaves the user's ordinary global
-capabilities in effect. The merged inline object is passed only to the child
-and is not written to the user's OpenCode config file.
+Brain 0.124.0 removed OpenCode support. The first run after that upgrade takes
+`opencode_cmd` and an OpenCode `default_agent_frontend` out of every workspace
+record, saves them to `migrations/opencode-frontend.json` beside the registry
+(mode `0600`), and says which workspace now launches Claude. `brain env set`
+refuses both afterwards and says why. A downgrade puts the saved values back
+unless they were replaced in the meantime.
 
 `agent_capabilities` has this selected-record shape. Each MCP defines exactly
 one of `command` or `url`; every credentials field is machine-local. A custom
@@ -945,12 +939,12 @@ the `name=value` form.
 | `calendar_id` | *(unset)* | Calendar the agenda build pulls busy blocks from (e.g. a Google Calendar id/email). Empty disables calendar-aware scheduling; core agenda ordering is calendar-optional. |
 | `skills_auto_sync` | `true` | Enables optional installed-skill refresh after config/persona mutations. Mandatory bundled compatibility refresh ignores this preference without changing it; explicit sync also remains available. Currentness covers the complete instruction/skill/config package and its retained extension snapshot. Disabled optional edits stay unapplied to both instructions and selected skill customizations until explicit sync or mandatory repair. Read by `src/skills/`. |
 
-`markdown_to_pdf_path`, `claude_cmd`, `codex_cmd`, `opencode_cmd`, `pi_cmd`, and
+`markdown_to_pdf_path`, `claude_cmd`, `codex_cmd`, `pi_cmd`, and
 `agenda_markdown_dir` are **not** in this table
 — they live in [brain env](#brain-env-configbrainenvjson)
 (`brain env set markdown_to_pdf_path=…`,
 `brain env set claude_cmd=…`, `brain env set codex_cmd=…`,
-`brain env set opencode_cmd=…`, `brain env set pi_cmd=…`,
+`brain env set pi_cmd=…`,
 `brain env set agenda_markdown_dir=…`), since they are
 machine-specific values.
 
@@ -992,7 +986,7 @@ The IO-touching wrappers are thin; the decisions worth testing are pure:
 - `settings/` units — schema resolution, the `config list` table layout, the
   prerequisite message wording, shell-output path extraction, value coercion.
 - `env/` units — the writable env schema/vars (`markdown_to_pdf_path`,
-  `claude_cmd`, `codex_cmd`, `opencode_cmd`, `pi_cmd`), structural-name rejection, and the
+  `claude_cmd`, `codex_cmd`, `pi_cmd`), structural-name rejection, and the
   migration `plan` (legacy pointer→record `root`, config→env `markdown_to_pdf_path`
   relocation), and the store round-trip.
 - `sync::config` units — `SyncConfig` field defaults, `is_configured`,
@@ -1093,7 +1087,7 @@ shell** also keeps machine-managed state in a SQLite DB at
 `~/.cache/brain/workspaces/<workspace-id>/state.db` (created on first run; see `state/` and
 [data-model.md](data-model.md)):
 
-- `brain_sessions` records Claude, Codex, OpenCode, and pi session identity plus workspace,
+- `brain_sessions` records Claude, Codex, and pi session identity plus workspace,
   actor, and channel attribution, with a per-session PID lock used for scoped
   native-session ownership. Written by Brain and the generic session-start bridge.
 - `manual_sessions` records the persistent Manual set: Main plus named

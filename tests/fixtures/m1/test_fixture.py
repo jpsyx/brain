@@ -292,7 +292,7 @@ class M1FixtureTest(unittest.TestCase):
 
     def test_loopback_npm_registry_fast_404_and_hang(self) -> None:
         with LoopbackNpmRegistry(mode="fast_404") as reg:
-            req = urllib.request.Request(f"{reg.base_url}/@opencode-ai%2fplugin", method="GET")
+            req = urllib.request.Request(f"{reg.base_url}/@example%2fpackage", method="GET")
             try:
                 urllib.request.urlopen(req, timeout=2.0)
                 self.fail("expected 404 from fast_404 registry")
@@ -302,15 +302,13 @@ class M1FixtureTest(unittest.TestCase):
             self.assertEqual(code, 404)
             metrics = reg.metrics()
             self.assertEqual(metrics.total_requests, 1)
-            self.assertEqual(metrics.plugin_package_requests, 1)
 
         with LoopbackNpmRegistry(mode="hang", hang_seconds=5.0) as hang_reg:
-            req = urllib.request.Request(f"{hang_reg.base_url}/@opencode-ai%2fplugin", method="GET")
+            req = urllib.request.Request(f"{hang_reg.base_url}/@example%2fpackage", method="GET")
             with self.assertRaises(OSError):
                 urllib.request.urlopen(req, timeout=0.25)
             metrics = hang_reg.metrics()
             self.assertEqual(metrics.total_requests, 1)
-            self.assertEqual(metrics.plugin_package_requests, 1)
 
     def test_pty_reaps_descendant_after_clean_parent_exit(self) -> None:
         script = (

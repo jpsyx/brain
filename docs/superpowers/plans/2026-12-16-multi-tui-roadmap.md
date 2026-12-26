@@ -69,7 +69,7 @@ frontend can start unattended.
 - **Scope.** Resume requires compatible workspace identity, actor, channel, frontend, and native history. Aliases resolve to the same workspace. Manual restore never adopts skill runs or receiver conversations. Receiver work retains its own durable job, conversation, and delivery history.
 - **Panel visibility.** Each TUI shows the agent panel exactly while it has open session tabs. A reservation, a queued job, or a session in another TUI occupies no screen space. Closing the last tab leaves the TUI registered and eligible to receive work.
 - **Compatibility.** Preserve existing saved conversations and receiver work across upgrades. State changes require automatic, reversible migrations and safe handling of older running clients. A downgrade that cannot represent live or saved state must stop with a recovery path before losing data.
-- **Verification.** Each milestone includes regression tests, release checks, strict lint, and reconciliation of affected product and architecture documentation. Exercise Claude, Codex, OpenCode, and pi through the public Brain entry points. Use isolated workspaces and simulated providers for failure and delivery tests.
+- **Verification.** Each milestone includes regression tests, release checks, strict lint, and reconciliation of affected product and architecture documentation. Exercise Claude, Codex, and pi through the public Brain entry points. Use isolated workspaces and simulated providers for failure and delivery tests.
 
 ## M1: Prompt-free workspace and hook trust
 

@@ -280,7 +280,6 @@ fn restored_manual_sessions_resume_only_their_exact_native_id_for_every_frontend
         let flag = match kind {
             AgentKind::Claude => "--resume",
             AgentKind::Codex => "resume",
-            AgentKind::OpenCode => "--session",
             AgentKind::Pi => "--session-id",
         };
         assert!(

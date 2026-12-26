@@ -47,7 +47,6 @@ fn every_stage_outlasts_a_tenfold_slowdown_and_fits_the_launch() {
         ProbeStage::VersionHelp,
         ProbeStage::AuthStatus,
         ProbeStage::Inventory,
-        ProbeStage::OpenCodeConfig,
     ] {
         assert!(stage.timeout() >= Duration::from_secs(10), "{stage:?}");
         assert!(stage.timeout() < TOTAL_PREPARATION_CAP, "{stage:?}");
@@ -94,7 +93,7 @@ fn budget_caps_successive_stages_and_shortens_authority_only() {
         .expect("shortened");
     assert_eq!(shortened.effective_end(), now + Duration::from_secs(4));
     assert_eq!(
-        shortened.stage_end(now, ProbeStage::OpenCodeConfig.timeout()),
+        shortened.stage_end(now, ProbeStage::Inventory.timeout()),
         Some(now + Duration::from_secs(4))
     );
     assert_eq!(shortened.shorten_authority(now, wall, wall), None);
@@ -102,11 +101,6 @@ fn budget_caps_successive_stages_and_shortens_authority_only() {
     assert_eq!(ProbeStage::VersionHelp.stream_limit(), 32 * 1_024);
     assert_eq!(ProbeStage::AuthStatus.stream_limit(), 32 * 1_024);
     assert_eq!(ProbeStage::Inventory.stream_limit(), 1_024 * 1_024);
-    assert_eq!(
-        ProbeStage::OpenCodeConfig.timeout(),
-        Duration::from_secs(15)
-    );
-    assert_eq!(ProbeStage::OpenCodeConfig.stream_limit(), 1_024 * 1_024);
 }
 
 #[test]

@@ -375,7 +375,6 @@ fn allowed_node_packages(kind: AgentKind) -> &'static [&'static str] {
             "@mariozechner/pi-coding-agent",
         ],
         AgentKind::Claude => &["@anthropic-ai/claude-code"],
-        AgentKind::OpenCode => &[],
     }
 }
 

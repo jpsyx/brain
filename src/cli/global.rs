@@ -152,9 +152,9 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub codex: bool,
 
-    /// Use OpenCode for the brain panel. Alias: -oc. Overrides the workspace's
-    /// `default_agent_frontend` env value for this run.
-    #[arg(long = "open-code", global = true)]
+    /// Removed in 0.124.0. Still parsed so a saved command or alias gets the
+    /// reason instead of an "unexpected argument" error.
+    #[arg(long = "open-code", global = true, hide = true)]
     pub open_code: bool,
 
     /// Use pi for the brain panel. Alias: -pi. Overrides the workspace's
@@ -194,16 +194,19 @@ impl Cli {
     /// # Errors
     ///
     /// Returns [`AgentSelectionError::ConflictingFrontends`] when more than one
-    /// frontend flag is present.
+    /// frontend flag is present, or [`AgentSelectionError::OpenCodeRemoved`]
+    /// for the selector of the frontend Brain no longer runs.
     pub const fn selected_agent(
         &self,
     ) -> Result<Option<crate::session::AgentKind>, AgentSelectionError> {
-        match (self.claude, self.codex, self.open_code, self.pi) {
-            (true, false, false, false) => Ok(Some(crate::session::AgentKind::Claude)),
-            (false, true, false, false) => Ok(Some(crate::session::AgentKind::Codex)),
-            (false, false, true, false) => Ok(Some(crate::session::AgentKind::OpenCode)),
-            (false, false, false, true) => Ok(Some(crate::session::AgentKind::Pi)),
-            (false, false, false, false) => Ok(None),
+        if self.open_code {
+            return Err(AgentSelectionError::OpenCodeRemoved);
+        }
+        match (self.claude, self.codex, self.pi) {
+            (true, false, false) => Ok(Some(crate::session::AgentKind::Claude)),
+            (false, true, false) => Ok(Some(crate::session::AgentKind::Codex)),
+            (false, false, true) => Ok(Some(crate::session::AgentKind::Pi)),
+            (false, false, false) => Ok(None),
             _ => Err(AgentSelectionError::ConflictingFrontends),
         }
     }
@@ -250,13 +253,21 @@ impl Cli {
 pub enum AgentSelectionError {
     /// More than one mutually exclusive non-default frontend was selected.
     ConflictingFrontends,
+    /// `--open-code` or `-oc`, which selected a frontend Brain no longer runs.
+    OpenCodeRemoved,
 }
 
 impl std::fmt::Display for AgentSelectionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ConflictingFrontends => formatter
-                .write_str("Choose one agent frontend: --claude, --codex, --open-code, or --pi."),
+            Self::ConflictingFrontends => {
+                formatter.write_str("Choose one agent frontend: --claude, --codex, or --pi.")
+            }
+            Self::OpenCodeRemoved => write!(
+                formatter,
+                "{}, so --open-code and -oc no longer work. Choose --claude, --codex, or --pi.",
+                crate::agent::retired::OPENCODE_REMOVED
+            ),
         }
     }
 }
@@ -338,22 +349,16 @@ mod tests {
         for (arguments, expected) in [
             (vec!["brain", "--codex"], AgentKind::Codex),
             (vec!["brain", "-cx"], AgentKind::Codex),
-            (vec!["brain", "--open-code"], AgentKind::OpenCode),
-            (vec!["brain", "-oc"], AgentKind::OpenCode),
+            (vec!["brain", "--pi"], AgentKind::Pi),
+            (vec!["brain", "-pi"], AgentKind::Pi),
             (vec!["brain", "--claude"], AgentKind::Claude),
             (vec!["brain", "-cl"], AgentKind::Claude),
-            (vec!["brain", "tasks", "--open-code"], AgentKind::OpenCode),
+            (vec!["brain", "tasks", "--pi"], AgentKind::Pi),
+            (vec!["brain", "tasks", "--pi", "today"], AgentKind::Pi),
+            (vec!["brain", "tasks", "today", "--pi"], AgentKind::Pi),
             (
-                vec!["brain", "tasks", "--open-code", "today"],
-                AgentKind::OpenCode,
-            ),
-            (
-                vec!["brain", "tasks", "today", "--open-code"],
-                AgentKind::OpenCode,
-            ),
-            (
-                vec!["brain", "tasks", "today", "-oc", "--no-tui"],
-                AgentKind::OpenCode,
+                vec!["brain", "tasks", "today", "-pi", "--no-tui"],
+                AgentKind::Pi,
             ),
             (
                 vec!["brain", "tasks", "today", "-cl", "--no-tui"],
@@ -366,14 +371,7 @@ mod tests {
                 assert!(
                     tasks.rest.iter().all(|argument| !matches!(
                         argument.as_str(),
-                        "--codex"
-                            | "-cx"
-                            | "--open-code"
-                            | "-oc"
-                            | "--claude"
-                            | "-cl"
-                            | "--pi"
-                            | "-pi"
+                        "--codex" | "-cx" | "--claude" | "-cl" | "--pi" | "-pi"
                     )),
                     "selector leaked into delegated tasks arguments: {arguments:?}"
                 );
@@ -384,16 +382,16 @@ mod tests {
     #[test]
     fn every_cross_frontend_selector_combination_is_a_typed_conflict() {
         for arguments in [
-            vec!["brain", "--codex", "--open-code"],
-            vec!["brain", "-cx", "-oc"],
+            vec!["brain", "--codex", "--pi"],
+            vec!["brain", "-cx", "-pi"],
             vec!["brain", "--claude", "--codex"],
-            vec!["brain", "-cl", "-oc"],
-            vec!["brain", "--claude", "--codex", "--open-code"],
-            vec!["brain", "--codex", "tasks", "today", "-oc"],
-            vec!["brain", "tasks", "--open-code", "today", "--codex"],
-            vec!["brain", "tasks", "today", "-cx", "--open-code"],
+            vec!["brain", "-cl", "-pi"],
+            vec!["brain", "--claude", "--codex", "--pi"],
+            vec!["brain", "--codex", "tasks", "today", "-pi"],
+            vec!["brain", "tasks", "--pi", "today", "--codex"],
+            vec!["brain", "tasks", "today", "-cx", "--pi"],
             vec!["brain", "tasks", "today", "-cl", "--codex"],
-            vec!["brain", "--codex", "-cx", "tasks", "today", "-oc"],
+            vec!["brain", "--codex", "-cx", "tasks", "today", "-pi"],
         ] {
             let cli = try_parse_from(arguments.clone()).expect("selectors parse before validation");
             assert_eq!(
@@ -410,12 +408,28 @@ mod tests {
             (vec!["brain", "--codex", "-cx"], AgentKind::Codex),
             (vec!["brain", "--claude", "-cl"], AgentKind::Claude),
             (
-                vec!["brain", "tasks", "--open-code", "today", "-oc"],
-                AgentKind::OpenCode,
+                vec!["brain", "tasks", "--pi", "today", "-pi"],
+                AgentKind::Pi,
             ),
         ] {
             let cli = try_parse_from(arguments.clone()).expect("duplicate selector");
             assert_eq!(cli.selected_agent(), Ok(Some(expected)), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn the_removed_opencode_selector_is_refused_even_beside_another_frontend() {
+        for arguments in [
+            vec!["brain", "--open-code"],
+            vec!["brain", "-oc"],
+            vec!["brain", "tasks", "today", "-oc", "--codex"],
+        ] {
+            let cli = try_parse_from(arguments.clone()).expect("removed selector still parses");
+            assert_eq!(
+                cli.selected_agent(),
+                Err(AgentSelectionError::OpenCodeRemoved),
+                "{arguments:?}"
+            );
         }
     }
 

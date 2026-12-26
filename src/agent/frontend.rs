@@ -419,41 +419,11 @@ pub(crate) trait AgentFrontend: Send {
     /// Whether this known session is safe to offer as a resume candidate.
     fn resume_candidate_exists(&self, session: &AgentSession) -> Result<bool, AgentError>;
 
-    /// Same as `resume_candidate_exists`, sharing an existing preparation `budget` and `cancel`.
-    fn resume_candidate_exists_with(
-        &self,
-        session: &AgentSession,
-        _budget: crate::agent::command_probe::Budget,
-        _cancel: &crate::agent::command_probe::CancelToken,
-    ) -> Result<bool, AgentError> {
-        self.resume_candidate_exists(session)
-    }
-
-    /// Same as `resume_candidate_exists_with`, optionally pinning the verified command.
-    fn resume_candidate_exists_pinned_with(
-        &self,
-        session: &AgentSession,
-        _pinned_command: Option<&str>,
-        budget: crate::agent::command_probe::Budget,
-        cancel: &crate::agent::command_probe::CancelToken,
-    ) -> Result<bool, AgentError> {
-        self.resume_candidate_exists_with(session, budget, cancel)
-    }
-
     /// Stable response artifact identity for a launched session.
     fn response_id(&self, session: &AgentSession) -> Result<String, AgentError>;
 
     /// Whether a completed receiver frontend session can restore interactive work.
     fn can_resume_response_session(&self, session: &AgentSession) -> Result<bool, AgentError>;
-
-    /// Same as `can_resume_response_session`, optionally pinning the verified command.
-    fn can_resume_response_session_pinned(
-        &self,
-        session: &AgentSession,
-        _pinned_command: Option<&str>,
-    ) -> Result<bool, AgentError> {
-        self.can_resume_response_session(session)
-    }
 
     /// Read one bounded normalized lifecycle snapshot.
     fn observe(
@@ -552,14 +522,6 @@ fn ambient_frontend_environment(
     ambient: impl IntoIterator<Item = (String, String)>,
 ) -> Vec<(String, String)> {
     match kind {
-        AgentKind::OpenCode => ambient
-            .into_iter()
-            .filter(|(name, _)| {
-                name.starts_with("OPENCODE_")
-                    || name == "NPM_CONFIG_REGISTRY"
-                    || name == "npm_config_registry"
-            })
-            .collect(),
         AgentKind::Claude => ambient
             .into_iter()
             .filter(|(name, _)| name == "CLAUDE_CONFIG_DIR")
@@ -610,70 +572,24 @@ mod tests {
     }
 
     #[test]
-    fn opencode_preserves_its_documented_environment_namespace_only_for_opencode() {
-        let ambient = vec![
-            (
-                "OPENCODE_CONFIG".to_owned(),
-                "/tmp/opencode.json".to_owned(),
-            ),
-            ("OPENCODE_CONFIG_DIR".to_owned(), "/tmp/opencode".to_owned()),
-            ("OPENCODE_TUI_CONFIG".to_owned(), "/tmp/tui.json".to_owned()),
-            ("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "true".to_owned()),
-            ("UNRELATED_SECRET".to_owned(), "do-not-copy".to_owned()),
-        ];
+    fn each_frontend_receives_only_its_own_ambient_selector() {
+        let ambient = [
+            ("CLAUDE_CONFIG_DIR", "/tmp/claude"),
+            ("CODEX_HOME", "/tmp/codex"),
+            ("OPENCODE_CONFIG", "/tmp/opencode.json"),
+            ("NPM_CONFIG_REGISTRY", "http://127.0.0.1:4873"),
+            ("UNRELATED_SECRET", "do-not-copy"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let names = |kind| {
+            ambient_frontend_environment(kind, ambient.clone())
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        };
 
-        let opencode = ambient_frontend_environment(AgentKind::OpenCode, ambient.clone());
-        let claude = ambient_frontend_environment(AgentKind::Claude, ambient);
-
-        assert_eq!(
-            opencode,
-            vec![
-                (
-                    "OPENCODE_CONFIG".to_owned(),
-                    "/tmp/opencode.json".to_owned()
-                ),
-                ("OPENCODE_CONFIG_DIR".to_owned(), "/tmp/opencode".to_owned()),
-                ("OPENCODE_TUI_CONFIG".to_owned(), "/tmp/tui.json".to_owned()),
-                ("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "true".to_owned()),
-            ]
-        );
-        assert_eq!(claude.len(), 0);
-    }
-
-    #[test]
-    fn opencode_preserves_npm_registry_override_for_cold_plugin_startup_only() {
-        let ambient = vec![
-            (
-                "NPM_CONFIG_REGISTRY".to_owned(),
-                "http://127.0.0.1:4873".to_owned(),
-            ),
-            (
-                "npm_config_registry".to_owned(),
-                "http://127.0.0.1:4873".to_owned(),
-            ),
-            ("UNRELATED_SECRET".to_owned(), "do-not-copy".to_owned()),
-        ];
-
-        let opencode = ambient_frontend_environment(AgentKind::OpenCode, ambient.clone());
-        let claude = ambient_frontend_environment(AgentKind::Claude, ambient.clone());
-        let codex = ambient_frontend_environment(AgentKind::Codex, ambient.clone());
-        let pi = ambient_frontend_environment(AgentKind::Pi, ambient);
-
-        assert_eq!(
-            opencode,
-            vec![
-                (
-                    "NPM_CONFIG_REGISTRY".to_owned(),
-                    "http://127.0.0.1:4873".to_owned(),
-                ),
-                (
-                    "npm_config_registry".to_owned(),
-                    "http://127.0.0.1:4873".to_owned(),
-                ),
-            ]
-        );
-        assert!(claude.is_empty());
-        assert!(codex.is_empty());
-        assert!(pi.is_empty());
+        assert_eq!(names(AgentKind::Claude), ["CLAUDE_CONFIG_DIR"]);
+        assert_eq!(names(AgentKind::Codex), ["CODEX_HOME"]);
+        assert!(names(AgentKind::Pi).is_empty());
     }
 }

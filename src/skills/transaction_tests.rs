@@ -44,7 +44,7 @@ fn managed_skill_install_recovers_complete_todo_after_tree_replacement_failure()
         fs::read(root.path().join(".agents/skills/todo/references/guide.md")).unwrap(),
         b"reference old"
     );
-    for frontend in [".claude", ".codex", ".opencode"] {
+    for frontend in [".claude", ".codex"] {
         let link = root.path().join(frontend).join("skills/todo");
         assert_eq!(fs::read(link.join("SKILL.md")).unwrap(), b"old");
         assert_eq!(

@@ -142,7 +142,7 @@ def validate_m2_row(
     expected_execs = row.get("measured_session_exec_count")
     expected_frontend = (
         parts[1]
-        if len(parts) > 1 and parts[1] in ("claude", "codex", "opencode", "pi")
+        if len(parts) > 1 and parts[1] in ("claude", "codex", "pi")
         else None
     )
     if not isinstance(execs, list) or not is_strict_int(expected_execs):

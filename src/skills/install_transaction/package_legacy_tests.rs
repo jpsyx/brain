@@ -125,8 +125,8 @@ fn down_removes_a_supported_region_adopted_from_another_machine() {
 fn down_boundaries_restore_modern_or_finish_legacy_and_require_explicit_instruction_intent() {
     for stop in [
         super::Checkpoint::Staged,
-        super::Checkpoint::BackedUp(4),
-        super::Checkpoint::Installed(4),
+        super::Checkpoint::BackedUp(3),
+        super::Checkpoint::Installed(3),
         super::Checkpoint::ManifestPublished,
     ] {
         let root = tempfile::tempdir().unwrap();

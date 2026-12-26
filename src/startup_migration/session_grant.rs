@@ -124,7 +124,7 @@ fn registry_needs_v5_upgrade(store: &RegistryStore) -> Result<bool> {
 }
 
 fn workspace_hooks_already_current(root: &Path) -> bool {
-    const CURRENT_SCRIPTS: [(&str, &[u8]); 5] = [
+    const CURRENT_SCRIPTS: [(&str, &[u8]); 4] = [
         (
             "agent_session_start_hook.py",
             include_bytes!("../../scripts/agent_session_start_hook.py"),
@@ -136,10 +136,6 @@ fn workspace_hooks_already_current(root: &Path) -> bool {
         (
             "receiver_observation_bridge.py",
             include_bytes!("../../scripts/receiver_observation_bridge.py"),
-        ),
-        (
-            "opencode_brain_plugin.js",
-            include_bytes!("../../scripts/opencode_brain_plugin.js"),
         ),
         (
             "pi_brain_extension.ts",
@@ -163,7 +159,7 @@ pub(super) fn down(home: &Path) -> Result<()> {
     };
     for root in &roots {
         verify_safe_workspace_root(root, home)?;
-        transition::verify_workspace(root)?;
+        transition::verify_workspace_for_downgrade(root)?;
     }
     for root in &roots {
         transition::apply_down_to_m1(root)?;
@@ -172,7 +168,7 @@ pub(super) fn down(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_registry_and_roots(
+pub(super) fn validate_registry_and_roots(
     store: &RegistryStore,
     home: &Path,
     skip_awaiting_first_contact: bool,

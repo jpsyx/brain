@@ -160,10 +160,9 @@ def _handle_p08(
 
                         if stage == "repair_retry":
                             starting = "Starting…" in text or "Starting..." in text
-                            oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                             if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return b"Retry failed session"
                             if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"\r"
-                            if st["sub"] == 2 and _read_brain_logs(home).count("manual session launch ok") >= 1 and cur_side is not None and not starting and oc_ready:
+                            if st["sub"] == 2 and _read_brain_logs(home).count("manual session launch ok") >= 1 and cur_side is not None and not starting:
                                 st["sub"] = 3; st["t"] = now; return ALT_L
                             if st["sub"] == 3 and dt >= 1.0: st["sub"] = 4; st["t"] = now; return f"Reply to {n1}".encode()
                             if st["sub"] == 4 and dt >= 0.8: st["sub"] = 5; st["t"] = now; return b"\r"
@@ -178,7 +177,6 @@ def _handle_p08(
 
                         if stage == "close_probe":
                             starting = "Starting…" in text or "Starting..." in text
-                            oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                             if st["sub"] == 0 and dt >= 0.4: st["sub"] = 1; return b"Start new brain session"
                             if st["sub"] == 1 and dt >= 0.8: st["sub"] = 2; return b"\r"
                             if st["sub"] == 2 and launcher.probe_held_seen():
@@ -190,7 +188,7 @@ def _handle_p08(
                                 return ALT_H + CTRL_P
                             if st["sub"] == 4 and dt >= 0.5: st["sub"] = 5; return b"Start new brain session"
                             if st["sub"] == 5 and dt >= 0.9: st["sub"] = 6; return b"\r"
-                            if st["sub"] == 6 and _read_brain_logs(home).count("manual session launch ok") >= 2 and not starting and oc_ready:
+                            if st["sub"] == 6 and _read_brain_logs(home).count("manual session launch ok") >= 2 and not starting:
                                 st["sub"] = 7; st["t"] = now; return ALT_L
                             if st["sub"] == 7 and dt >= 1.0: st["sub"] = 8; st["t"] = now; return f"Reply to {n2}".encode()
                             if st["sub"] == 8 and dt >= 0.8: st["sub"] = 9; st["t"] = now; return b"\r"

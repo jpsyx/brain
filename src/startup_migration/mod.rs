@@ -9,6 +9,7 @@ mod lifecycle;
 pub mod live;
 mod live_updates;
 mod manual_session;
+mod opencode_removal;
 pub mod pending;
 mod pi_frontend;
 mod prompt_free;
@@ -68,6 +69,7 @@ const SYNC_ENGINE: Version = Version::new(0, 112, 0);
 const LIVE_UPDATES_VERSION: Version = Version::new(0, 120, 0);
 const PROMPT_FREE_VERSION: Version = Version::new(0, 121, 0);
 const SESSION_GRANT_VERSION: Version = Version::new(0, 122, 0);
+const OPENCODE_REMOVAL_VERSION: Version = Version::new(0, 124, 0);
 /// The first Brain that binds workspaces to the new sync engine (plan unit
 /// M6.1). Genesis raises the legacy remote manifest's minimum to it.
 pub const SYNC_ENGINE_VERSION: &str = "0.112.0";
@@ -81,7 +83,7 @@ struct Migration {
     down: fn(&Path) -> Result<()>,
 }
 
-const MIGRATIONS: [Migration; 21] = [
+const MIGRATIONS: [Migration; 22] = [
     Migration {
         introduced: LIFECYCLE_VERSION,
         compat_epoch: 1,
@@ -207,6 +209,12 @@ const MIGRATIONS: [Migration; 21] = [
         compat_epoch: 3,
         up: session_grant::up,
         down: session_grant::down,
+    },
+    Migration {
+        introduced: OPENCODE_REMOVAL_VERSION,
+        compat_epoch: 4,
+        up: opencode_removal::up,
+        down: opencode_removal::down,
     },
 ];
 

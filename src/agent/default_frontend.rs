@@ -3,8 +3,8 @@
 //! A machine-level choice: `default_agent_frontend` in the selected workspace's
 //! brain env (a machine that has only one frontend installed must not be dragged
 //! onto another by a different machine). The pure decisions (parsing the stored
-//! name, and letting an explicit `--claude` / `--codex` / `--open-code` / `--pi`
-//! win) live here; the caller supplies the stored string.
+//! name, and letting an explicit `--claude` / `--codex` / `--pi` win) live here;
+//! the caller supplies the stored string.
 
 use super::AgentKind;
 
@@ -16,20 +16,12 @@ pub const DEFAULT: &str = AgentKind::Claude.as_str();
 
 /// Parse a stored frontend name.
 ///
-/// Case- and whitespace-insensitive, and tolerant of the hyphenated
-/// `open-code` spelling the CLI flag uses, since a user who typed
-/// `--open-code` will reasonably write `open-code` here too.
+/// Case- and whitespace-insensitive.
 #[must_use]
 pub fn parse(raw: &str) -> Option<AgentKind> {
-    match raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['-', '_'], "")
-        .as_str()
-    {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "claude" => Some(AgentKind::Claude),
         "codex" => Some(AgentKind::Codex),
-        "opencode" => Some(AgentKind::OpenCode),
         "pi" => Some(AgentKind::Pi),
         _ => None,
     }
@@ -37,7 +29,7 @@ pub fn parse(raw: &str) -> Option<AgentKind> {
 
 /// Canonicalize a stored frontend name, or report it as unusable.
 ///
-/// `brain env set default_agent_frontend=open-code` stores `opencode`, so the
+/// `brain env set default_agent_frontend=Codex` stores `codex`, so the
 /// value a reader sees is always one of [`AgentKind::as_str`]'s outputs.
 pub fn canonicalize(raw: &str) -> Result<&'static str, InvalidFrontend> {
     parse(raw)
@@ -55,9 +47,17 @@ pub struct InvalidFrontend {
 
 impl std::fmt::Display for InvalidFrontend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if super::retired::is_opencode_name(&self.value) {
+            return write!(
+                formatter,
+                "{ENV_VAR} cannot be `{}`: {}; choose claude, codex, or pi",
+                self.value,
+                super::retired::OPENCODE_REMOVED
+            );
+        }
         write!(
             formatter,
-            "{ENV_VAR} must be one of claude, codex, opencode, pi (got `{}`)",
+            "{ENV_VAR} must be one of claude, codex, pi (got `{}`)",
             self.value
         )
     }
@@ -193,12 +193,20 @@ mod tests {
     }
 
     #[test]
-    fn stored_names_tolerate_case_padding_and_the_hyphenated_opencode_spelling() {
+    fn stored_names_tolerate_case_and_padding() {
         assert_eq!(parse("  Codex "), Some(AgentKind::Codex));
-        assert_eq!(parse("OpenCode"), Some(AgentKind::OpenCode));
-        // The CLI flag is `--open-code`, so accept that spelling here too.
-        assert_eq!(parse("open-code"), Some(AgentKind::OpenCode));
-        assert_eq!(parse("open_code"), Some(AgentKind::OpenCode));
+        assert_eq!(parse("PI"), Some(AgentKind::Pi));
+    }
+
+    #[test]
+    fn a_removed_frontend_is_refused_by_name_and_never_launches() {
+        for name in ["opencode", "Open-Code", "open_code"] {
+            assert_eq!(parse(name), None, "{name:?}");
+            let error = canonicalize(name).unwrap_err().to_string();
+            assert!(error.contains("removed OpenCode support"), "{error}");
+            assert!(error.contains("claude, codex, or pi"), "{error}");
+            assert_eq!(resolve(None, Some(name)), AgentKind::Claude, "{name:?}");
+        }
     }
 
     #[test]
@@ -209,10 +217,10 @@ mod tests {
 
     #[test]
     fn canonicalize_normalizes_to_the_stable_string_and_names_the_valid_set() {
-        assert_eq!(canonicalize("open-code"), Ok("opencode"));
+        assert_eq!(canonicalize("Pi"), Ok("pi"));
         assert_eq!(canonicalize(" CLAUDE "), Ok("claude"));
         let error = canonicalize("gemini").unwrap_err().to_string();
-        assert!(error.contains("claude, codex, opencode, pi"), "{error}");
+        assert!(error.contains("claude, codex, pi"), "{error}");
         assert!(error.contains("gemini"), "{error}");
     }
 
@@ -222,16 +230,13 @@ mod tests {
             resolve(Some(AgentKind::Claude), Some("codex")),
             AgentKind::Claude
         );
-        assert_eq!(
-            resolve(Some(AgentKind::OpenCode), Some("claude")),
-            AgentKind::OpenCode
-        );
+        assert_eq!(resolve(Some(AgentKind::Pi), Some("claude")), AgentKind::Pi);
     }
 
     #[test]
     fn with_no_selector_the_configured_default_decides() {
         assert_eq!(resolve(None, Some("codex")), AgentKind::Codex);
-        assert_eq!(resolve(None, Some("open-code")), AgentKind::OpenCode);
+        assert_eq!(resolve(None, Some("pi")), AgentKind::Pi);
     }
 
     #[test]

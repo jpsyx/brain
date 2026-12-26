@@ -14,14 +14,13 @@ _READINESS_RE = re.compile(r"launch readiness failed [^\n]*category=([A-Za-z-]+)
 _RESTORE_RE = re.compile(r"manual session restore complete restored=(\d{1,3}) failed=(\d{1,3})\b")
 
 _EVENTS = frozenset(
-    ("session-start", "session-stop", "stop-bridge", "observation", "opencode", "pi")
+    ("session-start", "session-stop", "stop-bridge", "observation", "pi")
 )
 _CATEGORIES = frozenset(
     (
         "missing-auth",
         "policy-refused",
         "changed-bytes",
-        "dependency-startup",
         "unsupported-version",
         "absent-event",
     )
@@ -35,11 +34,10 @@ _REASONS = frozenset(
     missing-hook-path missing-state-db no-lineage no-lock no-parent-dir no-session
     not-registered parent-ignored partial-env pending-receipt-error progress-unauthorized
     published ready-marker-error ready-path-invalid receipt-path-invalid
-    receipt-reconcile-error receipt-write-error recorded recorded-deferred-ready
+    receipt-reconcile-error receipt-write-error recorded
     rejected-transition revoked session-start-no-session settled-incomplete skill-ready
-    skill-ready-deferred target-conflict timeout untrusted-auth untrusted-snapshot
-    write-failed session_lookup session_lookup_response message_lookup
-    message_lookup_response accepted progressing completed
+    target-conflict timeout untrusted-auth untrusted-snapshot
+    write-failed accepted progressing completed
     """.split()
 )
 # Reasons ending in an exception type or exit status keep only their family.

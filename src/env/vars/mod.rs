@@ -143,7 +143,7 @@ pub fn set(command: &CommandContext, name: &str, value: &str) -> Result<()> {
         bail!("env variable `{name}` is structural and read-only");
     }
     if segments.len() == 1 && !is_known(name) {
-        bail!("unknown env variable `{name}` (known: {})", known_names());
+        bail!(unknown_variable(name));
     }
     // A machine-scoped value is written once, to the registry's global map,
     // rather than into whichever workspace happened to be selected.
@@ -209,6 +209,17 @@ fn declared_value(name: &str, value: &str) -> Result<Value> {
     Ok(parse_value(value))
 }
 
+/// Why `name` cannot be set, naming the reason when an earlier Brain had it.
+fn unknown_variable(name: &str) -> String {
+    if name == crate::agent::retired::OPENCODE_COMMAND_VAR {
+        return format!(
+            "env variable `{name}` no longer exists: {}; Brain launches claude, codex, or pi",
+            crate::agent::retired::OPENCODE_REMOVED
+        );
+    }
+    format!("unknown env variable `{name}` (known: {})", known_names())
+}
+
 /// Persist several declared scalar values, each to the scope that owns it: the
 /// selected workspace record, or the registry's machine-global map.
 pub(crate) fn set_many(command: &CommandContext, values: &[(&str, String)]) -> Result<()> {
@@ -220,7 +231,7 @@ pub(crate) fn set_many(command: &CommandContext, values: &[(&str, String)]) -> R
             bail!("env variable `{name}` is structural and read-only");
         }
         if segments.len() != 1 || !is_known(name) {
-            bail!("unknown env variable `{name}` (known: {})", known_names());
+            bail!(unknown_variable(name));
         }
         let target = if is_machine_global(name) {
             &mut global

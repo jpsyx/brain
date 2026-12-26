@@ -39,9 +39,6 @@ fn artifact_and_lifecycle_completion_persist_the_exact_session_for_the_next_mess
             AgentKind::Codex => {
                 AgentSession::new(uuid::Uuid::new_v4().to_string()).expect("rotated Codex session")
             }
-            AgentKind::OpenCode => {
-                AgentSession::new("session-1").expect("rotated OpenCode session")
-            }
             AgentKind::Pi => {
                 AgentSession::new(uuid::Uuid::new_v4().to_string()).expect("rotated pi session")
             }
@@ -131,10 +128,6 @@ fn artifact_and_lifecycle_completion_persist_the_exact_session_for_the_next_mess
                 command.contains("resume"),
                 "Codex continuity command omitted its resume selector"
             ),
-            AgentKind::OpenCode => assert!(
-                command.contains("--session"),
-                "OpenCode continuity command omitted its session selector"
-            ),
             AgentKind::Pi => assert!(
                 command.contains("--session-id"),
                 "pi continuity command omitted its session selector"
@@ -147,7 +140,7 @@ fn artifact_and_lifecycle_completion_persist_the_exact_session_for_the_next_mess
 fn lifecycle_completion_stays_retryable_when_native_binding_persistence_fails() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let db = Db::open(app.context.workspace()).expect("state DB");
     let accepted = accept_email_job_in_thread(
@@ -160,7 +153,7 @@ fn lifecycle_completion_stays_retryable_when_native_binding_persistence_fails() 
     let transport = TransportRecording::default();
     app.brain.replace_receiver_transport(transport.transport());
     app.tick_receiver();
-    let native = AgentSession::new("session-1").expect("native OpenCode session");
+    let native = AgentSession::new("session-1").expect("native pi session");
     rotate_active_session(&app, &native);
     let snapshot = write_completed_snapshot(&app, &native, 1_200);
     mark_receiver_session_completed(&app, &native);

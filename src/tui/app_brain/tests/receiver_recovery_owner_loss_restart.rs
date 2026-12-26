@@ -107,7 +107,7 @@ fn dead_exact_owner_after_active_recovery_loss_is_restart_cleanable_without_touc
     drop(fixture);
 
     let cli = Cli::parse_from(["tasks"]);
-    let mut restarted = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut restarted = test_app(&temporary, &cli, AgentKind::Pi);
     restarted.receiver.record_intent(true);
     restarted
         .services

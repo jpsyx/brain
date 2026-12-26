@@ -277,8 +277,8 @@ mod tests {
     #[test]
     fn an_exited_frontend_is_still_reported_after_the_workspace() {
         assert_eq!(
-            panel_title("family", None, "OpenCode", false),
-            "family · OpenCode exited"
+            panel_title("family", None, "Codex", false),
+            "family · Codex exited"
         );
         assert_eq!(
             panel_title("family", Some("Daily triage"), "Claude", false),

@@ -309,7 +309,7 @@ mod tests {
             plan.contains("workspace skills: /tmp/brain-skills/.agents/skills"),
             "{plan}"
         );
-        assert!(plan.contains("frontends: 3"), "{plan}");
+        assert!(plan.contains("frontends: 2"), "{plan}");
         assert!(
             plan.contains("extensions: /tmp/brain-skills/extensions"),
             "{plan}"

@@ -14,6 +14,22 @@ const ATTEMPTS: usize = 3;
 #[cfg(test)]
 mod tests;
 
+/// A SQLite URI that reads the main database file alone: no lock, no `-shm`,
+/// and nothing left behind. Frames still in a write-ahead log are not seen.
+pub(crate) fn immutable_uri(path: &Path) -> String {
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(*byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
+
 struct PrivateImage(PathBuf);
 impl Drop for PrivateImage {
     fn drop(&mut self) {

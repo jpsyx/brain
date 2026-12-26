@@ -2,8 +2,8 @@
 //!
 //! Renders the bundled (embedded) skills and the user's plugins, injecting each
 //! skill's extension, and installs them into the selected workspace's
-//! `.agents/skills` directory, fanning out to project-local Claude, Codex, and
-//! OpenCode skill directories.
+//! `.agents/skills` directory, fanning out to project-local Claude and Codex
+//! skill directories.
 //!
 //! Sub-project A shipped `resync_skills()` as a no-op seam. B1 filled in the
 //! render/install/fan-out pipeline and the `brain skills sync` command; B2 adds

@@ -77,6 +77,8 @@ pub(crate) struct ReceiverRuntime {
     #[cfg(test)]
     launch_boundary_hooks: Vec<(ReceiverLaunchBoundary, Box<dyn FnOnce()>)>,
     #[cfg(test)]
+    resume_probe_error: Option<crate::agent::AgentError>,
+    #[cfg(test)]
     cleanup_failure_boundaries: Vec<ReceiverCleanupBoundary>,
     #[cfg(test)]
     answer_cleanup_failures: Vec<(crate::state::ReceiverJobId, ReceiverCleanupBoundary)>,
@@ -110,6 +112,8 @@ impl ReceiverRuntime {
             #[cfg(test)]
             launch_boundary_hooks: Vec::new(),
             #[cfg(test)]
+            resume_probe_error: None,
+            #[cfg(test)]
             cleanup_failure_boundaries: Vec::new(),
             #[cfg(test)]
             answer_cleanup_failures: Vec::new(),
@@ -132,6 +136,16 @@ impl ReceiverRuntime {
         if let Some(hook) = self.after_restart_scan_hook.take() {
             hook();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_resume_probe(&mut self, error: crate::agent::AgentError) {
+        self.resume_probe_error = Some(error);
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn take_resume_probe_error(&mut self) -> Option<crate::agent::AgentError> {
+        self.resume_probe_error.take()
     }
 
     #[cfg(test)]

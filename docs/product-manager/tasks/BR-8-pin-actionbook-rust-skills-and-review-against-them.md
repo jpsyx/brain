@@ -96,7 +96,7 @@ refactor commit. Expect it to split into per-theme tasks once the scope is real.
   in `AGENTS.md`: a flag for every action, an interactive fallback for humans, and
   all color through `src/theme.rs` semantic tokens.
 - `src/agent/` — `frontend.rs` (the `AgentFrontend` trait), `registry.rs`, and the
-  three adapters (`claude.rs`, `codex.rs`, `opencode.rs`). The most interesting
+  three adapters (`claude.rs`, `codex.rs`, `pi.rs`). The most interesting
   surface for `m05-type-driven` / `m09-domain`: how much frontend variation the
   type system enforces versus what convention holds together.
 - `src/sync/` and `src/server/` — the concurrency and IO-heavy paths (locks,

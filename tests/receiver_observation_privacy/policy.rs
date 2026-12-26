@@ -98,7 +98,7 @@ fn every_semantically_relevant_observation_and_completion_source_is_audited() {
     for required in [
         "scripts/receiver_observation_bridge.py",
         "scripts/agent_session_stop_hook.py",
-        "scripts/opencode_brain_plugin.js",
+        "scripts/pi_brain_extension.ts",
         "src/agent/observation.rs",
         "src/agent/observation/snapshot.rs",
         "src/agent/observation/snapshot/file.rs",
@@ -113,7 +113,7 @@ fn every_semantically_relevant_observation_and_completion_source_is_audited() {
         "src/tui/app_brain/receiver/artifact.rs",
         "src/tui/app_brain/receiver/diagnostic.rs",
         "src/tui/receiver/runtime.rs",
-        "tests/fixtures/opencode/plugin_harness.js",
+        "tests/fixtures/pi/extension_harness.js",
         "src/tui/app_brain/tests/receiver_durable_observation_composed.rs",
         "src/tui/app_brain/tests/receiver_durable_observation_replacement.rs",
         "src/tui/app_brain/tests/receiver_durable_producer_support.rs",
@@ -322,7 +322,7 @@ fn collect_sources(directory: &Path, output: &mut Vec<PathBuf>) {
             collect_sources(&path, output);
         } else if matches!(
             path.extension().and_then(|value| value.to_str()),
-            Some("rs" | "py" | "js")
+            Some("rs" | "py" | "js" | "ts")
         ) {
             output.push(path);
         }

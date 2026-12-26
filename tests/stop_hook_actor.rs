@@ -374,7 +374,7 @@ hook.main()
 
 #[test]
 fn artifact_publication_failure_never_commits_completion_or_leaves_a_staged_file() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let temporary = tempfile::tempdir().unwrap();
         let response_dir = temporary.path().join("responses");
         let state_db = temporary.path().join("state.db");

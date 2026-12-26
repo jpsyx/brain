@@ -34,7 +34,7 @@ The code is the source-of-truth for *how*. They must agree on *what*.
 4. **[keybindings.md](keybindings.md)** — the app-level, tasks-view, and
    brain-search-view key tables, plus the kitty-protocol caveat.
 5. **[integrations.md](integrations.md):** `run.sh`, `AgentController`, the
-   Claude/Codex/OpenCode/pi launch adapters, shared TUI-lifetime server, workspace
+   Claude/Codex/pi launch adapters, shared TUI-lifetime server, workspace
    sync/migration boundaries, file handoffs, and frontend hooks / state DB.
 6. **[config.md](config.md)** — the config store, the `brain config`
    command, the `markdown-to-pdf` prerequisite, and root resolution.
@@ -77,7 +77,7 @@ src/
   cli/           : focused clap surface (global + command-family modules)
   workspace/     : WorkspaceContext, schema-v2 registry, requirements, and commands
   actor/         : immutable ActorContext for local and authenticated requests
-  agent/         : AgentController, frontend registry, and Claude/Codex/OpenCode/pi adapters
+  agent/         : AgentController, frontend registry, and Claude/Codex/pi adapters
   users/         : portable people, normalized identities, and atomic users.json storage
   startup_migration/ : automatic machine up/down migrations and reconciliation
   migration/     : explicit journaled legacy-to-multi-workspace rollout
@@ -97,7 +97,6 @@ src/
 scripts/
   agent_session_start_hook.py  : frontend-neutral attributed session rotation
   agent_session_stop_hook.py   : frontend-neutral authorized completion publication
-  opencode_brain_plugin.js     : thin OpenCode event-to-bridge adapter
   pi_brain_extension.ts        : thin pi event-to-bridge adapter
 tests/
   entry_collect.rs   — entry::collect against real temp dir trees

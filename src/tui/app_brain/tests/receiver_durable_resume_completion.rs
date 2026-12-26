@@ -67,13 +67,13 @@ fn resumed_codex_run_with_the_bound_native_id_completes() {
 }
 
 #[test]
-fn resumed_opencode_run_with_the_bound_native_id_completes() {
+fn resumed_pi_run_with_the_bound_native_id_completes() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let db = Db::open(app.context.workspace()).expect("state DB");
-    let first = accept_email_job_in_thread(&app, &db, "opencode-resume", "first", 100);
+    let first = accept_email_job_in_thread(&app, &db, "pi-resume", "first", 100);
     let first_transport = TransportRecording::default();
     app.brain
         .replace_receiver_transport(first_transport.transport());
@@ -85,22 +85,20 @@ fn resumed_opencode_run_with_the_bound_native_id_completes() {
         db.receiver_job(first.job_id()).unwrap().unwrap().state(),
         ReceiverJobState::AnswerReady
     );
-    let second = accept_email_job_in_thread(&app, &db, "opencode-resume", "second", 200);
+    let _pi = PiSession::create(&temporary, native_id);
+    let second = accept_email_job_in_thread(&app, &db, "pi-resume", "second", 200);
     let second_transport = TransportRecording::default();
     app.brain
         .replace_receiver_transport(second_transport.transport());
 
     app.tick_receiver();
 
-    let active = app
-        .receiver
-        .active_durable_run()
-        .expect("resumed OpenCode run");
+    let active = app.receiver.active_durable_run().expect("resumed pi run");
     assert_eq!(active.attribution.registered_session().as_str(), native_id);
     assert!(
         second_transport.launch_specs()[0]
             .command
-            .contains("--session")
+            .contains("--session-id")
     );
     let completion_path = publish_valid_completion(&app, "second response");
 

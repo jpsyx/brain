@@ -50,7 +50,7 @@ fn manual_skill_and_receiver_tabs_share_order_but_keep_distinct_close_authority(
             receiver_job_id(),
             "Receiver · SMS".to_owned(),
             "receiver-instance".to_owned(),
-            controller(AgentKind::OpenCode),
+            controller(AgentKind::Pi),
         )
         .unwrap();
 

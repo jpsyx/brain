@@ -9,7 +9,7 @@ use crate::agent::{
 };
 
 use super::{
-    Admission, Preflight, PreflightError, PreflightInput,
+    Preflight, PreflightError, PreflightInput,
     cache::CacheError,
     layers::ManagedPaths,
 };
@@ -38,17 +38,6 @@ const SAFE_CONTEXT_BASE_VARS: &[&str] = &[
     "BRAIN_AGENT_KIND",
 ];
 
-const SAFE_OPENCODE_CONTEXT_VARS: &[&str] = &[
-    "OPENCODE_CONFIG_CONTENT",
-    "OPENCODE_CONFIG",
-    "OPENCODE_CONFIG_DIR",
-    "OPENCODE_DISABLE_PROJECT_CONFIG",
-    "OPENCODE_PURE",
-    "OPENCODE_DISABLE_AUTOUPDATE",
-    "OPENCODE_DISABLE_MODELS_FETCH",
-    "OPENCODE_DISABLE_LSP_DOWNLOAD",
-];
-
 const SAFE_PI_CONTEXT_VARS: &[&str] = &["PI_OFFLINE", "PI_SKIP_VERSION_CHECK", "PI_TELEMETRY"];
 
 /// Validated, sanitized inputs for one context-sensitive probe.
@@ -56,7 +45,6 @@ pub(in crate::agent) struct ContextProbe {
     pub(in crate::agent) executable: PathBuf,
     pub(in crate::agent) args: Vec<String>,
     pub(in crate::agent) environment: Vec<(String, String)>,
-    pub(in crate::agent) admission: Admission,
     pub(in crate::agent) budget: Budget,
     pub(in crate::agent) cancel: CancelToken,
 }
@@ -111,7 +99,6 @@ pub(in crate::agent) fn prepare_context_probe_with(
         executable: preflight.resolved_executable().to_path_buf(),
         args,
         environment,
-        admission: preflight.admission(),
         budget,
         cancel,
     })
@@ -140,7 +127,6 @@ pub(super) fn sanitize_context_probe_env(
             || match kind {
                 AgentKind::Claude => name == "CLAUDE_CONFIG_DIR" && is_safe_absolute_dir(value),
                 AgentKind::Codex => name == "CODEX_HOME" && is_safe_absolute_dir(value),
-                AgentKind::OpenCode => SAFE_OPENCODE_CONTEXT_VARS.contains(&name.as_str()),
                 AgentKind::Pi => {
                     SAFE_PI_CONTEXT_VARS.contains(&name.as_str())
                         || (matches!(
@@ -167,7 +153,6 @@ pub(crate) fn unavailable_error(kind: AgentKind) -> AgentError {
         AgentKind::Codex => {
             "Codex is unavailable: the configured command could not run. Install codex-cli 0.178.0 or later, or set `brain env set codex_cmd <command>`."
         }
-        AgentKind::OpenCode => crate::agent::opencode::probe_unavailable_message(),
         AgentKind::Pi => crate::agent::pi::probe_unavailable_message(),
     };
     AgentError::Frontend(message.to_owned())
@@ -194,14 +179,6 @@ pub(super) fn ambient_selector_env(kind: AgentKind) -> Vec<(String, String)> {
     let keys: &[&str] = match kind {
         AgentKind::Claude => &["CLAUDE_CONFIG_DIR"],
         AgentKind::Codex => &["CODEX_HOME"],
-        AgentKind::OpenCode => &[
-            "XDG_CONFIG_HOME",
-            "OPENCODE_CONFIG_CONTENT",
-            "OPENCODE_CONFIG",
-            "OPENCODE_CONFIG_DIR",
-            "OPENCODE_DISABLE_PROJECT_CONFIG",
-            "OPENCODE_PURE",
-        ],
         AgentKind::Pi => &["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"],
     };
     keys.iter()

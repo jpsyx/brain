@@ -183,10 +183,10 @@ fn open_triage_tab_launches_the_selected_ephemeral_untracked_controller() {
 }
 
 #[test]
-fn opencode_triage_completion_cleans_up_the_ephemeral_transport_and_signal_once() {
+fn triage_completion_cleans_up_the_ephemeral_transport_and_signal_once() {
     let cli = Cli::parse_from(["tasks"]);
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let recording = TransportRecording::default();
     app.brain
         .replace_session_done_url("http://127.0.0.1:4773/session/done".to_owned());
@@ -215,7 +215,7 @@ fn opencode_triage_completion_cleans_up_the_ephemeral_transport_and_signal_once(
 fn failed_skill_completion_close_does_not_flash_success() {
     let cli = Cli::parse_from(["tasks"]);
     let temporary = tempfile::tempdir().expect("temporary directory");
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let recording = TransportRecording::default();
     recording.fail_next_shutdown("simulated stuck skill child");
     app.brain

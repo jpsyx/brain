@@ -818,7 +818,7 @@ fn expected_native_id_chains_across_new_rotations_and_rejects_mismatch_and_fork(
 
     let pid = 6161_u32;
     let pid_str = pid.to_string();
-    // Fresh Codex/OpenCode starts with placeholder P locked, rotates P -> S1, then /new S1 -> S2.
+    // Fresh Codex starts with placeholder P locked, rotates P -> S1, then /new S1 -> S2.
     setup_db(&db_path, "placeholder-P", Some(pid), "interactive");
     let grant = serde_json::json!({
         "schema_version": 1,

@@ -27,7 +27,7 @@ pi's probe checks `pi --list-models` with brain's full environment, but the brai
 - [ ] pi's catalog step runs with the panel's launch environment, not brain's full environment, with a test that a key present only outside the allowlist fails the probe.
 - [ ] The probe's failure message says the key must reach the panel, and how.
 - [ ] `docs/integrations.md` describes the probe's environment for pi.
-- [ ] `docs/integrations.md` stops saying brain forwards pi's `PI_*` variables to the child: the launch passes only the allowlist (plus `OPENCODE_*` for OpenCode and `PIGEON_*`, `OLLAMA_HOST`, `OLLAMA_API_KEY` for Pigeon). Either correct the sentence or forward `PI_*` deliberately, with a test.
+- [ ] `docs/integrations.md` stops saying brain forwards pi's `PI_*` variables to the child: the launch passes only the allowlist (plus `PIGEON_*`, `OLLAMA_HOST`, `OLLAMA_API_KEY` for Pigeon). Either correct the sentence or forward `PI_*` deliberately, with a test.
 
 ## Notes
 
