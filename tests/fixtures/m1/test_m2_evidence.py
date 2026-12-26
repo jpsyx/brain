@@ -223,14 +223,14 @@ class TestM2EvidenceValidator(unittest.TestCase):
             )
             self.assertTrue(any("notice" in e or "delivery" in e for e in errs3), errs3)
 
-            # 4. P15 positive codex-cli 0.179.0 where tool is an absolute path MUST fail.
+            # 4. P15 positive session on a too-old codex, where tool is an absolute path, MUST fail.
             p15_abs = [valid_m2_row(k) for k in m2_keys]
             p15_idx = next(i for i, r in enumerate(p15_abs) if str(r["case_key"]).startswith("P15:"))
             p15_abs[p15_idx]["observed_execs"] = [
-                valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.179.0"),
+                valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.177.0"),
                 valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.344 (Claude Code)"),
                 valid_exec("probe", "codex", pid=4200, ppid=1001),
-                valid_exec("session", "/opt/ambient/bin/codex", pid=4242, ppid=4201, version="codex-cli 0.179.0"),
+                valid_exec("session", "/opt/ambient/bin/codex", pid=4242, ppid=4201, version="codex-cli 0.177.0"),
             ]
             errs4 = validate_suite_report(
                 write_rows(root / "d67-4.jsonl", p15_abs),
@@ -238,7 +238,7 @@ class TestM2EvidenceValidator(unittest.TestCase):
                 expected_revision="deadbeef",
                 expected_binary_sha256=VALID_SHA256,
             )
-            self.assertTrue(any("0.179.0" in e or "unsupported" in e for e in errs4), errs4)
+            self.assertTrue(any("0.177.0" in e and "unsupported" in e for e in errs4), errs4)
 
             # 5. Positive session reporting error='process_failed' + exit_code=1 MUST fail.
             proc_fail = [valid_m2_row(k) for k in m2_keys]
@@ -284,7 +284,8 @@ class TestM2EvidenceValidator(unittest.TestCase):
 
         probe_cx = valid_exec("probe", "codex", pid=4200, ppid=1001)
         for spoof_ver in (
-            "codex-cli 0.178.0\ncodex-cli 0.179.0",
+            "codex-cli 0.177.0",
+            "codex-cli 0.178.0\ncodex-cli 0.180.0",
             "codex-cli 0.178.00",
             "0.178.0",
         ):
@@ -337,14 +338,20 @@ class TestM2EvidenceValidator(unittest.TestCase):
         p14["delivery_evidence"]["notices"] = 0  # type: ignore[index]
         self.assertTrue(validate_m2_row(p14, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
 
-        # P15 without the unsupported Codex and too-old Claude probes, and P16:claude
-        # without the too-old probe or with only a newer build there, MUST fail.
+        # P15 without the two too-old probes or with only a newer Codex there, and
+        # P16:claude without the too-old probe or with only a newer build there, MUST fail.
         p15 = valid_m2_row("P15:codex:main")
         p15["observed_execs"] = [
             valid_exec("probe", "codex", pid=4200, ppid=1001),
             valid_exec("session", "codex", pid=4242, ppid=4201),
         ]
         self.assertTrue(validate_m2_row(p15, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
+        p15["observed_execs"][:0] = [  # type: ignore[index]
+            valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.180.0"),
+            valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.344 (Claude Code)"),
+        ]
+        errs_newer = validate_m2_row(p15, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256)
+        self.assertTrue(any("too-old codex" in e for e in errs_newer), errs_newer)
 
         p16_cl = valid_m2_row("P16:claude")
         p16_cl["observed_execs"] = [

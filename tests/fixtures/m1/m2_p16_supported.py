@@ -7,7 +7,7 @@ import uuid
 from typing import Any
 
 if __package__:
-    from .claude_build import is_supported
+    from .agent_build import CLAUDE, CODEX
     from .exec_observer import probe_case_executable
     from .frames import ScreenHelper
     from .isolated import IsolatedContext
@@ -25,7 +25,7 @@ if __package__:
     from .terminal import observed_case_runs, reset_case_observations, run_pty
     from .workspace import create_disposable_workspace
 else:
-    from claude_build import is_supported
+    from agent_build import CLAUDE, CODEX
     from exec_observer import probe_case_executable
     from frames import ScreenHelper
     from isolated import IsolatedContext
@@ -91,19 +91,18 @@ def _handle_p16(
         # 1. Doctor supported (assert exact version for Claude/Codex + the too-old rejection on Claude).
         _, doc_text = run_doctor_isolated(brain_bin, cwd=ws, env=env, frontend_flag=flag)
         doctor_ok = f"{label} compatibility: ready" in doc_text and f"{label} compatibility: needs repair" not in doc_text
+        for build in (CLAUDE, CODEX):
+            if frontend == build.command:
+                installed = probe_case_executable(frontend, role="probe", env=env).version
+                doctor_ok = doctor_ok and build.is_supported(installed)
+                doctor_ok = doctor_ok and f"{label} compatibility: ready ({build.version_of(installed)})" in doc_text
         if frontend == "claude":
-            installed = probe_case_executable("claude", role="probe", env=env).version
-            build = str(installed).removesuffix(" (Claude Code)")
-            doctor_ok = doctor_ok and is_supported(installed)
-            doctor_ok = doctor_ok and f"Claude compatibility: ready ({build})" in doc_text
             amb_cl_ok, cl_probe, claude_amb_exited, claude_amb_released = check_too_old_claude_rejected(
                 brain_bin, ctx, supported_dir
             )
             if cl_probe:
                 extra_probes.append(cl_probe)
             doctor_ok = doctor_ok and amb_cl_ok
-        elif frontend == "codex":
-            doctor_ok = doctor_ok and "Codex compatibility: ready (0.178.0)" in doc_text
 
         reset_case_observations()
         frames = 0

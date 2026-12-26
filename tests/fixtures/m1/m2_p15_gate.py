@@ -1,4 +1,4 @@
-"""Genuine public-Brain PTY driver for M2 row P15 (Codex 0.179/0.178 + too-old Claude rejection + 7 roles)."""
+"""Genuine public-Brain PTY driver for M2 row P15 (too-old Codex and Claude rejections + 7 Codex roles)."""
 from __future__ import annotations
 
 import json
@@ -7,8 +7,9 @@ import time
 from typing import Any
 
 if __package__:
+    from .agent_build import CODEX
     from .exec_observer import probe_case_executable
-    from .isolated import IsolatedContext, resolve_ambient_binary
+    from .isolated import IsolatedContext
     from .m2_common import (
         CTRL_Q, _query_brain_sessions, atomic_symlink_swap, build_m2_child_env, build_m2_record,
         collect_m2_execs, require_m2_screen, run_doctor_isolated, verify_sessions_released,
@@ -18,8 +19,9 @@ if __package__:
     from .terminal import observed_case_runs, reset_case_observations, run_pty
     from .workspace import create_disposable_workspace
 else:
+    from agent_build import CODEX
     from exec_observer import probe_case_executable
-    from isolated import IsolatedContext, resolve_ambient_binary
+    from isolated import IsolatedContext
     from m2_common import (
         CTRL_Q, _query_brain_sessions, atomic_symlink_swap, build_m2_child_env, build_m2_record,
         collect_m2_execs, require_m2_screen, run_doctor_isolated, verify_sessions_released,
@@ -37,17 +39,17 @@ def _handle_p15(
     revision: str,
     binary_sha: str,
 ) -> dict[str, Any]:
-    """P15: ambient Codex 0.179.0 + too-old Claude rejections, missing tool, positive 0.178.0 role turn, and reverse swap."""
+    """P15: too-old Codex and Claude rejections, missing tool, positive Codex role turn, and reverse swap."""
     started = time.monotonic()
     _, _frontend, role = case_key.split(":")
     helper_path = require_m2_screen()
     supported_codex = supported_dir / "codex"
-    ambient_codex = resolve_ambient_binary("codex", exclude_dirs=[supported_dir])
     reset_case_observations()
 
     with IsolatedContext.create() as ctx:
+        old_codex = CODEX.write_too_old(ctx.base / "too-old-codex")
         stable_bin = ctx.base / "codex-swap"
-        atomic_symlink_swap(stable_bin, ambient_codex)
+        atomic_symlink_swap(stable_bin, old_codex)
         home, ws, ws_id = create_disposable_workspace(
             ctx.base / "p15-gate-ws",
             extra_env={"codex_cmd": str(stable_bin)},
@@ -65,7 +67,7 @@ def _handle_p15(
             probe_case_executable(str(stable_bin), role="probe", env=neg_env).to_dict()
         ]
 
-        # 1. Negative ambient Codex 0.179.0 (doctor + real PTY) AND the too-old Claude control!
+        # 1. Negative too-old Codex (doctor + real PTY) AND the too-old Claude control!
         neg_rc, neg_text = run_doctor_isolated(brain_bin, cwd=ws, env=neg_env, frontend_flag="--codex")
         t0 = time.monotonic()
         neg_pty = run_pty(
@@ -79,8 +81,8 @@ def _handle_p15(
         )
         codex_neg_ok = (
             neg_rc != 0
-            and "0.178.0" in neg_text
-            and "0.179.0" in neg_text
+            and CODEX.is_too_old(extra_probes[0].get("version"))
+            and CODEX.refuses_too_old(neg_text)
             and len(_query_brain_sessions(gate_db, "codex")) == 0
             and len(neg_pty.frontend_children) == 0
             and not neg_pty.timed_out
@@ -111,19 +113,23 @@ def _handle_p15(
         )
         missing_ok = (
             miss_rc != 0
-            and ("0.178.0" in miss_text or "unavailable" in miss_text.lower() or "needs repair" in miss_text.lower())
+            and (CODEX.minimum in miss_text or "unavailable" in miss_text.lower() or "needs repair" in miss_text.lower())
             and len(_query_brain_sessions(gate_db, "codex")) == 0
             and len(miss_pty.frontend_children) == 0
             and not miss_pty.timed_out
         )
 
-        # 3. Positive supported 0.178.0 doctor + real role-specific turn!
+        # 3. Positive supported doctor + real role-specific turn!
         atomic_symlink_swap(stable_bin, supported_codex)
         env_doc["workspaces"]["m1-fixture"]["env"]["codex_cmd"] = str(stable_bin)
         env_file.write_text(json.dumps(env_doc, indent=2) + "\n", encoding="utf-8")
         pos_doc_env = build_m2_child_env(ctx.env, home=home, frontend="codex", supported_dir=supported_dir, include_supported=True)
         _, pos_text = run_doctor_isolated(brain_bin, cwd=ws, env=pos_doc_env, frontend_flag="--codex")
-        pos_doc_ok = "Codex compatibility: ready (0.178.0)" in pos_text
+        installed = probe_case_executable(str(supported_codex), role="probe", env=pos_doc_env).version
+        pos_doc_ok = (
+            CODEX.is_supported(installed)
+            and f"Codex compatibility: ready ({CODEX.version_of(installed)})" in pos_text
+        )
 
         reset_case_observations()
         (
@@ -142,13 +148,13 @@ def _handle_p15(
             role=role,
             stable_bin=stable_bin,
             supported_codex=supported_codex,
-            ambient_codex=ambient_codex,
+            old_codex=old_codex,
             supported_dir=supported_dir,
             ctx=ctx,
             helper_path=helper_path,
         )
         pos_runs = observed_case_runs()
-        # Sample provenance WHILE stable_bin still points to supported 0.178.0 (zero tool_override bypass!).
+        # Sample provenance WHILE stable_bin still points to the supported build (zero tool_override bypass!).
         is_recovery = role.endswith("-recovery")
         role_by_child_index = ("session", "recovery") if is_recovery else None
         execs, sess_cnt = collect_m2_execs(
@@ -160,8 +166,8 @@ def _handle_p15(
         )
         pos_ok = pos_doc_ok and role_ok
 
-        # 4. Reverse atomic swap back to ambient 0.179.0 rejects BOTH doctor and real PTY launch again!
-        atomic_symlink_swap(stable_bin, ambient_codex)
+        # 4. Reverse atomic swap back to the too-old build rejects BOTH doctor and real PTY launch again!
+        atomic_symlink_swap(stable_bin, old_codex)
         rev_rc, rev_text = run_doctor_isolated(brain_bin, cwd=ws, env=neg_env, frontend_flag="--codex")
         t2 = time.monotonic()
         rev_pty = run_pty(
@@ -175,8 +181,7 @@ def _handle_p15(
         )
         rev_ok = (
             rev_rc != 0
-            and "0.178.0" in rev_text
-            and "0.179.0" in rev_text
+            and CODEX.refuses_too_old(rev_text)
             and len(_query_brain_sessions(gate_db, "codex")) == 0
             and len(rev_pty.frontend_children) == 0
             and not rev_pty.timed_out
@@ -192,10 +197,10 @@ def _handle_p15(
     )
     sessions_released = gate_released and claude_released and role_released
     subchecks = {
-        "negative_ambient": {"ok": neg_ok, "measured": True, "detail": f"role={role} codex_0_179_rej={codex_neg_ok} old_claude_rej={claude_neg_ok}"},
+        "negative_ambient": {"ok": neg_ok, "measured": True, "detail": f"role={role} old_codex_rej={codex_neg_ok} old_claude_rej={claude_neg_ok}"},
         "missing_tool": {"ok": missing_ok, "measured": True, "detail": f"role={role} missing_rej={missing_ok}"},
-        "positive_supported": {"ok": pos_ok, "measured": True, "detail": f"role={role} doc_0_178={pos_doc_ok} role_turn={role_ok} ready={ready_cnt}"},
-        "reverse_swap": {"ok": rev_ok, "measured": True, "detail": f"role={role} reverse_0_179_rej={rev_ok}"},
+        "positive_supported": {"ok": pos_ok, "measured": True, "detail": f"role={role} doc={pos_doc_ok} role_turn={role_ok} ready={ready_cnt}"},
+        "reverse_swap": {"ok": rev_ok, "measured": True, "detail": f"role={role} reverse_rej={rev_ok}"},
     }
     ok = neg_ok and missing_ok and pos_ok and rev_ok and ready_cnt >= 1
     return build_m2_record(
@@ -217,7 +222,7 @@ def _handle_p15(
         unauthorized_network=role_unauth,
         reason=f"neg={neg_ok}(cx={codex_neg_ok},cl={claude_neg_ok}) miss={missing_ok} pos={pos_ok} rev={rev_ok} ready={ready_cnt}",
         real_components=["brain-binary", "installed-codex-binary", "m2-screen-vt100", f"p15-gate-{role}"],
-        simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry", "too-old-claude-stand-in"],
+        simulated_components=["local-loopback-model", "local-loopback-provider", "loopback-npm-registry", "too-old-codex-stand-in", "too-old-claude-stand-in"],
     )
 
 

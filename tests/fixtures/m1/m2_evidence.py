@@ -6,7 +6,7 @@ import pathlib
 from typing import Any
 
 if __package__:
-    from .claude_build import is_too_old as is_too_old_claude
+    from .agent_build import CLAUDE, CODEX
     from .evidence import expected_case_keys, has_disallowed_personal_home_path
     from .exec_observer import canonical_tool_name, validate_exec_provenance
     from .lease_build import check_build
@@ -19,7 +19,7 @@ if __package__:
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
     from .schedule import check_flake_record
 else:
-    from claude_build import is_too_old as is_too_old_claude
+    from agent_build import CLAUDE, CODEX
     from evidence import expected_case_keys, has_disallowed_personal_home_path
     from exec_observer import canonical_tool_name, validate_exec_provenance
     from lease_build import check_build
@@ -165,26 +165,25 @@ def validate_m2_row(
         )
         if row_id == "P15":
             probes = [e for e in execs if isinstance(e, dict) and e.get("role") == "probe"]
-            has_amb_cx = any(
+            has_old_codex = any(
                 canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "codex"
-                and isinstance(e.get("version"), str)
-                and e.get("version") != "codex-cli 0.178.0"
+                and CODEX.is_too_old(e.get("version"))
                 for e in probes
             )
             has_old_claude = any(
                 canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "claude"
-                and is_too_old_claude(e.get("version"))
+                and CLAUDE.is_too_old(e.get("version"))
                 for e in probes
             )
-            if not has_amb_cx:
-                errors.append(f"{case_key}: P15 missing ambient unsupported codex rejection probe")
+            if not has_old_codex:
+                errors.append(f"{case_key}: P15 missing too-old codex rejection probe")
             if not has_old_claude:
                 errors.append(f"{case_key}: P15 missing too-old claude rejection probe")
         elif row_id == "P16" and expected_frontend == "claude":
             probes = [e for e in execs if isinstance(e, dict) and e.get("role") == "probe"]
             has_old_claude = any(
                 canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "claude"
-                and is_too_old_claude(e.get("version"))
+                and CLAUDE.is_too_old(e.get("version"))
                 for e in probes
             )
             if not has_old_claude:

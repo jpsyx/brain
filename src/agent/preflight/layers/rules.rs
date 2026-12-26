@@ -296,11 +296,15 @@ fn inspect_pi_object(collector: &mut Collector, ctx: JsonScanCtx<'_>, object: &M
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CodexScanCtx<'a> {
     pub(super) scope: LayerScope,
     pub(super) raw_root: Option<&'a Path>,
     pub(super) workspace_root: Option<&'a Path>,
     pub(super) profile: Option<&'a str>,
+    /// The user's own Codex configuration already trusts this workspace, so
+    /// Codex loads the workspace's configuration with or without Brain.
+    pub(super) user_trusts_workspace: bool,
 }
 
 /// Inspect a Codex TOML configuration layer using the lossless `toml_edit` parser.
@@ -309,7 +313,11 @@ pub(super) fn inspect_codex_toml(
     ctx: &CodexScanCtx<'_>,
     bytes: &[u8],
 ) {
-    let is_trusted_scope = matches!(ctx.scope, LayerScope::User | LayerScope::Managed);
+    let is_trusted_scope = match ctx.scope {
+        LayerScope::User | LayerScope::Managed => true,
+        LayerScope::Project => ctx.user_trusts_workspace,
+        _ => false,
+    };
     match inspect_codex_toml_lossless(
         bytes,
         ctx.raw_root,

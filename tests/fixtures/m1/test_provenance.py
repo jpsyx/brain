@@ -138,6 +138,17 @@ class TestProvenance(unittest.TestCase):
             )
             self.assertTrue(any("unsupported" in e or "2.1.345" in e for e in errs), (bad_ver, errs))
 
+        # The same rule for Codex.
+        cx_probe = {**probe, "tool": "codex", "executable": "/opt/codex", "realpath": "/opt/codex", "version": "codex-cli 0.180.0"}
+        cx_session = {**base_session, "tool": "codex", "executable": "/opt/codex", "realpath": "/opt/codex"}
+        for version, accepted in (("codex-cli 0.178.0", True), ("codex-cli 0.180.0", True), ("codex-cli 0.177.0", False)):
+            errs = validate_exec_provenance(
+                [cx_probe, {**cx_session, "version": version}],
+                expected_session_execs=1,
+                expected_frontend="codex",
+            )
+            self.assertEqual(not errs, accepted, (version, errs))
+
     def test_match_frontend_descendants_selects_real_frontend_child_never_wrapper_or_brain(
         self,
     ) -> None:

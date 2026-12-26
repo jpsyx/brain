@@ -1,4 +1,4 @@
-"""Role-specific positive Codex 0.178.0 runners and the too-old Claude rejection control for P15/P16."""
+"""Role-specific positive Codex runners and the too-old Claude rejection control for P15/P16."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 if __package__:
-    from .claude_build import MINIMUM, TOO_OLD, is_too_old, write_too_old_claude
+    from .agent_build import CLAUDE, CODEX
     from .exec_observer import probe_case_executable
     from .frames import ScreenHelper
     from .isolated import IsolatedContext
@@ -30,7 +30,7 @@ if __package__:
     from .terminal import live_observed_frontend_children, run_pty
     from .workspace import create_disposable_workspace
 else:
-    from claude_build import MINIMUM, TOO_OLD, is_too_old, write_too_old_claude
+    from agent_build import CLAUDE, CODEX
     from exec_observer import probe_case_executable
     from frames import ScreenHelper
     from isolated import IsolatedContext
@@ -58,7 +58,7 @@ def _same_tui_reverse_rejected(
     logs_before_swap: str,
     launches_before_swap: int,
 ) -> bool:
-    """Return True only when Brain genuinely rejected the swapped 0.179.0 launch as incompatible."""
+    """Return True only when Brain genuinely rejected the swapped too-old launch as incompatible."""
     text_l = snap_text.lower()
     if logs_text.startswith(logs_before_swap):
         log_delta = logs_text[len(logs_before_swap):]
@@ -72,13 +72,10 @@ def _same_tui_reverse_rejected(
         "manual session launch failed" in delta_l
         or "pending launch failed" in delta_l
     )
-    has_version_incompat = "0.179.0" in delta_l and (
-        "not supported" in delta_l or "incompatible" in delta_l
-    )
     return (
         logs_text.count("manual session launch ok") == launches_before_swap
         and has_launch_failed
-        and has_version_incompat
+        and CODEX.refuses_too_old(log_delta)
         and "could not start" in text_l
     )
 
@@ -89,7 +86,7 @@ def check_too_old_claude_rejected(
     supported_dir: pathlib.Path,
 ) -> tuple[bool, dict[str, object] | None, bool, bool]:
     """Verify a Claude below the minimum is rejected by BOTH doctor and real PTY launch with 0 spawns."""
-    old_claude = write_too_old_claude(ctx.base / "too-old-claude")
+    old_claude = CLAUDE.write_too_old(ctx.base / "too-old-claude")
     home, ws, ws_id = create_disposable_workspace(
         ctx.base / "old-claude-ws",
         extra_env={"claude_cmd": str(old_claude)},
@@ -103,13 +100,10 @@ def check_too_old_claude_rejected(
         include_supported=False,
     )
     probe_ev = probe_case_executable(str(old_claude), role="probe", env=old_env)
-    if not is_too_old(probe_ev.version):
+    if not CLAUDE.is_too_old(probe_ev.version):
         return False, probe_ev.to_dict(), False, False
     doc_rc, doc_txt = run_doctor_isolated(brain_bin, cwd=ws, env=old_env, frontend_flag="--claude")
-    minimum = ".".join(map(str, MINIMUM))
-    doc_rejected = (
-        doc_rc != 0 and f"version {TOO_OLD} is too old" in doc_txt and f"{minimum} or later" in doc_txt
-    )
+    doc_rejected = doc_rc != 0 and CLAUDE.refuses_too_old(doc_txt)
     t0 = time.monotonic()
     pty_res = run_pty(
         brain_bin.resolve(),
@@ -137,12 +131,12 @@ def run_p15_role_positive(
     role: str,
     stable_bin: pathlib.Path,
     supported_codex: pathlib.Path,
-    ambient_codex: pathlib.Path,
+    old_codex: pathlib.Path,
     supported_dir: pathlib.Path,
     ctx: IsolatedContext,
     helper_path: pathlib.Path,
 ) -> tuple[bool, int, int, dict[str, str], bool, int, bool, bool, bool, bool]:
-    """Execute role-specific positive Codex 0.178.0 turn (incl. real 300s recovery lease & same-TUI swap check)."""
+    """Execute role-specific positive Codex turn (incl. real 300s recovery lease & same-TUI swap check)."""
     uid = uuid.uuid4().hex[:6]
     nonce = f"m2p15{role.replace('-', '')}{uid}"
     ans = f"p15-ok-{role}-{uid}"
@@ -292,8 +286,8 @@ def run_p15_role_positive(
                             ):
                                 st["sub"] = 2; st["t"] = now; return ALT_L + f"Reply concisely to {nonce}".encode()
                             if model_srv.metrics().matched_requests >= 1:
-                                # Same-TUI reverse swap: flip stable_bin -> 0.179.0 while live and verify new launch is rejected!
-                                atomic_symlink_swap(stable_bin, ambient_codex)
+                                # Same-TUI reverse swap: flip stable_bin to the too-old build while live and verify new launch is rejected!
+                                atomic_symlink_swap(stable_bin, old_codex)
                                 logs_before = _read_brain_logs(home)
                                 st["logs_before_swap"] = logs_before
                                 st["launches_before_swap"] = logs_before.count("manual session launch ok")

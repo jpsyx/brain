@@ -63,7 +63,7 @@ def valid_m2_row(case_key: str, rev: str = "deadbeef") -> dict[str, object]:
         notices = 0
     execs: list[dict[str, object]] = []
     if row_id == "P15":
-        execs.append(valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.179.0"))
+        execs.append(valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.177.0"))
         execs.append(valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.344 (Claude Code)"))
     elif row_id == "P16" and tool == "claude":
         execs.append(valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.344 (Claude Code)"))

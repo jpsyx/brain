@@ -165,7 +165,7 @@ pub(crate) fn unavailable_error(kind: AgentKind) -> AgentError {
     let message = match kind {
         AgentKind::Claude => crate::agent::claude::probe_unavailable_message(),
         AgentKind::Codex => {
-            "Codex is unavailable: the configured command could not run. Install codex-cli 0.178.0 or set `brain env set codex_cmd <command>`."
+            "Codex is unavailable: the configured command could not run. Install codex-cli 0.178.0 or later, or set `brain env set codex_cmd <command>`."
         }
         AgentKind::OpenCode => crate::agent::opencode::probe_unavailable_message(),
         AgentKind::Pi => crate::agent::pi::probe_unavailable_message(),

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn d42_codex_unsupported_0_179_0_rejected_by_controller_availability_and_launch() {
+fn d42_codex_that_is_too_old_is_rejected_by_controller_availability_and_launch() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let root = tmp.path().join("workspace");
@@ -9,14 +9,14 @@ fn d42_codex_unsupported_0_179_0_rejected_by_controller_availability_and_launch(
     let ws = make_workspace(&root, &home);
     let actor = test_actor();
 
-    // Build a functional fake codex binary that reports unsupported 0.179.0
+    // Build a functional fake codex binary that reports 0.177.0, below the minimum,
     // while still answering `app-server` inventory calls.
-    let script = tmp.path().join("fake_codex_0179.sh");
+    let script = tmp.path().join("fake_codex_0177.sh");
     fs::write(
         &script,
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
-  echo "codex-cli 0.179.0"
+  echo "codex-cli 0.177.0"
   exit 0
 fi
 if [ "$1" = "app-server" ]; then
@@ -32,7 +32,7 @@ exit 0
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let fake_codex = compiled_fixture::wrap_script(tmp.path(), "fake-codex-0179", &script, &[]);
+    let fake_codex = compiled_fixture::wrap_script(tmp.path(), "fake-codex-0177", &script, &[]);
 
     let transport = RecordingTransport::default();
     let mut controller = AgentController::for_workspace_with_command(
@@ -45,10 +45,10 @@ exit 0
 
     let avail_err = controller
         .ensure_available()
-        .expect_err("Codex 0.179.0 must be rejected by controller.ensure_available()");
+        .expect_err("Codex 0.177.0 must be rejected by controller.ensure_available()");
     assert!(
         avail_err.to_string().contains("0.178.0"),
-        "expected supported build 0.178.0 in error, got: {avail_err}"
+        "expected the minimum build 0.178.0 in error, got: {avail_err}"
     );
 
     let request = LaunchRequest::from_trusted_context(
@@ -60,13 +60,13 @@ exit 0
     );
     let launch_err = controller
         .launch(&request)
-        .expect_err("Codex 0.179.0 must be rejected before launch");
+        .expect_err("Codex 0.177.0 must be rejected before launch");
     assert!(
         launch_err.to_string().contains("0.178.0"),
-        "expected supported build 0.178.0 in launch error, got: {launch_err}"
+        "expected the minimum build 0.178.0 in launch error, got: {launch_err}"
     );
     assert!(
         transport.0.lock().unwrap().is_empty(),
-        "unsupported Codex must never reach transport.spawn()"
+        "a too-old Codex must never reach transport.spawn()"
     );
 }

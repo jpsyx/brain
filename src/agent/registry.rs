@@ -351,7 +351,7 @@ mod tests {
         );
         assert!(
             registration(AgentKind::Codex).requires_compatibility_probe(),
-            "Codex requires exact codex-cli 0.178.0 compatibility probing"
+            "Codex requires codex-cli 0.178.0 or later"
         );
         assert!(
             registration(AgentKind::OpenCode).requires_compatibility_probe(),

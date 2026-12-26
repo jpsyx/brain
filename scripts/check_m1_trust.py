@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--supported-dir",
         type=pathlib.Path,
-        help="Optional directory of supported Claude (2.1.345 or later) / Codex (0.178.0) binaries scoped to child PATH.",
+        help="Optional directory of supported Claude (2.1.345 or later) and Codex (0.178.0 or later) binaries scoped to child PATH.",
     )
     parser.add_argument("--results", type=pathlib.Path, help="Exclusive 0600 JSONL output path outside the repo.")
     args = parser.parse_args(argv)

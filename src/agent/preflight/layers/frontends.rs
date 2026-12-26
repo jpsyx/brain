@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::codex::inventory::codex_toml_trusts_workspace;
+
 use super::{
     LayerContext, LayerScope, collect_ancestors, env_value,
     json::is_known_brain_opencode_plugin,
@@ -40,16 +42,17 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
     {
         collector.deny(LayerScope::Profile, "invalid Codex profile name");
     }
+    let mut scan = CodexScanCtx {
+        scope: LayerScope::Managed,
+        raw_root: ctx.raw_root,
+        workspace_root: ctx.root,
+        profile,
+        user_trusts_workspace: false,
+    };
     for path in &ctx.managed.codex {
         if let Some(bytes) =
             collector.read_file(LayerScope::Managed, path, MAX_LAYER_FILE_BYTES, false)
         {
-            let scan = CodexScanCtx {
-                scope: LayerScope::Managed,
-                raw_root: ctx.raw_root,
-                workspace_root: ctx.root,
-                profile,
-            };
             inspect_codex_toml(collector, &scan, &bytes);
         }
     }
@@ -64,27 +67,20 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
             false,
         )
     {
-        let scan = CodexScanCtx {
-            scope: LayerScope::User,
-            raw_root: ctx.raw_root,
-            workspace_root: ctx.root,
-            profile,
-        };
+        scan.scope = LayerScope::User;
         inspect_codex_toml(collector, &scan, &bytes);
+        scan.user_trusts_workspace =
+            codex_toml_trusts_workspace(&bytes, ctx.raw_root, ctx.root);
     }
     if let Some(root_dir) = ctx.root {
         for (scope, ancestor) in collect_ancestors(root_dir, ctx.home) {
-            inspect_codex_dir(collector, scope, &ancestor, ctx.raw_root, ctx.root, profile);
+            scan.scope = scope;
+            inspect_codex_dir(collector, &ancestor, &scan);
         }
-        inspect_codex_dir(
-            collector,
-            LayerScope::Project,
-            root_dir,
-            ctx.raw_root,
-            ctx.root,
-            profile,
-        );
+        scan.scope = LayerScope::Project;
+        inspect_codex_dir(collector, root_dir, &scan);
     }
+    scan.scope = LayerScope::Cli;
     for disabled in option_values(args, "--disable") {
         if disabled == "hooks" {
             collector.deny(
@@ -109,52 +105,26 @@ pub(super) fn inspect_codex(collector: &mut Collector, ctx: &LayerContext<'_>) {
             ctx.root,
             "relative Codex `--add-dir` path requires a workspace root",
         ) {
-            inspect_codex_dir(
-                collector,
-                LayerScope::Cli,
-                &resolved,
-                ctx.raw_root,
-                ctx.root,
-                profile,
-            );
+            inspect_codex_dir(collector, &resolved, &scan);
         }
     }
-    let cli_scan = CodexScanCtx {
-        scope: LayerScope::Cli,
-        raw_root: ctx.raw_root,
-        workspace_root: ctx.root,
-        profile,
-    };
     for entry in option_values(args, "--config") {
-        inspect_codex_cli_config(collector, &cli_scan, entry);
+        inspect_codex_cli_config(collector, &scan, entry);
     }
 }
 
-fn inspect_codex_dir(
-    collector: &mut Collector,
-    scope: LayerScope,
-    dir: &Path,
-    raw_root: Option<&Path>,
-    root: Option<&Path>,
-    profile: Option<&str>,
-) {
+fn inspect_codex_dir(collector: &mut Collector, dir: &Path, scan: &CodexScanCtx<'_>) {
     if let Some(bytes) = collector.read_file(
-        scope,
+        scan.scope,
         &dir.join(".codex/config.toml"),
         MAX_LAYER_FILE_BYTES,
         false,
     ) {
-        let scan = CodexScanCtx {
-            scope,
-            raw_root,
-            workspace_root: root,
-            profile,
-        };
-        inspect_codex_toml(collector, &scan, &bytes);
+        inspect_codex_toml(collector, scan, &bytes);
     }
     inspect_json_file(
         collector,
-        json_ctx(scope, Some(dir), JsonLayerFlavor::CodexHooks, false),
+        json_ctx(scan.scope, Some(dir), JsonLayerFlavor::CodexHooks, false),
         &dir.join(".codex/hooks.json"),
         false,
     );
