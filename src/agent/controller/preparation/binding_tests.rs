@@ -76,7 +76,7 @@ fn make_workspace(root: &Path, home: &Path) -> Arc<WorkspaceContext> {
 
 fn write_fake_codex_0179(dir: &Path, name: &str) -> std::path::PathBuf {
     let version_file = dir.join(format!("{name}.version"));
-    fs::write(&version_file, "codex-cli 0.179.0\n").unwrap();
+    fs::write(&version_file, "codex-cli 0.177.0\n").unwrap();
     compiled_fixture::install_fixture(
         dir,
         name,
@@ -118,7 +118,7 @@ fn prepared_launch_rejects_symlink_target_swap_before_spawn() {
         .prepare_launch(&request)
         .expect("prepare succeeds against supported 0.178.0");
 
-    // Swap symlink atomically to unsupported 0.179.0 before spawn barrier.
+    // Swap symlink atomically to unsupported 0.177.0 before spawn barrier.
     let tmp_link = tmp.path().join("codex-active.tmp");
     symlink(&bad, &tmp_link).unwrap();
     fs::rename(&tmp_link, &link).unwrap();
@@ -791,7 +791,7 @@ fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
     )
     .unwrap();
     // JS wrapper reports supported 0.178.0 via a compiled native `node` fixture,
-    // while native vendor binary reports unsupported 0.179.0.
+    // while native vendor binary reports unsupported 0.177.0.
     let wrapper_ver = tmp.path().join("wrapper-0178.version");
     fs::write(&wrapper_ver, "codex-cli 0.178.0\n").unwrap();
     let fake_node = compiled_fixture::install_fixture(
@@ -817,7 +817,7 @@ fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
     assert!(warm.status.success(), "js wrapper warmup failed");
 
     let vendor_ver = tmp.path().join("vendor-0179.version");
-    fs::write(&vendor_ver, "codex-cli 0.179.0\n").unwrap();
+    fs::write(&vendor_ver, "codex-cli 0.177.0\n").unwrap();
     let _vendor_bin = compiled_fixture::install_fixture(
         &vendor_bin_dir,
         "codex",
@@ -834,8 +834,8 @@ fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
     )
     .expect_err("wrapper-vs-native vendor version disagreement must fail closed");
     assert!(
-        err.to_string().contains("0.179.0") && err.to_string().contains("0.178.0"),
-        "expected native vendor 0.179.0 rejection despite 0.178.0 wrapper, got: {err}"
+        err.to_string().contains("0.177.0") && err.to_string().contains("0.178.0"),
+        "expected native vendor 0.177.0 rejection despite 0.178.0 wrapper, got: {err}"
     );
 }
 

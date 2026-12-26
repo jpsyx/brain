@@ -346,6 +346,32 @@ pub(crate) fn inspect_codex_toml_lossless(
     Ok(facts)
 }
 
+/// Whether this Codex configuration marks the workspace as trusted.
+pub(crate) fn codex_toml_trusts_workspace(
+    bytes: &[u8],
+    raw_root: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(doc) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse::<DocumentMut>().ok())
+    else {
+        return false;
+    };
+    doc.get("projects")
+        .and_then(Item::as_table_like)
+        .is_some_and(|projects| {
+            projects.iter().any(|(key, entry)| {
+                codex_project_matches_root(key, raw_root, workspace_root)
+                    && entry
+                        .as_table_like()
+                        .and_then(|table| table.get("trust_level"))
+                        .and_then(Item::as_str)
+                        == Some("trusted")
+            })
+        })
+}
+
 /// Inspect a single Codex `-c` / `--config` CLI override using `toml_edit`.
 pub(crate) fn inspect_codex_cli_override(
     entry: &str,

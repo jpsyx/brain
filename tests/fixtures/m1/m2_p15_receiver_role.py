@@ -1,4 +1,4 @@
-"""Receiver positive Codex 0.178.0 role runner (ordinary + 300s recovery) for P15."""
+"""Receiver positive Codex role runner (ordinary + 300s recovery) for P15."""
 from __future__ import annotations
 
 import pathlib
@@ -78,7 +78,7 @@ def run_p15_receiver_role(
     provider: Any,
     npm_reg: Any,
 ) -> tuple[bool, int, int, dict[str, str], bool, int, bool, bool, bool, bool]:
-    """Execute P15 Codex 0.178.0 receiver role with synchronized readiness & child sampling."""
+    """Execute P15 Codex receiver role with synchronized readiness & child sampling."""
     channel = "email" if role.startswith("email") else "sms"
     is_recovery = role.endswith("-recovery")
     frames = 0

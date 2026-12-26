@@ -92,3 +92,30 @@ fn find_valid_managed_hook_command_enforces_exact_shape_and_preserves_independen
         );
     }
 }
+
+/// `family` had these next to the current hooks, so every event was registered
+/// twice and Codex could not start there.
+#[test]
+fn repair_recognizes_the_hooks_that_guard_an_empty_brain_root() {
+    let script = "agent_session_stop_hook.py";
+    for (style, command) in [
+        (
+            HookCommandStyle::ClaudeProjectDir,
+            format!(
+                r#"test -z "${{BRAIN_ROOT:-}}" || python3 "${{CLAUDE_PROJECT_DIR:-${{BRAIN_ROOT}}}}/.brain/hooks/{script}""#
+            ),
+        ),
+        (
+            HookCommandStyle::PortableBrainRoot,
+            format!(
+                r#"test -z "${{BRAIN_ROOT:-}}" || python3 "${{BRAIN_ROOT}}/.brain/hooks/{script}""#
+            ),
+        ),
+    ] {
+        assert!(repair_managed_commands(style, ManagedEvent::Stop).contains(&command));
+        assert!(
+            !is_canonical_command_for_event(ManagedEvent::Stop, &command),
+            "it may be repaired, never launched"
+        );
+    }
+}

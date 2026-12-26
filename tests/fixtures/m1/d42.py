@@ -26,6 +26,7 @@ _THIS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+from agent_build import CODEX  # noqa: E402
 from isolated import wrap_loopback_only  # noqa: E402
 from model import LoopbackModelServer, TurnSpec  # noqa: E402
 from provenance import probe_executable  # noqa: E402
@@ -34,6 +35,9 @@ from runner import M1_API_KEY, _configure_isolated_frontend_home  # noqa: E402
 from registry import LoopbackNpmRegistry  # noqa: E402
 from terminal import run_pty  # noqa: E402
 from workspace import create_disposable_workspace  # noqa: E402
+
+# How Brain says that a Codex is too old.
+_REFUSAL = f"version {CODEX.too_old} is too old"
 
 # Safe structured-stage-only C forwarder: NEVER writes raw argv, prompts, or tokens.
 _STAGE_FORWARDER_C = r"""
@@ -251,12 +255,12 @@ def validate_result_row(row: dict[str, object]) -> tuple[bool, str | None]:
     return True, None
 
 
-def _run_unsupported_case(
-    *, brain_bin: pathlib.Path, brain_ver: str, path_env: str
+def _run_too_old_case(
+    *, brain_bin: pathlib.Path, brain_ver: str, old_codex: str, path_env: str
 ) -> dict[str, object]:
     started = time.monotonic()
-    prov = probe_executable("codex", path_env=path_env, timeout=2.0)
-    with tempfile.TemporaryDirectory(prefix="brain-d42-unsupported-") as tmp:
+    prov = probe_executable(old_codex, path_env=path_env, timeout=2.0)
+    with tempfile.TemporaryDirectory(prefix="brain-d42-too-old-") as tmp:
         root = pathlib.Path(tmp)
         log_path = root / "stages.log"
         bin_dir = root / "bin"
@@ -267,7 +271,7 @@ def _run_unsupported_case(
         )
         doc = _run_doctor_isolated(brain_bin, home, "d42-unsup", path_env, root)
         doc_out = (doc.stdout or "") + "\n" + (doc.stderr or "")
-        doctor_rejected = "version 0.179.0 is not supported; expected codex-cli 0.178.0" in doc_out
+        doctor_rejected = CODEX.refuses_too_old(doc_out)
         if log_path.exists():
             log_path.unlink()
 
@@ -285,7 +289,7 @@ def _run_unsupported_case(
 
         def _step() -> bytes | None:
             nonlocal sent_quit
-            if not sent_quit and _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
+            if not sent_quit and _brain_logs_contain(home, _REFUSAL):
                 sent_quit = True
                 return b"\x11"
             return None
@@ -304,7 +308,7 @@ def _run_unsupported_case(
             home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
         )
         row: dict[str, object] = {
-            "case_id": "d42-codex-unsupported-0.179.0",
+            "case_id": "d42-codex-too-old",
             "revision": _git_head(),
             "brain_version": brain_ver,
             "provenance": prov.to_dict(),
@@ -326,7 +330,7 @@ def _run_unsupported_case(
         )
         passed = (
             ok
-            and prov.version == "codex-cli 0.179.0"
+            and CODEX.is_too_old(prov.version)
             and doctor_rejected
             and counts["version_calls"] >= 1
             and forbidden == (0, 0, 0, 0, 0)
@@ -339,7 +343,7 @@ def _run_unsupported_case(
 def _run_unwrapped_supported_turn(
     *, brain_bin: pathlib.Path, brain_ver: str, supported_codex: str, supported_path: str
 ) -> dict[str, object]:
-    """Exercise the UNWRAPPED real Codex 0.178.0 binary with loopback model and real nonce turn."""
+    """Exercise the UNWRAPPED real Codex binary with loopback model and real nonce turn."""
     started = time.monotonic()
     prov = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
     nonce = f"D42-UNWRAPPED-{uuid.uuid4().hex[:10]}"
@@ -353,7 +357,7 @@ def _run_unwrapped_supported_turn(
         )
         doc = _run_doctor_isolated(brain_bin, home, "d42-unwrap", supported_path, root)
         doc_out = (doc.stdout or "") + "\n" + (doc.stderr or "")
-        doctor_ready = "Codex compatibility: ready (0.178.0)" in doc_out
+        doctor_ready = f"Codex compatibility: ready ({CODEX.version_of(prov.version)})" in doc_out
 
         pty_env = {
             "PATH": supported_path,
@@ -416,7 +420,7 @@ def _run_unwrapped_supported_turn(
                 home / ".cache" / "brain" / "workspaces" / ws_id / "state.db"
             )
         row: dict[str, object] = {
-            "case_id": "d42-codex-unwrapped-supported-0.178.0",
+            "case_id": "d42-codex-unwrapped-supported",
             "revision": _git_head(),
             "brain_version": brain_ver,
             "provenance": prov.to_dict(),
@@ -430,7 +434,7 @@ def _run_unwrapped_supported_turn(
             "elapsed_seconds": round(time.monotonic() - started, 3),
         }
         ok, err = validate_result_row(row)
-        passed = ok and prov.version == "codex-cli 0.178.0" and doctor_ready and new_bindings >= 1
+        passed = ok and CODEX.is_supported(prov.version) and doctor_ready and new_bindings >= 1
         row["passed"] = passed
         row["failure"] = None if passed else (err or f"doctor_ready={doctor_ready} bindings={new_bindings}")
         return row
@@ -441,13 +445,13 @@ def _run_same_tui_swap_retry_with_turn(
     brain_bin: pathlib.Path,
     brain_ver: str,
     supported_codex: str,
-    base_path: str,
+    old_codex: str,
     supported_path: str,
 ) -> dict[str, object]:
-    """Start Brain with symlink -> 0.179.0, confirm refusal event, swap -> 0.178.0,
+    """Start Brain with symlink -> too-old Codex, confirm refusal event, swap -> supported,
     reopen via Message brain in the SAME TUI, verify ready marker + 1 nonce-correlated turn."""
     started = time.monotonic()
-    prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
+    prov_bad = probe_executable(old_codex, path_env=supported_path, timeout=2.0)
     prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
     nonce = f"D42-RETRY-{uuid.uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="brain-d42-swap-") as tmp:
@@ -488,7 +492,7 @@ def _run_same_tui_swap_retry_with_turn(
                 if find_verified_ready_launch_ids(home, ws_id, "codex"):
                     state["ready_verified"] = True
                 if state["stage"] == "wait_refusal":
-                    if _brain_logs_contain(home, "not supported; expected codex-cli 0.178.0"):
+                    if _brain_logs_contain(home, _REFUSAL):
                         tmp_link = bin_dir / "codex-active.tmp"
                         tmp_link.symlink_to(fwd_good)
                         tmp_link.replace(active_link)
@@ -582,7 +586,7 @@ def _run_missing_calibration(
         )
         proc = _run_doctor_isolated(brain_bin, home, "d42-miss", path_env, root)
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        passed = "Codex is unavailable" in out and "0.178.0" in out
+        passed = "Codex is unavailable" in out and CODEX.minimum in out
         return {
             "case_id": "d42-codex-missing-calibration",
             "revision": _git_head(),
@@ -591,7 +595,7 @@ def _run_missing_calibration(
             "doctor_exit": proc.returncode,
             "elapsed_seconds": round(time.monotonic() - started, 3),
             "passed": passed,
-            "failure": None if passed else "missing executable did not report Codex unavailable with 0.178.0 remedy",
+            "failure": None if passed else f"missing executable did not report Codex unavailable with {CODEX.minimum} remedy",
         }
 
 
@@ -600,11 +604,11 @@ def _run_reverse_swap(
     brain_bin: pathlib.Path,
     brain_ver: str,
     supported_codex: str,
-    base_path: str,
+    old_codex: str,
     supported_path: str,
 ) -> dict[str, object]:
     started = time.monotonic()
-    prov_bad = probe_executable("codex", path_env=base_path, timeout=2.0)
+    prov_bad = probe_executable(old_codex, path_env=supported_path, timeout=2.0)
     prov_good = probe_executable(supported_codex, path_env=supported_path, timeout=2.0)
     with tempfile.TemporaryDirectory(prefix="brain-d42-revswap-") as tmp:
         root = pathlib.Path(tmp)
@@ -660,9 +664,7 @@ def _run_reverse_swap(
                     if state["sub"] == 3 and dt >= 1.6:
                         state["sub"] = 4
                         return b"\r"
-                    if state["sub"] == 4 and _brain_logs_contain(
-                        home, "not supported; expected codex-cli 0.178.0"
-                    ):
+                    if state["sub"] == 4 and _brain_logs_contain(home, _REFUSAL):
                         state["stage"] = "quit"
                         return b"\x11"  # Ctrl+Q
                 return None
@@ -748,30 +750,32 @@ def main(argv: list[str] | None = None) -> int:
     supported_codex = str(supported_dir / "codex")
     supported_path = f"{supported_dir}:{base_path}"
 
-    rows = [
-        _run_unsupported_case(brain_bin=brain_bin, brain_ver=brain_ver, path_env=base_path),
-        _run_unwrapped_supported_turn(
-            brain_bin=brain_bin,
-            brain_ver=brain_ver,
-            supported_codex=supported_codex,
-            supported_path=supported_path,
-        ),
-        _run_missing_calibration(brain_bin=brain_bin, brain_ver=brain_ver, path_env=base_path),
-        _run_same_tui_swap_retry_with_turn(
-            brain_bin=brain_bin,
-            brain_ver=brain_ver,
-            supported_codex=supported_codex,
-            base_path=base_path,
-            supported_path=supported_path,
-        ),
-        _run_reverse_swap(
-            brain_bin=brain_bin,
-            brain_ver=brain_ver,
-            supported_codex=supported_codex,
-            base_path=base_path,
-            supported_path=supported_path,
-        ),
-    ]
+    with tempfile.TemporaryDirectory(prefix="brain-d42-old-codex-") as tmp:
+        old_codex = str(CODEX.write_too_old(pathlib.Path(tmp)))
+        rows = [
+            _run_too_old_case(brain_bin=brain_bin, brain_ver=brain_ver, old_codex=old_codex, path_env=base_path),
+            _run_unwrapped_supported_turn(
+                brain_bin=brain_bin,
+                brain_ver=brain_ver,
+                supported_codex=supported_codex,
+                supported_path=supported_path,
+            ),
+            _run_missing_calibration(brain_bin=brain_bin, brain_ver=brain_ver, path_env=base_path),
+            _run_same_tui_swap_retry_with_turn(
+                brain_bin=brain_bin,
+                brain_ver=brain_ver,
+                supported_codex=supported_codex,
+                old_codex=old_codex,
+                supported_path=supported_path,
+            ),
+            _run_reverse_swap(
+                brain_bin=brain_bin,
+                brain_ver=brain_ver,
+                supported_codex=supported_codex,
+                old_codex=old_codex,
+                supported_path=supported_path,
+            ),
+        ]
 
     args.results.parent.mkdir(parents=True, exist_ok=True)
     with open(args.results, "w", encoding="utf-8") as fh:

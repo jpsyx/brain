@@ -300,12 +300,23 @@ accepts a validated command or single-`exec` forwarder, caches only
 successful evidence by executable identity and normalized probe inputs, and
 never exposes the configured command in a diagnostic.
 
-Codex compatibility requires the characterized **codex-cli 0.178.0** build.
+Codex compatibility requires **codex-cli 0.178.0 or later**.
 Both `brain tasks doctor` and every `AgentController` availability, resume
-lookup, and launch preparation path enforce the same registry-backed `0.178.0`
-decision before hook inventory, scoped trust synthesis, or transport spawn.
-Unsupported builds (such as `0.179.0`) fail closed with an actionable
-remediation. Preparation binds a `CheckedCommand` snapshot of the resolved
+lookup, and launch preparation path enforce the same registry-backed minimum
+before hook inventory, scoped trust synthesis, or transport spawn. An older
+build is refused with a message that names the minimum. Newer builds are safe
+to accept because every launch asks that build for its hook list, before and
+after Brain's own trust settings, and stops on any difference it did not
+cause.
+
+A workspace's own `.codex/config.toml` can turn on plugins, MCP servers and
+other code. Brain refuses such a workspace unless the user already marked it
+as trusted in their own Codex configuration (`[projects."<path>"]` with
+`trust_level = "trusted"`), because Codex then loads that file wherever it
+runs. Hooks are never covered by that mark: each one still has to be a hook
+that Brain or the user approved.
+
+Preparation binds a `CheckedCommand` snapshot of the resolved
 executable, sanitized `PATH`, content identity, and forwarder/Node platform
 vendor chain (failing closed if a recognized Codex Node package has no
 resolvable vendor binary) into `LaunchSpec`, instruction probes, and OpenCode

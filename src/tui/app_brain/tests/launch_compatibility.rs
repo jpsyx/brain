@@ -7,7 +7,7 @@ fn d42_manual_launch_error_surfaces_supported_codex_remedy_in_banner() {
     let cli = Cli::parse_from(["tasks"]);
     let mut app = fixtures::test_app(&tmp, &cli, AgentKind::Codex);
     let err = anyhow::Error::new(AgentError::Frontend(
-        "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0."
+        "Codex is incompatible: version 0.177.0 is too old for Brain. Update Codex to 0.178.0 or later, or set `brain env set codex_cmd <command>` to a compatible command."
             .to_owned(),
     ));
     app.report_manual_launch_error(&err);
@@ -17,7 +17,7 @@ fn d42_manual_launch_error_surfaces_supported_codex_remedy_in_banner() {
         "banner must surface supported build remedy, got: {banner}"
     );
     assert!(
-        banner.contains("0.179.0"),
+        banner.contains("0.177.0"),
         "banner must surface observed unsupported version, got: {banner}"
     );
 }
@@ -28,7 +28,7 @@ fn d42_resume_candidate_exists_rejects_unsupported_codex_build() {
     let cli = Cli::parse_from(["tasks"]);
     let app = fixtures::test_app(&tmp, &cli, AgentKind::Codex);
     let script = tmp.path().join("bad-codex.sh");
-    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.177.0'\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let bad_bin =
         crate::agent::compiled_fixture::wrap_script(tmp.path(), "bad-codex", &script, &[]);
@@ -44,7 +44,7 @@ fn d42_resume_candidate_exists_rejects_unsupported_codex_build() {
     let session = AgentSession::new("codex-saved-1").unwrap();
     let err = controller
         .resume_candidate_exists(&session)
-        .expect_err("resume_candidate_exists must reject unsupported Codex 0.179.0");
+        .expect_err("resume_candidate_exists must reject unsupported Codex 0.177.0");
     assert!(
         err.to_string().contains("0.178.0"),
         "expected 0.178.0 in error, got: {err}"
@@ -55,7 +55,7 @@ fn d42_resume_candidate_exists_rejects_unsupported_codex_build() {
 fn d42_app_manual_launch_rejects_unsupported_codex_with_remedy_and_zero_spawn() {
     let tmp = tempfile::tempdir().unwrap();
     let script = tmp.path().join("bad-codex-app.sh");
-    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.177.0'\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let bad_bin =
         crate::agent::compiled_fixture::wrap_script(tmp.path(), "bad-codex-app", &script, &[]);
@@ -72,7 +72,7 @@ fn d42_app_manual_launch_rejects_unsupported_codex_with_remedy_and_zero_spawn() 
 
     assert!(
         !app.open_or_focus_brain(None),
-        "Main launch must fail against unsupported Codex 0.179.0"
+        "Main launch must fail against unsupported Codex 0.177.0"
     );
     assert!(
         recording.launch_specs().is_empty(),
@@ -104,7 +104,7 @@ fn d42_saved_mapping_additional_and_skill_refuse_unsupported_codex_without_mutat
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho \"$1\" >> '{}'\necho 'codex-cli 0.179.0'\n",
+            "#!/bin/sh\necho \"$1\" >> '{}'\necho 'codex-cli 0.177.0'\n",
             probe_log.display()
         ),
     )
@@ -244,7 +244,7 @@ fn d42_bare_default_codex_vs_custom_codex_cmd_both_refuse_unsupported_0179() {
     let bin_dir = tmp.path().join("path-bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let script = tmp.path().join("bad-codex-default.sh");
-    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.177.0'\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let bad_bin = crate::agent::compiled_fixture::wrap_script(&bin_dir, "codex", &script, &[]);
     let custom_bin =
@@ -264,7 +264,7 @@ fn d42_bare_default_codex_vs_custom_codex_cmd_both_refuse_unsupported_0179() {
             crate::agent::LaunchMode::Interactive,
         )
         .expect("Codex decision")
-        .expect_err("custom codex_cmd 0.179.0 must fail closed");
+        .expect_err("custom codex_cmd 0.177.0 must fail closed");
     assert!(custom_err.to_string().contains("0.178.0"), "{custom_err}");
 
     // 2. Bare default "codex" resolved via isolated PATH also fails closed with 0.178.0 remedy.
@@ -375,7 +375,7 @@ fn d42_ordinary_email_and_sms_receiver_refuse_unsupported_codex_and_exhaust_plan
     for channel in [Channel::Email, Channel::Sms] {
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("bad-codex-rx.sh");
-        std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+        std::fs::write(&script, "#!/bin/sh\necho 'codex-cli 0.177.0'\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let bad_bin =
             crate::agent::compiled_fixture::wrap_script(tmp.path(), "bad-codex-rx", &script, &[]);
@@ -462,14 +462,14 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
             Channel::Email,
             AgentKind::Codex,
             "codex_cmd",
-            "echo 'codex-cli 0.179.0'",
+            "echo 'codex-cli 0.177.0'",
         ),
         (
             "codex-sms-recovery",
             Channel::Sms,
             AgentKind::Codex,
             "codex_cmd",
-            "echo 'codex-cli 0.179.0'",
+            "echo 'codex-cli 0.177.0'",
         ),
         (
             "opencode-no-mini-email-recovery",
@@ -492,7 +492,7 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
         let probe_log = tmp.path().join(format!("{label}-probes.log"));
         let bad_bin = if kind == AgentKind::Codex {
             let version_file = tmp.path().join(format!("{label}-version.txt"));
-            std::fs::write(&version_file, "codex-cli 0.179.0\n").unwrap();
+            std::fs::write(&version_file, "codex-cli 0.177.0\n").unwrap();
             let cfg = format!(
                 "VERSION_FILE={}\nTOUCH_FLAG=--version|{}\nTOUCH_FLAG=app-server|{}\n",
                 version_file.display(),

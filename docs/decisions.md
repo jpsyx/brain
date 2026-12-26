@@ -7889,8 +7889,8 @@ Rejected: a list of tested builds, which fails on the next release exactly as
 the pin did, and a warning for untested builds, which would show after almost
 every Claude update and ask for nothing.
 
-Codex keeps its exact 0.178.0 pin. Its launch depends on hook hashes and a
-config shape that were captured from that build.
+Codex kept its exact pin that day and lost it the next, for the same reason:
+see "Codex starts in the workspaces people really have".
 
 ## A linked Claude settings file is the user's own file (2026-12-25)
 
@@ -7927,3 +7927,36 @@ which reports none of them, so they all passed. What we chose, and why:
 
 Rejected: copying account details into the private profile so that the old check
 passes. It would compare Brain's copy with its source and prove nothing.
+
+## Codex starts in the workspaces people really have (2026-12-26)
+
+Codex could not start inside Brain in either of the author's workspaces. The
+live runs passed because they use a new workspace, one pinned Codex and no
+settings of their own. Three separate rules refused it. What we chose, and why:
+
+- **0.178.0 is the minimum, not the only version.** The pin protected hook
+  hashes and a config shape captured from that build. Brain does not rely on
+  those captures at launch: it asks the running Codex for its hook list, adds
+  trust for its own four hooks, asks again, and stops if anything else changed.
+- **A workspace the user trusts in Codex keeps its own Codex settings.** Brain
+  refused every plugin a workspace turns on, to stop a shared workspace from
+  running code. When the user's own Codex configuration already trusts that
+  workspace, plain Codex loads the same plugin, so refusing it protected
+  nothing. An untrusted workspace is still refused, and so is a hook nobody
+  approved.
+- **Brain replaces an older form of its own hooks.** One workspace held each
+  hook twice, once in a form that tests for an empty `BRAIN_ROOT` first. The
+  repair now recognises that exact form as Brain's. It is never accepted for a
+  launch.
+
+Rejected: a list of tested Codex builds, which fails on the next release, and
+ignoring a workspace's Codex settings. Codex 0.180.0 lists no option for that,
+and the user would lose the plugins they turned on.
+
+Watch for: Codex 0.180.0 calls its `-c` option deprecated, and Brain passes its
+narrow trust through it. A release without `-c` would fail Brain's second look
+at the hook list, so Codex would be refused at launch, not started with less
+protection.
+
+The live runs prove the refusal with a compiled stand-in that reports 0.177.0,
+so they no longer need a second real Codex on the machine.

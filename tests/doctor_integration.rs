@@ -552,7 +552,7 @@ fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
         (
             AgentKind::Codex,
             Err(brain::agent::AgentError::Frontend(
-                "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0.".to_owned(),
+                "Codex is incompatible: version 0.177.0 is too old for Brain. Update Codex to 0.178.0 or later, or set `brain env set codex_cmd <command>` to a compatible command.".to_owned(),
             )),
         ),
         (
