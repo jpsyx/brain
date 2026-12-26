@@ -55,3 +55,4 @@ task.
 - 2026-12-23 created.
 - 2026-12-25 built on `chore/remove-opencode` (v0.123.0, not merged). The flags, `opencode_cmd` and an OpenCode default are refused by name, and the first run after the update clears the stored values, removes the files Brain installed, and archives saved sessions. A downgrade puts all of it back.
 - 2026-12-25 the older migrations keep their frozen OpenCode files, because their `down` steps still write them for the releases that expect them.
+- 2026-12-25 the live matrices passed on `c649abc6`: M1 56 of 56 and M2 88 of 88. One M1 case failed once and then passed three times alone; BR-50 tracks it.
