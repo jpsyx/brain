@@ -309,6 +309,18 @@ identifies a session with `--session-id`, which opens an existing session and
 creates a missing one, a fresh and a resumed launch differ only in whether the
 session already exists.
 
+Claude sessions work with what you set up for Claude itself. In every session,
+including replies to texts and emails, Claude follows your own
+`~/.claude/CLAUDE.md` and `~/.claude/rules/`. In an unrestricted workspace it
+can also use your personal skills and commands and the plugins you installed. A
+workspace-only workspace names its skills in `allowed_skills`, so your personal
+skills and plugins stay out of it. Changes you make to them show up in the next
+session, and nothing a session does writes back to them: a plugin installed or
+updated from inside Brain is gone when that session closes. Your own Claude
+hooks do not run inside Brain, but hooks that come with a plugin do. Plugins
+that your Claude account syncs arrive a few seconds after launch and need
+`/reload-plugins`.
+
 Workspace-only launches also resolve portable logical MCP and skill allowlists
 against only the selected workspace's machine record. Claude receives selected
 MCPs through a cache-local runtime config while preserving the shared login.

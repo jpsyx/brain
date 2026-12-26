@@ -250,7 +250,29 @@ any subprocess. Files inside the workspace may not be symlinks (`O_NOFOLLOW`).
 The user's own and managed files may, because dotfile managers link them into
 place. The later read of `~/.claude/settings.json` for the private profile
 follows the same rule: it resolves the link, then requires a regular file of
-bounded size. All probes run directly without a shell via
+bounded size.
+
+**What a private Claude profile holds.** Each launch gets its own
+`CLAUDE_CONFIG_DIR`, so that Brain can mark one folder as trusted without
+changing the user's own record. Claude then sees nothing of `~/.claude`, and
+Brain puts back only this (`src/agent/claude/user_setup.rs`):
+
+| Item | How | Access modes |
+| --- | --- | --- |
+| `projects/`, `sessions/` | Links, so conversations stay in the user's own store | Both |
+| `settings.json` | A copy without `hooks` | Both |
+| `CLAUDE.md` | A file that imports the user's with `@<path>` | Both |
+| `rules/` | A link | Both |
+| `skills/` | A private folder with one link per skill, because Claude writes to it | Unrestricted |
+| `commands/` | A link | Unrestricted |
+| `plugins/` | Copies of `installed_plugins.json` and `known_marketplaces.json`, which hold absolute paths to the installed plugins. `autoUpdate` is off, because an update writes to the user's copy | Unrestricted |
+
+The user's folder is the one `CLAUDE_CONFIG_DIR` names when the launch
+environment sets it, and `~/.claude` otherwise. An item that is missing or
+unreadable is left out and logged. Not carried over: MCP servers added for the
+user (they live in `.claude.json`), personal agents, and a plugin's saved data.
+
+All probes run directly without a shell via
 `agent::command_probe` in their own process group under monotonic stage budgets,
 strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
 version/help checks, and successful executable capability reports are coalesced

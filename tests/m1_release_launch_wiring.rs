@@ -8,6 +8,8 @@
 #[path = "support/compiled_fixture_repo.rs"]
 mod compiled_fixture;
 
+#[path = "m1_release_launch_wiring/claude_user_setup.rs"]
+mod claude_user_setup;
 #[path = "m1_release_launch_wiring/compatibility.rs"]
 mod compatibility;
 

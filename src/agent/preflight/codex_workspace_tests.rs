@@ -20,11 +20,12 @@ fn admission(user_config: &str, workspace_config: &str) -> Admission {
     let temporary = tempfile::tempdir().unwrap();
     let home = std::fs::canonicalize(temporary.path()).unwrap();
     let root = home.join("workspace");
-    write(
-        &home.join(".codex/config.toml"),
-        &user_config.replace("ROOT", &root.display().to_string()),
-    );
-    write(&root.join(".codex/config.toml"), workspace_config);
+    for (folder, config) in [(&home, user_config), (&root, workspace_config)] {
+        write(
+            &folder.join(".codex/config.toml"),
+            &config.replace("ROOT", &root.display().to_string()),
+        );
+    }
     let managed = ManagedPaths::default();
     inspect_layers(&InspectInput {
         kind: AgentKind::Codex,
@@ -71,7 +72,7 @@ fn a_workspace_cannot_vouch_for_itself() {
     assert_eq!(
         admission(
             "",
-            &format!("trust_level = \"trusted\"\n{ENABLES_A_PLUGIN}")
+            &format!("{ENABLES_A_PLUGIN}\n[projects.\"ROOT\"]\ntrust_level = \"trusted\"\n")
         ),
         Admission::Refuse
     );

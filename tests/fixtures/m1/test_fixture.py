@@ -359,6 +359,26 @@ class M1FixtureTest(unittest.TestCase):
             self.assertEqual(ctx_err.exception.code, 409)
             ctx_err.exception.close()
 
+    def test_model_server_knows_what_every_matched_turn_carried(self) -> None:
+        def ask(srv: LoopbackModelServer, content: str) -> None:
+            req = urllib.request.Request(
+                f"{srv.base_url}/v1/messages",
+                data=json.dumps({"model": "t", "messages": [{"role": "user", "content": content}]}).encode(),
+                headers={"Content-Type": "application/json", "x-api-key": "k"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 200)
+
+        turns = [TurnSpec(nonce="turn-one", answer_text="a"), TurnSpec(nonce="turn-two", answer_text="b")]
+        with LoopbackModelServer(turns, api_key="k") as srv:
+            self.assertFalse(srv.every_matched_turn_carried("rule"), "no turn yet")
+            ask(srv, "turn-one with rule and skill")
+            self.assertTrue(srv.every_matched_turn_carried("rule", "skill"))
+            ask(srv, "turn-two with rule")
+            self.assertTrue(srv.every_matched_turn_carried("rule"))
+            self.assertFalse(srv.every_matched_turn_carried("rule", "skill"))
+
 class EvidenceValidationTests(unittest.TestCase):
     def _valid_a03_row(self) -> dict[str, object]:
         return {

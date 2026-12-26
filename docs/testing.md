@@ -327,6 +327,12 @@ first move is a failing test that reproduces it, *then* the fix.
   stale plugin/bridge detection. The standalone-installer suite also starts
   from stale mixed Codex hooks, runs repair twice, and proves canonical generic
   hooks are installed exactly once while unrelated settings survive.
+- **The user's own Claude setup.** `src/agent/claude/user_setup/tests.rs` covers
+  each item: linked and missing files, a path with spaces, folders Claude writes
+  to, and unreadable plugin lists. `tests/m1_release_launch_wiring/` launches
+  both access modes and checks what each one can see. Live runs give every
+  Claude user a linked rules file and a linked skill, and `P16:claude` requires
+  both in every request that reaches the model.
 - **Portable advisory access policy.** `tests/workspace_access_policy.rs`
   proves first/later create and attach defaults, valid-v2 upgrade seeding,
   strict typed status, trusted config mutation, and default-switch byte
