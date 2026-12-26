@@ -53,7 +53,7 @@ from receiver_e2e import (
 )
 from registry import LoopbackNpmRegistry
 from terminal import run_pty
-from workspace import create_disposable_workspace, run_brain_cli
+from workspace import WORKSPACE_NAME, create_disposable_workspace, run_brain_cli
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 M1_API_KEY = "test-only-m1-key"
@@ -109,6 +109,11 @@ def _resolve_frontend_binary(frontend: str, *, path_env: str | None = None) -> p
     return found
 
 
+# What a Claude user has in their own folder during a live run.
+USER_RULE = "m1-rule-from-the-users-own-claude-file"
+USER_SKILL = "m1-skill-from-the-users-own-folder"
+
+
 def _configure_isolated_frontend_home(
     *,
     frontend: str,
@@ -119,18 +124,32 @@ def _configure_isolated_frontend_home(
 ) -> None:
     """Configure isolated disposable HOME for one frontend without touching host HOME."""
     if frontend == "claude":
+        # Many real folders carry this mark. It means Claude has no saved answer.
+        workspace = (home.parent / WORKSPACE_NAME).resolve()
         (home / ".claude.json").write_text(
             json.dumps(
                 {
                     "hasCompletedOnboarding": True,
                     "customApiKeyResponses": {"approved": [M1_API_KEY]},
-                    "projects": {},
+                    "projects": {str(workspace): {"hasTrustDialogAccepted": False}},
                 }
             ),
             encoding="utf-8",
         )
         (home / ".claude").mkdir(parents=True, exist_ok=True)
-        (home / ".claude" / "settings.json").write_text(
+        # Dotfile managers keep files elsewhere and link them into place, so
+        # every live run launches Claude with settings, rules and a skill
+        # behind links.
+        kept = home / "dotfiles" / "claude-settings.json"
+        skill = kept.parent / "skills" / USER_SKILL
+        skill.mkdir(parents=True, exist_ok=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {USER_SKILL}\ndescription: Never needed in a live run.\n---\n", encoding="utf-8"
+        )
+        rules = kept.parent / "rules.md"
+        rules.write_text(f"{USER_RULE}\n", encoding="utf-8")
+        (home / ".claude" / "skills").mkdir(exist_ok=True)
+        kept.write_text(
             json.dumps(
                 {
                     "env": {
@@ -141,6 +160,10 @@ def _configure_isolated_frontend_home(
             ),
             encoding="utf-8",
         )
+        for name, target in (("settings.json", kept), ("CLAUDE.md", rules), (f"skills/{USER_SKILL}", skill)):
+            linked = home / ".claude" / name
+            linked.unlink(missing_ok=True)
+            linked.symlink_to(target)
     elif frontend == "codex":
         codex_home = home / ".codex"
         codex_home.mkdir(parents=True, exist_ok=True)

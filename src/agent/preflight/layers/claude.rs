@@ -5,12 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
-
 use super::{
     LayerContext, LayerScope, collect_ancestors, env_value, option_values, resolve_cli_path,
     rules::JsonLayerFlavor,
-    scan::{Collector, JsonScanCtx, MAX_USER_STATE_BYTES, inspect_json_file},
+    scan::{Collector, JsonScanCtx, inspect_json_file},
 };
 
 const fn claude_ctx(scope: LayerScope, boundary: Option<&Path>) -> JsonScanCtx<'_> {
@@ -44,9 +42,7 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
             None
         }
     });
-    let config_dir = explicit_config_dir
-        .clone()
-        .or_else(|| ctx.home.map(|dir| dir.join(".claude")));
+    let config_dir = explicit_config_dir.or_else(|| ctx.home.map(|dir| dir.join(".claude")));
     if let Some(dir) = &config_dir {
         inspect_json_file(
             collector,
@@ -54,12 +50,6 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
             &dir.join("settings.json"),
             false,
         );
-    }
-    let trust_state_path = explicit_config_dir
-        .map(|dir| dir.join(".claude.json"))
-        .or_else(|| ctx.home.map(|home_dir| home_dir.join(".claude.json")));
-    if let Some(path) = trust_state_path {
-        inspect_trust_state(collector, &path, ctx.raw_root, ctx.root);
     }
     if let Some(root_dir) = ctx.root {
         for (scope, ancestor) in collect_ancestors(root_dir, ctx.home) {
@@ -96,47 +86,6 @@ pub(super) fn inspect_claude(collector: &mut Collector, ctx: &LayerContext<'_>) 
         );
     }
     inspect_claude_cli(collector, ctx);
-}
-
-fn inspect_trust_state(
-    collector: &mut Collector,
-    path: &Path,
-    raw_root: Option<&Path>,
-    root: Option<&Path>,
-) {
-    let Some(bytes) = collector.read_file(LayerScope::User, path, MAX_USER_STATE_BYTES, false)
-    else {
-        return;
-    };
-    let Some(object) = collector.parse_utf8_json(LayerScope::User, &bytes) else {
-        return;
-    };
-    let Some(projects) = object.get("projects").and_then(Value::as_object) else {
-        return;
-    };
-    for (project_key, entry) in projects {
-        let normalized_key = project_key.trim_end_matches('/');
-        let canonical_key = std::fs::canonicalize(normalized_key).ok();
-        let matches = [raw_root, root].into_iter().flatten().any(|candidate| {
-            let cand = candidate.to_string_lossy();
-            let normalized_cand = cand.trim_end_matches('/');
-            normalized_key == normalized_cand
-                || canonical_key
-                    .as_deref()
-                    .is_some_and(|canon| canon == candidate)
-        });
-        if matches
-            && entry
-                .as_object()
-                .and_then(|obj| obj.get("hasTrustDialogAccepted"))
-                == Some(&Value::Bool(false))
-        {
-            collector.deny(
-                LayerScope::User,
-                "workspace is explicitly marked untrusted in Claude configuration",
-            );
-        }
-    }
 }
 
 fn inspect_claude_cli(collector: &mut Collector, ctx: &LayerContext<'_>) {

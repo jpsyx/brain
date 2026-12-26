@@ -221,7 +221,7 @@ skills, and the installed `.brain/hooks/pi_brain_extension.ts` maps pi's
 `agent_settled` events into the same generic bridges. Selecting more than one
 frontend exits with
 `🔴 Choose one agent frontend: --claude, --codex, or --pi.` OpenCode was a
-fourth frontend until 0.123.0; [what the upgrade does](#the-opencode-removal)
+fourth frontend until 0.124.0; [what the upgrade does](#the-opencode-removal)
 with its flags, settings, files, and saved sessions is described below.
 
 | Frontend | Command source | Resume/fresh command shape |
@@ -239,9 +239,41 @@ Node entrypoints with pinned `node` runtime identity, and single-`exec` shell
 forwarders targeting the pinned native frontend binary), and refuses shell
 metacharacters, relative paths, and conflicting/owned/forbidden flags.
 `agent::preflight` then statically scans managed, user, ancestor, project,
-local, and CLI configuration layers under nonblocking `O_NOFOLLOW` descriptor
-checks, classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before
-running any subprocess. All probes run directly without a shell via
+local, and CLI configuration layers through nonblocking descriptor checks,
+classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before running
+any subprocess. Files inside the workspace may not be symlinks (`O_NOFOLLOW`).
+The user's own and managed files may, because dotfile managers link them into
+place. The later read of `~/.claude/settings.json` for the private profile
+follows the same rule: it resolves the link, then requires a regular file of
+bounded size.
+
+**What a private Claude profile holds.** Each launch gets its own
+`CLAUDE_CONFIG_DIR`, so that Brain can mark one folder as trusted without
+changing the user's own record. Claude then sees nothing of `~/.claude`, and
+Brain puts back only this (`src/agent/claude/user_setup.rs`):
+
+| Item | How | Access modes |
+| --- | --- | --- |
+| `projects/`, `sessions/` | Links, so conversations stay in the user's own store | Both |
+| `settings.json` | A copy without `hooks` | Both |
+| `CLAUDE.md` | A file that imports the user's with `@<path>` | Both |
+| `rules/` | A link | Both |
+| `skills/` | A private folder with one link per skill, because Claude writes to it | Unrestricted |
+| `commands/` | A link | Unrestricted |
+| `plugins/` | Copies of `installed_plugins.json` and `known_marketplaces.json`, which hold absolute paths to the installed plugins. `autoUpdate` is off, because an update writes to the user's copy | Unrestricted |
+
+The user's folder is the one `CLAUDE_CONFIG_DIR` names when the launch
+environment sets it, and `~/.claude` otherwise. An item that is missing or
+unreadable is left out and logged. Not carried over: MCP servers added for the
+user (they live in `.claude.json`), personal agents, and a plugin's saved data.
+
+**A folder Claude has no trust answer for.** Brain marks its workspace as
+trusted in the private profile, whatever the user's own `.claude.json` says
+about that folder. An entry with `hasTrustDialogAccepted: false` is not a
+refusal: Claude exits when the user declines and records nothing. The user's
+record is never changed.
+
+All probes run directly without a shell via
 `agent::command_probe` in their own process group under monotonic stage budgets,
 strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
 version/help checks, and successful executable capability reports are coalesced
@@ -268,15 +300,21 @@ compatibility helpers consume that registry instead of growing parallel
 frontend branches. All frontend operations are fallible so the controller can
 reject availability and setup before a transport side effect.
 
-Claude receiver observation requires the content-free `prompt_id` field added
-in Claude Code 2.1.196, and Brain's per-launch private `CLAUDE_CONFIG_DIR`
-profile contract requires the characterized Claude Code **2.1.345** build.
+Claude must be **2.1.345 or later**, the oldest build known to honor Brain's
+per-launch private `CLAUDE_CONFIG_DIR` profile. It also has the content-free
+`prompt_id` hook field (added in 2.1.196) that receiver observation needs.
 Before controller operations, and during doctor, Brain runs the configured
 `claude_cmd` with `--version` through the registry-owned bounded compatibility
 decision (`FrontendRegistration::decide`). Only one official output record
-shaped exactly as `major.minor.patch (Claude Code)` is recognized. Versions
-below 2.1.196 fail with the `prompt_id` floor message; other uncharacterized
-builds fail before private-profile creation with the 2.1.345 requirement;
+shaped exactly as `major.minor.patch (Claude Code)` is recognized. An older
+build fails before private-profile creation, naming the version to update to. A
+newer build is accepted, and the login check that every launch makes of the
+native and private profiles still refuses one that is not logged in to the same
+account through the private one. That check runs `claude auth status --json`
+under both and requires the same login state, method, provider, plan and stored
+login organization. Email and account or organization names must match only when
+both report them, because the private profile holds no account metadata and
+Claude then reports them as null for a claude.ai login;
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,
@@ -284,12 +322,23 @@ accepts a validated command or single-`exec` forwarder, caches only
 successful evidence by executable identity and normalized probe inputs, and
 never exposes the configured command in a diagnostic.
 
-Codex compatibility requires the characterized **codex-cli 0.178.0** build.
+Codex compatibility requires **codex-cli 0.178.0 or later**.
 Both `brain tasks doctor` and every `AgentController` availability, resume
-lookup, and launch preparation path enforce the same registry-backed `0.178.0`
-decision before hook inventory, scoped trust synthesis, or transport spawn.
-Unsupported builds (such as `0.179.0`) fail closed with an actionable
-remediation. Preparation binds a `CheckedCommand` snapshot of the resolved
+lookup, and launch preparation path enforce the same registry-backed minimum
+before hook inventory, scoped trust synthesis, or transport spawn. An older
+build is refused with a message that names the minimum. Newer builds are safe
+to accept because every launch asks that build for its hook list, before and
+after Brain's own trust settings, and stops on any difference it did not
+cause.
+
+A workspace's own `.codex/config.toml` can turn on plugins, MCP servers and
+other code. Brain refuses such a workspace unless the user already marked it
+as trusted in their own Codex configuration (`[projects."<path>"]` with
+`trust_level = "trusted"`), because Codex then loads that file wherever it
+runs. Hooks are never covered by that mark: each one still has to be a hook
+that Brain or the user approved.
+
+Preparation binds a `CheckedCommand` snapshot of the resolved
 executable, sanitized `PATH`, content identity, and forwarder/Node platform
 vendor chain (failing closed if a recognized Codex Node package has no
 resolvable vendor binary) into `LaunchSpec` and instruction probes, and fast-rechecks it immediately before and after spawn so
@@ -1590,7 +1639,7 @@ rows only pi could own, so the previous Brain accepts the database it inherits.
 
 ### The OpenCode removal
 
-Brain 0.123.0 stopped supporting OpenCode. The automatic migration
+Brain 0.124.0 stopped supporting OpenCode. The automatic migration
 (`src/startup_migration/opencode_removal.rs`) cleans up what the earlier
 releases left, and nothing it finds stops Brain from starting:
 
@@ -1605,11 +1654,11 @@ writing. OpenCode's own configuration and history belong to the user and are
 never touched.
 
 The names keep a clear answer afterwards. `--open-code` and `-oc` exit with
-"Brain 0.123.0 removed OpenCode support" and the flags that still work, and
+"Brain 0.124.0 removed OpenCode support" and the flags that still work, and
 `brain env set` refuses `opencode_cmd` and an OpenCode `default_agent_frontend`
 the same way (`src/agent/retired.rs` holds the shared wording).
 
-`down` puts back the exact 0.122.100 files, the archived rows, and the saved
+`down` puts back the exact 0.123.1 files, the archived rows, and the saved
 settings, because that release refuses managed files it does not recognize. It
 checks every registered workspace first. When one is unavailable, reached
 through a symlink, or has an edited managed file, the downgrade stops before

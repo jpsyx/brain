@@ -10,11 +10,10 @@ import signal
 import sys
 from dataclasses import dataclass
 
-_CLAUDE_VER_RE = re.compile(r"^2\.1\.345 \(Claude Code\)$")
-_CODEX_VER_RE = re.compile(r"^codex-cli 0\.178\.0$")
 _SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9._-]+)?$")
 
 if __package__:
+    from .agent_build import CLAUDE, CODEX
     from .proc_observer import (
         match_frontend_descendants,
         observe_process_image,
@@ -23,6 +22,7 @@ if __package__:
     )
     from .provenance import ExecutableProvenance, probe_executable
 else:
+    from agent_build import CLAUDE, CODEX
     from proc_observer import (
         match_frontend_descendants,
         observe_process_image,
@@ -357,13 +357,13 @@ def validate_exec_provenance(
                     errors.append(
                         f"event[{idx}] positive {canon_tool} {role} exec has multiline version ({ver_str!r})"
                     )
-                elif canon_tool == "codex" and not _CODEX_VER_RE.fullmatch(ver_str):
+                elif canon_tool == "codex" and not CODEX.is_supported(ver_str):
                     errors.append(
-                        f"event[{idx}] positive codex {role} exec has unsupported version ({ver_str!r}; requires exact 'codex-cli 0.178.0')"
+                        f"event[{idx}] positive codex {role} exec has unsupported version ({ver_str!r}; requires {CODEX.minimum} or later)"
                     )
-                elif canon_tool == "claude" and not _CLAUDE_VER_RE.fullmatch(ver_str):
+                elif canon_tool == "claude" and not CLAUDE.is_supported(ver_str):
                     errors.append(
-                        f"event[{idx}] positive claude {role} exec has unsupported version ({ver_str!r}; requires exact '2.1.345 (Claude Code)')"
+                        f"event[{idx}] positive claude {role} exec has unsupported version ({ver_str!r}; requires {CLAUDE.minimum} or later)"
                     )
                 elif canon_tool == "pi" and not _SEMVER_RE.fullmatch(ver_str):
                     errors.append(

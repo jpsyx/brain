@@ -152,7 +152,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub codex: bool,
 
-    /// Removed in 0.123.0. Still parsed so a saved command or alias gets the
+    /// Removed in 0.124.0. Still parsed so a saved command or alias gets the
     /// reason instead of an "unexpected argument" error.
     #[arg(long = "open-code", global = true, hide = true)]
     pub open_code: bool,

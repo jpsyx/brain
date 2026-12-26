@@ -871,11 +871,10 @@ an acceptable fallback because a later unrelated turn can reuse that session.
 The registry therefore owns a Claude `--version` compatibility probe and the
 Claude adapter invokes it through `AgentController` before any frontend
 operation. Brain accepts one official version record shaped exactly as
-`major.minor.patch (Claude Code)`: the `prompt_id` observation floor requires
-`2.1.196` or newer, and full private-profile readiness (enforced identically by
-`brain tasks doctor` and launch per D42) requires exact characterized build
-`2.1.345 (Claude Code)`, rejecting both older and newer uncharacterized builds. It
-rejects older releases, identity-free numeric output, wrapper noise, multiple
+`major.minor.patch (Claude Code)` at `2.1.345` or later, enforced identically by
+`brain tasks doctor` and launch per D42 (see
+[Brain accepts Claude builds it has not seen](#brain-accepts-claude-builds-it-has-not-seen-2026-12-25)).
+It rejects older releases, identity-free numeric output, wrapper noise, multiple
 version records, and malformed output, and reports an unavailable configured
 command with exact upgrade and `claude_cmd` remediation. Every frontend
 shares one bounded, process-group-aware runner with disposable HOME/XDG state,
@@ -7760,7 +7759,7 @@ The M2 closeout stopped on real OpenCode startup probes exceeding the 2-second
 limit on a busy machine. The owner chose to drop OpenCode rather than tune for
 it: its dedicated tests, its M1/M2 acceptance cases and its compatibility script
 are gone (M1 is 68 cases, M2 is 115). The adapter shipped, covered only by shared
-tests, until 0.123.0 [removed the frontend](#brain-stops-running-opencode-01230).
+tests, until 0.124.0 [removed the frontend](#brain-stops-running-opencode-01240).
 
 ## Tests run fast by dropping waits, not coverage (2026-12-25)
 
@@ -7814,7 +7813,154 @@ earlier. What we chose, and why:
 Rejected: removing the limit for single checks. A command that hangs would then
 use up the whole launch budget and say nothing for 30 seconds.
 
-## Brain stops running OpenCode (0.123.0)
+## Brain accepts Claude builds it has not seen (2026-12-25)
+
+M1 pinned Claude Code to exactly 2.1.345, the build its private profile was
+tested with, and M2 enforced that pin at every launch. Claude Code releases
+often and installs its own updates, so 2.1.358 was already on both Macs when M2
+was installed, and Claude could not start inside Brain at all. What we chose,
+and why:
+
+- **2.1.345 is the minimum, not the only version.** Pi already worked this way.
+- **The per-launch checks stay.** Before each launch Brain compares
+  `claude auth status` under the native and private profiles and stops when
+  they differ. A build that ignored the private profile's trust record would
+  show its folder question, so it would fail in view, not run with more trust.
+- **One minimum, one message.** A second, older floor (2.1.196, for the
+  `prompt_id` hook field) told people to install a version that the pin then
+  refused.
+
+Rejected: a list of tested builds, which fails on the next release exactly as
+the pin did, and a warning for untested builds, which would show after almost
+every Claude update and ask for nothing.
+
+Codex kept its exact pin that day and lost it the next, for the same reason:
+see "Codex starts in the workspaces people really have".
+
+## A linked Claude settings file is the user's own file (2026-12-25)
+
+Dotfile managers keep `~/.claude/settings.json` in a repository and link it into
+place, and Claude follows that link. The layer scan accepted it, but the read
+that builds the private profile refused every link, so Claude could not start
+inside Brain on either Mac. What we chose, and why:
+
+- **Follow the link, then check the file it leads to.** The target must still
+  be a regular file of bounded size, and the read cannot block on a pipe.
+- **A link to nothing counts as no settings.** The layer scan already treats it
+  that way.
+- **Files inside a workspace stay strict.** Those can come from someone else.
+  The user's home directory is the user's own.
+- **Live runs now use linked settings.** They always wrote a plain file, which
+  is why none of them caught this.
+
+Rejected: dropping the strict check from the shared bounded reader. It also
+reads files that have no reason to be links.
+
+## The login check compares the stored login, not copied account details (2026-12-25)
+
+Brain leaves account details (email, account and organization names) out of the
+private Claude profile on purpose. The login check then required those same
+details to match, so it refused every claude.ai login. Live runs use an API key,
+which reports none of them, so they all passed. What we chose, and why:
+
+- **The stored login decides.** Login state, method, provider, plan and
+  `storedLoginOrganizationUuid` must match. Claude reads these from the login
+  itself, so they are present under the private profile too, and a login for
+  another organization is refused. That last field was not compared before.
+- **Account details count only when both sides report them.** This is what the
+  M1 design asked for.
+
+Rejected: copying account details into the private profile so that the old check
+passes. It would compare Brain's copy with its source and prove nothing.
+
+## Codex starts in the workspaces people really have (2026-12-26)
+
+Codex could not start inside Brain in either of the author's workspaces. The
+live runs passed because they use a new workspace, one pinned Codex and no
+settings of their own. Three separate rules refused it. What we chose, and why:
+
+- **0.178.0 is the minimum, not the only version.** The pin protected hook
+  hashes and a config shape captured from that build. Brain does not rely on
+  those captures at launch: it asks the running Codex for its hook list, adds
+  trust for its own four hooks, asks again, and stops if anything else changed.
+- **A workspace the user trusts in Codex keeps its own Codex settings.** Brain
+  refused every plugin a workspace turns on, to stop a shared workspace from
+  running code. When the user's own Codex configuration already trusts that
+  workspace, plain Codex loads the same plugin, so refusing it protected
+  nothing. An untrusted workspace is still refused, and so is a hook nobody
+  approved.
+- **Brain replaces an older form of its own hooks.** One workspace held each
+  hook twice, once in a form that tests for an empty `BRAIN_ROOT` first. The
+  repair now recognises that exact form as Brain's. It is never accepted for a
+  launch.
+
+Rejected: a list of tested Codex builds, which fails on the next release, and
+ignoring a workspace's Codex settings. Codex 0.180.0 lists no option for that,
+and the user would lose the plugins they turned on.
+
+Watch for: Codex 0.180.0 calls its `-c` option deprecated, and Brain passes its
+narrow trust through it. A release without `-c` would fail Brain's second look
+at the hook list, so Codex would be refused at launch, not started with less
+protection.
+
+The live runs prove the refusal with a compiled stand-in that reports 0.177.0,
+so they no longer need a second real Codex on the machine.
+
+## Claude inside Brain keeps the user's own rules, skills and plugins (2026-12-26)
+
+Since M1 every Claude session has a private configuration folder. That hid the
+user's `CLAUDE.md`, rules, skills and plugins, and Claude showed a warning about
+it at each start. The M1 design ruled out copying the whole profile and writable
+links to global configuration, so what comes back is chosen item by item. What
+we chose, and why:
+
+- **Rules go to every session, also replies to texts and emails.** They say how
+  the user wants work done, and that does not depend on who asked.
+- **Skills, commands and plugins go to unrestricted workspaces only.** A
+  workspace-only workspace already lists the skills it allows. Loading the
+  user's whole collection next to that list would make it meaningless.
+- **Claude reads the user's files and writes to its own.** Rules are imported,
+  each skill is a link of its own, and the two plugin lists are copies that
+  point at the installed plugins, with automatic updates off.
+- **A broken plugin list does not stop a launch.** Three refusals over small
+  configuration details kept Claude out of Brain for a day (see above).
+
+Rejected:
+
+- Pointing `CLAUDE_CODE_PLUGIN_CACHE_DIR` at the user's plugin folder. It works,
+  but Claude then updates and cleans that folder from inside Brain.
+- `CLAUDE_CODE_PLUGIN_SEED_DIR`, the documented read-only way. With 2.1.358 the
+  first run in a new profile only registers the plugins, and every Brain launch
+  is a first run.
+- One link for the whole `skills` folder. Claude keeps account skills and a
+  trash folder in it.
+
+## A folder Claude marks as not trusted yet is not refused (2026-12-26)
+
+The M1 design rejects "an explicitly refused root". For Claude we took
+`hasTrustDialogAccepted: false` in the user's `.claude.json` to mean that. It
+kept Claude out of one of the author's own workspaces, which had a three-hour
+Claude session behind it. What we found with 2.1.358:
+
+- **Declining records nothing.** Claude exits and writes no entry for the
+  folder. Its documentation also describes declining as an exit.
+- **`false` is common.** It was the value for 49 of 138 folders on that Mac, and
+  33 of those had real sessions.
+
+So Claude has no recorded refusal that Brain could respect, and the rule is
+gone. A folder with this mark is now treated like a folder with no entry, which
+Brain always accepted: registering the workspace in Brain is the user's
+decision, and the trust lasts for that launch only. Codex is different. It does
+record `trust_level = "untrusted"`, and Brain still refuses that.
+
+Rejected: asking the user to run `claude` in the folder and accept there. It
+works, but every folder with the mark would need it, for a question the user
+never answered with no.
+
+The live runs now start Claude in a folder with this mark, except in the cases
+that test a folder the user already trusts.
+
+## Brain stops running OpenCode (0.124.0)
 
 Pablo decided on 2026-12-23 to drop OpenCode instead of tuning for its slow
 startup checks (BR-44). Every change to the brain panel had to be built and
@@ -7829,7 +7975,7 @@ chose for machines that still used it, and why:
   start until someone edits the setting would punish the one machine where it
   mattered. The old values are saved first, so a downgrade returns them.
 - **The flags and settings are refused by name.** "Unknown option" reads like a
-  typo. "Brain 0.123.0 removed OpenCode support" says what happened and what
+  typo. "Brain 0.124.0 removed OpenCode support" says what happened and what
   works now.
 - **Saved sessions are archived in the same database, not deleted.** The
   `agent_kind` rule in each table lists only frontends Brain runs, so the rows
@@ -7839,7 +7985,7 @@ chose for machines that still used it, and why:
 - **A database is opened for writing only if it can hold OpenCode rows.** The
   migration runs again on every start, and opening a database can rewrite its
   files. One read of its table definitions answers the question.
-- **`down` restores the exact 0.122.100 files or changes nothing.** That release
+- **`down` restores the exact 0.123.1 files or changes nothing.** That release
   stops at a managed file it does not recognize, so an approximate restore would
   leave the older Brain unable to start.
 - **The compatibility epoch goes to 4.** An older Brain still open during the

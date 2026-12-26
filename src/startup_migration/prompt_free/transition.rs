@@ -69,7 +69,7 @@ const SHARED_ASSETS: [ManagedAsset; 4] = [
 
 const OPENCODE_M1_BASELINE: &[u8] = include_bytes!("../assets/m1/opencode_brain_plugin.js");
 const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_brain_plugin.js");
-const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_122_100/opencode_brain_plugin.js");
+const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js");
 
 /// Verify every managed path and JSON file under `root` BEFORE mutating anything.
 pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> {

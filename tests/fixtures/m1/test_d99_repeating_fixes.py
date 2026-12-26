@@ -88,7 +88,7 @@ def _make_split_brain_search_frame(
 
 class TestD99RepeatingFixes(unittest.TestCase):
     def test_p15_same_tui_reverse_rejects_codex_banner_unavailable_and_palette_false_positives(self) -> None:
-        # 1. Codex 0.178.0's own TUI banner prints `v0.178.0` while the swapped 0.179.0
+        # 1. Codex 0.178.0's own TUI banner prints `v0.178.0` while the swapped 0.177.0
         #    Additional probe is still in AdmissionPhase::Starting.
         codex_live_banner = "OpenAI Codex (v0.178.0)\nStarting...\nmodel: gpt-5"
         logs_before = "manual session launch ok target=main resumed=false\n"
@@ -106,15 +106,15 @@ class TestD99RepeatingFixes(unittest.TestCase):
         #    `Codex is unavailable` (NOT version incompatibility) and MUST return False!
         unavailable_screen = (
             "OpenAI Codex (v0.178.0)\n"
-            "Codex could not start. Codex is unavailable: install codex-cli 0.178.0. "
+            "Codex could not start. Codex is unavailable: install codex-cli 0.178.0 or later. "
             "Choose 'Show brain logs' for details.\n"
         )
         logs_unavailable = (
             logs_before
             + "pending launch failed target=additional error=Codex is unavailable: "
-            "install codex-cli 0.178.0 or set `brain env set codex_cmd <command>`.\n"
+            "install codex-cli 0.178.0 or later, or set `brain env set codex_cmd <command>`.\n"
             + "manual session launch failed: frontend error: Codex is unavailable: "
-            "install codex-cli 0.178.0\n"
+            "install codex-cli 0.178.0 or later\n"
         )
         self.assertFalse(
             m2_p15_roles._same_tui_reverse_rejected(
@@ -123,13 +123,13 @@ class TestD99RepeatingFixes(unittest.TestCase):
                 logs_before_swap=logs_before,
                 launches_before_swap=1,
             ),
-            "2s probe timeout / `Codex is unavailable` must NOT false-positive as 0.179.0 rejection",
+            "2s probe timeout / `Codex is unavailable` must NOT false-positive as 0.177.0 rejection",
         )
 
-        # 3. Pre-swap 0.179.0 incompatibility log from an earlier phase must NOT satisfy post-swap delta.
+        # 3. Pre-swap 0.177.0 incompatibility log from an earlier phase must NOT satisfy post-swap delta.
         stale_before = (
             "manual session launch failed: frontend error: Codex is incompatible: "
-            "version 0.179.0 is not supported; expected codex-cli 0.178.0.\n"
+            "version 0.177.0 is too old for Brain. Update Codex to 0.178.0 or later.\n"
             + logs_before
         )
         logs_stale_then_unavailable = (
@@ -143,7 +143,7 @@ class TestD99RepeatingFixes(unittest.TestCase):
                 logs_before_swap=stale_before,
                 launches_before_swap=1,
             ),
-            "pre-swap 0.179.0 log must not mask a post-swap unavailable/timeout failure",
+            "pre-swap 0.177.0 log must not mask a post-swap unavailable/timeout failure",
         )
 
         # 4. Command palette's `"Show brain logs"` row WITHOUT `"could not start"` MUST return False.
@@ -155,9 +155,9 @@ class TestD99RepeatingFixes(unittest.TestCase):
         logs_incompatible = (
             logs_before
             + "pending launch failed target=additional error=Codex is incompatible: "
-            "version 0.179.0 is not supported; expected codex-cli 0.178.0.\n"
+            "version 0.177.0 is too old for Brain. Update Codex to 0.178.0 or later.\n"
             + "manual session launch failed: frontend error: Codex is incompatible: "
-            "version 0.179.0 is not supported; expected codex-cli 0.178.0.\n"
+            "version 0.177.0 is too old for Brain. Update Codex to 0.178.0 or later.\n"
         )
         self.assertFalse(
             m2_p15_roles._same_tui_reverse_rejected(
@@ -169,11 +169,11 @@ class TestD99RepeatingFixes(unittest.TestCase):
             "`Show brain logs` alone without `could not start` must not satisfy screen check",
         )
 
-        # 5. Genuine 0.179.0 incompatibility in post-swap delta + `could not start` banner -> True.
+        # 5. Genuine 0.177.0 incompatibility in post-swap delta + `could not start` banner -> True.
         rejected_screen = (
             "OpenAI Codex (v0.178.0)\n"
-            "Codex could not start. Codex is incompatible: version 0.179.0 is not supported; "
-            "expected codex-cli 0.178.0. Choose 'Show brain logs' for details.\n"
+            "Codex could not start. Codex is incompatible: version 0.177.0 is too old for "
+            "Brain. Update Codex to 0.178.0 or later. Choose 'Show brain logs' for details.\n"
         )
         self.assertTrue(
             m2_p15_roles._same_tui_reverse_rejected(

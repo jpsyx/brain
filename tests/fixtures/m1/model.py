@@ -73,6 +73,7 @@ class LoopbackModelServer:
         self._lock = threading.Lock()
         self._consumed_nonces: set[str] = set()
         self._matched_order: list[str] = []
+        self._matched_payloads: list[str] = []
         self._tool_emitted_nonces: set[str] = set()
         self._matched = 0
         self._rejected = 0
@@ -258,6 +259,13 @@ class LoopbackModelServer:
         with self._lock:
             return list(self._matched_order)
 
+    def every_matched_turn_carried(self, *texts: str) -> bool:
+        """Whether there were matched turns and each request held all of `texts`."""
+        with self._lock:
+            return bool(self._matched_payloads) and all(
+                text in payload for payload in self._matched_payloads for text in texts
+            )
+
     def metrics(self) -> ModelMetrics:
         with self._lock:
             all_matched = all(t.nonce in self._consumed_nonces for t in self._turns)
@@ -314,6 +322,7 @@ class LoopbackModelServer:
                     return "matched", turn, True
                 self._consumed_nonces.add(turn.nonce)
                 self._matched_order.append(turn.nonce)
+                self._matched_payloads.append(serialized)
                 self._matched += 1
                 self._text_frames += 1
                 return "matched", turn, False

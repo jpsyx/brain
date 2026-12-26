@@ -97,17 +97,20 @@ fn settings_resolution_preserves_denials_respects_setting_sources_and_blocks_dis
 }
 
 #[test]
-fn private_profile_build_gate_requires_exact_2_1_345_and_rejects_multiline_or_other_versions() {
-    use crate::agent::claude::probe::verify_private_profile_build;
+fn claude_needs_2_1_345_or_later_in_one_official_version_record() {
+    use crate::agent::claude::probe::verify_supported_build;
 
-    assert_eq!(
-        verify_private_profile_build("2.1.345 (Claude Code)\n").as_deref(),
-        Ok("2.1.345")
-    );
-    assert!(verify_private_profile_build("2.1.196 (Claude Code)\n").is_err());
-    assert!(verify_private_profile_build("2.1.346 (Claude Code)\n").is_err());
-    assert!(verify_private_profile_build("wrapper\n2.1.345 (Claude Code)\n").is_err());
-    assert!(verify_private_profile_build("2.1.345\n").is_err());
+    for version in ["2.1.345", "2.1.346", "2.1.358", "2.2.0", "3.0.0"] {
+        assert_eq!(
+            verify_supported_build(&format!("{version} (Claude Code)\n")).as_deref(),
+            Ok(version)
+        );
+    }
+    for version in ["2.1.196", "2.1.344", "2.0.999", "1.9.999"] {
+        assert!(verify_supported_build(&format!("{version} (Claude Code)\n")).is_err());
+    }
+    assert!(verify_supported_build("wrapper\n2.1.345 (Claude Code)\n").is_err());
+    assert!(verify_supported_build("2.1.345\n").is_err());
 }
 
 #[test]

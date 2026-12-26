@@ -21,7 +21,6 @@ use super::{
 };
 
 pub(super) const MAX_LAYER_FILE_BYTES: u64 = 1_024 * 1_024;
-pub(super) const MAX_USER_STATE_BYTES: u64 = 16 * 1_024 * 1_024;
 const MAX_INCLUDE_DEPTH: usize = 8;
 const INCLUDE_KEYS: [&str; 3] = ["include", "$include", "extends"];
 

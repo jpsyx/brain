@@ -20,6 +20,7 @@ pub(crate) mod profile;
 mod session_registry;
 pub(crate) mod settings;
 mod transcript;
+mod user_setup;
 
 #[cfg(test)]
 pub(crate) use session_registry::SessionClaim;
@@ -265,6 +266,8 @@ impl AgentFrontend for ClaudeFrontend {
                     bundle_root,
                     workspace_root: request.workspace().root(),
                     home: request.workspace().paths().home(),
+                    shares_skills_and_plugins: request.access_policy().mode()
+                        == crate::access::AccessMode::Unrestricted,
                     budget,
                     cancel: &cancel,
                 },

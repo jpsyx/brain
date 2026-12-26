@@ -193,7 +193,7 @@ fn d48_m2_f4_app_manual_and_skill_retain_unstopped_controller_lock_and_mapping_u
     let tmp = tempfile::tempdir().unwrap();
     let good = compiled_fixture::fake_codex_bin();
     let bad_script = tmp.path().join("bad-codex-0179.sh");
-    std::fs::write(&bad_script, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::write(&bad_script, "#!/bin/sh\necho 'codex-cli 0.177.0'\n").unwrap();
     std::fs::set_permissions(&bad_script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let bad = compiled_fixture::wrap_script(tmp.path(), "bad-codex-d48", &bad_script, &[]);
     let link = tmp.path().join("codex-d48-link");

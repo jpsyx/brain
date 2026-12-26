@@ -1,4 +1,4 @@
-"""Role-specific positive Codex 0.178.0 runners and ambient Claude 2.1.352 rejection control for P15/P16."""
+"""Role-specific positive Codex runners and the too-old Claude rejection control for P15/P16."""
 from __future__ import annotations
 
 import json
@@ -10,9 +10,10 @@ import uuid
 from typing import Any
 
 if __package__:
+    from .agent_build import CLAUDE, CODEX
     from .exec_observer import probe_case_executable
     from .frames import ScreenHelper
-    from .isolated import IsolatedContext, resolve_ambient_binary
+    from .isolated import IsolatedContext
     from .launcher import CompiledFixtureLauncher
     from .m2_common import (
         ALT_H, ALT_L, CTRL_M_KITTY, CTRL_P, CTRL_Q, _hash_trust_files, _query_brain_sessions,
@@ -29,9 +30,10 @@ if __package__:
     from .terminal import live_observed_frontend_children, run_pty
     from .workspace import create_disposable_workspace
 else:
+    from agent_build import CLAUDE, CODEX
     from exec_observer import probe_case_executable
     from frames import ScreenHelper
-    from isolated import IsolatedContext, resolve_ambient_binary
+    from isolated import IsolatedContext
     from launcher import CompiledFixtureLauncher
     from m2_common import (
         ALT_H, ALT_L, CTRL_M_KITTY, CTRL_P, CTRL_Q, _hash_trust_files, _query_brain_sessions,
@@ -56,7 +58,7 @@ def _same_tui_reverse_rejected(
     logs_before_swap: str,
     launches_before_swap: int,
 ) -> bool:
-    """Return True only when Brain genuinely rejected the swapped 0.179.0 launch as incompatible."""
+    """Return True only when Brain genuinely rejected the swapped too-old launch as incompatible."""
     text_l = snap_text.lower()
     if logs_text.startswith(logs_before_swap):
         log_delta = logs_text[len(logs_before_swap):]
@@ -70,50 +72,44 @@ def _same_tui_reverse_rejected(
         "manual session launch failed" in delta_l
         or "pending launch failed" in delta_l
     )
-    has_version_incompat = "0.179.0" in delta_l and (
-        "not supported" in delta_l or "incompatible" in delta_l
-    )
     return (
         logs_text.count("manual session launch ok") == launches_before_swap
         and has_launch_failed
-        and has_version_incompat
+        and CODEX.refuses_too_old(log_delta)
         and "could not start" in text_l
     )
 
 
-def check_ambient_claude_2_1_352_rejected(
+def check_too_old_claude_rejected(
     brain_bin: pathlib.Path,
     ctx: IsolatedContext,
     supported_dir: pathlib.Path,
 ) -> tuple[bool, dict[str, object] | None, bool, bool]:
-    """Verify ambient Claude 2.1.352 is rejected by BOTH doctor and real PTY launch with 0 spawns."""
-    try:
-        ambient_claude = resolve_ambient_binary("claude", exclude_dirs=[supported_dir])
-    except FileNotFoundError:
-        return False, None, False, False
+    """Verify a Claude below the minimum is rejected by BOTH doctor and real PTY launch with 0 spawns."""
+    old_claude = CLAUDE.write_too_old(ctx.base / "too-old-claude")
     home, ws, ws_id = create_disposable_workspace(
-        ctx.base / "amb-claude-ws",
-        extra_env={"claude_cmd": str(ambient_claude)},
+        ctx.base / "old-claude-ws",
+        extra_env={"claude_cmd": str(old_claude)},
         machine_env={"markdown_to_pdf_path": "/usr/bin/true"},
     )
-    amb_env = build_m2_child_env(
+    old_env = build_m2_child_env(
         ctx.env,
         home=home,
         frontend="claude",
         supported_dir=supported_dir,
         include_supported=False,
     )
-    probe_ev = probe_case_executable(str(ambient_claude), role="probe", env=amb_env)
-    if not probe_ev.version or "2.1.345" in probe_ev.version:
+    probe_ev = probe_case_executable(str(old_claude), role="probe", env=old_env)
+    if not CLAUDE.is_too_old(probe_ev.version):
         return False, probe_ev.to_dict(), False, False
-    doc_rc, doc_txt = run_doctor_isolated(brain_bin, cwd=ws, env=amb_env, frontend_flag="--claude")
-    doc_rejected = doc_rc != 0 and "2.1.345" in doc_txt
+    doc_rc, doc_txt = run_doctor_isolated(brain_bin, cwd=ws, env=old_env, frontend_flag="--claude")
+    doc_rejected = doc_rc != 0 and CLAUDE.refuses_too_old(doc_txt)
     t0 = time.monotonic()
     pty_res = run_pty(
         brain_bin.resolve(),
         ["-w", "m1-fixture", "--claude"],
         cwd=home,
-        env=amb_env,
+        env=old_env,
         timeout_seconds=10.0,
         inherit_supported_dir=False,
         step_send=lambda: CTRL_Q if (time.monotonic() - t0) >= 3.0 else None,
@@ -135,12 +131,12 @@ def run_p15_role_positive(
     role: str,
     stable_bin: pathlib.Path,
     supported_codex: pathlib.Path,
-    ambient_codex: pathlib.Path,
+    old_codex: pathlib.Path,
     supported_dir: pathlib.Path,
     ctx: IsolatedContext,
     helper_path: pathlib.Path,
 ) -> tuple[bool, int, int, dict[str, str], bool, int, bool, bool, bool, bool]:
-    """Execute role-specific positive Codex 0.178.0 turn (incl. real 300s recovery lease & same-TUI swap check)."""
+    """Execute role-specific positive Codex turn (incl. real 300s recovery lease & same-TUI swap check)."""
     uid = uuid.uuid4().hex[:6]
     nonce = f"m2p15{role.replace('-', '')}{uid}"
     ans = f"p15-ok-{role}-{uid}"
@@ -290,8 +286,8 @@ def run_p15_role_positive(
                             ):
                                 st["sub"] = 2; st["t"] = now; return ALT_L + f"Reply concisely to {nonce}".encode()
                             if model_srv.metrics().matched_requests >= 1:
-                                # Same-TUI reverse swap: flip stable_bin -> 0.179.0 while live and verify new launch is rejected!
-                                atomic_symlink_swap(stable_bin, ambient_codex)
+                                # Same-TUI reverse swap: flip stable_bin to the too-old build while live and verify new launch is rejected!
+                                atomic_symlink_swap(stable_bin, old_codex)
                                 logs_before = _read_brain_logs(home)
                                 st["logs_before_swap"] = logs_before
                                 st["launches_before_swap"] = logs_before.count("manual session launch ok")

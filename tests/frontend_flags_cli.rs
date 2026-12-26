@@ -56,7 +56,7 @@ fn the_removed_opencode_selector_explains_itself_before_startup_side_effects() {
         assert!(output.stdout.is_empty(), "{arguments:?}");
         assert_eq!(
             String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-            "🔴 Brain 0.123.0 removed OpenCode support, so --open-code and -oc no longer work. Choose --claude, --codex, or --pi.\n",
+            "🔴 Brain 0.124.0 removed OpenCode support, so --open-code and -oc no longer work. Choose --claude, --codex, or --pi.\n",
             "{arguments:?}"
         );
         assert_eq!(

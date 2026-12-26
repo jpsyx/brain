@@ -1,11 +1,11 @@
 //! What Brain still knows about a frontend it no longer runs.
 //!
-//! OpenCode support ended in 0.123.0. Machines keep the names it left in flags,
+//! OpenCode support ended in 0.124.0. Machines keep the names it left in flags,
 //! env values, and state databases, so the places that meet one of those names
 //! share this wording and this recognizer.
 
 /// Why an OpenCode name is refused, ready to open a sentence.
-pub const OPENCODE_REMOVED: &str = "Brain 0.123.0 removed OpenCode support";
+pub const OPENCODE_REMOVED: &str = "Brain 0.124.0 removed OpenCode support";
 
 /// The `agent_kind` OpenCode rows carry in a state database.
 pub(crate) const OPENCODE_KIND: &str = "opencode";

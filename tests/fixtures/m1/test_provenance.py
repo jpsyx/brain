@@ -124,8 +124,12 @@ class TestProvenance(unittest.TestCase):
             errs = validate_exec_provenance([probe, bad_ev], expected_session_execs=1)
             self.assertTrue(any("exit_code" in e for e in errs), (bad_exit, errs))
 
-        # Reject ambient unsupported Claude 2.1.352 and floor-only 2.1.196 on positive session.
-        for bad_ver in ("2.1.352 (Claude Code)", "2.1.196 (Claude Code)"):
+        # Accept a newer Claude on a positive session, and reject one that is too old.
+        newer = {**base_session, "version": "2.1.358 (Claude Code)"}
+        self.assertEqual(
+            validate_exec_provenance([probe, newer], expected_session_execs=1, expected_frontend="claude"), []
+        )
+        for bad_ver in ("2.1.344 (Claude Code)", "2.1.196 (Claude Code)"):
             bad_claude = {**base_session, "version": bad_ver}
             errs = validate_exec_provenance(
                 [probe, bad_claude],
@@ -133,6 +137,17 @@ class TestProvenance(unittest.TestCase):
                 expected_frontend="claude",
             )
             self.assertTrue(any("unsupported" in e or "2.1.345" in e for e in errs), (bad_ver, errs))
+
+        # The same rule for Codex.
+        cx_probe = {**probe, "tool": "codex", "executable": "/opt/codex", "realpath": "/opt/codex", "version": "codex-cli 0.180.0"}
+        cx_session = {**base_session, "tool": "codex", "executable": "/opt/codex", "realpath": "/opt/codex"}
+        for version, accepted in (("codex-cli 0.178.0", True), ("codex-cli 0.180.0", True), ("codex-cli 0.177.0", False)):
+            errs = validate_exec_provenance(
+                [cx_probe, {**cx_session, "version": version}],
+                expected_session_execs=1,
+                expected_frontend="codex",
+            )
+            self.assertEqual(not errs, accepted, (version, errs))
 
     def test_match_frontend_descendants_selects_real_frontend_child_never_wrapper_or_brain(
         self,

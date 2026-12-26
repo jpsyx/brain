@@ -148,24 +148,6 @@ def build_child_path(
     return os.pathsep.join(ordered)
 
 
-def resolve_ambient_binary(
-    name: str,
-    *,
-    exclude_dirs: Sequence[pathlib.Path | str] = (),
-    base_path: str | None = None,
-) -> pathlib.Path:
-    """Resolve the ambient host binary strictly excluding any supported-tool override dirs."""
-    ambient_path = build_child_path(
-        base_path=base_path,
-        include_supported=False,
-        exclude_dirs=exclude_dirs,
-    )
-    found = shutil.which(name, path=ambient_path)
-    if not found:
-        raise FileNotFoundError(f"ambient binary `{name}` not found on filtered PATH")
-    return pathlib.Path(found)
-
-
 def resolve_tool_on_path(name: str, tool_path: str) -> pathlib.Path | None:
     """Resolve an executable strictly against an explicit PATH."""
     found = shutil.which(name, path=tool_path)

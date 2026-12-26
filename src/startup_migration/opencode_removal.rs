@@ -6,7 +6,7 @@
 //! env values that named OpenCode. Anything Brain did not write stays, and
 //! nothing found here ever blocks startup.
 //!
-//! `down` returns every workspace to the exact 0.122.100 artifacts, because that
+//! `down` returns every workspace to the exact 0.123.1 artifacts, because that
 //! release refuses managed files it does not recognize. It checks all
 //! workspaces first and changes nothing when one cannot be restored.
 

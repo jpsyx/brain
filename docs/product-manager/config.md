@@ -3,10 +3,10 @@ prefix: BR
 cadence_weeks: 2
 current_cycle:
 counters:
-  task: 50
-  project: 3
+  task: 60
+  project: 4
   initiative: 0
-  milestone: 12
+  milestone: 15
 ---
 
 # Workspace config

@@ -357,6 +357,26 @@ class M1FixtureTest(unittest.TestCase):
             self.assertEqual(ctx_err.exception.code, 409)
             ctx_err.exception.close()
 
+    def test_model_server_knows_what_every_matched_turn_carried(self) -> None:
+        def ask(srv: LoopbackModelServer, content: str) -> None:
+            req = urllib.request.Request(
+                f"{srv.base_url}/v1/messages",
+                data=json.dumps({"model": "t", "messages": [{"role": "user", "content": content}]}).encode(),
+                headers={"Content-Type": "application/json", "x-api-key": "k"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 200)
+
+        turns = [TurnSpec(nonce="turn-one", answer_text="a"), TurnSpec(nonce="turn-two", answer_text="b")]
+        with LoopbackModelServer(turns, api_key="k") as srv:
+            self.assertFalse(srv.every_matched_turn_carried("rule"), "no turn yet")
+            ask(srv, "turn-one with rule and skill")
+            self.assertTrue(srv.every_matched_turn_carried("rule", "skill"))
+            ask(srv, "turn-two with rule")
+            self.assertTrue(srv.every_matched_turn_carried("rule"))
+            self.assertFalse(srv.every_matched_turn_carried("rule", "skill"))
+
 class EvidenceValidationTests(unittest.TestCase):
     def _valid_a03_row(self) -> dict[str, object]:
         return {
@@ -867,6 +887,44 @@ class EvidenceValidationTests(unittest.TestCase):
             with urllib.request.urlopen(req2, timeout=3.0) as resp2:
                 self.assertEqual(resp2.status, 200)
                 self.assertIn("held-recovered-answer", resp2.read().decode("utf-8"))
+
+    def test_live_claude_runs_launch_with_settings_behind_a_link(self) -> None:
+        import pathlib
+        import tempfile
+        from runner import _configure_isolated_frontend_home
+
+        with (
+            LoopbackModelServer([], api_key="k-link") as ms,
+            LoopbackNpmRegistry(mode="fast_404") as reg,
+            tempfile.TemporaryDirectory() as td,
+        ):
+            home = pathlib.Path(td)
+            for _ in range(2):  # Some cases configure the same HOME again.
+                _configure_isolated_frontend_home(
+                    frontend="claude", home=home, model_srv=ms, npm_reg=reg, env={}
+                )
+            settings = home / ".claude" / "settings.json"
+            self.assertTrue(settings.is_symlink())
+            doc = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(doc["env"]["ANTHROPIC_BASE_URL"], ms.base_url)
+
+    def test_live_claude_runs_launch_in_a_folder_without_a_saved_trust_answer(self) -> None:
+        import pathlib
+        import tempfile
+        from runner import _configure_isolated_frontend_home
+        from workspace import create_disposable_workspace
+
+        with (
+            LoopbackModelServer([], api_key="k-trust") as ms,
+            LoopbackNpmRegistry(mode="fast_404") as reg,
+            tempfile.TemporaryDirectory() as td,
+        ):
+            home, ws, _ = create_disposable_workspace(pathlib.Path(td))
+            _configure_isolated_frontend_home(
+                frontend="claude", home=home, model_srv=ms, npm_reg=reg, env={}
+            )
+            state = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["projects"], {str(ws.resolve()): {"hasTrustDialogAccepted": False}})
 
     def test_seed_pretrusted_root_changes_trust_hashes_for_all_tested_frontends(self) -> None:
         import pathlib

@@ -26,6 +26,8 @@ pub(crate) mod files;
 mod layers;
 
 #[cfg(test)]
+mod codex_workspace_tests;
+#[cfg(test)]
 mod tests;
 
 pub(super) use cache::{

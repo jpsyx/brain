@@ -224,7 +224,7 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
     std::fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
     let pending_bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "schema_version": 1,
-        "from_version": "0.123.0",
+        "from_version": "0.124.0",
         "to_version": "0.999.0",
         "from_epoch": 4,
         "required_epoch": 5,

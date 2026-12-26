@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::agent::{
     AgentError, AgentKind,
-    claude::{auth, probe, profile, settings},
+    claude::{auth, probe, profile, settings, user_setup},
     command_probe::{
         Budget, CancelToken, ProbeRunError, ProbeStage, ShellProbeRunner, probe_run_error_label,
     },
@@ -29,6 +29,9 @@ pub(super) struct PrivateTrustRequest<'a> {
     pub(super) bundle_root: &'a Path,
     pub(super) workspace_root: &'a Path,
     pub(super) home: &'a Path,
+    /// Whether the session may use the skills and plugins the user has for
+    /// every project. A workspace-only session has a list of its own.
+    pub(super) shares_skills_and_plugins: bool,
     pub(super) budget: Budget,
     pub(super) cancel: &'a CancelToken,
 }
@@ -82,7 +85,7 @@ pub(super) fn apply_private_trust(
         if !version_out.success {
             return Err(AgentError::Frontend(probe::UNAVAILABLE.to_owned()));
         }
-        probe::verify_private_profile_build(&version_out.combined_output()).inspect_err(|_| {
+        probe::verify_supported_build(&version_out.combined_output()).inspect_err(|_| {
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::Compatibility,
             );
@@ -103,7 +106,7 @@ pub(super) fn apply_private_trust(
         crate::logging::log(format!("claude profile gate failed category={}", cat.code()));
     })?;
 
-    let user_settings = read_optional_json(&home.join(".claude/settings.json"), budget, cancel)?;
+    let user_settings = read_user_settings(&home.join(".claude/settings.json"), budget, cancel)?;
     let resolved_settings = settings::resolve_claude_settings_bounded(
         &base_args,
         workspace_root,
@@ -118,6 +121,16 @@ pub(super) fn apply_private_trust(
             &prepared.config_dir.join("settings.json"),
             user_settings.as_ref(),
             resolved_settings.skip_dangerous_prompt,
+            budget,
+            cancel,
+        )?;
+    }
+
+    user_setup::share_rules(&prepared.native_config_dir, &prepared.config_dir)?;
+    if params.shares_skills_and_plugins {
+        user_setup::share_skills_and_plugins(
+            &prepared.native_config_dir,
+            &prepared.config_dir,
             budget,
             cancel,
         )?;
@@ -269,12 +282,25 @@ fn probe_error(stage: ProbeStage, err: ProbeRunError) -> AgentError {
     )
 }
 
-fn read_optional_json(
+/// Read the user's own Claude settings, which dotfile managers often keep
+/// elsewhere and link into place. Claude follows that link, and so does the
+/// layer scan, so only the file it leads to must pass the bounded read.
+fn read_user_settings(
     path: &Path,
     budget: Budget,
     cancel: &CancelToken,
 ) -> Result<Option<Value>, AgentError> {
-    match crate::agent::preflight::read_regular_file_bounded(path, budget, cancel) {
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(AgentError::Frontend(format!(
+                "read Claude user settings.json: open {}: {error}",
+                path.display()
+            )));
+        }
+    };
+    match crate::agent::preflight::read_regular_file_bounded(&target, budget, cancel) {
         Ok(Some(bytes)) => {
             let parsed = serde_json::from_slice(&bytes).map_err(|_| {
                 AgentError::Frontend("Claude user settings.json is malformed JSON".to_owned())
@@ -339,5 +365,46 @@ mod tests {
             probe_error(ProbeStage::AuthStatus, ProbeRunError::Start),
             AgentError::Frontend("Claude AuthStatus probe failed (start)".to_owned())
         );
+    }
+
+    fn read_settings(path: &Path) -> Result<Option<Value>, AgentError> {
+        read_user_settings(path, Budget::default_now(), &CancelToken::new())
+    }
+
+    #[test]
+    fn user_settings_kept_elsewhere_and_linked_into_place_are_read() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = home.path().join("dotfiles-settings.json");
+        fs::write(&kept, r#"{"model":"opus"}"#).unwrap();
+        let linked = home.path().join("settings.json");
+        std::os::unix::fs::symlink(&kept, &linked).unwrap();
+
+        assert_eq!(
+            read_settings(&linked),
+            Ok(Some(serde_json::json!({"model": "opus"})))
+        );
+    }
+
+    #[test]
+    fn user_settings_that_do_not_exist_are_optional_even_behind_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        let missing = home.path().join("missing.json");
+        let dangling = home.path().join("settings.json");
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+
+        assert_eq!(read_settings(&missing), Ok(None));
+        assert_eq!(read_settings(&dangling), Ok(None));
+    }
+
+    #[test]
+    fn a_settings_link_to_something_that_is_not_a_file_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let fifo = home.path().join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let linked = home.path().join("settings.json");
+        std::os::unix::fs::symlink(&fifo, &linked).unwrap();
+
+        let error = read_settings(&linked).unwrap_err().to_string();
+        assert!(error.contains("is not a regular file"), "{error}");
     }
 }

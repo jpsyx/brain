@@ -135,7 +135,7 @@ fn excludes_task_schema_metadata_for_schema_last_publication() {
     }
 }
 
-/// OpenCode, which Brain supported until 0.123.0, installs its plugin's
+/// OpenCode, which Brain supported until 0.124.0, installs its plugin's
 /// dependencies into the workspace it runs in. That put 3.2k files and 45 MiB
 /// of `node_modules` on one remote and over half the object count on another.
 /// They are machine-local build artifacts, and a workspace can still hold them.

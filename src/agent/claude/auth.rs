@@ -1,21 +1,25 @@
 //! Read-only Claude `auth status --json` parity and organization enforcement.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agent::AgentError;
 
-const COMPARABLE_FIELDS: [&str; 7] = [
+/// Fields that describe the stored login itself, so both profiles must agree on
+/// them, including on leaving one out.
+const LOGIN_FIELDS: [&str; 4] = [
     "authMethod",
     "apiProvider",
     "subscriptionType",
-    "email",
-    "orgId",
-    "orgName",
-    "accountId",
+    "storedLoginOrganizationUuid",
 ];
 
+/// Account metadata that Claude reads from its profile. Brain never copies it
+/// into the private profile, so a claude.ai login reports it as null there.
+const ACCOUNT_FIELDS: [&str; 4] = ["email", "orgId", "orgName", "accountId"];
+
 /// Compare native and prepared `claude auth status --json` outputs for login,
-/// method, provider, comparable identity, and required organization parity.
+/// method, provider, plan, stored organization, account identity when both
+/// supply it, and required organization parity.
 pub(crate) fn verify_auth_status_parity(
     native: &Value,
     prepared: &Value,
@@ -36,18 +40,27 @@ pub(crate) fn verify_auth_status_parity(
         ));
     }
 
-    for field in COMPARABLE_FIELDS {
-        let a = native_obj.get(field);
-        let b = prepared_obj.get(field);
-        if a != b {
-            return Err(AgentError::Frontend(format!(
-                "Claude auth status mismatch between native and prepared profiles on `{field}`"
-            )));
+    let mismatch = |field: &str| {
+        AgentError::Frontend(format!(
+            "Claude auth status mismatch between native and prepared profiles on `{field}`"
+        ))
+    };
+    for field in LOGIN_FIELDS {
+        if native_obj.get(field) != prepared_obj.get(field) {
+            return Err(mismatch(field));
+        }
+    }
+    for field in ACCOUNT_FIELDS {
+        if let (Some(native), Some(prepared)) =
+            (supplied(native_obj, field), supplied(prepared_obj, field))
+            && native != prepared
+        {
+            return Err(mismatch(field));
         }
     }
 
     if let Some(org) = required_org {
-        let matches_org = |obj: &serde_json::Map<String, Value>| {
+        let matches_org = |obj: &Map<String, Value>| {
             obj.get("orgId").and_then(Value::as_str) == Some(org)
                 || obj.get("orgName").and_then(Value::as_str) == Some(org)
         };
@@ -59,4 +72,8 @@ pub(crate) fn verify_auth_status_parity(
     }
 
     Ok(())
+}
+
+fn supplied<'a>(status: &'a Map<String, Value>, field: &str) -> Option<&'a Value> {
+    status.get(field).filter(|value| !value.is_null())
 }

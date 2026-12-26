@@ -134,7 +134,7 @@ fn down_resumes_cleanly_from_an_interrupted_downgrade() {
     // A crash halfway through `down` leaves both plugin locations filled.
     std::fs::write(
         ws.join(".brain/hooks/opencode_brain_plugin.js"),
-        include_bytes!("../assets/v0_122_100/opencode_brain_plugin.js"),
+        include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js"),
     )
     .unwrap();
 

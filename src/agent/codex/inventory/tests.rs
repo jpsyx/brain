@@ -8,10 +8,19 @@ use crate::agent::codex::probe::verify_codex_build;
 use crate::agent::command_probe::{Budget, CancelToken};
 
 #[test]
-fn codex_build_gate_accepts_0_178_0_and_rejects_unknown_or_multiline() {
+fn codex_build_gate_accepts_0_178_0_or_later_and_rejects_older_or_multiline() {
     assert_eq!(verify_codex_build("codex-cli 0.178.0\n").as_deref(), Ok("0.178.0"));
-    assert!(verify_codex_build("codex-cli 0.177.0\n").is_err());
-    assert!(verify_codex_build("codex-cli 0.179.0\n").is_err());
+    for newer in ["0.178.1", "0.179.0", "0.180.0", "1.0.0"] {
+        assert_eq!(
+            verify_codex_build(&format!("codex-cli {newer}\n")).as_deref(),
+            Ok(newer)
+        );
+    }
+    let too_old = verify_codex_build("codex-cli 0.177.9\n").unwrap_err().to_string();
+    assert!(
+        too_old.contains("version 0.177.9 is too old for Brain. Update Codex to 0.178.0 or later"),
+        "{too_old}"
+    );
     assert!(verify_codex_build("wrapper\ncodex-cli 0.178.0\n").is_err());
 }
 

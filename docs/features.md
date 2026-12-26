@@ -277,7 +277,7 @@ env value decides (`claude` when unset), so `brain env set
 default_agent_frontend=codex` makes Codex the default here without changing what
 any other machine on the workspace launches.
 The adapters use `codex_cmd`, `pi_cmd`, and `claude_cmd` from brain env.
-`--open-code` and `-oc` are refused with a line saying Brain 0.123.0 removed
+`--open-code` and `-oc` are refused with a line saying Brain 0.124.0 removed
 OpenCode support and naming the flags that still work.
 Codex
 participates in the same frontend/workspace/actor/channel session store but
@@ -307,6 +307,18 @@ global pi configuration, skills, and extensions are untouched. Because pi
 identifies a session with `--session-id`, which opens an existing session and
 creates a missing one, a fresh and a resumed launch differ only in whether the
 session already exists.
+
+Claude sessions work with what you set up for Claude itself. In every session,
+including replies to texts and emails, Claude follows your own
+`~/.claude/CLAUDE.md` and `~/.claude/rules/`. In an unrestricted workspace it
+can also use your personal skills and commands and the plugins you installed. A
+workspace-only workspace names its skills in `allowed_skills`, so your personal
+skills and plugins stay out of it. Changes you make to them show up in the next
+session, and nothing a session does writes back to them: a plugin installed or
+updated from inside Brain is gone when that session closes. Your own Claude
+hooks do not run inside Brain, but hooks that come with a plugin do. Plugins
+that your Claude account syncs arrive a few seconds after launch and need
+`/reload-plugins`.
 
 Workspace-only launches also resolve portable logical MCP and skill allowlists
 against only the selected workspace's machine record. Claude receives selected
@@ -1387,12 +1399,9 @@ workspace. It validates the UUID-scoped session DB and every registry-declared
 lifecycle artifact independently. Hook events must contain the current
 session-start and session-stop bridge commands; bridge and extension files must
 exactly match Brain's bundled bytes.
-Claude compatibility checks both the `2.1.196` `prompt_id` observation floor
-(required by receiver progress observation) and the exact characterized
-`2.1.345 (Claude Code)` build required for private-profile isolation, accepting
-only one exact `major.minor.patch (Claude Code)` version record and rejecting
-both older and newer uncharacterized builds identically in `brain tasks doctor`
-and launch. Older, newer uncharacterized,
+Claude compatibility accepts Claude Code `2.1.345` or later, identically in
+`brain tasks doctor` and launch, and only from one exact
+`major.minor.patch (Claude Code)` version record. Older,
 malformed, identity-free numeric, noisy, ambiguous, or unavailable configured
 Claude commands are reported with an upgrade or `claude_cmd` remediation before
 Brain attempts a launch. It reports the rclone probe, and appends the same

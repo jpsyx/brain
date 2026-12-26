@@ -1457,7 +1457,7 @@ The persistent shell tracks frontend-scoped actor sessions and the layout
 preference in SQLite (WAL). Receiver completion uses the same generic lifecycle
 bridge for all registered frontends.
 The state schema has eight tables, plus `retired_frontend_rows` in a database
-that held OpenCode sessions before 0.123.0. Every column that stores a frontend name is
+that held OpenCode sessions before 0.124.0. Every column that stores a frontend name is
 constrained to the registered set, and that `CHECK` list is generated from the
 frontend registry, so a database created before Brain learned a frontend is
 rebuilt when it is opened rather than left rejecting the new name

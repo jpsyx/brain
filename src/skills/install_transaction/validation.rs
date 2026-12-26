@@ -191,7 +191,7 @@ pub(super) fn journal(journal: &Journal, identity: &InstallIdentity) -> Result<(
             continue;
         }
         let parts: Vec<_> = entry.live.split('/').collect();
-        // A journal written before 0.123.0 also lists the `.opencode` links of the
+        // A journal written before 0.124.0 also lists the `.opencode` links of the
         // interrupted sync, and recovery must still be able to finish it.
         ensure!(
             parts.len() == 3

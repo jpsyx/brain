@@ -1,15 +1,15 @@
 const FAMILY_ID: &str = "11111111-1111-4111-8111-111111111111";
 const PLUGIN: &str = ".brain/hooks/opencode_brain_plugin.js";
 const LEGACY_PLUGIN: &str = ".opencode/plugins/brain.js";
-const LAST_WITH_OPENCODE: &str = "0.122.100";
+const LAST_WITH_OPENCODE: &str = "0.123.1";
 
 fn frozen(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/startup_migration/assets/v0_122_100")
+            .join("src/startup_migration/assets/v0_123_1")
             .join(name),
     )
-    .unwrap_or_else(|error| panic!("frozen 0.122.100 asset {name}: {error}"))
+    .unwrap_or_else(|error| panic!("frozen 0.123.1 asset {name}: {error}"))
 }
 
 fn succeeded(output: &Output) {
@@ -43,7 +43,7 @@ fn write(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// A machine as Brain 0.122.100 left it, reached through this binary's own
+/// A machine as Brain 0.123.1 left it, reached through this binary's own
 /// `down`, so every other managed file is exactly what that version installs.
 fn machine_on_the_last_opencode_release() -> Fixture {
     let fixture = Fixture::new();

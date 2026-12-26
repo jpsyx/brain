@@ -85,7 +85,7 @@ pub(super) fn render(
     }
     ensure!(!output.is_empty(), "target produced no skills");
     let mut frontends = vec![".claude/skills", ".codex/skills"];
-    // Targets before 0.123.0 also link every skill for OpenCode.
+    // Targets before 0.124.0 also link every skill for OpenCode.
     if root.join(".opencode/skills").try_exists()? {
         frontends.push(".opencode/skills");
     }

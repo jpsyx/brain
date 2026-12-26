@@ -20,6 +20,8 @@ use crate::agent::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedClaudeProfile {
     pub(crate) config_dir: PathBuf,
+    /// The user's own Claude folder.
+    pub(crate) native_config_dir: PathBuf,
     pub(crate) profile_json_path: PathBuf,
     pub(crate) secure_storage_selector: Option<(String, String)>,
 }
@@ -106,31 +108,6 @@ pub(crate) fn prepare_private_profile_bounded(
         return Err(AgentError::Frontend(
             "Claude onboarding is not completed in native profile".to_owned(),
         ));
-    }
-
-    if let Some(projects) = native_map.get("projects").and_then(Value::as_object) {
-        let raw_norm = workspace_root.to_string_lossy();
-        let raw_trimmed = raw_norm.trim_end_matches('/');
-        let canon_norm = canon_ws.to_string_lossy();
-        let canon_trimmed = canon_norm.trim_end_matches('/');
-        for (key, entry) in projects {
-            let key_trimmed = key.trim_end_matches('/');
-            let matches = key_trimmed == raw_trimmed
-                || key_trimmed == canon_trimmed
-                || fs::canonicalize(key_trimmed)
-                    .ok()
-                    .is_some_and(|resolved| resolved == canon_ws);
-            if matches
-                && entry
-                    .as_object()
-                    .and_then(|o| o.get("hasTrustDialogAccepted"))
-                    == Some(&Value::Bool(false))
-            {
-                return Err(AgentError::Frontend(
-                    "workspace is explicitly marked untrusted in Claude native profile".to_owned(),
-                ));
-            }
-        }
     }
 
     // Determine secure-storage selector without weakening credential boundaries.
@@ -231,6 +208,7 @@ pub(crate) fn prepare_private_profile_bounded(
 
     Ok(PreparedClaudeProfile {
         config_dir: bundle_claude_dir.to_path_buf(),
+        native_config_dir,
         profile_json_path,
         secure_storage_selector,
     })

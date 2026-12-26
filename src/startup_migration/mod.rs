@@ -69,7 +69,7 @@ const SYNC_ENGINE: Version = Version::new(0, 112, 0);
 const LIVE_UPDATES_VERSION: Version = Version::new(0, 120, 0);
 const PROMPT_FREE_VERSION: Version = Version::new(0, 121, 0);
 const SESSION_GRANT_VERSION: Version = Version::new(0, 122, 0);
-const OPENCODE_REMOVAL_VERSION: Version = Version::new(0, 123, 0);
+const OPENCODE_REMOVAL_VERSION: Version = Version::new(0, 124, 0);
 /// The first Brain that binds workspaces to the new sync engine (plan unit
 /// M6.1). Genesis raises the legacy remote manifest's minimum to it.
 pub const SYNC_ENGINE_VERSION: &str = "0.112.0";

@@ -31,7 +31,7 @@ const BRAIN_HOOK_COMMANDS: &[&str] = &[
 
 /// Frozen at the last release that ran OpenCode: the versions this `down`
 /// returns to still launch it, and the current script refuses its events.
-const SESSION_START_SCRIPT: &str = include_str!("assets/v0_122_100/agent_session_start_hook.py");
+const SESSION_START_SCRIPT: &str = include_str!("assets/v0_123_1/agent_session_start_hook.py");
 const SESSION_STOP_SCRIPT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/scripts/agent_session_stop_hook.py"
@@ -76,7 +76,7 @@ const SESSION_STOP_SHIM: &str = concat!(
     "    run_name=\"__main__\",\n",
     ")\n",
 );
-const OPENCODE_PLUGIN: &str = include_str!("assets/v0_122_100/opencode_brain_plugin.js");
+const OPENCODE_PLUGIN: &str = include_str!("assets/v0_123_1/opencode_brain_plugin.js");
 
 pub(super) fn up(home: &Path) -> Result<()> {
     remove_global_json_hooks(&home.join(".claude/settings.json"))?;

@@ -8,21 +8,21 @@ use anyhow::Result;
 use crate::startup_migration::prompt_free::transition;
 use crate::startup_migration::{active_registry_store, lifecycle, session_grant};
 
-/// The managed files 0.122.100 installs that differ from this release's.
+/// The managed files 0.123.1 installs that differ from this release's.
 const LAST_RELEASE: [(&str, &[u8], bool); 3] = [
     (
         "opencode_brain_plugin.js",
-        include_bytes!("../assets/v0_122_100/opencode_brain_plugin.js"),
+        include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js"),
         false,
     ),
     (
         "agent_session_start_hook.py",
-        include_bytes!("../assets/v0_122_100/agent_session_start_hook.py"),
+        include_bytes!("../assets/v0_123_1/agent_session_start_hook.py"),
         true,
     ),
     (
         "receiver_observation_bridge.py",
-        include_bytes!("../assets/v0_122_100/receiver_observation_bridge.py"),
+        include_bytes!("../assets/v0_123_1/receiver_observation_bridge.py"),
         true,
     ),
 ];
@@ -119,7 +119,7 @@ fn remove_if_empty(directory: &Path) {
     let _ = fs::remove_dir(directory);
 }
 
-/// Every registered root, once each is known to accept 0.122.100's files.
+/// Every registered root, once each is known to accept 0.123.1's files.
 pub(super) fn verify_restorable(home: &Path) -> Result<Vec<PathBuf>> {
     let roots =
         session_grant::validate_registry_and_roots(&active_registry_store(home), home, false)?
@@ -130,9 +130,9 @@ pub(super) fn verify_restorable(home: &Path) -> Result<Vec<PathBuf>> {
     Ok(roots)
 }
 
-/// Put 0.122.100's managed files and skill links back into a verified root.
+/// Put 0.123.1's managed files and skill links back into a verified root.
 ///
-/// A root without managed hooks gets none: 0.122.100 installs those itself.
+/// A root without managed hooks gets none: 0.123.1 installs those itself.
 pub(super) fn restore(root: &Path) -> Result<()> {
     let hooks = root.join(".brain/hooks");
     if is_real_directory(&hooks) {

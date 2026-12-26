@@ -15,7 +15,7 @@ fn make_db(path: &std::path::Path) {
 
 fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 3] {
     [
-        (AgentKind::Claude, Ok(Some("2.1.196".to_owned()))),
+        (AgentKind::Claude, Ok(Some("2.1.345".to_owned()))),
         (AgentKind::Codex, Ok(Some("0.178.0".to_owned()))),
         (AgentKind::Pi, Ok(Some("0.85.1".to_owned()))),
     ]
@@ -537,13 +537,13 @@ fn d42_doctor_reports_claude_2_1_345_and_codex_0_178_0_requirements() {
         (
             AgentKind::Claude,
             Err(brain::agent::AgentError::Frontend(
-                "Claude private-profile isolation requires exact build 2.1.345 (Claude Code), found 2.1.196".to_owned(),
+                "Claude is incompatible: version 2.1.196 is too old for Brain. Update Claude Code to 2.1.345 or later.".to_owned(),
             )),
         ),
         (
             AgentKind::Codex,
             Err(brain::agent::AgentError::Frontend(
-                "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0.".to_owned(),
+                "Codex is incompatible: version 0.177.0 is too old for Brain. Update Codex to 0.178.0 or later, or set `brain env set codex_cmd <command>` to a compatible command.".to_owned(),
             )),
         ),
         (AgentKind::Pi, Ok(Some("1.10.0".to_owned()))),

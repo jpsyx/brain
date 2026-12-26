@@ -136,6 +136,9 @@ pub(crate) fn repair_managed_commands(style: HookCommandStyle, event: ManagedEve
                 r#"test -z "${{BRAIN_ROOT-}}" || python3 "${{BRAIN_LIFECYCLE_DIR:-${{BRAIN_ROOT}}/.brain/hooks}}/{script}""#
             ),
         },
+        // The Legacy form with a guard that also treats an empty root as unset.
+        render_hook_command(style, HookLayout::Legacy, event)
+            .replacen("${BRAIN_ROOT-}", "${BRAIN_ROOT:-}", 1),
         unguarded_workspace_hook_command(style, rel),
         format!("python3 {rel}"),
     ];
