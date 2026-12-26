@@ -1,4 +1,4 @@
-"""Role-specific positive Codex 0.178.0 runners and ambient Claude 2.1.352 rejection control for P15/P16."""
+"""Role-specific positive Codex 0.178.0 runners and the too-old Claude rejection control for P15/P16."""
 from __future__ import annotations
 
 import json
@@ -10,9 +10,10 @@ import uuid
 from typing import Any
 
 if __package__:
+    from .claude_build import MINIMUM, TOO_OLD, is_too_old, write_too_old_claude
     from .exec_observer import probe_case_executable
     from .frames import ScreenHelper
-    from .isolated import IsolatedContext, resolve_ambient_binary
+    from .isolated import IsolatedContext
     from .launcher import CompiledFixtureLauncher
     from .m2_common import (
         ALT_H, ALT_L, CTRL_M_KITTY, CTRL_P, CTRL_Q, _hash_trust_files, _query_brain_sessions,
@@ -29,9 +30,10 @@ if __package__:
     from .terminal import live_observed_frontend_children, run_pty
     from .workspace import create_disposable_workspace
 else:
+    from claude_build import MINIMUM, TOO_OLD, is_too_old, write_too_old_claude
     from exec_observer import probe_case_executable
     from frames import ScreenHelper
-    from isolated import IsolatedContext, resolve_ambient_binary
+    from isolated import IsolatedContext
     from launcher import CompiledFixtureLauncher
     from m2_common import (
         ALT_H, ALT_L, CTRL_M_KITTY, CTRL_P, CTRL_Q, _hash_trust_files, _query_brain_sessions,
@@ -81,39 +83,39 @@ def _same_tui_reverse_rejected(
     )
 
 
-def check_ambient_claude_2_1_352_rejected(
+def check_too_old_claude_rejected(
     brain_bin: pathlib.Path,
     ctx: IsolatedContext,
     supported_dir: pathlib.Path,
 ) -> tuple[bool, dict[str, object] | None, bool, bool]:
-    """Verify ambient Claude 2.1.352 is rejected by BOTH doctor and real PTY launch with 0 spawns."""
-    try:
-        ambient_claude = resolve_ambient_binary("claude", exclude_dirs=[supported_dir])
-    except FileNotFoundError:
-        return False, None, False, False
+    """Verify a Claude below the minimum is rejected by BOTH doctor and real PTY launch with 0 spawns."""
+    old_claude = write_too_old_claude(ctx.base / "too-old-claude")
     home, ws, ws_id = create_disposable_workspace(
-        ctx.base / "amb-claude-ws",
-        extra_env={"claude_cmd": str(ambient_claude)},
+        ctx.base / "old-claude-ws",
+        extra_env={"claude_cmd": str(old_claude)},
         machine_env={"markdown_to_pdf_path": "/usr/bin/true"},
     )
-    amb_env = build_m2_child_env(
+    old_env = build_m2_child_env(
         ctx.env,
         home=home,
         frontend="claude",
         supported_dir=supported_dir,
         include_supported=False,
     )
-    probe_ev = probe_case_executable(str(ambient_claude), role="probe", env=amb_env)
-    if not probe_ev.version or "2.1.345" in probe_ev.version:
+    probe_ev = probe_case_executable(str(old_claude), role="probe", env=old_env)
+    if not is_too_old(probe_ev.version):
         return False, probe_ev.to_dict(), False, False
-    doc_rc, doc_txt = run_doctor_isolated(brain_bin, cwd=ws, env=amb_env, frontend_flag="--claude")
-    doc_rejected = doc_rc != 0 and "2.1.345" in doc_txt
+    doc_rc, doc_txt = run_doctor_isolated(brain_bin, cwd=ws, env=old_env, frontend_flag="--claude")
+    minimum = ".".join(map(str, MINIMUM))
+    doc_rejected = (
+        doc_rc != 0 and f"version {TOO_OLD} is too old" in doc_txt and f"{minimum} or later" in doc_txt
+    )
     t0 = time.monotonic()
     pty_res = run_pty(
         brain_bin.resolve(),
         ["-w", "m1-fixture", "--claude"],
         cwd=home,
-        env=amb_env,
+        env=old_env,
         timeout_seconds=10.0,
         inherit_supported_dir=False,
         step_send=lambda: CTRL_Q if (time.monotonic() - t0) >= 3.0 else None,

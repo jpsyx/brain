@@ -82,7 +82,7 @@ pub(super) fn apply_private_trust(
         if !version_out.success {
             return Err(AgentError::Frontend(probe::UNAVAILABLE.to_owned()));
         }
-        probe::verify_private_profile_build(&version_out.combined_output()).inspect_err(|_| {
+        probe::verify_supported_build(&version_out.combined_output()).inspect_err(|_| {
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::Compatibility,
             );

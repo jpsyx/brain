@@ -6,6 +6,7 @@ import pathlib
 from typing import Any
 
 if __package__:
+    from .claude_build import is_too_old as is_too_old_claude
     from .evidence import expected_case_keys, has_disallowed_personal_home_path
     from .exec_observer import canonical_tool_name, validate_exec_provenance
     from .lease_build import check_build
@@ -18,6 +19,7 @@ if __package__:
     from .m2_cases import REQUIRED_PHASES, expected_m2_keys
     from .schedule import check_flake_record
 else:
+    from claude_build import is_too_old as is_too_old_claude
     from evidence import expected_case_keys, has_disallowed_personal_home_path
     from exec_observer import canonical_tool_name, validate_exec_provenance
     from lease_build import check_build
@@ -169,26 +171,24 @@ def validate_m2_row(
                 and e.get("version") != "codex-cli 0.178.0"
                 for e in probes
             )
-            has_amb_cl = any(
+            has_old_claude = any(
                 canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "claude"
-                and isinstance(e.get("version"), str)
-                and e.get("version") != "2.1.345 (Claude Code)"
+                and is_too_old_claude(e.get("version"))
                 for e in probes
             )
             if not has_amb_cx:
                 errors.append(f"{case_key}: P15 missing ambient unsupported codex rejection probe")
-            if not has_amb_cl:
-                errors.append(f"{case_key}: P15 missing ambient unsupported claude rejection probe")
+            if not has_old_claude:
+                errors.append(f"{case_key}: P15 missing too-old claude rejection probe")
         elif row_id == "P16" and expected_frontend == "claude":
             probes = [e for e in execs if isinstance(e, dict) and e.get("role") == "probe"]
-            has_amb_cl = any(
+            has_old_claude = any(
                 canonical_tool_name(e.get("tool"), e.get("executable"), e.get("realpath")) == "claude"
-                and isinstance(e.get("version"), str)
-                and e.get("version") != "2.1.345 (Claude Code)"
+                and is_too_old_claude(e.get("version"))
                 for e in probes
             )
-            if not has_amb_cl:
-                errors.append(f"{case_key}: P16:claude missing ambient unsupported claude rejection probe")
+            if not has_old_claude:
+                errors.append(f"{case_key}: P16:claude missing too-old claude rejection probe")
 
     ready_ev = row.get("readiness_evidence")
     if (
