@@ -870,6 +870,26 @@ class EvidenceValidationTests(unittest.TestCase):
                 self.assertEqual(resp2.status, 200)
                 self.assertIn("held-recovered-answer", resp2.read().decode("utf-8"))
 
+    def test_live_claude_runs_launch_with_settings_behind_a_link(self) -> None:
+        import pathlib
+        import tempfile
+        from runner import _configure_isolated_frontend_home
+
+        with (
+            LoopbackModelServer([], api_key="k-link") as ms,
+            LoopbackNpmRegistry(mode="fast_404") as reg,
+            tempfile.TemporaryDirectory() as td,
+        ):
+            home = pathlib.Path(td)
+            for _ in range(2):  # Some cases configure the same HOME again.
+                _configure_isolated_frontend_home(
+                    frontend="claude", home=home, model_srv=ms, npm_reg=reg, env={}
+                )
+            settings = home / ".claude" / "settings.json"
+            self.assertTrue(settings.is_symlink())
+            doc = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(doc["env"]["ANTHROPIC_BASE_URL"], ms.base_url)
+
     def test_seed_pretrusted_root_changes_trust_hashes_for_all_tested_frontends(self) -> None:
         import pathlib
         import tempfile

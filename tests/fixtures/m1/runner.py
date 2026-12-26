@@ -130,7 +130,11 @@ def _configure_isolated_frontend_home(
             encoding="utf-8",
         )
         (home / ".claude").mkdir(parents=True, exist_ok=True)
-        (home / ".claude" / "settings.json").write_text(
+        # Dotfile managers keep settings elsewhere and link them into place, so
+        # every live run launches Claude with settings behind a link.
+        kept = home / "dotfiles" / "claude-settings.json"
+        kept.parent.mkdir(exist_ok=True)
+        kept.write_text(
             json.dumps(
                 {
                     "env": {
@@ -141,6 +145,9 @@ def _configure_isolated_frontend_home(
             ),
             encoding="utf-8",
         )
+        linked = home / ".claude" / "settings.json"
+        linked.unlink(missing_ok=True)
+        linked.symlink_to(kept)
     elif frontend == "codex":
         codex_home = home / ".codex"
         codex_home.mkdir(parents=True, exist_ok=True)

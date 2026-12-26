@@ -244,9 +244,13 @@ Node entrypoints with pinned `node` runtime identity, and single-`exec` shell
 forwarders targeting the pinned native frontend binary), and refuses shell
 metacharacters, relative paths, and conflicting/owned/forbidden flags.
 `agent::preflight` then statically scans managed, user, ancestor, project,
-local, and CLI configuration layers under nonblocking `O_NOFOLLOW` descriptor
-checks, classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before
-running any subprocess. All probes run directly without a shell via
+local, and CLI configuration layers through nonblocking descriptor checks,
+classifying each workspace as `Preserve`, `Isolate`, or `Refuse` before running
+any subprocess. Files inside the workspace may not be symlinks (`O_NOFOLLOW`).
+The user's own and managed files may, because dotfile managers link them into
+place. The later read of `~/.claude/settings.json` for the private profile
+follows the same rule: it resolves the link, then requires a regular file of
+bounded size. All probes run directly without a shell via
 `agent::command_probe` in their own process group under monotonic stage budgets,
 strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for
 version/help checks, and successful executable capability reports are coalesced
