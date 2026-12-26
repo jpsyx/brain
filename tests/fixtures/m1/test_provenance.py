@@ -124,8 +124,12 @@ class TestProvenance(unittest.TestCase):
             errs = validate_exec_provenance([probe, bad_ev], expected_session_execs=1)
             self.assertTrue(any("exit_code" in e for e in errs), (bad_exit, errs))
 
-        # Reject ambient unsupported Claude 2.1.352 and floor-only 2.1.196 on positive session.
-        for bad_ver in ("2.1.352 (Claude Code)", "2.1.196 (Claude Code)"):
+        # Accept a newer Claude on a positive session, and reject one that is too old.
+        newer = {**base_session, "version": "2.1.358 (Claude Code)"}
+        self.assertEqual(
+            validate_exec_provenance([probe, newer], expected_session_execs=1, expected_frontend="claude"), []
+        )
+        for bad_ver in ("2.1.344 (Claude Code)", "2.1.196 (Claude Code)"):
             bad_claude = {**base_session, "version": bad_ver}
             errs = validate_exec_provenance(
                 [probe, bad_claude],

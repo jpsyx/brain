@@ -1395,12 +1395,9 @@ session-start and session-stop bridge commands; bridge and plugin files must
 exactly match Brain's bundled bytes. OpenCode compatibility additionally checks
 the configured command's version, required TUI flags, JSON session listing,
 generated capability schema, and plugin load in disposable HOME/XDG roots.
-Claude compatibility checks both the `2.1.196` `prompt_id` observation floor
-(required by receiver progress observation) and the exact characterized
-`2.1.345 (Claude Code)` build required for private-profile isolation, accepting
-only one exact `major.minor.patch (Claude Code)` version record and rejecting
-both older and newer uncharacterized builds identically in `brain tasks doctor`
-and launch. Older, newer uncharacterized,
+Claude compatibility accepts Claude Code `2.1.345` or later, identically in
+`brain tasks doctor` and launch, and only from one exact
+`major.minor.patch (Claude Code)` version record. Older,
 malformed, identity-free numeric, noisy, ambiguous, or unavailable configured
 Claude commands are reported with an upgrade or `claude_cmd` remediation before
 Brain attempts a launch. It reports the rclone probe, and appends the same

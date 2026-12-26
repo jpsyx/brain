@@ -274,15 +274,17 @@ compatibility helpers consume that registry instead of growing parallel
 frontend branches. All frontend operations are fallible so the controller can
 reject availability and setup before a transport side effect.
 
-Claude receiver observation requires the content-free `prompt_id` field added
-in Claude Code 2.1.196, and Brain's per-launch private `CLAUDE_CONFIG_DIR`
-profile contract requires the characterized Claude Code **2.1.345** build.
+Claude must be **2.1.345 or later**, the oldest build known to honor Brain's
+per-launch private `CLAUDE_CONFIG_DIR` profile. It also has the content-free
+`prompt_id` hook field (added in 2.1.196) that receiver observation needs.
 Before controller operations, and during doctor, Brain runs the configured
 `claude_cmd` with `--version` through the registry-owned bounded compatibility
 decision (`FrontendRegistration::decide`). Only one official output record
-shaped exactly as `major.minor.patch (Claude Code)` is recognized. Versions
-below 2.1.196 fail with the `prompt_id` floor message; other uncharacterized
-builds fail before private-profile creation with the 2.1.345 requirement;
+shaped exactly as `major.minor.patch (Claude Code)` is recognized. An older
+build fails before private-profile creation, naming the version to update to. A
+newer build is accepted, and the login check that every launch makes of the
+native and private profiles still refuses one that is not logged in to the same
+account through the private one;
 identity-free numeric output, wrapper noise, multiple version records,
 malformed output, and commands that cannot run fail closed with an actionable
 upgrade or `claude_cmd` remediation. The check uses a disposable HOME/XDG root,

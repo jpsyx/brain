@@ -1030,10 +1030,8 @@ feature and schema probes, discovers resumable sessions for the exact selected
 root, and translates semantic controller actions to OpenCode's native input.
 Its compatibility probe runs version, TUI-option, session-list, generated-config,
 and plugin-load checks in disposable HOME/XDG roots. Claude's compatibility
-probe uses that same isolated runner to enforce both the `2.1.196` `prompt_id`
-observation floor and the exact characterized `2.1.345 (Claude Code)` build
-required for private-profile isolation (rejecting older and newer
-uncharacterized builds), recognizing only one exact
+probe uses that same isolated runner to require Claude Code `2.1.345` or later,
+the oldest build known to honor the private profile, recognizing only one exact
 `major.minor.patch (Claude Code)` output record. `pi` builds its launch from a
 caller-chosen session id, declines project-local trust, points pi at exactly the
 skills Brain selected, and loads its own lifecycle extension; its probe checks

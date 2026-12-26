@@ -228,7 +228,7 @@ class TestM2EvidenceValidator(unittest.TestCase):
             p15_idx = next(i for i, r in enumerate(p15_abs) if str(r["case_key"]).startswith("P15:"))
             p15_abs[p15_idx]["observed_execs"] = [
                 valid_exec("probe", "codex", pid=4200, ppid=1001, version="codex-cli 0.179.0"),
-                valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.352 (Claude Code)"),
+                valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.344 (Claude Code)"),
                 valid_exec("probe", "codex", pid=4200, ppid=1001),
                 valid_exec("session", "/opt/ambient/bin/codex", pid=4242, ppid=4201, version="codex-cli 0.179.0"),
             ]
@@ -271,8 +271,9 @@ class TestM2EvidenceValidator(unittest.TestCase):
     def test_b6_v2_multiline_and_substring_version_spoofs_fail_closed(self) -> None:
         probe_cl = valid_exec("probe", "claude", pid=4200, ppid=1001)
         for spoof_ver in (
-            "2.1.345 (Claude Code)\n2.1.352 (Claude Code)",
-            "2.1.3450 (Claude Code)",
+            "2.1.345 (Claude Code)\n2.1.358 (Claude Code)",
+            "2.1.344 (Claude Code)",
+            "v2.1.345 (Claude Code)",
             "2.1.345 (Claude Code) extra",
         ):
             sess = valid_exec("session", "claude", pid=4242, ppid=4201, version=spoof_ver)
@@ -336,7 +337,8 @@ class TestM2EvidenceValidator(unittest.TestCase):
         p14["delivery_evidence"]["notices"] = 0  # type: ignore[index]
         self.assertTrue(validate_m2_row(p14, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
 
-        # P15 missing ambient 0.179.0 / 2.1.352 probes and P16:claude missing 2.1.352 probe MUST fail.
+        # P15 without the unsupported Codex and too-old Claude probes, and P16:claude
+        # without the too-old probe or with only a newer build there, MUST fail.
         p15 = valid_m2_row("P15:codex:main")
         p15["observed_execs"] = [
             valid_exec("probe", "codex", pid=4200, ppid=1001),
@@ -349,6 +351,10 @@ class TestM2EvidenceValidator(unittest.TestCase):
             valid_exec("probe", "claude", pid=4200, ppid=1001),
             valid_exec("session", "claude", pid=4242, ppid=4201),
         ]
+        self.assertTrue(validate_m2_row(p16_cl, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
+        p16_cl["observed_execs"].insert(  # type: ignore[attr-defined]
+            0, valid_exec("probe", "claude", pid=4200, ppid=1001, version="2.1.358 (Claude Code)")
+        )
         self.assertTrue(validate_m2_row(p16_cl, expected_revision="deadbeef", expected_binary_sha256=VALID_SHA256))
 
 

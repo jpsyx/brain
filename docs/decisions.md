@@ -890,11 +890,10 @@ an acceptable fallback because a later unrelated turn can reuse that session.
 The registry therefore owns a Claude `--version` compatibility probe and the
 Claude adapter invokes it through `AgentController` before any frontend
 operation. Brain accepts one official version record shaped exactly as
-`major.minor.patch (Claude Code)`: the `prompt_id` observation floor requires
-`2.1.196` or newer, and full private-profile readiness (enforced identically by
-`brain tasks doctor` and launch per D42) requires exact characterized build
-`2.1.345 (Claude Code)`, rejecting both older and newer uncharacterized builds. It
-rejects older releases, identity-free numeric output, wrapper noise, multiple
+`major.minor.patch (Claude Code)` at `2.1.345` or later, enforced identically by
+`brain tasks doctor` and launch per D42 (see
+[Brain accepts Claude builds it has not seen](#brain-accepts-claude-builds-it-has-not-seen-2026-12-25)).
+It rejects older releases, identity-free numeric output, wrapper noise, multiple
 version records, and malformed output, and reports an unavailable configured
 command with exact upgrade and `claude_cmd` remediation. Claude and OpenCode
 share one bounded, process-group-aware runner with disposable HOME/XDG state,
@@ -7868,3 +7867,27 @@ earlier. What we chose, and why:
 
 Rejected: removing the limit for single checks. A command that hangs would then
 use up the whole launch budget and say nothing for 30 seconds.
+
+## Brain accepts Claude builds it has not seen (2026-12-25)
+
+M1 pinned Claude Code to exactly 2.1.345, the build its private profile was
+tested with, and M2 enforced that pin at every launch. Claude Code releases
+often and installs its own updates, so 2.1.358 was already on both Macs when M2
+was installed, and Claude could not start inside Brain at all. What we chose,
+and why:
+
+- **2.1.345 is the minimum, not the only version.** Pi already worked this way.
+- **The per-launch checks stay.** Before each launch Brain compares
+  `claude auth status` under the native and private profiles and stops when
+  they differ. A build that ignored the private profile's trust record would
+  show its folder question, so it would fail in view, not run with more trust.
+- **One minimum, one message.** A second, older floor (2.1.196, for the
+  `prompt_id` hook field) told people to install a version that the pin then
+  refused.
+
+Rejected: a list of tested builds, which fails on the next release exactly as
+the pin did, and a warning for untested builds, which would show after almost
+every Claude update and ask for nothing.
+
+Codex keeps its exact 0.178.0 pin. Its launch depends on hook hashes and a
+config shape that were captured from that build.

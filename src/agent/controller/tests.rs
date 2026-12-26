@@ -1,7 +1,7 @@
 include!("test_support.rs");
 
 #[test]
-fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
+fn configured_claude_controller_rejects_a_version_that_is_too_old() {
     let temporary = tempfile::tempdir().expect("temporary Claude command");
     let version_file = temporary.path().join("version.txt");
     std::fs::write(&version_file, "2.1.195 (Claude Code)\n").expect("write old Claude version");
@@ -32,7 +32,7 @@ fn configured_claude_controller_rejects_a_version_without_prompt_id_hooks() {
 
     assert_eq!(
         error.to_string(),
-        "frontend error: Claude is incompatible: version 2.1.195 does not provide the required `prompt_id` hook field. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+        "frontend error: Claude is incompatible: version 2.1.195 is too old for Brain. Update Claude Code to 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
     );
     assert_eq!(recording.events().len(), 0);
 }

@@ -15,7 +15,7 @@ fn make_db(path: &std::path::Path) {
 
 fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 4] {
     [
-        (AgentKind::Claude, Ok(Some("2.1.196".to_owned()))),
+        (AgentKind::Claude, Ok(Some("2.1.345".to_owned()))),
         (AgentKind::Codex, Ok(Some("0.178.0".to_owned()))),
         (AgentKind::OpenCode, Ok(Some("1.18.14".to_owned()))),
         (AgentKind::Pi, Ok(Some("0.85.1".to_owned()))),
@@ -546,7 +546,7 @@ fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
         (
             AgentKind::Claude,
             Err(brain::agent::AgentError::Frontend(
-                "Claude private-profile isolation requires exact build 2.1.345 (Claude Code), found 2.1.196".to_owned(),
+                "Claude is incompatible: version 2.1.196 is too old for Brain. Update Claude Code to 2.1.345 or later.".to_owned(),
             )),
         ),
         (

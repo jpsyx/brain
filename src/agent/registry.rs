@@ -396,19 +396,21 @@ mod tests {
 
         assert_eq!(
             message,
-            "frontend error: Claude is incompatible: version 2.1.195 does not provide the required `prompt_id` hook field. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+            "frontend error: Claude is incompatible: version 2.1.195 is too old for Brain. Update Claude Code to 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
         );
         assert!(!message.contains("fake claude"));
     }
 
     #[test]
-    fn claude_compatibility_accepts_the_exact_supported_private_profile_build() {
-        let (_temporary, command) = fake_claude_command("2.1.345 (Claude Code)");
+    fn claude_compatibility_accepts_the_oldest_supported_build_and_newer_ones() {
+        for version in ["2.1.345", "2.1.358", "3.4.5"] {
+            let (_temporary, command) = fake_claude_command(&format!("{version} (Claude Code)"));
 
-        assert_eq!(
-            claude_compatibility(&command),
-            Ok(Some("2.1.345".to_owned()))
-        );
+            assert_eq!(
+                claude_compatibility(&command),
+                Ok(Some(version.to_owned()))
+            );
+        }
     }
 
     #[test]
@@ -419,7 +421,7 @@ mod tests {
             claude_compatibility(&command)
                 .expect_err("malformed Claude version")
                 .to_string(),
-            "frontend error: Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+            "frontend error: Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
         );
     }
 
@@ -431,7 +433,7 @@ mod tests {
             claude_compatibility(&command)
                 .expect_err("numeric output from a non-Claude command")
                 .to_string(),
-            "frontend error: Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+            "frontend error: Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
         );
     }
 
@@ -443,7 +445,7 @@ mod tests {
             claude_compatibility(&command)
                 .expect_err("wrapper output with multiple numeric versions")
                 .to_string(),
-            "frontend error: Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+            "frontend error: Claude is incompatible: the configured command returned an unrecognized version. Update Claude Code to 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
         );
     }
 
@@ -453,33 +455,24 @@ mod tests {
             claude_compatibility("brain-missing-claude-command-9bde08bd")
                 .expect_err("unavailable Claude command")
                 .to_string(),
-            "frontend error: Claude is unavailable: the configured command could not run. Install Claude Code 2.1.196 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+            "frontend error: Claude is unavailable: the configured command could not run. Install Claude Code 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
         );
     }
 
     #[test]
-    fn d42_claude_private_readiness_rejects_uncharacterized_builds() {
-        let (_tmp_floor, cmd_floor) = fake_claude_command("2.1.196 (Claude Code)");
-        let err_floor = claude_compatibility(&cmd_floor)
-            .expect_err("2.1.196 must fail effective private-profile readiness");
-        assert!(
-            err_floor.to_string().contains("2.1.345"),
-            "expected 2.1.345 requirement, got: {err_floor}"
-        );
+    fn d42_claude_private_readiness_rejects_builds_older_than_the_private_profile() {
+        for version in ["2.1.196", "2.1.344"] {
+            let (_temporary, command) = fake_claude_command(&format!("{version} (Claude Code)"));
 
-        let (_tmp_newer, cmd_newer) = fake_claude_command("3.4.5 (Claude Code)");
-        let err_newer = claude_compatibility(&cmd_newer)
-            .expect_err("3.4.5 must fail effective private-profile readiness");
-        assert!(
-            err_newer.to_string().contains("2.1.345"),
-            "expected 2.1.345 requirement, got: {err_newer}"
-        );
-
-        let (_tmp_ok, cmd_ok) = fake_claude_command("2.1.345 (Claude Code)");
-        assert_eq!(
-            claude_compatibility(&cmd_ok),
-            Ok(Some("2.1.345".to_owned()))
-        );
+            assert_eq!(
+                claude_compatibility(&command)
+                    .expect_err("a build without the private profile")
+                    .to_string(),
+                format!(
+                    "frontend error: Claude is incompatible: version {version} is too old for Brain. Update Claude Code to 2.1.345 or later, or set `brain env set claude_cmd <command>` to a compatible command."
+                )
+            );
+        }
     }
 
     #[test]

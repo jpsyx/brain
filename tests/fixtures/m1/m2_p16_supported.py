@@ -7,6 +7,8 @@ import uuid
 from typing import Any
 
 if __package__:
+    from .claude_build import is_supported
+    from .exec_observer import probe_case_executable
     from .frames import ScreenHelper
     from .isolated import IsolatedContext
     from .m2_common import (
@@ -15,7 +17,7 @@ if __package__:
         detect_brain_panel_side, require_m2_screen, run_doctor_isolated, verify_sessions_released,
     )
     from .m2_matrix import register_row_handler
-    from .m2_p15_roles import check_ambient_claude_2_1_352_rejected
+    from .m2_p15_roles import check_too_old_claude_rejected
     from .model import LoopbackModelServer, TurnSpec
     from .receiver_e2e import find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
@@ -23,6 +25,8 @@ if __package__:
     from .terminal import observed_case_runs, reset_case_observations, run_pty
     from .workspace import create_disposable_workspace
 else:
+    from claude_build import is_supported
+    from exec_observer import probe_case_executable
     from frames import ScreenHelper
     from isolated import IsolatedContext
     from m2_common import (
@@ -31,7 +35,7 @@ else:
         detect_brain_panel_side, require_m2_screen, run_doctor_isolated, verify_sessions_released,
     )
     from m2_matrix import register_row_handler
-    from m2_p15_roles import check_ambient_claude_2_1_352_rejected
+    from m2_p15_roles import check_too_old_claude_rejected
     from model import LoopbackModelServer, TurnSpec
     from receiver_e2e import find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
@@ -47,7 +51,7 @@ def _handle_p16(
     revision: str,
     binary_sha: str,
 ) -> dict[str, Any]:
-    """P16: supported doctor with exact version string + fresh launch + resumed launch + verified turns (+ ambient 2.1.352 control on Claude)."""
+    """P16: supported doctor with exact version string + fresh launch + resumed launch + verified turns (+ the too-old control on Claude)."""
     started = time.monotonic()
     _, frontend = case_key.split(":")
     helper_path = require_m2_screen()
@@ -84,12 +88,15 @@ def _handle_p16(
         claude_amb_exited = True
         claude_amb_released = True
 
-        # 1. Doctor supported (assert exact version for Claude/Codex + ambient 2.1.352 rejection on Claude).
+        # 1. Doctor supported (assert exact version for Claude/Codex + the too-old rejection on Claude).
         _, doc_text = run_doctor_isolated(brain_bin, cwd=ws, env=env, frontend_flag=flag)
         doctor_ok = f"{label} compatibility: ready" in doc_text and f"{label} compatibility: needs repair" not in doc_text
         if frontend == "claude":
-            doctor_ok = doctor_ok and "Claude compatibility: ready (2.1.345)" in doc_text
-            amb_cl_ok, cl_probe, claude_amb_exited, claude_amb_released = check_ambient_claude_2_1_352_rejected(
+            installed = probe_case_executable("claude", role="probe", env=env).version
+            build = str(installed).removesuffix(" (Claude Code)")
+            doctor_ok = doctor_ok and is_supported(installed)
+            doctor_ok = doctor_ok and f"Claude compatibility: ready ({build})" in doc_text
+            amb_cl_ok, cl_probe, claude_amb_exited, claude_amb_released = check_too_old_claude_rejected(
                 brain_bin, ctx, supported_dir
             )
             if cl_probe:
@@ -240,7 +247,11 @@ def _handle_p16(
             unauthorized_network=model_srv.metrics().unauthorized_requests > 0,
             reason=f"doc={doctor_ok} fresh={fresh_ok} res={resumed_ok} turn={verified_turn_ok}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p16-supported-{frontend}"],
-            simulated_components=["local-loopback-model", "loopback-npm-registry"],
+            simulated_components=[
+                "local-loopback-model",
+                "loopback-npm-registry",
+                *(["too-old-claude-stand-in"] if frontend == "claude" else []),
+            ],
         )
 
 
