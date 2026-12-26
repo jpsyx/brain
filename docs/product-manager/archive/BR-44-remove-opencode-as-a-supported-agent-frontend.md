@@ -1,7 +1,7 @@
 ---
 id: BR-44
 title: Remove OpenCode entirely as a supported agent frontend
-status: in-review
+status: done
 priority: none
 assignee: jpsyx
 labels: [tech-debt, chore]
@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-23
-updated: 2026-12-25
+updated: 2026-12-26
 ---
 
 # BR-44: Remove OpenCode entirely as a supported agent frontend
@@ -56,3 +56,5 @@ task.
 - 2026-12-25 built on `chore/remove-opencode` (v0.123.0, not merged). The flags, `opencode_cmd` and an OpenCode default are refused by name, and the first run after the update clears the stored values, removes the files Brain installed, and archives saved sessions. A downgrade puts all of it back.
 - 2026-12-25 the older migrations keep their frozen OpenCode files, because their `down` steps still write them for the releases that expect them.
 - 2026-12-25 the live matrices passed on `c649abc6`: M1 56 of 56 and M2 88 of 88. One M1 case failed once and then passed three times alone; BR-50 tracks it.
+- 2026-12-26 `main` had reached 0.123.1, so this ships as 0.124.0. The gate passed again on the merged code (`8a4140fb`): M1 56 of 56 and M2 88 of 88, with no retries.
+- 2026-12-26 done. Merged to `main` as `919c99a5` (v0.124.0).

@@ -13,7 +13,7 @@ parent:
 github:
 blocked_by: []
 created: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 ---
 
 # BR-50: Find why one receiver recovery case ended while Brain was starting
@@ -45,3 +45,4 @@ High-level guide to where and how to complete this, not a detailed plan.
 ### Log
 
 - 2026-12-25 created from the live gate of BR-44.
+- 2026-12-26 passed on the first try in the next live gate (`8a4140fb`), under a heavier load.
