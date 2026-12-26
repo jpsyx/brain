@@ -110,31 +110,6 @@ pub(crate) fn prepare_private_profile_bounded(
         ));
     }
 
-    if let Some(projects) = native_map.get("projects").and_then(Value::as_object) {
-        let raw_norm = workspace_root.to_string_lossy();
-        let raw_trimmed = raw_norm.trim_end_matches('/');
-        let canon_norm = canon_ws.to_string_lossy();
-        let canon_trimmed = canon_norm.trim_end_matches('/');
-        for (key, entry) in projects {
-            let key_trimmed = key.trim_end_matches('/');
-            let matches = key_trimmed == raw_trimmed
-                || key_trimmed == canon_trimmed
-                || fs::canonicalize(key_trimmed)
-                    .ok()
-                    .is_some_and(|resolved| resolved == canon_ws);
-            if matches
-                && entry
-                    .as_object()
-                    .and_then(|o| o.get("hasTrustDialogAccepted"))
-                    == Some(&Value::Bool(false))
-            {
-                return Err(AgentError::Frontend(
-                    "workspace is explicitly marked untrusted in Claude native profile".to_owned(),
-                ));
-            }
-        }
-    }
-
     // Determine secure-storage selector without weakening credential boundaries.
     let explicit_selector = env_lookup(native_env, "CLAUDE_SECURESTORAGE_CONFIG_DIR");
     let secure_storage_selector = if let Some(val) = explicit_selector {

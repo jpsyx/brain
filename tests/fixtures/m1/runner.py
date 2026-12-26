@@ -53,7 +53,7 @@ from receiver_e2e import (
 )
 from registry import LoopbackNpmRegistry
 from terminal import run_pty
-from workspace import create_disposable_workspace, run_brain_cli
+from workspace import WORKSPACE_NAME, create_disposable_workspace, run_brain_cli
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 M1_API_KEY = "test-only-m1-key"
@@ -124,12 +124,14 @@ def _configure_isolated_frontend_home(
 ) -> None:
     """Configure isolated disposable HOME for one frontend without touching host HOME."""
     if frontend == "claude":
+        # Many real folders carry this mark. It means Claude has no saved answer.
+        workspace = (home.parent / WORKSPACE_NAME).resolve()
         (home / ".claude.json").write_text(
             json.dumps(
                 {
                     "hasCompletedOnboarding": True,
                     "customApiKeyResponses": {"approved": [M1_API_KEY]},
-                    "projects": {},
+                    "projects": {str(workspace): {"hasTrustDialogAccepted": False}},
                 }
             ),
             encoding="utf-8",

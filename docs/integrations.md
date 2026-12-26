@@ -272,6 +272,12 @@ environment sets it, and `~/.claude` otherwise. An item that is missing or
 unreadable is left out and logged. Not carried over: MCP servers added for the
 user (they live in `.claude.json`), personal agents, and a plugin's saved data.
 
+**A folder Claude has no trust answer for.** Brain marks its workspace as
+trusted in the private profile, whatever the user's own `.claude.json` says
+about that folder. An entry with `hasTrustDialogAccepted: false` is not a
+refusal: Claude exits when the user declines and records nothing. The user's
+record is never changed.
+
 All probes run directly without a shell via
 `agent::command_probe` in their own process group under monotonic stage budgets,
 strict UTF-8/byte caps, and isolated temporary `HOME`/`XDG`/cwd directories for

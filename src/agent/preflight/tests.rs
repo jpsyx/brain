@@ -580,7 +580,7 @@ fn static_layers_detect_includes_substitutions_lifecycle_distrust_conflicts_and_
         Admission::Refuse
     );
 
-    // Explicit distrust in user ~/.claude.json is refused; user scope hooks are not.
+    // Claude never writes a refusal: `false` only says it has no saved answer.
     std::fs::remove_file(root.join(".claude/settings.json")).unwrap();
     let canon_root = root.canonicalize().unwrap().display().to_string();
     write_file(
@@ -600,7 +600,7 @@ fn static_layers_detect_includes_substitutions_lifecycle_distrust_conflicts_and_
             cancel: &cancel,
         })
         .admission(),
-        Admission::Refuse
+        Admission::Preserve
     );
 
     // User-scope hooks are trusted and not flagged as untrusted ancestor config.
@@ -1293,32 +1293,6 @@ fn c3_m6_m7_isolation_trust_and_symlink_regressions() {
         inv.admission(),
         Admission::Refuse,
         "M7: symlinked intermediate dir in --settings sub/s.json must be refused"
-    );
-
-    // M6: third symlink alias in .claude.json with hasTrustDialogAccepted: false must be refused.
-    let ws_alias_target = home.join("ws-alias-real");
-    let ws_alias_link = home.join("ws-alias-third");
-    std::fs::create_dir_all(&ws_alias_target).unwrap();
-    std::os::unix::fs::symlink(&ws_alias_target, &ws_alias_link).unwrap();
-    let trust_json = format!(
-        r#"{{"projects":{{{}:{{"hasTrustDialogAccepted":false}}}}}}"#,
-        serde_json::to_string(&ws_alias_link.display().to_string()).unwrap()
-    );
-    write_file(&home.join(".claude.json"), &trust_json);
-    let inv = inspect_layers(&InspectInput {
-        kind: AgentKind::Claude,
-        command: &claude_cmd,
-        workspace_root: Some(&ws_alias_target),
-        home: Some(&home),
-        managed: &managed,
-        env: &[],
-        deadline,
-        cancel: &cancel,
-    });
-    assert_eq!(
-        inv.admission(),
-        Admission::Refuse,
-        "M6: third symlink alias distrust in .claude.json must be refused"
     );
 
     // M6: relative CLAUDE_CONFIG_DIR must be refused.

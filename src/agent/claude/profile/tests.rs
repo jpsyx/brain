@@ -1,9 +1,11 @@
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use super::prepare_private_profile;
 use crate::agent::claude::auth::verify_auth_status_parity;
 
-fn write_native_claude_state(home: &std::path::Path, body: &Value) {
+fn write_native_claude_state(home: &Path, body: &Value) {
     std::fs::create_dir_all(home.join(".claude/projects")).unwrap();
     std::fs::create_dir_all(home.join(".claude/sessions")).unwrap();
     std::fs::write(
@@ -76,7 +78,7 @@ fn private_profile_isolates_single_canonical_project_links_only_data_dirs_and_st
 }
 
 #[test]
-fn private_profile_refuses_home_root_unfinished_onboarding_and_explicit_distrust() {
+fn private_profile_refuses_home_root_and_unfinished_onboarding() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     let ws = home.join("ws");
@@ -89,19 +91,32 @@ fn private_profile_refuses_home_root_unfinished_onboarding_and_explicit_distrust
     // Unfinished onboarding refused.
     write_native_claude_state(&home, &json!({"hasCompletedOnboarding": false}));
     assert!(prepare_private_profile(&temp.path().join("b2"), &ws, &home, &[]).is_err());
+}
 
-    // Explicit distrust in native store refused.
-    let canon_ws = std::fs::canonicalize(&ws).unwrap();
-    write_native_claude_state(
-        &home,
-        &json!({
-            "hasCompletedOnboarding": true,
-            "projects": {
-                (canon_ws.display().to_string()): {"hasTrustDialogAccepted": false}
-            }
-        }),
+#[test]
+fn a_folder_without_a_saved_trust_answer_is_trusted_for_this_launch_only() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let workspace = home.join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let key = std::fs::canonicalize(&workspace).unwrap().display().to_string();
+    let native = json!({
+        "hasCompletedOnboarding": true,
+        "projects": { (key.clone()): {"hasTrustDialogAccepted": false} }
+    });
+    write_native_claude_state(&home, &native);
+
+    let prepared =
+        prepare_private_profile(&temp.path().join("bundle"), &workspace, &home, &[]).unwrap();
+
+    let read = |path: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    assert_eq!(
+        read(&prepared.profile_json_path)["projects"][&key]["hasTrustDialogAccepted"],
+        true
     );
-    assert!(prepare_private_profile(&temp.path().join("b3"), &ws, &home, &[]).is_err());
+    assert_eq!(read(&home.join(".claude.json")), native);
 }
 
 #[test]

@@ -910,6 +910,24 @@ class EvidenceValidationTests(unittest.TestCase):
             doc = json.loads(settings.read_text(encoding="utf-8"))
             self.assertEqual(doc["env"]["ANTHROPIC_BASE_URL"], ms.base_url)
 
+    def test_live_claude_runs_launch_in_a_folder_without_a_saved_trust_answer(self) -> None:
+        import pathlib
+        import tempfile
+        from runner import _configure_isolated_frontend_home
+        from workspace import create_disposable_workspace
+
+        with (
+            LoopbackModelServer([], api_key="k-trust") as ms,
+            LoopbackNpmRegistry(mode="fast_404") as reg,
+            tempfile.TemporaryDirectory() as td,
+        ):
+            home, ws, _ = create_disposable_workspace(pathlib.Path(td))
+            _configure_isolated_frontend_home(
+                frontend="claude", home=home, model_srv=ms, npm_reg=reg, env={}
+            )
+            state = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["projects"], {str(ws.resolve()): {"hasTrustDialogAccepted": False}})
+
     def test_seed_pretrusted_root_changes_trust_hashes_for_all_tested_frontends(self) -> None:
         import pathlib
         import tempfile
